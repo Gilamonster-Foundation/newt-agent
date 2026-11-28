@@ -71,7 +71,14 @@ mod tests {
         let rungs: Vec<&str> = ESC_LADDER.claimants().collect();
         assert_eq!(
             rungs,
-            vec!["palette", "vi-confirm", "vi-ex", "vi-insert", "vi-pending"],
+            vec![
+                "agent-list",
+                "palette",
+                "vi-confirm",
+                "vi-ex",
+                "vi-insert",
+                "vi-pending"
+            ],
             "the table's ORDER is the contract (esc_and_vi_contract.md §4); \
              reordering these rows is a behaviour change, not a cleanup"
         );

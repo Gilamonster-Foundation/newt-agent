@@ -1,5 +1,6 @@
 use super::*;
 use crate::agentic::run_plan;
+use crate::agentic::scheduled::{PlanSnapshot, StepStatus};
 use crate::event_journal::verify_chain;
 use proptest::prelude::*;
 use std::collections::HashMap;
@@ -643,4 +644,87 @@ fn a_member_end_round_trips_through_its_trace_line() {
     // A process that was killed wrote no end line: that is not a finish.
     assert_eq!(MemberEnd::from_trace("{\"kind\":\"solve_result\"}\n"), None);
     assert_eq!(MemberEnd::from_trace(""), None);
+}
+
+fn ledger(steps: &[(&str, StepStatus, Option<&str>)]) -> PlanSnapshot {
+    PlanSnapshot {
+        steps: steps
+            .iter()
+            .map(
+                |(description, status, verify)| crate::agentic::scheduled::Step {
+                    description: (*description).to_string(),
+                    status: *status,
+                    verify: verify.map(str::to_string),
+                },
+            )
+            .collect(),
+        ..PlanSnapshot::default()
+    }
+}
+
+#[tokio::test]
+async fn a_run_updates_the_ledger_and_hands_main_one_bounded_turn() {
+    let before = ledger(&[
+        ("Read the module", StepStatus::Done, None),
+        ("Extract a.rs", StepStatus::Active, Some("cargo check")),
+        ("Extract b.rs", StepStatus::Todo, Some("cargo check")),
+        ("Extract c.rs", StepStatus::Todo, None),
+    ]);
+    let open = open_steps(&before);
+    assert_eq!(open.len(), 3, "a completed step is not handed out again");
+    assert_eq!(open[0].verify.as_deref(), Some("cargo check"));
+
+    let roster = roster();
+    let (runner, _host) = runner(FakeHost::new(&roster), &roster);
+    let mut plan = plan_from_steps(None, &open);
+    let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+    assert!(run.complete);
+
+    let after = ledger_after(&before, &plan);
+    assert!(after.steps.iter().all(|s| s.status == StepStatus::Done));
+    let text = return_turn(&plan, &run);
+    assert!(text.starts_with(crate::agentic::PLAN_APPROVAL_PREFIX));
+    assert!(text.contains("Do not change files"));
+    assert!(text.contains("step-1: Extract a.rs ✓ LANDED on branch"));
+    assert!(text.chars().count() <= RETURN_TURN_CAP);
+}
+
+#[tokio::test]
+async fn a_stopped_run_leaves_the_rest_open_and_tells_main_why() {
+    let before = ledger(&[
+        ("Extract a.rs", StepStatus::Active, Some("cargo check")),
+        ("Extract b.rs", StepStatus::Todo, Some("cargo check")),
+    ]);
+    let roster = roster();
+    let mut host = FakeHost::new(&roster);
+    host.reviewer = vec!["The module does not exist.\nVERDICT: blocked"];
+    let (runner, _host) = runner(host, &roster);
+    let mut plan = plan_from_steps(None, &open_steps(&before));
+    let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+
+    let after = ledger_after(&before, &plan);
+    assert_eq!(
+        after.steps[0].status,
+        StepStatus::Active,
+        "the stopped step stays open"
+    );
+    assert_eq!(after.steps[1].status, StepStatus::Todo);
+    let text = return_turn(&plan, &run);
+    assert!(text.contains("revise the remaining steps with update_plan"));
+    assert!(text.contains("stopped:"));
+    assert!(text.contains("The module does not exist."));
+    assert!(text.contains("not started: step-2"));
+}
+
+#[test]
+fn the_shepherd_answer_leads_only_when_the_plan_asked_for_it() {
+    use crate::agentic::{plan_approval_choices_offering_shepherd, SHEPHERD_CHOICE};
+    let ids = |requested| -> Vec<&str> {
+        plan_approval_choices_offering_shepherd(requested)
+            .iter()
+            .map(|c| c.id)
+            .collect()
+    };
+    assert_eq!(ids(false), ["yes", SHEPHERD_CHOICE, "no", "discuss"]);
+    assert_eq!(ids(true), [SHEPHERD_CHOICE, "yes", "no", "discuss"]);
 }

@@ -447,6 +447,8 @@ impl TurnRows {
 // never legitimately enter — `plain_scroller_tui.md`: the lean path has no
 // scroll regions, ever.
 // ---------------------------------------------------------------------------
+#[cfg(all(unix, feature = "rich-tui"))]
+pub(crate) use terminal::run_lines_view;
 #[cfg(all(feature = "rich-tui", feature = "live-spill"))]
 pub(crate) use terminal::run_output_pager;
 #[cfg(feature = "rich-tui")]
@@ -708,6 +710,46 @@ mod terminal {
                 continue;
             };
             if view.key(key, page_rows) {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Show `lines` read-only on the alternate screen (#3334: a sub-agent's
+    /// harness-written log). Called by the presenter itself: no RemoteSurface
+    /// round trip or second stdin owner, and the alternate-screen guard
+    /// restores its saved real tty. It is a snapshot taken when it opened, and
+    /// no key here reaches the sub-agent or the model.
+    #[cfg(unix)]
+    pub(crate) fn run_lines_view(
+        title: &str,
+        subtitle: String,
+        lines: &[String],
+        output: std::fs::File,
+    ) -> io::Result<()> {
+        let mut guard = AltScreenGuard::enter_on(PanelOut::Tty(output), None)?;
+        let mut terminal = ratatui::Terminal::new(CrosstermBackend::new(&mut guard.out))?;
+        terminal.clear()?;
+        let mut view = super::OutputView::new(lines);
+        loop {
+            let mut page_rows = 1usize;
+            terminal.draw(|f| {
+                let body = crate::modal::frame(
+                    f,
+                    f.area(),
+                    &crate::modal::Chrome {
+                        title,
+                        subtitle: Some(subtitle.clone()),
+                        hint: Some("Esc back · ↑↓ PgUp/PgDn scroll · / search · read-only"),
+                    },
+                );
+                page_rows = usize::from(body.height.saturating_sub(1)).max(1);
+                view.draw(f, body);
+            })?;
+            let Event::Key(key) = event::read()? else {
+                continue;
+            };
+            if key.kind == KeyEventKind::Press && view.key(key, page_rows) {
                 return Ok(());
             }
         }

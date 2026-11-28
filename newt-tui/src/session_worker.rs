@@ -111,6 +111,10 @@ pub(crate) enum SurfaceRequest {
         session: String,
     },
     SetBackgroundJobs(Vec<BackgroundJob>),
+    /// #3334: the roster the sub-agent list under the prompt reads. Sent
+    /// once; the surface snapshots it each frame and never writes to it,
+    /// except to ask a member to stop.
+    SetAgents(std::sync::Arc<newt_core::agentic::roster::Roster>),
     SetToolPolicy(Option<String>),
     SetTabs(Vec<crate::tab_bar::TabCell>),
     #[cfg(feature = "live-spill")]
@@ -476,6 +480,10 @@ impl crate::chat::InputSurface for RemoteSurface {
         self.notify(SurfaceRequest::SetBackgroundJobs(jobs));
     }
 
+    fn set_agents(&mut self, roster: std::sync::Arc<newt_core::agentic::roster::Roster>) {
+        self.notify(SurfaceRequest::SetAgents(roster));
+    }
+
     fn set_tool_policy(&mut self, label: Option<String>) {
         self.notify(SurfaceRequest::SetToolPolicy(label));
     }
@@ -611,6 +619,7 @@ pub(crate) fn pump_surface(
                 session,
             } => surface.set_runtime_context(&model, &endpoint, gauge, &session),
             SurfaceRequest::SetBackgroundJobs(jobs) => surface.set_background_jobs(jobs),
+            SurfaceRequest::SetAgents(roster) => surface.set_agents(roster),
             SurfaceRequest::SetToolPolicy(label) => surface.set_tool_policy(label),
             SurfaceRequest::SetTabs(tabs) => surface.set_tabs(tabs),
             #[cfg(feature = "live-spill")]

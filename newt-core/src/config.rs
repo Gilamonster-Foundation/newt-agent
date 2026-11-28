@@ -80,6 +80,8 @@ mod redact;
 mod self_edit;
 mod semantic;
 mod shell;
+mod shepherd;
+pub use shepherd::{shepherd_setting, AtApproval, ShepherdSetting, SHEPHERD_ENV};
 mod skills;
 mod smart_harness;
 mod summarizer;
@@ -639,6 +641,20 @@ pub struct TuiConfig {
     #[serde(default = "default_workflow_grace_rounds")]
     pub workflow_grace_rounds: usize,
 
+    /// Who implements an approved plan (#3370): `off` (the planner's own
+    /// context), `ask` (approval offers shepherding) or `on` (every plan of
+    /// more than one step goes to coder and reviewer members). Default `off`.
+    #[serde(default)]
+    pub shepherd: ShepherdSetting,
+    /// Coder attempts per step before the step goes back to the planner.
+    /// Omitted ⇒ the built-in default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shepherd_attempts: Option<u32>,
+    /// The acceptance command for a plan step that names none. Omitted ⇒ such
+    /// a step is judged by the reviewer alone and recorded as unverified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shepherd_check: Option<String>,
+
     /// Maximum "you narrated intent but called no tool" auto-continue nudges
     /// per turn — the narrate-then-stop rescue. Once spent, the next no-tool
     /// narration is accepted as the turn's final answer and the turn ends.
@@ -933,6 +949,9 @@ impl Default for TuiConfig {
             time_marker_secs: default_time_marker_secs(),
             max_tool_rounds: default_max_tool_rounds(),
             workflow_grace_rounds: default_workflow_grace_rounds(),
+            shepherd: ShepherdSetting::default(),
+            shepherd_attempts: None,
+            shepherd_check: None,
             narration_nudge_cap: default_narration_nudge_cap(),
             narration_intent_line: default_narration_intent_line(),
             permissions: ToolPermissions::default(),

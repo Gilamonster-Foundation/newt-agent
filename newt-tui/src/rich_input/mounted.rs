@@ -34,6 +34,9 @@ pub(crate) enum EditorOutcome {
     Tab(crate::tabs::TabAction),
     /// Ctrl-D on an empty buffer, or the mode-idiomatic exit.
     Eof,
+    /// #3334: the sub-agent list asks its driver to view or stop a member.
+    /// The editor holds no roster, so it can only ask.
+    Agent(crate::agent_list::ListAction),
 }
 
 /// The editor as it stands between events — what the per-turn loop used to
@@ -69,9 +72,57 @@ pub(crate) struct MountedEditor {
     /// mirrors its `turn` here; the classic driver leaves it `false`, which is
     /// correct there because that driver's editor only exists between turns.
     pub(super) turn_running: bool,
+    /// #3334: the session's sub-agents as last snapshotted by the driver,
+    /// whether the list has the keys, and the list's lines for the size
+    /// `wanted_rows` was last asked about (what `draw` then paints).
+    agents: crate::agent_list::AgentList,
+    agent_focus: Option<crate::agent_list::Focus>,
+    agent_lines: Vec<String>,
 }
 
 impl MountedEditor {
+    /// #3334: replace the sub-agent snapshot. A list with no members cannot
+    /// hold the keys, so they return to the prompt.
+    pub(crate) fn set_agents(&mut self, agents: crate::agent_list::AgentList) {
+        if agents.is_empty() {
+            self.agent_focus = None;
+        }
+        self.agents = agents;
+    }
+
+    /// #3334: give the keys to the sub-agent list, or take them back when it
+    /// has them. `false` when there is no list to give them to.
+    pub(crate) fn toggle_agent_focus(&mut self) -> bool {
+        self.agent_focus = match self.agent_focus {
+            None if !self.agents.is_empty() => Some(crate::agent_list::Focus::default()),
+            _ => None,
+        };
+        !self.agents.is_empty()
+    }
+
+    /// One key while the list has them. Every key is the list's: none reaches
+    /// the draft, and none reaches a sub-agent.
+    fn agent_key(&mut self, key: &crossterm::event::KeyEvent) -> Option<EditorOutcome> {
+        use crate::agent_list::{ListAction, ListKey};
+        let focus = self.agent_focus.as_mut()?;
+        let list_key = match key.code {
+            KeyCode::Up | KeyCode::Char('k') => ListKey::Up,
+            KeyCode::Down | KeyCode::Char('j') => ListKey::Down,
+            KeyCode::Enter => ListKey::Enter,
+            KeyCode::Char('x') => ListKey::Stop,
+            KeyCode::Char('X') => ListKey::StopAll,
+            KeyCode::Esc | KeyCode::Char('q') => ListKey::Leave,
+            _ => return None,
+        };
+        match focus.key(list_key, &self.agents) {
+            ListAction::None => None,
+            ListAction::Leave => {
+                self.agent_focus = None;
+                None
+            }
+            action => Some(EditorOutcome::Agent(action)),
+        }
+    }
     /// #3022: the retained spills `/spill open ` completes to.
     #[cfg(feature = "live-spill")]
     pub(crate) fn set_spill_choices(&mut self, choices: Vec<(String, String)>) {
@@ -111,6 +162,9 @@ impl MountedEditor {
             stash: String::new(),
             palette,
             turn_running: false,
+            agents: crate::agent_list::AgentList::default(),
+            agent_focus: None,
+            agent_lines: Vec::new(),
         }
     }
 
@@ -153,6 +207,9 @@ impl MountedEditor {
     #[cfg(unix)]
     pub(crate) fn claim_set(&self) -> precedence_ladder::ClaimSet {
         let mut c = precedence_ladder::ClaimSet::default();
+        if self.agent_focus.is_some() {
+            c.claiming("agent-list");
+        }
         if self.palette.is_open() {
             c.claiming("palette");
         }
@@ -254,7 +311,17 @@ impl MountedEditor {
         // now. Counting one would let the footer eat the input's last row on
         // a tight terminal — which is precisely how the layout change first
         // showed up in the tests.
-        let base = (rows + ex_extra).clamp(1, MAX_INPUT_ROWS) + 2 + background_extra + tab_extra;
+        // #3334: the sub-agent list sits under the prompt. Laid out here, for
+        // this size, so `draw` paints exactly the rows counted. No members →
+        // no lines → the height math is the pre-list shape.
+        self.agent_lines =
+            crate::agent_list::layout(&self.agents, self.agent_focus.as_ref(), term_w, term_h);
+        let agent_extra = self.agent_lines.len() as u16;
+        let base = (rows + ex_extra).clamp(1, MAX_INPUT_ROWS)
+            + 2
+            + background_extra
+            + tab_extra
+            + agent_extra;
         // #1674: the palette viewport gets what the terminal can spare
         // above the input (capped inside `viewport_rows`), never squeezing
         // the input's own rows. 0 while closed → the height math (and the
@@ -283,7 +350,10 @@ impl MountedEditor {
                 background_jobs: chrome.background_jobs,
                 tools: chrome.tools,
                 palette: Some(&self.palette),
-                chat_inactive,
+                agents: &self.agent_lines,
+                // The prompt recedes while the list has the keys, as it does
+                // under a modal: the draft stays, only the marker dims.
+                chat_inactive: chat_inactive || self.agent_focus.is_some(),
                 turn_running: self.turn_running,
             },
         );
@@ -323,6 +393,10 @@ impl MountedEditor {
         // selection before the key can destructively replace hidden text, then
         // normalize again after Shift-based motions below.
         cancel_hidden_bang_selection(&mut self.textarea);
+        // #3334: while the sub-agent list has the keys, every key is its.
+        if self.agent_focus.is_some() {
+            return Ok(self.agent_key(&key));
+        }
         // #1674: the palette sees every key FIRST (before history recall,
         // so ↑/↓ move the highlight, not the history). The decision is
         // the pure `palette_step` — the loop only acts on its verdict, so

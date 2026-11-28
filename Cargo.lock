@@ -5024,6 +5024,7 @@ dependencies = [
  "newt-skills",
  "newtui",
  "precedence-ladder",
+ "proptest",
  "ratatui",
  "reqwest",
  "rusqlite",

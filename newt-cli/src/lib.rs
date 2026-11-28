@@ -1835,6 +1835,27 @@ pub async fn dispatch(mut cli: Cli) -> anyhow::Result<()> {
             } else {
                 None
             };
+            // #3370: what runs a shepherd member, built here for the same
+            // reason as the crew runner. It is always offered: the `shepherd`
+            // setting and the operator's plan approval decide whether a plan
+            // is ever handed to it. A host that cannot be built means only
+            // that plans are implemented the old way.
+            let shepherd_host: Option<newt_tui::ShepherdHost> = {
+                let dir = path
+                    .as_deref()
+                    .map(|p| p.to_path_buf())
+                    .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+                let check = session_cfg
+                    .as_ref()
+                    .and_then(|c| c.tui.as_ref())
+                    .and_then(|t| t.shepherd_check.clone());
+                crate::shepherd_host::WorktreeHost::new(dir, cli.config.clone())
+                    .ok()
+                    .map(|host| {
+                        std::sync::Arc::new(host.with_default_check(check))
+                            as newt_tui::ShepherdHost
+                    })
+            };
             // Best-effort: if the DGX node has drifted from [dgx] config, print a
             // one-line notice (→ `newt dgx adopt`) before the session. Never
             // blocks startup; silent when dgx is unconfigured or unreachable.
@@ -1860,6 +1881,7 @@ pub async fn dispatch(mut cli: Cli) -> anyhow::Result<()> {
                 team_runner
                     .as_ref()
                     .map(|r| r as &dyn newt_core::agentic::CrewRunner),
+                shepherd_host,
                 setup,
             )
         }
