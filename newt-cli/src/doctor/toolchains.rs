@@ -8,23 +8,38 @@ use std::io::IsTerminal as _;
 use std::path::{Path, PathBuf};
 
 pub(crate) fn run() -> Result<()> {
+    sign(None)
+}
+
+/// The signing ceremony. With `proposed: None` it reviews and signs the policy
+/// file as it stands (`newt doctor --sign-toolchains`). With a proposal it
+/// reviews and signs that text instead (`newt toolchain admit`, #3371): the
+/// file is written once, already signed, so no unsigned policy is ever left
+/// in place for the next start to refuse.
+pub(crate) fn sign(proposed: Option<&str>) -> Result<()> {
     let config =
         newt_core::Config::user_config_dir().context("cannot resolve operator config directory")?;
     let source = config.join("ocap/toolchains.toml");
-    let original =
-        std::fs::read_to_string(&source).context("cannot read operator toolchain policy")?;
+    let on_disk = read_policy(&source, proposed.is_some())?;
+    let reviewed = proposed
+        .or(on_disk.as_deref())
+        .context("cannot read operator toolchain policy")?;
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    let body = toolchains::review_for_signing(&config, home.clone(), &original)?;
+    let review = |text: &str| match proposed {
+        Some(_) => toolchains::review_proposal(&config, home.clone(), text),
+        None => toolchains::review_for_signing(&config, home.clone(), text),
+    };
+    let body = review(reviewed)?;
     let key_path = config.join("identity.pem");
     let key = newt_identity::load_user_key(&key_path)
         .context("existing operator identity required; no key created")?;
-    let review = review_text(&source, &body, &key.fingerprint().to_string())?;
+    let shown = review_text(&source, &body, &key.fingerprint().to_string())?;
     ensure!(
         std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
         "--sign-toolchains requires an operator terminal and explicit approval; nothing signed"
     );
     let form = newt_core::interaction_form::confirm(
-        review,
+        shown,
         "A private backup preserves the original file, including comments. Blank declines.",
         "sign this policy",
         "leave unchanged",
@@ -36,12 +51,19 @@ pub(crate) fn run() -> Result<()> {
     drop(window);
     ensure!(approved, "toolchain policy not approved; nothing signed");
 
+    if proposed.is_some() {
+        private_parent(&source)?;
+    }
     let destination = ResolvedPath::resolve_entry(&source)?;
     let _lock = acquire_lock(&destination.lock_path())?;
-    let current = std::fs::read_to_string(destination.as_path())?;
-    ensure_unchanged(&original, &current)?;
+    let current = read_policy(destination.as_path(), proposed.is_some())?;
+    match (&on_disk, &current) {
+        (Some(before), Some(now)) => ensure_unchanged(before, now)?,
+        (None, None) => {}
+        _ => ensure_unchanged("present", "absent")?,
+    }
     // Repeat trust and pin checks after approval, before any signing or backup.
-    let body = toolchains::review_for_signing(&config, home, &current)?;
+    let body = review(reviewed)?;
     ensure!(
         newt_identity::load_user_key(&key_path)?.public() == key.public(),
         "operator key changed during confirmation; nothing signed"
@@ -55,21 +77,55 @@ pub(crate) fn run() -> Result<()> {
         toolchains::verify(&signed, &verifier)?.content_id()? == policy,
         "signed policy identity changed"
     );
-    let backup = super::durable_grants::save_backup(
-        destination.as_path(),
-        &current,
-        newt_core::atomic_fs::sync_parent,
-    )
-    .context("backup could not be durably published; policy unchanged")?;
+    // A first policy replaces nothing, so there is nothing to back up.
+    let backup = current
+        .as_deref()
+        .map(|current| {
+            super::durable_grants::save_backup(
+                destination.as_path(),
+                current,
+                newt_core::atomic_fs::sync_parent,
+            )
+            .context("backup could not be durably published; policy unchanged")
+        })
+        .transpose()?;
     destination.atomic_write_private(signed.as_bytes())?;
     let installed = std::fs::read_to_string(destination.as_path())?;
     ensure!(
         toolchains::verify(&installed, &verifier)?.content_id()? == policy,
         "installed policy identity changed"
     );
-    println!("Signed toolchain policy {policy}; backup: {backup:?}");
+    match backup {
+        Some(backup) => println!("Signed toolchain policy {policy}; backup: {backup:?}"),
+        None => println!("Signed toolchain policy {policy}; no earlier policy to back up"),
+    }
     println!("Restart Newt sessions to capture this policy. Each build rechecks trust, writes, and pins.");
     Ok(())
+}
+
+/// The policy file's text. A missing file is an error for the plain signing
+/// command, and `None` for an admission, whose proposal may be the first.
+fn read_policy(source: &Path, may_be_absent: bool) -> Result<Option<String>> {
+    match std::fs::read_to_string(source) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if may_be_absent && error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error).context("cannot read operator toolchain policy"),
+    }
+}
+
+/// Create the policy's directory, owner-only, when a first policy needs it.
+fn private_parent(source: &Path) -> Result<()> {
+    let parent = source.parent().context("toolchain policy has no parent")?;
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        builder.mode(0o700);
+    }
+    builder
+        .create(parent)
+        .with_context(|| format!("creating {}", parent.display()))
 }
 
 fn ensure_unchanged(expected: &str, current: &str) -> Result<()> {

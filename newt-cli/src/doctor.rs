@@ -3,7 +3,7 @@
 #[path = "doctor/durable_grants.rs"]
 mod durable_grants;
 #[path = "doctor/toolchains.rs"]
-pub(super) mod toolchains;
+pub(crate) mod toolchains;
 
 use newt_core::dgx::{DgxConfig, EndpointKind};
 use newt_core::ocap::SecurityReport;
@@ -57,6 +57,16 @@ pub async fn run(config_path: Option<&Path>, fix: bool) -> anyhow::Result<()> {
     println!("Push tool paths:");
     for line in newt_core::git_staging::tool_diagnostics::diagnose_tool_paths().lines {
         println!("  {line}");
+    }
+
+    // #3371: say which of this repository's build programs the confined build
+    // lane cannot launch, before a build fails with `Permission denied`.
+    let unlaunchable = newt_core::toolchains::launch::unlaunchable(Path::new("."));
+    if !unlaunchable.is_empty() {
+        println!("\nBuild toolchains the build lane cannot launch:");
+        for line in crate::toolchain_cmd::check_lines(&unlaunchable) {
+            println!("{line}");
+        }
     }
 
     // #1951: a resolution failure is exactly what doctor exists to diagnose —

@@ -54,6 +54,18 @@ Permissions, Audit, Backends, Themes, MCP, Inference, and Workspaces. Commands
 such as `/model`, `/backends`, and `/permissions` remain available as direct
 shortcuts.
 
+### Shepherd mode and the sub-agent list
+
+`/settings shepherd off|ask|on` decides who implements an approved plan. With
+`on`, approving a plan of more than one step hands each step to a coder and a
+reviewer sub-agent while the planner stays read-only; with `ask`, the approval
+question offers that as an answer. While sub-agents exist, the rich surface
+lists them under the prompt. The prefix chord then `a` moves the keys to the
+list: Up and Down select, Enter shows the selected sub-agent's harness-written
+log read-only, `x` asks it to stop, `X` asks all to stop, and Esc returns to the
+prompt. The prefix chord then `k` stops all from the prompt. No key in the list
+sends a sub-agent input.
+
 Open `/settings` → **MCP**, or `/mcp`, to manage discovered servers. The list
 shows configuration sources, namespace conflicts, connection status, and tool
 counts. Enter opens a server, then its tools and each tool's description and

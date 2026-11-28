@@ -145,6 +145,9 @@ crossterm = { git = "https://github.com/hartsock/crossterm", rev = "76069c65405f
 # / mcp-under-leash / sod-proposer-not-worker / b1-os-isolation, toward "zero
 # deviations = full OCAP") accumulate on the still-open 0.8.0 line — no patch bump
 # until 0.8.0 actually ships.
+# 0.9.0: shepherd mode (#3370: the planner stays main and each approved plan
+# step goes to a coder and a reviewer sub-agent), the sub-agent list under the
+# prompt (#3334) and guided toolchain admission (#3371).
 version = "0.9.0"
 edition = "2021"
 # MSRV 1.90 -> 1.91 (2026-10-20, operator decision). The agent-mesh flock

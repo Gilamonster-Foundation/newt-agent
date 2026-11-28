@@ -52,11 +52,11 @@ fn parse(text: &str) -> Result<(Body, Option<String>)> {
     Ok((body, file.sig))
 }
 
+/// The one policy schema this build reads and writes.
+pub const SCHEMA_V1: &str = "newt.build-toolchains/v1";
+
 fn validate_body(body: &Body) -> Result<()> {
-    ensure!(
-        body.schema == "newt.build-toolchains/v1",
-        "unsupported toolchain schema"
-    );
+    ensure!(body.schema == SCHEMA_V1, "unsupported toolchain schema");
     for (index, root) in body.roots.iter().enumerate() {
         absolute(Path::new(&root.path))?;
         ensure!(
@@ -106,8 +106,75 @@ pub fn review_for_signing(config_dir: &Path, home: Option<PathBuf>, text: &str) 
             .map(|path| newt_policy::paths::resolve_uncreated_path(&path))
             .transpose()?,
     };
-    admit_captured(&policy, &Scope::none())?;
+    admit_captured(&policy, &Scope::none(), Reviewed::OnDisk)?;
     Ok(policy.body)
+}
+
+/// [`review_for_signing`] for a policy text that is not on disk yet: the
+/// guided admission's proposal (#3371). Every root gets the same live
+/// admission checks. What differs is the policy file itself: a proposal is
+/// by definition not the file's current bytes, and a first policy has no
+/// file at all, so the file is checked when it exists and its directory is
+/// checked when it does not. The caller compares the file against what it
+/// read before the review, under the policy lock, before it writes.
+pub fn review_proposal(config_dir: &Path, home: Option<PathBuf>, proposed: &str) -> Result<Body> {
+    let (body, _) = parse(proposed)?;
+    let policy = Captured {
+        body,
+        source: config_dir.join("ocap/toolchains.toml"),
+        source_id: RawContentId::from_content(proposed.as_bytes()),
+        key: config_dir.join("identity.pem"),
+        home: home
+            .map(|path| newt_policy::paths::resolve_uncreated_path(&path))
+            .transpose()?,
+    };
+    admit_captured(&policy, &Scope::none(), Reviewed::Proposal)?;
+    Ok(policy.body)
+}
+
+/// The policy text with `root` added and no signature: what a guided
+/// admission proposes (#3371). The new root goes last, after every root the
+/// operator already approved, or into `replace`'s place in PATH order. A root
+/// already in the policy is refused: a changed toolchain is a new directory
+/// with a new tree id, never the same path with new contents.
+pub fn with_root(existing: Option<&str>, root: Root, replace: Option<&str>) -> Result<String> {
+    let mut body = match existing {
+        Some(text) => parse(text)?.0,
+        None => Body {
+            schema: SCHEMA_V1.to_string(),
+            roots: Vec::new(),
+        },
+    };
+    ensure!(
+        !body.roots.iter().any(|r| r.path == root.path),
+        "toolchain root is already in the policy"
+    );
+    match replace {
+        Some(old) => {
+            let slot = body
+                .roots
+                .iter_mut()
+                .find(|r| r.path == old)
+                .context("no such toolchain root to replace")?;
+            *slot = root;
+        }
+        None => body.roots.push(root),
+    }
+    validate_body(&body)?;
+    Ok(toml::to_string(&File {
+        schema: body.schema,
+        sig: None,
+        roots: body.roots,
+    })?)
+}
+
+/// What a review was handed, relative to the policy file.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reviewed {
+    /// The file's own bytes.
+    OnDisk,
+    /// A text that will replace the file, or create it.
+    Proposal,
 }
 
 #[derive(Debug)]
@@ -222,12 +289,13 @@ pub(crate) fn admit(writes: &Scope<String>) -> Result<Vec<(Admission, HeldReadRo
     let Some(policy) = snapshot()? else {
         return Ok(Vec::new());
     };
-    admit_captured(policy, writes)
+    admit_captured(policy, writes, Reviewed::OnDisk)
 }
 
 fn admit_captured(
     policy: &Captured,
     writes: &Scope<String>,
+    reviewed: Reviewed,
 ) -> Result<Vec<(Admission, HeldReadRoot)>> {
     // Git deliberately exempts ambient writes. Toolchains must not inherit it.
     let Scope::Only(writes) = writes else {
@@ -242,12 +310,20 @@ fn admit_captured(
     }
     for path in [&policy.source, &policy.key] {
         check_disjoint(path, &bound)?;
-        trusted_source(path)?;
     }
-    ensure!(
-        RawContentId::from_content(&std::fs::read(&policy.source)?) == policy.source_id,
-        "toolchain policy changed since startup; restart after operator review"
-    );
+    trusted_source(&policy.key)?;
+    match reviewed {
+        Reviewed::OnDisk => {
+            trusted_source(&policy.source)?;
+            ensure!(
+                RawContentId::from_content(&std::fs::read(&policy.source)?) == policy.source_id,
+                "toolchain policy changed since startup; restart after operator review"
+            );
+        }
+        Reviewed::Proposal if policy.source.exists() => trusted_source(&policy.source)?,
+        // A first policy: trust the directory it will be created under.
+        Reviewed::Proposal => trusted_directory(&policy.source)?,
+    }
     let ctx = crate::git_staging::TrustContext::bind(&Scope::only(
         bound.iter().map(|p| p.to_string_lossy().into_owned()),
     ))
@@ -315,6 +391,29 @@ fn trusted_source(path: &Path) -> Result<()> {
 }
 #[cfg(not(all(unix, feature = "confine")))]
 fn trusted_source(_: &Path) -> Result<()> {
+    bail!("toolchain ownership/held-root checks unavailable on this platform")
+}
+
+/// The nearest existing ancestor of a file that does not exist yet passes the
+/// path checks a policy file would: canonical, operator- or root-owned, no
+/// symlink and no group- or other-writable component.
+#[cfg(all(unix, feature = "confine"))]
+fn trusted_directory(file: &Path) -> Result<()> {
+    let ctx = crate::git_staging::TrustContext::bind(&Scope::none())
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let existing = file
+        .ancestors()
+        .skip(1)
+        .find(|dir| dir.exists())
+        .context("toolchain policy has no existing parent directory")?;
+    ensure!(
+        existing.is_dir(),
+        "toolchain policy parent is not a directory"
+    );
+    trusted_path(existing, &ctx)
+}
+#[cfg(not(all(unix, feature = "confine")))]
+fn trusted_directory(_: &Path) -> Result<()> {
     bail!("toolchain ownership/held-root checks unavailable on this platform")
 }
 
@@ -466,6 +565,8 @@ fn admit_root(
 ) -> Result<(Admission, HeldReadRoot)> {
     bail!("toolchain ownership/held-root checks unavailable on this platform")
 }
+
+pub mod launch;
 
 #[cfg(test)]
 mod tests;

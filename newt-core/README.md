@@ -123,6 +123,10 @@ binding. Platforms without ownership/confinement checks refuse configured roots.
 requires explicit operator-terminal approval with an existing identity, and saves
 a private backup before atomic replacement. It never signs at startup or through
 a model tool. Changed policy, key, or pinned tree during review refuses signing.
+`toolchains::launch` answers which of a repository's build programs lie outside
+the roots a build may read. `toolchains::with_root` composes the unsigned policy
+a guided admission proposes, and `toolchains::review_proposal` runs the same
+admission checks on it before it is on disk.
 Embedders call `toolchains::initialize` once at host startup
 and prepare build requests with `ExecRequest::with_operator_toolchains`, passing
 the complete session write scope.

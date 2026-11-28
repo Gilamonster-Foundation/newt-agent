@@ -9,8 +9,45 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 
 ## [Unreleased]
 
+### Added
+
+- **Shepherd mode** (#3370). `/settings shepherd off|ask|on` (default `off`,
+  `[tui] shepherd`) decides who implements an approved plan. Under `on`, or the
+  operator's `shepherd` answer under `ask`, the planner keeps its read-only
+  clamp and the harness hands each open plan step to a fresh **coder** in its
+  own worktree, runs the step's acceptance command, and hands the diff and the
+  exit codes to a fresh read-only **reviewer**. The planner receives one
+  bounded, harness-written turn when the plan finishes or a step stops. Each
+  attempt is recorded as a chained trial in `shepherd-trials.jsonl`. A member
+  is a `newt headless` process on a new hidden member lane whose authority is
+  met with the session's and the role's.
+- `update_plan` accepts an optional `verify` command per step and an optional
+  `shepherd` request for the whole plan. The request only decides which answer
+  leads the approval question under `ask`.
+- Shepherd roles are role profiles: `personas/shepherd-coder.md` and
+  `personas/shepherd-reviewer.md`, each replaceable by a file of the same name
+  in the operator's personas directory, with its own `model` or `backend`.
+- **Sub-agent list under the prompt** (#3334), on the rich surface: `main` and
+  one row per sub-agent, with a harness-written activity line, elapsed time and
+  tokens. `prefix a` gives the list the keys (Enter views a sub-agent's log
+  read-only, `x` stops it, `X` stops all, Esc returns), and `prefix k` stops all
+  from the prompt. The list is absent with no sub-agents and is one line on a
+  short terminal. A plain or piped surface gets one committed line when a
+  sub-agent starts and one when it ends.
+- **Guided toolchain admission** (#3371). `newt toolchain check` lists the
+  programs a repository's build launches that the confined build lane cannot.
+  `newt toolchain admit <program|dir>` copies the toolchain into a curated
+  directory, pins it by its `newt caps digest` tree id, adds it to
+  `ocap/toolchains.toml` (after the approved roots, or in `--replace <root>`'s
+  place) and hands off to the existing signing step. The policy is written
+  once, already signed. `newt doctor` and first-run setup name the command
+  when a build program is outside the lane's read set. Tooling packs may
+  declare `programs`; a built-in `node` pack names `node` and `npm` and adds no
+  phase command.
+
 ### Changed
 
+- The workspace version is 0.9.0.
 - A spill excerpt still on the screen unfolds where it sits, into a scrolling
   window with a scrollbar, and folds back to the same rows. F4 unfolds and
   focuses the newest one: ↑↓ and PgUp/PgDn scroll it, Tab and Shift+Tab move to
