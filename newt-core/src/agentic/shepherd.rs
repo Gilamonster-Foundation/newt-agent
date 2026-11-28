@@ -357,6 +357,13 @@ pub struct MemberEnd {
     pub end: Option<TurnEndReason>,
     pub tokens_in: u64,
     pub tokens_out: u64,
+    /// Tool calls the member made, and how many of them wrote the workspace.
+    /// A member that made many calls and no write is the stall this mode
+    /// exists to bound, so both are kept on the trial.
+    #[serde(default)]
+    pub tool_calls: u32,
+    #[serde(default)]
+    pub write_calls: u32,
     /// The member's closing message. Read for a reviewer's verdict; never
     /// treated as evidence that work was done.
     pub reply: String,
@@ -452,6 +459,10 @@ pub struct MemberRun {
     pub stopped: bool,
     pub tokens_in: u64,
     pub tokens_out: u64,
+    #[serde(default)]
+    pub tool_calls: u32,
+    #[serde(default)]
+    pub write_calls: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -531,14 +542,16 @@ impl Trial {
         });
         for run in &self.members {
             head.push_str(&format!(
-                "{}: {}, {} tokens\n",
+                "{}: {}, {} tokens, {} tool call(s), {} write(s)\n",
                 run.role,
                 if run.stopped {
                     "stopped".to_string()
                 } else {
                     end_label(run.end)
                 },
-                run.tokens_in + run.tokens_out
+                run.tokens_in + run.tokens_out,
+                run.tool_calls,
+                run.write_calls
             ));
         }
         if let Some(landed) = &self.landed {
@@ -1115,6 +1128,8 @@ fn member_run(role: &str, end: &MemberEnd, stopped: bool) -> MemberRun {
         stopped,
         tokens_in: end.tokens_in,
         tokens_out: end.tokens_out,
+        tool_calls: end.tool_calls,
+        write_calls: end.write_calls,
     }
 }
 

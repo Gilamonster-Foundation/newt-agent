@@ -133,6 +133,8 @@ impl MemberHost for FakeHost {
             end: Some(TurnEndReason::Completed),
             tokens_in: 1_000,
             tokens_out: 200,
+            tool_calls: 3,
+            write_calls: 1,
             reply,
             error: None,
         }
@@ -632,6 +634,8 @@ fn a_member_end_round_trips_through_its_trace_line() {
         end: Some(TurnEndReason::RoundCap),
         tokens_in: 116_200,
         tokens_out: 4_100,
+        tool_calls: 3,
+        write_calls: 1,
         reply: "VERDICT: continue".to_string(),
         error: None,
     };

@@ -1227,6 +1227,8 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
                 end: o_opt.and_then(|o| o.end_reason),
                 tokens_in: totals.map_or(0, |t| t.in_tokens),
                 tokens_out: totals.map_or(0, |t| t.out_tokens),
+                tool_calls: tool_calls as u32,
+                write_calls: write_calls as u32,
                 reply: o_opt
                     .map(|o| newt_core::agentic::model_reply_for_history(&o.reply))
                     .unwrap_or_default(),
