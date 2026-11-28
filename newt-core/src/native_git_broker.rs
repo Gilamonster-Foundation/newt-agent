@@ -220,10 +220,7 @@ impl NativeGitBroker {
         .canonicalize()
         .map_err(|error| error.to_string())?;
         let native_image = native_git_image(&git)?;
-        let helper_dir = tempfile::Builder::new()
-            .prefix("newt-native-git-")
-            .tempdir()
-            .map_err(|error| error.to_string())?;
+        let helper_dir = helper_dir_builder().map_err(|error| error.to_string())?;
         for name in HOOK_NAMES {
             std::os::unix::fs::symlink(&executable, helper_dir.path().join(name))
                 .map_err(|error| error.to_string())?;
@@ -257,6 +254,43 @@ impl BrokerSession for NativeGitBroker {
     fn request(&self, _: &BrokerPeer, _: &[u8], _: &BrokerControl) -> ToolResult<Vec<u8>> {
         Err(denied("pre-push has no host callbacks"))
     }
+}
+
+/// Create the hook-symlink directory outside the temporary roots (#3372).
+///
+/// A private build replaces `/tmp` and `/dev/shm` with empty mounts, so a
+/// read-only input there would vanish from the hook. The build fence therefore
+/// runs any request that names one in its deny-all fallback. Prefer the
+/// per-user runtime directory, then the per-user cache; with neither usable the
+/// directory stays in the system temporary directory and the push honestly
+/// reports the fallback it then gets.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn helper_dir_builder() -> std::io::Result<tempfile::TempDir> {
+    let outside_temporary = |dir: PathBuf| {
+        let dir = dir.canonicalize().ok()?;
+        (dir.is_dir()
+            && !["/tmp", "/dev/shm"]
+                .iter()
+                .any(|root| dir.starts_with(root)))
+        .then_some(dir)
+    };
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+    let cache = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".cache")));
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("newt-native-git-");
+    for parent in [runtime, cache]
+        .into_iter()
+        .flatten()
+        .filter(|dir| dir.is_absolute())
+        .filter_map(outside_temporary)
+    {
+        if let Ok(dir) = builder.tempdir_in(parent) {
+            return Ok(dir);
+        }
+    }
+    builder.tempdir()
 }
 
 fn pre_push_input(branch: &str, oid: &str, remote_oid: Option<&str>) -> Result<String, String> {
