@@ -59,12 +59,16 @@ shortcuts.
 `/settings shepherd off|ask|on` decides who implements an approved plan. With
 `on`, approving a plan of more than one step hands each step to a coder and a
 reviewer sub-agent while the planner stays read-only; with `ask`, the approval
-question offers that as an answer. While sub-agents exist, the rich surface
-lists them under the prompt. The prefix chord then `a` moves the keys to the
-list: Up and Down select, Enter shows the selected sub-agent's harness-written
-log read-only, `x` asks it to stop, `X` asks all to stop, and Esc returns to the
-prompt. The prefix chord then `k` stops all from the prompt. No key in the list
-sends a sub-agent input.
+question offers that as an answer. A step may carry a `verify` command; the
+commands are shown before the question, and your yes lets the harness run them
+confined. A step that lands writes where it landed under that step in the plan;
+the planner is given a turn only when a step is blocked, and a plan it submits
+then asks for approval again. While sub-agents exist, the rich surface lists
+them under the prompt. The prefix chord then `a` moves the keys to the list: Up
+and Down select, Enter shows what the selected sub-agent was asked, its tool
+calls and its closing message, read-only; `x` asks it to stop, `X` asks all to
+stop, and Esc returns to the prompt. The prefix chord then `k` stops all from
+the prompt. No key in the list sends a sub-agent input.
 
 Open `/settings` → **MCP**, or `/mcp`, to manage discovered servers. The list
 shows configuration sources, namespace conflicts, connection status, and tool
