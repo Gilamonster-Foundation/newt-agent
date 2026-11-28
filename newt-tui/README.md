@@ -58,8 +58,9 @@ shortcuts.
 
 `/settings shepherd off|ask|on` decides who implements an approved plan. With
 `on`, approving a plan of more than one step hands each step to a coder and a
-reviewer sub-agent while the planner stays read-only; with `ask`, the approval
-question offers that as an answer. A step may carry a `verify` command; the
+reviewer sub-agent while the planner stays read-only; with `ask`, the default,
+the approval question offers that as an answer and a blank answer is still the
+plain yes. A step may carry a `verify` command; the
 commands are shown before the question, and your yes lets the harness run them
 confined. A step that lands writes where it landed under that step in the plan;
 the planner is given a turn only when a step is blocked, and a plan it submits

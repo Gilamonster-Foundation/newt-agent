@@ -11,8 +11,10 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 
 ### Added
 
-- **Shepherd mode** (#3370). `/settings shepherd off|ask|on` (default `off`,
-  `[tui] shepherd`) decides who implements an approved plan. Under `on`, or the
+- **Shepherd mode** (#3370). `/settings shepherd off|ask|on` (default `ask`,
+  `[tui] shepherd`) decides who implements an approved plan. Under `ask` the
+  approval question for a plan of more than one step gains a `shepherd` answer;
+  a blank answer is still the plain yes. Under `on`, or the
   operator's `shepherd` answer under `ask`, the planner keeps its read-only
   clamp and the harness hands each open plan step to a fresh **coder** in its
   own worktree, runs the step's acceptance command, and hands the diff and the
@@ -26,8 +28,8 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 - `newt plan <file> --execute --shepherd` runs a plan file the same way from a
   plain terminal: a coder and a reviewer member per leaf in place of a crew.
 - `update_plan` accepts an optional `verify` command per step and an optional
-  `shepherd` request for the whole plan. The request only decides which answer
-  leads the approval question under `ask`. The plan block shows a step's
+  `shepherd` request for the whole plan. Under `ask` the request is shown on
+  the `shepherd` answer and changes nothing else. The plan block shows a step's
   command under it, and a step keeps its command and its result when the model
   re-sends the plan.
 - When members will carry out a plan, the approval question is preceded by the

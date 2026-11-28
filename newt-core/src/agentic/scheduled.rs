@@ -446,7 +446,7 @@ pub fn update_plan_tool_definition() -> serde_json::Value {
                     },
                     "shepherd": {
                         "type": "boolean",
-                        "description": "Optional: ask for each step to be done by a separate coder with a fresh context while you stay the planner. The operator decides."
+                        "description": "Optional: ask for each step to be done by a separate coder with a fresh context while you stay the planner. The operator is shown the request and decides."
                     }
                 },
                 "required": ["plan"]

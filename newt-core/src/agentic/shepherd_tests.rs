@@ -494,7 +494,9 @@ fn the_setting_decides_what_approval_does() {
     }
     assert_eq!(ShepherdSetting::parse(" ON "), Some(ShepherdSetting::On));
     assert_eq!(ShepherdSetting::parse("maybe"), None);
-    assert_eq!(ShepherdSetting::default(), ShepherdSetting::Off);
+    // Offering costs an operator one extra answer and no decision they did
+    // not make, so it is what a session gets without being configured.
+    assert_eq!(ShepherdSetting::default(), ShepherdSetting::Ask);
 }
 
 #[test]
@@ -749,17 +751,22 @@ async fn a_stopped_run_leaves_the_rest_open_and_tells_main_why() {
     assert!(text.contains("not started: step-2"));
 }
 
+/// A blank answer selects the first choice. That is the plain yes whether or
+/// not the plan asked for members: the model's request is shown on the
+/// shepherd answer and never changes what a bare Enter does.
 #[test]
-fn the_shepherd_answer_leads_only_when_the_plan_asked_for_it() {
+fn a_plans_request_for_members_is_shown_and_never_becomes_the_blank_answer() {
     use crate::agentic::{plan_approval_choices_offering_shepherd, SHEPHERD_CHOICE};
-    let ids = |requested| -> Vec<&str> {
-        plan_approval_choices_offering_shepherd(requested)
-            .iter()
-            .map(|c| c.id)
-            .collect()
-    };
-    assert_eq!(ids(false), ["yes", SHEPHERD_CHOICE, "no", "discuss"]);
-    assert_eq!(ids(true), [SHEPHERD_CHOICE, "yes", "no", "discuss"]);
+    for requested in [false, true] {
+        let choices = plan_approval_choices_offering_shepherd(requested);
+        let ids: Vec<&str> = choices.iter().map(|c| c.id).collect();
+        assert_eq!(ids, ["yes", SHEPHERD_CHOICE, "no", "discuss"]);
+        assert_eq!(choices[1].key, "s");
+        assert_eq!(
+            choices[1].label.contains("the plan asks for this"),
+            requested
+        );
+    }
 }
 
 /// Turning shepherd mode off takes effect at the next step boundary: the

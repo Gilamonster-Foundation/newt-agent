@@ -176,19 +176,26 @@ fn ask_offers_the_answer_and_only_that_answer_starts_members() {
     ));
 }
 
-/// The plan's own request only changes which answer a bare Enter selects.
+/// `ask` is the default setting, so what a bare Enter does is never the
+/// model's choice: a plan that asked for members is offered the same answers
+/// in the same order, and a blank or plain yes still implements here.
 #[test]
-fn a_plans_request_leads_with_the_shepherd_answer_under_ask() {
-    let states = ConversationModeStates::default();
-    let mut gate = Gate::answering("n");
-    approve(
-        &mut gate,
-        &states,
-        PlanEntry::IntakeInferred,
-        false,
-        at(AtApproval::Offer, true),
-    );
-    assert_eq!(gate.offered, [SHEPHERD_CHOICE, "yes", "no", "discuss"]);
+fn a_plans_request_never_makes_a_blank_answer_start_members() {
+    for answer in ["", "yes"] {
+        let states = ConversationModeStates::default();
+        states.plan.set_plan_mode(true).unwrap();
+        let mut gate = Gate::answering(answer);
+        let effects = approve(
+            &mut gate,
+            &states,
+            PlanEntry::IntakeInferred,
+            false,
+            at(AtApproval::Offer, true),
+        );
+        assert_eq!(gate.offered, ["yes", SHEPHERD_CHOICE, "no", "discuss"]);
+        assert!(effects.shepherd.is_none(), "answer {answer:?}");
+        assert!(!states.plan.is_plan_mode(), "answer {answer:?}");
+    }
 }
 
 /// An automatic approval never turns `ask` into members; under `on` it does,
