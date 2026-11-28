@@ -83,6 +83,9 @@ pub(crate) struct MountedEditor {
 impl MountedEditor {
     /// #3334: replace the sub-agent snapshot. A list with no members cannot
     /// hold the keys, so they return to the prompt.
+    // Driven by the cockpit, which is Unix-only (see `mod cockpit`). Kept
+    // compiled everywhere so the editor's own tests run on every platform.
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn set_agents(&mut self, agents: crate::agent_list::AgentList) {
         if agents.is_empty() {
             self.agent_focus = None;
@@ -92,6 +95,7 @@ impl MountedEditor {
 
     /// #3334: give the keys to the sub-agent list, or take them back when it
     /// has them. `false` when there is no list to give them to.
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn toggle_agent_focus(&mut self) -> bool {
         self.agent_focus = match self.agent_focus {
             None if !self.agents.is_empty() => Some(crate::agent_list::Focus::default()),
