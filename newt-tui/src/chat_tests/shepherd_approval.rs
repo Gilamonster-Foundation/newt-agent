@@ -259,6 +259,31 @@ fn a_shepherd_return_is_a_plan_turn_and_never_an_implementing_one() {
         &lexicon,
     );
     assert_eq!(intake.disposition(), PromptDisposition::Plan);
+    assert_eq!(intake.manifest().pending_decision_count(), 0);
+
+    // The real text of a stopped run names two things the planner may do. A
+    // live run showed that sentence to the operator as a decision to lock.
+    let stopped = format!(
+        "{} Your plan was approved, and separate coder and reviewer agents carried it out \
+         until one step stopped. Do not change files. Read what you need, then do one of two \
+         things: revise the remaining steps with update_plan, or tell the operator what has \
+         to be decided.",
+        newt_core::agentic::PLAN_APPROVAL_PREFIX
+    );
+    assert_eq!(
+        newt_core::agentic::PromptIntake::analyze_with(&stopped, &lexicon).disposition(),
+        PromptDisposition::Ask,
+        "control: read as an operator prompt, this text asks for a decision"
+    );
+    let intake = intake_for_accepted_prompt(
+        &origin,
+        &stopped,
+        None,
+        &RecordedDispositions::default(),
+        &lexicon,
+    );
+    assert_eq!(intake.disposition(), PromptDisposition::Plan);
+    assert_eq!(intake.manifest().pending_decision_count(), 0);
     // Control: the same words as the ordinary approval seed are an Act turn.
     assert_eq!(
         plan_approval_intake(&text, &lexicon).disposition(),
