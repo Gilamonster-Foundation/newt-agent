@@ -183,6 +183,9 @@ impl State {
                 crate::git_staging::validate_pr_url(url)
                     .map(|url| format!("PR creation observed: {url}"))
             }
+            Some(outcome @ crate::git_staging::Outcome::PrMerged(_)) => {
+                Some(format!("PR merge observed: {outcome}"))
+            }
             _ => None,
         };
         if let Some(fact) = fact {

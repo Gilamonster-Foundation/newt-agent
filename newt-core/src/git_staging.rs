@@ -1548,9 +1548,47 @@ pub enum Outcome {
     PrCreated {
         url: String,
     },
+    PrMerged(MergeReceipt),
     Failed {
         category: FailureCategory,
     },
+}
+
+/// Structured evidence from a successful, head-pinned squash mutation.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct MergeReceipt {
+    url: String,
+    head: String,
+    oid: String,
+}
+
+impl MergeReceipt {
+    #[cfg(any(feature = "confine", test))]
+    pub(crate) fn validate(url: String, head: &str, oid: &str) -> Option<Self> {
+        let url = validate_pr_url(&url)?;
+        if !is_hex_oid(head) || !is_hex_oid(oid) || oid.bytes().all(|byte| byte == b'0') {
+            return None;
+        }
+        Some(Self {
+            url,
+            head: head.into(),
+            oid: oid.into(),
+        })
+    }
+
+    pub(crate) fn url(&self) -> &str {
+        &self.url
+    }
+
+    pub(crate) fn oid(&self) -> &str {
+        &self.oid
+    }
+}
+
+impl content_addressable::ContentAddressable for MergeReceipt {
+    fn canonical_form(&self) -> Result<Vec<u8>, content_addressable::ContentError> {
+        content_addressable::canonical::to_canonical_dagcbor(self)
+    }
 }
 
 #[path = "git_staging/failure.rs"]
@@ -1570,6 +1608,11 @@ impl std::fmt::Display for Outcome {
                 write!(f, "pushed {oid} → github.com/{owner}/{name}:{branch}")
             }
             Self::PrCreated { url } => write!(f, "pr_created {url}"),
+            Self::PrMerged(receipt) => {
+                use content_addressable::ContentAddressable;
+                let id = receipt.content_id().map_err(|_| std::fmt::Error)?;
+                write!(f, "pr_merged {} at {} ({id})", receipt.url(), receipt.oid())
+            }
             Self::Failed { category } => {
                 write!(f, "failed({category})")?;
                 category.write_guidance(f)

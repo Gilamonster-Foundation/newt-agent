@@ -756,6 +756,7 @@ pub struct VerificationLedger {
     claim_directories: Vec<std::path::PathBuf>,
     /// #2741: governed creation URL locators, retained only for this turn.
     created_prs: Vec<String>,
+    merged_prs: Vec<crate::git_staging::MergeReceipt>,
     /// Observed remote and branch destinations in this turn.
     pushed_branches: Vec<claim_facts::pushes::PushObservation>,
     /// The instruction checks are detected against, so only a check's own pass
@@ -782,6 +783,7 @@ impl VerificationLedger {
             checks: None,
             claim_directories: Vec::new(),
             created_prs: Vec::new(),
+            merged_prs: Vec::new(),
             pushed_branches: Vec::new(),
         }
     }

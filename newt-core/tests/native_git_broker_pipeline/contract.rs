@@ -5,6 +5,8 @@
 mod chat;
 #[path = "contract_diagnostics.rs"]
 mod diagnostics;
+#[path = "pr_merge.rs"]
+mod pr_merge;
 #[path = "pre_push.rs"]
 mod pre_push;
 #[path = "contract_removal.rs"]
@@ -270,7 +272,7 @@ esac
         assert!(operator.asked.is_empty(), "{command}: {:?}", operator.asked);
         println!("{command}: {expected}; prompts: none");
     }
-    for command in ["gh auth status", "gh pr merge 7"] {
+    for command in ["gh auth status", "gh api user"] {
         let out = dispatch_with_operator(&session, &main, &caveats, command, &mut operator).await;
         let refusal = out
             .lines()
@@ -280,7 +282,8 @@ esac
                 "`gh pr create`",
                 "task worktree as cwd",
                 "`gh pr checks <n>`",
-                "`gh pr view <n>`"
+                "`gh pr view <n>`",
+                "`gh pr merge <n>`"
             ]
             .iter()
             .all(|hint| line.contains(hint))),
@@ -296,6 +299,7 @@ esac
             refusal.unwrap()
         );
     }
+    pr_merge::run(home, &main, &task, &caveats, &session).await;
 }
 
 fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf, Caveats) {
@@ -364,6 +368,21 @@ impl PermissionGate for Operator {
 
     fn ask_question(&mut self, _: &str) -> newt_policy::HumanQuestionOutcome {
         newt_policy::HumanQuestionOutcome::Unavailable
+    }
+
+    fn ask_choice(
+        &mut self,
+        question: &str,
+        options: &[newt_policy::permissions::ChoiceSpec],
+    ) -> newt_policy::HumanQuestionOutcome {
+        assert_eq!(
+            options.iter().map(|option| option.id).collect::<Vec<_>>(),
+            ["deny", "allow_once"]
+        );
+        self.asked.push(question.into());
+        newt_policy::HumanQuestionOutcome::Answer(
+            if self.allow { "allow_once" } else { "deny" }.into(),
+        )
     }
 }
 

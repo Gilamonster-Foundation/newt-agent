@@ -113,6 +113,31 @@ async fn dispatch(
     )
     .await
 }
+/// #3377: a merge attempt must reach the merge broker, not the fallback
+/// shell or the generic unsupported-gh refusal.
+#[tokio::test]
+async fn gh_merge_without_session_receipt_or_with_flags_never_spawns() {
+    for (cmd, reason) in [
+        ("gh pr merge 7", "no mergeable PR receipt from this task"),
+        (
+            "gh pr merge 7 --admin",
+            "expected standalone gh pr merge <number>",
+        ),
+        (
+            "gh pr view 7; gh pr merge 7",
+            "expected standalone gh pr merge <number>",
+        ),
+    ] {
+        let probe = Probe::default();
+        let mut gate = Gate::default();
+        let result = dispatch(cmd, &granted(), &probe, &mut gate).await;
+        assert_eq!(probe.confined.load(Ordering::SeqCst), 0, "{cmd}: {result}");
+        assert_eq!(probe.host.load(Ordering::SeqCst), 0, "{cmd}: {result}");
+        assert!(result.contains(reason), "{cmd}: {result}");
+        assert!(gate.0.is_empty());
+    }
+}
+
 fn granted() -> crate::Caveats {
     crate::Caveats {
         net: crate::Scope::only(["github.com".into(), "api.github.com".into()]),
@@ -346,12 +371,10 @@ fn gh_read_unlisted_verbs_are_not_brokered() {
 async fn unbrokered_gh_refuses_before_dispatch() {
     for command in [
         "gh auth status",
-        "gh pr merge 7",
         "gh api user",
         "'/tools/gh.exe' alias list",
         "true; find . -exec gh pr merge 7 {} +",
         "echo $(gh auth status)",
-        "gh pr view 7; gh pr merge 7",
     ] {
         let probe = Probe::default();
         let mut gate = Gate::default();
@@ -362,6 +385,7 @@ async fn unbrokered_gh_refuses_before_dispatch() {
             "task worktree as cwd",
             "`gh pr checks <n>`",
             "`gh pr view <n>`",
+            "`gh pr merge <n>`",
         ] {
             assert!(out.contains(hint), "{command}: {out}");
         }

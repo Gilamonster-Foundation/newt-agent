@@ -25,7 +25,8 @@ fn route(
         && (super::git_words::needs_commit_broker(source)
             || super::git_words::commit_in_an_uninspectable_source(source)
             || super::git_words::needs_push_broker(source)
-            || super::git_words::needs_pr_create_broker(source))
+            || super::git_words::needs_pr_create_broker(source)
+            || super::git_words::needs_pr_merge_broker(source))
     {
         notice.call_once(|| presentation.preview(BYPASS_NOTICE, 0));
     }
@@ -58,6 +59,7 @@ mod tests {
             "git commit -m fix",
             "git push -u origin HEAD",
             "gh pr create --title fix --body fix",
+            "gh pr merge 7",
             "git.exe commit -m fix",
             "git.exe push origin HEAD",
             "gh.exe pr create --title fix",

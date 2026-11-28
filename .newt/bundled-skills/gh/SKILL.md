@@ -20,9 +20,14 @@ The read broker also supports `pr list`, `pr status`, `pr diff`, and
 `issue view/list/status`, with limited flags. To check draft status, use
 `gh pr view <n> --json isDraft` without `--jq`.
 
-`gh auth status`, `gh pr merge`, and other operations outside these brokers
-are not available to the session. Report the PR and check results and ask the
-operator to merge when ready. Do not try to bypass confinement.
+To request a squash merge from that task worktree, run standalone
+`gh pr merge <n>` with the numeric PR number and no flags. This only works for
+an open, non-draft PR this session opened after pushing the unchanged head,
+with all checks successful and a clean, mergeable state. The operator must
+approve each merge. If the base branch uses a merge queue, leave it to the operator.
+
+`gh auth status` and operations outside these brokers are not available to the
+session. Do not try to bypass confinement.
 
 ## Common operations in the operator's own shell
 
