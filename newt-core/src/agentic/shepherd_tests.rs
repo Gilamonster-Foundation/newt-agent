@@ -685,6 +685,7 @@ async fn a_run_updates_the_ledger_and_hands_main_one_bounded_turn() {
     let text = return_turn(&plan, &run);
     assert!(text.starts_with(crate::agentic::PLAN_APPROVAL_PREFIX));
     assert!(text.contains("Do not change files"));
+    assert!(text.contains("Reply to the operator now"));
     assert!(text.contains("step-1: Extract a.rs ✓ LANDED on branch"));
     assert!(text.chars().count() <= RETURN_TURN_CAP);
 }
@@ -711,6 +712,7 @@ async fn a_stopped_run_leaves_the_rest_open_and_tells_main_why() {
     assert_eq!(after.steps[1].status, StepStatus::Todo);
     let text = return_turn(&plan, &run);
     assert!(text.contains("revise the remaining steps with update_plan"));
+    assert!(text.contains("Do not change files"));
     assert!(text.contains("stopped:"));
     assert!(text.contains("The module does not exist."));
     assert!(text.contains("not started: step-2"));
