@@ -170,6 +170,21 @@ pub async fn run_plan_shepherded(
     if let Some(attempts) = tui.shepherd_attempts {
         runner = runner.with_attempts(attempts);
     }
+    // The operator handed this command a plan file and asked for it to be
+    // executed: the acceptance commands written in that file are theirs to
+    // have run, as `--locked-verify` is. They are shown before anything runs.
+    let checks: std::collections::BTreeMap<String, String> = plan
+        .subtasks
+        .iter()
+        .filter_map(|subtask| Some((subtask.id.clone(), subtask.verify.clone()?)))
+        .collect();
+    if !checks.is_empty() {
+        println!("acceptance commands this run executes, confined and without network:");
+        for (step, command) in &checks {
+            println!("  {step}: {command:?}");
+        }
+        runner = runner.with_approved_checks(checks);
+    }
     // A plain terminal's interrupt is the signal itself: it reaches every
     // member process, so there is no flag to relay.
     let never = std::sync::atomic::AtomicBool::new(false);

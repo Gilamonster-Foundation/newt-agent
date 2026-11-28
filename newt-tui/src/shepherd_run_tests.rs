@@ -47,6 +47,8 @@ impl MemberHost for Host {
             end: Some(newt_core::TurnEndReason::Completed),
             tokens_in: 1_200,
             tokens_out: 300,
+            tool_calls: 3,
+            write_calls: 1,
             reply: "VERDICT: complete".to_string(),
             error: None,
         }
