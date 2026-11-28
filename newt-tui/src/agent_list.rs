@@ -14,7 +14,7 @@
 
 use std::time::Duration;
 
-use newt_core::agentic::roster::{MemberRow, MemberState};
+use newt_core::agentic::roster::{fmt_tokens, MemberRow, MemberState};
 use newt_core::tty::{fit_line, str_width};
 
 /// Below this terminal height the list is one summary line.
@@ -47,26 +47,6 @@ pub(crate) fn list_rows(members: usize, term_h: u16) -> u16 {
     }
 }
 
-/// The glyph a member's state shows, in the list and in committed lines.
-pub(crate) fn state_glyph(state: MemberState) -> &'static str {
-    match state {
-        MemberState::Running => "○",
-        MemberState::Waiting => "◆",
-        MemberState::Done => "✓",
-        MemberState::Failed => "✗",
-        MemberState::Stopped => "■",
-    }
-}
-
-/// `940`, `116.2k`, `1.3M`: a token count in the width a row can spare.
-pub(crate) fn fmt_tokens(tokens: u64) -> String {
-    match tokens {
-        0..=999 => tokens.to_string(),
-        1_000..=999_949 => format!("{:.1}k", tokens as f64 / 1_000.0),
-        _ => format!("{:.1}M", tokens as f64 / 1_000_000.0),
-    }
-}
-
 /// The one-line form: `3 agents · 1 running`, plus `1 waiting` when a member
 /// needs the operator, since that is the fact a collapsed list must not hide.
 pub(crate) fn summary(list: &AgentList) -> String {
@@ -94,7 +74,7 @@ pub(crate) fn member_line(row: &MemberRow, selected: bool, now: Duration, width:
     let head = format!(
         "{} {} {role}",
         if selected { "❯" } else { " " },
-        state_glyph(row.state)
+        row.state.glyph()
     );
     let activity = match (row.state.is_live(), row.outcome.is_empty()) {
         (false, false) => format!("{} · {}", row.outcome, row.activity),

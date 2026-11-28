@@ -866,6 +866,12 @@ pub enum Command {
         /// with `--one-shot`.
         #[arg(long = "locked-verify")]
         locked_verify: Option<String>,
+        /// Give each leaf of a plan FILE to a coder and a reviewer member
+        /// (shepherd mode, #3370) in place of a crew. Each member is a fresh
+        /// `newt headless` process in the leaf's own worktree; one line is
+        /// printed when a member starts and one when it ends.
+        #[arg(long, default_value_t = false, conflicts_with_all = ["goal", "locked_verify"])]
+        shepherd: bool,
     },
     /// Health-check local backends + provider plugins.
     Doctor {
@@ -1959,6 +1965,7 @@ pub async fn dispatch(mut cli: Cli) -> anyhow::Result<()> {
             one_shot,
             max_leaves,
             locked_verify,
+            shepherd,
         } => {
             let code = if let Some(goal) = goal {
                 if one_shot {
@@ -1978,6 +1985,7 @@ pub async fn dispatch(mut cli: Cli) -> anyhow::Result<()> {
                     execute: execute || one_shot,
                     one_shot,
                     max_leaves,
+                    shepherd,
                 })
                 .await?
             } else {
@@ -2444,6 +2452,31 @@ mod tests {
         assert!(!newt_core::agentic::builtin_tool_names()
             .iter()
             .any(|name| name.contains("sign_toolchains") || name.contains("sign-toolchains")));
+    }
+
+    /// #3370: `--shepherd` selects members for a plan FILE. It has nothing to
+    /// author and no crew gate to lock, so it refuses both.
+    #[test]
+    fn plan_shepherd_applies_to_a_plan_file_only() {
+        let cli = Cli::try_parse_from(["newt", "plan", "p.toml", "--execute", "--shepherd"])
+            .expect("a plan file may be shepherded");
+        assert!(matches!(
+            cli.command,
+            Some(Command::Plan { shepherd: true, .. })
+        ));
+        for refused in [
+            &["newt", "plan", "--goal", "g", "--shepherd"][..],
+            &[
+                "newt",
+                "plan",
+                "p.toml",
+                "--shepherd",
+                "--locked-verify",
+                "true",
+            ][..],
+        ] {
+            assert!(Cli::try_parse_from(refused).is_err(), "{refused:?}");
+        }
     }
 
     /// #3371: admission is an operator command with no unattended form, and

@@ -500,6 +500,9 @@ pub struct PlanArgs {
     /// Refuse to execute a plan with more leaves than this without an explicit
     /// raise — each leaf is an autonomous crew with no per-leaf human review.
     pub max_leaves: usize,
+    /// `--shepherd` (#3370): give each leaf to a coder and a reviewer member
+    /// in place of a crew.
+    pub shepherd: bool,
 }
 
 /// A one-screen preview of a plan: goal, subtask count, and the **leaves** (the
@@ -674,7 +677,20 @@ pub async fn run_plan_cli(args: PlanArgs) -> anyhow::Result<i32> {
     }
     // Run-log lands in a SIBLING artifact — never modify the authored source.
     let log_path = args.file.with_extension("run.toml");
-    execute_plan(&mut plan, args.dir, args.max_leaves, Some(log_path), None).await
+    execute_plan(
+        &mut plan,
+        args.dir,
+        args.max_leaves,
+        Some(log_path),
+        if args.shepherd {
+            Via::Shepherd
+        } else {
+            Via::Crew {
+                locked_verify: None,
+            }
+        },
+    )
+    .await
 }
 
 /// `--one-shot`'s tacit approval, made real: grant every subtask the filesystem
@@ -754,6 +770,17 @@ fn unresolved_symbol(error: &str) -> Option<String> {
     None
 }
 
+/// What carries out each leaf of an executed plan.
+pub enum Via {
+    /// A crew per leaf (the default).
+    Crew {
+        /// The operator's locked behavioral gate, if any.
+        locked_verify: Option<String>,
+    },
+    /// A coder and a reviewer member per leaf (#3370).
+    Shepherd,
+}
+
 /// Execute a parsed/authored plan autonomously: enforce the `--max-leaves`
 /// autonomy bound, then drive `run_plan` via a `LocalCrewRunner`
 /// (`Presence::Prompt` — the human's `--execute`/`--one-shot` gesture). Prints
@@ -764,7 +791,7 @@ pub async fn execute_plan(
     dir: Option<PathBuf>,
     max_leaves: usize,
     log_path: Option<PathBuf>,
-    locked_verify: Option<String>,
+    via: Via,
 ) -> anyhow::Result<i32> {
     // B3: refuse a structurally-doomed plan BEFORE spending crew runs on it — a
     // dep on a non-existent subtask, an empty-instruction leaf, or no
@@ -791,7 +818,11 @@ pub async fn execute_plan(
         .map_err(|e| anyhow::anyhow!("config: {e}"))?;
     let dir = dir.unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
     println!(
-        "executing {leaf_count} leaf/leaves autonomously (one crew each; per-leaf verify gates each)…"
+        "executing {leaf_count} leaf/leaves autonomously ({})…",
+        match via {
+            Via::Crew { .. } => "one crew each; per-leaf verify gates each",
+            Via::Shepherd => "a coder and a reviewer member each",
+        }
     );
     // Honest, non-top session caveats (mirrors `newt crew`): fs_write=All — the
     // real boundary is the per-leaf worktree + the apply-path guard
@@ -800,11 +831,21 @@ pub async fn execute_plan(
     // `--execute`/`--one-shot` gesture is modelled as `Presence::Prompt` (the
     // BOOT attest ceremony is #472).
     let caveats = newt_acp_worker::worker_session_caveats(None);
-    let reground = DefGroundReground { dir: dir.clone() };
-    let runner =
-        crate::crew_runner::LocalCrewRunner::new(cfg, dir, newt_core::agentic::Presence::Prompt)
+    let run = match via {
+        Via::Crew { locked_verify } => {
+            let reground = DefGroundReground { dir: dir.clone() };
+            let runner = crate::crew_runner::LocalCrewRunner::new(
+                cfg,
+                dir,
+                newt_core::agentic::Presence::Prompt,
+            )
             .with_locked_verify(locked_verify);
-    let run = newt_core::agentic::run_plan_with_reground(plan, &caveats, &runner, &reground).await;
+            newt_core::agentic::run_plan_with_reground(plan, &caveats, &runner, &reground).await
+        }
+        Via::Shepherd => {
+            crate::shepherd_host::run_plan_shepherded(plan, &caveats, &cfg, dir).await?
+        }
+    };
     for id in &run.dispatched {
         if let Some(s) = plan.subtask(id) {
             println!("  [{:?}] {}", s.status, id);
@@ -1469,7 +1510,7 @@ pub async fn one_shot_goal_cli(
         dir,
         max_leaves,
         Some(PathBuf::from("plan.run.toml")),
-        locked_verify,
+        Via::Crew { locked_verify },
     )
     .await
 }

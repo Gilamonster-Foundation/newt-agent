@@ -141,6 +141,50 @@ impl WorktreeHost {
     }
 }
 
+/// Run `plan` through shepherd members from a plain terminal: what
+/// `newt plan <file> --execute --shepherd` does. Each member start and end
+/// is one printed line; the run's trials are appended to the operator's
+/// trial file.
+pub async fn run_plan_shepherded(
+    plan: &mut newt_core::plan::Plan,
+    caveats: &newt_core::Caveats,
+    cfg: &newt_core::Config,
+    dir: PathBuf,
+) -> anyhow::Result<newt_core::agentic::PlanRun> {
+    use newt_core::agentic::roster::Roster;
+    use newt_core::agentic::shepherd::{persist, run_members, trials_path, Roles, ShepherdRunner};
+    let tui = cfg.tui.clone().unwrap_or_default();
+    let host = WorktreeHost::new(dir, None)?.with_default_check(tui.shepherd_check);
+    let roster = Roster::monotonic();
+    let (roles, problems) = Roles::of_operator();
+    for problem in problems {
+        eprintln!("shepherd role {problem}");
+    }
+    let mut runner = ShepherdRunner::new(
+        std::sync::Arc::new(host),
+        roles,
+        std::sync::Arc::clone(&roster),
+        // `--execute` is the operator's gesture, as it is for a crew.
+        newt_core::agentic::Presence::Prompt,
+    );
+    if let Some(attempts) = tui.shepherd_attempts {
+        runner = runner.with_attempts(attempts);
+    }
+    // A plain terminal's interrupt is the signal itself: it reaches every
+    // member process, so there is no flag to relay.
+    let never = std::sync::atomic::AtomicBool::new(false);
+    let run = run_members(plan, caveats, &runner, &roster, &never, &mut |line| {
+        println!("  {line}");
+    })
+    .await;
+    if let Some(path) = trials_path() {
+        if let Err(error) = persist(&runner.trials().0, &path) {
+            eprintln!("shepherd: the run's trials were not saved: {error}");
+        }
+    }
+    Ok(run)
+}
+
 /// The three files one member run exchanges with its host. They live in the
 /// repository's self-ignored scratch, outside every worktree, so they never
 /// appear in a step's diff. Removed when the run is over.

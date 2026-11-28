@@ -21,6 +21,8 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   attempt is recorded as a chained trial in `shepherd-trials.jsonl`. A member
   is a `newt headless` process on a new hidden member lane whose authority is
   met with the session's and the role's.
+- `newt plan <file> --execute --shepherd` runs a plan file the same way from a
+  plain terminal: a coder and a reviewer member per leaf in place of a crew.
 - `update_plan` accepts an optional `verify` command per step and an optional
   `shepherd` request for the whole plan. The request only decides which answer
   leads the approval question under `ask`.

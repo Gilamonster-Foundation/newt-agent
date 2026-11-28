@@ -185,21 +185,6 @@ fn a_selected_member_that_leaves_the_list_selects_main() {
     assert_eq!(focus.selected(&one), 0);
 }
 
-#[test]
-fn token_counts_stay_short() {
-    for (tokens, text) in [
-        (0, "0"),
-        (940, "940"),
-        (1_000, "1.0k"),
-        (116_200, "116.2k"),
-        (999_949, "999.9k"),
-        (999_950, "1.0M"),
-        (1_300_000, "1.3M"),
-    ] {
-        assert_eq!(fmt_tokens(tokens), text);
-    }
-}
-
 fn member() -> impl Strategy<Value = (String, String, Option<MemberState>, u64)> {
     (
         "[a-z]{1,12}",

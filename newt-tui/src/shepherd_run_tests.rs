@@ -4,8 +4,9 @@ use newt_core::agentic::roster::Member;
 use newt_core::agentic::shepherd::{CheckRun, MemberEnd, Seat};
 use newt_core::agentic::{SessionStepLedger, Step, StepStatus};
 use newt_core::PlanSnapshot;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::Duration;
 
 fn roster() -> Arc<Roster> {
     let ticks = Arc::new(AtomicU64::new(0));

@@ -3738,7 +3738,7 @@ fn session_body(
             // The surface treats the run as a turn: Esc and Ctrl-C trip
             // `run_cancel`, which the run relays to every member as a stop.
             surface.turn_started(run_cancel.clone());
-            let (roles, problems) = crate::shepherd_run::session_roles();
+            let (roles, problems) = newt_core::agentic::shepherd::Roles::of_operator();
             for problem in problems {
                 print_newt(&format!("shepherd role {problem}"), color, verbose);
             }

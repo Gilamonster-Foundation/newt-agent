@@ -148,6 +148,21 @@ fn every_start_and_end_is_reported_once_even_after_its_row_is_gone() {
     assert_eq!(ends, [MemberState::Failed]);
 }
 
+#[test]
+fn token_counts_stay_short() {
+    for (tokens, text) in [
+        (0, "0"),
+        (940, "940"),
+        (1_000, "1.0k"),
+        (116_200, "116.2k"),
+        (999_949, "999.9k"),
+        (999_950, "1.0M"),
+        (1_300_000, "1.3M"),
+    ] {
+        assert_eq!(fmt_tokens(tokens), text);
+    }
+}
+
 #[derive(Debug, Clone)]
 enum Op {
     Start,
