@@ -139,6 +139,15 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 
 ### Fixed
 
+- The confined crew build lane could not compile anything on macOS: its
+  shared target directory was granted for writing only, and was created by the
+  fenced child through a sibling the fence does not cover, so `cargo` exited
+  101 with `Operation not permitted`. The lane now creates the directory first
+  and may read it. Build temp files go inside it instead of into the step's
+  worktree, where they entered the step's diff.
+- A shepherded step's landing commit has a subject of at most 72 characters,
+  with the full task as the body; a member's start line is bounded the same
+  way.
 - Cargo no longer rebuilds `newt-core`, and every workspace crate that depends on
   it, on each invocation when nothing changed. Its build script watched a file that
   exists only in a packaged crate, and Cargo treats a missing watched path as
