@@ -357,6 +357,16 @@ impl Member {
         });
     }
 
+    /// The model the member ran on, as the member itself reported it. A row
+    /// starts with the model its seat was configured for, if any; what ran
+    /// is the better fact once it is known.
+    pub fn set_model(&self, model: &str) {
+        if !model.is_empty() {
+            self.roster
+                .update(self.id, |entry| entry.row.model = Some(model.to_string()));
+        }
+    }
+
     /// Set the member's cumulative token count.
     pub fn set_tokens(&self, tokens: u64) {
         self.roster

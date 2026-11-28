@@ -110,6 +110,10 @@ pub(crate) enum Field {
     Index,
     /// `[tui] shepherd` (#3370): who implements an approved plan.
     Shepherd,
+    /// `[tui] shepherd_coder` / `shepherd_reviewer`: the backend and model
+    /// each seat runs on.
+    ShepherdCoder,
+    ShepherdReviewer,
     Detail,
     Posture,
     Rounds,
@@ -143,6 +147,8 @@ impl Field {
         Self::Compaction,
         Self::Index,
         Self::Shepherd,
+        Self::ShepherdCoder,
+        Self::ShepherdReviewer,
         Self::Detail,
         Self::Posture,
         Self::Rounds,
@@ -173,6 +179,8 @@ impl Field {
             Self::Compaction => "compaction",
             Self::Index => "index",
             Self::Shepherd => "shepherd",
+            Self::ShepherdCoder => "shepherd-coder",
+            Self::ShepherdReviewer => "shepherd-reviewer",
             Self::Detail => "detail",
             Self::Posture => "posture",
             Self::Rounds => "rounds",
@@ -201,6 +209,8 @@ impl Field {
             Self::Compaction => "automatic-compaction trigger",
             Self::Index => "repository navigator index",
             Self::Shepherd => "shepherd mode",
+            Self::ShepherdCoder => "shepherd coder backend and model",
+            Self::ShepherdReviewer => "shepherd reviewer backend and model",
             Self::Detail => "tool-output detail rows",
             Self::Posture => "permission posture",
             Self::Rounds => "tool-call round limit",
@@ -354,10 +364,19 @@ impl Field {
                 ("off", "never walk the workspace; navigation uses the regex floor"),
             ]),
             Self::Shepherd => owned(&[
-                ("off", "the planner implements its own plan (default)"),
-                ("ask", "plan approval offers to hand the steps to coder and reviewer members"),
+                ("off", "the planner implements its own plan"),
+                (
+                    "ask",
+                    "plan approval offers to hand the steps to coder and reviewer members (default)",
+                ),
                 ("on", "every approved plan of more than one step goes to members"),
             ]),
+            // Either axis or both. `reset` returns the seat to `[tui]`, and
+            // from there to the session's own backend and model.
+            Self::ShepherdCoder | Self::ShepherdReviewer => ValueSpace::Text {
+                release: "reset",
+                placeholder: "backend=<name> model=<id> | reset",
+            },
             Self::Prompt => ValueSpace::Text {
                 release: "reset",
                 placeholder: "\"[$TIME] ❯ \"",
@@ -507,6 +526,19 @@ impl Field {
                 .unwrap_or_default();
                 newt_core::config::shepherd_setting(&cfg).to_string()
             }
+            // The seat's session override, else `[tui]`'s entry. `session`
+            // means neither names anything: the seat then runs what its role
+            // file's front-matter names, and failing that what the session
+            // runs. Role files are not read here.
+            Self::ShepherdCoder | Self::ShepherdReviewer => {
+                let cfg = crate::migration_notices::read(|report| {
+                    newt_core::Config::resolve_unpublished(report)
+                })
+                .unwrap_or_default();
+                let seat = self.shepherd_seat().expect("a seat field");
+                newt_core::config::seat_model(&cfg, seat, &newt_core::config::SeatModel::default())
+                    .map_or_else(|problem| problem, |model| model.to_string())
+            }
             // Takes effect at the next warm-up (`/new`).
             Self::Index => {
                 let cfg = crate::migration_notices::read(|report| {
@@ -587,6 +619,15 @@ impl Field {
     /// The alias arms are not politeness — each one was accepted by the verb
     /// this field absorbed, and absorbing a command must not silently drop an
     /// affordance operators already type.
+    /// The shepherd seat this field tunes, for the two fields that tune one.
+    fn shepherd_seat(self) -> Option<newt_core::config::ShepherdSeat> {
+        match self {
+            Self::ShepherdCoder => Some(newt_core::config::ShepherdSeat::Coder),
+            Self::ShepherdReviewer => Some(newt_core::config::ShepherdSeat::Reviewer),
+            _ => None,
+        }
+    }
+
     pub(crate) fn accepts(self, value: &str) -> Option<String> {
         let want = value.trim().to_lowercase();
         // **The mode aliases live on the enum**, which already owns
@@ -1118,6 +1159,24 @@ fn apply(field: Field, value: &str) -> Result<String, String> {
         }
         Field::Shepherd => {
             newt_core::process_env::set_var(newt_core::config::SHEPHERD_ENV, value);
+        }
+        // Refused here, by name, when it does not parse or names a backend
+        // the config does not define: a seat that could not start must not
+        // be reported as set.
+        Field::ShepherdCoder | Field::ShepherdReviewer => {
+            let seat = field.shepherd_seat().expect("a seat field");
+            if value == "reset" {
+                newt_core::process_env::remove_var(seat.env());
+            } else {
+                let cfg = crate::migration_notices::read(|report| {
+                    newt_core::Config::resolve_unpublished(report)
+                })
+                .unwrap_or_default();
+                let model = newt_core::config::SeatModel::parse(value)
+                    .and_then(|model| model.check(&cfg).map(|()| model))
+                    .map_err(|problem| format!("/settings {}: {problem}", field.name()))?;
+                newt_core::process_env::set_var(seat.env(), &model.to_string());
+            }
         }
         Field::Prompt => {
             if value == "reset" {
@@ -2135,6 +2194,41 @@ mod tests {
         assert!(!newt_core::config::context_index_enabled(
             &newt_core::Config::default()
         ));
+    }
+
+    /// #3370: each shepherd seat's backend and model is a session setting.
+    /// A value that could not start a member is refused by name and leaves
+    /// the seat as it was, so a seat is never reported as set to something
+    /// it would not run on.
+    #[test]
+    fn a_shepherd_seat_takes_a_backend_and_model_and_refuses_what_cannot_start() {
+        let _guard = settings_guard();
+        let env = newt_core::config::ShepherdSeat::Reviewer.env();
+        newt_core::process_env::remove_var(env);
+
+        assert_eq!(
+            apply(Field::ShepherdReviewer, "model=big-reviewer"),
+            Ok("shepherd reviewer backend and model: model=big-reviewer".to_string())
+        );
+        assert_eq!(std::env::var(env).as_deref(), Ok("model=big-reviewer"));
+
+        for refused in ["big-reviewer", "model=", "backend=no-such-backend-3370"] {
+            let problem = apply(Field::ShepherdReviewer, refused).unwrap_err();
+            assert!(
+                problem.starts_with("/settings shepherd-reviewer:"),
+                "{refused}: {problem}"
+            );
+            assert_eq!(
+                std::env::var(env).as_deref(),
+                Ok("model=big-reviewer"),
+                "{refused} left the seat as it was"
+            );
+        }
+
+        // The two seats are separate settings.
+        assert!(std::env::var(newt_core::config::ShepherdSeat::Coder.env()).is_err());
+        apply(Field::ShepherdReviewer, "reset").unwrap();
+        assert!(std::env::var(env).is_err());
     }
 
     /// The field's vocabulary is the enum's, and only the enum's.

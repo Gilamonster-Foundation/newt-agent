@@ -3738,12 +3738,27 @@ fn session_body(
         // is already full before reading even starts.
         // #3370: run the members of an approved plan here, in place of reading
         // input. The run leaves the planner exactly one bounded turn.
-        if let (Some(start), Some(host)) = (pending_shepherd.take(), shepherd_host.as_ref()) {
+        // A seat that cannot start (it names a backend the config does not
+        // define) starts no members at all. Approval checks the same thing
+        // before offering, so this is the setting having changed since.
+        let seated = pending_shepherd
+            .as_ref()
+            .map(|_| newt_core::agentic::shepherd::Roles::seated(&cfg));
+        if let Some(Err(problem)) = &seated {
+            print_newt(
+                &format!("{problem} — the plan was not handed to members; fix the setting and approve the plan again."),
+                color,
+                verbose,
+            );
+            pending_shepherd = None;
+        }
+        if let (Some(start), Some(host), Some(Ok((roles, problems)))) =
+            (pending_shepherd.take(), shepherd_host.as_ref(), seated)
+        {
             let run_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             // The surface treats the run as a turn: Esc and Ctrl-C trip
             // `run_cancel`, which the run relays to every member as a stop.
             surface.turn_started(run_cancel.clone());
-            let (roles, problems) = newt_core::agentic::shepherd::Roles::of_operator();
             for problem in problems {
                 print_newt(&format!("shepherd role {problem}"), color, verbose);
             }
@@ -10300,7 +10315,7 @@ fn session_body(
                                             turn_disposition,
                                             active_operating_mode,
                                         );
-                                        let shepherd_at = ShepherdAt {
+                                        let mut shepherd_at = ShepherdAt {
                                             at: if shepherd_host.is_some() {
                                                 newt_core::config::shepherd_setting(&cfg)
                                                     .at_approval(
@@ -10314,6 +10329,26 @@ fn session_body(
                                             },
                                             requested: ledger_now.shepherd,
                                         };
+                                        // Members are offered only when both
+                                        // seats can start. The operator is
+                                        // told why they are not, before the
+                                        // question, and the plain approval
+                                        // stays available.
+                                        if shepherd_at.at
+                                            != newt_core::config::AtApproval::Implement
+                                        {
+                                            if let Err(problem) =
+                                                newt_core::agentic::shepherd::Roles::seated(&cfg)
+                                            {
+                                                print_newt(
+                                                    &format!("{problem} — members are not offered for this plan."),
+                                                    color,
+                                                    verbose,
+                                                );
+                                                shepherd_at.at =
+                                                    newt_core::config::AtApproval::Implement;
+                                            }
+                                        }
                                         // The operator is about to approve these
                                         // commands as well as the steps, so they
                                         // are shown, quoted, whatever else was.

@@ -42,12 +42,22 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 - Shepherd roles are role profiles: `personas/shepherd-coder.md` and
   `personas/shepherd-reviewer.md`, each replaceable by a file of the same name
   in the operator's personas directory, with its own `model` or `backend`.
+- **A backend and model per shepherd seat** (#3370).
+  `/settings shepherd-coder` and `/settings shepherd-reviewer` take
+  `backend=<name>`, `model=<id>` or both (`reset` releases the seat), and
+  `[tui] shepherd_coder` / `shepherd_reviewer` hold the durable form. A seat
+  that names nothing runs on the session's backend and model. A seat on its
+  own backend uses that backend's model unless it names one. A backend the
+  config does not define is refused when set, and members are not offered
+  while a seat names one. Each trial already records the model every member
+  ran on, so pairings can be compared on your own work.
 - **Sub-agent list under the prompt** (#3334), on the rich surface: `main` and
-  one row per sub-agent, with a harness-written activity line, elapsed time and
-  tokens. `prefix a` gives the list the keys (Enter shows what a sub-agent was
+  one row per sub-agent, with the model it runs on, a harness-written activity
+  line, elapsed time and tokens. Down from the prompt's last row, or
+  `prefix a`, gives the list the keys (Enter shows what a sub-agent was
   asked, its tool calls and its closing message, read-only; `x` stops it, `X`
-  stops all, Esc returns), and `prefix k` stops all
-  from the prompt. The list is absent with no sub-agents and is one line on a
+  stops all, Up from `main` or Esc returns), and `prefix k` stops all
+  from the prompt. While sub-agents exist the prompt's hint names the key. The list is absent with no sub-agents and is one line on a
   short terminal. A plain or piped surface gets one committed line when a
   sub-agent starts and one when it ends.
 - **Guided toolchain admission** (#3371). `newt toolchain check` lists the
@@ -130,6 +140,11 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 
 ### Fixed
 
+- A shepherd member ran the backend's configured model instead of the model
+  the session had switched to with `/model`: a member is a fresh headless
+  process, which does not read that choice. The session's model is now passed
+  to it. Found in a live run where the planner and its coder were two models
+  by accident.
 - The confined crew build lane could not compile anything on macOS: its
   shared target directory was granted for writing only, and was created by the
   fenced child through a sibling the fence does not cover, so `cargo` exited
