@@ -139,10 +139,10 @@ async fn a_run_completes_the_ledger_and_hands_the_planner_one_bounded_turn() {
         .all(|step| step.status == StepStatus::Done));
     // Each member is announced once when it starts and once when it ends:
     // all a plain or piped surface ever shows of it.
-    let starts = said.iter().filter(|l| l.starts_with("▸ ")).count();
+    let starts = said.iter().filter(|l| l.contains(" started: ")).count();
     let ends = said.iter().filter(|l| l.contains(" ended: ")).count();
     assert_eq!((starts, ends), (4, 4), "{said:#?}");
-    assert!(said.iter().any(|l| l == "▸ coder started: Extract a.rs"));
+    assert!(said.iter().any(|l| l == "coder started: Extract a.rs"));
     assert!(
         said.iter()
             .any(|l| l.starts_with("✓ reviewer ended: complete")

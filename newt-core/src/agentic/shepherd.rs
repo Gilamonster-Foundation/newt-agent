@@ -161,12 +161,15 @@ pub fn return_turn(plan: &Plan, run: &super::PlanRun) -> String {
         "{} {}\n",
         super::PLAN_APPROVAL_PREFIX,
         if run.complete {
-            "Members carried out every step of the approved plan and committed each one. \
-             Do not change files. Tell the operator in a few sentences what landed and where."
+            "Your plan was approved, and separate coder and reviewer agents have finished \
+             every step. The harness committed each one. Reply to the operator now, in two \
+             or three sentences, saying what was done and which branch holds it. Do not \
+             change files; you do not need any tool for this."
         } else {
-            "Members carried out the approved plan until a step stopped. Do not change files. \
-             Read what you need, then either revise the remaining steps with update_plan or \
-             tell the operator what has to be decided."
+            "Your plan was approved, and separate coder and reviewer agents carried it out \
+             until one step stopped. Do not change files. Read what you need, then do one \
+             of two things: revise the remaining steps with update_plan, or tell the \
+             operator what has to be decided."
         }
     );
     for subtask in plan

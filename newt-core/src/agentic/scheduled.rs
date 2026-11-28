@@ -344,7 +344,10 @@ fn same_plan(a: &PlanSnapshot, b: &PlanSnapshot) -> bool {
 /// `plan_reseat_pointer`'s multi-step threshold.)
 #[must_use]
 pub fn fresh_multi_step_plan(before: &PlanSnapshot, after: &PlanSnapshot) -> bool {
-    if after.len() < 2 {
+    // A plan nobody touched this turn was not set this turn. Without this, a
+    // finished plan read as "the previous one had finished" against itself
+    // and asked for approval again on every later planning turn (#3370).
+    if after.len() < 2 || before == after {
         return false;
     }
     if before.len() < 2 {
@@ -854,6 +857,11 @@ mod tests {
             fresh_multi_step_plan(&finished, &next_task),
             "after completion, the next plan asks"
         );
+        assert!(
+            !fresh_multi_step_plan(&finished, &finished),
+            "a finished plan nobody touched does not ask again"
+        );
+        assert!(!fresh_multi_step_plan(&two, &two), "nor does an open one");
         assert!(
             fresh_multi_step_plan(&ticked, &next_task),
             "an unrelated plan mid-flight asks"

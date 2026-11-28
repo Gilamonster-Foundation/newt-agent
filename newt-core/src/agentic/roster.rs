@@ -104,7 +104,7 @@ impl RosterEvent {
     #[must_use]
     pub fn line(&self, now: Duration) -> String {
         match self {
-            Self::Started(row) => format!("▸ {} started: {}", row.role, row.activity),
+            Self::Started(row) => format!("{} started: {}", row.role, row.activity),
             Self::Ended(row) => format!(
                 "{} {} {}: {} · {} · {} tokens",
                 row.state.glyph(),
