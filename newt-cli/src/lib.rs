@@ -34,6 +34,7 @@ mod new_project;
 mod ocap_cmd;
 mod providers_cmd;
 mod providers_import;
+pub mod shepherd_host;
 mod skills;
 // W0 (#1511): the pure emitter-side declaration of the observability
 // contract (`contract_version: "1"`) `newt headless` appends to `--events`.
@@ -710,6 +711,14 @@ pub struct HeadlessPromptArgs {
     /// `headless` is the bare `Workspace root:` message, kept for evals (#2933).
     #[arg(long, value_name = "NAME")]
     prompt_preset: Option<String>,
+    /// Shepherd member lane (#3370): meet this run's authority with the
+    /// caveats in FILE (JSON). Meet-only, so it can narrow and never widen.
+    #[arg(long, value_name = "FILE", hide = true)]
+    member_caveats: Option<PathBuf>,
+    /// Shepherd member lane (#3370): report each tool call on stderr as it
+    /// starts, and end the trace with one `member_end` record.
+    #[arg(long, hide = true)]
+    member: bool,
 }
 
 #[derive(Subcommand, Debug)]
@@ -2046,6 +2055,8 @@ pub async fn dispatch(mut cli: Cli) -> anyhow::Result<()> {
                 dump_request: prompt.dump_request,
                 system_prompt_file: prompt.system_prompt_file,
                 prompt_preset: prompt.prompt_preset,
+                member_caveats: prompt.member_caveats,
+                member: prompt.member,
                 launch,
             })
             .await?;

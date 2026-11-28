@@ -77,8 +77,13 @@ fn is_safe_worktree_path(path: &str) -> bool {
 /// cache; crew is an operator-run build context), its reads are the calibrated
 /// toolchain/cache set (not `~/.ssh` etc.), its **network is denied** so nothing
 /// exfiltrates (#9), and it **fails closed** off the kernel fence (#10). Returns
-/// `(success, combined stdout+stderr)` or an `Err` describing the refusal.
-fn run_confined_build(worktree: &Path, base: &Path, cmd: &str) -> Result<(bool, String), String> {
+/// `(success, exit code, combined stdout+stderr)` or an `Err` describing the
+/// refusal.
+pub(crate) fn run_confined_build(
+    worktree: &Path,
+    base: &Path,
+    cmd: &str,
+) -> Result<(bool, Option<i32>, String), String> {
     use newt_core::confined_exec::{
         build_tool_caveats_with_writes, ConstrainedExecutor, ExecOrigin, ExecRequest, NetGrant,
     };
@@ -128,6 +133,7 @@ fn run_confined_build(worktree: &Path, base: &Path, cmd: &str) -> Result<(bool, 
     match ConstrainedExecutor::run(&req) {
         Ok(out) => Ok((
             out.success,
+            out.code,
             format!(
                 "{}{}",
                 String::from_utf8_lossy(&out.stdout),
@@ -259,8 +265,8 @@ impl WorktreeWorkspace {
         // Each is repo-configured, so it runs CONFINED (P4, see `run_confined_build`).
         for cmd in crew_normalize_commands(&self.worktree) {
             match run_confined_build(&self.worktree, &self.base, &cmd) {
-                Ok((true, _)) => {}
-                Ok((false, _)) => eprintln!(
+                Ok((true, ..)) => {}
+                Ok((false, ..)) => eprintln!(
                     "  crew normalize (`{cmd}`) failed — committing unformatted; the gate may flag it"
                 ),
                 Err(e) => eprintln!(
@@ -432,7 +438,7 @@ impl Workspace for WorktreeWorkspace {
         // kernel fence. `CARGO_TARGET_DIR` is a per-RUN shared target under the
         // crew root so the sequential leaves build incrementally (#697).
         match run_confined_build(&self.worktree, &self.base, &self.test_cmd) {
-            Ok((ok, out)) => (ok, out),
+            Ok((ok, _, out)) => (ok, out),
             Err(e) => (false, format!("failed to run `{}`: {e}", self.test_cmd)),
         }
     }
