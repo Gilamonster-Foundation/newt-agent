@@ -20,6 +20,33 @@ fn facts() -> Value {
     }}}})
 }
 
+pub(super) async fn fixture_refusal((number, head, clean): MergeFixture) -> &'static str {
+    let mut facts = facts();
+    let pr = &mut facts["data"]["repository"]["pullRequest"];
+    pr["number"] = number.into();
+    pr["headRefOid"] = head.into();
+    pr["commits"]["nodes"][0]["commit"]["oid"] = head.into();
+    if !clean {
+        pr["mergeStateStatus"] = "BLOCKED".into();
+    }
+    let bytes = serde_json::to_vec(&facts).unwrap();
+    perform(
+        Pull {
+            owner: "fixture",
+            name: "repo",
+            number,
+            head,
+        },
+        async |argv| {
+            assert!(argv.iter().any(|arg| arg == &format!("query={PREFLIGHT}")));
+            Ok(bytes.clone())
+        },
+        |_| false,
+    )
+    .await
+    .unwrap_err()
+}
+
 fn mutation_result() -> Value {
     json!({"data":{"mergePullRequest":{"pullRequest":{
         "id":"PR_fixture","state":"MERGED","mergeCommit":{"oid":MERGED}

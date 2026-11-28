@@ -73,7 +73,7 @@ mod governed_command;
 mod grep_tool;
 mod live_output;
 #[cfg(feature = "confine")]
-mod native_git;
+pub(super) mod native_git;
 pub(crate) mod output_budget;
 mod publication;
 mod read_history;
@@ -3963,6 +3963,7 @@ async fn execute_authorized_tool(
         workspace_change: _,
         report_capture,
         governed_pr,
+        governed_publication,
         command_directory,
         routed_to: routed_to_slot,
         pending_rerun,
@@ -4870,7 +4871,17 @@ async fn execute_authorized_tool(
             // `cwd` arg — it's the more specific, in-command intent).
             let command_cwd = resolve_exec_cwd(workspace, args["cwd"].as_str());
             let run_cwd = resolve_exec_cwd(&command_cwd, cd_path.as_deref());
-            let check_cwd = || shell::existing_exec_cwd(std::path::Path::new(&run_cwd));
+            let check_cwd = || {
+                #[cfg(all(test, feature = "confine"))]
+                if governed_git && (
+                    git_words::needs_push_broker(cmd) && native_git::PUSH_FIXTURE.try_with(|_| ()).is_ok()
+                    || git_words::needs_pr_merge_broker(cmd) && native_git::gh_merge::MERGE_FIXTURE.try_with(|_| ()).is_ok()
+                )
+                {
+                    return Ok(std::path::PathBuf::from(&run_cwd));
+                }
+                shell::existing_exec_cwd(std::path::Path::new(&run_cwd))
+            };
             #[cfg(test)]
             let cwd_result = command_probe.map_or_else(check_cwd, |_| Ok(std::path::PathBuf::from(&run_cwd)));
             #[cfg(not(test))]
@@ -4904,9 +4915,13 @@ async fn execute_authorized_tool(
                 let cwd = std::path::Path::new(&run_cwd);
                 let workspace = std::path::Path::new(workspace);
                 if git_words::needs_pr_merge_broker(cmd) {
-                    return host_return(native_git::gh_merge::execute(
+                    let (text, outcome, refusal) = native_git::gh_merge::execute(
                         cmd, workspace, cwd, caveats, &mut permission_gate, worktree_session, governed_pr,
-                    ).await);
+                    ).await;
+                    if let Some(slot) = governed_publication {
+                        let _ = slot.set(refusal);
+                    }
+                    return host_return(executed((text, outcome)));
                 }
                 if crate::shell_inspect::inspect_shell(cmd).is_ok_and(|inspection| {
                     native_git::gh_read::has_unsupported_gh(&inspection)
@@ -4916,7 +4931,7 @@ async fn execute_authorized_tool(
                 if git_words::needs_push_broker(cmd) {
                     let local = std::sync::OnceLock::new();
                     let result = native_git::execute_governed_push(
-                        cmd, cwd, caveats, &mut permission_gate, Some(&local),
+                        cmd, cwd, caveats, &mut permission_gate, Some(&local), governed_publication,
                         shell::build_wall(args.get("timeout_secs").and_then(serde_json::Value::as_u64), command_budget),
                     ).await;
                     if let Some(outcome) = local.into_inner() {
@@ -4927,7 +4942,10 @@ async fn execute_authorized_tool(
                             let _ = slot.set(outcome);
                         }
                     }
-                    return host_return(result);
+                    if let Some(slot) = governed_publication {
+                        slot.get_or_init(|| None);
+                    }
+                    return host_return(executed(result));
                 }
                 if git_words::needs_pr_create_broker(cmd) {
                     return host_return(native_git::execute_session_pr_create(
@@ -4977,7 +4995,7 @@ async fn execute_authorized_tool(
             // prompt. Those commands take the shell route below unbrokered, and nothing
             // records a publication in `governed_pr`.
             #[cfg(not(feature = "confine"))]
-            let _ = governed_pr;
+            let _ = (governed_pr, governed_publication);
             #[cfg(not(feature = "confine"))]
             let network_read: Option<newt_policy::caveats::Caveats> = None;
             let caveats = network_read.as_ref().unwrap_or(caveats);

@@ -1347,20 +1347,27 @@ macro_rules! no_progress_gate {
             NoProgress::Steer(text) => {
                 $messages.push(serde_json::json!({ "role": "user", "content": text }));
             }
-            NoProgress::Stop => {
-                let notice = finalize_final_text(FinalReply::harness($runtime.no_progress_notice($disposition)), $workspace, $read, $evidence, $disclosure, $claims, $verification);
-                if let Some($h) = $smart {
-                    $record;
-                    $h.outcome(crate::TurnEndReason::NoProgress, &notice)?;
-                }
-                if let Some(slot) = &mut $end_reason {
-                    **slot = Some(crate::TurnEndReason::NoProgress);
-                }
-                observability::observe_harness_reply(&mut $solve_obs);
-                return Ok((notice, false, $usage, $halluc));
-            }
+            NoProgress::Stop => no_progress_gate!(@stop
+                crate::TurnEndReason::NoProgress, $runtime.no_progress_notice($disposition),
+                $end_reason, $solve_obs, $usage, $halluc, $smart,
+                ($workspace, $read, $evidence, $disclosure, $claims, $verification), |$h| $record
+            ),
         }
     };
+    (@stop $reason:expr, $notice:expr, $end_reason:expr, $solve_obs:expr, $usage:expr, $halluc:expr,
+        $smart:expr, ($workspace:expr, $read:expr, $evidence:expr, $disclosure:expr, $claims:expr, $verification:expr), |$h:ident| $record:expr
+    ) => {{
+        let notice = finalize_final_text(FinalReply::harness($notice), $workspace, $read, $evidence, $disclosure, $claims, $verification);
+        if let Some($h) = $smart {
+            $record;
+            $h.outcome($reason, &notice)?;
+        }
+        if let Some(slot) = &mut $end_reason {
+            **slot = Some($reason);
+        }
+        observability::observe_harness_reply(&mut $solve_obs);
+        return Ok((notice, false, $usage, $halluc));
+    }};
 }
 
 pub async fn chat_complete(
@@ -3632,6 +3639,7 @@ pub async fn chat_complete_with_prompt_and_artifacts(
             let retry_authorized = std::sync::OnceLock::new();
             let routed_to = std::sync::OnceLock::new();
             let governed_pr = std::sync::OnceLock::new();
+            let governed_publication = std::sync::OnceLock::new();
             let report_capture = std::sync::Mutex::new(observed_report::Capture::default());
             let command_directory = std::sync::OnceLock::new();
             let attribution_epoch =
@@ -3738,6 +3746,7 @@ pub async fn chat_complete_with_prompt_and_artifacts(
                         workspace_change: Some(&workspace_change),
                         retry_authorized: Some(&retry_authorized),
                         governed_pr: Some(&governed_pr),
+                        governed_publication: Some(&governed_publication),
                         report_capture: Some(&report_capture),
                         command_directory: Some(&command_directory),
                         routed_to: Some(&routed_to),
@@ -3768,8 +3777,8 @@ pub async fn chat_complete_with_prompt_and_artifacts(
             run_command_denial_observed |= run_command_result_is_denial(name, ok, &result);
             capability_evidence.record(name, ok, execution.get().copied());
             let (before_change, after_change) = workspace_change.get().copied().unzip();
-            round_modified_workspace |=
-                workflow_runtime.record_workspace_change(before_change, after_change);
+            let changed = workflow_runtime.record_workspace_change(before_change, after_change);
+            round_modified_workspace |= ok && changed;
             round_progress |= workflow_runtime.record_observation(
                 name,
                 &args,
@@ -3851,6 +3860,17 @@ pub async fn chat_complete_with_prompt_and_artifacts(
                 }),
                 invocation.as_ref(),
             )?;
+            if let Some((reason, notice)) =
+                repeat_calls.record_publication(&args, governed_publication.into_inner())
+            {
+                dismiss_completed_spill(&completed_spill_renderer);
+                no_progress_gate!(@stop
+                    reason, notice,
+                    end_reason, solve_obs, accumulated_usage, hallucination_count, smart_harness,
+                    (workspace, &caveats.fs_read, &capability_evidence, disclosure, &turn_claims, &verification),
+                    |harness| harness.record_messages(&messages)?
+                );
+            }
         }
         for message in tool_warnings {
             smart_harness::push_tool_message(
@@ -4089,15 +4109,69 @@ impl ReadScope<'_> {
     }
 }
 
+/// Turn-local evidence from a governed broker, not tool-result text.
+#[derive(PartialEq, Eq)]
+pub(crate) struct PublicationRefusal {
+    id: content_addressable::ContentId,
+    operation: &'static str,
+    reason: &'static str,
+    end: crate::TurnEndReason,
+}
+
+#[cfg(feature = "confine")]
+impl PublicationRefusal {
+    fn new(
+        operation: &'static str,
+        target: impl serde::Serialize,
+        reason: &'static str,
+        end: crate::TurnEndReason,
+    ) -> Option<Self> {
+        let bytes =
+            content_addressable::canonical::to_canonical_dagcbor(&(operation, target, reason))
+                .ok()?;
+        Some(Self {
+            id: content_addressable::ContentId::from_canonical_bytes(&bytes),
+            operation,
+            reason,
+            end,
+        })
+    }
+}
+
 #[derive(Default)]
 struct RepeatCallGuard {
     /// `(name + canonical args)` → the prior outcome that should steer an exact repeat.
     repeat_memos: std::collections::HashMap<String, RepeatMemo>,
     /// `name` → how many times it has failed this run (any args).
     fails_by_tool: std::collections::HashMap<String, usize>,
+    publication_refusal: Option<PublicationRefusal>,
 }
 
 impl RepeatCallGuard {
+    fn record_publication(
+        &mut self,
+        args: &serde_json::Value,
+        publication: Option<Option<PublicationRefusal>>,
+    ) -> Option<(crate::TurnEndReason, String)> {
+        let refusal = publication?;
+        // Exact arguments cannot prove that the publication pins the same revision.
+        self.repeat_memos.remove(&Self::key("run_command", args));
+        let previous = std::mem::replace(&mut self.publication_refusal, refusal);
+        let current = self.publication_refusal.as_ref()?;
+        // Like the exact-call guard, intervene on the second occurrence. Other
+        // tools do not reset this evidence; a different publication outcome does.
+        (previous.as_ref() == Some(current)).then(|| {
+            (
+                current.end,
+                format!(
+                "Stopped: governed `{}` was refused twice for the same target and revision: {}. \
+                 Resolve the refusal before retrying.",
+                current.operation, current.reason,
+            ),
+            )
+        })
+    }
+
     fn permit_authorized_retry(
         &mut self,
         name: &str,
@@ -4597,15 +4671,28 @@ impl WorkflowRuntimeState {
                 "update_plan" | "state_set" | "state_clear" | "render_report"
             )
             || tools::is_context_remaining_call(name)
-            || (!ok && workflow_error_fingerprint(result).is_none())
         {
             return false;
         }
-        let error = (!ok).then(|| workflow_error_fingerprint(result)).flatten();
-        self.observed_results
-            .insert(content_addressable::RawContentId::from_content(
-                error.as_deref().unwrap_or(result).as_bytes(),
-            ))
+        let raw = content_addressable::RawContentId::from_content(result.as_bytes());
+        let diagnostic = (!ok || result.contains("error"))
+            .then(|| workflow_error_fingerprint(result))
+            .flatten()
+            .map(|error| content_addressable::RawContentId::from_content(error.as_bytes()));
+        if ok {
+            // Reading a previously observed diagnostic is not new evidence.
+            return !diagnostic.is_some_and(|id| self.observed_results.contains(&id))
+                && self.observed_results.insert(raw);
+        }
+        let fresh = diagnostic.is_some_and(|id| self.observed_results.insert(id));
+        self.observed_results.insert(raw);
+        if matches!(name, "run_command" | "lifecycle" | "build_exec") {
+            // A fresh failure can help diagnose the problem, but only the
+            // short brake treats that as evidence, not the round allowance.
+            self.round_progressed |= fresh;
+            return false;
+        }
+        fresh
     }
 
     /// Operator steering was delivered this round. A human steer is new
@@ -8978,6 +9065,7 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
             let retry_authorized = std::sync::OnceLock::new();
             let routed_to = std::sync::OnceLock::new();
             let governed_pr = std::sync::OnceLock::new();
+            let governed_publication = std::sync::OnceLock::new();
             let report_capture = std::sync::Mutex::new(observed_report::Capture::default());
             let command_directory = std::sync::OnceLock::new();
             let attribution_epoch =
@@ -9072,6 +9160,7 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                         workspace_change: Some(&workspace_change),
                         retry_authorized: Some(&retry_authorized),
                         governed_pr: Some(&governed_pr),
+                        governed_publication: Some(&governed_publication),
                         report_capture: Some(&report_capture),
                         command_directory: Some(&command_directory),
                         routed_to: Some(&routed_to),
@@ -9110,8 +9199,8 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
             run_command_denial_observed |= run_command_result_is_denial(name, ok, &result);
             capability_evidence.record(name, ok, execution.get().copied());
             let (before_change, after_change) = workspace_change.get().copied().unzip();
-            round_modified_workspace |=
-                workflow_runtime.record_workspace_change(before_change, after_change);
+            let changed = workflow_runtime.record_workspace_change(before_change, after_change);
+            round_modified_workspace |= ok && changed;
             round_progress |= workflow_runtime.record_observation(
                 name,
                 &args,
@@ -9192,6 +9281,17 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                 }),
                 invocation.as_ref(),
             )?;
+            if let Some((reason, notice)) =
+                repeat_calls.record_publication(&args, governed_publication.into_inner())
+            {
+                dismiss_completed_spill(&completed_spill_renderer);
+                no_progress_gate!(@stop
+                    reason, notice,
+                    end_reason, solve_obs, accumulated_usage, hallucination_count, smart_harness,
+                    (workspace, &caveats.fs_read, &capability_evidence, disclosure, &turn_claims, &verification),
+                    |harness| harness.record_messages(&messages)?
+                );
+            }
         }
         for message in tool_warnings {
             smart_harness::push_tool_message(
@@ -11811,6 +11911,7 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
             let retry_authorized = std::sync::OnceLock::new();
             let routed_to = std::sync::OnceLock::new();
             let governed_pr = std::sync::OnceLock::new();
+            let governed_publication = std::sync::OnceLock::new();
             let report_capture = std::sync::Mutex::new(observed_report::Capture::default());
             let command_directory = std::sync::OnceLock::new();
             let attribution_epoch =
@@ -11899,6 +12000,7 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                         workspace_change: Some(&workspace_change),
                         retry_authorized: Some(&retry_authorized),
                         governed_pr: Some(&governed_pr),
+                        governed_publication: Some(&governed_publication),
                         report_capture: Some(&report_capture),
                         command_directory: Some(&command_directory),
                         routed_to: Some(&routed_to),
@@ -11934,8 +12036,8 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
             run_command_denial_observed |= run_command_result_is_denial(name, ok, &result);
             capability_evidence.record(name, ok, execution.get().copied());
             let (before_change, after_change) = workspace_change.get().copied().unzip();
-            round_modified_workspace |=
-                workflow_runtime.record_workspace_change(before_change, after_change);
+            let changed = workflow_runtime.record_workspace_change(before_change, after_change);
+            round_modified_workspace |= ok && changed;
             round_progress |= workflow_runtime.record_observation(
                 name,
                 &args,
@@ -12019,6 +12121,17 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                 }),
                 invocation.as_ref(),
             )?;
+            if let Some((reason, notice)) =
+                repeat_calls.record_publication(&args, governed_publication.into_inner())
+            {
+                dismiss_completed_spill(&completed_spill_renderer);
+                no_progress_gate!(@stop
+                    reason, notice,
+                    end_reason, solve_obs, accumulated_usage, hallucination_count, smart_harness,
+                    (workspace, &caveats.fs_read, &capability_evidence, disclosure, &turn_claims, &verification),
+                    |harness| harness.record_messages(&messages)?
+                );
+            }
         }
         for message in tool_warnings {
             smart_harness::push_tool_message(
@@ -13796,6 +13909,7 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
             let retry_authorized = std::sync::OnceLock::new();
             let routed_to = std::sync::OnceLock::new();
             let governed_pr = std::sync::OnceLock::new();
+            let governed_publication = std::sync::OnceLock::new();
             let report_capture = std::sync::Mutex::new(observed_report::Capture::default());
             let command_directory = std::sync::OnceLock::new();
             let attribution_epoch =
@@ -13904,6 +14018,7 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
                         workspace_change: Some(&workspace_change),
                         retry_authorized: Some(&retry_authorized),
                         governed_pr: Some(&governed_pr),
+                        governed_publication: Some(&governed_publication),
                         report_capture: Some(&report_capture),
                         command_directory: Some(&command_directory),
                         routed_to: Some(&routed_to),
@@ -13937,8 +14052,8 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
             let ok = tools::tool_ok(&result, execution.get().copied());
             round_succeeded |= ok;
             let (before_change, after_change) = workspace_change.get().copied().unzip();
-            round_modified_workspace |=
-                workflow_runtime.record_workspace_change(before_change, after_change);
+            let changed = workflow_runtime.record_workspace_change(before_change, after_change);
+            round_modified_workspace |= ok && changed;
             round_progress |= workflow_runtime.record_observation(
                 name,
                 &args,
@@ -14021,6 +14136,17 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
                 }),
                 invocation.as_ref(),
             )?;
+            if let Some((reason, notice)) =
+                repeat_calls.record_publication(&args, governed_publication.into_inner())
+            {
+                dismiss_completed_spill(&completed_spill_renderer);
+                no_progress_gate!(@stop
+                    reason, notice,
+                    end_reason, solve_obs, accumulated_usage, hallucination_count, smart_harness,
+                    (workspace, &caveats.fs_read, &capability_evidence, disclosure, &turn_claims, &verification),
+                    |harness| harness.record_responses_messages(instructions.as_deref(), &input)?
+                );
+            }
         }
         for message in tool_warnings {
             smart_harness::push_tool_message(

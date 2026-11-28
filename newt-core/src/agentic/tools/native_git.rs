@@ -5,7 +5,7 @@
 pub(super) mod fetch;
 #[cfg(unix)]
 mod gh_http;
-pub(super) mod gh_merge;
+pub(in crate::agentic) mod gh_merge;
 pub(super) mod gh_read;
 mod push_failure;
 use push_failure::classify_failure;
@@ -376,19 +376,42 @@ pub(super) async fn execute_governed_push(
     caveats: &Caveats,
     gate: &mut Option<&mut dyn PermissionGate>,
     observed: Option<&std::sync::OnceLock<crate::git_staging::Outcome>>,
+    refusal: Option<&std::sync::OnceLock<Option<crate::agentic::PublicationRefusal>>>,
     wall: std::time::Duration,
-) -> String {
+) -> (String, crate::ExecOutcome) {
+    use crate::ExecOutcome::{Denied, Failed, Passed, Unavailable};
+
+    #[cfg(test)]
+    if let Ok((oid, branch, timed_out)) = PUSH_FIXTURE.try_with(|calls| {
+        calls
+            .borrow_mut()
+            .next()
+            .expect("unexpected push in fixture")
+    }) {
+        let command = GovernedCommand::parse(source).unwrap();
+        let hook = Ok(
+            serde_json::json!({"exit_code":1, "timed_out":timed_out, "stderr":format!("fixture check failed for {source}")}),
+        );
+        let error = after_pre_push(hook, || panic!("refused hook staged")).unwrap_err();
+        return pre_push_refused(
+            &command,
+            false,
+            ("owner", "repo", branch, oid),
+            refusal,
+            error,
+        );
+    }
     if let Err(unavailable) = broker_available(caveats) {
-        return format!("{unavailable}. {PUSH_RETRY}");
+        return (format!("{unavailable}. {PUSH_RETRY}"), Unavailable);
     }
     let command = match GovernedCommand::parse(source) {
         Ok(command) => command,
-        Err(reason) => return format!("refused: {reason}. {PUSH_RETRY}"),
+        Err(reason) => return (format!("refused: {reason}. {PUSH_RETRY}"), Denied),
     };
     // These parser errors contain only harness-authored text, never config or
     // child diagnostics. Do not collapse an actionable syntax error into F6.
     if let Err(reason) = parse_governed_push(&command.argv) {
-        return format!("{reason}. {PUSH_RETRY}");
+        return (format!("{reason}. {PUSH_RETRY}"), Denied);
     }
     // The read roots are bound ONCE, before planning, and the same held
     // handles serve planning reads and the confined copy's admission.
@@ -400,19 +423,98 @@ pub(super) async fn execute_governed_push(
     })();
     let (held, plan) = match planned {
         Ok(planned) => planned,
-        Err(error) => return render_governed_result(&command, Err(error), PUSH_RETRY),
+        Err(error) => {
+            return (
+                render_governed_result(&command, Err(error), PUSH_RETRY),
+                Denied,
+            )
+        }
     };
+    let target = (
+        plan.owner.as_str(),
+        plan.name.as_str(),
+        plan.branch.as_str(),
+        plan.oid.as_str(),
+    );
     let result = match after_pre_push(
         run_pre_push(&plan, cwd, caveats, gate, &held, wall).await,
         || run_staged_push(&plan, caveats, &held),
     ) {
         Ok(result) => result,
-        Err(reason) => return command.render(reason, false),
+        Err(error) => return pre_push_refused(&command, plan.dry_run, target, refusal, error),
     };
     if let (Some(slot), Ok(outcome)) = (observed, &result) {
         let _ = slot.set(outcome.clone());
     }
-    render_governed_result(&command, result, PUSH_RETRY)
+    let outcome = match &result {
+        Err(error) => {
+            if let Some(reason) = error.safe_reason {
+                record_push_refusal(refusal, plan.dry_run, target, reason);
+            }
+            Denied
+        }
+        Ok(crate::git_staging::Outcome::Failed { .. }) => Failed,
+        Ok(_) => Passed,
+    };
+    (
+        render_governed_result(&command, result, PUSH_RETRY),
+        outcome,
+    )
+}
+
+fn pre_push_refused(
+    command: &GovernedCommand,
+    dry_run: bool,
+    target: (&str, &str, &str, &str),
+    refusal: Option<&std::sync::OnceLock<Option<crate::agentic::PublicationRefusal>>>,
+    (message, outcome): (String, crate::ExecOutcome),
+) -> (String, crate::ExecOutcome) {
+    let reason = match outcome {
+        crate::ExecOutcome::TimedOut => {
+            "pre-push hook refused: configured command deadline expired"
+        }
+        crate::ExecOutcome::Denied => "pre-push hook refused: confined execution denied",
+        crate::ExecOutcome::Unavailable => "pre-push hook refused: hook execution unavailable",
+        _ => "pre-push hook refused",
+    };
+    record_push_refusal(refusal, dry_run, target, reason);
+    (command.render(message, false), outcome)
+}
+
+fn record_push_refusal(
+    slot: Option<&std::sync::OnceLock<Option<crate::agentic::PublicationRefusal>>>,
+    dry_run: bool,
+    (owner, repo, branch, oid): (&str, &str, &str, &str),
+    reason: &'static str,
+) {
+    if let Some(slot) = slot {
+        let operation = if dry_run {
+            "git push --dry-run"
+        } else {
+            "git push"
+        };
+        // The verified plan pins the commit and remote ref. Neither the
+        // model's argv nor untrusted hook output proves refusal identity.
+        let _ = slot.set(crate::agentic::PublicationRefusal::new(
+            operation,
+            (
+                owner.to_ascii_lowercase(),
+                repo.to_ascii_lowercase(),
+                branch,
+                oid,
+            ),
+            reason,
+            crate::TurnEndReason::RepeatedPushRefusal,
+        ));
+    }
+}
+
+#[cfg(test)]
+type PushFixture = std::cell::RefCell<std::vec::IntoIter<(&'static str, &'static str, bool)>>;
+
+#[cfg(test)]
+tokio::task_local! {
+    pub(in crate::agentic) static PUSH_FIXTURE: PushFixture;
 }
 
 async fn run_pre_push(
@@ -466,10 +568,10 @@ async fn run_pre_push(
 fn after_pre_push<T>(
     hook: agent_bridle::ToolResult<serde_json::Value>,
     stage: impl FnOnce() -> T,
-) -> Result<T, String> {
+) -> Result<T, (String, crate::ExecOutcome)> {
     use super::shell::{envelope_outcome, shell_envelope_output};
 
-    let (status, output) = match hook {
+    let (status, output, outcome) = match hook {
         Ok(envelope) => {
             let outcome = envelope_outcome(&envelope);
             if outcome == crate::ExecOutcome::Passed {
@@ -481,17 +583,27 @@ fn after_pre_push<T>(
                 _ => "",
             };
             let output = shell_envelope_output(&envelope, usize::MAX, false, false, None, None);
-            (status, output)
+            (status, output, outcome)
         }
-        Err(error) => ("", error.to_string()),
+        Err(error) => {
+            let outcome = if matches!(error, agent_bridle::ToolError::Denied { .. }) {
+                crate::ExecOutcome::Denied
+            } else {
+                crate::ExecOutcome::Unavailable
+            };
+            ("", error.to_string(), outcome)
+        }
     };
     // #3295: bound bytes as well as lines before exempting this diagnostic
     // from folding; a single long hook line must not flood the transcript.
     let tail =
         super::OutputTrim::Tail(6).apply(crate::agentic::tail_on_char_boundary(&output, 2_048), "");
-    Err(format!(
-        "{}{status}\n{tail}",
-        crate::agentic::display::PRE_PUSH_REFUSAL
+    Err((
+        format!(
+            "{}{status}\n{tail}",
+            crate::agentic::display::PRE_PUSH_REFUSAL
+        ),
+        outcome,
     ))
 }
 
@@ -1489,7 +1601,8 @@ mod tests {
                  native Git helper refused: original pre-push hook refused\n"
             )
             .into();
-            let output = after_pre_push(Ok(hook), || panic!("refused hook staged")).unwrap_err();
+            let (output, _) =
+                after_pre_push(Ok(hook), || panic!("refused hook staged")).unwrap_err();
             assert!(output.contains(diagnostic), "model diagnostic: {output}");
             for summary in [false, true] {
                 let mut display =
@@ -1505,7 +1618,7 @@ mod tests {
     #[test]
     fn pre_push_3295_refusal_is_bounded_and_names_stage() {
         for progress in ["old progress\n".repeat(1_000), "界".repeat(10_000)] {
-            let output = after_pre_push(
+            let (output, _) = after_pre_push(
                 Ok(serde_json::json!({
                     "exit_code": 1,
                     "stdout": format!("{progress}\nlast check\n"),
@@ -1543,7 +1656,7 @@ mod tests {
             let result = after_pre_push(hook, || panic!("refused hook reached staging"));
             assert!(result.is_err());
         }
-        let refused = after_pre_push(
+        let (refused, _) = after_pre_push(
             Ok(serde_json::json!({
                 "exit_code": 1, "stdout": "format failed", "stderr": "hook diagnostic"
             })),
@@ -2787,8 +2900,10 @@ mod governed_push_tests {
                 caveats,
                 gate,
                 observed,
+                None,
                 std::time::Duration::from_secs(crate::RunCommandBudget::DEFAULT_SECS),
             ))
+            .0
     }
 
     /// A write root nothing in these fixtures lives under, so every trust

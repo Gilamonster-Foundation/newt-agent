@@ -631,8 +631,9 @@ pub struct TuiConfig {
     pub max_tool_rounds: usize,
 
     /// Rounds granted at each progress-backed renewal of `max_tool_rounds`.
-    /// Default: 5. Each renewal requires fresh evidence since the last; repeated
-    /// reads, passing checks on unchanged work, and plan updates do not renew.
+    /// Default: 5. Each renewal requires recent progress since the last; failed
+    /// commands, repeated reads or diagnostics, passing checks on unchanged work,
+    /// and plan updates do not renew.
     /// Set to 0 for a hard round cap. Applies equally to every provider and to
     /// Smart Harness, without model-facing continuation prompts.
     #[serde(default = "default_workflow_grace_rounds")]

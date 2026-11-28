@@ -154,6 +154,8 @@ pub fn terminal(
             reason @ (TurnEndReason::RoundCap
             | TurnEndReason::RunAllowance
             | TurnEndReason::NoProgress
+            | TurnEndReason::RepeatedPushRefusal
+            | TurnEndReason::RepeatedMergeRefusal
             | TurnEndReason::Empty
             | TurnEndReason::Cancelled
             | TurnEndReason::AwaitingOperator
@@ -208,6 +210,8 @@ pub fn outcome_label(t: Terminal) -> &'static str {
             TurnEndReason::RoundCap
             | TurnEndReason::RunAllowance
             | TurnEndReason::NoProgress
+            | TurnEndReason::RepeatedPushRefusal
+            | TurnEndReason::RepeatedMergeRefusal
             | TurnEndReason::Cancelled,
         ) => "timeout",
         // #2315: the model delivered an answer the harness's own verification
@@ -1025,6 +1029,8 @@ mod tests {
         TurnEndReason::NoProgress,
         TurnEndReason::PrepareOnly,
         TurnEndReason::NarrationUnrescued,
+        TurnEndReason::RepeatedPushRefusal,
+        TurnEndReason::RepeatedMergeRefusal,
     ];
 
     fn tool_event(tool: &str, ok: bool) -> newt_core::ToolEvent {
@@ -1089,6 +1095,8 @@ mod tests {
             TurnEndReason::NoProgress => 11,
             TurnEndReason::PrepareOnly => 12,
             TurnEndReason::NarrationUnrescued => 13,
+            TurnEndReason::RepeatedPushRefusal => 14,
+            TurnEndReason::RepeatedMergeRefusal => 15,
         }
     }
 
@@ -1414,7 +1422,12 @@ mod tests {
     /// value in the pinned outcome vocabulary.
     #[test]
     fn a_run_allowance_exit_files_like_a_round_cap() {
-        for reason in [TurnEndReason::RunAllowance, TurnEndReason::NoProgress] {
+        for reason in [
+            TurnEndReason::RunAllowance,
+            TurnEndReason::NoProgress,
+            TurnEndReason::RepeatedPushRefusal,
+            TurnEndReason::RepeatedMergeRefusal,
+        ] {
             let t = terminal(true, None, Some(reason), false);
             assert_eq!(outcome_label(t), "timeout", "{reason:?}");
             assert_eq!(status_label(t), "incomplete", "{reason:?}");

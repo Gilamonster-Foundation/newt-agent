@@ -98,6 +98,9 @@ pub(crate) struct ToolCollaborators<'a, 'gate> {
     pub(crate) retry_authorized: Option<&'a std::sync::OnceLock<()>>,
     /// #2741/#2769: only governed brokers supply typed publication outcomes.
     pub(crate) governed_pr: Option<&'a std::sync::OnceLock<crate::git_staging::Outcome>>,
+    /// Set for governed push and merge; refusals compare only with a pinned target.
+    pub(crate) governed_publication:
+        Option<&'a std::sync::OnceLock<Option<agentic::PublicationRefusal>>>,
     /// Actual resolved command cwd; a locator, never new filesystem authority.
     pub(crate) command_directory: Option<&'a std::sync::OnceLock<std::path::PathBuf>>,
     /// #2551 round 2: the route the `run_command` routing site acted on,

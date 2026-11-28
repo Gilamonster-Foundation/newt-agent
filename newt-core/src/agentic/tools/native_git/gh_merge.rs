@@ -1,7 +1,9 @@
 //! Fixed, one-shot publication of a session-owned PR. No model argv reaches gh.
 use super::{ensure_net_granted, Caveats, CaveatsExt, Path, PermissionGate};
+use crate::agentic::PublicationRefusal;
 use crate::git_staging::{self as staging, MergeReceipt, Outcome};
 use crate::worktree_adoption::WorktreeSession;
+use crate::{ExecOutcome, TurnEndReason};
 use newt_policy::permissions::{ChoiceSpec, HumanQuestionOutcome};
 use serde_json::Value;
 
@@ -29,7 +31,8 @@ pub(in crate::agentic::tools) async fn execute(
     gate: &mut Option<&mut dyn PermissionGate>,
     session: Option<&WorktreeSession>,
     observed: Option<&std::sync::OnceLock<Outcome>>,
-) -> String {
+) -> (String, ExecOutcome, Option<PublicationRefusal>) {
+    let mut target = None;
     let run = async {
         let source = source.trim();
         let words: Vec<_> = source.split_ascii_whitespace().collect();
@@ -44,6 +47,14 @@ pub(in crate::agentic::tools) async fn execute(
             .ok()
             .filter(|n| *n > 0)
             .ok_or(SYNTAX)?;
+        #[cfg(test)]
+        if let Ok(fixture) =
+            MERGE_FIXTURE.try_with(|calls| calls.borrow_mut().next().expect("unexpected merge"))
+        {
+            assert_eq!(number, fixture.0);
+            target = Some(("fixture".into(), "repo".into(), number, fixture.1.into()));
+            return Err(tests::fixture_refusal(fixture).await);
+        }
         let (session, task) = task_at(session, workspace, cwd).ok_or(UNOWNED)?;
         if !caveats.permits_exec("gh") {
             return Err("gh execution authority is required");
@@ -55,6 +66,14 @@ pub(in crate::agentic::tools) async fn execute(
         let (owner, name) = crate::git_hardening::github_owner_repo(&remote).ok_or(UNOWNED)?;
         let url = format!("https://github.com/{owner}/{name}/pull/{number}");
         let head = session.merge_head(&task, &url).ok_or(UNOWNED)?;
+        // This head comes from the owned PR and latest push receipts, not argv
+        // or untrusted forge text. Failures before this point have no identity.
+        target = Some((
+            owner.to_ascii_lowercase(),
+            name.to_ascii_lowercase(),
+            number,
+            head.clone(),
+        ));
         for host in ["github.com", "api.github.com"] {
             ensure_net_granted(caveats, gate, host, "read and squash a session-owned PR")
                 .map_err(|_| "operator did not grant GitHub network access")?;
@@ -87,10 +106,29 @@ pub(in crate::agentic::tools) async fn execute(
             if let Some(slot) = observed {
                 let _ = slot.set(outcome);
             }
-            text
+            (text, ExecOutcome::Passed, None)
         }
-        Err(reason) => format!("refused: {reason}"),
+        Err(reason) => (
+            format!("refused: {reason}"),
+            ExecOutcome::Denied,
+            target.and_then(|target| {
+                PublicationRefusal::new(
+                    "gh pr merge",
+                    target,
+                    reason,
+                    TurnEndReason::RepeatedMergeRefusal,
+                )
+            }),
+        ),
     }
+}
+
+#[cfg(test)]
+type MergeFixture = (i32, &'static str, bool);
+
+#[cfg(test)]
+tokio::task_local! {
+    pub(in crate::agentic) static MERGE_FIXTURE: std::cell::RefCell<std::array::IntoIter<MergeFixture, 2>>;
 }
 
 fn confirm(gate: &mut dyn PermissionGate, question: &str) -> bool {
