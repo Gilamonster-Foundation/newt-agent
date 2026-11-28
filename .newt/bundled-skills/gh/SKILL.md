@@ -1,13 +1,33 @@
 # GitHub CLI (gh)
 
-Execute `gh` commands for GitHub operations. Use this instead of web_fetch for GitHub APIs when a token is available.
+Use the governed GitHub CLI routes in a confined Newt session. Do not try to
+read the operator's GitHub CLI configuration or token.
 
-## Prerequisites
+## Confined Newt session
 
-- `gh` installed and authenticated (`gh auth login`)
-- Token with appropriate scopes (repo, gist, etc.)
+To open a PR, call `run_command` with `cwd` set to the **task worktree**, not the
+original checkout. Run this standalone command with literal values for the
+repository default branch, checked-out task branch, title, and body:
 
-## Common Operations
+```bash
+gh pr create --base <default-branch> --head <current-branch> --title '<title>' --body '<body>'
+```
+
+Newt brokers creation with the operator's credentials. From the same cwd, run
+standalone `gh pr checks <n>` to inspect CI and `gh pr view <n>` to inspect PR
+state; use the numeric PR number. Repeat the checks as needed without `--watch`.
+The read broker also supports `pr list`, `pr status`, `pr diff`, and
+`issue view/list/status`, with limited flags. To check draft status, use
+`gh pr view <n> --json isDraft` without `--jq`.
+
+`gh auth status`, `gh pr merge`, and other operations outside these brokers
+are not available to the session. Report the PR and check results and ask the
+operator to merge when ready. Do not try to bypass confinement.
+
+## Common operations in the operator's own shell
+
+The examples below are for an operator running the authenticated GitHub CLI
+outside the confined session; they do not expand session authority.
 
 ### Repositories
 

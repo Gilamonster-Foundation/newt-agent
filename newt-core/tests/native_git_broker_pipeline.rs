@@ -143,9 +143,9 @@ fn main() {
     {
         native::descendant_exec_regression();
         native::run();
-        // Keep the push fixture's environment isolated from the commit fixtures,
-        // and run it in the same scheduled/release real-resource tier.
-        for scenario in ["--pre-push", "--creation-3273"] {
+        // Keep each fixture's environment isolated from the commit fixtures,
+        // and run them in the same scheduled/release real-resource tier.
+        for scenario in ["--pre-push", "--creation-3273", "--gh-config-3374"] {
             let status = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--confined-contract", scenario])
                 .status()

@@ -171,14 +171,22 @@ pub(super) fn needs_push_broker(source: &str) -> bool {
     git_verb_in(source, &["push"]).is_some()
 }
 
+pub(super) fn gh_verb(argv: &[String]) -> Option<(String, String)> {
+    literal(argv.get(1)?).zip(literal(argv.get(2)?))
+}
+
+pub(super) fn is_pr_create_verb(kind: &str, verb: &str) -> bool {
+    kind == "pr" && verb == "create"
+}
+
 /// issue-1188 amendment A4: is `source` a `gh pr create` invocation anywhere
 /// in it? Same loose-trigger/strict-execute split as [`needs_push_broker`].
 pub(super) fn needs_pr_create_broker(source: &str) -> bool {
     fn contains(inspection: &ShellInspection) -> bool {
         inspection.commands.iter().any(|command| {
             command.program.as_deref().is_some_and(is_gh)
-                && command.argv.get(1).and_then(|a| literal(a)).as_deref() == Some("pr")
-                && command.argv.get(2).and_then(|a| literal(a)).as_deref() == Some("create")
+                && gh_verb(&command.argv)
+                    .is_some_and(|(kind, verb)| is_pr_create_verb(&kind, &verb))
         }) || inspection
             .constructs
             .iter()
