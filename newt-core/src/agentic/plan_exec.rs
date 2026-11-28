@@ -131,7 +131,9 @@ pub async fn run_plan_with_reground(
             break;
         }
         plan.mark(&id, SubtaskStatus::Running, None);
-        let mut args = json!({ "task": task.goal });
+        // `step` is the plan's own id for the leaf: a runner that keeps a record
+        // per step keys it on this, since two leaves may share a goal.
+        let mut args = json!({ "task": task.goal, "step": id });
         // The executor owns dependency order, so it supplies placement
         // explicitly. A runner must never keep a mutable process-local cursor:
         // two runners can start from the same HEAD and both legitimately land.
