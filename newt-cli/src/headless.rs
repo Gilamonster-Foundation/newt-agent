@@ -2609,17 +2609,27 @@ mod tests {
     #[test]
     fn a_member_holds_its_lane_narrowed_to_what_its_shepherd_handed_it() {
         use newt_policy::caveats::permits_path;
-        let worktree = "/repo-3370/.scratch/worktrees/w1";
+        // Absolute on the platform running the test: a grant that is not
+        // absolute covers nothing, and `/repo` is not absolute on Windows.
+        let at = |tail: &str| -> String {
+            let root = if cfg!(windows) { "C:\\" } else { "/" };
+            std::path::Path::new(root)
+                .join(tail.replace('/', std::path::MAIN_SEPARATOR_STR))
+                .to_string_lossy()
+                .into_owned()
+        };
+        let (repo, scratch) = (at("repo-3370"), at("scratch-3370"));
+        let worktree = at("repo-3370/.scratch/worktrees/w1");
         let lane = Caveats {
             fs_read: Scope::All,
-            fs_write: Scope::only([worktree.to_string(), "/scratch-3370".to_string()]),
+            fs_write: Scope::only([worktree.clone(), scratch]),
             exec: Scope::All,
             net: Scope::All,
             ..Caveats::top()
         };
         let fenced_session = Caveats {
-            fs_read: Scope::only(["/repo-3370".to_string()]),
-            fs_write: Scope::only(["/repo-3370".to_string()]),
+            fs_read: Scope::only([repo.clone()]),
+            fs_write: Scope::only([repo]),
             exec: Scope::only(["cargo".to_string()]),
             net: Scope::none(),
             ..Caveats::top()
@@ -2628,15 +2638,15 @@ mod tests {
         let coder = member_caveats(&lane, &fenced_session);
         assert!(permits_path(
             &coder.fs_write,
-            &format!("{worktree}/src/lib.rs")
+            &at("repo-3370/.scratch/worktrees/w1/src/lib.rs")
         ));
         assert!(
-            !permits_path(&coder.fs_write, "/scratch-3370/x"),
+            !permits_path(&coder.fs_write, &at("scratch-3370/x")),
             "the lane's scratch is outside what the session holds"
         );
-        assert!(!permits_path(&coder.fs_write, "/repo-3370/src/lib.rs"));
-        assert!(permits_path(&coder.fs_read, "/repo-3370/src/lib.rs"));
-        assert!(!permits_path(&coder.fs_read, "/etc/hosts"));
+        assert!(!permits_path(&coder.fs_write, &at("repo-3370/src/lib.rs")));
+        assert!(permits_path(&coder.fs_read, &at("repo-3370/src/lib.rs")));
+        assert!(!permits_path(&coder.fs_read, &at("etc/hosts")));
         assert_eq!(coder.exec, Scope::only(["cargo".to_string()]));
         assert_eq!(coder.net, Scope::none());
 
