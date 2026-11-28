@@ -804,6 +804,10 @@ impl ShepherdRunner {
         match (&end.error, stopped) {
             (_, true) => member.finish(MemberState::Stopped, "stopped"),
             (Some(error), false) => member.finish(MemberState::Failed, error),
+            // A reviewer ends with its verdict; a coder with why its turn ended.
+            (None, false) if role == "reviewer" => {
+                member.finish(MemberState::Done, parse_verdict(&end.reply).kind.as_str());
+            }
             (None, false) => member.finish(MemberState::Done, &end_label(end.end)),
         }
         (end, stopped)

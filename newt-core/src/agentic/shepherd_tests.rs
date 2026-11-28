@@ -846,3 +846,35 @@ async fn an_approved_check_runs_where_the_sessions_exec_scope_would_withhold_it(
         assert!(!caveats.permits_exec("cargo check -p x"));
     }
 }
+
+/// A member's row, and the line a plain surface gets when it ends, say how it
+/// ended: a reviewer with its verdict, a coder with why its turn stopped.
+#[tokio::test]
+async fn a_reviewers_row_ends_with_its_verdict() {
+    let roster = roster();
+    let mut host = FakeHost::new(&roster);
+    host.reviewer = vec!["Not a move.\nVERDICT: continue", "VERDICT: complete"];
+    let (runner, _host) = runner(host, &roster);
+    let mut plan = plan_from_steps(None, &steps(1, None));
+    run_plan(&mut plan, &Caveats::top(), &runner).await;
+
+    let ended: Vec<String> = roster
+        .drain_events()
+        .into_iter()
+        .filter_map(|event| match event {
+            crate::agentic::roster::RosterEvent::Ended(row) => {
+                Some(format!("{} {}", row.role, row.outcome))
+            }
+            crate::agentic::roster::RosterEvent::Started(_) => None,
+        })
+        .collect();
+    assert_eq!(
+        ended,
+        [
+            "coder completed",
+            "reviewer continue",
+            "coder completed",
+            "reviewer complete"
+        ]
+    );
+}
