@@ -2,20 +2,70 @@
 //! build programs the confined build lane cannot launch, and offer the guided
 //! admission that fixes it.
 //!
-//! The offer is the command to run. Admission ends in a signature, and only
-//! the operator, at a terminal, running `newt toolchain admit` can give one:
-//! setup never signs, never creates a key, and writes no policy.
+//! With an operator key and a terminal, setup asks about each such program
+//! and, on an explicit yes, runs `newt toolchain admit <program>` right here:
+//! the same command the operator would type, with the same review and the
+//! same signature prompt. Setup itself never signs, never creates a key and
+//! writes no policy; a blank or any other answer admits nothing. Without a
+//! key (a first run, before any session) the offer is the command to run
+//! later.
 
-use super::Operator;
+use super::{decide, interaction_form, Operator};
 use newt_core::toolchains::launch::{LaunchDenial, Unlaunchable};
 
 pub(super) fn offer(op: &Operator<'_>) {
+    use std::io::IsTerminal as _;
     let has_key =
         newt_core::Config::user_config_dir().is_some_and(|dir| dir.join("identity.pem").is_file());
     let found = newt_core::toolchains::launch::unlaunchable(std::path::Path::new("."));
     for line in lines(&found, has_key) {
         op.say(&line);
     }
+    if has_key && std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
+        review(op, &found, &admit_in_this_terminal);
+    }
+}
+
+/// Ask about each program the lane cannot launch, and run the guided
+/// admission for the ones the operator says yes to. `admit` runs it and says
+/// whether the policy was signed.
+fn review(op: &Operator<'_>, found: &[Unlaunchable], admit: &dyn Fn(&str) -> bool) {
+    for program in found
+        .iter()
+        .filter(|program| program.denial == LaunchDenial::OutsideReadSet)
+    {
+        let asked = decide(
+            op,
+            &interaction_form::confirm(
+                format!("Admit {} for confined builds now?", program.name),
+                "Runs `newt toolchain admit`: it copies the toolchain, shows what will be signed and asks again before signing.",
+                "yes, start the admission",
+                "no, not now",
+            ),
+            None,
+        );
+        // Esc or a closed input ends the offers; it must not undo setup.
+        let Ok(yes) = asked else { return };
+        if yes {
+            op.say(if admit(&program.name) {
+                "  Admitted. Restart newt sessions to use it."
+            } else {
+                "  Not admitted; nothing was signed. `newt toolchain admit` can be run again later."
+            });
+        }
+    }
+}
+
+/// Run `newt toolchain admit <program>` as this binary, on this terminal.
+/// The child owns the review and the signature prompt.
+fn admit_in_this_terminal(program: &str) -> bool {
+    std::env::current_exe()
+        .and_then(|newt| {
+            std::process::Command::new(newt)
+                .args(["toolchain", "admit", program])
+                .status()
+        })
+        .is_ok_and(|status| status.success())
 }
 
 /// What to tell the operator. Empty when the lane can launch everything it
@@ -48,7 +98,7 @@ fn lines(found: &[Unlaunchable], has_key: bool) -> Vec<String> {
         .collect();
     lines.push(if has_key {
         format!(
-            "  To admit one, run {}. You review and sign it there; setup signs nothing.",
+            "  Admitting one is {}. You review and sign it there; setup signs nothing.",
             commands.join(" or ")
         )
     } else {
@@ -90,6 +140,44 @@ mod tests {
         assert!(said.contains("node at /home/op/.nvm/versions/node/v22/bin/node"));
         assert!(said.contains("`newt toolchain admit node` or `newt toolchain admit npm`"));
         assert!(said.contains("setup signs nothing"));
+    }
+
+    /// Only an explicit yes starts an admission, each program is asked about
+    /// on its own, and a program that is merely not installed is not offered.
+    #[test]
+    fn only_an_explicit_yes_starts_an_admission() {
+        use crate::setup::operator::Script;
+        let missing = Unlaunchable {
+            name: "pnpm".to_string(),
+            path: None,
+            denial: LaunchDenial::NotFound,
+        };
+        let found = [outside("node"), missing, outside("npm")];
+        for (answers, expected) in [
+            (&["yes", "no"][..], vec!["node"]),
+            (&["no", "yes"][..], vec!["npm"]),
+            (&["", "maybe"][..], vec![]),
+            (&["yes", "yes"][..], vec!["node", "npm"]),
+        ] {
+            let script = Script::new(answers);
+            let admitted = std::cell::RefCell::new(Vec::new());
+            review(&script.operator(), &found, &|name| {
+                admitted.borrow_mut().push(name.to_string());
+                name == "node"
+            });
+            assert_eq!(*admitted.borrow(), expected, "{answers:?}");
+            let said = script.output.borrow().join("\n");
+            assert_eq!(
+                said.contains("Admitted. Restart"),
+                expected.contains(&"node"),
+                "{said}"
+            );
+            assert_eq!(
+                said.contains("nothing was signed"),
+                expected.contains(&"npm"),
+                "{said}"
+            );
+        }
     }
 
     #[test]

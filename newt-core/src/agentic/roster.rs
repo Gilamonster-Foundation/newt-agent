@@ -344,6 +344,19 @@ impl Member {
         });
     }
 
+    /// Append one line to the member's log without changing its activity:
+    /// its brief, or its closing message. Kept as written apart from control
+    /// characters, so indentation in a diff survives.
+    pub fn record(&self, line: &str) {
+        let line: String = line.chars().filter(|c| !c.is_control()).collect();
+        self.roster.update(self.id, |entry| {
+            if entry.log.len() == LOG_LINES {
+                entry.log.pop_front();
+            }
+            entry.log.push_back(line);
+        });
+    }
+
     /// Set the member's cumulative token count.
     pub fn set_tokens(&self, tokens: u64) {
         self.roster

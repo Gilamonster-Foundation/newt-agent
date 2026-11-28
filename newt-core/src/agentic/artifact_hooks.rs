@@ -445,6 +445,7 @@ fn bounded_plan(plan: &PlanSnapshot) -> PlanSnapshot {
             .filter_map(|step| {
                 let description = truncate_chars(step.description.trim(), STEP_DESC_CAP);
                 (!description.is_empty()).then_some(Step {
+                    result: None,
                     verify: None,
                     description,
                     status: step.status,
@@ -1317,6 +1318,7 @@ mod tests {
             target: None,
             steps: (0..(MAX_STEPS + 5))
                 .map(|index| Step {
+                    result: None,
                     verify: None,
                     description: if index == 0 {
                         "   ".to_string()
