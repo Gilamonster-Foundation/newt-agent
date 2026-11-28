@@ -266,17 +266,47 @@ pub struct Seat<'a> {
     pub caveats: &'a Caveats,
 }
 
-/// How a member's run ended, as its host observed it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// The `kind` of the trace line a member process ends with.
+pub const MEMBER_END_KIND: &str = "member_end";
+/// Prefix of the stderr line a member process writes as each tool call starts.
+pub const MEMBER_ACTIVITY_PREFIX: &str = "newt-activity: ";
+
+/// How a member's run ended, as its host observed it. Also the record a
+/// member process writes as its last trace line, so both ends share one type.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemberEnd {
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end: Option<TurnEndReason>,
     pub tokens_in: u64,
     pub tokens_out: u64,
     /// The member's closing message. Read for a reviewer's verdict; never
     /// treated as evidence that work was done.
     pub reply: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+impl MemberEnd {
+    /// The trace line a member process writes: this record tagged with its kind.
+    #[must_use]
+    pub fn trace_line(&self) -> Value {
+        let mut line = serde_json::to_value(self).unwrap_or_default();
+        line["kind"] = Value::String(MEMBER_END_KIND.to_string());
+        line
+    }
+
+    /// Read the member's end from its trace (JSON lines). `None` when the
+    /// process wrote no end line, which means it did not finish.
+    #[must_use]
+    pub fn from_trace(trace: &str) -> Option<Self> {
+        trace
+            .lines()
+            .rev()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find(|line| line["kind"] == MEMBER_END_KIND)
+            .and_then(|line| serde_json::from_value(line).ok())
+    }
 }
 
 /// One acceptance command's result, as its host observed it.
@@ -712,7 +742,13 @@ impl ShepherdRunner {
             };
             let mut land_error = None;
             if trial.verdict.kind == VerdictKind::Complete {
-                let models: Vec<String> = trial.members.iter().map(|m| m.model.clone()).collect();
+                // Credit who wrote the change. The reviewer judged it.
+                let models: Vec<String> = trial
+                    .members
+                    .iter()
+                    .filter(|m| m.role == "coder")
+                    .map(|m| m.model.clone())
+                    .collect();
                 match host.land(&workspace, subject, &models) {
                     Ok((branch, commit)) => trial.landed = Some(Landed { branch, commit }),
                     Err(error) => {

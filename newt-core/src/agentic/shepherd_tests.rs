@@ -623,3 +623,24 @@ fn spec(scope: &Scope<String>) -> ScopeSpec {
         Scope::Only(items) => ScopeSpec::Items(items.iter().cloned().collect()),
     }
 }
+
+#[test]
+fn a_member_end_round_trips_through_its_trace_line() {
+    let end = MemberEnd {
+        model: "served-model".to_string(),
+        end: Some(TurnEndReason::RoundCap),
+        tokens_in: 116_200,
+        tokens_out: 4_100,
+        reply: "VERDICT: continue".to_string(),
+        error: None,
+    };
+    let trace = format!(
+        "{}\n{}\nnot json\n",
+        serde_json::json!({ "kind": "solve_result", "model": "requested" }),
+        end.trace_line()
+    );
+    assert_eq!(MemberEnd::from_trace(&trace), Some(end));
+    // A process that was killed wrote no end line: that is not a finish.
+    assert_eq!(MemberEnd::from_trace("{\"kind\":\"solve_result\"}\n"), None);
+    assert_eq!(MemberEnd::from_trace(""), None);
+}

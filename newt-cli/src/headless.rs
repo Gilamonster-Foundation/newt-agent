@@ -127,6 +127,12 @@ pub struct HeadlessArgs {
     /// `Workspace root:` message (an eval baseline). Absent, the config's preset
     /// (else `default`) builds the same prompt the TUI sends (#2933).
     pub prompt_preset: Option<String>,
+    /// `--member-caveats`: a caveat set this run's authority is met with
+    /// (#3370). Meet-only: a member never holds more than its lane grants.
+    pub member_caveats: Option<PathBuf>,
+    /// `--member`: this run is a shepherd member (#3370). It reports each tool
+    /// call on stderr and ends its trace with one `member_end` record.
+    pub member: bool,
 }
 
 /// The one name that is not a `[prompt] preset`: the bare `Workspace root:` message.
@@ -591,6 +597,19 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
         },
     );
 
+    // #3370: a member's shepherd shows its latest tool call, so name each one
+    // as it starts. The observer only writes one short line.
+    let _member_activity = args.member.then(|| {
+        newt_core::lifecycle::subscribe(|envelope| {
+            if let newt_core::lifecycle::LifecycleEvent::ToolActivity { tool } = &envelope.event {
+                eprintln!(
+                    "{}{tool}",
+                    newt_core::agentic::shepherd::MEMBER_ACTIVITY_PREFIX
+                );
+            }
+        })
+    });
+
     // 5. Drive one full turn (== a complete multi-round agentic turn).
     let mut dc = TurnDriverConfig::new(&url, &model, kind, &workspace);
     apply_context_config(&mut dc, cfg.context.as_ref());
@@ -669,6 +688,15 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
         // explicit CLI grants) is in place, so a durable grant widens the
         // final fence rather than one a later step immediately re-narrows.
         ocap_admitted_grants = fold_ocap_grants(&mut dc.caveats, &ocap_store);
+    }
+    // #3370: a shepherd member runs at `lane ⊓ what its shepherd handed it`.
+    // The meet comes last, after every grant above, so nothing re-widens it.
+    if let Some(path) = &args.member_caveats {
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("reading --member-caveats {}", path.display()))?;
+        let handed: Caveats = serde_json::from_str(&text)
+            .with_context(|| format!("parsing --member-caveats {}", path.display()))?;
+        dc.caveats = dc.caveats.meet(&handed);
     }
     let launch = smart_launch(&args.launch, smart_enabled, args.hermetic_explicit);
     anyhow::ensure!(
@@ -1190,6 +1218,23 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
             required: &args.require_feature,
         },
     ));
+    // #3370: the one record a shepherd reads. Typed, so neither end parses prose.
+    if args.member {
+        let totals = o_opt.and_then(|o| o.attempts);
+        trace_lines.push(
+            newt_core::agentic::shepherd::MemberEnd {
+                model: effective_model.clone(),
+                end: o_opt.and_then(|o| o.end_reason),
+                tokens_in: totals.map_or(0, |t| t.in_tokens),
+                tokens_out: totals.map_or(0, |t| t.out_tokens),
+                reply: o_opt
+                    .map(|o| newt_core::agentic::model_reply_for_history(&o.reply))
+                    .unwrap_or_default(),
+                error: error.clone(),
+            }
+            .trace_line(),
+        );
+    }
     // #2372: the Chat and Ollama loops return their answer unprinted, so show it
     // here, before anything that can fail — the model's final claim is what a
     // transcript tail must carry. `▸` marks a model claim only; harness-written
