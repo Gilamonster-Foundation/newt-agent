@@ -104,6 +104,7 @@ pub(in crate::agentic) fn open_for_scope(
 }
 
 pub(in crate::agentic) fn capture(scope: &Scope<String>, path: &Path) -> TextSnapshot {
+    const LIMIT_EXCEEDED: &str = "receipt capture limit exceeded (1 MiB per version)";
     if !super::tui_permits_path(scope, &path.to_string_lossy()) {
         return TextSnapshot::Unavailable("fs_read was not granted");
     }
@@ -124,7 +125,7 @@ pub(in crate::agentic) fn capture(scope: &Scope<String>, path: &Path) -> TextSna
         .as_ref()
         .is_some_and(|metadata| metadata.len() > limit)
     {
-        return TextSnapshot::Unavailable("receipt capture limit exceeded (256 KiB per version)");
+        return TextSnapshot::Unavailable(LIMIT_EXCEEDED);
     }
     // Metadata can become stale while reading. Read at most one byte beyond
     // the budget, and never pass a truncated version to the diff engine.
@@ -133,7 +134,7 @@ pub(in crate::agentic) fn capture(scope: &Scope<String>, path: &Path) -> TextSna
         return TextSnapshot::Unavailable("the file could not be read as UTF-8 text");
     }
     if bytes.len() as u64 > limit {
-        return TextSnapshot::Unavailable("receipt capture limit exceeded (256 KiB per version)");
+        return TextSnapshot::Unavailable(LIMIT_EXCEEDED);
     }
     let Ok(text) = String::from_utf8(bytes) else {
         return TextSnapshot::Unavailable("the file could not be read as UTF-8 text");
@@ -447,7 +448,7 @@ mod tests {
         // its contents in this test or asking Diffy to process it.
         std::fs::File::create(&path)
             .unwrap()
-            .set_len(256 * 1024 + 1)
+            .set_len(super::super::file_change::MAX_VERSION_BYTES as u64 + 1)
             .unwrap();
         let before = capture(&Scope::All, &path);
         assert!(matches!(before, TextSnapshot::Unavailable(_)), "{before:?}");
@@ -455,6 +456,32 @@ mod tests {
         assert!(output.contains("unavailable"), "{output}");
         assert!(output.contains("limit"), "{output}");
         assert!(!output.contains("```diff"), "{output}");
+    }
+
+    /// #3383: a small edit in a Run-6-sized source file gets a complete patch.
+    #[test]
+    fn large_file_small_edit_has_a_complete_receipt() {
+        let prefix = "// unchanged padding on a large source file\n".repeat(7_400);
+        let before = format!("{prefix}fn old() {{}}\n{prefix}");
+        let after = format!("{prefix}fn new() {{}}\n{prefix}");
+        let receipt = receipt(
+            "mod.rs",
+            &TextSnapshot::Present(before.clone()),
+            &TextSnapshot::Present(after.clone()),
+        );
+        assert_eq!(
+            receipt.headline.trim(),
+            "Modified (+1 -1)",
+            "{}",
+            receipt.text
+        );
+        let patch = receipt.captured.unwrap().model.to_unified();
+        assert!(
+            patch.len() < 1024,
+            "a small edit should yield a small patch"
+        );
+        let patch = diffy::Patch::from_str(&patch).unwrap();
+        assert_eq!(diffy::apply(&before, &patch).unwrap(), after);
     }
 
     #[test]

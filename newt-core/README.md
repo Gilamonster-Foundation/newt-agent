@@ -182,12 +182,13 @@ change the tool list. Normal permission and context-budget checks still apply.
 File mutation results use NewtUI's shared diff model and Markdown projection
 for authorized UTF-8 changes observed around each operation. Verification runs
 before an optional build check, so its failure does not erase the tool's diff.
-Unavailable preimages and receipt limits (256 KiB per version, 4096 total lines)
-are named explicitly without emitting partial patches. Durable observations
-retain their disclosure and secret-redaction policies. The session-only spill
-archive keeps its terminal sanitization and size limits; it does not promise
-secret redaction. Retained text is not a byte-exact patch export. See
-[Step 13.2](../docs/ROADMAP.md#step-132--observed-file-changes-in-tool-results).
+Unavailable preimages and receipt limits are named explicitly without emitting
+partial patches. Snapshots are capped at 1 MiB per version; small changes in
+large files still get complete diffs within the budgets in Step 13.2. Durable
+observations retain their disclosure and secret-redaction policies. The
+session-only spill archive keeps its terminal sanitization and size limits; it
+does not promise secret redaction. Retained text is not a byte-exact patch
+export. See [Step 13.2](../docs/ROADMAP.md#step-132--observed-file-changes-in-tool-results).
 Terminal displays visibly escape source controls and identify that projection;
 the canonical returned result keeps the source bytes.
 
