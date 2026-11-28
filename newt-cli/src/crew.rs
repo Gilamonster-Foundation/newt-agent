@@ -110,7 +110,15 @@ pub(crate) fn run_confined_build(
     {
         extra_writes.push(cargo_home.to_string_lossy().into_owned());
     }
-    let caveats = build_tool_caveats_with_writes(worktree, &extra_writes);
+    let mut caveats = build_tool_caveats_with_writes(worktree, &extra_writes);
+    // A build reads back what it writes into its target directory. An extra
+    // write root is not a read root (the Cargo cache must not be, it holds
+    // `credentials.toml`), and the shared target sits beside the worktree, not
+    // inside it, so without this rustc could not open its own metadata and
+    // cargo could not reopen its build lock.
+    if let newt_core::Scope::Only(reads) = &mut caveats.fs_read {
+        reads.insert(target_str.clone());
+    }
 
     #[cfg(unix)]
     let (program, args): (&str, [String; 2]) = ("sh", ["-c".into(), cmd.into()]);
