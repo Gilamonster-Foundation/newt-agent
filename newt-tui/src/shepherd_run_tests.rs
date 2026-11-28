@@ -101,6 +101,7 @@ fn deps<'a>(
         attempts: Some(1),
         cancel,
         trials: None,
+        still_on: Box::new(|| true),
     }
 }
 
@@ -122,16 +123,21 @@ async fn a_run_completes_the_ledger_and_hands_the_planner_one_bounded_turn() {
     )
     .await;
 
-    assert!(end.complete);
+    assert_eq!(
+        end.consult, None,
+        "the planner is asked nothing when every step lands"
+    );
     assert!(
         end.notice.starts_with("shepherd: 2 step(s) landed."),
         "{}",
         end.notice
     );
-    assert!(end
-        .turn_text
-        .starts_with(newt_core::agentic::PLAN_APPROVAL_PREFIX));
-    assert!(end.turn_text.contains("Do not change files"));
+    // It receives the returns through the ledger it sees at its next turn.
+    let block = newt_core::plan_block(&ledger).unwrap();
+    assert!(
+        block.contains("✓ 2. Extract a.rs\n     result: landed on `shepherd/0` @ c0\n"),
+        "{block}"
+    );
     assert!(ledger
         .snapshot()
         .steps
@@ -169,22 +175,57 @@ async fn the_operators_interrupt_stops_every_member_and_the_run_ends_itself() {
     )
     .await;
 
-    assert!(!end.complete);
+    let consult = end
+        .consult
+        .expect("a stopped run hands the planner one turn");
     assert!(roster.halted());
     assert!(
-        end.turn_text.contains("the operator stopped the coder"),
-        "{}",
-        end.turn_text
+        consult.contains("the operator stopped the coder"),
+        "{consult}"
     );
-    assert!(end.turn_text.contains("not started: step-2"));
+    assert!(consult.contains("not started: step-2"));
+    assert!(consult.starts_with(newt_core::agentic::PLAN_APPROVAL_PREFIX));
     assert!(
         said.iter().any(|l| l.starts_with("■ coder stopped:")),
         "{said:#?}"
     );
-    // Nothing landed, so the plan is exactly as open as it was.
+    // Nothing landed, so the plan is as open as it was, and the stopped step
+    // says why.
     let after = ledger.snapshot();
     assert_eq!(after.steps[0].status, StepStatus::Active);
     assert_eq!(after.steps[1].status, StepStatus::Todo);
+    assert!(after.steps[0]
+        .result
+        .as_deref()
+        .unwrap()
+        .starts_with("stopped (blocked): the operator stopped the coder"));
+}
+
+/// Turned off before the second step: the first lands, the second never
+/// starts, and the planner is told why.
+#[tokio::test(start_paused = true)]
+async fn turning_the_setting_off_stops_the_run_at_the_next_step() {
+    let roster = roster();
+    let ledger = ledger(&[
+        ("Extract a.rs", StepStatus::Active),
+        ("Extract b.rs", StepStatus::Todo),
+    ]);
+    let cancel = AtomicBool::new(false);
+    let asked = Arc::new(AtomicU64::new(0));
+    let count = Arc::clone(&asked);
+    let mut deps = deps(false, &roster, &ledger, &cancel);
+    deps.still_on = Box::new(move || count.fetch_add(1, Ordering::Relaxed) == 0);
+
+    let end = drive(deps, &Caveats::top(), &mut |_| {}).await;
+
+    let consult = end.consult.expect("the planner hears the run stopped");
+    assert!(
+        consult.contains("turned off before this step started"),
+        "{consult}"
+    );
+    let after = ledger.snapshot();
+    assert_eq!(after.steps[0].status, StepStatus::Done);
+    assert_eq!(after.steps[1].status, StepStatus::Active);
 }
 
 #[test]
@@ -202,26 +243,17 @@ fn only_a_changed_plan_with_open_steps_asks_again_while_consulting() {
         ("b in two parts", StepStatus::Active),
     ]);
     let finished = plan(&[("a", StepStatus::Done), ("b", StepStatus::Done)]);
-    let consulting = Some(ShepherdPhase::Consulting);
-
-    assert!(revised_while_consulting(consulting, &before, &revised));
+    assert!(revised_while_consulting(true, &before, &revised));
     assert!(
-        !revised_while_consulting(consulting, &before, &before),
+        !revised_while_consulting(true, &before, &before),
         "unchanged"
     );
     assert!(
-        !revised_while_consulting(consulting, &before, &finished),
+        !revised_while_consulting(true, &before, &finished),
         "nothing left to hand out"
     );
     assert!(
-        !revised_while_consulting(None, &before, &revised),
+        !revised_while_consulting(false, &before, &revised),
         "no run is waiting"
     );
-    assert!(!revised_while_consulting(
-        Some(ShepherdPhase::Closing(
-            newt_core::agentic::PlanEntry::IntakeInferred
-        )),
-        &before,
-        &revised
-    ));
 }

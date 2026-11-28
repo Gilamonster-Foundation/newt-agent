@@ -16,8 +16,10 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   operator's `shepherd` answer under `ask`, the planner keeps its read-only
   clamp and the harness hands each open plan step to a fresh **coder** in its
   own worktree, runs the step's acceptance command, and hands the diff and the
-  exit codes to a fresh read-only **reviewer**. The planner receives one
-  bounded, harness-written turn when the plan finishes or a step stops. Each
+  exit codes to a fresh read-only **reviewer**. A step that lands writes where
+  it landed under that step in the plan the planner sees; the planner is handed
+  a bounded, harness-written turn only when a step is blocked or out of
+  attempts. Turning the setting off stops a run at the next step boundary. Each
   attempt is recorded as a chained trial in `shepherd-trials.jsonl`. A member
   is a `newt headless` process on a new hidden member lane whose authority is
   met with the session's and the role's.
@@ -25,14 +27,17 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   plain terminal: a coder and a reviewer member per leaf in place of a crew.
 - `update_plan` accepts an optional `verify` command per step and an optional
   `shepherd` request for the whole plan. The request only decides which answer
-  leads the approval question under `ask`.
+  leads the approval question under `ask`. The plan block shows a step's
+  command under it, and a step keeps its command and its result when the model
+  re-sends the plan.
 - Shepherd roles are role profiles: `personas/shepherd-coder.md` and
   `personas/shepherd-reviewer.md`, each replaceable by a file of the same name
   in the operator's personas directory, with its own `model` or `backend`.
 - **Sub-agent list under the prompt** (#3334), on the rich surface: `main` and
   one row per sub-agent, with a harness-written activity line, elapsed time and
-  tokens. `prefix a` gives the list the keys (Enter views a sub-agent's log
-  read-only, `x` stops it, `X` stops all, Esc returns), and `prefix k` stops all
+  tokens. `prefix a` gives the list the keys (Enter shows what a sub-agent was
+  asked, its tool calls and its closing message, read-only; `x` stops it, `X`
+  stops all, Esc returns), and `prefix k` stops all
   from the prompt. The list is absent with no sub-agents and is one line on a
   short terminal. A plain or piped surface gets one committed line when a
   sub-agent starts and one when it ends.
@@ -42,8 +47,10 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   directory, pins it by its `newt caps digest` tree id, adds it to
   `ocap/toolchains.toml` (after the approved roots, or in `--replace <root>`'s
   place) and hands off to the existing signing step. The policy is written
-  once, already signed. `newt doctor` and first-run setup name the command
-  when a build program is outside the lane's read set. Tooling packs may
+  once, already signed. `newt doctor` names the command when a build program
+  is outside the lane's read set. Setup offers the admission for each such
+  program and runs it on an explicit yes; before the operator key exists it
+  names the command to run after the first session. Tooling packs may
   declare `programs`; a built-in `node` pack names `node` and `npm` and adds no
   phase command.
 

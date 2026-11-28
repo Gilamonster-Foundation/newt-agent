@@ -3536,7 +3536,8 @@ fn session_body(
     // #3370: a shepherd run the approval hook queued, where a finished or
     // stopped run stands, and the roster its members are listed on.
     let mut pending_shepherd: Option<crate::shepherd_run::ShepherdStart> = None;
-    let mut shepherd_phase: Option<crate::shepherd_run::ShepherdPhase> = None;
+    // True while a stopped run waits on the planner to revise the plan.
+    let mut shepherd_consulting = false;
     let roster = newt_core::agentic::roster::Roster::monotonic();
     surface.set_agents(roster.clone());
 
@@ -3743,6 +3744,7 @@ fn session_body(
                 print_newt(&format!("shepherd role {problem}"), color, verbose);
             }
             let tui = cfg.tui.clone().unwrap_or_default();
+            let configured = newt_core::config::shepherd_setting(&cfg);
             let deps = crate::shepherd_run::ShepherdDeps {
                 host: std::sync::Arc::clone(host),
                 roles,
@@ -3751,6 +3753,16 @@ fn session_body(
                 attempts: tui.shepherd_attempts,
                 cancel: &run_cancel,
                 trials: newt_core::agentic::shepherd::trials_path(),
+                // Re-read the session override before each step, so turning
+                // the setting off stops the run at the next step boundary.
+                still_on: Box::new(move || {
+                    std::env::var(newt_core::config::SHEPHERD_ENV)
+                        .ok()
+                        .as_deref()
+                        .and_then(newt_core::config::ShepherdSetting::parse)
+                        .unwrap_or(configured)
+                        != newt_core::config::ShepherdSetting::Off
+                }),
             };
             let end = tokio::task::block_in_place(|| {
                 rt.block_on(crate::shepherd_run::drive(
@@ -3763,16 +3775,32 @@ fn session_body(
             });
             surface.turn_ended();
             print_newt(&end.notice, color, verbose);
-            shepherd_phase = Some(if end.complete {
-                crate::shepherd_run::ShepherdPhase::Closing(start.entry)
-            } else {
-                crate::shepherd_run::ShepherdPhase::Consulting
-            });
-            pending_plan_turn = Some(PendingPlanTurn {
-                text: end.turn_text,
-                parent: start.parent,
-                kind: PlanTurnKind::ShepherdReturn,
-            });
+            match end.consult {
+                // A step stopped: the planner is handed one bounded turn and
+                // stays read-only until a revised plan is approved.
+                Some(text) => {
+                    shepherd_consulting = true;
+                    pending_plan_turn = Some(PendingPlanTurn {
+                        text,
+                        parent: start.parent,
+                        kind: PlanTurnKind::ShepherdReturn,
+                    });
+                }
+                // Every step landed. The planner is asked nothing: the ledger
+                // it sees at its next turn shows where each step landed. What
+                // approval owed is paid now: the clamp lifts, and `/mode
+                // plan` gives way to dev.
+                None => {
+                    use newt_core::agentic::PlanModeControl as _;
+                    shepherd_consulting = false;
+                    let _ = conversation_mode_states.plan.set_plan_mode(false);
+                    if start.entry == newt_core::agentic::PlanEntry::OperatorSelected {
+                        newt_core::operating_mode::set_session_operating_mode(OperatingMode::Dev);
+                        active_operating_mode = OperatingMode::Dev;
+                        print_newt("switched to /mode dev.", color, verbose);
+                    }
+                }
+            }
         }
         let (outcome, mut model_input_origin) = if let Some(retry) = pending_retry.take() {
             // retry technique (2b): run the queued corrective re-prompt as this
@@ -10227,26 +10255,6 @@ fn session_body(
                                 {
                                     use newt_core::agentic::PlanModeControl as _;
                                     let plan_state = &conversation_mode_states.plan;
-                                    // #3370: the planner has now reported a finished
-                                    // shepherd run, so what approval owed is paid here:
-                                    // the clamp lifts and `/mode plan` gives way to dev.
-                                    if let Some(crate::shepherd_run::ShepherdPhase::Closing(
-                                        entry,
-                                    )) = shepherd_phase.take_if(|phase| {
-                                        matches!(
-                                            phase,
-                                            crate::shepherd_run::ShepherdPhase::Closing(_)
-                                        )
-                                    }) {
-                                        let _ = plan_state.set_plan_mode(false);
-                                        if entry == newt_core::agentic::PlanEntry::OperatorSelected
-                                        {
-                                            newt_core::operating_mode::set_session_operating_mode(
-                                                OperatingMode::Dev,
-                                            );
-                                            active_operating_mode = OperatingMode::Dev;
-                                        }
-                                    }
                                     let exit_requested = plan_state.take_exit_requested();
                                     let set_plan_this_turn = newt_core::fresh_multi_step_plan(
                                         &plan_before,
@@ -10258,7 +10266,7 @@ fn session_body(
                                     let ledger_now = newt_core::StepLedger::snapshot(&step_ledger);
                                     let set_plan_this_turn = set_plan_this_turn
                                         || crate::shepherd_run::revised_while_consulting(
-                                            shepherd_phase,
+                                            shepherd_consulting,
                                             &plan_before,
                                             &ledger_now,
                                         );
@@ -10337,10 +10345,10 @@ fn session_body(
                                                     ),
                                                     entry,
                                                 });
-                                            shepherd_phase = None;
+                                            shepherd_consulting = false;
                                         } else if effects.queued.is_some() {
                                             // An ordinary approval ends any consult.
-                                            shepherd_phase = None;
+                                            shepherd_consulting = false;
                                         }
                                         if effects.switch_to_dev {
                                             // Same two writes `/mode dev` performs: the process-global

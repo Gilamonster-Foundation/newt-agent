@@ -30,21 +30,14 @@ pub(crate) struct ShepherdStart {
     pub entry: newt_core::agentic::PlanEntry,
 }
 
-/// Where a shepherded plan stands between the run and the planner's next turn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ShepherdPhase {
-    /// Every step landed; the planner's next turn reports it, then the clamp lifts.
-    Closing(newt_core::agentic::PlanEntry),
-    /// A step stopped; the planner stays clamped until a revised plan is approved.
-    Consulting,
-}
-
 /// What a finished run hands back to the loop.
 #[derive(Debug)]
 pub(crate) struct ShepherdEnd {
-    /// The planner's next input: bounded, harness-written, never a transcript.
-    pub turn_text: String,
-    pub complete: bool,
+    /// `Some` when a step stopped: the planner's next input, bounded and
+    /// harness-written, never a transcript. `None` when every step landed.
+    /// The planner is then asked nothing; the ledger already shows it where
+    /// each step landed.
+    pub consult: Option<String>,
     pub notice: String,
 }
 
@@ -59,6 +52,9 @@ pub(crate) struct ShepherdDeps<'a> {
     pub cancel: &'a AtomicBool,
     /// Where the run's trials are appended; `None` keeps them in memory only.
     pub trials: Option<PathBuf>,
+    /// Asked before each step: is shepherd mode still on? Turning it off
+    /// takes effect at the next step boundary.
+    pub still_on: Box<dyn Fn() -> bool + Send + Sync>,
 }
 
 /// Run the ledger's open steps through members and settle the session's side
@@ -77,7 +73,8 @@ pub(crate) async fn drive(
         Arc::clone(deps.roster),
         // The plan approval that queued this run is the human gesture.
         Presence::Prompt,
-    );
+    )
+    .while_on(deps.still_on);
     if let Some(attempts) = deps.attempts {
         runner = runner.with_attempts(attempts);
     }
@@ -92,8 +89,7 @@ pub(crate) async fn drive(
         }
     }
     ShepherdEnd {
-        turn_text: return_turn(&plan, &run),
-        complete: run.complete,
+        consult: return_turn(&plan, &run),
         notice: notice(&run),
     }
 }
@@ -102,11 +98,11 @@ pub(crate) async fn drive(
 /// open steps? Such a revision is a plan the operator has not approved, even
 /// when it keeps a step, so approval is due again.
 pub(crate) fn revised_while_consulting(
-    phase: Option<ShepherdPhase>,
+    consulting: bool,
     before: &newt_core::PlanSnapshot,
     after: &newt_core::PlanSnapshot,
 ) -> bool {
-    phase == Some(ShepherdPhase::Consulting) && before != after && !open_steps(after).is_empty()
+    consulting && before != after && !open_steps(after).is_empty()
 }
 
 fn notice(run: &PlanRun) -> String {

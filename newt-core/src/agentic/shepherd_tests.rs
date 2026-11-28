@@ -652,6 +652,7 @@ fn ledger(steps: &[(&str, StepStatus, Option<&str>)]) -> PlanSnapshot {
             .iter()
             .map(
                 |(description, status, verify)| crate::agentic::scheduled::Step {
+                    result: None,
                     description: (*description).to_string(),
                     status: *status,
                     verify: verify.map(str::to_string),
@@ -682,12 +683,26 @@ async fn a_run_updates_the_ledger_and_hands_main_one_bounded_turn() {
 
     let after = ledger_after(&before, &plan);
     assert!(after.steps.iter().all(|s| s.status == StepStatus::Done));
-    let text = return_turn(&plan, &run);
-    assert!(text.starts_with(crate::agentic::PLAN_APPROVAL_PREFIX));
-    assert!(text.contains("Do not change files"));
-    assert!(text.contains("Reply to the operator now"));
-    assert!(text.contains("step-1: Extract a.rs ✓ LANDED on branch"));
-    assert!(text.chars().count() <= RETURN_TURN_CAP);
+    // The planner receives each return through the ledger: the step it wrote
+    // now says where it landed. Nothing is asked of it for a step that lands.
+    assert_eq!(
+        after.steps[0].result, None,
+        "a step done before the run is untouched"
+    );
+    assert_eq!(
+        after.steps[1].result.as_deref(),
+        Some("landed on `shepherd/1` @ c0ffee1")
+    );
+    assert!(after.steps[3]
+        .result
+        .as_deref()
+        .unwrap()
+        .starts_with("landed on `shepherd/3`"));
+    assert_eq!(
+        return_turn(&plan, &run),
+        None,
+        "a finished run consults nobody"
+    );
 }
 
 #[tokio::test]
@@ -710,7 +725,19 @@ async fn a_stopped_run_leaves_the_rest_open_and_tells_main_why() {
         "the stopped step stays open"
     );
     assert_eq!(after.steps[1].status, StepStatus::Todo);
-    let text = return_turn(&plan, &run);
+    let why = after.steps[0].result.as_deref().unwrap();
+    assert!(
+        why.starts_with("stopped (blocked): The module does not exist."),
+        "{why}"
+    );
+    assert!(why.chars().count() <= STEP_RESULT_CAP);
+    assert_eq!(
+        after.steps[1].result, None,
+        "a step never started has no result"
+    );
+    let text = return_turn(&plan, &run).expect("a stopped run consults the planner");
+    assert!(text.starts_with(crate::agentic::PLAN_APPROVAL_PREFIX));
+    assert!(text.chars().count() <= RETURN_TURN_CAP);
     assert!(text.contains("revise the remaining steps with update_plan"));
     assert!(text.contains("Do not change files"));
     assert!(text.contains("stopped:"));
@@ -729,4 +756,62 @@ fn the_shepherd_answer_leads_only_when_the_plan_asked_for_it() {
     };
     assert_eq!(ids(false), ["yes", SHEPHERD_CHOICE, "no", "discuss"]);
     assert_eq!(ids(true), [SHEPHERD_CHOICE, "yes", "no", "discuss"]);
+}
+
+/// Turning shepherd mode off takes effect at the next step boundary: the
+/// step in flight finishes and lands, and no later step starts.
+#[tokio::test]
+async fn turning_it_off_stops_at_the_next_step_boundary() {
+    let roster = roster();
+    let (runner, host) = runner(FakeHost::new(&roster), &roster);
+    let asked = Arc::new(AtomicU64::new(0));
+    let count = Arc::clone(&asked);
+    // On for the first step, off from the second.
+    let runner = runner.while_on(move || count.fetch_add(1, Ordering::Relaxed) == 0);
+    let mut plan = plan_from_steps(None, &steps(3, None));
+
+    let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+
+    assert_eq!(plan.subtasks[0].status, SubtaskStatus::Done);
+    assert_eq!(plan.subtasks[1].status, SubtaskStatus::Failed);
+    assert_eq!(plan.subtasks[2].status, SubtaskStatus::Pending);
+    assert!(run
+        .failed
+        .unwrap()
+        .contains("turned off before this step started"));
+    assert_eq!(
+        host.roles_seen(),
+        ["coder", "reviewer"],
+        "no member of a later step ran"
+    );
+    assert_eq!(
+        host.state.lock().unwrap().opened,
+        1,
+        "nor was a worktree opened for one"
+    );
+}
+
+/// What the operator reads when they open a member: what it was asked, each
+/// tool call, and what it said. All of it written by the harness.
+#[tokio::test]
+async fn a_members_log_holds_its_brief_its_tool_calls_and_its_closing_message() {
+    let roster = roster();
+    let mut host = FakeHost::new(&roster);
+    host.closing = "I created the module.".to_string();
+    let (runner, _host) = runner(host, &roster);
+    let mut plan = plan_from_steps(None, &steps(1, Some("cargo check")));
+    run_plan(&mut plan, &Caveats::top(), &runner).await;
+
+    let coder = roster
+        .rows()
+        .into_iter()
+        .find(|r| r.role == "coder")
+        .unwrap();
+    let log = roster.log(coder.id);
+    let at = |needle: &str| log.iter().position(|line| line.contains(needle)).unwrap();
+    assert!(at("brief to the coder") < at("Step: Extract module 1"));
+    assert!(at("Step: Extract module 1") < at("- `cargo check`"));
+    assert!(at("tool calls") < at("read_file src/lib.rs"));
+    assert!(at("read_file src/lib.rs") < at("closing message"));
+    assert_eq!(log.last().unwrap(), "I created the module.");
 }

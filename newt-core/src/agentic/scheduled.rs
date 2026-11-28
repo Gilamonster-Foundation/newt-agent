@@ -38,16 +38,24 @@ pub struct Step {
     /// handed to members is lowered into subtasks, and this is what it carries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify: Option<String>,
+    /// What carrying out this step left behind, written by the harness when a
+    /// member did the work (#3370): the branch and commit it landed on, or
+    /// why it stopped. The same field as [`crate::plan::Subtask::result`]. It
+    /// is how the planner receives a member's return without being asked
+    /// anything: the `<plan>` block at the head of its next turn shows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
 }
 
 impl Step {
-    /// A step with no acceptance command.
+    /// A step with no acceptance command and no result yet.
     #[must_use]
     pub fn new(description: impl Into<String>, status: StepStatus) -> Self {
         Self {
             description: description.into(),
             status,
             verify: None,
+            result: None,
         }
     }
 }
@@ -234,6 +242,25 @@ pub(crate) fn build_plan_block(ledger: &dyn StepLedger, total_cap: usize) -> Opt
             i + 1,
             truncate(&step.description, STEP_DESC_CAP)
         );
+        // A step's acceptance command and what a member left behind ride
+        // under it. A plan with neither renders exactly as it always did.
+        let mut piece = piece;
+        if let Some(verify) = step
+            .verify
+            .as_deref()
+            .filter(|_| step.status != StepStatus::Done)
+        {
+            piece.push_str(&format!(
+                "     verify: {}\n",
+                truncate(verify, STEP_DESC_CAP)
+            ));
+        }
+        if let Some(result) = &step.result {
+            piece.push_str(&format!(
+                "     result: {}\n",
+                truncate(result, STEP_DESC_CAP)
+            ));
+        }
         if body.chars().count() + piece.chars().count() + "</plan>".len() > total_cap {
             body.push_str("[… plan truncated to fit the budget …]\n");
             break;
@@ -520,6 +547,7 @@ pub(crate) fn execute_update_plan(
         None => "error: update_plan requires a `plan` array of {\"step\",\"status\"} objects"
             .to_string(),
         Some(items) => {
+            let earlier = ledger.snapshot().steps;
             let mut steps: Vec<Step> = items
                 .iter()
                 .filter_map(|it| {
@@ -540,10 +568,15 @@ pub(crate) fn execute_update_plan(
                         .map(str::trim)
                         .filter(|v| !v.is_empty())
                         .map(str::to_string);
+                    // A step the model re-sends by the same words keeps what
+                    // the harness and an earlier call attached to it: a status
+                    // tick must not erase a result or drop a command.
+                    let kept = earlier.iter().find(|s| s.description == desc);
                     Some(Step {
                         description: desc.to_string(),
                         status,
-                        verify,
+                        verify: verify.or_else(|| kept.and_then(|s| s.verify.clone())),
+                        result: kept.and_then(|s| s.result.clone()),
                     })
                 })
                 .take(MAX_STEPS)
@@ -788,6 +821,7 @@ mod tests {
             steps: steps
                 .iter()
                 .map(|(d, status)| Step {
+                    result: None,
                     verify: None,
                     description: (*d).to_string(),
                     status: *status,
@@ -901,6 +935,8 @@ mod tests {
         assert_eq!(plan.steps[0].verify.as_deref(), Some("cargo check -p x"));
         assert_eq!(plan.steps[1].verify, None, "a blank command is no command");
         assert_eq!(plan.steps[2].verify, None);
+        let block = plan_block(&ledger).unwrap();
+        assert!(block.contains("     verify: cargo check -p x\n"), "{block}");
 
         execute_update_plan(
             &serde_json::json!({"plan": [
@@ -914,6 +950,39 @@ mod tests {
         assert!(
             ledger.snapshot().shepherd,
             "a tick does not withdraw the ask"
+        );
+        assert_eq!(
+            ledger.snapshot().steps[1].verify,
+            None,
+            "a step that never had a command still has none"
+        );
+        // A result the harness attached survives the model's next tick, and
+        // the planner sees it under the step.
+        let mut with_result = ledger.snapshot();
+        with_result.steps[0].result = Some("landed on `shepherd/1` @ abc123".to_string());
+        ledger.restore(&with_result);
+        execute_update_plan(
+            &serde_json::json!({"plan": [
+                {"step": "Extract a.rs", "status": "completed"},
+                {"step": "Extract b.rs", "status": "in_progress"},
+            ]}),
+            &ledger,
+            false,
+            10,
+        );
+        let block = plan_block(&ledger).unwrap();
+        assert!(
+            block.contains("✓ 1. Extract a.rs\n     result: landed on `shepherd/1` @ abc123\n"),
+            "{block}"
+        );
+        assert!(
+            !block.contains("verify: cargo check"),
+            "a done step's command is not repeated"
+        );
+        assert_eq!(
+            ledger.snapshot().steps[0].verify.as_deref(),
+            Some("cargo check -p x"),
+            "though the step keeps it"
         );
         execute_update_plan(
             &serde_json::json!({"shepherd": false, "plan": ["one", "two"]}),

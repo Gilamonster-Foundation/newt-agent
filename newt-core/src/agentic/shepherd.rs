@@ -119,24 +119,32 @@ pub fn open_steps(plan: &PlanSnapshot) -> Vec<StepSpec> {
         .collect()
 }
 
-/// The ledger after a run: each open step whose subtask landed is completed,
-/// and the first step still open becomes the active one. `run` is the plan
+/// Upper bound, in characters, of the result a step carries in the ledger.
+pub const STEP_RESULT_CAP: usize = 160;
+
+/// The ledger after a run: each open step whose subtask landed is completed
+/// and carries where it landed, a step that stopped carries why, and the
+/// first step still open becomes the active one. `run` is the plan
 /// [`plan_from_steps`] built from [`open_steps`] of this same ledger.
+///
+/// This is how the planner receives each member's return. The `<plan>` block
+/// at the head of its next turn shows a step's result under it, so nothing
+/// has to be said to the planner, and nothing is asked of it, when a step
+/// simply lands.
 #[must_use]
 pub fn ledger_after(ledger: &PlanSnapshot, run: &Plan) -> PlanSnapshot {
-    let mut landed = run
-        .subtasks
-        .iter()
-        .map(|subtask| subtask.status == SubtaskStatus::Done);
+    let mut subtasks = run.subtasks.iter();
     let mut after = ledger.clone();
     for step in &mut after.steps {
-        if step.status != StepStatus::Done {
-            step.status = if landed.next().unwrap_or(false) {
-                StepStatus::Done
-            } else {
-                StepStatus::Todo
-            };
+        if step.status == StepStatus::Done {
+            continue;
         }
+        let subtask = subtasks.next();
+        step.status = match subtask.map(|s| s.status) {
+            Some(SubtaskStatus::Done) => StepStatus::Done,
+            _ => StepStatus::Todo,
+        };
+        step.result = subtask.and_then(step_result);
     }
     if let Some(next) = after
         .steps
@@ -148,29 +156,53 @@ pub fn ledger_after(ledger: &PlanSnapshot, run: &Plan) -> PlanSnapshot {
     after
 }
 
+/// One line for the ledger: where a landed step is, or why a stopped one stopped.
+fn step_result(subtask: &Subtask) -> Option<String> {
+    let text = subtask.result.as_deref()?;
+    match (subtask.status, subtask.artifact_ref.as_ref()) {
+        (SubtaskStatus::Done, Some(landed)) => Some(format!(
+            "landed on `{}` @ {}",
+            landed.branch.as_deref().unwrap_or("?"),
+            landed.commit.as_deref().unwrap_or("?")
+        )),
+        (SubtaskStatus::Failed, _) => {
+            let verdict = text
+                .lines()
+                .find_map(|line| line.split_once("verdict: ").map(|(_, v)| v.trim()));
+            let why = text
+                .lines()
+                .find_map(|line| line.strip_prefix("reasons: "))
+                .or_else(|| text.lines().last())
+                .unwrap_or_default();
+            Some(clip(
+                &format!("stopped ({}): {why}", verdict.unwrap_or("not accepted")),
+                STEP_RESULT_CAP,
+            ))
+        }
+        _ => None,
+    }
+}
+
 /// Upper bound, in characters, of the turn `main` is handed after a run.
 pub const RETURN_TURN_CAP: usize = 4_000;
 
-/// What `main` is handed after a run: one line per landed step, the full
-/// bounded summary of the step that stopped, and what to do next. It opens
-/// with the plan-approval prefix because it is that approval's outcome, so
-/// compaction treats it as the harness-owned message it is.
+/// What `main` is handed when a run stops at a step: one line per landed
+/// step, the full bounded summary of the step that stopped, and what to do
+/// next. `None` for a run that finished: the planner is consulted when a
+/// step is blocked or out of attempts, and not otherwise. It opens with the
+/// plan-approval prefix because it is that approval's outcome, so compaction
+/// treats it as the harness-owned message it is.
 #[must_use]
-pub fn return_turn(plan: &Plan, run: &super::PlanRun) -> String {
+pub fn return_turn(plan: &Plan, run: &super::PlanRun) -> Option<String> {
+    if run.complete {
+        return None;
+    }
     let mut text = format!(
-        "{} {}\n",
+        "{} Your plan was approved, and separate coder and reviewer agents carried it out \
+         until one step stopped. Do not change files. Read what you need, then do one of two \
+         things: revise the remaining steps with update_plan, or tell the operator what has \
+         to be decided.\n",
         super::PLAN_APPROVAL_PREFIX,
-        if run.complete {
-            "Your plan was approved, and separate coder and reviewer agents have finished \
-             every step. The harness committed each one. Reply to the operator now, in two \
-             or three sentences, saying what was done and which branch holds it. Do not \
-             change files; you do not need any tool for this."
-        } else {
-            "Your plan was approved, and separate coder and reviewer agents carried it out \
-             until one step stopped. Do not change files. Read what you need, then do one \
-             of two things: revise the remaining steps with update_plan, or tell the \
-             operator what has to be decided."
-        }
     );
     for subtask in plan
         .subtasks
@@ -198,7 +230,7 @@ pub fn return_turn(plan: &Plan, run: &super::PlanRun) -> String {
     if !run.remaining.is_empty() {
         text.push_str(&format!("\n\nnot started: {}", run.remaining.join(", ")));
     }
-    clip(&text, RETURN_TURN_CAP)
+    Some(clip(&text, RETURN_TURN_CAP))
 }
 
 // ---------------------------------------------------------------------------
@@ -669,6 +701,7 @@ pub struct ShepherdRunner {
     established: Presence,
     roster: Arc<Roster>,
     log: Mutex<TrialLog>,
+    still_on: Option<Box<dyn Fn() -> bool + Send + Sync>>,
 }
 
 impl ShepherdRunner {
@@ -687,12 +720,22 @@ impl ShepherdRunner {
             established,
             roster,
             log: Mutex::default(),
+            still_on: None,
         }
     }
 
     #[must_use]
     pub fn with_attempts(mut self, attempts: u32) -> Self {
         self.attempts = attempts.max(1);
+        self
+    }
+
+    /// Ask `still_on` before each step. When it says no, that step and the
+    /// ones after it are not started: turning shepherd mode off takes effect
+    /// at the next step boundary, never in the middle of a member.
+    #[must_use]
+    pub fn while_on(mut self, still_on: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        self.still_on = Some(Box::new(still_on));
         self
     }
 
@@ -713,6 +756,11 @@ impl ShepherdRunner {
         subject: &str,
     ) -> (MemberEnd, bool) {
         let mut member = self.roster.start(role, profile.model.as_deref(), subject);
+        // What the operator reads when they open this member: what it was
+        // asked, each tool call as it starts, and what it said at the end.
+        member.record(&format!("── brief to the {role} ──"));
+        brief.lines().for_each(|line| member.record(line));
+        member.record("── tool calls ──");
         let seat = Seat {
             role,
             profile,
@@ -723,6 +771,8 @@ impl ShepherdRunner {
         let end = self.host.run(seat, &mut member).await;
         let stopped = member.stop_requested();
         member.set_tokens(end.tokens_in + end.tokens_out);
+        member.record(&format!("── the {role}'s closing message ──"));
+        end.reply.lines().for_each(|line| member.record(line));
         match (&end.error, stopped) {
             (_, true) => member.finish(MemberState::Stopped, "stopped"),
             (Some(error), false) => member.finish(MemberState::Failed, error),
@@ -733,6 +783,12 @@ impl ShepherdRunner {
 
     async fn round(&self, step: &Step<'_>, session: &Caveats) -> Result<String, String> {
         let host = &*self.host;
+        if self.still_on.as_ref().is_some_and(|on| !on()) {
+            return Err(format!(
+                "step: {}\nshepherd mode was turned off before this step started",
+                clip(step.task.lines().next().unwrap_or_default().trim(), 160)
+            ));
+        }
         let workspace = host.open(step.base)?;
         let commands: Vec<String> = step
             .verify
