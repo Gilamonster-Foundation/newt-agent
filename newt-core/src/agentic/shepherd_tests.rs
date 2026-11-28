@@ -904,3 +904,85 @@ fn a_long_task_lands_under_a_bounded_subject_with_the_task_as_body() {
     let two = landing_text("Short subject\nand a second line");
     assert_eq!(two, "Short subject\n\nShort subject\nand a second line");
 }
+
+/// A seat's setting is two optional axes. The forms an operator types parse
+/// to them and print back as typed, and anything else is refused with the
+/// form, so a typo is never read as "follow the session".
+#[test]
+fn a_seats_backend_and_model_parse_and_print_as_typed() {
+    use crate::config::SeatModel;
+    let seat = |backend, model| SeatModel::new(backend, model);
+    for (text, parsed) in [
+        ("backend=hosted", seat(Some("hosted"), None)),
+        ("model=org/big:v2", seat(None, Some("org/big:v2"))),
+        (
+            "backend=hosted model=big",
+            seat(Some("hosted"), Some("big")),
+        ),
+    ] {
+        assert_eq!(SeatModel::parse(text), Ok(parsed.clone()));
+        assert_eq!(parsed.to_string(), text);
+    }
+    assert_eq!(
+        SeatModel::parse("  model=big   backend=hosted "),
+        Ok(seat(Some("hosted"), Some("big")))
+    );
+    for refused in ["", "hosted", "backend=", "tier=fast", "model=a model=b"] {
+        assert!(SeatModel::parse(refused).is_err(), "{refused:?}");
+    }
+    assert_eq!(SeatModel::default().to_string(), "session");
+    assert!(SeatModel::default().follows_session());
+}
+
+/// One source names the seat, whole: the session's override, else the
+/// config's entry, else the role file's own front-matter. A seat on its own
+/// backend never picks up the session's model, which belongs to another.
+#[test]
+fn a_seat_is_named_by_one_source_and_never_borrows_the_sessions_model_across_backends() {
+    use crate::config::SeatModel;
+    let seat = |backend, model| SeatModel::new(backend, model);
+    let configured = seat(Some("hosted"), Some("big"));
+    let role_file = seat(None, Some("from-the-role-file"));
+
+    let resolve = |over: Option<&str>, cfg: Option<&SeatModel>| {
+        SeatModel::resolve(over, cfg, &role_file).unwrap()
+    };
+    assert_eq!(resolve(None, None), role_file);
+    assert_eq!(resolve(None, Some(&configured)), configured);
+    assert_eq!(resolve(None, Some(&SeatModel::default())), role_file);
+    // The override replaces the configured seat whole: its model is not
+    // paired with the configured backend.
+    assert_eq!(
+        resolve(Some("model=small"), Some(&configured)),
+        seat(None, Some("small"))
+    );
+    assert!(SeatModel::resolve(Some("small"), None, &role_file).is_err());
+
+    let session = seat(Some("dgx"), Some("nemotron"));
+    assert_eq!(SeatModel::default().over(&session), session);
+    assert_eq!(
+        seat(None, Some("qwen")).over(&session),
+        seat(Some("dgx"), Some("qwen"))
+    );
+    assert_eq!(
+        seat(Some("hosted"), None).over(&session),
+        seat(Some("hosted"), None)
+    );
+}
+
+/// A seat naming a backend the config does not define is refused with the
+/// names that exist. It is the check that keeps a run from being recorded
+/// as reviewed by a model that never ran.
+#[test]
+fn a_seat_on_an_unconfigured_backend_is_refused_with_the_configured_names() {
+    use crate::config::SeatModel;
+    let cfg = crate::Config::default();
+    assert_eq!(SeatModel::new(None, Some("any")).check(&cfg), Ok(()));
+    let problem = SeatModel::new(Some("hosted"), None)
+        .check(&cfg)
+        .unwrap_err();
+    assert!(
+        problem.contains("backend `hosted` is not configured"),
+        "{problem}"
+    );
+}

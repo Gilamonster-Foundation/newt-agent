@@ -81,7 +81,10 @@ mod self_edit;
 mod semantic;
 mod shell;
 mod shepherd;
-pub use shepherd::{shepherd_setting, AtApproval, ShepherdSetting, SHEPHERD_ENV};
+pub use shepherd::{
+    seat_model, shepherd_setting, AtApproval, SeatModel, ShepherdSeat, ShepherdSetting,
+    SHEPHERD_ENV,
+};
 mod skills;
 mod smart_harness;
 mod summarizer;
@@ -643,9 +646,18 @@ pub struct TuiConfig {
 
     /// Who implements an approved plan (#3370): `off` (the planner's own
     /// context), `ask` (approval offers shepherding) or `on` (every plan of
-    /// more than one step goes to coder and reviewer members). Default `off`.
+    /// more than one step goes to coder and reviewer members). Default `ask`.
     #[serde(default)]
     pub shepherd: ShepherdSetting,
+    /// The backend and model the coder seat runs on, e.g.
+    /// `shepherd_coder = { backend = "dgx", model = "qwen3-coder_30b" }`.
+    /// Omitted ⇒ the session's own backend and model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shepherd_coder: Option<SeatModel>,
+    /// The same for the reviewer seat. Naming a different model, or a
+    /// different backend, here is how a second model reviews the first's work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shepherd_reviewer: Option<SeatModel>,
     /// Coder attempts per step before the step goes back to the planner.
     /// Omitted ⇒ the built-in default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -950,6 +962,8 @@ impl Default for TuiConfig {
             max_tool_rounds: default_max_tool_rounds(),
             workflow_grace_rounds: default_workflow_grace_rounds(),
             shepherd: ShepherdSetting::default(),
+            shepherd_coder: None,
+            shepherd_reviewer: None,
             shepherd_attempts: None,
             shepherd_check: None,
             narration_nudge_cap: default_narration_nudge_cap(),

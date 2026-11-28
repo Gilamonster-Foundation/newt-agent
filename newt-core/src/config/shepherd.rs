@@ -75,7 +75,8 @@ impl std::fmt::Display for ShepherdSetting {
 
 impl ShepherdSetting {
     /// The setting in force: a valid session override, else `[tui] shepherd`,
-    /// else off. Pure, so callers and tests never race on the environment.
+    /// else the default. Pure, so callers and tests never race on the
+    /// environment.
     #[must_use]
     pub fn resolve(session_override: Option<&str>, cfg: &Config) -> Self {
         session_override
@@ -89,4 +90,199 @@ impl ShepherdSetting {
 #[must_use]
 pub fn shepherd_setting(cfg: &Config) -> ShepherdSetting {
     ShepherdSetting::resolve(std::env::var(SHEPHERD_ENV).ok().as_deref(), cfg)
+}
+
+/// One of the two seats a shepherd round fills.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShepherdSeat {
+    Coder,
+    Reviewer,
+}
+
+impl ShepherdSeat {
+    pub const ALL: [Self; 2] = [Self::Coder, Self::Reviewer];
+
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Coder => "coder",
+            Self::Reviewer => "reviewer",
+        }
+    }
+
+    /// The session override `/settings shepherd-<seat>` writes.
+    #[must_use]
+    pub fn env(self) -> &'static str {
+        match self {
+            Self::Coder => "NEWT_SHEPHERD_CODER",
+            Self::Reviewer => "NEWT_SHEPHERD_REVIEWER",
+        }
+    }
+
+    fn configured(self, cfg: &Config) -> Option<&SeatModel> {
+        let tui = cfg.tui.as_ref()?;
+        match self {
+            Self::Coder => tui.shepherd_coder.as_ref(),
+            Self::Reviewer => tui.shepherd_reviewer.as_ref(),
+        }
+    }
+}
+
+/// The backend and model one seat runs on (#3370). Either axis may be left
+/// out, and a seat that names neither follows the session.
+///
+/// Two seats on two models is the point of having seats: which model reviews
+/// which is the operator's to tune, on one backend or across backends.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SeatModel {
+    /// A `[backends]` entry, by name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
+    /// A model id: on `backend` when one is named, else on the session's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+impl SeatModel {
+    /// What a seat that names nothing is shown as.
+    pub const SESSION: &'static str = "session";
+
+    #[must_use]
+    pub fn new(backend: Option<&str>, model: Option<&str>) -> Self {
+        let own = |axis: Option<&str>| {
+            axis.map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+        Self {
+            backend: own(backend),
+            model: own(model),
+        }
+    }
+
+    /// Does this seat name nothing of its own?
+    #[must_use]
+    pub fn follows_session(&self) -> bool {
+        self.backend.is_none() && self.model.is_none()
+    }
+
+    /// `backend=<name>`, `model=<id>`, or both in either order.
+    ///
+    /// # Errors
+    /// Anything else, with the accepted form. Two keys rather than one
+    /// `backend/model` word because a model id may itself hold `/` or `:`.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        const FORM: &str = "expected `backend=<name>`, `model=<id>`, or both";
+        let mut seat = Self::default();
+        for word in text.split_whitespace() {
+            let (key, value) = word
+                .split_once('=')
+                .ok_or_else(|| format!("`{word}`: {FORM}"))?;
+            let slot = match key {
+                "backend" => &mut seat.backend,
+                "model" => &mut seat.model,
+                _ => return Err(format!("`{word}`: {FORM}")),
+            };
+            if value.is_empty() || slot.is_some() {
+                return Err(format!("`{word}`: {FORM}, each once"));
+            }
+            *slot = Some(value.to_string());
+        }
+        if seat.follows_session() {
+            return Err(FORM.to_string());
+        }
+        Ok(seat)
+    }
+
+    /// The first of these that names anything: the session override, the
+    /// `[tui]` entry, the role file's own front-matter. One source wins
+    /// whole, so a model is never paired with a backend from another source.
+    ///
+    /// # Errors
+    /// A session override that does not parse.
+    pub fn resolve(
+        session_override: Option<&str>,
+        configured: Option<&Self>,
+        role_file: &Self,
+    ) -> Result<Self, String> {
+        if let Some(text) = session_override.filter(|t| !t.trim().is_empty()) {
+            return Self::parse(text);
+        }
+        Ok(configured
+            .filter(|seat| !seat.follows_session())
+            .unwrap_or(role_file)
+            .clone())
+    }
+
+    /// A named backend must be one the config defines. A seat that could not
+    /// start is refused here, before a plan is handed to members, and is
+    /// never quietly run on the session's model instead: that would record
+    /// a review by a model that did not do it.
+    ///
+    /// # Errors
+    /// The unknown backend, with the configured names.
+    pub fn check(&self, cfg: &Config) -> Result<(), String> {
+        let Some(backend) = &self.backend else {
+            return Ok(());
+        };
+        if cfg.backends.iter().any(|b| &b.name == backend) {
+            return Ok(());
+        }
+        let known: Vec<&str> = cfg.backends.iter().map(|b| b.name.as_str()).collect();
+        Err(format!(
+            "backend `{backend}` is not configured (configured: {})",
+            if known.is_empty() {
+                "none".to_string()
+            } else {
+                known.join(", ")
+            }
+        ))
+    }
+
+    /// What the seat runs on, given what the session runs on. A seat that
+    /// names a backend gets that backend's own default model unless it names
+    /// one too: the session's model belongs to the session's backend and is
+    /// never carried to another.
+    #[must_use]
+    pub fn over(&self, session: &Self) -> Self {
+        match (&self.backend, &self.model) {
+            (Some(_), _) => self.clone(),
+            (None, Some(_)) => Self {
+                backend: session.backend.clone(),
+                model: self.model.clone(),
+            },
+            (None, None) => session.clone(),
+        }
+    }
+}
+
+impl std::fmt::Display for SeatModel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match (&self.backend, &self.model) {
+            (None, None) => f.write_str(Self::SESSION),
+            (Some(backend), None) => write!(f, "backend={backend}"),
+            (None, Some(model)) => write!(f, "model={model}"),
+            (Some(backend), Some(model)) => write!(f, "backend={backend} model={model}"),
+        }
+    }
+}
+
+/// The seat's backend and model for this session: its live override, else
+/// `[tui] shepherd_<seat>`, else `role_file` (the persona's own front-matter).
+///
+/// # Errors
+/// An override that does not parse, or a backend the config does not define.
+pub fn seat_model(
+    cfg: &Config,
+    seat: ShepherdSeat,
+    role_file: &SeatModel,
+) -> Result<SeatModel, String> {
+    let resolved = SeatModel::resolve(
+        std::env::var(seat.env()).ok().as_deref(),
+        seat.configured(cfg),
+        role_file,
+    )
+    .and_then(|model| model.check(cfg).map(|()| model));
+    resolved.map_err(|error| format!("shepherd {}: {error}", seat.as_str()))
 }

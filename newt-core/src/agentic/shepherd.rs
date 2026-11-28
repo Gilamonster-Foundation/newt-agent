@@ -690,6 +690,28 @@ impl Roles {
         }
     }
 
+    /// The operator's roles with each seat's backend and model settled for
+    /// this session (`[tui] shepherd_coder` / `shepherd_reviewer`, and their
+    /// `/settings` overrides, over the role file's own front-matter).
+    ///
+    /// # Errors
+    /// A seat naming a backend the config does not define. The caller must
+    /// not start members: a seat is never quietly run on another model.
+    pub fn seated(cfg: &crate::Config) -> Result<(Self, Vec<String>), String> {
+        use crate::config::{seat_model, SeatModel, ShepherdSeat};
+        let (mut roles, problems) = Self::of_operator();
+        for (seat, profile) in [
+            (ShepherdSeat::Coder, &mut roles.coder),
+            (ShepherdSeat::Reviewer, &mut roles.reviewer),
+        ] {
+            let own = SeatModel::new(profile.backend.as_deref(), profile.model.as_deref());
+            let settled = seat_model(cfg, seat, &own)?;
+            profile.backend = settled.backend;
+            profile.model = settled.model;
+        }
+        Ok((roles, problems))
+    }
+
     /// The bundled roles, each replaced by `<dir>/shepherd-<role>.md` when the
     /// operator has written one. A file that does not load is reported and
     /// the bundled role is used, so a typo cannot leave a seat empty.
@@ -811,6 +833,7 @@ impl ShepherdRunner {
         };
         let end = self.host.run(seat, &mut member).await;
         let stopped = member.stop_requested();
+        member.set_model(&end.model);
         member.set_tokens(end.tokens_in + end.tokens_out);
         member.record(&format!("── the {role}'s closing message ──"));
         end.reply.lines().for_each(|line| member.record(line));

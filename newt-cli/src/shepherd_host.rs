@@ -22,6 +22,7 @@ use async_trait::async_trait;
 use newt_core::agentic::roster::Member;
 use newt_core::agentic::shepherd::{CheckRun, MemberEnd, MemberHost, Seat, MEMBER_ACTIVITY_PREFIX};
 use newt_core::attribution::{Attribution, CommitAttribution};
+use newt_core::config::SeatModel;
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 use crate::crew::{run_confined_build, worktree_id, WorktreeWorkspace};
@@ -84,21 +85,44 @@ impl WorktreeHost {
         )?;
         std::fs::write(&files.caveats, serde_json::to_vec(seat.caveats)?)?;
 
+        // What the session is running right now: `/backends` and `/model`
+        // publish their choice through these two variables.
+        let session = SeatModel::new(
+            std::env::var("NEWT_PROVIDER").ok().as_deref(),
+            std::env::var("NEWT_DGX_MODEL").ok().as_deref(),
+        );
+        let launch = Launch::of(
+            &SeatModel::new(
+                seat.profile.backend.as_deref(),
+                seat.profile.model.as_deref(),
+            ),
+            &session,
+        );
+        if let Some(model) = &launch.model {
+            member.set_model(model);
+        }
         let mut command = tokio::process::Command::new(&self.newt);
         command
             .args(member_argv(
                 self.config.as_deref(),
                 Path::new(seat.workspace),
                 &files,
-                seat.profile.model.as_deref(),
+                &launch,
             ))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        if let Some(backend) = &seat.profile.backend {
+        // The flags decide. The variables are kept in step with them so no
+        // reader inside the member sees the session's model beside another
+        // seat's backend.
+        if let Some(backend) = &launch.backend {
             command.env("NEWT_PROVIDER", backend);
         }
+        match &launch.model {
+            Some(model) => command.env("NEWT_DGX_MODEL", model),
+            None => command.env_remove("NEWT_DGX_MODEL"),
+        };
         let mut child = command.spawn()?;
         let mut lines = BufReader::new(child.stderr.take().expect("stderr is piped")).lines();
         let mut tail: Vec<String> = Vec::new();
@@ -156,7 +180,7 @@ pub async fn run_plan_shepherded(
     let tui = cfg.tui.clone().unwrap_or_default();
     let host = WorktreeHost::new(dir, None)?.with_default_check(tui.shepherd_check);
     let roster = Roster::monotonic();
-    let (roles, problems) = Roles::of_operator();
+    let (roles, problems) = Roles::seated(cfg).map_err(anyhow::Error::msg)?;
     for problem in problems {
         eprintln!("shepherd role {problem}");
     }
@@ -230,19 +254,49 @@ impl Drop for MemberFiles {
     }
 }
 
+/// The backend and model a member process is told to use.
+///
+/// A member is a fresh `newt headless`, which takes its model from the
+/// selected backend's own entry and does not read the session's `/model`
+/// choice. So "the same model as the session" has to be said, not assumed:
+/// live, a member of a session running one model asked the endpoint for the
+/// backend's configured other one.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Launch {
+    /// `--backend-name`, only when the seat names a backend of its own. The
+    /// session's backend reaches the member through `NEWT_PROVIDER`.
+    backend: Option<String>,
+    /// `--backend-model`: the seat's model, else the session's when the seat
+    /// is on the session's backend.
+    model: Option<String>,
+}
+
+impl Launch {
+    fn of(seat: &SeatModel, session: &SeatModel) -> Self {
+        Self {
+            backend: seat.backend.clone(),
+            model: seat.over(session).model,
+        }
+    }
+}
+
 /// The argv of one member process. `--confined` is not optional: a member is
 /// never the unconfined lane, whatever the session is.
 fn member_argv(
     config: Option<&Path>,
     workspace: &Path,
     files: &MemberFiles,
-    model: Option<&str>,
+    launch: &Launch,
 ) -> Vec<OsString> {
     let mut argv: Vec<OsString> = Vec::new();
     if let Some(config) = config {
         argv.extend(["--config".into(), config.into()]);
     }
-    if let Some(model) = model {
+    // An unknown name is a hard error in the member: it never falls back.
+    if let Some(backend) = &launch.backend {
+        argv.extend(["--backend-name".into(), backend.into()]);
+    }
+    if let Some(model) = &launch.model {
         argv.extend(["--backend-model".into(), model.into()]);
     }
     argv.extend([
@@ -431,8 +485,18 @@ mod tests {
     }
 
     fn argv(config: Option<&str>, model: Option<&str>) -> Vec<String> {
+        argv_of(
+            config,
+            &Launch {
+                backend: None,
+                model: model.map(str::to_string),
+            },
+        )
+    }
+
+    fn argv_of(config: Option<&str>, launch: &Launch) -> Vec<String> {
         let files = files();
-        let argv = member_argv(config.map(Path::new), Path::new("/wt"), &files, model);
+        let argv = member_argv(config.map(Path::new), Path::new("/wt"), &files, launch);
         // The paths are fixtures; nothing was created, so nothing is removed.
         std::mem::forget(files);
         argv.into_iter()
@@ -459,6 +523,45 @@ mod tests {
         assert_eq!(
             argv[..headless],
             ["--config", "/cfg.toml", "--backend-model", "small-model"]
+        );
+    }
+
+    /// What a member is launched with, for every combination of what its seat
+    /// names and what the session is running. The row to watch is a seat on
+    /// its own backend with no model: it must not inherit the session's.
+    #[test]
+    fn a_seat_runs_on_its_own_backend_and_model_and_otherwise_on_the_sessions() {
+        let seat = |backend, model| SeatModel::new(backend, model);
+        let session = seat(Some("dgx"), Some("nemotron"));
+        let launch = |own: SeatModel| Launch::of(&own, &session);
+        let told = |backend: Option<&str>, model: Option<&str>| Launch {
+            backend: backend.map(str::to_string),
+            model: model.map(str::to_string),
+        };
+        // Nothing of its own: the session's backend (inherited) and model (said).
+        assert_eq!(launch(seat(None, None)), told(None, Some("nemotron")));
+        // Its own model on the session's backend.
+        assert_eq!(launch(seat(None, Some("qwen"))), told(None, Some("qwen")));
+        // Its own backend: that backend's default model, never the session's.
+        assert_eq!(
+            launch(seat(Some("hosted"), None)),
+            told(Some("hosted"), None)
+        );
+        assert_eq!(
+            launch(seat(Some("hosted"), Some("big"))),
+            told(Some("hosted"), Some("big"))
+        );
+        // A session with no model override says nothing about the model.
+        assert_eq!(
+            Launch::of(&seat(None, None), &seat(Some("dgx"), None)),
+            told(None, None)
+        );
+
+        let argv = argv_of(None, &told(Some("hosted"), Some("big")));
+        let headless = argv.iter().position(|a| a == "headless").unwrap();
+        assert_eq!(
+            argv[..headless],
+            ["--backend-name", "hosted", "--backend-model", "big"]
         );
     }
 

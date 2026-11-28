@@ -64,12 +64,26 @@ plain yes. A step may carry a `verify` command; the
 commands are shown before the question, and your yes lets the harness run them
 confined. A step that lands writes where it landed under that step in the plan;
 the planner is given a turn only when a step is blocked, and a plan it submits
-then asks for approval again. While sub-agents exist, the rich surface lists
-them under the prompt. The prefix chord then `a` moves the keys to the list: Up
-and Down select, Enter shows what the selected sub-agent was asked, its tool
-calls and its closing message, read-only; `x` asks it to stop, `X` asks all to
-stop, and Esc returns to the prompt. The prefix chord then `k` stops all from
-the prompt. No key in the list sends a sub-agent input.
+then asks for approval again.
+
+Each seat runs on the session's backend and model unless you name its own:
+`/settings shepherd-reviewer model=<id>` puts the reviewer on another model of
+the same backend, and `backend=<name>` (with or without `model=`) on another
+backend; `/settings shepherd-coder` does the same for the coder, and `reset`
+returns a seat to its configured value. The durable form is
+`[tui] shepherd_reviewer = { backend = "…", model = "…" }`. A seat on its own
+backend uses that backend's model unless it names one. A backend the config
+does not define is refused when you set it, and members are not offered while a
+seat names one.
+
+While sub-agents exist, the rich surface lists them under the prompt, each row
+with the model it runs on once that is known, and the prompt's hint names the
+key. Down from the prompt's last row moves the keys to the list (so does the
+prefix chord then `a`): Up and Down select, Enter shows what the selected
+sub-agent was asked, its tool calls and its closing message, read-only; `x`
+asks it to stop, `X` asks all to stop, and Up from `main` or Esc returns to the
+prompt. The prefix chord then `k` stops all from the prompt. No key in the list
+sends a sub-agent input.
 
 Open `/settings` → **MCP**, or `/mcp`, to manage discovered servers. The list
 shows configuration sources, namespace conflicts, connection status, and tool
