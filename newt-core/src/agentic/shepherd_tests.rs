@@ -882,3 +882,18 @@ async fn a_reviewers_row_ends_with_its_verdict() {
         ]
     );
 }
+
+/// A landed commit's subject is one bounded line; the task it was cut from is
+/// the body, so nothing is lost. A task that already fits is not repeated.
+#[test]
+fn a_long_task_lands_under_a_bounded_subject_with_the_task_as_body() {
+    assert_eq!(landing_text("Add the flag"), "Add the flag");
+    let long = format!("Move {} into its own file", "x".repeat(200));
+    let text = landing_text(&long);
+    let (subject, body) = text.split_once("\n\n").expect("subject, blank line, body");
+    assert_eq!(subject.chars().count(), SUBJECT_CAP);
+    assert!(subject.ends_with('…'));
+    assert_eq!(body, long);
+    let two = landing_text("Short subject\nand a second line");
+    assert_eq!(two, "Short subject\n\nShort subject\nand a second line");
+}

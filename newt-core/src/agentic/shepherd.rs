@@ -843,7 +843,7 @@ impl ShepherdRunner {
             .collect();
         let coder_caveats = seat_caveats(session, &self.roles.coder, false);
         let reviewer_caveats = seat_caveats(session, &self.roles.reviewer, true);
-        let subject = step.task.lines().next().unwrap_or_default().trim();
+        let subject = &subject_of(step.task);
         let mut carry: Option<String> = None;
         let mut last = String::new();
         for attempt in 1..=self.attempts {
@@ -948,7 +948,7 @@ impl ShepherdRunner {
                     .filter(|m| m.role == "coder")
                     .map(|m| m.model.clone())
                     .collect();
-                match host.land(&workspace, subject, &models) {
+                match host.land(&workspace, &landing_text(step.task), &models) {
                     Ok((branch, commit)) => trial.landed = Some(Landed { branch, commit }),
                     Err(error) => {
                         trial.verdict = Verdict::new(
@@ -1198,6 +1198,27 @@ pub fn diff_stat(diff: &str) -> (Vec<String>, u32, u32) {
         }
     }
     (files, added, removed)
+}
+
+/// A commit subject's length, and so a member row's and a start line's.
+const SUBJECT_CAP: usize = 72;
+
+/// A step's one-line name: the first line of its task, bounded. A plan file's
+/// instruction is often one long paragraph, and it was once a whole commit
+/// subject and a whole start line.
+fn subject_of(task: &str) -> String {
+    clip(task.lines().next().unwrap_or_default().trim(), SUBJECT_CAP)
+}
+
+/// What an accepted step is committed under: its subject, then the whole task
+/// as the body whenever the subject does not already say all of it.
+fn landing_text(task: &str) -> String {
+    let (subject, task) = (subject_of(task), task.trim());
+    if subject == task {
+        subject
+    } else {
+        format!("{subject}\n\n{task}")
+    }
 }
 
 /// At most `cap` characters of `text`, ending in `…` when cut.
