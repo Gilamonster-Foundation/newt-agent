@@ -1,10 +1,33 @@
 //! Host-side gh reads. Shares PR-create's source-bound parser, gate, trusted
 //! executables and private staging directory; never executes model shell text.
+use super::super::git_words::{gh_verb, is_pr_create_verb};
 use super::{
-    ensure_net_granted, inspect_shell, is_gh, literal, Caveats, CaveatsExt, GovernedCommand, Path,
+    ensure_net_granted, inspect_shell, is_gh, Caveats, CaveatsExt, GovernedCommand, Path,
     PermissionGate, ShellInspection,
 };
 use crate::git_staging as staging;
+
+pub(in crate::agentic::tools) const UNAVAILABLE: &str = "refused: this gh verb is not available to this session; use standalone `gh pr create` with the task worktree as cwd, or `gh pr checks <n>` and `gh pr view <n>` to inspect a PR.";
+
+/// Known gh calls with no governed route, including calls delegated to a
+/// shell child. This is routing guidance, not a new confinement boundary.
+pub(in crate::agentic::tools) fn has_unsupported_gh(inspection: &ShellInspection) -> bool {
+    inspection.commands.iter().any(|command| {
+        (command.program.as_deref().is_some_and(is_gh)
+            && !gh_verb(&command.argv).is_some_and(|(kind, verb)| {
+                is_pr_create_verb(&kind, &verb) || read_verb(&kind, &verb)
+            }))
+            || command
+                .descendant_execs
+                .iter()
+                .any(|child| is_gh(&child.program))
+    }) || inspection.constructs.iter().any(|construct| {
+        construct
+            .inspection
+            .as_deref()
+            .is_some_and(has_unsupported_gh)
+    })
+}
 
 pub(in crate::agentic::tools) struct ReadOutcome {
     pub stdout: String,
@@ -24,12 +47,7 @@ pub(in crate::agentic::tools) fn recognizes(source: &str) -> bool {
     fn contains(inspection: &ShellInspection) -> bool {
         inspection.commands.iter().any(|command| {
             command.program.as_deref().is_some_and(is_gh)
-                && command
-                    .argv
-                    .get(1)
-                    .and_then(|a| literal(a))
-                    .zip(command.argv.get(2).and_then(|a| literal(a)))
-                    .is_some_and(|(kind, verb)| read_verb(&kind, &verb))
+                && gh_verb(&command.argv).is_some_and(|(kind, verb)| read_verb(&kind, &verb))
         }) || inspection
             .constructs
             .iter()

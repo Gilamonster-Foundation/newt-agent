@@ -138,17 +138,29 @@ changes. The unit of delivery is **one original source file per PR**.
   git push -u origin <name>/refactor
   ```
 
-- Open the PR with these sections:
-  - `What this PR does`
-  - `Test plan`
-  - `Out of scope`
+- In a confined Newt session, use `run_command` with `cwd` set to the task
+  worktree (not the original checkout). Run this standalone command, replacing
+  the placeholders with the actual default branch, checked-out branch, title,
+  and body. Newt brokers the call with the operator's credentials:
 
-- In the PR body, state:
+  ```bash
+  gh pr create --base <default-branch> --head <current-branch> --title '<title>' --body '<body>'
+  ```
+
+- Put these sections in the PR body: `What this PR does`, `Test plan`, and
+  `Out of scope`. State:
   - the original file targeted,
   - the extracted module files,
   - the new line count of the original file,
   - the threshold,
   - the coverage result.
+
+- From the task worktree, use standalone `gh pr checks <n>` to inspect CI and
+  `gh pr view <n>` to inspect PR state, with the numeric PR number in place of
+  `<n>`. Check again as needed; do not pass `--watch`. The session cannot run
+  `gh auth status` or `gh pr merge`. Report the PR and check results and ask the
+  operator to merge it when ready. Do not start the next round until the merge
+  is confirmed.
 
 ## Repeat Loop
 

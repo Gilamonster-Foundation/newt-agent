@@ -4820,6 +4820,10 @@ async fn execute_authorized_tool(
                     if let Err(reason) = git_words::check_policy_words(&inspection) {
                         return host_return(reason);
                     }
+                    #[cfg(feature = "confine")]
+                    if native_git::gh_read::has_unsupported_gh(&inspection) {
+                        return host_return(native_git::gh_read::UNAVAILABLE.into());
+                    }
                 }
             }
             let commit_requested = governed_git && git_words::needs_commit_broker(cmd);
