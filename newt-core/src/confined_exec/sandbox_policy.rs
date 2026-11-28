@@ -52,7 +52,8 @@ pub(crate) fn runtime_sandbox_policy() -> agent_bridle::SandboxPolicy {
     policy
 }
 
-/// The build-only network, scratch and PTY isolation, shared by argv and shell execution.
+/// The build-only network, scratch, PTY and PID isolation (including private
+/// procfs), shared by argv and shell execution.
 /// A real network grant and every non-Linux backend retain existing behavior.
 pub(crate) fn build_sandbox_policy(network: &crate::Scope<String>) -> agent_bridle::SandboxPolicy {
     let mut policy = runtime_sandbox_policy();
@@ -95,7 +96,6 @@ mod tests {
                 DenyDirect,
                 "ordinary shell/git requests"
             );
-            assert!(!request.sandbox_policy().private_pid_namespace);
             request.private_build_isolation = true;
             assert_eq!(
                 request.sandbox_policy().child_network,
@@ -106,16 +106,11 @@ mod tests {
                 }
             );
             assert_eq!(
-                request.sandbox_policy().private_pid_namespace,
-                network != Scope::All,
-                "only private argv builds enable PID isolation"
-            );
-            assert!(
-                !build_sandbox_policy(&request.caveats.net).private_pid_namespace,
-                "the shared Brush policy stays off"
+                request.sandbox_policy(),
+                build_sandbox_policy(&request.caveats.net),
+                "argv and Brush select the same private build policy"
             );
             let request = request.net_grant(NetGrant::Unrestricted);
-            assert!(!request.sandbox_policy().private_pid_namespace);
             assert_eq!(request.sandbox_policy().child_network, DenyDirect);
         }
         assert_eq!(runtime_sandbox_policy().child_network, DenyDirect);

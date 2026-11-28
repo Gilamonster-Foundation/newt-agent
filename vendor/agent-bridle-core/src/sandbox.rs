@@ -2204,7 +2204,6 @@ pub(crate) mod landlock_impl {
                     // any child exists (#3318).
                     held_git_alias_binds(),
                     roots,
-                    self.policy.private_pid_namespace,
                 )?;
                 return Ok(Some(super::BuildPreparation { fallback, report }));
             }

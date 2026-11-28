@@ -245,7 +245,7 @@ A deviation is only real if the system *enforces* the bound. Two enforcement poi
   An operator override inside a covered mount follows this same rule; an override
   outside stays host-backed. Host scratch access is ownership and cleanup only:
   artifacts live in the workspace target, toolchains use held operator roots, Brush
-  results use socketpairs, and the opt-in PID relay/init use a credentialed report socketpair, lifeline pipes and wait status.
+  results use socketpairs, and the PID relay/init use a credentialed report socketpair, lifeline pipes and wait status.
   Fallback retains the host mount view and existing grants: an explicitly granted
   temporary write persists on the host; no new host write authority is added (#3337).
   The harness also verifies the system Git and its same-image exec-path alias in the host namespace
@@ -268,15 +268,12 @@ A deviation is only real if the system *enforces* the bound. Two enforcement poi
   this channel provides no I/O service. Framing, bounded stderr diagnostics and
   supervisor lifetime are unchanged. The private-build stdio check already permits
   these AF_UNIX sockets while refusing terminals and other socket families.
-  A private PID namespace for these builds is staged behind the opt-in
-  `SandboxPolicy::private_pid_namespace`
-  ([`../design/private-pid-namespace.md`](../design/private-pid-namespace.md), #3321). Linux
-  private argv builds enable it: their payload is PID 2 and cannot name host
-  processes through PID syscalls. Brush builds keep the switch off until the
-  final activation stage. A PID setup failure takes the
-  existing fresh-child deny-all fallback; the diagnostic names host process
-  IDs as still visible and signalable. Private procfs is described below.
-  When opted in, creation-time pidfds arrive over a harness-created report socketpair;
+  Every Linux private build (argv or Brush) gets a private PID namespace
+  ([`../design/private-pid-namespace.md`](../design/private-pid-namespace.md), #3321).
+  Its payload is PID 2 and cannot name host processes through PID syscalls.
+  A PID or procfs setup failure takes the fresh-child deny-all fallback; the
+  diagnostic names host process IDs as still visible and signalable.
+  Creation-time pidfds arrive over a harness-created report socketpair;
   only the never-exec'd relay sends, before restricting itself. Init and payload close
   its sender immediately after creation. The receiver requires one complete message,
   exactly two pidfds, kernel credentials matching the relay and operator uid/gid, and
@@ -303,9 +300,8 @@ A deviation is only real if the system *enforces* the bound. Two enforcement poi
   Flat worker and helper image checks remain. Linux rights receipt skips raw
   credential bytes in fdguard, avoiding rustix's nonzero-only PID representation
   without changing SO_PASSCRED. No new authority or wire identity is introduced.
-  The real native commit works with staging on and off. Production Brush keeps
-  the switch off; the argv route remains enabled as described above.
-  With the PID switch on, the payload also mounts read-only `subset=pid` procfs
+  The real native commit is exercised in private and forced-fallback modes.
+  The private payload mounts read-only `subset=pid` procfs
   and grants reads against that new object. Host processes and global proc files
   are absent; init's environment remains denied and its inherited command line
   is zeroed. Setup failure selects the same deny-all fallback. **Residual:** own

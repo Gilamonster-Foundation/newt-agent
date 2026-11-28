@@ -1,12 +1,10 @@
 # Private PID namespace for confined builds: design and staged plan (#3321)
 
-**Status.** Staged. Section 8 lists nine pull requests; PR 1 (the topology,
-behind the opt-in `SandboxPolicy::private_pid_namespace`) has landed. PR 2
-builds the authenticated startup/teardown protocol; as built in PR 3, Linux
-private argv builds set the switch. The Brush production route stays off
-until PR 9. The owner took every decision in
-section 5 as recommended. Line references are to the tree the design was
-written against and drift as the stages land.
+**Status.** Section 8 records the nine stages. As built in PR 9, both Linux
+private build routes require the PID namespace and private procfs; the staging
+switch is gone. The owner took every decision in section 5 as recommended.
+Line references are to the tree the design was written against and drift as
+the stages land.
 
 Grades used below: *measured-here* was run on the design host (Linux 6.8,
 Landlock ABI 4) while writing this document; *measured-prior* was run for the
@@ -468,8 +466,17 @@ where the preceding stages have not enabled it.
 **PR 9. Enable on the Brush route, remove the switch (about 100 lines).**
 - Change: private build always means PID namespace and procfs; the staging field and the two-variant text go away.
 - Real-resource: every probe on both routes in required and forced-fallback modes.
-- **This is the PR that makes `store::liveness_tests::pid_start_time_is_unix_nanos_on_the_same_scale_as_the_claim_clock` pass inside the confined build route.** It needs PR 6 (no `/proc/stat`) and PR 8 (own `stat` readable).
-- Acceptance: seven failures, that one name gone, no new name. Also rerun that one test alone inside the confined build route and show `1 passed`.
+- Original expectation: this stage would make `store::liveness_tests::pid_start_time_is_unix_nanos_on_the_same_scale_as_the_claim_clock` pass inside the confined build route, leaving seven failures.
+
+**As built in PR 9.** The liveness test already passes via `build_exec` on
+stage 8: even common compound commands can route to argv. This stage instead
+proves that a non-rewritten Brush pipeline can read its own `/proc/<pid>/stat`
+and see the private init as PID 1. Both routes select the same `PrivateBuild`
+policy. Either value of the retired serialized boolean is ignored; new
+serializations omit it. A failure to create the PID or procfs view still
+selects a fresh deny-all child. The stage-5 raw rights receiver and bootstrap
+substitution for the private worker's parent-image reread now apply to
+production private Brush builds.
 
 If D6 is declined, PR 3 folds into PR 9.
 
@@ -527,6 +534,17 @@ mode, with PID or procfs setup failure selecting the deny-all fallback.
 **Before PR 9**
 - M12: start a long build with the switch on; sample `grep -E 'VmRSS|RssAnon' /proc/<relay>/status /proc/<init host pid>/status /proc/<harness>/status` and `cat /proc/<pid>/oom_score` at start and end while the harness works. Decide D1 from the growth.
 - M14: `cargo nextest run` of a small crate inside the private build with `/proc` readable; compare thread counts and timings with the switch off (Rust's `available_parallelism` starts reading `/proc/self/cgroup` and `mountinfo`).
+
+**As measured before PR 9.** D1 stays with the never-exec'd relay and init.
+During the 10.295 s M12 workload with 256 MiB of resident context, their
+observed RSS and anonymous RSS did not grow; harness PSS rose from 98,133 to
+99,012 KiB and private dirty from 6,168 to 7,132 KiB. All three OOM scores
+stayed at 670; no OOM event was induced. Relay/init rollups were inaccessible,
+so the measurement does not establish their private dirty sizes. M14 reported
+`available_parallelism` of 16 on both sides and all 32 tests passed on every
+run. Private procfs let the probe read `Threads: 2`; it was unreadable without
+procfs. Warm wall times were 0.224–0.286 s with the switch on and 0.229–0.256 s
+with it off (one cold 9.192 s run excluded).
 
 ## Appendix: Probe A (measured-here; produced the section 2 rows)
 
