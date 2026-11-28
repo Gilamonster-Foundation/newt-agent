@@ -15,9 +15,12 @@ pub const SHEPHERD_ENV: &str = "NEWT_SHEPHERD";
 #[serde(rename_all = "lowercase")]
 pub enum ShepherdSetting {
     /// The context that wrote the plan implements it.
-    #[default]
     Off,
-    /// Plan approval offers shepherding as a choice.
+    /// Plan approval offers shepherding as a choice. The default: it adds one
+    /// answer to a question the operator is already asked, and only for a
+    /// plan of more than one step, so nobody has to know the setting exists
+    /// to be offered members. A blank answer still means the plain yes.
+    #[default]
     Ask,
     /// Every approved plan with more than one step is shepherded.
     On,

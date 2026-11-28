@@ -184,9 +184,19 @@ const SHEPHERD_SPEC: newt_policy::permissions::ChoiceSpec = newt_policy::permiss
     role: newt_interaction::SemanticRole::Allow,
 };
 
+/// The same answer when the plan itself asked for members: the request is
+/// shown on the answer. It does not move the answer.
+const SHEPHERD_REQUESTED_SPEC: newt_policy::permissions::ChoiceSpec =
+    newt_policy::permissions::ChoiceSpec {
+        label: "shepherd — the plan asks for this: approve, and hand each step to a coder and a reviewer",
+        ..SHEPHERD_SPEC
+    };
+
 /// [`PLAN_APPROVAL_CHOICES`] plus the shepherd answer, for a session whose
 /// `shepherd` setting is `ask`. The first choice is what a blank submission
-/// selects: plain `yes`, unless the plan itself asked for members.
+/// selects, and it is always the plain `yes`: `ask` is the default setting,
+/// so what a bare Enter does must not be something the model chose. A plan
+/// that asked for members says so on the shepherd answer instead.
 #[must_use]
 pub fn plan_approval_choices_offering_shepherd(
     plan_requests_it: bool,
@@ -194,12 +204,12 @@ pub fn plan_approval_choices_offering_shepherd(
     let [yes, no, discuss] = PLAN_APPROVAL_CHOICES else {
         unreachable!("three plan answers");
     };
-    let lead = if plan_requests_it {
-        [SHEPHERD_SPEC, *yes]
+    let shepherd = if plan_requests_it {
+        SHEPHERD_REQUESTED_SPEC
     } else {
-        [*yes, SHEPHERD_SPEC]
+        SHEPHERD_SPEC
     };
-    lead.into_iter().chain([*no, *discuss]).collect()
+    vec![*yes, shepherd, *no, *discuss]
 }
 
 /// Map a submitted answer to approval, decline or verbatim feedback.
