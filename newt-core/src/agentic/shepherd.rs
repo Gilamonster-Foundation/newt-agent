@@ -106,6 +106,17 @@ fn step_id(index: usize) -> String {
     format!("step-{}", index + 1)
 }
 
+/// The acceptance commands of `steps`, keyed by the id [`plan_from_steps`]
+/// gives each step: what an operator who was shown them approved.
+#[must_use]
+pub fn approved_checks(steps: &[StepSpec]) -> std::collections::BTreeMap<String, String> {
+    steps
+        .iter()
+        .enumerate()
+        .filter_map(|(index, step)| Some((step_id(index), step.verify.clone()?)))
+        .collect()
+}
+
 /// The steps of an approved ledger plan that are still open, in order.
 #[must_use]
 pub fn open_steps(plan: &PlanSnapshot) -> Vec<StepSpec> {
@@ -702,6 +713,7 @@ pub struct ShepherdRunner {
     roster: Arc<Roster>,
     log: Mutex<TrialLog>,
     still_on: Option<Box<dyn Fn() -> bool + Send + Sync>>,
+    approved_checks: std::collections::BTreeMap<String, String>,
 }
 
 impl ShepherdRunner {
@@ -721,7 +733,23 @@ impl ShepherdRunner {
             roster,
             log: Mutex::default(),
             still_on: None,
+            approved_checks: std::collections::BTreeMap::new(),
         }
+    }
+
+    /// Acceptance commands the operator approved by name, keyed by step id
+    /// (see [`approved_checks`]). A step's command normally runs only when
+    /// the session's exec scope already permits that exact string. These run
+    /// without that, because a person was shown each one and said yes. They
+    /// are run by the harness through the host's confined check, never by a
+    /// member, and they add nothing to any member's authority.
+    #[must_use]
+    pub fn with_approved_checks(
+        mut self,
+        checks: std::collections::BTreeMap<String, String>,
+    ) -> Self {
+        self.approved_checks = checks;
+        self
     }
 
     #[must_use]
@@ -1029,11 +1057,15 @@ impl CrewRunner for ShepherdRunner {
                         ));
                     }
                 }
+                let id = text("step").unwrap_or(task);
                 let step = Step {
-                    id: text("step").unwrap_or(task),
+                    id,
                     task,
                     base: text("base_ref").unwrap_or("HEAD"),
-                    verify,
+                    // The executor forwards a step's command only when the
+                    // session may exec it. One the operator approved by name
+                    // stands in when it did not.
+                    verify: verify.or_else(|| self.approved_checks.get(id).map(String::as_str)),
                     scope: list("scope"),
                 };
                 self.round(&step, caveats).await

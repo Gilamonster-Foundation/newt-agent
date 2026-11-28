@@ -30,6 +30,13 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   leads the approval question under `ask`. The plan block shows a step's
   command under it, and a step keeps its command and its result when the model
   re-sends the plan.
+- When members will carry out a plan, the approval question is preceded by the
+  steps' acceptance commands, quoted. A person's yes approves those commands
+  by name: the harness runs them in the confined build lane, without network,
+  even when the session's exec scope does not name them. They are never run by
+  a member and add nothing to a member's authority. An automatic approval
+  (`/mode full-auto`) approves no command; a step's command then runs only if
+  the session's exec scope permits it.
 - Shepherd roles are role profiles: `personas/shepherd-coder.md` and
   `personas/shepherd-reviewer.md`, each replaceable by a file of the same name
   in the operator's personas directory, with its own `model` or `backend`.

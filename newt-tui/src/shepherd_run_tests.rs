@@ -102,6 +102,7 @@ fn deps<'a>(
         cancel,
         trials: None,
         still_on: Box::new(|| true),
+        checks_approved: false,
     }
 }
 
