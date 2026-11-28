@@ -3639,7 +3639,7 @@ pub async fn chat_complete_with_prompt_and_artifacts(
             let retry_authorized = std::sync::OnceLock::new();
             let routed_to = std::sync::OnceLock::new();
             let governed_pr = std::sync::OnceLock::new();
-            let governed_push = std::sync::OnceLock::new();
+            let governed_publication = std::sync::OnceLock::new();
             let report_capture = std::sync::Mutex::new(observed_report::Capture::default());
             let command_directory = std::sync::OnceLock::new();
             let attribution_epoch =
@@ -3746,7 +3746,7 @@ pub async fn chat_complete_with_prompt_and_artifacts(
                         workspace_change: Some(&workspace_change),
                         retry_authorized: Some(&retry_authorized),
                         governed_pr: Some(&governed_pr),
-                        governed_push: Some(&governed_push),
+                        governed_publication: Some(&governed_publication),
                         report_capture: Some(&report_capture),
                         command_directory: Some(&command_directory),
                         routed_to: Some(&routed_to),
@@ -3860,10 +3860,12 @@ pub async fn chat_complete_with_prompt_and_artifacts(
                 }),
                 invocation.as_ref(),
             )?;
-            if let Some(notice) = repeat_calls.record_push(&args, governed_push.into_inner()) {
+            if let Some((reason, notice)) =
+                repeat_calls.record_publication(&args, governed_publication.into_inner())
+            {
                 dismiss_completed_spill(&completed_spill_renderer);
                 no_progress_gate!(@stop
-                    crate::TurnEndReason::RepeatedPushRefusal, notice,
+                    reason, notice,
                     end_reason, solve_obs, accumulated_usage, hallucination_count, smart_harness,
                     (workspace, &caveats.fs_read, &capability_evidence, disclosure, &turn_claims, &verification),
                     |harness| harness.record_messages(&messages)?
@@ -4107,12 +4109,33 @@ impl ReadScope<'_> {
     }
 }
 
-/// Turn-local evidence from the governed push broker, not tool-result text.
+/// Turn-local evidence from a governed broker, not tool-result text.
 #[derive(PartialEq, Eq)]
-pub(crate) struct PushRefusal {
+pub(crate) struct PublicationRefusal {
     id: content_addressable::ContentId,
     operation: &'static str,
     reason: &'static str,
+    end: crate::TurnEndReason,
+}
+
+#[cfg(feature = "confine")]
+impl PublicationRefusal {
+    fn new(
+        operation: &'static str,
+        target: impl serde::Serialize,
+        reason: &'static str,
+        end: crate::TurnEndReason,
+    ) -> Option<Self> {
+        let bytes =
+            content_addressable::canonical::to_canonical_dagcbor(&(operation, target, reason))
+                .ok()?;
+        Some(Self {
+            id: content_addressable::ContentId::from_canonical_bytes(&bytes),
+            operation,
+            reason,
+            end,
+        })
+    }
 }
 
 #[derive(Default)]
@@ -4121,27 +4144,30 @@ struct RepeatCallGuard {
     repeat_memos: std::collections::HashMap<String, RepeatMemo>,
     /// `name` → how many times it has failed this run (any args).
     fails_by_tool: std::collections::HashMap<String, usize>,
-    push_refusal: Option<PushRefusal>,
+    publication_refusal: Option<PublicationRefusal>,
 }
 
 impl RepeatCallGuard {
-    fn record_push(
+    fn record_publication(
         &mut self,
         args: &serde_json::Value,
-        push: Option<Option<PushRefusal>>,
-    ) -> Option<String> {
-        let refusal = push?;
-        // Exact arguments cannot prove that HEAD still denotes the same commit.
+        publication: Option<Option<PublicationRefusal>>,
+    ) -> Option<(crate::TurnEndReason, String)> {
+        let refusal = publication?;
+        // Exact arguments cannot prove that the publication pins the same revision.
         self.repeat_memos.remove(&Self::key("run_command", args));
-        let previous = std::mem::replace(&mut self.push_refusal, refusal);
-        let current = self.push_refusal.as_ref()?;
+        let previous = std::mem::replace(&mut self.publication_refusal, refusal);
+        let current = self.publication_refusal.as_ref()?;
         // Like the exact-call guard, intervene on the second occurrence. Other
-        // tools do not reset this evidence; a different push outcome does.
+        // tools do not reset this evidence; a different publication outcome does.
         (previous.as_ref() == Some(current)).then(|| {
-            format!(
-                "Stopped: governed `{}` was refused twice for the same commit and remote ref: {}. \
+            (
+                current.end,
+                format!(
+                "Stopped: governed `{}` was refused twice for the same target and revision: {}. \
                  Resolve the refusal before retrying.",
                 current.operation, current.reason,
+            ),
             )
         })
     }
@@ -9039,7 +9065,7 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
             let retry_authorized = std::sync::OnceLock::new();
             let routed_to = std::sync::OnceLock::new();
             let governed_pr = std::sync::OnceLock::new();
-            let governed_push = std::sync::OnceLock::new();
+            let governed_publication = std::sync::OnceLock::new();
             let report_capture = std::sync::Mutex::new(observed_report::Capture::default());
             let command_directory = std::sync::OnceLock::new();
             let attribution_epoch =
@@ -9134,7 +9160,7 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                         workspace_change: Some(&workspace_change),
                         retry_authorized: Some(&retry_authorized),
                         governed_pr: Some(&governed_pr),
-                        governed_push: Some(&governed_push),
+                        governed_publication: Some(&governed_publication),
                         report_capture: Some(&report_capture),
                         command_directory: Some(&command_directory),
                         routed_to: Some(&routed_to),
@@ -9255,10 +9281,12 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                 }),
                 invocation.as_ref(),
             )?;
-            if let Some(notice) = repeat_calls.record_push(&args, governed_push.into_inner()) {
+            if let Some((reason, notice)) =
+                repeat_calls.record_publication(&args, governed_publication.into_inner())
+            {
                 dismiss_completed_spill(&completed_spill_renderer);
                 no_progress_gate!(@stop
-                    crate::TurnEndReason::RepeatedPushRefusal, notice,
+                    reason, notice,
                     end_reason, solve_obs, accumulated_usage, hallucination_count, smart_harness,
                     (workspace, &caveats.fs_read, &capability_evidence, disclosure, &turn_claims, &verification),
                     |harness| harness.record_messages(&messages)?
@@ -11883,7 +11911,7 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
             let retry_authorized = std::sync::OnceLock::new();
             let routed_to = std::sync::OnceLock::new();
             let governed_pr = std::sync::OnceLock::new();
-            let governed_push = std::sync::OnceLock::new();
+            let governed_publication = std::sync::OnceLock::new();
             let report_capture = std::sync::Mutex::new(observed_report::Capture::default());
             let command_directory = std::sync::OnceLock::new();
             let attribution_epoch =
@@ -11972,7 +12000,7 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                         workspace_change: Some(&workspace_change),
                         retry_authorized: Some(&retry_authorized),
                         governed_pr: Some(&governed_pr),
-                        governed_push: Some(&governed_push),
+                        governed_publication: Some(&governed_publication),
                         report_capture: Some(&report_capture),
                         command_directory: Some(&command_directory),
                         routed_to: Some(&routed_to),
@@ -12093,10 +12121,12 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                 }),
                 invocation.as_ref(),
             )?;
-            if let Some(notice) = repeat_calls.record_push(&args, governed_push.into_inner()) {
+            if let Some((reason, notice)) =
+                repeat_calls.record_publication(&args, governed_publication.into_inner())
+            {
                 dismiss_completed_spill(&completed_spill_renderer);
                 no_progress_gate!(@stop
-                    crate::TurnEndReason::RepeatedPushRefusal, notice,
+                    reason, notice,
                     end_reason, solve_obs, accumulated_usage, hallucination_count, smart_harness,
                     (workspace, &caveats.fs_read, &capability_evidence, disclosure, &turn_claims, &verification),
                     |harness| harness.record_messages(&messages)?
@@ -13879,7 +13909,7 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
             let retry_authorized = std::sync::OnceLock::new();
             let routed_to = std::sync::OnceLock::new();
             let governed_pr = std::sync::OnceLock::new();
-            let governed_push = std::sync::OnceLock::new();
+            let governed_publication = std::sync::OnceLock::new();
             let report_capture = std::sync::Mutex::new(observed_report::Capture::default());
             let command_directory = std::sync::OnceLock::new();
             let attribution_epoch =
@@ -13988,7 +14018,7 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
                         workspace_change: Some(&workspace_change),
                         retry_authorized: Some(&retry_authorized),
                         governed_pr: Some(&governed_pr),
-                        governed_push: Some(&governed_push),
+                        governed_publication: Some(&governed_publication),
                         report_capture: Some(&report_capture),
                         command_directory: Some(&command_directory),
                         routed_to: Some(&routed_to),
@@ -14106,10 +14136,12 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
                 }),
                 invocation.as_ref(),
             )?;
-            if let Some(notice) = repeat_calls.record_push(&args, governed_push.into_inner()) {
+            if let Some((reason, notice)) =
+                repeat_calls.record_publication(&args, governed_publication.into_inner())
+            {
                 dismiss_completed_spill(&completed_spill_renderer);
                 no_progress_gate!(@stop
-                    crate::TurnEndReason::RepeatedPushRefusal, notice,
+                    reason, notice,
                     end_reason, solve_obs, accumulated_usage, hallucination_count, smart_harness,
                     (workspace, &caveats.fs_read, &capability_evidence, disclosure, &turn_claims, &verification),
                     |harness| harness.record_responses_messages(instructions.as_deref(), &input)?

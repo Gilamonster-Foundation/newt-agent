@@ -5,6 +5,7 @@
 pub(super) mod fetch;
 #[cfg(unix)]
 mod gh_http;
+pub(in crate::agentic) mod gh_merge;
 pub(super) mod gh_read;
 mod push_failure;
 use push_failure::classify_failure;
@@ -375,7 +376,7 @@ pub(super) async fn execute_governed_push(
     caveats: &Caveats,
     gate: &mut Option<&mut dyn PermissionGate>,
     observed: Option<&std::sync::OnceLock<crate::git_staging::Outcome>>,
-    refusal: Option<&std::sync::OnceLock<Option<crate::agentic::PushRefusal>>>,
+    refusal: Option<&std::sync::OnceLock<Option<crate::agentic::PublicationRefusal>>>,
     wall: std::time::Duration,
 ) -> (String, crate::ExecOutcome) {
     use crate::ExecOutcome::{Denied, Failed, Passed, Unavailable};
@@ -465,7 +466,7 @@ fn pre_push_refused(
     command: &GovernedCommand,
     dry_run: bool,
     target: (&str, &str, &str, &str),
-    refusal: Option<&std::sync::OnceLock<Option<crate::agentic::PushRefusal>>>,
+    refusal: Option<&std::sync::OnceLock<Option<crate::agentic::PublicationRefusal>>>,
     (message, outcome): (String, crate::ExecOutcome),
 ) -> (String, crate::ExecOutcome) {
     let reason = match outcome {
@@ -481,7 +482,7 @@ fn pre_push_refused(
 }
 
 fn record_push_refusal(
-    slot: Option<&std::sync::OnceLock<Option<crate::agentic::PushRefusal>>>,
+    slot: Option<&std::sync::OnceLock<Option<crate::agentic::PublicationRefusal>>>,
     dry_run: bool,
     (owner, repo, branch, oid): (&str, &str, &str, &str),
     reason: &'static str,
@@ -494,20 +495,17 @@ fn record_push_refusal(
         };
         // The verified plan pins the commit and remote ref. Neither the
         // model's argv nor untrusted hook output proves refusal identity.
-        if let Ok(bytes) = content_addressable::canonical::to_canonical_dagcbor(&(
+        let _ = slot.set(crate::agentic::PublicationRefusal::new(
             operation,
-            owner.to_ascii_lowercase(),
-            repo.to_ascii_lowercase(),
-            branch,
-            oid,
+            (
+                owner.to_ascii_lowercase(),
+                repo.to_ascii_lowercase(),
+                branch,
+                oid,
+            ),
             reason,
-        )) {
-            let _ = slot.set(Some(crate::agentic::PushRefusal {
-                id: content_addressable::ContentId::from_canonical_bytes(&bytes),
-                operation,
-                reason,
-            }));
-        }
+            crate::TurnEndReason::RepeatedPushRefusal,
+        ));
     }
 }
 
@@ -973,12 +971,27 @@ fn parse_governed_pr_create(argv: &[String]) -> Result<GovernedPrCreate, &'stati
 /// fresh staging directory (Phase 4 — `cwd = staging`, so no workspace
 /// `.git/config` is ever in scope for `gh`'s own git children). Same F6
 /// boundary as [`execute_governed_push`].
-pub(super) fn execute_governed_pr_create(
+#[cfg(all(test, unix))]
+fn execute_governed_pr_create(
     source: &str,
     cwd: &Path,
     caveats: &Caveats,
     gate: &mut Option<&mut dyn PermissionGate>,
     observed: Option<&std::sync::OnceLock<crate::git_staging::Outcome>>,
+) -> String {
+    execute_session_pr_create(source, cwd, caveats, gate, observed, None)
+}
+
+pub(super) fn execute_session_pr_create(
+    source: &str,
+    cwd: &Path,
+    caveats: &Caveats,
+    gate: &mut Option<&mut dyn PermissionGate>,
+    observed: Option<&std::sync::OnceLock<crate::git_staging::Outcome>>,
+    task: Option<(
+        &crate::worktree_adoption::WorktreeSession,
+        std::path::PathBuf,
+    )>,
 ) -> String {
     if let Err(unavailable) = broker_available(caveats) {
         return format!("{unavailable}. {PR_CREATE_RETRY}");
@@ -993,7 +1006,11 @@ pub(super) fn execute_governed_pr_create(
     let result = (|| {
         let held = crate::git_staging::HeldRoots::bind(&caveats.fs_read)?;
         let plan = plan_governed_pr_create(source, cwd, caveats, gate, &held)?;
-        run_staged_pr_create(&plan)
+        let outcome = run_staged_pr_create(&plan)?;
+        if let Some((session, task)) = task {
+            session.record_broker_create(&task, &plan.repo, &plan.head, &outcome);
+        }
+        Ok(outcome)
     })();
     if let (Some(slot), Ok(outcome)) = (observed, &result) {
         let _ = slot.set(outcome.clone());
@@ -1011,12 +1028,7 @@ fn run_staged_pr_create(
 ) -> Result<crate::git_staging::Outcome, crate::git_staging::Refusal> {
     use crate::git_staging::{self, FailureCategory, Outcome};
 
-    let state_dir = crate::config::Config::user_config_dir()
-        .ok_or_else(|| "refused: no resolvable state directory for a staging repo".to_string())?
-        .join("staging");
-    let staging = git_staging::StagingRepo::create(&state_dir, plan.tools.ctx())?;
-    git_staging::import_credentials(&staging, &plan.tools)?;
-
+    let staging = publication_stage(&plan.tools)?;
     let repo = format!("github.com/{}", plan.repo);
     let output = plan
         .tools
@@ -1052,7 +1064,19 @@ fn run_staged_pr_create(
     )
 }
 
-/// The exact `gh pr create` invocation [`execute_governed_pr_create`] will
+fn publication_stage(
+    tools: &crate::git_staging::TrustedTools,
+) -> Result<crate::git_staging::StagingRepo, crate::git_staging::Refusal> {
+    use crate::git_staging;
+    let state_dir = crate::config::Config::user_config_dir()
+        .ok_or_else(|| "refused: no resolvable state directory for a staging repo".to_string())?
+        .join("staging");
+    let staging = git_staging::StagingRepo::create(&state_dir, tools.ctx())?;
+    git_staging::import_credentials(&staging, tools)?;
+    Ok(staging)
+}
+
+/// The exact `gh pr create` invocation [`execute_session_pr_create`] will
 /// run, resolved and net-gated but not yet spawned — same split rationale as
 /// [`plan_governed_push`].
 #[derive(Debug)]

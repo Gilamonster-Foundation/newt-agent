@@ -182,17 +182,26 @@ pub(super) fn is_pr_create_verb(kind: &str, verb: &str) -> bool {
 /// issue-1188 amendment A4: is `source` a `gh pr create` invocation anywhere
 /// in it? Same loose-trigger/strict-execute split as [`needs_push_broker`].
 pub(super) fn needs_pr_create_broker(source: &str) -> bool {
-    fn contains(inspection: &ShellInspection) -> bool {
+    gh_command_in(source, is_pr_create_verb)
+}
+
+pub(super) fn needs_pr_merge_broker(source: &str) -> bool {
+    gh_command_in(source, |kind, verb| kind == "pr" && verb == "merge")
+}
+
+fn gh_command_in(source: &str, matches: fn(&str, &str) -> bool) -> bool {
+    fn contains(inspection: &ShellInspection, matches: fn(&str, &str) -> bool) -> bool {
         inspection.commands.iter().any(|command| {
             command.program.as_deref().is_some_and(is_gh)
-                && gh_verb(&command.argv)
-                    .is_some_and(|(kind, verb)| is_pr_create_verb(&kind, &verb))
-        }) || inspection
-            .constructs
-            .iter()
-            .any(|construct| construct.inspection.as_deref().is_some_and(contains))
+                && gh_verb(&command.argv).is_some_and(|(kind, verb)| matches(&kind, &verb))
+        }) || inspection.constructs.iter().any(|construct| {
+            construct
+                .inspection
+                .as_deref()
+                .is_some_and(|inspection| contains(inspection, matches))
+        })
     }
-    inspect_shell(source).is_ok_and(|inspection| contains(&inspection))
+    inspect_shell(source).is_ok_and(|inspection| contains(&inspection, matches))
 }
 
 pub(super) fn is_git(program: &str) -> bool {

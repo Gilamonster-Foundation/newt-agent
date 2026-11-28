@@ -438,6 +438,16 @@ impl PermissionGate for Guard<'_, '_> {
             |g| g.ask_question(q),
         )
     }
+    fn ask_choice(
+        &mut self,
+        question: &str,
+        options: &[newt_policy::permissions::ChoiceSpec],
+    ) -> newt_policy::permissions::HumanQuestionOutcome {
+        self.inner.as_deref_mut().map_or(
+            newt_policy::permissions::HumanQuestionOutcome::Unavailable,
+            |gate| gate.ask_choice(question, options),
+        )
+    }
     fn consume_pending_once(&mut self, kind: DenialKind, target: &str) {
         if let Some(g) = self.inner.as_deref_mut() {
             g.consume_pending_once(kind, target);

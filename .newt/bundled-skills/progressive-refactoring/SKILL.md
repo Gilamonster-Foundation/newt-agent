@@ -157,10 +157,14 @@ changes. The unit of delivery is **one original source file per PR**.
 
 - From the task worktree, use standalone `gh pr checks <n>` to inspect CI and
   `gh pr view <n>` to inspect PR state, with the numeric PR number in place of
-  `<n>`. Check again as needed; do not pass `--watch`. The session cannot run
-  `gh auth status` or `gh pr merge`. Report the PR and check results and ask the
-  operator to merge it when ready. Do not start the next round until the merge
-  is confirmed.
+  `<n>`. Check again as needed; do not pass `--watch` or use `gh auth status`.
+
+- To request a squash merge, run standalone `gh pr merge <n>` from the task
+  worktree, with no flags. The PR must be open, not a draft, and opened by this
+  session after it pushed the unchanged head. All checks must be successful,
+  the merge state clean, and the operator must approve this merge. If the base
+  branch uses a merge queue, leave it to the operator. Do not start the next
+  round until the merge is confirmed.
 
 ## Repeat Loop
 

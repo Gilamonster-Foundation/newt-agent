@@ -109,6 +109,14 @@ fn main() {
     if let Some(code) = newt_core::maybe_dispatch() {
         std::process::exit(code);
     }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if std::env::args_os().next().is_some_and(|program| {
+        std::path::Path::new(&program)
+            .file_name()
+            .is_some_and(|name| name == "git")
+    }) {
+        std::process::exit(fixture_git());
+    }
     newt_core::answer_nextest_listing("native_git_broker_pipeline");
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if std::env::args().any(|arg| arg == "--regression-3276") {
@@ -155,6 +163,40 @@ fn main() {
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     panic!("the native Git broker's hook round-trip is unverified outside Linux/macOS");
+}
+
+/// Fixture-only Git image; record the staged push without opening a network
+/// connection. Keep the wrapper alive for the broker's native-image check.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn fixture_git() -> i32 {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if let [config, redirects, push, porcelain, url, refspec] = args.as_slice() {
+        if [config, redirects, push, porcelain, url].map(String::as_str)
+            == [
+                "-c",
+                "http.followRedirects=false",
+                "push",
+                "--porcelain",
+                "https://github.com/fixture/repo.git",
+            ]
+        {
+            let Some(home) = std::env::var_os("HOME") else {
+                return 2;
+            };
+            let wrote = std::fs::write(std::path::Path::new(&home).join("fixture-push"), refspec);
+            return if wrote.is_ok() { 0 } else { 2 };
+        }
+    }
+    assert!(
+        !args.iter().any(|arg| arg == "push"),
+        "unexpected fixture push argv"
+    );
+    std::process::Command::new("/usr/bin/git")
+        .args(args)
+        .status()
+        .ok()
+        .and_then(|status| status.code())
+        .unwrap_or(3)
 }
 
 #[cfg(target_os = "linux")]

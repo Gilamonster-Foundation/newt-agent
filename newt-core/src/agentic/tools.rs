@@ -3963,7 +3963,7 @@ async fn execute_authorized_tool(
         workspace_change: _,
         report_capture,
         governed_pr,
-        governed_push,
+        governed_publication,
         command_directory,
         routed_to: routed_to_slot,
         pending_rerun,
@@ -4821,10 +4821,6 @@ async fn execute_authorized_tool(
                     if let Err(reason) = git_words::check_policy_words(&inspection) {
                         return host_return(reason);
                     }
-                    #[cfg(feature = "confine")]
-                    if native_git::gh_read::has_unsupported_gh(&inspection) {
-                        return host_return(native_git::gh_read::UNAVAILABLE.into());
-                    }
                 }
             }
             let commit_requested = governed_git && git_words::needs_commit_broker(cmd);
@@ -4877,8 +4873,10 @@ async fn execute_authorized_tool(
             let run_cwd = resolve_exec_cwd(&command_cwd, cd_path.as_deref());
             let check_cwd = || {
                 #[cfg(all(test, feature = "confine"))]
-                if governed_git && git_words::needs_push_broker(cmd)
-                    && native_git::PUSH_FIXTURE.try_with(|_| ()).is_ok()
+                if governed_git && (
+                    git_words::needs_push_broker(cmd) && native_git::PUSH_FIXTURE.try_with(|_| ()).is_ok()
+                    || git_words::needs_pr_merge_broker(cmd) && native_git::gh_merge::MERGE_FIXTURE.try_with(|_| ()).is_ok()
+                )
                 {
                     return Ok(std::path::PathBuf::from(&run_cwd));
                 }
@@ -4913,30 +4911,48 @@ async fn execute_authorized_tool(
             // narrowing ever regressed) inherit the session's full net scope
             // inside a hostile-repo-influenced child.
             #[cfg(feature = "confine")]
-            if governed_git && git_words::needs_push_broker(cmd) {
-                let result = native_git::execute_governed_push(
-                    cmd,
-                    std::path::Path::new(&run_cwd),
-                    caveats,
-                    &mut permission_gate,
-                    governed_pr,
-                    governed_push,
-                    shell::build_wall(args.get("timeout_secs").and_then(serde_json::Value::as_u64), command_budget),
-                ).await;
-                if let Some(slot) = governed_push {
-                    slot.get_or_init(|| None);
+            if governed_git {
+                let cwd = std::path::Path::new(&run_cwd);
+                let workspace = std::path::Path::new(workspace);
+                if git_words::needs_pr_merge_broker(cmd) {
+                    let (text, outcome, refusal) = native_git::gh_merge::execute(
+                        cmd, workspace, cwd, caveats, &mut permission_gate, worktree_session, governed_pr,
+                    ).await;
+                    if let Some(slot) = governed_publication {
+                        let _ = slot.set(refusal);
+                    }
+                    return host_return(executed((text, outcome)));
                 }
-                return host_return(executed(result));
-            }
-            #[cfg(feature = "confine")]
-            if governed_git && git_words::needs_pr_create_broker(cmd) {
-                return host_return(native_git::execute_governed_pr_create(
-                    cmd,
-                    std::path::Path::new(&run_cwd),
-                    caveats,
-                    &mut permission_gate,
-                    governed_pr,
-                ));
+                if crate::shell_inspect::inspect_shell(cmd).is_ok_and(|inspection| {
+                    native_git::gh_read::has_unsupported_gh(&inspection)
+                }) {
+                    return host_return(native_git::gh_read::UNAVAILABLE.into());
+                }
+                if git_words::needs_push_broker(cmd) {
+                    let local = std::sync::OnceLock::new();
+                    let result = native_git::execute_governed_push(
+                        cmd, cwd, caveats, &mut permission_gate, Some(&local), governed_publication,
+                        shell::build_wall(args.get("timeout_secs").and_then(serde_json::Value::as_u64), command_budget),
+                    ).await;
+                    if let Some(outcome) = local.into_inner() {
+                        if let Some((session, task)) = native_git::gh_merge::task_at(worktree_session, workspace, cwd) {
+                            session.record_broker_push(&task, &outcome);
+                        }
+                        if let Some(slot) = governed_pr {
+                            let _ = slot.set(outcome);
+                        }
+                    }
+                    if let Some(slot) = governed_publication {
+                        slot.get_or_init(|| None);
+                    }
+                    return host_return(executed(result));
+                }
+                if git_words::needs_pr_create_broker(cmd) {
+                    return host_return(native_git::execute_session_pr_create(
+                        cmd, cwd, caveats, &mut permission_gate, governed_pr,
+                        native_git::gh_merge::task_at(worktree_session, workspace, cwd),
+                    ));
+                }
             }
             #[cfg(feature = "confine")]
             if governed_git && native_git::gh_read::recognizes(cmd) {
@@ -4979,7 +4995,7 @@ async fn execute_authorized_tool(
             // prompt. Those commands take the shell route below unbrokered, and nothing
             // records a publication in `governed_pr`.
             #[cfg(not(feature = "confine"))]
-            let _ = (governed_pr, governed_push);
+            let _ = (governed_pr, governed_publication);
             #[cfg(not(feature = "confine"))]
             let network_read: Option<newt_policy::caveats::Caveats> = None;
             let caveats = network_read.as_ref().unwrap_or(caveats);

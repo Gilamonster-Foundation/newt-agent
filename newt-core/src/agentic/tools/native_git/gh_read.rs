@@ -7,7 +7,7 @@ use super::{
 };
 use crate::git_staging as staging;
 
-pub(in crate::agentic::tools) const UNAVAILABLE: &str = "refused: this gh verb is not available to this session; use standalone `gh pr create` with the task worktree as cwd, or `gh pr checks <n>` and `gh pr view <n>` to inspect a PR.";
+pub(in crate::agentic::tools) const UNAVAILABLE: &str = "refused: this gh verb is not available to this session; use standalone `gh pr create` with the task worktree as cwd, `gh pr checks <n>` and `gh pr view <n>` to inspect a PR, or `gh pr merge <n>` to request a governed squash merge of this session's PR.";
 
 /// Known gh calls with no governed route, including calls delegated to a
 /// shell child. This is routing guidance, not a new confinement boundary.

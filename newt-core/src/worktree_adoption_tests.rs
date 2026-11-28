@@ -1,4 +1,42 @@
 use super::*;
+
+/// #3377: only a successful push to the PR's repo/branch and this task
+/// worktree can bind the immutable head. A fresh task inherits no merge rights.
+#[cfg(feature = "confine")]
+#[test]
+fn broker_merge_evidence_is_task_bound() {
+    use crate::git_staging::Outcome;
+    let session = WorktreeSession::default();
+    let task = Path::new("task");
+    let other = Path::new("other");
+    let url = "https://github.com/o/r/pull/7";
+    let pr = Outcome::PrCreated { url: url.into() };
+    let push = |oid: &str| Outcome::Pushed {
+        oid: oid.into(),
+        owner: "o".into(),
+        name: "r".into(),
+        branch: "topic".into(),
+    };
+    session.record_broker_create(task, "o/r", "topic", &pr);
+    assert!(session.merge_head(task, url).is_none());
+    session.record_broker_push(task, &Outcome::DryRunChecked);
+    session.record_broker_create(task, "o/r", "topic", &pr);
+    assert!(session.merge_head(task, url).is_none());
+    session.record_broker_push(task, &push("first"));
+    session.record_broker_create(task, "o/different", "topic", &pr);
+    session.record_broker_create(task, "o/r", "different", &pr);
+    session.record_broker_create(other, "o/r", "topic", &pr);
+    assert!(session.merge_head(task, url).is_none());
+    assert!(session.merge_head(other, url).is_none());
+    session.record_broker_create(task, "o/r", "topic", &pr);
+    session.record_broker_push(task, &push("second"));
+    assert_eq!(session.merge_head(task, url).as_deref(), Some("first"));
+    assert!(session
+        .merge_head(task, "https://github.com/o/r/pull/8")
+        .is_none());
+    session.lift();
+    assert!(session.merge_head(task, url).is_none());
+}
 #[cfg(unix)]
 use crate::agentic::tools::git_fixture::read_caveats;
 
