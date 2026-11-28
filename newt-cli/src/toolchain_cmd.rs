@@ -30,7 +30,9 @@ pub enum ToolchainCmd {
     /// policy on this terminal.
     Admit {
         /// A program on PATH (`node`), or a toolchain directory holding `bin/`.
-        toolchain: String,
+        /// Omitted: each program this repository's build launches that the
+        /// build lane cannot, one admission and one signature prompt each.
+        toolchain: Option<String>,
         /// Where curated toolchains are kept (default:
         /// `~/.local/share/newt/toolchains`). Not under `/tmp`, `/dev` or the
         /// newt config directory.
@@ -38,7 +40,7 @@ pub enum ToolchainCmd {
         into: Option<PathBuf>,
         /// Put the new root in this approved root's place in PATH order,
         /// instead of after every approved root.
-        #[arg(long, value_name = "ROOT")]
+        #[arg(long, value_name = "ROOT", requires = "toolchain")]
         replace: Option<String>,
     },
 }
@@ -47,11 +49,37 @@ pub fn run(cmd: &ToolchainCmd) -> Result<()> {
     match cmd {
         ToolchainCmd::Check { dir } => check(dir.as_deref().unwrap_or(Path::new("."))),
         ToolchainCmd::Admit {
-            toolchain,
+            toolchain: Some(toolchain),
             into,
             replace,
         } => admit(toolchain, into.as_deref(), replace.as_deref()),
+        ToolchainCmd::Admit {
+            toolchain: None,
+            into,
+            ..
+        } => {
+            let needed = admittable(&launch::unlaunchable(Path::new(".")));
+            if needed.is_empty() {
+                println!(
+                    "The build lane can launch every installed program this repository's build names; nothing to admit."
+                );
+            }
+            // One at a time: each is its own review and its own signature.
+            needed
+                .iter()
+                .try_for_each(|name| admit(name, into.as_deref(), None))
+        }
     }
+}
+
+/// The programs worth offering: found on PATH, outside what a build may
+/// read. One that is not installed at all has nothing to copy.
+fn admittable(found: &[launch::Unlaunchable]) -> Vec<String> {
+    found
+        .iter()
+        .filter(|program| program.denial == launch::LaunchDenial::OutsideReadSet)
+        .map(|program| program.name.clone())
+        .collect()
 }
 
 /// One line per program the build lane cannot launch, with the command that
@@ -614,6 +642,24 @@ mod tests {
         assert_eq!(label_for("../../etc"), "etc");
         assert_eq!(label_for("my tool!"), "my-tool");
         assert_eq!(label_for("///"), "toolchain");
+    }
+
+    #[test]
+    fn with_no_name_only_installed_programs_outside_the_read_set_are_admitted() {
+        let found = [
+            launch::Unlaunchable {
+                name: "node".into(),
+                path: Some("/home/op/.nvm/versions/node/v22/bin/node".into()),
+                denial: launch::LaunchDenial::OutsideReadSet,
+            },
+            launch::Unlaunchable {
+                name: "pnpm".into(),
+                path: None,
+                denial: launch::LaunchDenial::NotFound,
+            },
+        ];
+        assert_eq!(admittable(&found), ["node"]);
+        assert!(admittable(&[]).is_empty());
     }
 
     #[test]

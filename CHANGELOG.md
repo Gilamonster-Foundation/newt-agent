@@ -50,7 +50,8 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   sub-agent starts and one when it ends.
 - **Guided toolchain admission** (#3371). `newt toolchain check` lists the
   programs a repository's build launches that the confined build lane cannot.
-  `newt toolchain admit <program|dir>` copies the toolchain into a curated
+  `newt toolchain admit [program|dir]` (with no name: each program the
+  repository's build needs that the lane cannot launch) copies the toolchain into a curated
   directory, pins it by its `newt caps digest` tree id, adds it to
   `ocap/toolchains.toml` (after the approved roots, or in `--replace <root>`'s
   place) and hands off to the existing signing step. The policy is written

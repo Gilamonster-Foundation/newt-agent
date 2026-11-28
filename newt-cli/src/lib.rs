@@ -2486,6 +2486,12 @@ mod tests {
         Cli::try_parse_from(["newt", "toolchain", "check"]).expect("check parses");
         Cli::try_parse_from(["newt", "toolchain", "admit", "node", "--into", "/curated"])
             .expect("admit parses");
+        Cli::try_parse_from(["newt", "toolchain", "admit"])
+            .expect("with no name it admits what the build needs");
+        assert!(
+            Cli::try_parse_from(["newt", "toolchain", "admit", "--replace", "/old"]).is_err(),
+            "a replacement names the toolchain that replaces"
+        );
         for unattended in ["--yes", "-y", "--force", "--sign"] {
             assert!(
                 Cli::try_parse_from(["newt", "toolchain", "admit", "node", unattended]).is_err(),
