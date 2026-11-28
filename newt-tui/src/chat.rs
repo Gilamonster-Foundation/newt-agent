@@ -901,7 +901,18 @@ fn intake_for_accepted_prompt(
                 ..
             },
             _,
-        ) => PromptIntake::resume_with(task, newt_core::agentic::PromptDisposition::Plan, lexicon),
+        ) => {
+            // The text is the harness's own account of a run. It is not the
+            // operator's ask, so it is not read for decisions to lock: its
+            // "revise the plan or tell the operator" was once shown to the
+            // operator as a clarification question. A bare continuation of
+            // the approved objective is what this turn is.
+            PromptIntake::resume_with(
+                "continue",
+                newt_core::agentic::PromptDisposition::Plan,
+                lexicon,
+            )
+        }
         (ModelInputOrigin::HarnessPlanApproval { .. }, _) => plan_approval_intake(task, lexicon),
         _ => PromptIntake::analyze_with(task, lexicon),
     }
