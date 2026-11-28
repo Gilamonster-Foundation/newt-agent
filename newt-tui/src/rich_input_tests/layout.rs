@@ -408,6 +408,63 @@ fn overhang_prompt_is_inline_with_one_space_hanging_continuation() {
     );
 }
 
+/// #3334: the sub-agent list is painted directly under the prompt and above
+/// the footer, and a session without sub-agents has no such rows at all.
+#[test]
+fn the_sub_agent_list_sits_under_the_prompt_and_is_absent_when_empty() {
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    let editor = vi_editor();
+    let textarea = TextArea::default();
+    let rows_of = |agents: &[String], height: u16| -> Vec<String> {
+        let mut term = Terminal::new(TestBackend::new(60, height)).unwrap();
+        term.draw(|f| {
+            draw(
+                f,
+                &textarea,
+                &editor,
+                Some(1),
+                RichStatus {
+                    model: "m",
+                    endpoint: "http://e:1",
+                    agents,
+                    ..RichStatus::default()
+                },
+            );
+        })
+        .unwrap();
+        let buf = term.backend().buffer();
+        (0..height)
+            .map(|y| {
+                (0..60)
+                    .map(|x| buf.cell((x, y)).unwrap().symbol().to_string())
+                    .collect::<String>()
+            })
+            .collect()
+    };
+
+    let agents = vec![
+        "  ● main".to_string(),
+        "❯ ○ coder  read_file (call 3)  41s · ↓ 18.4k".to_string(),
+    ];
+    // Five regions: header, input, two list rows, footer.
+    let rows = rows_of(&agents, 5);
+    assert!(rows[1].contains('\u{276f}'), "the prompt: {:?}", rows[1]);
+    assert!(rows[2].starts_with("  ● main"), "{:?}", rows[2]);
+    assert!(rows[3].starts_with("❯ ○ coder  read_file"), "{:?}", rows[3]);
+    assert!(
+        rows[4].contains('['),
+        "the footer clock stays last: {:?}",
+        rows[4]
+    );
+
+    // With no sub-agents the frame is the three regions it always was.
+    let rows = rows_of(&[], 3);
+    assert!(rows[1].contains('\u{276f}'));
+    assert!(rows.iter().all(|row| !row.contains("main")));
+}
+
 #[test]
 fn a_running_job_leads_the_layout_rather_than_shifting_the_input() {
     use ratatui::backend::TestBackend;

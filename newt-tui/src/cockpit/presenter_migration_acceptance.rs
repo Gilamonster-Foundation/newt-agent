@@ -288,7 +288,7 @@ fn startup_run_code_paths(tty: &TestTty, dir: &std::path::Path) {
             assert!(saved >= 0);
             let saved = unsafe { OwnedFd::from_raw_fd(saved) };
             assert!(unsafe { libc::dup2(full.as_raw_fd(), libc::STDOUT_FILENO) } >= 0);
-            let result = crate::run_code(Some(dir), false, None, None, None, None);
+            let result = crate::run_code(Some(dir), false, None, None, None, None, None);
             let restored = modes_equal(&before, &termios_of(0));
             assert!(unsafe { libc::dup2(saved.as_raw_fd(), libc::STDOUT_FILENO) } >= 0);
             drop(saved);
@@ -315,7 +315,7 @@ fn startup_run_code_paths(tty: &TestTty, dir: &std::path::Path) {
                     );
                     tty.type_bytes(b"q");
                 });
-                let result = crate::run_code(Some(dir), false, None, None, None, None);
+                let result = crate::run_code(Some(dir), false, None, None, None, None, None);
                 input.join().unwrap();
                 result
             })

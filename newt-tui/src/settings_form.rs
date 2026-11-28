@@ -108,6 +108,8 @@ pub(crate) enum Field {
     Compaction,
     /// `[context] index` (#3026): whether the navigator index warms.
     Index,
+    /// `[tui] shepherd` (#3370): who implements an approved plan.
+    Shepherd,
     Detail,
     Posture,
     Rounds,
@@ -140,6 +142,7 @@ impl Field {
         Self::SystemPrompt,
         Self::Compaction,
         Self::Index,
+        Self::Shepherd,
         Self::Detail,
         Self::Posture,
         Self::Rounds,
@@ -169,6 +172,7 @@ impl Field {
             Self::SystemPrompt => "system-prompt",
             Self::Compaction => "compaction",
             Self::Index => "index",
+            Self::Shepherd => "shepherd",
             Self::Detail => "detail",
             Self::Posture => "posture",
             Self::Rounds => "rounds",
@@ -196,6 +200,7 @@ impl Field {
             Self::SystemPrompt => "system prompt file",
             Self::Compaction => "automatic-compaction trigger",
             Self::Index => "repository navigator index",
+            Self::Shepherd => "shepherd mode",
             Self::Detail => "tool-output detail rows",
             Self::Posture => "permission posture",
             Self::Rounds => "tool-call round limit",
@@ -348,6 +353,11 @@ impl Field {
                 ("on", "warm the navigator index at start and /new (default)"),
                 ("off", "never walk the workspace; navigation uses the regex floor"),
             ]),
+            Self::Shepherd => owned(&[
+                ("off", "the planner implements its own plan (default)"),
+                ("ask", "plan approval offers to hand the steps to coder and reviewer members"),
+                ("on", "every approved plan of more than one step goes to members"),
+            ]),
             Self::Prompt => ValueSpace::Text {
                 release: "reset",
                 placeholder: "\"[$TIME] ❯ \"",
@@ -488,6 +498,14 @@ impl Field {
                 crate::migration_notices::read(newt_core::config::session_compaction_trigger_policy)
                     .keyword()
                     .to_string()
+            }
+            // Read at the next plan approval.
+            Self::Shepherd => {
+                let cfg = crate::migration_notices::read(|report| {
+                    newt_core::Config::resolve_unpublished(report)
+                })
+                .unwrap_or_default();
+                newt_core::config::shepherd_setting(&cfg).to_string()
             }
             // Takes effect at the next warm-up (`/new`).
             Self::Index => {
@@ -1097,6 +1115,9 @@ fn apply(field: Field, value: &str) -> Result<String, String> {
         }
         Field::Index => {
             newt_core::process_env::set_var(newt_core::config::CONTEXT_INDEX_ENV, value);
+        }
+        Field::Shepherd => {
+            newt_core::process_env::set_var(newt_core::config::SHEPHERD_ENV, value);
         }
         Field::Prompt => {
             if value == "reset" {

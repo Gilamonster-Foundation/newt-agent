@@ -29,6 +29,7 @@ use serde_json::Value;
 use super::crew_attest::{crew_authz, crew_step_up_policy, CrewAuthz, Presence};
 use super::crew_tool::CrewRunner;
 use super::roster::{Member, MemberState, Roster};
+use super::scheduled::{PlanSnapshot, StepStatus};
 use crate::event_journal::{Journal, JournalLine};
 use crate::plan::{CaveatPolicy, Plan, Subtask, SubtaskStatus};
 use crate::role_profile::RoleProfile;
@@ -47,69 +48,7 @@ pub const REVIEW_DIFF_CAP: usize = 24_000;
 /// Upper bound, in characters, of failed-check output carried to the next coder.
 const CHECK_TAIL_CAP: usize = 1_500;
 
-// ---------------------------------------------------------------------------
-// The setting
-// ---------------------------------------------------------------------------
-
-/// The `shepherd` session setting.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ShepherdSetting {
-    /// The context that wrote the plan implements it.
-    #[default]
-    Off,
-    /// Plan approval offers shepherding as a choice.
-    Ask,
-    /// Every approved plan with more than one step is shepherded.
-    On,
-}
-
-/// What plan approval does with a plan, given the setting.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AtApproval {
-    /// Seed the implementation turn, as before shepherd mode existed.
-    Implement,
-    /// Offer "approve and shepherd" beside "approve".
-    Offer,
-    /// Shepherd the plan on approval.
-    Shepherd,
-}
-
-impl ShepherdSetting {
-    pub const ALL: [Self; 3] = [Self::Off, Self::Ask, Self::On];
-
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Off => "off",
-            Self::Ask => "ask",
-            Self::On => "on",
-        }
-    }
-
-    #[must_use]
-    pub fn parse(text: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|s| s.as_str().eq_ignore_ascii_case(text.trim()))
-    }
-
-    /// A plan of one step has nothing to hand out, so it is never shepherded.
-    #[must_use]
-    pub fn at_approval(self, open_steps: usize) -> AtApproval {
-        match self {
-            Self::On if open_steps > 1 => AtApproval::Shepherd,
-            Self::Ask if open_steps > 1 => AtApproval::Offer,
-            _ => AtApproval::Implement,
-        }
-    }
-}
-
-impl std::fmt::Display for ShepherdSetting {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
+pub use crate::config::{AtApproval, ShepherdSetting};
 
 // ---------------------------------------------------------------------------
 // The plan a shepherd runs
@@ -165,6 +104,98 @@ pub fn plan_from_steps(goal: Option<&str>, steps: &[StepSpec]) -> Plan {
 
 fn step_id(index: usize) -> String {
     format!("step-{}", index + 1)
+}
+
+/// The steps of an approved ledger plan that are still open, in order.
+#[must_use]
+pub fn open_steps(plan: &PlanSnapshot) -> Vec<StepSpec> {
+    plan.steps
+        .iter()
+        .filter(|step| step.status != StepStatus::Done)
+        .map(|step| StepSpec {
+            description: step.description.clone(),
+            verify: step.verify.clone(),
+        })
+        .collect()
+}
+
+/// The ledger after a run: each open step whose subtask landed is completed,
+/// and the first step still open becomes the active one. `run` is the plan
+/// [`plan_from_steps`] built from [`open_steps`] of this same ledger.
+#[must_use]
+pub fn ledger_after(ledger: &PlanSnapshot, run: &Plan) -> PlanSnapshot {
+    let mut landed = run
+        .subtasks
+        .iter()
+        .map(|subtask| subtask.status == SubtaskStatus::Done);
+    let mut after = ledger.clone();
+    for step in &mut after.steps {
+        if step.status != StepStatus::Done {
+            step.status = if landed.next().unwrap_or(false) {
+                StepStatus::Done
+            } else {
+                StepStatus::Todo
+            };
+        }
+    }
+    if let Some(next) = after
+        .steps
+        .iter_mut()
+        .find(|s| s.status != StepStatus::Done)
+    {
+        next.status = StepStatus::Active;
+    }
+    after
+}
+
+/// Upper bound, in characters, of the turn `main` is handed after a run.
+pub const RETURN_TURN_CAP: usize = 4_000;
+
+/// What `main` is handed after a run: one line per landed step, the full
+/// bounded summary of the step that stopped, and what to do next. It opens
+/// with the plan-approval prefix because it is that approval's outcome, so
+/// compaction treats it as the harness-owned message it is.
+#[must_use]
+pub fn return_turn(plan: &Plan, run: &super::PlanRun) -> String {
+    let mut text = format!(
+        "{} {}\n",
+        super::PLAN_APPROVAL_PREFIX,
+        if run.complete {
+            "Members carried out every step of the approved plan and committed each one. \
+             Do not change files. Tell the operator in a few sentences what landed and where."
+        } else {
+            "Members carried out the approved plan until a step stopped. Do not change files. \
+             Read what you need, then either revise the remaining steps with update_plan or \
+             tell the operator what has to be decided."
+        }
+    );
+    for subtask in plan
+        .subtasks
+        .iter()
+        .filter(|s| s.status == SubtaskStatus::Done)
+    {
+        let landed = subtask
+            .result
+            .as_deref()
+            .and_then(|r| r.lines().next())
+            .unwrap_or_default();
+        text.push_str(&format!(
+            "\n{}: {} {}",
+            subtask.id,
+            clip(subtask.instruction.lines().next().unwrap_or_default(), 100),
+            clip(landed, 120)
+        ));
+    }
+    if let Some(all) = &run.consolidated {
+        text.push_str(&format!("\n\nall steps: {}", clip(all, 200)));
+    }
+    if let Some(stopped) = &run.failed {
+        text.push_str(&format!("\n\nstopped:\n{stopped}"));
+    }
+    if !run.remaining.is_empty() {
+        text.push_str(&format!("\n\nnot started: {}", run.remaining.join(", ")));
+    }
+    clip(&text, RETURN_TURN_CAP)
 }
 
 // ---------------------------------------------------------------------------
@@ -494,6 +525,34 @@ pub struct TrialLog {
     lines: Vec<JournalLine<Trial>>,
 }
 
+/// Override for where trials are kept. Empty turns the file off, the same
+/// switch the event journal has, so a unit test never appends to a real one.
+pub const TRIALS_PATH_ENV: &str = "NEWT_SHEPHERD_TRIALS";
+
+/// Where trials are kept: `$NEWT_SHEPHERD_TRIALS`, else `shepherd-trials.jsonl`
+/// beside `settings.toml`. `None` means do not write.
+#[must_use]
+pub fn trials_path() -> Option<std::path::PathBuf> {
+    match std::env::var_os(TRIALS_PATH_ENV) {
+        Some(explicit) if explicit.is_empty() => None,
+        Some(explicit) => Some(explicit.into()),
+        None => crate::settings::settings_path().map(|p| p.with_file_name("shepherd-trials.jsonl")),
+    }
+}
+
+/// Append a run's trials to the durable chain at `path`, extending whatever
+/// is already there, and advance its stored head.
+///
+/// # Errors
+/// The first trial that could not be appended; earlier ones stay written.
+pub fn persist(lines: &[JournalLine<Trial>], path: &std::path::Path) -> anyhow::Result<()> {
+    let mut journal = crate::event_journal::resume(path);
+    for line in lines {
+        crate::event_journal::append_to(&mut journal, path, line.node.payload.clone())?;
+    }
+    Ok(())
+}
+
 impl TrialLog {
     /// Link `trial` onto the chain.
     ///
@@ -560,6 +619,32 @@ impl Roles {
             coder: parse(include_str!("../../../personas/shepherd-coder.md")),
             reviewer: parse(include_str!("../../../personas/shepherd-reviewer.md")),
         }
+    }
+
+    /// The bundled roles, each replaced by `<dir>/shepherd-<role>.md` when the
+    /// operator has written one. A file that does not load is reported and
+    /// the bundled role is used, so a typo cannot leave a seat empty.
+    #[must_use]
+    pub fn load(
+        dir: &std::path::Path,
+        report: &mut dyn FnMut(crate::tty::Notice<'static>),
+    ) -> (Self, Vec<String>) {
+        let mut problems = Vec::new();
+        let mut seat = |name: &str, bundled: RoleProfile| {
+            if !dir.join(format!("{name}.md")).is_file() {
+                return bundled;
+            }
+            RoleProfile::load_from_dir(name, dir, report).unwrap_or_else(|error| {
+                problems.push(format!("{name}: {error}; using the bundled role"));
+                bundled
+            })
+        };
+        let bundled = Self::bundled();
+        let roles = Self {
+            coder: seat("shepherd-coder", bundled.coder),
+            reviewer: seat("shepherd-reviewer", bundled.reviewer),
+        };
+        (roles, problems)
     }
 }
 

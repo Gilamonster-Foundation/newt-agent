@@ -4,17 +4,21 @@ use super::*;
 async fn pending_plan_final_answer_nudges_before_handoff() {
     let ledger = SessionStepLedger::default();
     ledger.restore(&PlanSnapshot {
+        shepherd: false,
         target: None,
         steps: vec![
             Step {
+                verify: None,
                 description: "convert help sections".to_string(),
                 status: StepStatus::Done,
             },
             Step {
+                verify: None,
                 description: "fix format_command_list and update lib.rs".to_string(),
                 status: StepStatus::Active,
             },
             Step {
+                verify: None,
                 description: "add tests".to_string(),
                 status: StepStatus::Todo,
             },
@@ -53,17 +57,21 @@ async fn pending_plan_final_answer_nudges_before_handoff() {
 async fn findings_summary_with_stale_plan_nudges_update_plan_then_continues() {
     let ledger = SessionStepLedger::default();
     ledger.restore(&PlanSnapshot {
+        shepherd: false,
         target: None,
         steps: vec![
             Step {
+                verify: None,
                 description: "convert help sections".to_string(),
                 status: StepStatus::Done,
             },
             Step {
+                verify: None,
                 description: "wire progressive dispatch in lib.rs".to_string(),
                 status: StepStatus::Active,
             },
             Step {
+                verify: None,
                 description: "add tests".to_string(),
                 status: StepStatus::Todo,
             },
@@ -142,8 +150,10 @@ However, I've reached the tool-round limit and cannot make these edits now.";
 async fn completed_plan_final_answer_is_accepted() {
     let ledger = SessionStepLedger::default();
     ledger.restore(&PlanSnapshot {
+        shepherd: false,
         target: None,
         steps: vec![Step {
+            verify: None,
             description: "done".to_string(),
             status: StepStatus::Done,
         }],
@@ -163,17 +173,21 @@ async fn completed_plan_final_answer_is_accepted() {
 async fn continuing_with_active_step_after_plan_nudge_gets_action_nudge() {
     let ledger = SessionStepLedger::default();
     ledger.restore(&PlanSnapshot {
+        shepherd: false,
         target: None,
         steps: vec![
             Step {
+                verify: None,
                 description: "convert help sections".to_string(),
                 status: StepStatus::Done,
             },
             Step {
+                verify: None,
                 description: "insert progressive dispatch".to_string(),
                 status: StepStatus::Active,
             },
             Step {
+                verify: None,
                 description: "add tests".to_string(),
                 status: StepStatus::Todo,
             },

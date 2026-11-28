@@ -300,13 +300,16 @@ fn escalated_narration_nudge_names_attempt_cap_and_active_step() {
 
     let ledger = SessionStepLedger::default();
     ledger.restore(&PlanSnapshot {
+        shepherd: false,
         target: None,
         steps: vec![
             Step {
+                verify: None,
                 description: "inspect".to_string(),
                 status: StepStatus::Done,
             },
             Step {
+                verify: None,
                 description: "fix conflict markers".to_string(),
                 status: StepStatus::Active,
             },

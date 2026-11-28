@@ -260,8 +260,8 @@ pub use crew_attest::{crew_authz, crew_step_up_policy, CrewAuthz, Presence};
 pub use crew_tool::{compose_roster_tool_definition, crew_tool_definition, CrewRunner};
 pub use cw_overflow::{parse_context_window_error, recover_context_window_400};
 pub use display::{
-    fmt_token_gauge, fmt_tokens_compact, gauge_level, interactive_recovery, newt_line,
-    print_harness_notice, print_list_item, print_newt, reply_cols, set_mouse_recovery,
+    fmt_duration, fmt_token_gauge, fmt_tokens_compact, gauge_level, interactive_recovery,
+    newt_line, print_harness_notice, print_list_item, print_newt, reply_cols, set_mouse_recovery,
     set_spill_lines, set_spill_summary, set_time_marker_secs, spill_summary, Fold, GaugeLevel,
     Hidden, Recovery, ThinkingFold, NEWT_ORANGE_CT, REPLY_MARKER,
 };
@@ -346,8 +346,8 @@ pub use note_sink::{save_note_tool_definition, NoteNudge, NoteSink};
 pub use observation::{ShellObservation, SHELL_OBSERVATION_PREFIX};
 pub use operating_mode::{select_operating_mode_tool_definition, OperatingModeControl};
 pub use plan_mode::{
-    plan_verdict, PlanDraft, PlanDraftSink, PlanEntry, PlanModeControl, PlanVerdict, PresentedPlan,
-    PLAN_APPROVAL_CHOICES,
+    plan_approval_choices_offering_shepherd, plan_verdict, PlanDraft, PlanDraftSink, PlanEntry,
+    PlanModeControl, PlanVerdict, PresentedPlan, PLAN_APPROVAL_CHOICES, SHEPHERD_CHOICE,
 };
 pub use recall::{recall_tool_definition, RecallSource, StoreRecallSource};
 pub use resume::resume_context_tool_definition;

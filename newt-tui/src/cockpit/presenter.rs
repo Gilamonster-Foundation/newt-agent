@@ -1431,6 +1431,10 @@ impl Presenter {
                 self.surface.set_background_jobs(jobs);
                 self.dirty = true;
             }
+            SurfaceRequest::SetAgents(roster) => {
+                self.surface.set_agents(roster);
+                self.dirty = true;
+            }
             SurfaceRequest::SetToolPolicy(label) => {
                 self.surface.set_tool_policy(label);
                 self.dirty = true;
@@ -1832,11 +1836,14 @@ impl Presenter {
                 if let Some(spills) = &self.spills {
                     self.editor.set_spill_choices(spills.choices());
                 }
-                let outcome = self.editor.on_event(other, &mut self.screen)?;
-                if let Some(outcome) = outcome {
-                    self.on_outcome(outcome);
+                match self.editor.on_event(other, &mut self.screen)? {
+                    Some(EditorOutcome::Agent(action)) => self.agent_action(action),
+                    Some(outcome) => {
+                        self.on_outcome(outcome);
+                        Ok(())
+                    }
+                    None => Ok(()),
                 }
-                Ok(())
             }
         }
     }
@@ -1863,6 +1870,19 @@ impl Presenter {
                 self.screen.term.clear()?;
                 self.draw()?;
                 return Ok(true);
+            }
+            // #3334: the sub-agent list. Its keys never reach a sub-agent.
+            Step::Act(MetaAction::Agents) => {
+                if self.editor.toggle_agent_focus() {
+                    return Ok(true);
+                }
+                "there are no sub-agents in this session".to_string()
+            }
+            Step::Act(MetaAction::StopAgents) => {
+                match self.surface.roster().map(|roster| roster.stop_all()) {
+                    Some(n) if n > 0 => format!("asked {n} sub-agent(s) to stop"),
+                    _ => "there is no running sub-agent to stop".to_string(),
+                }
             }
             Step::Act(MetaAction::Help) => format!(
                 "{}: {}  (zoom and resize act on an open panel)",
@@ -2074,8 +2094,50 @@ impl Presenter {
         newt_core::tty::note_interrupt_press();
     }
 
+    /// #3334: what the sub-agent list asked for. A stop is a request to the
+    /// roster; a view is a read-only snapshot of the member's harness-written
+    /// log on the alternate screen. Nothing here sends a member input.
+    fn agent_action(&mut self, action: crate::agent_list::ListAction) -> io::Result<()> {
+        use crate::agent_list::ListAction;
+        let Some(roster) = self.surface.roster().cloned() else {
+            return Ok(());
+        };
+        match action {
+            ListAction::Stop(id) => {
+                roster.stop(id);
+            }
+            ListAction::StopAll => {
+                roster.stop_all();
+            }
+            ListAction::View(id) => {
+                let Some(row) = roster.rows().into_iter().find(|row| row.id == id) else {
+                    return Ok(());
+                };
+                let lines = roster.log(id);
+                let output = self.screen.tty.try_clone()?;
+                let window = Self::suspend_terminal(self.screen.tty.try_clone()?);
+                let result = crate::transcript_pager::run_lines_view(
+                    &row.role,
+                    format!("{} line(s) · written by the harness", lines.len()),
+                    &lines,
+                    output,
+                );
+                drop(window);
+                let cleanup = self.finish_modal(None);
+                self.screen.term.clear()?;
+                self.draw()?;
+                cleanup?;
+                result?;
+            }
+            ListAction::None | ListAction::Leave => {}
+        }
+        Ok(())
+    }
+
     fn on_outcome(&mut self, outcome: EditorOutcome) {
         match outcome {
+            // Routed to `agent_action` by `on_event`; it needs the terminal.
+            EditorOutcome::Agent(_) => {}
             EditorOutcome::Line(body) => self.submit(body),
             EditorOutcome::LineThenQuit(body) => {
                 self.surface.arm_end_quit();
@@ -2162,6 +2224,9 @@ impl Presenter {
     }
 
     fn draw(&mut self) -> io::Result<()> {
+        // #3334: the list shows the roster as of this frame. The clock tick
+        // already redraws, so a running sub-agent's row moves by itself.
+        self.editor.set_agents(self.surface.agent_list());
         let status_rows = self.status_rows();
         let editor_rows =
             self.editor

@@ -310,8 +310,10 @@ mod models_panel;
 // #1669: the channel seam that lets a session's turn stop owning the keyboard.
 mod session_worker;
 // #1669 PR-B: the tab projection that crosses the surface protocol.
+mod agent_list;
 mod setup;
 mod setup_tui;
+mod shepherd_run;
 mod tab_bar;
 mod wizard;
 
@@ -674,6 +676,10 @@ mod slash_ask_seam_tests;
 // Public entry points
 // ---------------------------------------------------------------------------
 
+/// What runs a shepherd member (#3370). Shared, because the session runs on
+/// its own thread.
+pub type ShepherdHost = std::sync::Arc<dyn newt_core::agentic::shepherd::MemberHost>;
+
 pub fn run_code(
     path: Option<&std::path::Path>,
     no_splash: bool,
@@ -688,6 +694,9 @@ pub fn run_code(
     // newt-scheduler + the worktree) and injected down — newt-tui stays
     // scheduler-free. `None` ⇒ the `/team` tools are never advertised.
     crew_runner: Option<&dyn newt_core::agentic::CrewRunner>,
+    // #3370: what runs a shepherd member, built by the binary for the same
+    // reason. `None` ⇒ an approved plan is never handed to members.
+    shepherd_host: Option<ShepherdHost>,
     // First-run provisioning (#985): when the binary needs to fetch the on-host
     // summarizer model, the splash covers that work with a spinner. `None` ⇒ no
     // setup step. The download runs on a background thread; see `SetupHandle`.
@@ -770,7 +779,15 @@ pub fn run_code(
         }
         wizard::maybe_run(color)?;
         print_inline_header(&workspace, color);
-        return run_chat(&workspace, color, persona, altitude, crew_runner, prewarm);
+        return run_chat(
+            &workspace,
+            color,
+            persona,
+            altitude,
+            crew_runner,
+            shepherd_host,
+            prewarm,
+        );
     }
 
     // No splash owns the terminal on this branch. Deliver before the wizard
@@ -784,11 +801,27 @@ pub fn run_code(
         // covers the provisioning before chat starts.
         print_inline_header(&workspace, color);
         run_setup_inline(&setup);
-        return run_chat(&workspace, color, persona, altitude, crew_runner, None);
+        return run_chat(
+            &workspace,
+            color,
+            persona,
+            altitude,
+            crew_runner,
+            shepherd_host,
+            None,
+        );
     }
 
     print_inline_header(&workspace, color);
-    run_chat(&workspace, color, persona, altitude, crew_runner, None)
+    run_chat(
+        &workspace,
+        color,
+        persona,
+        altitude,
+        crew_runner,
+        shepherd_host,
+        None,
+    )
 }
 
 /// A backend probe started at splash entry so a configured box's session

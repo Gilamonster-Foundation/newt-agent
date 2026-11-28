@@ -821,6 +821,9 @@ struct RichStatus<'a> {
     /// #1669 PR-B: the open tabs. Fewer than two → **no bar row at all**, so a
     /// single-conversation session is byte-identical to the pre-bar surface.
     tabs: &'a [crate::tab_bar::TabCell],
+    /// #3334: the sub-agent list's lines, already fitted to this width. Empty
+    /// → no rows at all, so a session without sub-agents is byte-identical.
+    agents: &'a [String],
     /// A blocking modal owns the keyboard while the mounted chat editor stays
     /// visible underneath it. Only the marker recedes; the draft remains.
     chat_inactive: bool,
@@ -876,16 +879,35 @@ fn draw(
     // makes the whole block readable from one fixed place.
     let header_rows = header_height(status.session, status.headline, area.width);
     let modal_rows = modal_height(status.modal, area.width);
+    // #3334: the sub-agent list is directly under the prompt, above a modal.
+    // The prompt keeps its place; the list grows downward like the modal does.
+    let agent_rows = status.agents.len() as u16;
     let rows = [
         Constraint::Length(u16::from(activity.is_some())),
         Constraint::Length(header_rows),
         Constraint::Min(1),
+        Constraint::Length(agent_rows),
         Constraint::Length(modal_rows),
         Constraint::Length(1),
         Constraint::Length(tab_rows),
     ];
-    let [activity_area, header_area, body_area, modal_area, footer_area, tab_area] =
+    let [activity_area, header_area, body_area, agent_area, modal_area, footer_area, tab_area] =
         Layout::vertical(rows).areas(area);
+    if agent_rows > 0 {
+        let lines: Vec<Line<'static>> = status
+            .agents
+            .iter()
+            .map(|line| {
+                let role = if line.starts_with('❯') {
+                    crate::theme::Role::Accent
+                } else {
+                    crate::theme::Role::Dim
+                };
+                Line::from(Span::styled(line.clone(), crate::theme::style(role)))
+            })
+            .collect();
+        f.render_widget(Paragraph::new(lines), agent_area);
+    }
     // **A modal appears in ONE place, every time.** Beneath the prompt, above
     // the clock — it never floats, never centres, never follows the cursor.
     // A dialog that moves is one the operator has to FIND, and having to hunt
@@ -1259,6 +1281,9 @@ pub(crate) struct RichSurface {
     gauge: Option<(u32, Option<u32>)>,
     /// Harness tasks rendered by this surface while their shared state is live.
     background_jobs: Vec<BackgroundJob>,
+    /// #3334: the session's sub-agents. Read each frame; written only to ask
+    /// a member to stop.
+    agents: Option<std::sync::Arc<newt_core::agentic::roster::Roster>>,
     /// #2932: the tool-profile label for the footer; empty under the open
     /// default so the bracket is omitted entirely.
     tools: String,
@@ -1368,6 +1393,7 @@ impl RichSurface {
             endpoint: String::new(),
             gauge: None,
             background_jobs: Vec::new(),
+            agents: None,
             tools: String::new(),
             tabs: Vec::new(),
             session: String::new(),
@@ -1385,6 +1411,25 @@ impl RichSurface {
     fn read_turn(&self) -> io::Result<ReadOutcome> {
         let _guard = RawPasteGuard::enter()?;
         self.event_loop()
+    }
+
+    /// #3334: the sub-agents right now, for the list under the prompt.
+    #[cfg(unix)]
+    pub(crate) fn agent_list(&self) -> crate::agent_list::AgentList {
+        self.agents
+            .as_ref()
+            .map(|roster| crate::agent_list::AgentList {
+                members: roster.rows(),
+                now: roster.now(),
+            })
+            .unwrap_or_default()
+    }
+
+    /// #3334: the roster behind the list, for the one write a surface may
+    /// make to it (a stop) and for a member's log.
+    #[cfg(unix)]
+    pub(crate) fn roster(&self) -> Option<&std::sync::Arc<newt_core::agentic::roster::Roster>> {
+        self.agents.as_ref()
     }
 
     /// The chrome the four regions draw from — everything the surface knows
@@ -1519,6 +1564,9 @@ impl RichSurface {
                 Some(EditorOutcome::EndAndQuit) => break ReadOutcome::EndAndQuit,
                 Some(EditorOutcome::Tab(action)) => break ReadOutcome::Tab(action),
                 Some(EditorOutcome::Eof) => break ReadOutcome::Eof,
+                // The per-read driver never gives the list the keys, so it
+                // never asks.
+                Some(EditorOutcome::Agent(_)) => {}
             }
         };
         // Park the vi state for the next read (#2006). The arms above `break`
@@ -1694,6 +1742,10 @@ impl InputSurface for RichSurface {
 
     fn set_background_jobs(&mut self, jobs: Vec<BackgroundJob>) {
         self.background_jobs = jobs;
+    }
+
+    fn set_agents(&mut self, roster: std::sync::Arc<newt_core::agentic::roster::Roster>) {
+        self.agents = Some(roster);
     }
 
     fn set_tool_policy(&mut self, label: Option<String>) {

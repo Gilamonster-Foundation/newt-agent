@@ -114,6 +114,40 @@ fn reset_clears_the_halt_and_the_ended_rows() {
     assert_eq!(roster.rows()[0].id, live.id());
 }
 
+/// A surface that only writes committed lines reads these. Each start and
+/// each end is reported once, with the row as it stood then, even after the
+/// row itself has been pruned from the list.
+#[test]
+fn every_start_and_end_is_reported_once_even_after_its_row_is_gone() {
+    let (roster, _) = roster();
+    for n in 0..KEEP_ENDED + 2 {
+        roster
+            .start("coder", None, &format!("step {n}"))
+            .finish(MemberState::Done, "completed");
+    }
+    assert_eq!(roster.rows().len(), KEEP_ENDED, "older rows were pruned");
+    let events = roster.drain_events();
+    assert_eq!(events.len(), 2 * (KEEP_ENDED + 2));
+    assert!(matches!(&events[0], RosterEvent::Started(row) if row.activity == "step 0"));
+    assert!(matches!(
+        &events[1],
+        RosterEvent::Ended(row) if row.activity == "step 0" && row.outcome == "completed"
+    ));
+    assert!(roster.drain_events().is_empty(), "drained once");
+
+    // A dropped handle and a stop are ends too.
+    drop(roster.start("coder", None, "lost"));
+    let ends: Vec<MemberState> = roster
+        .drain_events()
+        .into_iter()
+        .filter_map(|event| match event {
+            RosterEvent::Ended(row) => Some(row.state),
+            RosterEvent::Started(_) => None,
+        })
+        .collect();
+    assert_eq!(ends, [MemberState::Failed]);
+}
+
 #[derive(Debug, Clone)]
 enum Op {
     Start,

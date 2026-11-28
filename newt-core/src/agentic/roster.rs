@@ -67,6 +67,19 @@ impl MemberRow {
     }
 }
 
+/// A member starting or ending, for a surface that shows a member only as
+/// committed lines. Carries the row as it stood at that moment, so the line
+/// can be written even after the row has left the list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RosterEvent {
+    Started(MemberRow),
+    Ended(MemberRow),
+}
+
+/// How many undrained events are kept. A reader that never drains loses the
+/// oldest; the rows themselves are unaffected.
+pub const EVENT_BACKLOG: usize = 256;
+
 /// A monotonic clock, injected so the unit tier never reads wall time.
 pub type Clock = Arc<dyn Fn() -> Duration + Send + Sync>;
 
@@ -81,6 +94,16 @@ struct State {
     next_id: u64,
     members: Vec<Entry>,
     halted: bool,
+    events: VecDeque<RosterEvent>,
+}
+
+impl State {
+    fn record(&mut self, event: RosterEvent) {
+        if self.events.len() == EVENT_BACKLOG {
+            self.events.pop_front();
+        }
+        self.events.push_back(event);
+    }
 }
 
 /// The session's members, shared between the runner that starts them and the
@@ -88,6 +111,14 @@ struct State {
 pub struct Roster {
     clock: Clock,
     state: Mutex<State>,
+}
+
+impl std::fmt::Debug for Roster {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Roster")
+            .field("members", &self.rows())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Roster {
@@ -122,18 +153,20 @@ impl Roster {
         let mut state = self.lock();
         state.next_id += 1;
         let id = state.next_id;
+        let row = MemberRow {
+            id,
+            role: role.to_string(),
+            model: model.map(str::to_string),
+            activity: one_line(activity),
+            state: MemberState::Running,
+            outcome: String::new(),
+            tokens: 0,
+            started: self.now(),
+            ended: None,
+        };
+        state.record(RosterEvent::Started(row.clone()));
         state.members.push(Entry {
-            row: MemberRow {
-                id,
-                role: role.to_string(),
-                model: model.map(str::to_string),
-                activity: one_line(activity),
-                state: MemberState::Running,
-                outcome: String::new(),
-                tokens: 0,
-                started: self.now(),
-                ended: None,
-            },
+            row,
             log: VecDeque::new(),
             stop,
         });
@@ -148,6 +181,11 @@ impl Roster {
     #[must_use]
     pub fn rows(&self) -> Vec<MemberRow> {
         self.lock().members.iter().map(|e| e.row.clone()).collect()
+    }
+
+    /// Take every start and end since the last call, oldest first.
+    pub fn drain_events(&self) -> Vec<RosterEvent> {
+        self.lock().events.drain(..).collect()
     }
 
     /// The harness-written activity log of member `id`, oldest line first.
@@ -208,8 +246,16 @@ impl Roster {
     /// [`KEEP_ENDED`] ended rows: a list that only grows stops being short.
     fn update(&self, id: u64, change: impl FnOnce(&mut Entry)) {
         let mut state = self.lock();
+        let mut ended = None;
         if let Some(entry) = state.members.iter_mut().find(|e| e.row.id == id) {
+            let was_live = entry.row.state.is_live();
             change(entry);
+            if was_live && !entry.row.state.is_live() {
+                ended = Some(entry.row.clone());
+            }
+        }
+        if let Some(row) = ended {
+            state.record(RosterEvent::Ended(row));
         }
         let ended = state
             .members

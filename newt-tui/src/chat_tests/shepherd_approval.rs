@@ -1,0 +1,267 @@
+//! #3370: what the `shepherd` setting adds to plan approval. With the setting
+//! off, approval is `plan_approval.rs`'s tests, unchanged: `run_plan_approval`
+//! is `run_plan_approval_with(.., ShepherdAt::OFF)`.
+
+use super::*;
+use newt_core::agentic::{PlanEntry, PlanModeControl as _, PromptDisposition, SHEPHERD_CHOICE};
+use newt_core::config::AtApproval;
+use newt_core::Caveats;
+use newt_policy::permissions::{
+    ChoiceSpec, HumanQuestionOutcome, PermissionDecision, PermissionGate, PermissionRequest,
+};
+
+/// Answers the approval question with one scripted answer and records what
+/// was asked and which answers were offered.
+struct Gate {
+    answer: &'static str,
+    asked: Vec<String>,
+    offered: Vec<&'static str>,
+}
+
+impl Gate {
+    fn answering(answer: &'static str) -> Self {
+        Self {
+            answer,
+            asked: Vec::new(),
+            offered: Vec::new(),
+        }
+    }
+}
+
+impl PermissionGate for Gate {
+    fn ask_dependency_fetch(&mut self, _: &Caveats, _: &PermissionRequest) -> PermissionDecision {
+        PermissionDecision::Deny
+    }
+    fn ask(&mut self, _: &[PermissionRequest]) -> PermissionDecision {
+        panic!("plan approval must never request a permission grant");
+    }
+    fn refresh_caveats(&mut self, _: &Caveats) -> PermissionDecision {
+        panic!("plan approval must never re-mint caveats");
+    }
+    fn ask_question(&mut self, question: &str) -> HumanQuestionOutcome {
+        self.asked.push(question.to_string());
+        HumanQuestionOutcome::Answer(self.answer.to_string())
+    }
+    fn ask_choice(&mut self, question: &str, options: &[ChoiceSpec]) -> HumanQuestionOutcome {
+        self.offered = options.iter().map(|o| o.id).collect();
+        self.ask_question(question)
+    }
+}
+
+fn objective() -> newt_core::TurnPromptContext {
+    newt_core::TurnPromptContext::ephemeral_operator("conv-1", "split the file", "split the file")
+}
+
+fn approve(
+    gate: &mut Gate,
+    states: &ConversationModeStates,
+    entry: PlanEntry,
+    auto_approve: bool,
+    shepherd: ShepherdAt,
+) -> PlanApprovalEffects {
+    let parent = objective();
+    run_plan_approval_with(
+        Some(gate),
+        entry,
+        &states.plan,
+        &states.plan_draft,
+        Some(&parent),
+        PlanApprovalSeed {
+            exit_guidance: "GUIDANCE",
+            ledger_plan: Some("<plan>\n1. a\n2. b\n</plan>"),
+        },
+        auto_approve,
+        shepherd,
+    )
+}
+
+fn at(at: AtApproval, requested: bool) -> ShepherdAt {
+    ShepherdAt { at, requested }
+}
+
+/// `on`: a yes hands the steps to members. The planner's clamp is KEPT and
+/// no implementing turn is queued, so the planner cannot start coding.
+#[test]
+fn on_keeps_the_clamp_and_queues_members_instead_of_an_implementing_turn() {
+    for entry in [
+        PlanEntry::ModelDuringAct,
+        PlanEntry::IntakeInferred,
+        PlanEntry::OperatorSelected,
+    ] {
+        let states = ConversationModeStates::default();
+        let mut gate = Gate::answering("y");
+        let effects = approve(
+            &mut gate,
+            &states,
+            entry,
+            false,
+            at(AtApproval::Shepherd, false),
+        );
+        assert_eq!(
+            gate.asked,
+            ["Approve this plan and hand its steps to members? [Y/n/discuss] "]
+        );
+        assert_eq!(gate.offered, ["yes", "no", "discuss"]);
+        assert!(effects.shepherd.is_some(), "{entry:?}");
+        assert!(
+            effects.queued.is_none(),
+            "no implementing turn under {entry:?}"
+        );
+        assert!(states.plan.is_plan_mode(), "the planner stays clamped");
+        assert!(
+            !effects.switch_to_dev,
+            "/mode dev waits for the members to finish"
+        );
+    }
+}
+
+#[test]
+fn on_refused_or_discussed_starts_no_member() {
+    for answer in ["n", "discuss"] {
+        let states = ConversationModeStates::default();
+        states.plan.set_plan_mode(true).unwrap();
+        let mut gate = Gate::answering(answer);
+        let effects = approve(
+            &mut gate,
+            &states,
+            PlanEntry::ModelDuringAct,
+            false,
+            at(AtApproval::Shepherd, false),
+        );
+        assert!(effects.shepherd.is_none(), "{answer}");
+        assert!(states.plan.is_plan_mode());
+    }
+}
+
+/// `ask`: the answer is offered, and only the operator choosing it starts
+/// members. A plain yes is the approval it always was.
+#[test]
+fn ask_offers_the_answer_and_only_that_answer_starts_members() {
+    let states = ConversationModeStates::default();
+    let mut gate = Gate::answering(SHEPHERD_CHOICE);
+    let effects = approve(
+        &mut gate,
+        &states,
+        PlanEntry::IntakeInferred,
+        false,
+        at(AtApproval::Offer, false),
+    );
+    assert_eq!(gate.asked, ["Approve this plan? [Y/n/discuss] "]);
+    assert_eq!(gate.offered, ["yes", SHEPHERD_CHOICE, "no", "discuss"]);
+    assert!(effects.shepherd.is_some());
+    assert!(states.plan.is_plan_mode());
+
+    let states = ConversationModeStates::default();
+    states.plan.set_plan_mode(true).unwrap();
+    let mut gate = Gate::answering("y");
+    let effects = approve(
+        &mut gate,
+        &states,
+        PlanEntry::IntakeInferred,
+        false,
+        at(AtApproval::Offer, false),
+    );
+    assert!(effects.shepherd.is_none());
+    assert!(
+        !states.plan.is_plan_mode(),
+        "a plain yes lifts the clamp as before"
+    );
+    let (_, origin) = effects.queued.expect("the implementing turn").into_input();
+    assert!(matches!(
+        origin,
+        ModelInputOrigin::HarnessPlanApproval {
+            shepherd_return: false,
+            ..
+        }
+    ));
+}
+
+/// The plan's own request only changes which answer a bare Enter selects.
+#[test]
+fn a_plans_request_leads_with_the_shepherd_answer_under_ask() {
+    let states = ConversationModeStates::default();
+    let mut gate = Gate::answering("n");
+    approve(
+        &mut gate,
+        &states,
+        PlanEntry::IntakeInferred,
+        false,
+        at(AtApproval::Offer, true),
+    );
+    assert_eq!(gate.offered, [SHEPHERD_CHOICE, "yes", "no", "discuss"]);
+}
+
+/// An automatic approval never turns `ask` into members; under `on` it does,
+/// because `on` and `/mode full-auto` are both the operator's standing choice.
+#[test]
+fn automatic_approval_starts_members_under_on_and_never_under_ask() {
+    let states = ConversationModeStates::default();
+    states.plan.set_plan_mode(true).unwrap();
+    let mut gate = Gate::answering("unused");
+    let effects = approve(
+        &mut gate,
+        &states,
+        PlanEntry::ModelDuringAct,
+        true,
+        at(AtApproval::Offer, true),
+    );
+    assert!(gate.asked.is_empty());
+    assert!(effects.shepherd.is_none());
+    assert!(effects.queued.is_some());
+
+    let states = ConversationModeStates::default();
+    let effects = approve(
+        &mut gate,
+        &states,
+        PlanEntry::ModelDuringAct,
+        true,
+        at(AtApproval::Shepherd, false),
+    );
+    assert!(gate.asked.is_empty());
+    assert!(effects.shepherd.is_some());
+    assert!(effects.notice.contains("auto-approved"));
+}
+
+/// The planner cannot write while a shepherded plan runs: the one turn it is
+/// handed is a Plan-disposition turn whatever its text resembles, and it is
+/// never marked as the implementing turn of an approved plan.
+#[test]
+fn a_shepherd_return_is_a_plan_turn_and_never_an_implementing_one() {
+    let turn = PendingPlanTurn {
+        text: format!(
+            "{} Members carried out every step. implement it now and fix the build",
+            newt_core::agentic::PLAN_APPROVAL_PREFIX
+        ),
+        parent: Box::new(objective()),
+        kind: PlanTurnKind::ShepherdReturn,
+    };
+    let (input, origin) = turn.into_input();
+    let ReadOutcome::Line(text) = input else {
+        panic!("a line of input")
+    };
+    assert!(
+        !origin.is_operator(),
+        "harness text is never operator input"
+    );
+    assert!(matches!(
+        origin,
+        ModelInputOrigin::HarnessPlanApproval {
+            shepherd_return: true,
+            ..
+        }
+    ));
+    let lexicon = newt_core::agentic::DispositionLexicon::default();
+    let intake = intake_for_accepted_prompt(
+        &origin,
+        &text,
+        None,
+        &RecordedDispositions::default(),
+        &lexicon,
+    );
+    assert_eq!(intake.disposition(), PromptDisposition::Plan);
+    // Control: the same words as the ordinary approval seed are an Act turn.
+    assert_eq!(
+        plan_approval_intake(&text, &lexicon).disposition(),
+        PromptDisposition::Act
+    );
+}

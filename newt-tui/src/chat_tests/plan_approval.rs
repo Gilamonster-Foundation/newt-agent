@@ -471,7 +471,7 @@ fn approval_queues_exactly_one_harness_turn_with_the_presented_plan() {
     assert!(text.contains(&shown.draft.markdown), "{text}");
     assert!(text.contains("GUIDANCE"));
     match origin {
-        ModelInputOrigin::HarnessPlanApproval { parent } => {
+        ModelInputOrigin::HarnessPlanApproval { parent, .. } => {
             assert_eq!(
                 parent.active().root_prompt_id(),
                 a.active().root_prompt_id()
@@ -612,7 +612,7 @@ fn approval_under_objective_b_never_seeds_objective_a_plan() {
     };
     assert!(!text.contains("# plan A"), "A leaked into B: {text}");
     assert!(text.contains("Continue the task"), "{text}");
-    let ModelInputOrigin::HarnessPlanApproval { parent } = origin else {
+    let ModelInputOrigin::HarnessPlanApproval { parent, .. } = origin else {
         panic!()
     };
     assert_eq!(

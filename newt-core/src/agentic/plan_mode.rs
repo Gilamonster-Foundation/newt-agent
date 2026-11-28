@@ -174,6 +174,34 @@ pub const PLAN_APPROVAL_CHOICES: &[newt_policy::permissions::ChoiceSpec] = &[
     },
 ];
 
+/// The answer that approves a plan AND hands its steps to members (#3370).
+pub const SHEPHERD_CHOICE: &str = "shepherd";
+
+const SHEPHERD_SPEC: newt_policy::permissions::ChoiceSpec = newt_policy::permissions::ChoiceSpec {
+    id: SHEPHERD_CHOICE,
+    label: "shepherd — approve, and hand each step to a coder and a reviewer",
+    key: "s",
+    role: newt_interaction::SemanticRole::Allow,
+};
+
+/// [`PLAN_APPROVAL_CHOICES`] plus the shepherd answer, for a session whose
+/// `shepherd` setting is `ask`. The first choice is what a blank submission
+/// selects: plain `yes`, unless the plan itself asked for members.
+#[must_use]
+pub fn plan_approval_choices_offering_shepherd(
+    plan_requests_it: bool,
+) -> Vec<newt_policy::permissions::ChoiceSpec> {
+    let [yes, no, discuss] = PLAN_APPROVAL_CHOICES else {
+        unreachable!("three plan answers");
+    };
+    let lead = if plan_requests_it {
+        [SHEPHERD_SPEC, *yes]
+    } else {
+        [*yes, SHEPHERD_SPEC]
+    };
+    lead.into_iter().chain([*no, *discuss]).collect()
+}
+
 /// Map a submitted answer to approval, decline or verbatim feedback.
 /// Blank, `y`/`yes`, and bare continuation answers approve; `n`/`no` declines.
 /// Non-answer outcomes always retain the clamp, regardless of the default.
