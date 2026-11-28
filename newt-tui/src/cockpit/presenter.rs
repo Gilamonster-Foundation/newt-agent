@@ -3710,10 +3710,10 @@ pub(crate) use terminal_acceptance::cockpit_pager_case;
 pub(crate) use terminal_acceptance::cockpit_psyche_case;
 #[cfg(test)]
 pub(crate) use terminal_acceptance::{
-    cockpit_acceptance_case, cockpit_bang_case, cockpit_buffered_input_case,
-    cockpit_clarification_input_case, cockpit_panel_gap_case, cockpit_panel_loop_case,
-    cockpit_panel_reopen_case, cockpit_resize_anchor_case, panel_live_resize_case,
-    panel_resize_case,
+    cockpit_acceptance_case, cockpit_agent_list_case, cockpit_bang_case,
+    cockpit_buffered_input_case, cockpit_clarification_input_case, cockpit_panel_gap_case,
+    cockpit_panel_loop_case, cockpit_panel_reopen_case, cockpit_resize_anchor_case,
+    panel_live_resize_case, panel_resize_case,
 };
 
 #[cfg(test)]
