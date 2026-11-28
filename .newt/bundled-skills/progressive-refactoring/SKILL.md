@@ -102,6 +102,9 @@ changes. The unit of delivery is **one original source file per PR**.
 2. Select one or more cohesive clusters from that **same original file**.
 3. Move whole items (including their attributes, docs, and closing delimiters)
    and co-located tests into new module files. Keep the move mechanical.
+   For top-level free functions, prefer `write_file {path, content: "", move_from: {path, items}}` over retyping them with `edit_file`.
+   It moves named function bodies verbatim to the new file, wires the module, parses both files, and rolls back both if `cargo check` fails.
+   For a struct with its `impl`, methods, or line ranges, move whole items manually and follow the recovery rule below.
 4. Rebalance imports and visibility:
    - make only the reached items `pub(crate)`,
    - keep module-private internals private,
