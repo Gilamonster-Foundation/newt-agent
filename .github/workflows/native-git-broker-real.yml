@@ -115,6 +115,9 @@ jobs:
             build_tests_private_pid_namespace \
             build_tests_private_pid_broker \
             build_tests_private_procfs
+          # #3372: the governed pre-push hook itself runs in private mode.
+          cargo test -p newt-core --test native_git_broker_pipeline -- \
+            --confined-contract --pre-push --require-build-netns
           # A workspace beneath a covered temporary mount deliberately falls
           # back even on namespace-capable hosts; never require private mode.
           cargo test -p newt-core --test brush_build_pipeline -- --ignored \

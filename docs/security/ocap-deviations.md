@@ -1400,6 +1400,17 @@ resolved in a later release:
   confined fetch may read. On Linux the fence anchors on the held
   descriptors (`agent_bridle::HeldReadRoot`), which closes the window;
   `verify_identities` stays as defence in depth.
+- The governed pre-push hook runs in the private build mode (#3372). The
+  broker's hook-symlink directory is a read-only input of that run, and a
+  covered-input path under `/tmp` or `/dev/shm` selects the deny-all fallback
+  (the covered-input rule is unchanged). It is now created beneath the user's
+  runtime directory, then the user's cache directory, and only then the system
+  temporary directory. **Residual:** a host with neither a usable runtime nor
+  cache directory outside the temporary roots keeps the fallback and says so in
+  the mode line. Nothing the host reads after the hook returns exists only in a
+  private mount: the verdict is the exit status and the captured output, the
+  staging repository lives in the state directory, and the run's managed scratch
+  is created and removed by the host.
 - A newt-core built without its `confine` feature (#3160) has none of these
   brokers and none of their checks: no push, PR-create, gh read, fetch or
   commit broker, and no preflight refusal, data-loss confirmation or

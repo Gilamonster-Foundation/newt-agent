@@ -5,9 +5,11 @@ use super::{
     dispatch, dispatch_with_operator, fixture, real_git, real_git_output, Operator, Scope,
     WorktreeSession,
 };
+use newt_core::Caveats;
 use std::os::unix::fs::PermissionsExt;
 
 pub(super) async fn run() {
+    private_mode().await;
     let (_temp, main, _, mut caveats) = fixture();
     real_git(&main, &["checkout", "-qb", "task"]);
     real_git(
@@ -292,4 +294,138 @@ pub(super) async fn run() {
     assert!(out.contains("pre-push hook refused"), "{out}");
     assert!(out.contains("deadline expired"), "{out}");
     println!("GOVERNED_PRE_PUSH_CONTRACT_CONFIRMED");
+}
+
+/// #3372: a hook that needs private build mode (loopback sockets) must run in
+/// it through the governed push, with the operator's toolchains admitted.
+/// Grounds the mocked pre-push admission: the unit tier asserts the request is
+/// a private build, never which mode the real fence then selects. The
+/// workspace lives beneath cargo's test scratch directory, not under a covered
+/// temporary mount, which would deliberately fall back.
+async fn private_mode() {
+    const LOOPBACK: &str = "import socket\nlisten = socket.socket()\nlisten.bind(('127.0.0.1', 0))\nlisten.listen(1)\nsocket.create_connection(listen.getsockname(), timeout=2).close()\nlisten.accept()[0].close()\n";
+    let temp = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let main = temp.path().canonicalize().unwrap().join("main");
+    std::fs::create_dir(&main).unwrap();
+    // The scenario's own HOME and PATH sit under /tmp, which would itself
+    // select the fallback. Use a home beside the workspace, restore on exit.
+    let home = temp.path().canonicalize().unwrap().join("home");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let saved = [
+        "HOME",
+        "PATH",
+        "NEWT_EXEC_PATHS",
+        "NEWT_EVENT_JOURNAL",
+        "XDG_RUNTIME_DIR",
+    ]
+    .map(|key| (key, std::env::var_os(key)));
+    // The broker's hook-symlink directory must also sit outside /tmp.
+    let runtime = temp.path().canonicalize().unwrap().join("runtime");
+    std::fs::create_dir(&runtime).unwrap();
+    std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700)).unwrap();
+    newt_core::process_env::set_var("XDG_RUNTIME_DIR", runtime.to_str().unwrap());
+    newt_core::process_env::set_var("HOME", home.to_str().unwrap());
+    newt_core::process_env::set_var("PATH", "/usr/bin:/bin");
+    newt_core::process_env::set_var("NEWT_EXEC_PATHS", "/usr/bin:/bin");
+    newt_core::process_env::set_var(
+        "NEWT_EVENT_JOURNAL",
+        home.join("events.jsonl").to_str().unwrap(),
+    );
+    real_git(&main, &["init", "-q", "-b", "main"]);
+    real_git(&main, &["commit", "-q", "--allow-empty", "-m", "seed"]);
+    real_git(&main, &["checkout", "-qb", "task"]);
+    real_git(
+        &main,
+        &["remote", "add", "origin", "https://github.com/o/r.git"],
+    );
+    real_git(&main, &["commit", "-q", "--allow-empty", "-m", "change"]);
+    let state = main.join("blocked-state");
+    std::fs::write(&state, "not a directory").unwrap();
+    newt_core::process_env::set_var("NEWT_CONFIG_DIR", state.to_str().unwrap());
+    std::fs::write(main.join("loopback.py"), LOOPBACK).unwrap();
+    let hooks = main.join(".githooks");
+    std::fs::create_dir(&hooks).unwrap();
+    real_git(&main, &["config", "core.hooksPath", ".githooks"]);
+    let hook = hooks.join("pre-push");
+    let caveats = Caveats {
+        fs_write: Scope::only([
+            main.to_string_lossy().into_owned(),
+            newt_core::confined_exec::build_scratch_root(&main)
+                .to_string_lossy()
+                .into_owned(),
+        ]),
+        net: Scope::only(["github.com".to_owned()]),
+        ..Caveats::top()
+    };
+    let session = WorktreeSession::default();
+    let mut operator = Operator::new(true);
+    // Without `--require-build-netns` a host that cannot make the namespaces
+    // (an unprivileged-userns restriction) passes this case on the fallback.
+    let require = std::env::args().any(|arg| arg == "--require-build-netns");
+    let push = |hook_exit: i32| {
+        std::fs::write(
+            &hook,
+            format!(
+                "#!/bin/sh\nprintf ran > hook-ran\npython3 loopback.py || exit 2\nprintf private > hook-private\nexit {hook_exit}\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for marker in ["hook-ran", "hook-private"] {
+            let _ = std::fs::remove_file(main.join(marker));
+        }
+    };
+    for passes in [true, false] {
+        push(i32::from(!passes));
+        let out = dispatch_with_operator(
+            &session,
+            &main,
+            &caveats,
+            "git push origin task",
+            &mut operator,
+        )
+        .await;
+        if !require && out.contains("deny-all fallback") {
+            println!("private build namespaces unavailable on this host: fallback accepted");
+            break;
+        }
+        assert_eq!(
+            std::fs::read_to_string(main.join("hook-private")).unwrap_or_default(),
+            "private",
+            "hook needing loopback did not pass: {out}"
+        );
+        if passes {
+            assert!(!out.contains("pre-push hook refused"), "{out}");
+        } else {
+            assert!(
+                out.contains("Build isolation: private loopback only"),
+                "{out}"
+            );
+            assert!(!out.contains("deny-all fallback"), "{out}");
+        }
+    }
+    // Residual: with no runtime or cache directory outside /tmp the helper
+    // directory stays there, so the run falls back and says so; a hook that
+    // does not need private mode still runs.
+    newt_core::process_env::remove_var("XDG_RUNTIME_DIR");
+    std::fs::write(&hook, "#!/bin/sh\nprintf ran > hook-ran\nexit 1\n").unwrap();
+    let _ = std::fs::remove_file(main.join("hook-ran"));
+    let out = dispatch_with_operator(
+        &session,
+        &main,
+        &caveats,
+        "git push origin task",
+        &mut operator,
+    )
+    .await;
+    assert_eq!(std::fs::read(main.join("hook-ran")).unwrap(), b"ran");
+    assert!(out.contains("deny-all fallback"), "{out}");
+    for (key, value) in saved {
+        match value {
+            Some(value) => newt_core::process_env::set_var(key, value.to_str().unwrap()),
+            None => newt_core::process_env::remove_var(key),
+        }
+    }
+    println!("GOVERNED_PRE_PUSH_PRIVATE_MODE_CONFIRMED");
 }
