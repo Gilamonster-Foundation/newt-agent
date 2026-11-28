@@ -1088,6 +1088,11 @@ pub(crate) struct Presenter {
     /// True only while a blocking window owns the keyboard. The editor draft
     /// stays mounted in memory and is hidden until the window closes.
     chat_inactive: bool,
+    /// #3334: a sub-agent whose log the operator asked to see. Opened by
+    /// `poll_keys` once it has released stdin, never from inside the key
+    /// dispatch that asked: the view reads keys itself, and reading them
+    /// while the dispatcher still owns stdin deadlocks.
+    pending_agent_view: Option<u64>,
     dirty: bool,
     last_draw: Instant,
     /// The meta prefix at the prompt (`ctrl+space` then a key), fed before the
@@ -1272,6 +1277,7 @@ impl Presenter {
             was_suspended: false,
             serving_command: false,
             chat_inactive: false,
+            pending_agent_view: None,
             dirty: true,
             meta: crate::prefix::Sequencer::new(crate::prefix::current()),
             last_draw: Instant::now(),
@@ -1750,6 +1756,12 @@ impl Presenter {
             }
             self.on_event(evt)?;
         }
+        // #3334: a view the keys above asked for opens only now, with the
+        // watcher token released, for the reason F4 releases it above.
+        drop(_stdin);
+        if let Some(id) = self.pending_agent_view.take() {
+            self.view_agent(id)?;
+        }
         Ok(())
     }
 
@@ -2109,29 +2121,38 @@ impl Presenter {
             ListAction::StopAll => {
                 roster.stop_all();
             }
-            ListAction::View(id) => {
-                let Some(row) = roster.rows().into_iter().find(|row| row.id == id) else {
-                    return Ok(());
-                };
-                let lines = roster.log(id);
-                let output = self.screen.tty.try_clone()?;
-                let window = Self::suspend_terminal(self.screen.tty.try_clone()?);
-                let result = crate::transcript_pager::run_lines_view(
-                    &row.role,
-                    format!("{} line(s) · written by the harness", lines.len()),
-                    &lines,
-                    output,
-                );
-                drop(window);
-                let cleanup = self.finish_modal(None);
-                self.screen.term.clear()?;
-                self.draw()?;
-                cleanup?;
-                result?;
-            }
+            // Only noted here. `poll_keys` opens it after it lets go of stdin.
+            ListAction::View(id) => self.pending_agent_view = Some(id),
             ListAction::None | ListAction::Leave => {}
         }
         Ok(())
+    }
+
+    /// Show a sub-agent's harness-written log, read-only, on the alternate
+    /// screen, then repaint. The caller must not own stdin: the view reads
+    /// its own keys.
+    fn view_agent(&mut self, id: u64) -> io::Result<()> {
+        let Some(roster) = self.surface.roster().cloned() else {
+            return Ok(());
+        };
+        let Some(row) = roster.rows().into_iter().find(|row| row.id == id) else {
+            return Ok(());
+        };
+        let lines = roster.log(id);
+        let output = self.screen.tty.try_clone()?;
+        let window = Self::suspend_terminal(self.screen.tty.try_clone()?);
+        let result = crate::transcript_pager::run_lines_view(
+            &row.role,
+            format!("{} line(s) · written by the harness", lines.len()),
+            &lines,
+            output,
+        );
+        drop(window);
+        let cleanup = self.finish_modal(None);
+        self.screen.term.clear()?;
+        self.draw()?;
+        cleanup?;
+        result
     }
 
     fn on_outcome(&mut self, outcome: EditorOutcome) {

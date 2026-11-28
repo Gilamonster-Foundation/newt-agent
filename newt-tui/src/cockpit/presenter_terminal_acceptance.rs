@@ -373,6 +373,33 @@ fn agent_list_case() {
         "the list's keys never reach the draft"
     );
 
+    // Enter on a sub-agent opens its log, read-only, and `q` closes it. The
+    // view reads its own keys, so it must open after the key dispatch has
+    // released stdin: opened from inside it, this is the hang a live run hit.
+    coder.record("── brief to the coder ──");
+    let before = tty.painted().len();
+    let closer = tty.type_when_painted("read-only", b"q");
+    tty.type_bytes(b"\r");
+    cockpit.poll_keys().unwrap();
+    assert!(
+        closer.join().unwrap(),
+        "the log view was painted: {:?}",
+        tty.painted()
+    );
+    // The view names whose log it is and that the harness wrote it. (A
+    // terminal is sent body words one cursor move at a time, so the body is
+    // not a contiguous string to look for.)
+    assert!(
+        seen(before, "2 line(s) · written by the harness"),
+        "{:?}",
+        tty.painted()
+    );
+    assert_eq!(
+        cockpit.editor.draft(),
+        "still typing",
+        "the view's keys never reach the draft either"
+    );
+
     // Esc gives the keys back; it does not interrupt and the draft resumes.
     press(&mut cockpit, KeyCode::Esc, KeyModifiers::NONE);
     cockpit.on_event(Event::Paste("!".into())).unwrap();
