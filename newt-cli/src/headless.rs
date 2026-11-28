@@ -696,7 +696,7 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
             .with_context(|| format!("reading --member-caveats {}", path.display()))?;
         let handed: Caveats = serde_json::from_str(&text)
             .with_context(|| format!("parsing --member-caveats {}", path.display()))?;
-        dc.caveats = dc.caveats.meet(&handed);
+        dc.caveats = member_caveats(&dc.caveats, &handed);
     }
     let launch = smart_launch(&args.launch, smart_enabled, args.hermetic_explicit);
     anyhow::ensure!(
@@ -1383,6 +1383,22 @@ fn calibrate_headless_filesystem(baseline: &mut Caveats, build: &Caveats, smart:
         } else if let (Scope::Only(roots), Scope::Only(covered)) = (scope, covered) {
             roots.extend(covered);
         }
+    }
+}
+
+/// A shepherd member's authority (#3370): what this lane grants, narrowed to
+/// what its shepherd handed it. Never wider than either.
+///
+/// The filesystem axes are intersected by coverage, not by spelling. A
+/// session fenced to `/repo` and a member whose lane is fenced to
+/// `/repo/.scratch/worktrees/w` name different strings for nested places;
+/// the lattice's exact-set meet of those is empty, which would leave every
+/// member of a fenced session unable to write its own worktree.
+fn member_caveats(lane: &Caveats, handed: &Caveats) -> Caveats {
+    Caveats {
+        fs_read: headless_fs_intersection(&lane.fs_read, &handed.fs_read),
+        fs_write: headless_fs_intersection(&lane.fs_write, &handed.fs_write),
+        ..lane.meet(handed)
     }
 }
 
@@ -2583,6 +2599,56 @@ mod tests {
                 "{root} outside default"
             );
         }
+    }
+
+    /// #3370: a member writes its own worktree when the session is fenced to
+    /// the repository around it, writes nothing the session could not, and a
+    /// reviewer handed no writes gets none, whatever its lane would grant.
+    #[test]
+    fn a_member_holds_its_lane_narrowed_to_what_its_shepherd_handed_it() {
+        use newt_policy::caveats::permits_path;
+        let worktree = "/repo-3370/.scratch/worktrees/w1";
+        let lane = Caveats {
+            fs_read: Scope::All,
+            fs_write: Scope::only([worktree.to_string(), "/scratch-3370".to_string()]),
+            exec: Scope::All,
+            net: Scope::All,
+            ..Caveats::top()
+        };
+        let fenced_session = Caveats {
+            fs_read: Scope::only(["/repo-3370".to_string()]),
+            fs_write: Scope::only(["/repo-3370".to_string()]),
+            exec: Scope::only(["cargo".to_string()]),
+            net: Scope::none(),
+            ..Caveats::top()
+        };
+
+        let coder = member_caveats(&lane, &fenced_session);
+        assert!(permits_path(
+            &coder.fs_write,
+            &format!("{worktree}/src/lib.rs")
+        ));
+        assert!(
+            !permits_path(&coder.fs_write, "/scratch-3370/x"),
+            "the lane's scratch is outside what the session holds"
+        );
+        assert!(!permits_path(&coder.fs_write, "/repo-3370/src/lib.rs"));
+        assert!(permits_path(&coder.fs_read, "/repo-3370/src/lib.rs"));
+        assert!(!permits_path(&coder.fs_read, "/etc/hosts"));
+        assert_eq!(coder.exec, Scope::only(["cargo".to_string()]));
+        assert_eq!(coder.net, Scope::none());
+
+        let reviewer = member_caveats(
+            &lane,
+            &Caveats {
+                fs_write: Scope::none(),
+                ..fenced_session.clone()
+            },
+        );
+        assert_eq!(reviewer.fs_write, Scope::none());
+
+        // An unfenced session hands the lane through unchanged.
+        assert_eq!(member_caveats(&lane, &Caveats::top()), lane);
     }
 
     #[test]

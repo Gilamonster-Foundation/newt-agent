@@ -8,24 +8,16 @@
 //! and persisting the run's trials.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
-use std::time::Duration;
 
-use newt_core::agentic::roster::{MemberState, Roster, RosterEvent};
+use newt_core::agentic::roster::Roster;
 use newt_core::agentic::shepherd::{
-    ledger_after, open_steps, persist, plan_from_steps, return_turn, MemberHost, Roles,
-    ShepherdRunner,
+    ledger_after, open_steps, persist, plan_from_steps, return_turn, run_members, MemberHost,
+    Roles, ShepherdRunner,
 };
-use newt_core::agentic::{run_plan, CrewRunner, PlanRun, Presence, StepLedger};
-use newt_core::plan::Plan;
+use newt_core::agentic::{PlanRun, Presence, StepLedger};
 use newt_core::Caveats;
-
-use crate::agent_list::{fmt_tokens, state_glyph};
-
-/// How often the run checks for the operator's interrupt and for member
-/// changes to report. A display cadence; nothing waits on it for correctness.
-const TICK: Duration = Duration::from_millis(50);
 
 /// A shepherd run the approval hook queued for the loop head.
 #[derive(Debug, Clone)]
@@ -69,62 +61,6 @@ pub(crate) struct ShepherdDeps<'a> {
     pub trials: Option<PathBuf>,
 }
 
-/// The committed line a member's start or end is owed: all a plain or piped
-/// surface ever shows of it.
-pub(crate) fn member_line(event: &RosterEvent, now: std::time::Duration) -> String {
-    match event {
-        RosterEvent::Started(row) => format!("▸ {} started: {}", row.role, row.activity),
-        RosterEvent::Ended(row) => format!(
-            "{} {} {}: {} · {} · {} tokens",
-            state_glyph(row.state),
-            row.role,
-            match row.state {
-                MemberState::Stopped => "stopped",
-                MemberState::Failed => "failed",
-                _ => "ended",
-            },
-            row.outcome,
-            newt_core::agentic::fmt_duration(row.elapsed(now)),
-            fmt_tokens(row.tokens),
-        ),
-    }
-}
-
-/// Drive `plan` through `runner` to its end. The operator's interrupt becomes
-/// a stop of every member, so the run ends through its own path and each
-/// stopped step keeps its worktree; the future is never dropped mid-member.
-pub(crate) async fn run_members(
-    plan: &mut Plan,
-    caveats: &Caveats,
-    runner: &dyn CrewRunner,
-    roster: &Arc<Roster>,
-    cancel: &AtomicBool,
-    say: &mut dyn FnMut(String),
-) -> PlanRun {
-    let report = |say: &mut dyn FnMut(String)| {
-        for event in roster.drain_events() {
-            say(member_line(&event, roster.now()));
-        }
-    };
-    let mut relayed = false;
-    let run = run_plan(plan, caveats, runner);
-    tokio::pin!(run);
-    let done = loop {
-        tokio::select! {
-            done = &mut run => break done,
-            () = tokio::time::sleep(TICK) => {
-                if !relayed && cancel.load(Ordering::SeqCst) {
-                    relayed = true;
-                    roster.stop_all();
-                }
-                report(say);
-            }
-        }
-    };
-    report(say);
-    done
-}
-
 /// Run the ledger's open steps through members and settle the session's side
 /// of it: the ledger, the trial file, the notice and the planner's next turn.
 pub(crate) async fn drive(
@@ -159,15 +95,6 @@ pub(crate) async fn drive(
         turn_text: return_turn(&plan, &run),
         complete: run.complete,
         notice: notice(&run),
-    }
-}
-
-/// The session's roles: the bundled ones, each replaced by the operator's own
-/// `personas/shepherd-<role>.md` when there is one.
-pub(crate) fn session_roles() -> (Roles, Vec<String>) {
-    match newt_core::Config::user_config_dir() {
-        Some(dir) => Roles::load(&dir.join("personas"), &mut |_| {}),
-        None => (Roles::bundled(), Vec::new()),
     }
 }
 

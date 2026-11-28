@@ -621,6 +621,16 @@ impl Roles {
         }
     }
 
+    /// The operator's roles: [`Roles::load`] over their personas directory,
+    /// or the bundled roles when there is no config directory.
+    #[must_use]
+    pub fn of_operator() -> (Self, Vec<String>) {
+        match crate::Config::user_config_dir() {
+            Some(dir) => Self::load(&dir.join("personas"), &mut |_| {}),
+            None => (Self::bundled(), Vec::new()),
+        }
+    }
+
     /// The bundled roles, each replaced by `<dir>/shepherd-<role>.md` when the
     /// operator has written one. A file that does not load is reported and
     /// the bundled role is used, so a typo cannot leave a seat empty.
@@ -873,6 +883,46 @@ impl ShepherdRunner {
         host.close(&workspace, true);
         Err(format!("{last}\nretry limit reached"))
     }
+}
+
+/// How often a run checks for the operator's interrupt and for member starts
+/// and ends to report. A display cadence; nothing waits on it for correctness.
+const TICK: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Drive `plan` through `runner` to its end, writing one line per member
+/// start and end through `say`. The operator's interrupt becomes a stop of
+/// every member, so the run ends through its own path and each stopped step
+/// keeps its worktree; the future is never dropped mid-member.
+pub async fn run_members(
+    plan: &mut Plan,
+    caveats: &Caveats,
+    runner: &dyn CrewRunner,
+    roster: &Arc<Roster>,
+    cancel: &std::sync::atomic::AtomicBool,
+    say: &mut dyn FnMut(String),
+) -> super::PlanRun {
+    let report = |say: &mut dyn FnMut(String)| {
+        for event in roster.drain_events() {
+            say(event.line(roster.now()));
+        }
+    };
+    let mut relayed = false;
+    let run = super::run_plan(plan, caveats, runner);
+    tokio::pin!(run);
+    let done = loop {
+        tokio::select! {
+            done = &mut run => break done,
+            () = tokio::time::sleep(TICK) => {
+                if !relayed && cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                    relayed = true;
+                    roster.stop_all();
+                }
+                report(say);
+            }
+        }
+    };
+    report(say);
+    done
 }
 
 /// One `crew` dispatch, parsed.

@@ -40,6 +40,28 @@ impl MemberState {
     pub fn is_live(self) -> bool {
         matches!(self, Self::Running | Self::Waiting)
     }
+
+    /// The glyph this state shows, in the list and in committed lines.
+    #[must_use]
+    pub fn glyph(self) -> &'static str {
+        match self {
+            Self::Running => "○",
+            Self::Waiting => "◆",
+            Self::Done => "✓",
+            Self::Failed => "✗",
+            Self::Stopped => "■",
+        }
+    }
+}
+
+/// `940`, `116.2k`, `1.3M`: a token count in the width a row can spare.
+#[must_use]
+pub fn fmt_tokens(tokens: u64) -> String {
+    match tokens {
+        0..=999 => tokens.to_string(),
+        1_000..=999_949 => format!("{:.1}k", tokens as f64 / 1_000.0),
+        _ => format!("{:.1}M", tokens as f64 / 1_000_000.0),
+    }
 }
 
 /// One row of the list.
@@ -74,6 +96,30 @@ impl MemberRow {
 pub enum RosterEvent {
     Started(MemberRow),
     Ended(MemberRow),
+}
+
+impl RosterEvent {
+    /// The committed line this event is owed: all a plain or piped surface
+    /// ever shows of a member.
+    #[must_use]
+    pub fn line(&self, now: Duration) -> String {
+        match self {
+            Self::Started(row) => format!("▸ {} started: {}", row.role, row.activity),
+            Self::Ended(row) => format!(
+                "{} {} {}: {} · {} · {} tokens",
+                row.state.glyph(),
+                row.role,
+                match row.state {
+                    MemberState::Stopped => "stopped",
+                    MemberState::Failed => "failed",
+                    _ => "ended",
+                },
+                row.outcome,
+                super::fmt_duration(row.elapsed(now)),
+                fmt_tokens(row.tokens),
+            ),
+        }
+    }
 }
 
 /// How many undrained events are kept. A reader that never drains loses the
