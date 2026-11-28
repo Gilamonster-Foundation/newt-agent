@@ -980,3 +980,55 @@ async fn move_from_rejects_duplicate_items_before_mutation() {
     );
     assert!(!ws.path().join("child.rs").exists());
 }
+
+// #3383 (Run 6): a hand-moved block left a stray `}`; the model learned it only
+// after builds whose output it trimmed. The edit result now says so at once.
+#[cfg(feature = "ast")]
+const MOVED_BLOCK_FIXTURE: &str =
+    "struct S;\nimpl S {\n    fn moved(&self) {\n        work();\n    }\n    fn kept(&self) {}\n}\n";
+
+#[cfg(feature = "ast")]
+#[tokio::test]
+async fn an_edit_that_unbalances_a_rust_file_names_the_first_error() {
+    let ws = tempfile::TempDir::new().unwrap();
+    std::fs::write(ws.path().join("lib.rs"), MOVED_BLOCK_FIXTURE).unwrap();
+    // Remove the item header but leave its body: the Run 6 leftover shape.
+    let (model, _) = model_and_display(
+        "edit_file",
+        serde_json::json!({"path": "lib.rs", "old_string": "    fn moved(&self) {\n", "new_string": ""}),
+        ws.path(),
+        &caveats_rw(ws.path()),
+        ToolCollaborators::default(),
+    )
+    .await;
+    assert!(tool_result_ok(&model), "advice, never a refusal: {model}");
+    assert!(
+        model.contains("parse check: this Rust file no longer parses"),
+        "{model}"
+    );
+    assert!(model.contains("line "), "{model}");
+    let after = std::fs::read_to_string(ws.path().join("lib.rs")).unwrap();
+    assert!(!after.contains("fn moved"), "the edit still applied");
+}
+
+#[cfg(feature = "ast")]
+#[tokio::test]
+async fn write_file_of_broken_rust_is_flagged_and_clean_or_non_rust_is_not() {
+    let ws = tempfile::TempDir::new().unwrap();
+    for (path, content, flagged) in [
+        ("a.rs", "fn a() {\n}\n}\n", true),
+        ("b.rs", "fn b() {}\n", false),
+        ("c.txt", "fn c() {\n}\n}\n", false),
+    ] {
+        let (model, _) = model_and_display(
+            "write_file",
+            serde_json::json!({"path": path, "content": content}),
+            ws.path(),
+            &caveats_rw(ws.path()),
+            ToolCollaborators::default(),
+        )
+        .await;
+        assert!(tool_result_ok(&model), "{model}");
+        assert_eq!(model.contains("parse check:"), flagged, "{path}: {model}");
+    }
+}
