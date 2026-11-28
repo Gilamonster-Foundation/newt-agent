@@ -328,6 +328,8 @@ fn agent_list_case() {
         "{:?}",
         tty.painted()
     );
+    // The empty prompt's hint now names the key that reaches the list.
+    assert!(seen(0, "↓ agents"), "{:?}", tty.painted());
 
     // Its row follows what the harness writes about it. Only the changed
     // cells are repainted, so the new activity is what reaches the terminal.
@@ -404,6 +406,32 @@ fn agent_list_case() {
     press(&mut cockpit, KeyCode::Esc, KeyModifiers::NONE);
     cockpit.on_event(Event::Paste("!".into())).unwrap();
     assert_eq!(cockpit.editor.draft(), "still typing!");
+
+    // The list is under the prompt: a real Down arrow from the prompt's last
+    // row moves the keys to it, with nothing else in the cockpit claiming
+    // the arrow first. Two Ups go to `main` and then back to the prompt.
+    // This grounds `down_from_the_prompt_reaches_the_agent_list_…`, which
+    // drives the editor alone. (Paint the prompt-owned frame first: only
+    // changed cells are repainted, so the list's hint is proof of the key
+    // only if the frame before it did not already show it.)
+    cockpit.draw().unwrap();
+    let before = tty.painted().len();
+    tty.type_bytes(b"\x1b[B");
+    cockpit.poll_keys().unwrap();
+    cockpit.draw().unwrap();
+    assert!(
+        seen(before, "enter view · x stop"),
+        "Down from the prompt gave the list the keys: {:?}",
+        tty.painted()
+    );
+    tty.type_bytes(b"\x1b[A\x1b[A");
+    cockpit.poll_keys().unwrap();
+    cockpit.on_event(Event::Paste("?".into())).unwrap();
+    assert_eq!(
+        cockpit.editor.draft(),
+        "still typing!?",
+        "Up from `main` returned the keys, and neither arrow touched the draft"
+    );
 
     // Prefix then `k` stops every sub-agent from the prompt.
     press(&mut cockpit, KeyCode::Char(' '), KeyModifiers::CONTROL);

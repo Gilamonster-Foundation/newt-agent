@@ -793,9 +793,9 @@ fn the_footer_shows_datetime_mode_and_model_endpoint() {
 
 #[test]
 fn mode_hint_advertises_the_other_editor_modes() {
-    assert!(vi_editor().mode_hint(false).contains("INSERT"));
-    assert!(vi_editor().mode_hint(false).contains("/nano"));
-    assert!(vi_editor().mode_hint(false).contains("/emacs"));
+    assert!(vi_editor().mode_hint(false, false).contains("INSERT"));
+    assert!(vi_editor().mode_hint(false, false).contains("/nano"));
+    assert!(vi_editor().mode_hint(false, false).contains("/emacs"));
 }
 
 /// **The `:` belongs to an OPEN ex line, and to nothing else.**
@@ -835,7 +835,7 @@ fn only_an_open_ex_line_shows_the_colon() {
         "the header carries the mode"
     );
     assert!(
-        normal.mode_hint(false).contains("i: insert"),
+        normal.mode_hint(false, false).contains("i: insert"),
         "the hint says how to get back to typing"
     );
 

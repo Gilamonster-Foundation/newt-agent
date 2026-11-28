@@ -33,9 +33,9 @@ fn every_ladder_claimant_is_reachable_from_the_editors_own_state() {
             ],
         ),
     ];
-    // #3334: the sub-agent list is the one claimant keys alone cannot reach.
-    // It needs a sub-agent to list, and then the prefix action that gives the
-    // list the keys.
+    // #3334: the sub-agent list is the one claimant a fresh mount cannot
+    // reach by keys. It needs a sub-agent to list first; then the prefix
+    // action, or ↓ from the prompt, gives the list the keys.
     {
         let mut mounted = MountedEditor::new(Edit::Vi, Some(1), Vec::new(), "");
         assert!(
