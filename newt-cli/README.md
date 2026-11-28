@@ -37,8 +37,9 @@ The explicit serial acceptance harness uses only disposable keys:
 `cargo test -p newt-agent --test toolchain_signing -- --sign-toolchains-3327`.
 
 `newt toolchain check` lists the programs this repository's build launches that
-the confined build lane cannot launch. `newt toolchain admit <program|dir>` is
-the guided form of the steps above: it copies the toolchain into a curated
+the confined build lane cannot launch. `newt toolchain admit [program|dir]` is
+the guided form of the steps above (with no name it takes each such program in
+turn, one review and one signature each): it copies the toolchain into a curated
 directory (default `~/.local/share/newt/toolchains`, or `--into <DIR>`) as
 regular files and directories with no group or other write bits, turning a link
 to an executable into a small wrapper script; computes the tree id; proposes
