@@ -22,7 +22,7 @@ pub(crate) const MIN_FULL_HEIGHT: u16 = 16;
 /// Most member rows shown at once; the window follows the selection.
 pub(crate) const MAX_MEMBER_ROWS: usize = 6;
 /// The hint shown on the `main` row while the list has the keys.
-pub(crate) const HINT: &str = "enter view · x stop · X stop all · esc back";
+pub(crate) const HINT: &str = "enter view · x stop · X stop all · ↑ or esc back";
 
 /// What the surface draws: the members, and the roster clock they were read at.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -204,6 +204,14 @@ impl Focus {
             .map_or(0, |i| i + 1)
     }
 
+    /// The selection an operator arriving from the prompt starts with: the
+    /// first member, since they came from `main`.
+    pub(crate) fn entering(list: &AgentList) -> Self {
+        let mut focus = Self::default();
+        focus.select(list, 1);
+        focus
+    }
+
     fn select(&mut self, list: &AgentList, index: usize) {
         self.member = index
             .checked_sub(1)
@@ -217,7 +225,10 @@ impl Focus {
         let at = self.selected(list);
         let member = at.checked_sub(1).and_then(|i| list.members.get(i));
         match key {
-            ListKey::Up => self.select(list, at.saturating_sub(1)),
+            // `main` is the top row and the prompt is above it, so going up
+            // from `main` gives the keys back to the prompt.
+            ListKey::Up if at == 0 => return ListAction::Leave,
+            ListKey::Up => self.select(list, at - 1),
             ListKey::Down => self.select(list, (at + 1).min(list.members.len())),
             ListKey::Enter => {
                 return member.map_or(ListAction::Leave, |m| ListAction::View(m.id));

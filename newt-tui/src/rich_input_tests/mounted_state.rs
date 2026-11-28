@@ -167,8 +167,8 @@ fn mode_hint_promises_an_interrupt_only_while_a_turn_runs() {
     // it does not interrupt anything. The affordance and the behavior
     // share one condition.
     for editor in [vi_editor(), emacs_editor(), nano_editor()] {
-        let running = editor.mode_hint(true);
-        let idle = editor.mode_hint(false);
+        let running = editor.mode_hint(true, false);
+        let idle = editor.mode_hint(false, false);
         assert!(
             running.contains("^C interrupt"),
             "a running turn advertises the interrupt: {running:?}"
@@ -181,7 +181,7 @@ fn mode_hint_promises_an_interrupt_only_while_a_turn_runs() {
     let mut normal = vi_editor();
     let mut ta = new_textarea(Edit::Vi);
     normal.input(special(KeyCode::Esc), &mut ta);
-    assert!(normal.mode_hint(false).contains("^C clear"));
+    assert!(normal.mode_hint(false, false).contains("^C clear"));
 }
 
 /// #2010: the `^D` half is idle-only, by the same rule as `^C`. During a
@@ -191,8 +191,8 @@ fn mode_hint_promises_an_interrupt_only_while_a_turn_runs() {
 #[test]
 fn mode_hint_promises_an_exit_only_while_idle() {
     for editor in [vi_editor(), emacs_editor(), nano_editor()] {
-        let idle = editor.mode_hint(false);
-        let running = editor.mode_hint(true);
+        let idle = editor.mode_hint(false, false);
+        let running = editor.mode_hint(true, false);
         assert!(
             idle.contains("^D exit"),
             "an idle prompt advertises the exit: {idle:?}"
@@ -262,4 +262,79 @@ fn vi_unbound_normal_keys_do_not_stack_hints_in_scrollback() {
         mounted.editor.vi.hint.is_none(),
         "the next key clears the hint"
     );
+}
+
+/// #3334: the hint is where an operator learns the list is reachable. While
+/// sub-agents exist it leads with the key, for every editor and both vi
+/// modes, and keeps the turn-conditional half it always had.
+#[test]
+fn mode_hint_names_the_key_to_the_agent_list_only_while_agents_exist() {
+    let mut normal = vi_editor();
+    let mut ta = new_textarea(Edit::Vi);
+    normal.input(special(KeyCode::Esc), &mut ta);
+    for editor in [vi_editor(), normal, emacs_editor(), nano_editor()] {
+        let with = editor.mode_hint(true, true);
+        assert!(with.contains("↓ agents"), "{with:?}");
+        assert!(with.contains("^C interrupt"), "{with:?}");
+        let without = editor.mode_hint(true, false);
+        assert!(!without.contains("agents"), "{without:?}");
+    }
+}
+
+/// #3334: the list sits directly under the prompt, so ↓ past the prompt's
+/// last row reaches it and ↑ from `main` returns. The control is the same
+/// key with no sub-agents and while recalling history: it must stay what it
+/// was, or the new path would have stolen a key.
+#[test]
+fn down_from_the_prompt_reaches_the_agent_list_and_up_from_main_returns() {
+    let listed = |mounted: &MountedEditor| mounted.claim_set().is_live("agent-list");
+    let mut mounted = MountedEditor::new(Edit::Vi, Some(1), vec!["earlier".to_string()], "");
+    let mut sink = RecordingSink::default();
+    let (up, down) = (special(KeyCode::Up), special(KeyCode::Down));
+
+    mounted_key(&mut mounted, &mut sink, down);
+    assert!(
+        !listed(&mounted),
+        "nothing to go down to without sub-agents"
+    );
+
+    let roster = newt_core::agentic::roster::Roster::monotonic();
+    let _coder = roster.start("coder", None, "step");
+    mounted.set_agents(crate::agent_list::AgentList {
+        members: roster.rows(),
+        now: roster.now(),
+    });
+
+    // Recalling history: ↑ shows the earlier line, ↓ returns to the draft.
+    mounted_key(&mut mounted, &mut sink, up);
+    assert_eq!(mounted.textarea.lines(), ["earlier"]);
+    mounted_key(&mut mounted, &mut sink, down);
+    assert!(
+        !listed(&mounted),
+        "the first ↓ only leaves the recalled line"
+    );
+    assert!(mounted.is_blank());
+
+    // From the live draft ↓ moves to the list, on the first sub-agent: Enter
+    // there asks for that sub-agent's log.
+    mounted_key(&mut mounted, &mut sink, down);
+    assert!(listed(&mounted));
+    let coder = roster.rows()[0].id;
+    let outcome = mounted
+        .on_event(Event::Key(special(KeyCode::Enter)), &mut sink)
+        .unwrap();
+    assert!(matches!(
+        outcome,
+        Some(EditorOutcome::Agent(crate::agent_list::ListAction::View(id))) if id == coder
+    ));
+
+    // ↑ to `main`, ↑ again back to the prompt. The draft is untouched and ↑
+    // is history recall again.
+    mounted_key(&mut mounted, &mut sink, up);
+    assert!(listed(&mounted));
+    mounted_key(&mut mounted, &mut sink, up);
+    assert!(!listed(&mounted));
+    assert!(mounted.is_blank());
+    mounted_key(&mut mounted, &mut sink, up);
+    assert_eq!(mounted.textarea.lines(), ["earlier"]);
 }

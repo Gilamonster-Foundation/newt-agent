@@ -133,6 +133,21 @@ fn the_window_follows_the_selection_past_the_last_shown_row() {
     );
 }
 
+/// `main` is the top row and the prompt is above it: going up from `main`
+/// gives the keys back, and an operator arriving from the prompt starts on
+/// the first sub-agent.
+#[test]
+fn up_from_main_leaves_and_arriving_from_the_prompt_selects_the_first_member() {
+    let list = list(&[("coder", "step", None), ("reviewer", "step", None)]);
+    let mut focus = Focus::entering(&list);
+    assert_eq!(focus.selected(&list), 1);
+    assert_eq!(focus.key(ListKey::Up, &list), ListAction::None);
+    assert_eq!(focus.selected(&list), 0);
+    assert_eq!(focus.key(ListKey::Up, &list), ListAction::Leave);
+    // With nothing listed, arriving selects `main`.
+    assert_eq!(Focus::entering(&AgentList::default()).selected(&list), 0);
+}
+
 #[test]
 fn enter_views_a_member_and_leaves_from_main() {
     let list = list(&[("coder", "step", None)]);

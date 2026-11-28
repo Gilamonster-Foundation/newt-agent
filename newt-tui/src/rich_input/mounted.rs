@@ -291,7 +291,10 @@ impl MountedEditor {
                 resolve_gutter(self.gutter, term_w),
                 term_w,
                 empty
-                    .then(|| self.editor.mode_hint(self.turn_running))
+                    .then(|| {
+                        self.editor
+                            .mode_hint(self.turn_running, !self.agents.is_empty())
+                    })
                     .as_deref(),
             )
             .0
@@ -409,6 +412,21 @@ impl MountedEditor {
                 return Ok(None);
             }
             PaletteStep::PassThrough => {}
+        }
+        // #3334: the sub-agent list sits directly under the prompt, so ↓ past
+        // the prompt's last row moves to it. Only from the live draft: while
+        // recalling history ↓ still walks forward, and it never fires under
+        // an ex-line or a confirm. Until now this key did nothing here.
+        if key.code == KeyCode::Down
+            && key.modifiers.is_empty()
+            && self.editor.ex().is_none()
+            && self.editor.confirm_prompt().is_none()
+            && self.hist_pos == self.history.len()
+            && !self.agents.is_empty()
+            && self.textarea.cursor().0 == self.textarea.lines().len().saturating_sub(1)
+        {
+            self.agent_focus = Some(crate::agent_list::Focus::entering(&self.agents));
+            return Ok(None);
         }
         // History recall on ↑/↓ — but only at a vertical edge of the buffer
         // (top row for ↑, bottom row for ↓) so multi-line cursor movement

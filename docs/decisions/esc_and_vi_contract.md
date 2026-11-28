@@ -100,7 +100,7 @@ Also: #2006's stated cause is wrong for the shipped path. Under the cockpit the 
 | # | Context | Esc does | Where it already lives |
 |---|---|---|---|
 | 1 | Modal open (permission / ask_question) | cancel / back | `tty/modal.rs:147` → `interaction_terminal.rs:120`; unreachable by any new arm — presenter is parked in `handle_request` |
-| 1a | Sub-agent list has the keys (#3334) | give the keys back to the prompt | `MountedEditor::claim_set` (`agent-list`); first rung of `assets/esc_ladder.toml` |
+| 1a | Sub-agent list has the keys (#3334; taken by ↓ from the prompt's last row, or the prefix chord then `a`) | give the keys back to the prompt | `MountedEditor::claim_set` (`agent-list`); first rung of `assets/esc_ladder.toml` |
 | 2 | Palette open | close palette | `palette.rs:371` |
 | 3 | vi `[y/N]` confirm pending | cancel confirm | `vi.rs:184-191` |
 | 4 | vi `:` ex line open | cancel ex line | `vi.rs:143` |

@@ -397,14 +397,24 @@ impl Editor {
     /// reads a line only between turns, so mid-turn Ctrl-D exits nothing —
     /// it is answered with a note instead (see [`MountedEditor::on_event`]).
     /// The hint used to promise `^D exit` during a turn too.
-    fn mode_hint(&self, turn_running: bool) -> String {
-        let head = match self.edit {
-            Edit::Vi => match self.vi.mode {
+    ///
+    /// While the session has sub-agents (#3334) the hint leads with the key
+    /// that reaches their list, in place of the editor-switch commands: the
+    /// list is the thing on screen the operator cannot otherwise discover.
+    fn mode_hint(&self, turn_running: bool, agents: bool) -> String {
+        let head = match (self.edit, agents) {
+            (Edit::Vi, false) => match self.vi.mode {
                 Mode::Insert => "vi INSERT — Esc: NORMAL · :help · /nano /emacs",
                 Mode::Normal => "vi NORMAL — i: insert · :cmd · /nano /emacs",
             },
-            Edit::Emacs => "emacs — Enter sends · Ctrl-h help · /vi /nano",
-            Edit::Nano => "nano — Enter sends · ^G help · /vi /emacs",
+            (Edit::Vi, true) => match self.vi.mode {
+                Mode::Insert => "vi INSERT — ↓ agents · Esc: NORMAL · :help",
+                Mode::Normal => "vi NORMAL — ↓ agents · i: insert · :cmd",
+            },
+            (Edit::Emacs, false) => "emacs — Enter sends · Ctrl-h help · /vi /nano",
+            (Edit::Emacs, true) => "emacs — ↓ agents · Enter sends · Ctrl-h help",
+            (Edit::Nano, false) => "nano — Enter sends · ^G help · /vi /emacs",
+            (Edit::Nano, true) => "nano — ↓ agents · Enter sends · ^G help",
         };
         let keys = if turn_running {
             "^C interrupt"
@@ -1051,7 +1061,7 @@ fn draw(
         return;
     }
     let prompt = prompt_line_with_focus(editor, true, input_focused);
-    let hint = empty.then(|| editor.mode_hint(status.turn_running));
+    let hint = empty.then(|| editor.mode_hint(status.turn_running, !status.agents.is_empty()));
     if g >= GUTTER_W {
         // Wide gutter (opt-in): prompt in a fixed left column, input to its
         // right — continuation lines align under the input at column `g`.
