@@ -1419,6 +1419,30 @@ resolved in a later release:
   still take core defaults, so this is not a backend-free binary. See
   [confine-off-build](#confine-off-build).
 
+### Governed squash merge (#3377)
+
+The host broker accepts only standalone `gh pr merge <number>` from the task
+worktree. It binds the literal GitHub `origin` and session-owned create receipt
+to the successful push captured at creation; model text and local refs confer
+no merge authority. It uses the create broker’s trusted executable and private
+staging configuration, not a session read grant or a session token. It requires
+network authority for GitHub and its API. Only a bounded, fixed read-only
+GraphQL preflight runs before consent. Draft, queue-enabled, non-clean,
+non-mergeable, and incomplete check rollups refuse. Diagnostics are discarded.
+
+The operator sees the PR, head, and check summary and may allow once or deny.
+Only an explicit allow spends one direct `mergePullRequest` mutation using
+`SQUASH` and `expectedHeadOid`. No auto-merge, queue, admin, or branch deletion
+is requested. The result goes to the report and claim ledger only when the
+structured success includes the merged commit. The forge enforces the pinned
+head at the mutation. **Residual:** GitHub does not make the observed check
+results or branch configuration a precondition of that mutation. They may
+change between preflight and mutation even with the same head, including when
+the trusted operator account can bypass branch rules. The broker checks them
+itself before the prompt; it does not turn those privileges into a standing
+grant or claim atomic check enforcement. After an ambiguous failure or timeout,
+inspect the PR before retrying; an in-flight forge mutation may have landed.
+
 ### Native commit cancellation: lease shutdown is not tree completion (#2686)
 
 **Open residual, operator-accepted 2026-10-04; completion contract tracked

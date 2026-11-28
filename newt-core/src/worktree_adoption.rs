@@ -25,6 +25,15 @@ pub(crate) fn task_path_literal(path: &Path) -> String {
     format!("{delimiter}{pad}{path}{pad}{delimiter}")
 }
 
+// Ephemeral broker evidence. The path is a worktree locator and the PR URL is
+// a forge selector. Never promote reports, model prose or local refs to this state.
+#[cfg(feature = "confine")]
+#[derive(Debug, Default)]
+struct TaskPublications {
+    pushes: std::collections::BTreeMap<(PathBuf, String, String), String>,
+    pull_requests: std::collections::BTreeMap<(PathBuf, String), String>,
+}
+
 /// Owned by a session, shared across turns; a fresh task starts empty.
 #[derive(Debug, Default)]
 pub struct WorktreeSession {
@@ -36,6 +45,8 @@ pub struct WorktreeSession {
     adoption_progress_pending: std::sync::atomic::AtomicBool,
     pub(crate) command_cwd_notice_shown: std::sync::atomic::AtomicBool,
     pub(crate) publish_early: std::sync::Mutex<crate::agentic::publish_early::State>,
+    #[cfg(feature = "confine")]
+    publications: std::sync::Mutex<TaskPublications>,
 }
 impl WorktreeSession {
     /// Explicit operator lift, also used at the existing new-task boundary.
@@ -43,11 +54,76 @@ impl WorktreeSession {
         *self.report.lock().expect("report state") = Default::default();
         *self.adopted.lock().expect("worktree session lock") = None;
         *self.task_worktree.lock().expect("worktree hint lock") = None;
+        #[cfg(feature = "confine")]
+        if let Ok(mut publications) = self.publications.lock() {
+            *publications = TaskPublications::default();
+        }
         self.adoption_progress_pending
             .store(false, std::sync::atomic::Ordering::Relaxed);
         self.command_cwd_notice_shown
             .store(false, std::sync::atomic::Ordering::Relaxed);
     }
+    #[cfg(feature = "confine")]
+    pub(crate) fn record_broker_push(&self, task: &Path, outcome: &crate::git_staging::Outcome) {
+        if let crate::git_staging::Outcome::Pushed {
+            oid,
+            owner,
+            name,
+            branch,
+        } = outcome
+        {
+            if let Ok(mut publications) = self.publications.lock() {
+                let repo = format!("{owner}/{name}").to_ascii_lowercase();
+                publications
+                    .pushes
+                    .insert((task.into(), repo, branch.clone()), oid.clone());
+            }
+        }
+    }
+
+    #[cfg(feature = "confine")]
+    pub(crate) fn record_broker_create(
+        &self,
+        task: &Path,
+        repo: &str,
+        branch: &str,
+        outcome: &crate::git_staging::Outcome,
+    ) {
+        let crate::git_staging::Outcome::PrCreated { url } = outcome else {
+            return;
+        };
+        let Some(url) = crate::git_staging::validate_pr_url(url) else {
+            return;
+        };
+        let repo = repo.to_ascii_lowercase();
+        let url = url.to_ascii_lowercase();
+        if !url.starts_with(&format!("https://github.com/{repo}/pull/")) {
+            return;
+        }
+        if let Ok(mut publications) = self.publications.lock() {
+            if let Some(oid) = publications
+                .pushes
+                .get(&(task.into(), repo, branch.into()))
+                .cloned()
+            {
+                publications
+                    .pull_requests
+                    .entry((task.into(), url))
+                    .or_insert(oid);
+            }
+        }
+    }
+
+    #[cfg(feature = "confine")]
+    pub(crate) fn merge_head(&self, task: &Path, url: &str) -> Option<String> {
+        self.publications
+            .lock()
+            .ok()?
+            .pull_requests
+            .get(&(task.into(), url.to_ascii_lowercase()))
+            .cloned()
+    }
+
     pub(crate) fn record_task_worktree(&self, path: &Path, branch: &str) {
         let mut task = self.task_worktree.lock().expect("worktree hint lock");
         if task.as_ref().is_none_or(|(prior, _)| prior != path) {
