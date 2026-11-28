@@ -36,6 +36,7 @@ mod providers_cmd;
 mod providers_import;
 pub mod shepherd_host;
 mod skills;
+mod toolchain_cmd;
 // W0 (#1511): the pure emitter-side declaration of the observability
 // contract (`contract_version: "1"`) `newt headless` appends to `--events`.
 mod headless_contract;
@@ -901,6 +902,14 @@ pub enum Command {
     Caps {
         #[command(subcommand)]
         cmd: caps_cmd::CapsCmd,
+    },
+    /// Build toolchains the confined build lane may launch. `check` lists the
+    /// programs this repository's build needs that the lane cannot launch;
+    /// `admit` curates one, pins it and signs the operator policy on this
+    /// terminal.
+    Toolchain {
+        #[command(subcommand)]
+        cmd: toolchain_cmd::ToolchainCmd,
     },
     /// Manage approved docks for newt-web mesh docking (requirement 5). Approve
     /// a peer agent (SAS-confirmed, root-key-signed) so a hub cockpit will
@@ -2006,6 +2015,7 @@ pub async fn dispatch(mut cli: Cli) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Caps { cmd } => caps_cmd::run(&cmd),
+        Command::Toolchain { cmd } => toolchain_cmd::run(&cmd),
         Command::Dock { cmd } => {
             let code = dock_cmd::run(cmd, cli.config.as_deref())?;
             if code != 0 {
@@ -2434,6 +2444,24 @@ mod tests {
         assert!(!newt_core::agentic::builtin_tool_names()
             .iter()
             .any(|name| name.contains("sign_toolchains") || name.contains("sign-toolchains")));
+    }
+
+    /// #3371: admission is an operator command with no unattended form, and
+    /// no model tool can reach it.
+    #[test]
+    fn toolchain_admission_is_an_operator_command_with_no_unattended_form() {
+        Cli::try_parse_from(["newt", "toolchain", "check"]).expect("check parses");
+        Cli::try_parse_from(["newt", "toolchain", "admit", "node", "--into", "/curated"])
+            .expect("admit parses");
+        for unattended in ["--yes", "-y", "--force", "--sign"] {
+            assert!(
+                Cli::try_parse_from(["newt", "toolchain", "admit", "node", unattended]).is_err(),
+                "{unattended} must not exist"
+            );
+        }
+        assert!(!newt_core::agentic::builtin_tool_names()
+            .iter()
+            .any(|name| name.contains("toolchain")));
     }
 
     #[test]

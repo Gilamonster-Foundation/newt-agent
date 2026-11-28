@@ -36,6 +36,18 @@ auto-signs, or exposes a model tool. Restart sessions after changing policy.
 The explicit serial acceptance harness uses only disposable keys:
 `cargo test -p newt-agent --test toolchain_signing -- --sign-toolchains-3327`.
 
+`newt toolchain check` lists the programs this repository's build launches that
+the confined build lane cannot launch. `newt toolchain admit <program|dir>` is
+the guided form of the steps above: it copies the toolchain into a curated
+directory (default `~/.local/share/newt/toolchains`, or `--into <DIR>`) as
+regular files and directories with no group or other write bits, turning a link
+to an executable into a small wrapper script; computes the tree id; proposes
+the policy with the new root pinned, after the approved roots or in
+`--replace <root>`'s place; and runs the same review and signing step. It
+requires a terminal and an existing operator key, has no unattended flag, and
+removes the curated copy when the policy is not signed. A changed toolchain is
+a new directory with a new tree id, a new review and a new signature.
+
 License: see [LICENSE](../LICENSE).
 
 Model: GPT-6 | Harness: Codex CLI v0.154.0 | Operator: S Hartsock | Time: 01:24 EDT | Date: 2026-09-18
