@@ -3759,6 +3759,7 @@ fn session_body(
                 trials: newt_core::agentic::shepherd::trials_path(),
                 // Re-read the session override before each step, so turning
                 // the setting off stops the run at the next step boundary.
+                checks_approved: start.checks_approved,
                 still_on: Box::new(move || {
                     std::env::var(newt_core::config::SHEPHERD_ENV)
                         .ok()
@@ -10313,6 +10314,29 @@ fn session_body(
                                             },
                                             requested: ledger_now.shepherd,
                                         };
+                                        // The operator is about to approve these
+                                        // commands as well as the steps, so they
+                                        // are shown, quoted, whatever else was.
+                                        let checks = newt_core::agentic::shepherd::approved_checks(
+                                            &newt_core::agentic::shepherd::open_steps(&ledger_now),
+                                        );
+                                        if shepherd_at.at
+                                            != newt_core::config::AtApproval::Implement
+                                            && !checks.is_empty()
+                                        {
+                                            print_newt(
+                                                "If members carry out this plan, the harness runs these acceptance commands, confined and without network:",
+                                                color,
+                                                verbose,
+                                            );
+                                            for (step, command) in &checks {
+                                                print_newt(
+                                                    &format!("  {step}: {command:?}"),
+                                                    color,
+                                                    verbose,
+                                                );
+                                            }
+                                        }
                                         let mut effects = run_plan_approval_with(
                                             permission_gate.as_mut().map(|g| {
                                                 g as &mut dyn newt_policy::permissions::PermissionGate
@@ -10350,6 +10374,10 @@ fn session_body(
                                                         active_persona.as_ref(),
                                                     ),
                                                     entry,
+                                                    // Only a person's own answer
+                                                    // approves the commands shown.
+                                                    checks_approved: active_operating_mode
+                                                        != OperatingMode::FullAuto,
                                                 });
                                             shepherd_consulting = false;
                                         } else if effects.queued.is_some() {

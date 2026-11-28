@@ -815,3 +815,34 @@ async fn a_members_log_holds_its_brief_its_tool_calls_and_its_closing_message() 
     assert!(at("read_file src/lib.rs") < at("closing message"));
     assert_eq!(log.last().unwrap(), "I created the module.");
 }
+
+/// A session whose exec scope does not name a step's command does not run it:
+/// the executor withholds it and the step is recorded unverified. The same
+/// command, approved by the operator by name, runs through the host's check.
+#[tokio::test]
+async fn an_approved_check_runs_where_the_sessions_exec_scope_would_withhold_it() {
+    let no_exec = Caveats {
+        exec: Scope::none(),
+        ..Caveats::top()
+    };
+    let specs = steps(1, Some("cargo check -p x"));
+
+    let roster = roster();
+    let (runner, _host) = runner(FakeHost::new(&roster), &roster);
+    let mut plan = plan_from_steps(None, &specs);
+    run_plan(&mut plan, &no_exec, &runner).await;
+    assert!(runner.trials().0[0].node.payload.unverified(), "withheld");
+
+    let roster = self::roster();
+    let (runner, host) = self::runner(FakeHost::new(&roster), &roster);
+    let runner = runner.with_approved_checks(approved_checks(&specs));
+    let mut plan = plan_from_steps(None, &specs);
+    run_plan(&mut plan, &no_exec, &runner).await;
+    let trial = &runner.trials().0[0].node.payload;
+    assert_eq!(trial.checks[0].command, "cargo check -p x");
+    assert_eq!(trial.checks[0].exit, Some(0));
+    // Approval of a check hands no member any exec authority.
+    for (_, caveats, _) in &host.state.lock().unwrap().seats {
+        assert!(!caveats.permits_exec("cargo check -p x"));
+    }
+}

@@ -13,8 +13,8 @@ use std::sync::Arc;
 
 use newt_core::agentic::roster::Roster;
 use newt_core::agentic::shepherd::{
-    ledger_after, open_steps, persist, plan_from_steps, return_turn, run_members, MemberHost,
-    Roles, ShepherdRunner,
+    approved_checks, ledger_after, open_steps, persist, plan_from_steps, return_turn, run_members,
+    MemberHost, Roles, ShepherdRunner,
 };
 use newt_core::agentic::{PlanRun, Presence, StepLedger};
 use newt_core::Caveats;
@@ -28,6 +28,10 @@ pub(crate) struct ShepherdStart {
     pub caveats: Caveats,
     /// How the plan clamp was reached, for what approval owes when the run ends.
     pub entry: newt_core::agentic::PlanEntry,
+    /// A person answered the approval question with the steps' acceptance
+    /// commands in front of them, so the harness may run those commands.
+    /// False under an automatic approval: nobody looked.
+    pub checks_approved: bool,
 }
 
 /// What a finished run hands back to the loop.
@@ -55,6 +59,8 @@ pub(crate) struct ShepherdDeps<'a> {
     /// Asked before each step: is shepherd mode still on? Turning it off
     /// takes effect at the next step boundary.
     pub still_on: Box<dyn Fn() -> bool + Send + Sync>,
+    /// See [`ShepherdStart::checks_approved`].
+    pub checks_approved: bool,
 }
 
 /// Run the ledger's open steps through members and settle the session's side
@@ -65,7 +71,8 @@ pub(crate) async fn drive(
     say: &mut dyn FnMut(String),
 ) -> ShepherdEnd {
     let before = deps.ledger.snapshot();
-    let mut plan = plan_from_steps(None, &open_steps(&before));
+    let steps = open_steps(&before);
+    let mut plan = plan_from_steps(None, &steps);
     deps.roster.reset();
     let mut runner = ShepherdRunner::new(
         deps.host,
@@ -75,6 +82,9 @@ pub(crate) async fn drive(
         Presence::Prompt,
     )
     .while_on(deps.still_on);
+    if deps.checks_approved {
+        runner = runner.with_approved_checks(approved_checks(&steps));
+    }
     if let Some(attempts) = deps.attempts {
         runner = runner.with_attempts(attempts);
     }
