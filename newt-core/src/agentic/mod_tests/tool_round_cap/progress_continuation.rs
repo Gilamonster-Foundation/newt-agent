@@ -48,6 +48,94 @@ impl Respond for ToolsThenAnswer {
     }
 }
 
+/// #3373: spelling changes and a filler command cannot hide a repeated broker
+/// refusal, but retrying after a new commit is legitimate. Only broker I/O is mocked.
+#[cfg(feature = "confine")]
+#[tokio::test(start_paused = true)]
+#[serial_test::serial(anthropic_loop_env)]
+async fn governed_push_refusal_stops_only_for_the_same_commit() {
+    let _env = crate::agentic::anthropic_loop_tests::test_env(false);
+    for (second_command, second_push, stop) in [
+        ("git push origin", ("commit-a", "task", false), true),
+        ("git push origin task", ("commit-b", "task", false), false),
+        ("git push origin", ("commit-a", "other", false), false),
+        ("git push origin", ("commit-a", "task", true), false),
+    ] {
+        let server = MockServer::start().await;
+        let calls = Arc::new(AtomicUsize::new(0));
+        Mock::given(method("POST"))
+            .respond_with(ToolsThenAnswer {
+                wire: "ollama",
+                calls: calls.clone(),
+                tools: ["git push origin task", "cd .", second_command]
+                    .into_iter()
+                    .map(|command| ("run_command", serde_json::json!({"command":command})))
+                    .collect(),
+                answer: "Script finished.",
+            })
+            .mount(&server)
+            .await;
+        let uri = server.uri();
+        let messages = msgs();
+        let caveats = Caveats {
+            fs_read: crate::Scope::none(),
+            ..Caveats::top()
+        };
+        let mut end = None;
+        let mut events = Vec::new();
+        let mut ctx = hard_budget_ctx(
+            &uri,
+            &messages,
+            &caveats,
+            "Publish the task branch.",
+            BackendKind::Ollama,
+        );
+        ctx.workspace = ".";
+        ctx.safe_context = None;
+        ctx.max_tool_rounds = 8;
+        ctx.action_nudges = false;
+        ctx.end_reason = Some(&mut end);
+        ctx.tool_events = Some(&mut events);
+        let mut mcp = NoMcp;
+        let mut turn = Box::pin(tools::native_git::PUSH_FIXTURE.scope(
+            std::cell::RefCell::new(vec![("commit-a", "task", false), second_push].into_iter()),
+            chat_complete(ctx, &mut mcp),
+        ));
+        // Local HTTP uses real I/O; keep the paused clock from auto-advancing
+        // request deadlines while wiremock services a request.
+        let answer = loop {
+            tokio::select! {
+                result = &mut turn => break result.unwrap().0,
+                _ = tokio::task::yield_now() => {},
+            }
+        };
+        drop(turn);
+        let requests = server.received_requests().await.unwrap();
+        assert!(String::from_utf8_lossy(&requests[2].body).contains(display::PRE_PUSH_REFUSAL));
+        assert_eq!(events.len(), 3, "{answer}");
+        assert!(
+            !events[0].ok && !events[2].ok,
+            "both pushes must record failures"
+        );
+        if stop {
+            assert_eq!(end, Some(crate::TurnEndReason::RepeatedPushRefusal));
+            assert!(
+                answer.contains("Stopped: governed `git push`")
+                    && answer.contains("pre-push hook refused"),
+                "{answer}"
+            );
+            assert_eq!(calls.load(Ordering::SeqCst), 3);
+        } else {
+            assert_eq!(end, Some(crate::TurnEndReason::Completed));
+            assert_eq!(
+                crate::agentic::model_explanation(&answer),
+                "Script finished."
+            );
+            assert_eq!(calls.load(Ordering::SeqCst), 4);
+        }
+    }
+}
+
 async fn complete_read_assignment(
     wire: &'static str,
     grace: usize,

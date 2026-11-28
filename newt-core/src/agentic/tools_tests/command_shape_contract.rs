@@ -685,7 +685,7 @@ confined_build, Confined, Restricted, "cd ../task && cargo check 2>&1 | tail -5"
 plain_build, Plain, Restricted, "cd ../task && cargo check 2>&1 | tail -5", Some(Denied), Task, true, true, "", Some(DenialKind::Exec), "";
 #[cfg(unix)]
 #[cfg(feature = "confine")]
-broker_push, Confined, Restricted, "git push origin", None, Task, true, true, "failed(refused_by_harness)", None, "";
+broker_push, Confined, Restricted, "git push origin", Some(Denied), Task, true, true, "failed(refused_by_harness)", None, "";
 plain_push, Plain, Publish, "git push origin", Some(Passed), Task, true, false, "task", None, "";
 #[cfg(unix)]
 #[cfg(feature = "confine")]
@@ -754,7 +754,7 @@ confined_missing_b, Confined, Fresh, "git worktree add ../task absent", Some(Fai
 nested_plain, Plain, Fresh, "git worktree add -b task .worktrees/task", Some(Passed), Original, true, false, "", None, "";
 #[cfg(windows)]
 #[cfg(feature = "confine")]
-broker_push, Confined, Restricted, "git push origin", None, Task, true, true, "not available under Windows", None, "";
+broker_push, Confined, Restricted, "git push origin", Some(Unavailable), Task, true, true, "not available under Windows", None, "";
 #[cfg(windows)]
 #[cfg(feature = "confine")]
 broker_pr, Confined, Restricted, "gh pr create --base main --head task --title contract --body contract", None, Task, true, true, "not available under Windows", None, "";

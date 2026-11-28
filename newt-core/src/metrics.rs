@@ -68,6 +68,8 @@ pub enum TurnEndReason {
     /// [`Self::RoundCap`], with a harness-written notice and no model summary
     /// (BHV-ROUND-002).
     NoProgress,
+    /// The governed broker refused the same git push twice for the same reason.
+    RepeatedPushRefusal,
     /// The model produced no usable content (placeholder/diagnostic reply).
     Empty,
     /// #1963: the operator interrupted the turn (Esc / Ctrl-C) before it
@@ -217,6 +219,9 @@ impl TurnMetrics {
             Some(TurnEndReason::RoundCap) => format!("{base} · round cap"),
             Some(TurnEndReason::RunAllowance) => format!("{base} · ⚠ run allowance exhausted"),
             Some(TurnEndReason::NoProgress) => format!("{base} · ⚠ stopped: no progress"),
+            Some(TurnEndReason::RepeatedPushRefusal) => {
+                format!("{base} · ⚠ stopped: repeated governed git push refusal")
+            }
             Some(TurnEndReason::Empty) => format!("{base} · ⚠ empty response"),
             Some(TurnEndReason::Cancelled) => format!("{base} · ⊘ interrupted"),
             Some(TurnEndReason::Failed) => format!("{base} · ✗ failed"),

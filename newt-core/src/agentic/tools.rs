@@ -73,7 +73,7 @@ mod governed_command;
 mod grep_tool;
 mod live_output;
 #[cfg(feature = "confine")]
-mod native_git;
+pub(super) mod native_git;
 pub(crate) mod output_budget;
 mod publication;
 mod read_history;
@@ -3963,6 +3963,7 @@ async fn execute_authorized_tool(
         workspace_change: _,
         report_capture,
         governed_pr,
+        governed_push,
         command_directory,
         routed_to: routed_to_slot,
         pending_rerun,
@@ -4874,7 +4875,15 @@ async fn execute_authorized_tool(
             // `cwd` arg — it's the more specific, in-command intent).
             let command_cwd = resolve_exec_cwd(workspace, args["cwd"].as_str());
             let run_cwd = resolve_exec_cwd(&command_cwd, cd_path.as_deref());
-            let check_cwd = || shell::existing_exec_cwd(std::path::Path::new(&run_cwd));
+            let check_cwd = || {
+                #[cfg(all(test, feature = "confine"))]
+                if governed_git && git_words::needs_push_broker(cmd)
+                    && native_git::PUSH_FIXTURE.try_with(|_| ()).is_ok()
+                {
+                    return Ok(std::path::PathBuf::from(&run_cwd));
+                }
+                shell::existing_exec_cwd(std::path::Path::new(&run_cwd))
+            };
             #[cfg(test)]
             let cwd_result = command_probe.map_or_else(check_cwd, |_| Ok(std::path::PathBuf::from(&run_cwd)));
             #[cfg(not(test))]
@@ -4905,14 +4914,19 @@ async fn execute_authorized_tool(
             // inside a hostile-repo-influenced child.
             #[cfg(feature = "confine")]
             if governed_git && git_words::needs_push_broker(cmd) {
-                return host_return(native_git::execute_governed_push(
+                let result = native_git::execute_governed_push(
                     cmd,
                     std::path::Path::new(&run_cwd),
                     caveats,
                     &mut permission_gate,
                     governed_pr,
+                    governed_push,
                     shell::build_wall(args.get("timeout_secs").and_then(serde_json::Value::as_u64), command_budget),
-                ).await);
+                ).await;
+                if let Some(slot) = governed_push {
+                    slot.get_or_init(|| None);
+                }
+                return host_return(executed(result));
             }
             #[cfg(feature = "confine")]
             if governed_git && git_words::needs_pr_create_broker(cmd) {
@@ -4965,7 +4979,7 @@ async fn execute_authorized_tool(
             // prompt. Those commands take the shell route below unbrokered, and nothing
             // records a publication in `governed_pr`.
             #[cfg(not(feature = "confine"))]
-            let _ = governed_pr;
+            let _ = (governed_pr, governed_push);
             #[cfg(not(feature = "confine"))]
             let network_read: Option<newt_policy::caveats::Caveats> = None;
             let caveats = network_read.as_ref().unwrap_or(caveats);
