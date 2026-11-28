@@ -1,0 +1,330 @@
+//! The session's member roster (#3334): the data the list under the prompt
+//! reads, and the only handle that stops a member.
+//!
+//! A [`Roster`] holds one [`MemberRow`] per sub-agent the session started. The
+//! harness writes every field: a member's activity line comes from its latest
+//! tool event, never from the model's description of its own progress.
+//!
+//! Stopping is a request, delivered over a watch channel the member's host
+//! awaits beside the turn. Reading the roster never steers a member (Helm
+//! invariant I1): [`Roster::rows`] and [`Roster::log`] take `&self` and hand
+//! out copies.
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use tokio::sync::watch;
+
+/// How many ended rows stay visible. Older ones are dropped as members end.
+pub const KEEP_ENDED: usize = 3;
+/// Lines of harness-written activity kept per member for the read-only view.
+pub const LOG_LINES: usize = 400;
+
+/// Where a member is in its life.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemberState {
+    Running,
+    /// Waiting on the operator (a permission or a question).
+    Waiting,
+    /// Ended by itself; [`MemberRow::outcome`] says how.
+    Done,
+    Failed,
+    /// Ended by the operator's stop.
+    Stopped,
+}
+
+impl MemberState {
+    /// Still occupying a turn, so a stop can reach it.
+    #[must_use]
+    pub fn is_live(self) -> bool {
+        matches!(self, Self::Running | Self::Waiting)
+    }
+}
+
+/// One row of the list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemberRow {
+    pub id: u64,
+    pub role: String,
+    /// The member's model, when the starter knows it.
+    pub model: Option<String>,
+    /// One harness-written line: the brief's subject, then the latest tool event.
+    pub activity: String,
+    pub state: MemberState,
+    /// How it ended (`complete`, `round_cap`, …). Empty while live.
+    pub outcome: String,
+    pub tokens: u64,
+    started: Duration,
+    ended: Option<Duration>,
+}
+
+impl MemberRow {
+    /// Time spent so far, frozen once the member ends.
+    #[must_use]
+    pub fn elapsed(&self, now: Duration) -> Duration {
+        self.ended.unwrap_or(now).saturating_sub(self.started)
+    }
+}
+
+/// A monotonic clock, injected so the unit tier never reads wall time.
+pub type Clock = Arc<dyn Fn() -> Duration + Send + Sync>;
+
+struct Entry {
+    row: MemberRow,
+    log: VecDeque<String>,
+    stop: watch::Sender<bool>,
+}
+
+#[derive(Default)]
+struct State {
+    next_id: u64,
+    members: Vec<Entry>,
+    halted: bool,
+}
+
+/// The session's members, shared between the runner that starts them and the
+/// surface that shows them.
+pub struct Roster {
+    clock: Clock,
+    state: Mutex<State>,
+}
+
+impl Roster {
+    #[must_use]
+    pub fn new(clock: Clock) -> Arc<Self> {
+        Arc::new(Self {
+            clock,
+            state: Mutex::default(),
+        })
+    }
+
+    /// A roster on the process's monotonic clock.
+    #[must_use]
+    pub fn monotonic() -> Arc<Self> {
+        let origin = std::time::Instant::now();
+        Self::new(Arc::new(move || origin.elapsed()))
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The roster clock's reading, for [`MemberRow::elapsed`].
+    #[must_use]
+    pub fn now(&self) -> Duration {
+        (self.clock)()
+    }
+
+    /// Register a member and return the handle its host reports through.
+    pub fn start(self: &Arc<Self>, role: &str, model: Option<&str>, activity: &str) -> Member {
+        let (stop, stopped) = watch::channel(false);
+        let mut state = self.lock();
+        state.next_id += 1;
+        let id = state.next_id;
+        state.members.push(Entry {
+            row: MemberRow {
+                id,
+                role: role.to_string(),
+                model: model.map(str::to_string),
+                activity: one_line(activity),
+                state: MemberState::Running,
+                outcome: String::new(),
+                tokens: 0,
+                started: self.now(),
+                ended: None,
+            },
+            log: VecDeque::new(),
+            stop,
+        });
+        Member {
+            roster: Arc::clone(self),
+            id,
+            stopped,
+        }
+    }
+
+    /// A copy of every row, oldest first.
+    #[must_use]
+    pub fn rows(&self) -> Vec<MemberRow> {
+        self.lock().members.iter().map(|e| e.row.clone()).collect()
+    }
+
+    /// The harness-written activity log of member `id`, oldest line first.
+    #[must_use]
+    pub fn log(&self, id: u64) -> Vec<String> {
+        self.lock()
+            .members
+            .iter()
+            .find(|e| e.row.id == id)
+            .map(|e| e.log.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Ask member `id` to stop. `true` when a live member received the request.
+    pub fn stop(&self, id: u64) -> bool {
+        let state = self.lock();
+        let live = state
+            .members
+            .iter()
+            .find(|e| e.row.id == id && e.row.state.is_live());
+        if let Some(entry) = live {
+            // A dropped receiver means the host is already gone; the row's
+            // `Drop` has recorded that, so there is nothing left to stop.
+            let _ = entry.stop.send(true);
+        }
+        live.is_some()
+    }
+
+    /// Ask every live member to stop and halt the run that starts them.
+    /// Returns how many members received the request.
+    pub fn stop_all(&self) -> usize {
+        let mut state = self.lock();
+        state.halted = true;
+        state
+            .members
+            .iter()
+            .filter(|e| e.row.state.is_live())
+            .map(|e| {
+                let _ = e.stop.send(true);
+            })
+            .count()
+    }
+
+    /// Set by [`stop_all`](Self::stop_all); a runner starts no member while it holds.
+    #[must_use]
+    pub fn halted(&self) -> bool {
+        self.lock().halted
+    }
+
+    /// Clear the halt before a new run and drop the previous run's rows.
+    pub fn reset(&self) {
+        let mut state = self.lock();
+        state.halted = false;
+        state.members.retain(|e| e.row.state.is_live());
+    }
+
+    /// Apply `change` to member `id`, then keep only the newest
+    /// [`KEEP_ENDED`] ended rows: a list that only grows stops being short.
+    fn update(&self, id: u64, change: impl FnOnce(&mut Entry)) {
+        let mut state = self.lock();
+        if let Some(entry) = state.members.iter_mut().find(|e| e.row.id == id) {
+            change(entry);
+        }
+        let ended = state
+            .members
+            .iter()
+            .filter(|e| !e.row.state.is_live())
+            .count();
+        let mut drop_n = ended.saturating_sub(KEEP_ENDED);
+        state.members.retain(|e| {
+            let drop = drop_n > 0 && !e.row.state.is_live();
+            drop_n -= usize::from(drop);
+            !drop
+        });
+    }
+}
+
+/// A started member's reporting handle. Dropping it without
+/// [`finish`](Self::finish) records a failure, so a row can never stay live
+/// after its host has gone.
+pub struct Member {
+    roster: Arc<Roster>,
+    id: u64,
+    stopped: watch::Receiver<bool>,
+}
+
+impl Member {
+    #[must_use]
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// Record one harness-written line and make it the row's activity.
+    pub fn note(&self, line: &str) {
+        let line = one_line(line);
+        self.roster.update(self.id, |entry| {
+            if entry.log.len() == LOG_LINES {
+                entry.log.pop_front();
+            }
+            entry.log.push_back(line.clone());
+            entry.row.activity = line;
+        });
+    }
+
+    /// Set the member's cumulative token count.
+    pub fn set_tokens(&self, tokens: u64) {
+        self.roster
+            .update(self.id, |entry| entry.row.tokens = tokens);
+    }
+
+    /// Mark the member as waiting on the operator, or running again.
+    pub fn set_waiting(&self, waiting: bool) {
+        self.roster.update(self.id, |entry| {
+            if entry.row.state.is_live() {
+                entry.row.state = if waiting {
+                    MemberState::Waiting
+                } else {
+                    MemberState::Running
+                };
+            }
+        });
+    }
+
+    /// Whether the operator has asked this member to stop.
+    #[must_use]
+    pub fn stop_requested(&self) -> bool {
+        *self.stopped.borrow()
+    }
+
+    /// Resolves when the operator asks this member to stop. Never resolves
+    /// otherwise, so it is safe as one arm of a `select!`.
+    pub async fn stopped(&mut self) {
+        if self.stopped.wait_for(|stop| *stop).await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+
+    /// End the member. `state` must not be a live state; a live one is
+    /// recorded as [`MemberState::Failed`].
+    pub fn finish(self, state: MemberState, outcome: &str) {
+        self.end(state, outcome);
+    }
+
+    fn end(&self, state: MemberState, outcome: &str) {
+        let now = self.roster.now();
+        self.roster.update(self.id, |entry| {
+            if entry.row.state.is_live() {
+                entry.row.state = if state.is_live() {
+                    MemberState::Failed
+                } else {
+                    state
+                };
+                entry.row.outcome = one_line(outcome);
+                entry.row.ended = Some(now);
+            }
+        });
+    }
+}
+
+impl Drop for Member {
+    fn drop(&mut self) {
+        self.end(MemberState::Failed, "ended without a result");
+    }
+}
+
+/// Collapse `text` to its first non-blank line with control characters removed,
+/// so no model-influenced string can break a row.
+fn one_line(text: &str) -> String {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect()
+}
+
+#[cfg(test)]
+#[path = "roster_tests.rs"]
+mod tests;

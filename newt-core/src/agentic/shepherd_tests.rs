@@ -1,0 +1,625 @@
+use super::*;
+use crate::agentic::run_plan;
+use crate::event_journal::verify_chain;
+use proptest::prelude::*;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+/// What the fake coder does on one attempt.
+#[derive(Clone)]
+enum Coder {
+    /// Append this text to the workspace's diff.
+    Writes(&'static str),
+    Nothing,
+    /// The operator presses stop on this member while it runs.
+    StoppedByOperator,
+    /// The operator presses stop-all while it runs.
+    StopAll,
+}
+
+/// A scripted host. Attempts are counted per workspace, and a script's last
+/// entry repeats, so one entry describes every attempt.
+struct FakeHost {
+    roster: Arc<Roster>,
+    coder: Vec<Coder>,
+    /// Exit code of the acceptance command, per attempt.
+    exits: Vec<i32>,
+    reviewer: Vec<&'static str>,
+    reviewer_writes: bool,
+    default_check: Option<String>,
+    closing: String,
+    state: Mutex<FakeState>,
+}
+
+#[derive(Default)]
+struct FakeState {
+    diffs: HashMap<String, String>,
+    attempts: HashMap<String, usize>,
+    opened: u32,
+    /// `(role, caveats, brief)` of every seat run.
+    seats: Vec<(String, Caveats, String)>,
+    kept: Vec<(String, bool)>,
+}
+
+impl FakeHost {
+    fn new(roster: &Arc<Roster>) -> Self {
+        Self {
+            roster: Arc::clone(roster),
+            coder: vec![Coder::Writes("+one line\n")],
+            exits: vec![0],
+            reviewer: vec!["Looks right.\nVERDICT: complete"],
+            reviewer_writes: false,
+            default_check: None,
+            closing: "done".to_string(),
+            state: Mutex::default(),
+        }
+    }
+
+    fn roles_seen(&self) -> Vec<String> {
+        let state = self.state.lock().unwrap();
+        state.seats.iter().map(|(role, ..)| role.clone()).collect()
+    }
+}
+
+fn scripted<T: Clone>(script: &[T], attempt: usize) -> T {
+    script[attempt.min(script.len() - 1)].clone()
+}
+
+#[async_trait]
+impl MemberHost for FakeHost {
+    fn root(&self) -> String {
+        "/ws".to_string()
+    }
+    fn open(&self, base_ref: &str) -> Result<String, String> {
+        let mut state = self.state.lock().unwrap();
+        state.opened += 1;
+        let handle = format!("wt{}@{base_ref}", state.opened);
+        state.diffs.insert(handle.clone(), String::new());
+        Ok(handle)
+    }
+    async fn run(&self, seat: Seat<'_>, member: &mut Member) -> MemberEnd {
+        let attempt = {
+            let mut state = self.state.lock().unwrap();
+            state.seats.push((
+                seat.role.to_string(),
+                seat.caveats.clone(),
+                seat.brief.to_string(),
+            ));
+            let attempts = state
+                .attempts
+                .entry(seat.workspace.to_string())
+                .or_default();
+            if seat.role == "coder" {
+                *attempts += 1;
+            }
+            *attempts - 1
+        };
+        member.note("read_file src/lib.rs");
+        let mut reply = self.closing.clone();
+        if seat.role == "coder" {
+            match scripted(&self.coder, attempt) {
+                Coder::Writes(text) => {
+                    let header = format!("diff --git a/f{attempt}.rs b/f{attempt}.rs\n");
+                    let mut state = self.state.lock().unwrap();
+                    let diff = state.diffs.get_mut(seat.workspace).unwrap();
+                    diff.push_str(&header);
+                    diff.push_str(text);
+                }
+                Coder::Nothing => {}
+                Coder::StoppedByOperator => {
+                    self.roster.stop(member.id());
+                    member.stopped().await;
+                }
+                Coder::StopAll => {
+                    self.roster.stop_all();
+                    member.stopped().await;
+                }
+            }
+        } else {
+            reply = scripted(&self.reviewer, attempt).to_string();
+            if self.reviewer_writes {
+                let mut state = self.state.lock().unwrap();
+                state
+                    .diffs
+                    .get_mut(seat.workspace)
+                    .unwrap()
+                    .push_str("+sneaked\n");
+            }
+        }
+        MemberEnd {
+            model: format!("{}-model", seat.role),
+            end: Some(TurnEndReason::Completed),
+            tokens_in: 1_000,
+            tokens_out: 200,
+            reply,
+            error: None,
+        }
+    }
+    fn default_check(&self) -> Option<String> {
+        self.default_check.clone()
+    }
+    async fn check(&self, workspace: &str, command: &str) -> CheckRun {
+        let attempt = self.state.lock().unwrap().attempts[workspace] - 1;
+        let exit = scripted(&self.exits, attempt);
+        CheckRun {
+            exit: Some(exit),
+            output: format!("ran {command}\nerror[E0425]: cannot find function\n"),
+        }
+    }
+    fn diff(&self, workspace: &str) -> String {
+        self.state.lock().unwrap().diffs[workspace].clone()
+    }
+    fn land(
+        &self,
+        workspace: &str,
+        _subject: &str,
+        _models: &[String],
+    ) -> Result<(String, String), String> {
+        let n = workspace
+            .trim_start_matches("wt")
+            .split('@')
+            .next()
+            .unwrap();
+        Ok((format!("shepherd/{n}"), format!("c0ffee{n}")))
+    }
+    fn consolidate(&self, _base: &str, branches: &[String]) -> Result<(String, String), String> {
+        Ok(("shepherd/all".to_string(), format!("m{}", branches.len())))
+    }
+    fn close(&self, workspace: &str, keep: bool) {
+        self.state
+            .lock()
+            .unwrap()
+            .kept
+            .push((workspace.to_string(), keep));
+    }
+}
+
+fn roster() -> Arc<Roster> {
+    let ticks = Arc::new(AtomicU64::new(0));
+    Roster::new(Arc::new(move || {
+        Duration::from_secs(ticks.fetch_add(1, Ordering::Relaxed))
+    }))
+}
+
+fn runner(host: FakeHost, roster: &Arc<Roster>) -> (ShepherdRunner, Arc<FakeHost>) {
+    let host = Arc::new(host);
+    let runner = ShepherdRunner::new(
+        Arc::clone(&host) as Arc<dyn MemberHost>,
+        Roles::bundled(),
+        Arc::clone(roster),
+        Presence::Prompt,
+    );
+    (runner, host)
+}
+
+fn steps(n: usize, verify: Option<&str>) -> Vec<StepSpec> {
+    (1..=n)
+        .map(|i| StepSpec {
+            description: format!("Extract module {i}"),
+            verify: verify.map(str::to_string),
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn three_steps_run_three_coder_and_three_reviewer_rounds() {
+    let roster = roster();
+    let mut host = FakeHost::new(&roster);
+    // A member's transcript length must not reach `main`.
+    host.closing = "x".repeat(200_000);
+    host.reviewer = vec![Box::leak(
+        format!("{}\nVERDICT: complete", "long reasoning. ".repeat(20_000)).into_boxed_str(),
+    )];
+    let (runner, host) = runner(host, &roster);
+    let mut plan = plan_from_steps(Some("split the file"), &steps(3, Some("cargo check")));
+
+    let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+
+    assert!(run.complete, "{run:?}");
+    assert_eq!(run.failed, None, "main is not consulted on a clean run");
+    assert_eq!(
+        host.roles_seen(),
+        ["coder", "reviewer", "coder", "reviewer", "coder", "reviewer"]
+    );
+    for subtask in &plan.subtasks {
+        assert_eq!(subtask.status, SubtaskStatus::Done);
+        let returned = subtask.result.as_deref().unwrap();
+        let summary = returned.split_once('\n').unwrap().1;
+        assert!(
+            summary.chars().count() <= RETURN_CAP,
+            "a return is bounded whatever the member wrote: {}",
+            summary.chars().count()
+        );
+    }
+    // Each step starts from the commit the one before it landed.
+    let bases: Vec<String> = host.state.lock().unwrap().diffs.keys().cloned().collect();
+    assert!(bases.iter().any(|b| b.ends_with("@HEAD")));
+    assert!(bases.iter().any(|b| b.ends_with("@c0ffee1")));
+    assert!(bases.iter().any(|b| b.ends_with("@c0ffee2")));
+}
+
+#[tokio::test]
+async fn a_failed_acceptance_command_never_marks_the_step_done() {
+    let roster = roster();
+    let mut host = FakeHost::new(&roster);
+    host.exits = vec![101];
+    host.closing = "All done, every test passes.".to_string();
+    let (runner, host) = runner(host, &roster);
+    let mut plan = plan_from_steps(None, &steps(2, Some("cargo test")));
+
+    let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+
+    assert!(!run.complete);
+    assert_eq!(plan.subtasks[0].status, SubtaskStatus::Failed);
+    assert_eq!(plan.subtasks[1].status, SubtaskStatus::Pending);
+    let consult = run.failed.expect("main is consulted at the retry limit");
+    assert!(consult.contains("retry limit reached"), "{consult}");
+    assert!(consult.contains("`cargo test` exit 101"), "{consult}");
+    // The command decided, so no reviewer was asked.
+    assert_eq!(host.roles_seen(), ["coder", "coder", "coder"]);
+    // The next coder was handed the failure, and the worktree was kept.
+    let state = host.state.lock().unwrap();
+    assert!(state.seats[1].2.contains("cannot find function"));
+    assert_eq!(state.kept, [("wt1@HEAD".to_string(), true)]);
+}
+
+#[tokio::test]
+async fn continue_starts_another_coder_with_the_reviewers_reasons() {
+    let roster = roster();
+    let mut host = FakeHost::new(&roster);
+    host.reviewer = vec![
+        "The helper was copied, not moved.\nVERDICT: continue",
+        "VERDICT: complete",
+    ];
+    let (runner, host) = runner(host, &roster);
+    let mut plan = plan_from_steps(None, &steps(1, Some("cargo check")));
+
+    let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+
+    assert!(run.complete, "{run:?}");
+    assert_eq!(
+        host.roles_seen(),
+        ["coder", "reviewer", "coder", "reviewer"]
+    );
+    let state = host.state.lock().unwrap();
+    assert!(state.seats[2].2.contains("copied, not moved"));
+    assert_eq!(state.opened, 1, "the retry reuses the step's worktree");
+}
+
+#[tokio::test]
+async fn blocked_goes_to_main_at_once() {
+    let roster = roster();
+    let mut host = FakeHost::new(&roster);
+    host.reviewer = vec!["The step names a module that does not exist.\nVERDICT: blocked"];
+    let (runner, host) = runner(host, &roster);
+    let mut plan = plan_from_steps(None, &steps(2, Some("cargo check")));
+
+    let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+
+    let consult = run.failed.expect("blocked consults main");
+    assert!(consult.contains("verdict: blocked"), "{consult}");
+    assert!(consult.contains("does not exist"), "{consult}");
+    assert_eq!(host.roles_seen(), ["coder", "reviewer"]);
+}
+
+#[tokio::test]
+async fn a_coder_that_changes_nothing_is_not_reviewed() {
+    let roster = roster();
+    let mut host = FakeHost::new(&roster);
+    host.coder = vec![Coder::Nothing];
+    let (runner, host) = runner(host, &roster);
+    let mut plan = plan_from_steps(None, &steps(1, None));
+
+    let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+
+    assert!(!run.complete);
+    assert_eq!(host.roles_seen(), ["coder", "coder", "coder"]);
+}
+
+#[tokio::test]
+async fn a_step_with_no_command_is_reviewed_and_recorded_unverified() {
+    let roster = roster();
+    let (runner, _host) = runner(FakeHost::new(&roster), &roster);
+    let mut plan = plan_from_steps(None, &steps(1, None));
+
+    let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+
+    assert!(run.complete);
+    let (lines, _) = runner.trials();
+    assert!(lines[0].node.payload.unverified());
+    assert!(plan.subtasks[0]
+        .result
+        .as_deref()
+        .unwrap()
+        .contains("the step is unverified"));
+}
+
+#[tokio::test]
+async fn a_step_with_no_command_falls_back_to_the_hosts_check() {
+    let roster = roster();
+    let mut host = FakeHost::new(&roster);
+    host.default_check = Some("just check".to_string());
+    let (runner, _host) = runner(host, &roster);
+    let mut plan = plan_from_steps(None, &steps(1, None));
+
+    run_plan(&mut plan, &Caveats::top(), &runner).await;
+
+    let (lines, _) = runner.trials();
+    assert_eq!(lines[0].node.payload.checks[0].command, "just check");
+}
+
+#[tokio::test]
+async fn a_reviewer_that_changes_the_workspace_blocks_the_step() {
+    let roster = roster();
+    let mut host = FakeHost::new(&roster);
+    host.reviewer_writes = true;
+    let (runner, _host) = runner(host, &roster);
+    let mut plan = plan_from_steps(None, &steps(1, None));
+
+    let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+
+    assert!(run
+        .failed
+        .unwrap()
+        .contains("the reviewer changed the workspace"));
+    assert_eq!(plan.subtasks[0].status, SubtaskStatus::Failed);
+}
+
+#[tokio::test]
+async fn stopping_one_member_blocks_its_step_and_stop_all_halts_the_run() {
+    let roster = roster();
+    let mut host = FakeHost::new(&roster);
+    host.coder = vec![Coder::StoppedByOperator];
+    let (runner, host) = runner(host, &roster);
+    let mut plan = plan_from_steps(None, &steps(2, None));
+    let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+    assert!(run
+        .failed
+        .unwrap()
+        .contains("the operator stopped the coder"));
+    assert_eq!(host.roles_seen(), ["coder"]);
+    assert_eq!(roster.rows()[0].state, MemberState::Stopped);
+
+    let roster = self::roster();
+    let mut host = FakeHost::new(&roster);
+    host.coder = vec![Coder::StopAll];
+    let (runner, host) = self::runner(host, &roster);
+    let mut plan = plan_from_steps(None, &steps(2, None));
+    let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+    assert!(run.failed.is_some());
+    assert!(roster.halted());
+    assert_eq!(
+        host.roles_seen(),
+        ["coder"],
+        "no member starts after stop-all"
+    );
+}
+
+#[tokio::test]
+async fn replaying_the_trials_reproduces_the_plans_final_state() {
+    let roster = roster();
+    let mut host = FakeHost::new(&roster);
+    // Step 1 lands on its second attempt; step 2 never passes its command.
+    host.reviewer = vec!["VERDICT: continue", "VERDICT: complete"];
+    host.exits = vec![0, 0, 1];
+    let (runner, _host) = runner(host, &roster);
+    let mut plan = plan_from_steps(None, &steps(3, Some("cargo check")));
+    // Make step 2's every attempt fail by scripting on its own workspace:
+    // attempts are per workspace, so step 2 sees exits 0, 0, 1 as well. Its
+    // reviewer says continue, then complete, so it lands too; step 3 the same.
+    let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+    assert!(run.complete, "{run:?}");
+
+    let (lines, head) = runner.trials();
+    assert_eq!(verify_chain(&lines, head.as_deref()), vec![]);
+    let replayed = replay(&lines);
+    let actual: Vec<(String, SubtaskStatus)> = plan
+        .subtasks
+        .iter()
+        .map(|s| (s.id.clone(), s.status))
+        .collect();
+    assert_eq!(replayed, actual);
+    assert_eq!(lines.len(), 6, "two trials per step");
+}
+
+#[tokio::test]
+async fn replay_reports_a_step_that_never_landed_as_failed() {
+    let roster = roster();
+    let mut host = FakeHost::new(&roster);
+    host.exits = vec![1];
+    let (runner, _host) = runner(host, &roster);
+    let mut plan = plan_from_steps(None, &steps(2, Some("cargo check")));
+    run_plan(&mut plan, &Caveats::top(), &runner).await;
+
+    let (lines, _) = runner.trials();
+    assert_eq!(
+        replay(&lines),
+        [("step-1".to_string(), SubtaskStatus::Failed)]
+    );
+}
+
+#[tokio::test]
+async fn a_read_only_session_and_an_unpermitted_command_are_refused() {
+    let roster = roster();
+    let (runner, host) = runner(FakeHost::new(&roster), &roster);
+    let read_only = Caveats {
+        fs_write: Scope::none(),
+        ..Caveats::top()
+    };
+    let args = serde_json::json!({ "task": "do it" });
+    let denied = runner.dispatch("crew", &args, &read_only).await;
+    assert!(denied.unwrap_err().contains("workspace-write authority"));
+
+    let no_exec = Caveats {
+        exec: Scope::none(),
+        ..Caveats::top()
+    };
+    let args = serde_json::json!({ "task": "do it", "verify": "cargo test" });
+    let denied = runner.dispatch("crew", &args, &no_exec).await;
+    assert!(denied.unwrap_err().contains("needs exec authority"));
+    assert!(host.roles_seen().is_empty(), "nothing ran");
+}
+
+#[tokio::test]
+async fn a_run_without_a_human_gesture_starts_no_member() {
+    let roster = roster();
+    let host = Arc::new(FakeHost::new(&roster));
+    let runner = ShepherdRunner::new(
+        Arc::clone(&host) as Arc<dyn MemberHost>,
+        Roles::bundled(),
+        Arc::clone(&roster),
+        Presence::None,
+    );
+    let args = serde_json::json!({ "task": "do it" });
+    let denied = runner.dispatch("crew", &args, &Caveats::top()).await;
+    assert!(denied.unwrap_err().contains("needs a human gesture"));
+    assert!(host.roles_seen().is_empty());
+}
+
+#[test]
+fn the_setting_decides_what_approval_does() {
+    use AtApproval::{Implement, Offer, Shepherd};
+    for (setting, one_step, many) in [
+        (ShepherdSetting::Off, Implement, Implement),
+        (ShepherdSetting::Ask, Implement, Offer),
+        (ShepherdSetting::On, Implement, Shepherd),
+    ] {
+        assert_eq!(setting.at_approval(1), one_step);
+        assert_eq!(setting.at_approval(4), many);
+        assert_eq!(ShepherdSetting::parse(setting.as_str()), Some(setting));
+    }
+    assert_eq!(ShepherdSetting::parse(" ON "), Some(ShepherdSetting::On));
+    assert_eq!(ShepherdSetting::parse("maybe"), None);
+    assert_eq!(ShepherdSetting::default(), ShepherdSetting::Off);
+}
+
+#[test]
+fn a_verdict_is_read_from_the_last_verdict_line() {
+    for (reply, kind) in [
+        ("VERDICT: complete", VerdictKind::Complete),
+        ("fine\n**Verdict:** Continue\n", VerdictKind::Continue),
+        ("- verdict - BLOCKED", VerdictKind::Blocked),
+        (
+            "VERDICT: continue\nlater\nVERDICT: complete",
+            VerdictKind::Complete,
+        ),
+        ("Complete. The move is clean.", VerdictKind::Complete),
+        ("I think this is fine.", VerdictKind::Blocked),
+        ("", VerdictKind::Blocked),
+        ("verdict: perhaps", VerdictKind::Blocked),
+    ] {
+        assert_eq!(parse_verdict(reply).kind, kind, "{reply:?}");
+    }
+    let verdict = parse_verdict("The helper was copied.\n\nVERDICT: continue");
+    assert_eq!(verdict.reasons, "The helper was copied.");
+}
+
+#[test]
+fn approved_steps_lower_into_a_sequential_plan_at_session_authority() {
+    let plan = plan_from_steps(Some("goal"), &steps(3, Some("cargo check")));
+    assert_eq!(plan.subtasks[0].deps, Vec::<String>::new());
+    assert_eq!(plan.subtasks[2].deps, ["step-2"]);
+    let session = Caveats {
+        net: Scope::none(),
+        ..Caveats::top()
+    };
+    let (id, task) = plan.next_dispatch(&session).unwrap();
+    assert_eq!(id, "step-1");
+    assert_eq!(
+        task.caveats, session,
+        "a leaf asks for what the session holds"
+    );
+    assert_eq!(task.verify.as_deref(), Some("cargo check"));
+}
+
+#[test]
+fn the_bundled_roles_parse_and_the_reviewer_is_clamped_in_its_own_file() {
+    let roles = Roles::bundled();
+    assert!(roles.coder.prompt.contains("Do not commit"));
+    let clamp = roles.reviewer.caveats.unwrap().to_caveats();
+    assert!(!clamp.permits_fs_write("/ws/src/lib.rs"));
+    assert!(roles.reviewer.prompt.contains("VERDICT: complete"));
+}
+
+#[test]
+fn a_diff_is_counted_from_its_own_lines() {
+    let diff =
+        "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@\n-old\n+new\n+more\n";
+    assert_eq!(diff_stat(diff), (vec!["src/a.rs".to_string()], 2, 1));
+    assert_eq!(diff_stat(""), (vec![], 0, 0));
+}
+
+fn scope() -> impl Strategy<Value = Scope<String>> {
+    prop_oneof![
+        Just(Scope::All),
+        proptest::collection::btree_set("[a-c]{1,2}", 0..3).prop_map(Scope::only),
+    ]
+}
+
+fn caveats() -> impl Strategy<Value = Caveats> {
+    (scope(), scope(), scope(), scope()).prop_map(|(fs_read, fs_write, exec, net)| Caveats {
+        fs_read,
+        fs_write,
+        exec,
+        net,
+        ..Caveats::top()
+    })
+}
+
+proptest! {
+    /// Whatever the session holds and whatever a role file says, a seat never
+    /// exceeds the session and the review seat never writes.
+    #[test]
+    fn a_seat_never_exceeds_the_session_and_a_reviewer_never_writes(
+        session in caveats(),
+        clamp in proptest::option::of(caveats()),
+        path in "[a-c/]{1,6}",
+    ) {
+        let mut profile = RoleProfile::parse("# role").unwrap();
+        profile.caveats = clamp.map(|c| newt_policy::preset::CaveatProfile {
+            fs_read: spec(&c.fs_read),
+            fs_write: spec(&c.fs_write),
+            exec: spec(&c.exec),
+            net: spec(&c.net),
+            max_calls: None,
+        });
+        let coder = seat_caveats(&session, &profile, false);
+        let reviewer = seat_caveats(&session, &profile, true);
+        prop_assert!(coder.leq(&session));
+        prop_assert!(reviewer.leq(&session));
+        prop_assert!(!reviewer.permits_fs_write(&path));
+    }
+
+    /// A return to `main` fits the cap for any reasons and any file list.
+    #[test]
+    fn a_summary_always_fits_the_cap(
+        reasons in ".{0,4000}",
+        files in proptest::collection::vec("[a-z/]{1,60}", 0..40),
+        cap in 200usize..2_000,
+    ) {
+        let trial = Trial {
+            schema: TRIAL_SCHEMA_V1.to_string(),
+            step: "step-1".to_string(),
+            attempt: 1,
+            base: "HEAD".to_string(),
+            brief: RawContentId::from_content(b"b"),
+            diff: RawContentId::from_content(b"d"),
+            files,
+            added: 1,
+            removed: 1,
+            checks: vec![],
+            members: vec![],
+            verdict: Verdict::new(VerdictKind::Continue, reasons),
+            landed: None,
+        };
+        prop_assert!(trial.summary("a step", 3, cap).chars().count() <= cap);
+    }
+}
+
+fn spec(scope: &Scope<String>) -> ScopeSpec {
+    match scope {
+        Scope::All => ScopeSpec::default(),
+        Scope::Only(items) => ScopeSpec::Items(items.iter().cloned().collect()),
+    }
+}

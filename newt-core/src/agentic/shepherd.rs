@@ -1,0 +1,940 @@
+//! Shepherd mode (#3370): `main` stays the planner, and each step of an
+//! approved plan goes to a fresh coder and a fresh reviewer.
+//!
+//! [`ShepherdRunner`] is a [`CrewRunner`], so the existing
+//! [`run_plan`](super::run_plan) drives it leaf by leaf. It adds no second
+//! orchestrator: the plan executor owns order and placement, and this module
+//! owns one **round**:
+//!
+//! 1. build the coder's brief from the step;
+//! 2. run a fresh coder in the step's own workspace;
+//! 3. run the acceptance commands (exit codes are the evidence);
+//! 4. run a fresh, read-only reviewer on the diff and the results;
+//! 5. record the [`Trial`] on a chained log;
+//! 6. return a bounded summary, never a transcript.
+//!
+//! Everything the round touches outside this process goes through
+//! [`MemberHost`], so the unit tier drives it with a fake. The loop shape and
+//! the trial-as-data record follow `hartsock/shea`'s inner and outer loops;
+//! the rules a round enforces are the ones `hartsock/shepherds-pi` states as
+//! instructions to a shepherd model.
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use async_trait::async_trait;
+use content_addressable::{ContentError, RawContentId};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::crew_attest::{crew_authz, crew_step_up_policy, CrewAuthz, Presence};
+use super::crew_tool::CrewRunner;
+use super::roster::{Member, MemberState, Roster};
+use crate::event_journal::{Journal, JournalLine};
+use crate::plan::{CaveatPolicy, Plan, Subtask, SubtaskStatus};
+use crate::role_profile::RoleProfile;
+use crate::{Caveats, Scope, TurnEndReason};
+use newt_policy::preset::ScopeSpec;
+use newt_policy::CaveatsExt;
+
+/// Schema tag of a [`Trial`].
+pub const TRIAL_SCHEMA_V1: &str = "newt.shepherd-trial/v1";
+/// Coder attempts per step before the step goes back to `main`.
+pub const DEFAULT_ATTEMPTS: u32 = 3;
+/// Upper bound, in characters, of what one round returns to `main`.
+pub const RETURN_CAP: usize = 1_200;
+/// Upper bound, in characters, of the diff a reviewer is handed.
+pub const REVIEW_DIFF_CAP: usize = 24_000;
+/// Upper bound, in characters, of failed-check output carried to the next coder.
+const CHECK_TAIL_CAP: usize = 1_500;
+
+// ---------------------------------------------------------------------------
+// The setting
+// ---------------------------------------------------------------------------
+
+/// The `shepherd` session setting.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ShepherdSetting {
+    /// The context that wrote the plan implements it.
+    #[default]
+    Off,
+    /// Plan approval offers shepherding as a choice.
+    Ask,
+    /// Every approved plan with more than one step is shepherded.
+    On,
+}
+
+/// What plan approval does with a plan, given the setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AtApproval {
+    /// Seed the implementation turn, as before shepherd mode existed.
+    Implement,
+    /// Offer "approve and shepherd" beside "approve".
+    Offer,
+    /// Shepherd the plan on approval.
+    Shepherd,
+}
+
+impl ShepherdSetting {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Ask, Self::On];
+
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Ask => "ask",
+            Self::On => "on",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|s| s.as_str().eq_ignore_ascii_case(text.trim()))
+    }
+
+    /// A plan of one step has nothing to hand out, so it is never shepherded.
+    #[must_use]
+    pub fn at_approval(self, open_steps: usize) -> AtApproval {
+        match self {
+            Self::On if open_steps > 1 => AtApproval::Shepherd,
+            Self::Ask if open_steps > 1 => AtApproval::Offer,
+            _ => AtApproval::Implement,
+        }
+    }
+}
+
+impl std::fmt::Display for ShepherdSetting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The plan a shepherd runs
+// ---------------------------------------------------------------------------
+
+/// One approved step: what to do, and the command that shows it is done.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepSpec {
+    pub description: String,
+    pub verify: Option<String>,
+}
+
+/// Lower approved steps into the canonical [`Plan`] the executor drives: one
+/// leaf per step, each depending on the one before it.
+///
+/// Every axis of a leaf's [`CaveatPolicy`] is `all`. The operator approved
+/// this plan inside this session, so a leaf asks for what the session holds;
+/// the executor still meets it with the session's caveats and the role's
+/// clamp, so the request cannot widen anything.
+#[must_use]
+pub fn plan_from_steps(goal: Option<&str>, steps: &[StepSpec]) -> Plan {
+    let inherit = CaveatPolicy {
+        fs_read: ScopeSpec::default(),
+        fs_write: ScopeSpec::default(),
+        exec: ScopeSpec::default(),
+        net: ScopeSpec::default(),
+        max_calls: None,
+    };
+    let subtasks = steps
+        .iter()
+        .enumerate()
+        .map(|(index, step)| Subtask {
+            deps: index
+                .checked_sub(1)
+                .map(|prev| vec![step_id(prev)])
+                .unwrap_or_default(),
+            verify: step.verify.clone(),
+            caveat_policy: inherit.clone(),
+            ..Subtask::node(
+                step_id(index),
+                step.description.clone(),
+                crate::plan::NodeKind::Task,
+                None,
+            )
+        })
+        .collect();
+    Plan {
+        goal: goal.map(str::to_string),
+        subtasks,
+        ..Plan::default()
+    }
+}
+
+fn step_id(index: usize) -> String {
+    format!("step-{}", index + 1)
+}
+
+// ---------------------------------------------------------------------------
+// Verdict
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VerdictKind {
+    /// Another coder attempt is worth making.
+    Continue,
+    /// The step is done.
+    Complete,
+    /// The planner has to decide something first.
+    Blocked,
+}
+
+impl VerdictKind {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Continue => "continue",
+            Self::Complete => "complete",
+            Self::Blocked => "blocked",
+        }
+    }
+}
+
+/// How a round judged the step, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Verdict {
+    pub kind: VerdictKind,
+    pub reasons: String,
+}
+
+impl Verdict {
+    fn new(kind: VerdictKind, reasons: impl Into<String>) -> Self {
+        Self {
+            kind,
+            reasons: reasons.into(),
+        }
+    }
+}
+
+/// Read a reviewer's verdict from its reply.
+///
+/// The last line that says `verdict` followed by one of the three words wins.
+/// A reply that opens with one of the words is also accepted. Anything else is
+/// `blocked`: a reviewer that did not answer has not approved the step.
+#[must_use]
+pub fn parse_verdict(reply: &str) -> Verdict {
+    fn word(text: &str) -> Option<VerdictKind> {
+        let first: String = text
+            .trim_start_matches(|c: char| !c.is_ascii_alphabetic())
+            .chars()
+            .take_while(char::is_ascii_alphabetic)
+            .collect();
+        [
+            VerdictKind::Complete,
+            VerdictKind::Continue,
+            VerdictKind::Blocked,
+        ]
+        .into_iter()
+        .find(|kind| kind.as_str().eq_ignore_ascii_case(&first))
+    }
+    let lines: Vec<&str> = reply.lines().collect();
+    let found = lines.iter().enumerate().rev().find_map(|(index, line)| {
+        let lower = line.to_ascii_lowercase();
+        let at = lower.find("verdict")?;
+        word(&line[at + "verdict".len()..]).map(|kind| (index, kind))
+    });
+    match found.or_else(|| word(reply).map(|kind| (usize::MAX, kind))) {
+        Some((at, kind)) => {
+            let reasons: Vec<&str> = lines
+                .iter()
+                .enumerate()
+                .filter(|(index, line)| *index != at && !line.trim().is_empty())
+                .map(|(_, line)| line.trim())
+                .collect();
+            Verdict::new(kind, reasons.join("\n"))
+        }
+        None => Verdict::new(VerdictKind::Blocked, "the reviewer returned no verdict"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The host seam
+// ---------------------------------------------------------------------------
+
+/// One member to run: which seat, as whom, on what, with what authority.
+#[derive(Debug, Clone, Copy)]
+pub struct Seat<'a> {
+    /// `coder` or `reviewer`: the seat, whatever profile fills it.
+    pub role: &'a str,
+    pub profile: &'a RoleProfile,
+    pub brief: &'a str,
+    pub workspace: &'a str,
+    /// Already met with the session's caveats and the seat's clamp.
+    pub caveats: &'a Caveats,
+}
+
+/// How a member's run ended, as its host observed it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MemberEnd {
+    pub model: String,
+    pub end: Option<TurnEndReason>,
+    pub tokens_in: u64,
+    pub tokens_out: u64,
+    /// The member's closing message. Read for a reviewer's verdict; never
+    /// treated as evidence that work was done.
+    pub reply: String,
+    pub error: Option<String>,
+}
+
+/// One acceptance command's result, as its host observed it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckRun {
+    /// `None` when the command could not be run or was killed by a signal.
+    pub exit: Option<i32>,
+    pub output: String,
+}
+
+/// Everything a round needs from outside this process. The real host puts a
+/// member in a worktree behind a `TurnDriver`; the unit tier uses a fake.
+#[async_trait]
+pub trait MemberHost: Send + Sync {
+    /// The workspace root the session must be allowed to write.
+    fn root(&self) -> String;
+    /// A fresh workspace at `base_ref`. Returns its handle.
+    fn open(&self, base_ref: &str) -> Result<String, String>;
+    /// Run one member to its end, reporting through `member`.
+    async fn run(&self, seat: Seat<'_>, member: &mut Member) -> MemberEnd;
+    /// The acceptance command for a step that names none.
+    fn default_check(&self) -> Option<String>;
+    /// Run one acceptance command in `workspace`.
+    async fn check(&self, workspace: &str, command: &str) -> CheckRun;
+    /// The workspace's change against its base. The host computes it; it is
+    /// never a member's account of what it changed.
+    fn diff(&self, workspace: &str) -> String;
+    /// Commit the workspace to a branch. Returns `(branch, commit)`.
+    fn land(
+        &self,
+        workspace: &str,
+        subject: &str,
+        models: &[String],
+    ) -> Result<(String, String), String>;
+    /// Merge landed branches onto `base_ref`. Returns `(branch, commit)`.
+    fn consolidate(&self, base_ref: &str, branches: &[String]) -> Result<(String, String), String>;
+    /// Release the workspace. `keep` leaves its files for a rescue.
+    fn close(&self, workspace: &str, keep: bool);
+}
+
+// ---------------------------------------------------------------------------
+// The trial record
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Check {
+    pub command: String,
+    pub exit: Option<i32>,
+    /// Identity of the command's output; the text is not kept on the record.
+    pub output: RawContentId,
+}
+
+impl Check {
+    #[must_use]
+    pub fn passed(&self) -> bool {
+        self.exit == Some(0)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberRun {
+    pub role: String,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<TurnEndReason>,
+    pub stopped: bool,
+    pub tokens_in: u64,
+    pub tokens_out: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Landed {
+    pub branch: String,
+    pub commit: String,
+}
+
+/// One attempt at one step, as data. Appended to a chained log, so a plan's
+/// history can be verified and replayed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Trial {
+    pub schema: String,
+    /// The plan's id for the step, or the step text when the plan sent none.
+    pub step: String,
+    pub attempt: u32,
+    pub base: String,
+    pub brief: RawContentId,
+    pub diff: RawContentId,
+    pub files: Vec<String>,
+    pub added: u32,
+    pub removed: u32,
+    pub checks: Vec<Check>,
+    pub members: Vec<MemberRun>,
+    pub verdict: Verdict,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landed: Option<Landed>,
+}
+
+impl Trial {
+    /// No acceptance command ran, so `complete` rests on the reviewer alone.
+    #[must_use]
+    pub fn unverified(&self) -> bool {
+        self.checks.is_empty()
+    }
+
+    /// What `main` receives: the round's facts in at most `cap` characters.
+    /// Reasons are cut first, because every other line is already short.
+    #[must_use]
+    pub fn summary(&self, subject: &str, attempts: u32, cap: usize) -> String {
+        let mut head = format!(
+            "step: {}\nattempt {} of {attempts}, verdict: {}\n",
+            clip(subject, 160),
+            self.attempt,
+            self.verdict.kind.as_str()
+        );
+        head.push_str(&format!(
+            "diff: {} file(s), +{} -{}{}\n",
+            self.files.len(),
+            self.added,
+            self.removed,
+            match self.files.as_slice() {
+                [] => String::new(),
+                files => format!(
+                    " ({})",
+                    clip(
+                        &files.iter().take(6).cloned().collect::<Vec<_>>().join(", "),
+                        200
+                    )
+                ),
+            }
+        ));
+        head.push_str(&match self.checks.as_slice() {
+            [] => "checks: none ran; the step is unverified\n".to_string(),
+            checks => format!(
+                "checks: {}\n",
+                checks
+                    .iter()
+                    .map(|c| format!(
+                        "`{}` exit {}",
+                        clip(&c.command, 80),
+                        c.exit.map_or("none".to_string(), |code| code.to_string())
+                    ))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ),
+        });
+        for run in &self.members {
+            head.push_str(&format!(
+                "{}: {}, {} tokens\n",
+                run.role,
+                if run.stopped {
+                    "stopped".to_string()
+                } else {
+                    end_label(run.end)
+                },
+                run.tokens_in + run.tokens_out
+            ));
+        }
+        if let Some(landed) = &self.landed {
+            head.push_str(&format!(
+                "landed: branch `{}` @ {}\n",
+                landed.branch, landed.commit
+            ));
+        }
+        let head = clip(&head, cap);
+        let room = cap.saturating_sub(head.chars().count() + "reasons: ".len());
+        if self.verdict.reasons.trim().is_empty() || room < 16 {
+            return head;
+        }
+        format!("{head}reasons: {}", clip(self.verdict.reasons.trim(), room))
+    }
+}
+
+/// The snake-case name of an end reason, or `unknown`.
+#[must_use]
+pub fn end_label(end: Option<TurnEndReason>) -> String {
+    end.and_then(|reason| serde_json::to_value(reason).ok())
+        .and_then(|value| value.as_str().map(str::to_string))
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+/// The chained log of a run's trials.
+#[derive(Debug, Default)]
+pub struct TrialLog {
+    journal: Journal,
+    lines: Vec<JournalLine<Trial>>,
+}
+
+impl TrialLog {
+    /// Link `trial` onto the chain.
+    ///
+    /// # Errors
+    /// Propagates a canonical-encoding failure; the log is then unchanged.
+    pub fn record(&mut self, trial: Trial) -> Result<(), ContentError> {
+        let line = self.journal.append(trial)?;
+        self.lines.push(line);
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn lines(&self) -> &[JournalLine<Trial>] {
+        &self.lines
+    }
+
+    /// The chain head: the one reference to store apart from the lines.
+    #[must_use]
+    pub fn head(&self) -> Option<String> {
+        self.lines.last().map(|line| line.id.clone())
+    }
+}
+
+/// Fold recorded trials back into each step's final status, in first-seen
+/// order. A step is `Done` only when its last trial landed.
+#[must_use]
+pub fn replay(lines: &[JournalLine<Trial>]) -> Vec<(String, SubtaskStatus)> {
+    let mut steps: Vec<(String, SubtaskStatus)> = Vec::new();
+    for trial in lines.iter().map(|line| &line.node.payload) {
+        let status = if trial.landed.is_some() && trial.verdict.kind == VerdictKind::Complete {
+            SubtaskStatus::Done
+        } else {
+            SubtaskStatus::Failed
+        };
+        match steps.iter_mut().find(|(step, _)| *step == trial.step) {
+            Some(entry) => entry.1 = status,
+            None => steps.push((trial.step.clone(), status)),
+        }
+    }
+    steps
+}
+
+// ---------------------------------------------------------------------------
+// The runner
+// ---------------------------------------------------------------------------
+
+/// The two seats of a round. Each is a [`RoleProfile`], so a role is a file:
+/// its prompt, its authority clamp and, optionally, its own model.
+#[derive(Debug, Clone)]
+pub struct Roles {
+    pub coder: RoleProfile,
+    pub reviewer: RoleProfile,
+}
+
+impl Roles {
+    /// The profiles shipped in `personas/`.
+    ///
+    /// # Panics
+    /// Never in a released build: the bundled files are parsed by a test.
+    #[must_use]
+    pub fn bundled() -> Self {
+        let parse = |text| RoleProfile::parse(text).expect("bundled shepherd role parses");
+        Self {
+            coder: parse(include_str!("../../../personas/shepherd-coder.md")),
+            reviewer: parse(include_str!("../../../personas/shepherd-reviewer.md")),
+        }
+    }
+}
+
+/// Runs one shepherd round per `crew` dispatch.
+pub struct ShepherdRunner {
+    host: Arc<dyn MemberHost>,
+    roles: Roles,
+    attempts: u32,
+    established: Presence,
+    roster: Arc<Roster>,
+    log: Mutex<TrialLog>,
+}
+
+impl ShepherdRunner {
+    /// `established` is the human gesture this run rides: plan approval.
+    #[must_use]
+    pub fn new(
+        host: Arc<dyn MemberHost>,
+        roles: Roles,
+        roster: Arc<Roster>,
+        established: Presence,
+    ) -> Self {
+        Self {
+            host,
+            roles,
+            attempts: DEFAULT_ATTEMPTS,
+            established,
+            roster,
+            log: Mutex::default(),
+        }
+    }
+
+    #[must_use]
+    pub fn with_attempts(mut self, attempts: u32) -> Self {
+        self.attempts = attempts.max(1);
+        self
+    }
+
+    /// The run's trial lines so far, with the chain head.
+    #[must_use]
+    pub fn trials(&self) -> (Vec<JournalLine<Trial>>, Option<String>) {
+        let log = self.log.lock().unwrap_or_else(PoisonError::into_inner);
+        (log.lines().to_vec(), log.head())
+    }
+
+    async fn seat(
+        &self,
+        role: &str,
+        profile: &RoleProfile,
+        brief: &str,
+        workspace: &str,
+        caveats: &Caveats,
+        subject: &str,
+    ) -> (MemberEnd, bool) {
+        let mut member = self.roster.start(role, profile.model.as_deref(), subject);
+        let seat = Seat {
+            role,
+            profile,
+            brief,
+            workspace,
+            caveats,
+        };
+        let end = self.host.run(seat, &mut member).await;
+        let stopped = member.stop_requested();
+        member.set_tokens(end.tokens_in + end.tokens_out);
+        match (&end.error, stopped) {
+            (_, true) => member.finish(MemberState::Stopped, "stopped"),
+            (Some(error), false) => member.finish(MemberState::Failed, error),
+            (None, false) => member.finish(MemberState::Done, &end_label(end.end)),
+        }
+        (end, stopped)
+    }
+
+    async fn round(&self, step: &Step<'_>, session: &Caveats) -> Result<String, String> {
+        let host = &*self.host;
+        let workspace = host.open(step.base)?;
+        let commands: Vec<String> = step
+            .verify
+            .map(str::to_string)
+            .or_else(|| host.default_check())
+            .into_iter()
+            .collect();
+        let coder_caveats = seat_caveats(session, &self.roles.coder, false);
+        let reviewer_caveats = seat_caveats(session, &self.roles.reviewer, true);
+        let subject = step.task.lines().next().unwrap_or_default().trim();
+        let mut carry: Option<String> = None;
+        let mut last = String::new();
+        for attempt in 1..=self.attempts {
+            if self.roster.halted() {
+                host.close(&workspace, true);
+                return Err(format!(
+                    "step: {}\nstopped by the operator",
+                    clip(subject, 160)
+                ));
+            }
+            let brief = coder_brief(step, &commands, carry.as_deref());
+            let (coder, stopped) = self
+                .seat(
+                    "coder",
+                    &self.roles.coder,
+                    &brief,
+                    &workspace,
+                    &coder_caveats,
+                    subject,
+                )
+                .await;
+            let mut members = vec![member_run("coder", &coder, stopped)];
+            let diff = host.diff(&workspace);
+            let mut checks = Vec::new();
+            let mut failed_output = String::new();
+            let verdict = if stopped {
+                Verdict::new(VerdictKind::Blocked, "the operator stopped the coder")
+            } else if diff.trim().is_empty() {
+                Verdict::new(
+                    VerdictKind::Continue,
+                    format!(
+                        "the coder changed nothing (it ended: {})",
+                        coder.error.clone().unwrap_or_else(|| end_label(coder.end))
+                    ),
+                )
+            } else {
+                for command in &commands {
+                    let run = host.check(&workspace, command).await;
+                    if run.exit != Some(0) && failed_output.is_empty() {
+                        failed_output = format!(
+                            "`{command}` exited {}:\n{}",
+                            run.exit
+                                .map_or("without a code".to_string(), |c| c.to_string()),
+                            tail(&run.output, CHECK_TAIL_CAP)
+                        );
+                    }
+                    checks.push(Check {
+                        command: command.clone(),
+                        exit: run.exit,
+                        output: RawContentId::from_content(run.output.as_bytes()),
+                    });
+                }
+                if failed_output.is_empty() {
+                    let brief = reviewer_brief(step, &checks, &diff);
+                    let (reviewer, stopped) = self
+                        .seat(
+                            "reviewer",
+                            &self.roles.reviewer,
+                            &brief,
+                            &workspace,
+                            &reviewer_caveats,
+                            subject,
+                        )
+                        .await;
+                    members.push(member_run("reviewer", &reviewer, stopped));
+                    if stopped {
+                        Verdict::new(VerdictKind::Blocked, "the operator stopped the reviewer")
+                    } else if host.diff(&workspace) != diff {
+                        // The clamp should make this impossible. If it happens
+                        // anyway, the diff that was judged is not the diff
+                        // that would land.
+                        Verdict::new(VerdictKind::Blocked, "the reviewer changed the workspace")
+                    } else {
+                        parse_verdict(&reviewer.reply)
+                    }
+                } else {
+                    Verdict::new(VerdictKind::Continue, failed_output)
+                }
+            };
+            let (files, added, removed) = diff_stat(&diff);
+            let mut trial = Trial {
+                schema: TRIAL_SCHEMA_V1.to_string(),
+                step: step.id.to_string(),
+                attempt,
+                base: step.base.to_string(),
+                brief: RawContentId::from_content(brief.as_bytes()),
+                diff: RawContentId::from_content(diff.as_bytes()),
+                files,
+                added,
+                removed,
+                checks,
+                members,
+                verdict,
+                landed: None,
+            };
+            let mut land_error = None;
+            if trial.verdict.kind == VerdictKind::Complete {
+                let models: Vec<String> = trial.members.iter().map(|m| m.model.clone()).collect();
+                match host.land(&workspace, subject, &models) {
+                    Ok((branch, commit)) => trial.landed = Some(Landed { branch, commit }),
+                    Err(error) => {
+                        trial.verdict = Verdict::new(
+                            VerdictKind::Blocked,
+                            format!("the step was accepted but could not be committed: {error}"),
+                        );
+                        land_error = Some(error);
+                    }
+                }
+            }
+            last = trial.summary(subject, self.attempts, RETURN_CAP);
+            let kind = trial.verdict.kind;
+            let landed = trial.landed.clone();
+            carry = Some(trial.verdict.reasons.clone());
+            self.log
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .record(trial)
+                .map_err(|error| format!("{last}\ntrial could not be recorded: {error}"))?;
+            match (kind, landed) {
+                (VerdictKind::Complete, Some(landed)) => {
+                    host.close(&workspace, false);
+                    // The executor reads this marker to place the next step.
+                    return Ok(format!(
+                        "✓ LANDED on branch `{}` @ {}\n{last}",
+                        landed.branch, landed.commit
+                    ));
+                }
+                (VerdictKind::Continue, _) if land_error.is_none() => {}
+                _ => {
+                    host.close(&workspace, true);
+                    return Err(last);
+                }
+            }
+        }
+        host.close(&workspace, true);
+        Err(format!("{last}\nretry limit reached"))
+    }
+}
+
+/// One `crew` dispatch, parsed.
+struct Step<'a> {
+    id: &'a str,
+    task: &'a str,
+    base: &'a str,
+    verify: Option<&'a str>,
+    scope: Vec<&'a str>,
+}
+
+#[async_trait]
+impl CrewRunner for ShepherdRunner {
+    async fn dispatch(&self, op: &str, args: &Value, caveats: &Caveats) -> Result<String, String> {
+        if !caveats.permits_fs_write(&self.host.root()) {
+            return Err(format!(
+                "denied: shepherd {op} needs workspace-write authority"
+            ));
+        }
+        let text = |key: &str| args.get(key).and_then(Value::as_str);
+        let list = |key: &str| -> Vec<&str> {
+            args.get(key)
+                .and_then(Value::as_array)
+                .map(|items| items.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default()
+        };
+        match op {
+            "crew" => {
+                let task = text("task").ok_or("crew requires 'task'")?;
+                // Starting a member hands it authority, so it rides a human
+                // gesture: the plan approval this runner was built from.
+                if let CrewAuthz::NeedsAttest(required) =
+                    crew_authz(&crew_step_up_policy(), op, task, self.established)
+                {
+                    return Err(format!(
+                        "denied: starting a member needs a human gesture (presence: {required:?})"
+                    ));
+                }
+                let verify = text("verify");
+                if let Some(command) = verify {
+                    if !caveats.permits_exec(command) {
+                        return Err(format!(
+                            "denied: the step's acceptance command {command:?} needs exec authority \
+                             this session lacks"
+                        ));
+                    }
+                }
+                let step = Step {
+                    id: text("step").unwrap_or(task),
+                    task,
+                    base: text("base_ref").unwrap_or("HEAD"),
+                    verify,
+                    scope: list("scope"),
+                };
+                self.round(&step, caveats).await
+            }
+            "consolidate" => {
+                let base = text("base_ref").ok_or("consolidate requires 'base_ref'")?;
+                let branches: Vec<String> =
+                    list("branches").into_iter().map(str::to_string).collect();
+                let (branch, commit) = self.host.consolidate(base, &branches)?;
+                Ok(format!(
+                    "✓ LANDED on branch `{branch}` @ {commit} — consolidated {} step branch(es)",
+                    branches.len()
+                ))
+            }
+            other => Err(format!("unknown shepherd op: {other}")),
+        }
+    }
+}
+
+/// A seat's authority: the session's, met with the profile's clamp. The review
+/// seat is also met with a no-write clamp whatever its profile says, so "the
+/// reviewer cannot write" does not depend on a file an operator can edit.
+#[must_use]
+pub fn seat_caveats(session: &Caveats, profile: &RoleProfile, review: bool) -> Caveats {
+    let mut caveats = match &profile.caveats {
+        Some(clamp) => session.meet(&clamp.to_caveats()),
+        None => session.clone(),
+    };
+    if review {
+        caveats = caveats.meet(&Caveats {
+            fs_write: Scope::none(),
+            ..Caveats::top()
+        });
+    }
+    caveats
+}
+
+fn member_run(role: &str, end: &MemberEnd, stopped: bool) -> MemberRun {
+    MemberRun {
+        role: role.to_string(),
+        model: end.model.clone(),
+        end: end.end,
+        stopped,
+        tokens_in: end.tokens_in,
+        tokens_out: end.tokens_out,
+    }
+}
+
+fn coder_brief(step: &Step<'_>, commands: &[String], carry: Option<&str>) -> String {
+    let mut brief = format!("Step: {}\n\nBase: {}\n", step.task.trim(), step.base);
+    if !step.scope.is_empty() {
+        brief.push_str(&format!("Change only: {}\n", step.scope.join(", ")));
+    }
+    match commands {
+        [] => brief.push_str("Acceptance commands: none. A reviewer will read your diff.\n"),
+        commands => {
+            brief.push_str("Acceptance commands, run by the harness when you stop:\n");
+            for command in commands {
+                brief.push_str(&format!("- `{command}`\n"));
+            }
+        }
+    }
+    if let Some(reasons) = carry.filter(|r| !r.trim().is_empty()) {
+        brief.push_str(&format!(
+            "\nThe previous attempt was not accepted. Its changes are still in this \
+             worktree; fix them and do not start over.\n{}\n",
+            clip(reasons.trim(), CHECK_TAIL_CAP)
+        ));
+    }
+    brief
+}
+
+fn reviewer_brief(step: &Step<'_>, checks: &[Check], diff: &str) -> String {
+    let (files, added, removed) = diff_stat(diff);
+    let mut brief = format!("Step: {}\n\n", step.task.trim());
+    match checks {
+        [] => brief.push_str("Acceptance commands: none were set, so nothing has been run.\n"),
+        checks => {
+            brief.push_str("Acceptance commands, run by the harness:\n");
+            for check in checks {
+                brief.push_str(&format!("- `{}` exited 0\n", check.command));
+            }
+        }
+    }
+    let shown = clip(diff, REVIEW_DIFF_CAP);
+    brief.push_str(&format!(
+        "\nDiff: {} file(s), +{added} -{removed}{}\n```diff\n{shown}\n```\n",
+        files.len(),
+        if shown.len() < diff.len() {
+            " (cut short; read the files for the rest)"
+        } else {
+            ""
+        }
+    ));
+    brief
+}
+
+/// Files touched and lines added and removed, read from a unified diff.
+#[must_use]
+pub fn diff_stat(diff: &str) -> (Vec<String>, u32, u32) {
+    let (mut files, mut added, mut removed) = (Vec::new(), 0, 0);
+    for line in diff.lines() {
+        if let Some(rest) = line.strip_prefix("diff --git ") {
+            if let Some((_, path)) = rest.rsplit_once(" b/") {
+                files.push(path.to_string());
+            }
+        } else if line.starts_with('+') && !line.starts_with("+++") {
+            added += 1;
+        } else if line.starts_with('-') && !line.starts_with("---") {
+            removed += 1;
+        }
+    }
+    (files, added, removed)
+}
+
+/// At most `cap` characters of `text`, ending in `…` when cut.
+fn clip(text: &str, cap: usize) -> String {
+    if text.chars().count() <= cap {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(cap.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+/// The last `cap` characters of `text`: a failing command's verdict is at the end.
+fn tail(text: &str, cap: usize) -> String {
+    let count = text.chars().count();
+    text.chars().skip(count.saturating_sub(cap)).collect()
+}
+
+#[cfg(test)]
+#[path = "shepherd_tests.rs"]
+mod tests;
