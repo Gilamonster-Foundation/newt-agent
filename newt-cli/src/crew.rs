@@ -89,6 +89,17 @@ pub(crate) fn run_confined_build(
     };
     let target = crew_shared_target_dir(base);
     let target_str = target.to_string_lossy().into_owned();
+    // Both directories exist before the fenced child starts. Cargo creates a
+    // missing target directory through a temporary sibling, which is outside
+    // the write roots granted below, so the first build in a repository
+    // failed with `Operation not permitted` on `<scratch>/crew-targetXXXXXX`.
+    // The temp directory sits inside the target for the same reason, and so
+    // that a build tool's temp files never land in the worktree, where the
+    // step's diff would pick them up and the landing would commit them.
+    let tmp = target.join("tmp");
+    if let Err(error) = std::fs::create_dir_all(&tmp) {
+        return Err(format!("creating {}: {error}", tmp.display()));
+    }
     // Grant the shared crew target + the operator's Cargo cache as write roots so
     // incremental builds and the `~/.cargo/.package-cache` lock work. Both are
     // operator/build infrastructure, never repository-controlled paths.
@@ -121,7 +132,7 @@ pub(crate) fn run_confined_build(
     .with_build_git_reads(worktree)
     .net_grant(NetGrant::DenyAll)
     .env("CARGO_TARGET_DIR", &target_str)
-    .env("TMPDIR", worktree.to_string_lossy());
+    .env("TMPDIR", tmp.to_string_lossy());
     // Real HOME so cargo/tools find ~/.cargo (read via the calibrated set,
     // written via the grant above); nothing else credential-bearing is granted.
     if let Some(home) = std::env::var_os("HOME") {
