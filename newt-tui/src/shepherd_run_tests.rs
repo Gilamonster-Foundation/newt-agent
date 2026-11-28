@@ -229,7 +229,7 @@ async fn turning_the_setting_off_stops_the_run_at_the_next_step() {
 }
 
 #[test]
-fn only_a_changed_plan_with_open_steps_asks_again_while_consulting() {
+fn a_plan_submitted_while_consulting_asks_again_when_steps_remain() {
     let plan = |steps: &[(&str, StepStatus)]| PlanSnapshot {
         steps: steps
             .iter()
@@ -237,23 +237,22 @@ fn only_a_changed_plan_with_open_steps_asks_again_while_consulting() {
             .collect(),
         ..PlanSnapshot::default()
     };
-    let before = plan(&[("a", StepStatus::Done), ("b", StepStatus::Active)]);
-    let revised = plan(&[
-        ("a", StepStatus::Done),
-        ("b in two parts", StepStatus::Active),
-    ]);
+    let open = plan(&[("a", StepStatus::Done), ("b", StepStatus::Active)]);
     let finished = plan(&[("a", StepStatus::Done), ("b", StepStatus::Done)]);
-    assert!(revised_while_consulting(true, &before, &revised));
+
+    // The same steps re-submitted still ask: that is how a stopped plan is
+    // run again.
+    assert!(resubmitted_while_consulting(true, true, &open));
     assert!(
-        !revised_while_consulting(true, &before, &before),
-        "unchanged"
+        !resubmitted_while_consulting(true, false, &open),
+        "a turn that only talked submits nothing"
     );
     assert!(
-        !revised_while_consulting(true, &before, &finished),
+        !resubmitted_while_consulting(true, true, &finished),
         "nothing left to hand out"
     );
     assert!(
-        !revised_while_consulting(false, &before, &revised),
+        !resubmitted_while_consulting(false, true, &open),
         "no run is waiting"
     );
 }

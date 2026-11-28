@@ -10276,9 +10276,11 @@ fn session_body(
                                     // the operator has not approved yet.
                                     let ledger_now = newt_core::StepLedger::snapshot(&step_ledger);
                                     let set_plan_this_turn = set_plan_this_turn
-                                        || crate::shepherd_run::revised_while_consulting(
+                                        || crate::shepherd_run::resubmitted_while_consulting(
                                             shepherd_consulting,
-                                            &plan_before,
+                                            turn_tool_events
+                                                .iter()
+                                                .any(|e| e.tool == "update_plan" && e.ok),
                                             &ledger_now,
                                         );
                                     let ledger_plan = newt_core::plan_block(&step_ledger);

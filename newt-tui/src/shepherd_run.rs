@@ -94,15 +94,17 @@ pub(crate) async fn drive(
     }
 }
 
-/// While a stopped run waits on the planner, did this turn change the plan's
-/// open steps? Such a revision is a plan the operator has not approved, even
-/// when it keeps a step, so approval is due again.
-pub(crate) fn revised_while_consulting(
+/// While a stopped run waits on the planner, did the planner submit a plan
+/// this turn that still has steps to hand out? Then approval is due again,
+/// whether or not the steps changed: the same plan re-submitted is the
+/// planner's answer that the steps were right and should run again, and only
+/// the operator can say so.
+pub(crate) fn resubmitted_while_consulting(
     consulting: bool,
-    before: &newt_core::PlanSnapshot,
+    submitted_a_plan: bool,
     after: &newt_core::PlanSnapshot,
 ) -> bool {
-    consulting && before != after && !open_steps(after).is_empty()
+    consulting && submitted_a_plan && !open_steps(after).is_empty()
 }
 
 fn notice(run: &PlanRun) -> String {
