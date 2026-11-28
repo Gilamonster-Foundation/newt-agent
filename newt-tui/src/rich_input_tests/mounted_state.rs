@@ -285,6 +285,10 @@ fn mode_hint_names_the_key_to_the_agent_list_only_while_agents_exist() {
 /// last row reaches it and ↑ from `main` returns. The control is the same
 /// key with no sub-agents and while recalling history: it must stay what it
 /// was, or the new path would have stolen a key.
+///
+/// Unix-only with `claim_set`, which is how this reads who has the keys and
+/// which exists only where the cockpit that lists sub-agents does.
+#[cfg(unix)]
 #[test]
 fn down_from_the_prompt_reaches_the_agent_list_and_up_from_main_returns() {
     let listed = |mounted: &MountedEditor| mounted.claim_set().is_live("agent-list");
