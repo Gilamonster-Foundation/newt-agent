@@ -184,6 +184,9 @@ fn interaction_view_child() {
         "cockpit_buffered_input" => {
             crate::cockpit::presenter::cockpit_buffered_input_case();
         }
+        "cockpit_agent_list" => {
+            crate::cockpit::presenter::cockpit_agent_list_case();
+        }
         "cockpit_clarification_input" => {
             crate::cockpit::presenter::cockpit_clarification_input_case();
         }
@@ -468,6 +471,10 @@ pub(crate) fn drive_cockpit_acceptance() {
 
 pub(crate) fn drive_cockpit_buffered_input() {
     drive_cockpit_case("cockpit_buffered_input");
+}
+
+pub(crate) fn drive_cockpit_agent_list() {
+    drive_cockpit_case("cockpit_agent_list");
 }
 
 pub(crate) fn drive_cockpit_clarification_input() {

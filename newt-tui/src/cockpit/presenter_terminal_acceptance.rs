@@ -266,6 +266,134 @@ fn buffered_input_case() {
     assert!(matches!(closed, Err(error) if error.kind() == io::ErrorKind::BrokenPipe));
 }
 
+/// #3334: on a real terminal, a running sub-agent's row updates under the
+/// prompt while the prompt stays usable; the list's keys reach the roster and
+/// never the draft; and the list leaves no rows behind when it empties.
+///
+/// Real-PTY tier: `#[ignore]`d in the unit run (it opens a real PTY). Grounds
+/// the mocked checks in `agent_list_tests.rs` and
+/// `the_sub_agent_list_sits_under_the_prompt_and_is_absent_when_empty`, which
+/// cannot observe what a terminal was actually sent, a real key's bytes, or
+/// the block's real height.
+#[test]
+#[ignore = "real-PTY acceptance tier; weekly, release, and scoped PTY CI only"]
+fn the_sub_agent_list_updates_under_a_usable_prompt_and_stops_what_is_selected() {
+    crate::interaction_view_pty_test::drive_cockpit_agent_list();
+}
+
+pub(crate) fn cockpit_agent_list_case() {
+    let result = std::panic::catch_unwind(agent_list_case);
+    if let Err(error) = result {
+        let message = error
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| error.downcast_ref::<&str>().copied())
+            .unwrap_or("non-text panic");
+        println!("AGENT_LIST_FAILURE:{message}");
+        std::panic::resume_unwind(error);
+    }
+}
+
+fn agent_list_case() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use newt_core::agentic::roster::{MemberState, Roster};
+
+    let tty = TestTty::install();
+    let surface = crate::rich_input::RichSurface::new(None).expect("rich surface");
+    let mut cockpit = Presenter::open(surface).expect("cockpit");
+    let roster = Roster::monotonic();
+    cockpit
+        .handle_request(SurfaceRequest::SetAgents(Arc::clone(&roster)))
+        .unwrap();
+    cockpit.draw().unwrap();
+    let empty_h = cockpit.screen.block_h;
+    // The pty's reader thread trails the writer, so every read of the screen
+    // waits for the bytes it is about to judge.
+    let seen = |from: usize, needle: &str| {
+        tty.wait_for_painted_after(from, needle, Duration::from_secs(2))
+    };
+    assert!(seen(0, "--INSERT--"), "the empty frame was painted");
+    assert!(
+        !tty.painted().contains("● main"),
+        "no list is drawn without a sub-agent"
+    );
+
+    // A sub-agent starts: `main` and its row appear under the prompt.
+    let coder = roster.start("coder", None, "Extract cap_exit.rs");
+    cockpit.draw().unwrap();
+    assert_eq!(cockpit.screen.block_h, empty_h + 2, "main plus one row");
+    assert!(seen(0, "● main"), "{:?}", tty.painted());
+    assert!(
+        seen(0, "○ coder  Extract cap_exit.rs"),
+        "{:?}",
+        tty.painted()
+    );
+
+    // Its row follows what the harness writes about it. Only the changed
+    // cells are repainted, so the new activity is what reaches the terminal.
+    let before = tty.painted().len();
+    coder.note("read_file (call 3)");
+    cockpit.draw().unwrap();
+    assert!(seen(before, "read_file (call 3)"), "{:?}", tty.painted());
+
+    // The prompt is still the operator's while the sub-agent runs.
+    cockpit
+        .on_event(Event::Paste("still typing".into()))
+        .unwrap();
+    assert_eq!(cockpit.editor.draft(), "still typing");
+
+    // Prefix then `a` gives the list the keys. Down selects the first
+    // sub-agent; `x` asks exactly that one to stop.
+    let reviewer = roster.start("reviewer", None, "Extract cap_exit.rs");
+    let press = |cockpit: &mut Presenter, code, modifiers| {
+        cockpit
+            .on_event(Event::Key(KeyEvent::new(code, modifiers)))
+            .unwrap();
+    };
+    press(&mut cockpit, KeyCode::Char(' '), KeyModifiers::CONTROL);
+    press(&mut cockpit, KeyCode::Char('a'), KeyModifiers::NONE);
+    let before = tty.painted().len();
+    cockpit.draw().unwrap();
+    assert!(
+        seen(before, "enter view · x stop"),
+        "the hint shows while the list has the keys: {:?}",
+        tty.painted()
+    );
+    // Real bytes for the arrow and the stop key, read through the tty.
+    tty.type_bytes(b"\x1b[Bx");
+    cockpit.poll_keys().unwrap();
+    assert!(
+        coder.stop_requested(),
+        "the selected sub-agent was asked to stop"
+    );
+    assert!(!reviewer.stop_requested(), "and only that one");
+    assert_eq!(
+        cockpit.editor.draft(),
+        "still typing",
+        "the list's keys never reach the draft"
+    );
+
+    // Esc gives the keys back; it does not interrupt and the draft resumes.
+    press(&mut cockpit, KeyCode::Esc, KeyModifiers::NONE);
+    cockpit.on_event(Event::Paste("!".into())).unwrap();
+    assert_eq!(cockpit.editor.draft(), "still typing!");
+
+    // Prefix then `k` stops every sub-agent from the prompt.
+    press(&mut cockpit, KeyCode::Char(' '), KeyModifiers::CONTROL);
+    press(&mut cockpit, KeyCode::Char('k'), KeyModifiers::NONE);
+    assert!(reviewer.stop_requested());
+
+    // When the sub-agents are gone the list takes its rows with it.
+    coder.finish(MemberState::Stopped, "stopped");
+    reviewer.finish(MemberState::Stopped, "stopped");
+    roster.reset();
+    cockpit.draw().unwrap();
+    assert_eq!(
+        cockpit.screen.block_h, empty_h,
+        "the block is its old height"
+    );
+}
+
 /// #2540 round 2 item 2 (red first): the clarification modal's real terminal
 /// input path — the tier that caught NOTHING before this round, because
 /// `clarification_modal`'s own unit tests drive `FreeTextInput` with
