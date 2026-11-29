@@ -973,12 +973,18 @@ impl NativeCommitSession {
                 return Err("malformed native Git reference event".into());
             }
             if fields[2] != self.reference && fields[2] != "HEAD" {
-                return Err("native commit attempted an unrelated reference update".into());
+                return Err(format!(
+                    "native commit attempted an unrelated reference update ({} in {phase} phase)",
+                    fields[2]
+                ));
             }
             if fields[0].len() != fields[1].len()
                 || !old_ref_matches(self.head.as_deref(), fields[0])
             {
-                return Err("native Git reference changed after invocation admission".into());
+                return Err(format!(
+                    "native Git reference changed after invocation admission ({} in {phase} phase)",
+                    fields[2]
+                ));
             }
             if let Some(existing) = &candidate {
                 if existing != fields[1] {
