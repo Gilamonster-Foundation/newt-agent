@@ -463,6 +463,82 @@ pub struct Seat<'a> {
 pub const MEMBER_END_KIND: &str = "member_end";
 /// Prefix of the stderr line a member process writes as each tool call starts.
 pub const MEMBER_ACTIVITY_PREFIX: &str = "newt-activity: ";
+/// Prefix of the stderr line a member process writes, a few times a second
+/// at most, while it works between tool calls: a [`MemberProgress`] as JSON,
+/// so no character the model writes can split the line.
+pub const MEMBER_PROGRESS_PREFIX: &str = "newt-progress: ";
+
+/// What a member is doing between the start of one tool call and the next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemberPhase {
+    /// A request went to the model and nothing of its reply has arrived.
+    Waiting,
+    /// The model's reasoning is arriving.
+    Thinking,
+    /// The model's reply is arriving.
+    Writing,
+    /// A command the member started is writing output.
+    Output,
+}
+
+impl MemberPhase {
+    /// What the member's row says in this phase. `None` leaves the row as it
+    /// is: a command's output belongs to the tool call that started it.
+    #[must_use]
+    pub fn activity(self) -> Option<&'static str> {
+        match self {
+            Self::Waiting => Some("waiting for the model"),
+            Self::Thinking => Some("the model is thinking"),
+            Self::Writing => Some("the model is writing"),
+            Self::Output => None,
+        }
+    }
+
+    /// The heading over what is arriving, in the member's view. It says
+    /// whose words they are: a member's view is otherwise what the harness
+    /// wrote.
+    #[must_use]
+    pub fn crawl_label(self) -> &'static str {
+        match self {
+            Self::Waiting => "",
+            Self::Thinking => "the model's reasoning, as it arrives",
+            Self::Writing => "the model's reply, as it arrives",
+            Self::Output => "the command's output, as it arrives",
+        }
+    }
+}
+
+/// A member's report on itself between tool calls. Written by the member
+/// process; its host shows it and decides nothing on it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberProgress {
+    pub phase: MemberPhase,
+    /// Characters the model has sent in this member's turn so far, its
+    /// reasoning and its reply.
+    pub chars: u64,
+    /// The last of what is arriving now: the model's words or a command's
+    /// output. Untrusted text, shown and never read for meaning.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub crawl: String,
+}
+
+impl MemberProgress {
+    /// The stderr line that carries this report.
+    #[must_use]
+    pub fn line(&self) -> String {
+        format!(
+            "{MEMBER_PROGRESS_PREFIX}{}",
+            serde_json::to_string(self).unwrap_or_default()
+        )
+    }
+
+    /// The report a stderr line carries, if it is one.
+    #[must_use]
+    pub fn parse(line: &str) -> Option<Self> {
+        serde_json::from_str(line.strip_prefix(MEMBER_PROGRESS_PREFIX)?).ok()
+    }
+}
 
 /// How a member's run ended, as its host observed it. Also the record a
 /// member process writes as its last trace line, so both ends share one type.

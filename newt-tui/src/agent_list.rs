@@ -14,6 +14,8 @@
 
 use std::time::Duration;
 
+#[cfg(unix)]
+use newt_core::agentic::roster::Roster;
 use newt_core::agentic::roster::{fmt_tokens, MemberRow, MemberState};
 use newt_core::tty::{fit_line, str_width};
 
@@ -23,6 +25,52 @@ pub(crate) const MIN_FULL_HEIGHT: u16 = 16;
 pub(crate) const MAX_MEMBER_ROWS: usize = 6;
 /// The hint shown on the `main` row while the list has the keys.
 pub(crate) const HINT: &str = "enter view · x stop · X stop all · ↑ or esc back";
+/// A member heard from this recently has its mark lit ([`Pulse::Flash`]).
+const FLASH: Duration = Duration::from_millis(400);
+/// A member heard from this recently has its mark still warm.
+const WARM: Duration = Duration::from_secs(3);
+/// A member not heard from for this long says so on its row.
+pub(crate) const QUIET_AFTER: Duration = Duration::from_secs(15);
+
+/// How a working member's mark looks this frame. It is lit each time the
+/// member is heard from, in one of two colours that take turns with each
+/// report, and fades when the reports stop. Nothing here runs on a clock of
+/// its own: a member that is not heard from does not flash, so the motion
+/// is evidence of the member and not of the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Pulse {
+    /// Heard within [`FLASH`]. The flag alternates with each report.
+    Flash(bool),
+    /// Heard within [`WARM`].
+    Warm,
+}
+
+/// The mark's look for `row` at `now`, or `None` for the row's own colour:
+/// a member that has ended, has not been heard from yet, or has gone quiet.
+pub(crate) fn pulse(row: &MemberRow, now: Duration) -> Option<Pulse> {
+    if !row.state.is_live() || row.beats() == 0 {
+        return None;
+    }
+    match row.quiet(now) {
+        quiet if quiet < FLASH => Some(Pulse::Flash(row.beats().is_multiple_of(2))),
+        quiet if quiet < WARM => Some(Pulse::Warm),
+        _ => None,
+    }
+}
+
+/// One line of the list, and how its member's mark looks. The mark is the
+/// line's third character.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ListLine {
+    pub text: String,
+    pub pulse: Option<Pulse>,
+}
+
+impl ListLine {
+    fn plain(text: String) -> Self {
+        Self { text, pulse: None }
+    }
+}
 
 /// What the surface draws: the members, and the roster clock they were read at.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -85,8 +133,62 @@ pub(crate) fn summary(list: &AgentList) -> String {
     text
 }
 
+/// The one figure a row gives after its elapsed time, if any. While a member
+/// works: how long it has been quiet, once that is long enough to matter,
+/// else how much its model has sent so far. Once it has ended: its
+/// tokens. Never `↓ 0`, which read as a dead member when the count was only
+/// not known yet.
+pub(crate) fn figure(row: &MemberRow, now: Duration) -> Option<String> {
+    let quiet = row.quiet(now);
+    if row.state.is_live() && quiet >= QUIET_AFTER {
+        return Some(format!("quiet {}", newt_core::agentic::fmt_duration(quiet)));
+    }
+    if row.tokens > 0 {
+        return Some(format!("↓ {}", fmt_tokens(row.tokens)));
+    }
+    (row.chars > 0).then(|| format!("{} chars", fmt_tokens(row.chars)))
+}
+
+/// What a member is doing, how long it has run, and its figure: the status
+/// line over its view. Once it has ended, how it ended comes first, as on its
+/// row, rather than the last thing it was doing. The view is the cockpit's,
+/// which is Unix-only.
+#[cfg(unix)]
+pub(crate) fn status(row: &MemberRow, now: Duration) -> String {
+    let elapsed = newt_core::agentic::fmt_duration(row.elapsed(now));
+    let doing = if row.state.is_live() {
+        row.activity.clone()
+    } else {
+        format!("{} {}", row.state.glyph(), row.outcome)
+    };
+    let mut text = format!("{doing} · {elapsed}");
+    if let Some(figure) = figure(row, now) {
+        text.push_str(&format!(" · {figure}"));
+    }
+    text
+}
+
+/// What a member's view shows, `width` columns wide: its status over its
+/// harness-written log, and then what is arriving from it now, under a
+/// heading that says whose words they are. What is arriving is wrapped, so
+/// the last row shown ends with the newest character, which an unwrapped
+/// paragraph would have past the right edge. `None` once the member has
+/// left the roster.
+#[cfg(unix)]
+pub(crate) fn view(roster: &Roster, id: u64, width: usize) -> Option<(String, Vec<String>)> {
+    let row = roster.rows().into_iter().find(|row| row.id == id)?;
+    let mut lines = roster.log(id);
+    if let Some((label, crawl)) = roster.crawl(id) {
+        lines.push(format!("── {label} ──"));
+        for line in crawl {
+            lines.extend(newt_core::tty::width::wrap_line(&line, width.max(1)));
+        }
+    }
+    Some((format!("{} · read-only", status(&row, roster.now())), lines))
+}
+
 /// One member's row in `width` columns. The activity is cut first, then the
-/// token count is dropped, then the elapsed time; the role is never dropped.
+/// figure is dropped, then the elapsed time; the role is never dropped.
 pub(crate) fn member_line(row: &MemberRow, selected: bool, now: Duration, width: usize) -> String {
     let role = match &row.model {
         Some(model) => format!("{} ({model})", row.role),
@@ -102,10 +204,12 @@ pub(crate) fn member_line(row: &MemberRow, selected: bool, now: Duration, width:
         _ => row.activity.clone(),
     };
     let elapsed = newt_core::agentic::fmt_duration(row.elapsed(now));
-    let tokens = format!("↓ {}", fmt_tokens(row.tokens));
     // Widest first; each later shape gives up one more thing.
     let tails = [
-        format!("  {elapsed} · {tokens}"),
+        figure(row, now).map_or_else(
+            || format!("  {elapsed}"),
+            |figure| format!("  {elapsed} · {figure}"),
+        ),
         format!("  {elapsed}"),
         String::new(),
     ];
@@ -149,17 +253,31 @@ fn main_line(selected: bool, focused: bool, headline: Option<&str>, width: usize
 
 /// The list's lines for a terminal `width` wide and `term_h` tall: exactly
 /// [`list_rows`] of them, none wider than `width`.
+#[cfg(test)]
 pub(crate) fn layout(
     list: &AgentList,
     focus: Option<&Focus>,
     width: u16,
     term_h: u16,
 ) -> Vec<String> {
+    lines(list, focus, width, term_h)
+        .into_iter()
+        .map(|line| line.text)
+        .collect()
+}
+
+/// [`layout`], with each working member's [`Pulse`].
+pub(crate) fn lines(
+    list: &AgentList,
+    focus: Option<&Focus>,
+    width: u16,
+    term_h: u16,
+) -> Vec<ListLine> {
     let width = width as usize;
     match list_rows(list, term_h) {
         0 => Vec::new(),
         1 => {
-            vec![fit(&format!("  {}", summary(list)), width)]
+            vec![ListLine::plain(fit(&format!("  {}", summary(list)), width))]
         }
         rows => {
             let selected = focus.map(|f| f.selected(list));
@@ -169,22 +287,20 @@ pub(crate) fn layout(
                 Some(index) if index > shown => index - shown,
                 _ => 0,
             };
-            let mut lines = vec![main_line(
+            let mut lines = vec![ListLine::plain(main_line(
                 selected == Some(0),
                 focus.is_some(),
                 list.headline.as_deref(),
                 width,
-            )];
-            lines.extend(
-                list.members
-                    .iter()
-                    .enumerate()
-                    .skip(first)
-                    .take(shown)
-                    .map(|(i, row)| member_line(row, selected == Some(i + 1), list.now, width)),
-            );
+            ))];
+            lines.extend(list.members.iter().enumerate().skip(first).take(shown).map(
+                |(i, row)| ListLine {
+                    text: member_line(row, selected == Some(i + 1), list.now, width),
+                    pulse: pulse(row, list.now),
+                },
+            ));
             // A run between two members keeps its row.
-            lines.resize(rows as usize, fit(BETWEEN, width));
+            lines.resize(rows as usize, ListLine::plain(fit(BETWEEN, width)));
             lines
         }
     }

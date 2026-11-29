@@ -597,15 +597,14 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
         },
     );
 
-    // #3370: a member's shepherd shows its latest tool call, so name each one
-    // as it starts. The observer only writes one short line.
-    let _member_activity = args.member.then(|| {
-        newt_core::lifecycle::subscribe(|envelope| {
+    // #3370: a member reports to its shepherd as it works: each tool call as
+    // it starts, and between tool calls the model's progress and a command's
+    // output. The turn only records; one thread writes the lines.
+    let member_report = args.member.then(crate::member_report::Report::start);
+    let _member_activity = member_report.clone().map(|report| {
+        newt_core::lifecycle::subscribe(move |envelope| {
             if let newt_core::lifecycle::LifecycleEvent::ToolActivity { tool } = &envelope.event {
-                eprintln!(
-                    "{}{tool}",
-                    newt_core::agentic::shepherd::MEMBER_ACTIVITY_PREFIX
-                );
+                report.tool_started(tool);
             }
         })
     });
@@ -617,6 +616,9 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
     // four-tool run is the configured surface and not the full catalog.
     dc.exposure = newt_core::ExposureSettings::from(cfg.tool_exposure());
     dc.output_allowance = output_allowance;
+    dc.live = member_report
+        .as_ref()
+        .map(crate::member_report::Report::hooks);
     dc.overflow_retry = cfg
         .find_model_tuning(&model)
         .and_then(|t| t.overflow_retry)

@@ -145,6 +145,7 @@ pub(super) fn execute<'a>(
 ) -> impl std::future::Future<Output = anyhow::Result<reqwest::Response>> + 'a {
     // Return the box directly: an async wrapper would retain another request
     // slot in every enclosing attempt/provider future (#2824).
+    super::live_progress::requested();
     Box::pin(execute_with_duration(
         client,
         request,
@@ -202,7 +203,9 @@ async fn read_bounded(
         return Ok(crate::retry::read_response_bytes_into(response, bytes).await);
     };
     let mut watch = super::generation_repetition::Watch::default();
+    let mut relay = super::live_progress::Relay::new(response.status().is_success());
     let read = crate::retry::read_response_bytes_into_checked(response, bytes, |chunk| {
+        relay.chunk(chunk);
         watch.observe(chunk)
     });
     match tokio::time::timeout_at(deadline.0, read).await {

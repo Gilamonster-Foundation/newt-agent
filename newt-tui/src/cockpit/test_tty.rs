@@ -136,6 +136,23 @@ impl TestTty {
         String::from_utf8_lossy(&buf).into_owned()
     }
 
+    /// Run `then` on another thread once `needle` has reached the emulated
+    /// operator's screen, or once two seconds have passed without it, and
+    /// hand back whether it was seen and what `then` returned. For a change
+    /// that has to happen while the application is blocked in its own loop.
+    pub(crate) fn when_painted<T: Send + 'static>(
+        &self,
+        needle: &str,
+        then: impl FnOnce() -> T + Send + 'static,
+    ) -> std::thread::JoinHandle<(bool, T)> {
+        let painted = Arc::clone(&self.painted);
+        let needle = needle.to_string();
+        std::thread::spawn(move || {
+            let saw = wait_for_after(&painted, 0, &needle, std::time::Duration::from_secs(2));
+            (saw, then())
+        })
+    }
+
     /// Type `bytes` only after `needle` has reached the emulated operator's
     /// screen. The fallback write after the deadline keeps a regression from
     /// deadlocking the test forever; the returned boolean still makes the
@@ -145,12 +162,22 @@ impl TestTty {
         needle: &str,
         bytes: &[u8],
     ) -> std::thread::JoinHandle<bool> {
+        self.type_when_painted_within(needle, bytes, std::time::Duration::from_secs(2))
+    }
+
+    /// [`Self::type_when_painted`], waiting up to `patience` for the needle.
+    pub(crate) fn type_when_painted_within(
+        &self,
+        needle: &str,
+        bytes: &[u8],
+        patience: std::time::Duration,
+    ) -> std::thread::JoinHandle<bool> {
         let master = self.master;
         let painted = Arc::clone(&self.painted);
         let needle = needle.as_bytes().to_vec();
         let bytes = bytes.to_vec();
         std::thread::spawn(move || {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            let deadline = std::time::Instant::now() + patience;
             let saw_prompt = loop {
                 let saw = painted
                     .lock()

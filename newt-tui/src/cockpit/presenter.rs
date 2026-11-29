@@ -1064,6 +1064,37 @@ struct Turn {
 }
 
 /// The cockpit's owner of the terminal, the keyboard and the editor.
+/// One read of what the session has printed, if any is ready now.
+fn read_ready(capture: &PtyCapture, buf: &mut [u8]) -> io::Result<Option<usize>> {
+    let mut pfd = libc::pollfd {
+        fd: capture.master_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: poll on one descriptor we own, zero timeout.
+    let ready = unsafe { libc::poll(&mut pfd, 1, 0) };
+    if ready <= 0 || pfd.revents & libc::POLLIN == 0 {
+        return Ok(None);
+    }
+    let n = capture.read_available(buf)?;
+    Ok((n > 0).then_some(n))
+}
+
+/// Most bytes [`hold_ready`] keeps while a view is open. Past it the session
+/// waits for the view to close, as it did before anything was held.
+const HELD_MAX: usize = 4 * 1024 * 1024;
+
+/// Read what the session has printed into `held`, to be shown later.
+fn hold_ready(capture: &PtyCapture, held: &mut Vec<u8>) {
+    let mut buf = [0u8; 8192];
+    while held.len() < HELD_MAX {
+        match read_ready(capture, &mut buf) {
+            Ok(Some(n)) => held.extend_from_slice(&buf[..n]),
+            _ => break,
+        }
+    }
+}
+
 pub(crate) struct Presenter {
     surface: RichSurface,
     editor: MountedEditor,
@@ -1666,37 +1697,30 @@ impl Presenter {
     fn drain_pty(&mut self) -> io::Result<bool> {
         let mut any = false;
         let mut buf = [0u8; 8192];
-        loop {
-            let mut pfd = libc::pollfd {
-                fd: self.capture.master_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            // SAFETY: poll on one descriptor we own, zero timeout.
-            let ready = unsafe { libc::poll(&mut pfd, 1, 0) };
-            if ready <= 0 || pfd.revents & libc::POLLIN == 0 {
-                break;
-            }
-            let n = self.capture.read_available(&mut buf)?;
-            if n == 0 {
-                break;
-            }
+        while let Some(n) = read_ready(&self.capture, &mut buf)? {
             any = true;
-            let drained = self.stream.feed(&buf[..n]);
-            if !drained.lines.is_empty() {
-                self.screen.insert_rows(drained.lines)?;
-                self.dirty = true;
-            }
-            if !drained.passthrough.is_empty() {
-                self.screen.tty.write_all(&drained.passthrough)?;
-                self.screen.tty.flush()?;
-            }
-            if drained.partial_changed {
-                self.screen.status = self.stream.partial().to_vec();
-                self.dirty = true;
-            }
+            self.show(&buf[..n])?;
         }
         Ok(any)
+    }
+
+    /// Show what the session printed: finished lines into the transcript,
+    /// passthrough bytes to the terminal, the in-progress row as the status.
+    fn show(&mut self, bytes: &[u8]) -> io::Result<()> {
+        let drained = self.stream.feed(bytes);
+        if !drained.lines.is_empty() {
+            self.screen.insert_rows(drained.lines)?;
+            self.dirty = true;
+        }
+        if !drained.passthrough.is_empty() {
+            self.screen.tty.write_all(&drained.passthrough)?;
+            self.screen.tty.flush()?;
+        }
+        if drained.partial_changed {
+            self.screen.status = self.stream.partial().to_vec();
+            self.dirty = true;
+        }
+        Ok(())
     }
 
     /// One bounded wait for a key, under the arbiter's stdin token. A modal
@@ -2107,8 +2131,8 @@ impl Presenter {
     }
 
     /// #3334: what the sub-agent list asked for. A stop is a request to the
-    /// roster; a view is a read-only snapshot of the member's harness-written
-    /// log on the alternate screen. Nothing here sends a member input.
+    /// roster; a view is the member's log and what is arriving from it,
+    /// read-only on the alternate screen. Nothing here sends a member input.
     fn agent_action(&mut self, action: crate::agent_list::ListAction) -> io::Result<()> {
         use crate::agent_list::ListAction;
         let Some(roster) = self.surface.roster().cloned() else {
@@ -2128,9 +2152,10 @@ impl Presenter {
         Ok(())
     }
 
-    /// Show a sub-agent's harness-written log, read-only, on the alternate
-    /// screen, then repaint. The caller must not own stdin: the view reads
-    /// its own keys.
+    /// Show a sub-agent's log and what is arriving from it, read-only, on
+    /// the alternate screen, kept current at the clock's pace while it is
+    /// open; then repaint. The caller must not own stdin: the view reads its
+    /// own keys.
     fn view_agent(&mut self, id: u64) -> io::Result<()> {
         let Some(roster) = self.surface.roster().cloned() else {
             return Ok(());
@@ -2138,17 +2163,27 @@ impl Presenter {
         let Some(row) = roster.rows().into_iter().find(|row| row.id == id) else {
             return Ok(());
         };
-        let lines = roster.log(id);
         let output = self.screen.tty.try_clone()?;
         let window = Self::suspend_terminal(self.screen.tty.try_clone()?);
+        // The session goes on printing while the view is open: a run's line
+        // as each member starts and ends. Nothing else reads its pty then,
+        // and once the pty is full the session blocks, and with it the run
+        // the view is showing. So each refresh reads it into `held`, shown
+        // once the view closes.
+        let mut held = Vec::new();
+        let capture = &self.capture;
         let result = crate::transcript_pager::run_lines_view(
             &row.role,
-            format!("{} line(s) · written by the harness", lines.len()),
-            &lines,
+            CLOCK_TICK,
+            |width| {
+                hold_ready(capture, &mut held);
+                crate::agent_list::view(&roster, id, width)
+            },
             output,
         );
         drop(window);
         let cleanup = self.finish_modal(None);
+        self.show(&held)?;
         self.screen.term.clear()?;
         self.draw()?;
         cleanup?;

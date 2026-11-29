@@ -765,6 +765,18 @@ fn ex_bottom_line(editor: &Editor, textarea: &TextArea) -> Option<String> {
         .map(str::to_string)
 }
 
+/// The colour of a working member's mark (#3334): the two lit colours take
+/// turns as reports arrive, so a member streaming its reply strobes, and a
+/// warm mark is between lit and the row's own dim.
+fn pulse_role(pulse: crate::agent_list::Pulse) -> crate::theme::Role {
+    use crate::agent_list::Pulse;
+    match pulse {
+        Pulse::Flash(true) => crate::theme::Role::Emphasis,
+        Pulse::Flash(false) => crate::theme::Role::Text,
+        Pulse::Warm => crate::theme::Role::Muted,
+    }
+}
+
 /// One surface-owned row for every currently live harness task. The shared
 /// spinner alphabet is advanced by the rich input loop's existing 250 ms
 /// repaint; no worker thread writes terminal bytes.
@@ -833,7 +845,7 @@ struct RichStatus<'a> {
     tabs: &'a [crate::tab_bar::TabCell],
     /// #3334: the sub-agent list's lines, already fitted to this width. Empty
     /// → no rows at all, so a session without sub-agents is byte-identical.
-    agents: &'a [String],
+    agents: &'a [crate::agent_list::ListLine],
     /// A blocking modal owns the keyboard while the mounted chat editor stays
     /// visible underneath it. Only the marker recedes; the draft remains.
     chat_inactive: bool,
@@ -908,12 +920,27 @@ fn draw(
             .agents
             .iter()
             .map(|line| {
-                let role = if line.starts_with('❯') {
+                let style = crate::theme::style(if line.text.starts_with('❯') {
                     crate::theme::Role::Accent
                 } else {
                     crate::theme::Role::Dim
-                };
-                Line::from(Span::styled(line.clone(), crate::theme::style(role)))
+                });
+                // A working member's mark takes the colour of its pulse.
+                let mark = line.pulse.and_then(|pulse| {
+                    let (at, glyph) = line.text.char_indices().nth(2)?;
+                    Some((pulse, at, at + glyph.len_utf8()))
+                });
+                match mark {
+                    Some((pulse, at, end)) => Line::from(vec![
+                        Span::styled(line.text[..at].to_string(), style),
+                        Span::styled(
+                            line.text[at..end].to_string(),
+                            crate::theme::style(pulse_role(pulse)),
+                        ),
+                        Span::styled(line.text[end..].to_string(), style),
+                    ]),
+                    None => Line::from(Span::styled(line.text.clone(), style)),
+                }
             })
             .collect();
         f.render_widget(Paragraph::new(lines), agent_area);

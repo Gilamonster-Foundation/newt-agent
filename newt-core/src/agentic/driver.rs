@@ -88,6 +88,26 @@ impl std::fmt::Debug for HeadlessCodeSearch {
     }
 }
 
+/// What a turn reports while it runs, to a watcher other than its own
+/// terminal (#3370): a shepherd member hands its host the model's progress
+/// and a command's output as they arrive. Both are renderer-neutral sinks
+/// that must return at once.
+#[derive(Clone)]
+pub struct LiveHooks {
+    /// Each request to the model, and each piece of its reply.
+    pub progress: Arc<dyn super::live_progress::LiveProgress>,
+    /// A running command's output, as it is written.
+    pub tool_output: Arc<dyn super::LiveToolOutput>,
+}
+
+impl std::fmt::Debug for LiveHooks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The sinks are not `Debug`; the derived `Debug` on
+        // `TurnDriverConfig` still has to compile.
+        f.debug_struct("LiveHooks").finish_non_exhaustive()
+    }
+}
+
 /// Owned, `'static` configuration for one [`TurnDriver`] — the cloneable
 /// counterpart of the borrow-heavy [`ChatCtx`]. The driver clones it into each
 /// spawned turn task so nothing borrows across the async boundary.
@@ -199,6 +219,9 @@ pub struct TurnDriverConfig {
     pub run_allowance: Option<u32>,
     /// #2937: session-owned prompt-report capture sink. `None` disables capture.
     pub report_sink: Option<Arc<super::request_report::ReportSink>>,
+    /// #3370: who hears this turn's progress while it runs. `None`, the
+    /// default, for everything but a shepherd member.
+    pub live: Option<LiveHooks>,
 }
 
 impl TurnDriverConfig {
@@ -256,6 +279,7 @@ impl TurnDriverConfig {
             overflow_retry: Default::default(),
             run_allowance: None,
             report_sink: None,
+            live: None,
         }
     }
 
@@ -676,6 +700,10 @@ async fn run_one_turn(
     let _cognition = crate::cognition::scoped_effective_cognition(runtime.cognition);
     let _tenacity = crate::tenacity::scoped_effective_tenacity(runtime.tenacity);
     let _initiative = crate::initiative::scoped_effective_initiative(runtime.initiative);
+    // The read of each reply is polled on this thread, several calls below
+    // anything that holds this config.
+    let _live =
+        super::live_progress::scoped(config.live.as_ref().map(|live| Arc::clone(&live.progress)));
     // Capture the per-tool trajectory + end reason for the outcome. The ChatCtx
     // borrows these mutably; the borrows release when `ctx` is consumed by the
     // await below, after which they move into the TurnOutcome.
@@ -849,7 +877,10 @@ async fn run_one_turn(
         // The headless driver has no interactive keyboard to interrupt from;
         // a consumer that wants cancellation drives its own ChatCtx.
         cancel: None,
-        live_tool_output: None,
+        live_tool_output: config
+            .live
+            .as_ref()
+            .map(|live| Arc::clone(&live.tool_output)),
         git_tool: None,
         crew_runner: runtime.crew_runner.as_deref(),
         operating_mode_control: None,

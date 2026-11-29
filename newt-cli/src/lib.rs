@@ -28,6 +28,7 @@ pub mod help_suite;
 mod identity_cmd;
 mod mcp_cmd;
 mod mcp_probe_cmd;
+mod member_report;
 mod migration_notices;
 mod models_cmd;
 mod new_project;
