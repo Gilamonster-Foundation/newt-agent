@@ -167,6 +167,39 @@ pub(super) async fn run() {
     assert!(!out.contains("pre-push hook refused"), "{out}");
     assert!(out.contains("trusted staging checks failed"), "{out}");
 
+    // #3389: the broker's own `-c core.hooksPath` must not reach the
+    // repository hook's descendants. Grounds the helper's environment: a hook
+    // that commits in a scratch repository sees the Git configuration a plain
+    // `git push` would give it, so no injected hooks path and no broker config.
+    std::fs::write(
+        &hook,
+        concat!(
+            "#!/bin/sh\nset -e\nroot=$PWD\nrm -rf scratch-3389\nmkdir scratch-3389\n",
+            "printf '%s' \"${GIT_CONFIG_PARAMETERS-unset}\" > hook-config-env\n",
+            "cd scratch-3389\ngit init -q\nprintf x > f\ngit add f\n",
+            "git -c user.name=n -c user.email=n@example.com -c commit.gpgsign=false commit -q -m scratch\n",
+            "(git config --show-origin --get core.hooksPath || echo none) > \"$root/hook-hookspath\"\n",
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let out = dispatch(&session, &main, &caveats, "git push origin task").await;
+    assert!(
+        !out.contains("pre-push hook refused"),
+        "scratch commit: {out}"
+    );
+    assert!(out.contains("trusted staging checks failed"), "{out}");
+    assert_eq!(
+        std::fs::read_to_string(main.join("hook-hookspath"))
+            .unwrap()
+            .trim(),
+        "none",
+        "injected hooks path leaked to the hook's descendants"
+    );
+    let leaked = std::fs::read_to_string(main.join("hook-config-env")).unwrap();
+    assert!(!leaked.contains("core.hooksPath"), "{leaked}");
+    println!("GOVERNED_PRE_PUSH_CONFIG_ENV_CONFIRMED");
+
     // Native Git skips absent and non-executable hooks. Both paths still
     // require the confined broker and then reach the blocked staging parent.
     std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o644)).unwrap();
