@@ -1,6 +1,6 @@
 //! Real-kernel grounding for fdguard's private-proc options, read mask and
-//! init argv-range parser. Both fixed spawn funnels opt in; this test image
-//! inspects its proc view before the worker's separately staged authentication.
+//! init argv-range parser. This test image inspects both fixed spawn funnels
+//! before worker authentication.
 use std::path::Path;
 
 pub fn dispatch() -> bool {
@@ -133,7 +133,6 @@ pub fn run(root: &Path) {
         .unwrap();
     let policy = std::sync::Arc::new(agent_bridle::SandboxPolicy {
         child_network: agent_bridle::ChildNetworkPolicy::PrivateBuild,
-        private_pid_namespace: true,
         ..Default::default()
     });
     let host = std::process::id();

@@ -112,11 +112,8 @@ fn needs_fallback<'a, 'b>(
             })
 }
 
-pub const PRIVATE: &str = "Build isolation: private loopback only; private tmpfs /tmp (2 GiB) and /dev/shm (256 MiB); private devpts (64 PTYs); private account files; external networking unavailable.\n";
-pub const FALLBACK: &str = "Build isolation: deny-all fallback; loopback, private scratch and private PTYs unavailable. Local tests may fail because of this fence.\n";
-/// PID-enabled private mode includes the build-only procfs view.
-pub const PRIVATE_PIDNS: &str = "Build isolation: private loopback only; private tmpfs /tmp (2 GiB) and /dev/shm (256 MiB); private devpts (64 PTYs); private account files; private process IDs and /proc (this build's processes only); external networking unavailable.\n";
-pub const FALLBACK_PIDNS: &str = "Build isolation: deny-all fallback; loopback, private scratch and private PTYs unavailable; host process IDs remain visible and signalable. Local tests may fail because of this fence.\n";
+pub const PRIVATE: &str = "Build isolation: private loopback only; private tmpfs /tmp (2 GiB) and /dev/shm (256 MiB); private devpts (64 PTYs); private account files; private process IDs and /proc (this build's processes only); external networking unavailable.\n";
+pub const FALLBACK: &str = "Build isolation: deny-all fallback; loopback, private scratch and private PTYs unavailable; host process IDs remain visible and signalable. Local tests may fail because of this fence.\n";
 
 /// One regular file a private build must reach under a second name: `source`
 /// is attached read-only over `target` in the child's own mount namespace,
@@ -157,8 +154,8 @@ impl SameObjectBind {
 /// that cannot be attached exactly is a setup error; the fallback child has
 /// no namespace and sees no binding.
 /// `deny_inherited_fds` must also be installed by the confined spawn funnel.
-/// `pid_namespace` adds the private PID namespace as one more private step:
-/// its failure selects the same fresh-child fallback, never a partial view.
+/// The private PID namespace and procfs are required steps; their failure
+/// selects the same fresh-child fallback, never a partial view.
 pub fn confine<'a>(
     command: &mut Command,
     filesystems: [OwnedFd; 2],
@@ -166,11 +163,10 @@ pub fn confine<'a>(
     (scratch_access, private_scratch): (u64, &[PathBuf]),
     binds: Vec<SameObjectBind>,
     roots: impl Iterator<Item = &'a Path>,
-    pid_namespace: bool,
 ) -> io::Result<(Arc<AtomicBool>, Option<OwnedFd>)> {
     // The private creator channel exists before fork. No payload may inherit
     // its sender; the receiver requests kernel credentials before any send.
-    let (report, sender) = if pid_namespace {
+    let (report, sender) = {
         use std::os::fd::FromRawFd;
         let mut pair = [-1; 2];
         // SAFETY: valid output storage; immediately adopt both successful fds.
@@ -180,8 +176,8 @@ pub fn confine<'a>(
         let enabled = 1i32;
         check(unsafe { libc::setsockopt(receiver.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PASSCRED,
             (&enabled as *const i32).cast(), std::mem::size_of_val(&enabled) as libc::socklen_t) })?;
-        (Some(receiver), Some(sender))
-    } else { (None, None) };
+        (receiver, sender)
+    };
     let [filesystem, fallback_rules] = filesystems;
     let [deny, loopback] = network_filters;
     // Map to the same numeric identity so build tools do not suddenly run as
@@ -194,13 +190,9 @@ pub fn confine<'a>(
     // Kernel-owned addresses of this process's initial argv, captured before
     // fork. Only init clears its copy; the payload and harness retain theirs.
     // A denied or malformed stat selects fallback, never an unchecked pointer.
-    let argv = if pid_namespace {
-        std::fs::read_to_string("/proc/self/stat")
-            .ok()
-            .and_then(|stat| argv_range(&stat))
-    } else {
-        Some(0..0)
-    };
+    let argv = std::fs::read_to_string("/proc/self/stat")
+        .ok()
+        .and_then(|stat| argv_range(&stat));
     // Restore only the caller-owned run directories, never values discovered
     // in the child environment. All allocation and validation precede fork.
     let empty_dirs = empty_scratch_dirs(private_scratch);
@@ -271,20 +263,16 @@ pub fn confine<'a>(
                     })
                     .and_then(|()| binds.iter().try_for_each(bind_same_object))
                     .and_then(|()| {
-                        if pid_namespace {
-                            // Returns only in the payload (PID 2), or with an
-                            // error while this process is still the only one.
-                            private_pids(
-                                &deny,
-                                fallback_rules.as_raw_fd(),
-                                sender.as_ref().map_or(-1, AsRawFd::as_raw_fd),
-                                argv.as_ref()
-                                    .ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?,
-                            )?;
-                            private_proc(filesystem.as_raw_fd(), scratch_access)
-                        } else {
-                            Ok(())
-                        }
+                        // Returns only in the payload (PID 2), or with an
+                        // error while this process is still the only one.
+                        private_pids(
+                            &deny,
+                            fallback_rules.as_raw_fd(),
+                            sender.as_raw_fd(),
+                            argv.as_ref()
+                                .ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?,
+                        )?;
+                        private_proc(filesystem.as_raw_fd(), scratch_access)
                     })
                     .is_err()
             {
@@ -300,17 +288,12 @@ pub fn confine<'a>(
             } else {
                 fallback_rules.as_raw_fd()
             })?;
-            let message = match (private, pid_namespace) {
-                (true, true) => PRIVATE_PIDNS,
-                (true, false) => PRIVATE,
-                (false, true) => FALLBACK_PIDNS,
-                (false, false) => FALLBACK,
-            };
+            let message = if private { PRIVATE } else { FALLBACK };
             libc::write(2, message.as_ptr().cast(), message.len());
             Ok(())
         });
     }
-    Ok((fallback, report))
+    Ok((fallback, Some(report)))
 }
 
 const PROC_OPTIONS: &CStr = c"subset=pid";

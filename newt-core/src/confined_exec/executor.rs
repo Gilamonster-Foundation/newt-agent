@@ -142,7 +142,7 @@ impl ConstrainedExecutor {
         let cancel = CancelOnDrop(
             Arc::new(AtomicBool::new(false)),
             done_rx,
-            req.sandbox_policy().private_pid_namespace,
+            req.sandbox_policy().child_network == agent_bridle::ChildNetworkPolicy::PrivateBuild,
         );
         let flag = Arc::clone(&cancel.0);
         let result = tokio::task::spawn_blocking(move || {

@@ -359,13 +359,16 @@ record, content identity, or caller grant changes.
 
 Design: `docs/design/private-pid-namespace.md`.
 
-`SandboxPolicy::private_pid_namespace` is a staging switch, default false and
+The former `SandboxPolicy::private_pid_namespace` staging switch was default false and
 omitted from the serialized policy when false, so existing configuration and
-serialized policies are unchanged. `LandlockSandbox::apply_rules` passes it to
-fdguard's `build_isolation::confine`; it has no effect unless the child network
-policy is `PrivateBuild`, and none on other backends. No production caller sets
-it. The credentialed bootstrap below authenticates the namespace-local worker
-identity when opted in. The serialized mechanism tag stays `private-build`.
+serialized policies were unchanged. `LandlockSandbox::apply_rules` passed it to
+fdguard's `build_isolation::confine`; it affected only Linux `PrivateBuild`.
+The serialized mechanism tag stays `private-build`.
+
+Stage 9 removes the switch: Linux `PrivateBuild` always installs the PID
+namespace and private procfs or uses the deny-all fallback. Old serialized
+policies still parse; either legacy boolean is ignored and not emitted again.
+The credentialed bootstrap authenticates private Brush workers in production.
 
 `BuildIsolation` (`Private` or `DenyAllFallback`) is new on `ConfinedChild` and
 `SandboxedWorkerChild` as `build_isolation: Option<BuildIsolation>`. The spawn

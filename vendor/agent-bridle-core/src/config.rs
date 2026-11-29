@@ -164,8 +164,9 @@ pub enum ChildNetworkPolicy {
     /// caller that *requires* it must fail closed via `backends.require_landlock`.
     DenyDirect,
     /// Build-only isolation: private user/network/mount namespaces, loopback,
-    /// bounded private temporary filesystems and a private PTY instance. Any
-    /// setup failure retains the existing DenyDirect floor without adding host
+    /// bounded private temporary filesystems, a private PTY instance, and a
+    /// private PID namespace with build-only procfs. Any setup failure retains
+    /// the existing DenyDirect floor without adding host
     /// temporary write or terminal authority. Host terminals and non-AF_UNIX
     /// sockets on stdio refuse exec in both private and fallback modes.
     /// The legacy tag is readable; serialization names the broader mechanism
@@ -190,12 +191,6 @@ pub struct SandboxPolicy {
     /// this field existed keep parsing (they get `LandlockOnly`).
     #[serde(default)]
     pub child_network: ChildNetworkPolicy,
-    /// Staging switch: a `PrivateBuild` child also gets a private PID namespace
-    /// (`docs/design/private-pid-namespace.md`). Default-off and absent from
-    /// the serialized policy until worker authentication is namespace-aware;
-    /// inert under every other `child_network` and on every non-Linux backend.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub private_pid_namespace: bool,
     /// Windows AppContainer launcher provenance: optional absolute path to the
     /// trusted `agent-bridle-aclaunch.exe` helper. When unset, Windows uses only
     /// the helper shipped next to the current executable. Ambient `PATH` is never
@@ -334,7 +329,6 @@ impl Default for SandboxPolicy {
         Self {
             backends: BackendToggles::default(),
             child_network: ChildNetworkPolicy::default(),
-            private_pid_namespace: false,
             appcontainer_launcher_path: None,
             appcontainer_nul_device_ace: false,
             appcontainer_mount_manager_ace: false,
@@ -876,25 +870,20 @@ mod tests {
     }
 
     #[test]
-    fn private_pid_namespace_is_an_explicit_opt_in() {
-        let default = SandboxPolicy::default();
-        assert!(!default.private_pid_namespace);
-        let json = serde_json::to_value(&default).unwrap();
-        assert!(
-            json.get("private_pid_namespace").is_none(),
-            "default-off must not change the serialized policy"
-        );
-        let parsed: SandboxPolicy = serde_json::from_value(json).unwrap();
-        assert!(!parsed.private_pid_namespace, "absent means off");
-
+    fn legacy_pid_staging_switch_is_ignored() {
         let policy = SandboxPolicy {
-            private_pid_namespace: true,
+            child_network: ChildNetworkPolicy::PrivateBuild,
             ..SandboxPolicy::default()
         };
-        let json = serde_json::to_value(&policy).unwrap();
-        assert_eq!(json["private_pid_namespace"], true);
-        let policy: SandboxPolicy = serde_json::from_value(json).unwrap();
-        assert!(policy.private_pid_namespace);
+        let current = serde_json::to_value(&policy).unwrap();
+        assert!(current.get("private_pid_namespace").is_none());
+        for old in [true, false] {
+            let mut legacy = current.clone();
+            legacy["private_pid_namespace"] = old.into();
+            let parsed: SandboxPolicy = serde_json::from_value(legacy).unwrap();
+            assert_eq!(parsed, policy);
+            assert_eq!(serde_json::to_value(parsed).unwrap(), current);
+        }
     }
 
     #[test]

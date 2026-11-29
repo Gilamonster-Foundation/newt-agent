@@ -54,6 +54,26 @@ fn main() {
         return;
     }
     #[cfg(target_os = "linux")]
+    if std::env::args().any(|arg| arg == "--build-own-stat-probe") {
+        let pid = std::process::id();
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"));
+        let init = std::fs::read_to_string("/proc/1/comm");
+        match (stat, init) {
+            (Ok(stat), Ok(init)) => {
+                assert!(stat.starts_with(&format!("{pid} (")));
+                assert_eq!(init.trim(), "build-init");
+                println!("BUILD_OWN_STAT_PRIVATE pid={pid} init=build-init");
+            }
+            (Err(stat), Err(init)) => {
+                assert_eq!(stat.raw_os_error(), Some(libc::EACCES));
+                assert_eq!(init.raw_os_error(), Some(libc::EACCES));
+                println!("BUILD_OWN_STAT_DENIED pid={pid}");
+            }
+            (stat, init) => panic!("inconsistent proc view: {stat:?}, {init:?}"),
+        }
+        return;
+    }
+    #[cfg(target_os = "linux")]
     if std::env::args().any(|arg| arg == "--worker-result-channel-probe") {
         // SAFETY: getppid has no preconditions or memory effects.
         let parent = unsafe { libc::getppid() };
@@ -1153,6 +1173,11 @@ mod native {
                     "--build-identity-probe",
                     "BUILD_PRIVATE_IDENTITY_CONFIRMED",
                 ),
+                (
+                    "build_tests_production_own_stat",
+                    "--build-own-stat-probe",
+                    "BUILD_OWN_STAT_PRIVATE",
+                ),
             ] {
                 if selected(name) {
                     build_network_probe(&root, name, probe, marker).await;
@@ -1702,6 +1727,9 @@ mod native {
             ("--deny-build-devpts", "deny-all fallback"),
             ("--deny-build-identity", "deny-all fallback"),
             ("--deny-build-alias-bind", "deny-all fallback"),
+            ("--deny-build-pidns", "deny-all fallback"),
+            ("--deny-build-pidns-init", "deny-all fallback"),
+            ("--deny-build-proc", "deny-all fallback"),
         ] {
             if std::env::args().any(|arg| arg == switch) {
                 assert!(
@@ -1711,25 +1739,9 @@ mod native {
                 eprintln!("{name} ({route}): required {mode} measured");
             }
         }
-        if std::env::args().any(|arg| {
-            matches!(
-                arg.as_str(),
-                "--deny-build-pidns" | "--deny-build-pidns-init" | "--deny-build-proc"
-            )
-        }) {
-            let mode =
-                if route == "argv" || name == "build_tests_temporary_workspace_retains_fallback" {
-                    "deny-all fallback"
-                } else {
-                    "private loopback only"
-                };
-            assert!(diagnostic.contains(mode), "{name} ({route}): {diagnostic}");
-            eprintln!("{name} ({route}): required {mode} measured");
-        }
     }
 
-    // Retain the argv-only probe selector; production argv requests now select
-    // PID isolation themselves, while the shared Brush policy remains off.
+    // Allow isolating the argv probe when diagnosing a discrepancy.
     #[cfg(target_os = "linux")]
     fn argv_probes_only() -> bool {
         std::env::args().any(|arg| arg == "--test-private-pidns-argv")
@@ -1768,6 +1780,8 @@ mod native {
     /// The Git alias twin (`support/git_alias_bind.rs`) grounds the same-object
     /// binding; `--deny-build-alias-bind` fails its attach before the PID step,
     /// and the retried child must then report no binding at all.
+    /// The own-stat case grounds the private build policy (#3321) through the
+    /// production Brush pipeline, not just the fixed pre-bootstrap worker image.
     #[cfg(target_os = "linux")]
     async fn build_network_probe(root: &Path, name: &str, probe: &str, marker: &str) {
         use newt_core::confined_exec::build_tool_caveats;
@@ -1969,6 +1983,12 @@ mod native {
             "cargo build --lib --offline && '{}' {probe} --build-network-auto",
             executable.display()
         );
+        let own_stat = probe == "--build-own-stat-probe";
+        let source = if own_stat {
+            format!("{source} | grep BUILD_OWN_STAT_")
+        } else {
+            source
+        };
         let brush = if argv_probes_only() {
             None
         } else {
@@ -1998,6 +2018,12 @@ mod native {
                 .await,
             )
         };
+        if own_stat {
+            if let Some(output) = &brush {
+                eprintln!("production Brush pipeline: {output}");
+                assert!(!output.contains("build_exec"), "rewritten build: {output}");
+            }
+        }
         let stdout = String::from_utf8_lossy(&argv_stdout);
         let stderr = String::from_utf8_lossy(&argv_stderr);
         let routes = std::iter::once(("argv", stdout.as_ref(), stderr.as_ref())).chain(
@@ -2011,6 +2037,7 @@ mod native {
                 || output.contains("BUILD_SCRATCH_DENIED_FALLBACK")
                 || output.contains("BUILD_PTY_DENIED_FALLBACK")
                 || output.contains("BUILD_IDENTITY_DENIED_FALLBACK")
+                || (own_stat && output.contains("BUILD_OWN_STAT_DENIED"))
                 || unbound;
             assert!(
                 output.contains(marker)
@@ -2018,6 +2045,7 @@ mod native {
                         || !scratch_canaries.is_empty()
                         || host_pty.is_some()
                         || name == "build_tests_private_identity_isolated"
+                        || own_stat
                         || unbound)
                         && fallback),
                 "{name} ({route}): {output}\n{diagnostic}"
@@ -2029,6 +2057,11 @@ mod native {
             assert_build_mode(diagnostic, name, route);
             if fallback {
                 assert!(diagnostic.contains("deny-all fallback"), "{diagnostic}");
+            } else if own_stat {
+                assert!(
+                    diagnostic.contains("private process IDs and /proc"),
+                    "{diagnostic}"
+                );
             } else if name == "build_tests_loopback_roundtrip" {
                 assert!(diagnostic.contains("private loopback only"), "{diagnostic}");
             }
@@ -2083,7 +2116,6 @@ mod native {
             for terminal_stdio in [None, Some(0), Some(1), Some(2)] {
                 let policy = agent_bridle::SandboxPolicy {
                     child_network: agent_bridle::ChildNetworkPolicy::PrivateBuild,
-                    private_pid_namespace: true,
                     landlock_abi_floor: if terminal_stdio.is_some() { 3 } else { 5 },
                     ..Default::default()
                 };
@@ -2207,104 +2239,92 @@ mod native {
         )
         .into_iter()
         .collect();
-        for private_pid_namespace in [false, true] {
-            let main = root.join(format!("pid-broker-main-{private_pid_namespace}"));
-            let workspace = root.join(format!("pid-broker-worktree-{private_pid_namespace}"));
-            std::fs::create_dir(&main).unwrap();
-            let git = |cwd: &Path, args: &[&str]| {
-                let output = newt_core::git_hardening::hardened_git(cwd, args)
-                    .unwrap()
-                    .envs(&env)
-                    .output()
-                    .unwrap();
-                assert!(
-                    output.status.success(),
-                    "git {args:?}: {}",
-                    String::from_utf8_lossy(&output.stderr)
-                );
-                String::from_utf8(output.stdout).unwrap().trim().to_owned()
-            };
-            git(&main, &["init", "-q"]);
-            git(&main, &["commit", "-q", "--allow-empty", "-m", "seed"]);
-            git(
-                &main,
-                &[
-                    "worktree",
-                    "add",
-                    "-q",
-                    workspace.to_str().unwrap(),
-                    "-b",
-                    "pid-broker-task",
-                ],
-            );
-            let own = newt_core::git_hardening::own_gitdir_grants(&workspace);
-            // Match the production detached-commit boundary: the worker may
-            // write its admin directory and objects, never the branch refs.
-            git(&workspace, &["checkout", "-q", "--detach"]);
-            let old = git(&workspace, &["rev-parse", "HEAD"]);
-            let caveats = agent_bridle::Caveats {
-                fs_read: Scope::only(
-                    std::iter::once(workspace.to_string_lossy().into_owned()).chain(own.read),
-                ),
-                fs_write: Scope::only(
-                    std::iter::once(workspace.to_string_lossy().into_owned()).chain(own.write),
-                ),
-                exec: Scope::only(["git".to_owned()]),
-                net: Scope::none(),
-                ..Default::default()
-            };
-            let brush = agent_bridle::BrushShellTool::new()
-                .with_sandbox_policy(Arc::new(agent_bridle::SandboxPolicy {
-                    child_network: agent_bridle::ChildNetworkPolicy::PrivateBuild,
-                    private_pid_namespace,
-                    ..Default::default()
-                }))
-                .with_command_broker(newt_core::NativeGitBroker::new(Arc::new(Policy)).unwrap());
-            let cx = agent_bridle::Gate::new(0)
-                .authorize(&brush, &caveats)
+        let main = root.join("pid-broker-main");
+        let workspace = root.join("pid-broker-worktree");
+        std::fs::create_dir(&main).unwrap();
+        let git = |cwd: &Path, args: &[&str]| {
+            let output = newt_core::git_hardening::hardened_git(cwd, args)
+                .unwrap()
+                .envs(&env)
+                .output()
                 .unwrap();
-            let output = brush.invoke(serde_json::json!({
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        git(&main, &["init", "-q"]);
+        git(&main, &["commit", "-q", "--allow-empty", "-m", "seed"]);
+        git(
+            &main,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                workspace.to_str().unwrap(),
+                "-b",
+                "pid-broker-task",
+            ],
+        );
+        let own = newt_core::git_hardening::own_gitdir_grants(&workspace);
+        // Match the production detached-commit boundary: the worker may
+        // write its admin directory and objects, never the branch refs.
+        git(&workspace, &["checkout", "-q", "--detach"]);
+        let old = git(&workspace, &["rev-parse", "HEAD"]);
+        let caveats = agent_bridle::Caveats {
+            fs_read: Scope::only(
+                std::iter::once(workspace.to_string_lossy().into_owned()).chain(own.read),
+            ),
+            fs_write: Scope::only(
+                std::iter::once(workspace.to_string_lossy().into_owned()).chain(own.write),
+            ),
+            exec: Scope::only(["git".to_owned()]),
+            net: Scope::none(),
+            ..Default::default()
+        };
+        let brush = agent_bridle::BrushShellTool::new()
+            .with_sandbox_policy(Arc::new(agent_bridle::SandboxPolicy {
+                child_network: agent_bridle::ChildNetworkPolicy::PrivateBuild,
+                ..Default::default()
+            }))
+            .with_command_broker(newt_core::NativeGitBroker::new(Arc::new(Policy)).unwrap());
+        let cx = agent_bridle::Gate::new(0)
+            .authorize(&brush, &caveats)
+            .unwrap();
+        let output = brush.invoke(serde_json::json!({
                 "cmd": "printf '%s' \"$$\" > broker-worker-pid; git commit -q --allow-empty -m 'namespace broker fixture'",
                 "cwd": workspace,
                 "env": env,
             }), &cx).await.unwrap();
-            assert_eq!(
-                output["exit_code"], 0,
-                "private_pid_namespace={private_pid_namespace}: {output}"
-            );
-            let pid: u32 = std::fs::read_to_string(workspace.join("broker-worker-pid"))
-                .unwrap()
-                .parse()
-                .unwrap();
-            if private_pid_namespace && std::env::args().any(|arg| arg.starts_with("--deny-build-"))
-            {
-                assert_ne!(pid, 2, "forced failure must use flat fallback");
-            } else if private_pid_namespace
-                && std::env::args().any(|arg| arg == "--require-build-netns")
-            {
-                assert_eq!(pid, 2, "required private broker must not fall back");
-            } else if !private_pid_namespace {
-                assert_ne!(pid, 2, "the staging switch is off");
-            }
-            assert_ne!(git(&workspace, &["rev-parse", "HEAD"]), old);
-            assert!(git(&workspace, &["log", "-1", "--format=%B"]).contains(TRAILER));
-            assert_eq!(
-                git(&main, &["rev-parse", "refs/heads/pid-broker-task"]),
-                old,
-                "the fixture must not publish the detached commit to a protected ref"
-            );
-            eprintln!("BUILD_PIDNS_BROKER_CONFIRMED private_pid_namespace={private_pid_namespace} worker_pid={pid}");
+        assert_eq!(output["exit_code"], 0, "{output}");
+        let pid: u32 = std::fs::read_to_string(workspace.join("broker-worker-pid"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        if std::env::args().any(|arg| arg.starts_with("--deny-build-")) {
+            assert_ne!(pid, 2, "forced failure must use flat fallback");
+        } else if std::env::args().any(|arg| arg == "--require-build-netns") {
+            assert_eq!(pid, 2, "required private broker must not fall back");
         }
+        assert_ne!(git(&workspace, &["rev-parse", "HEAD"]), old);
+        assert!(git(&workspace, &["log", "-1", "--format=%B"]).contains(TRAILER));
+        assert_eq!(
+            git(&main, &["rev-parse", "refs/heads/pid-broker-task"]),
+            old,
+            "the fixture must not publish the detached commit to a protected ref"
+        );
+        eprintln!("BUILD_PIDNS_BROKER_CONFIRMED worker_pid={pid}");
         match previous_tmp {
             Some(value) => std::env::set_var("TMPDIR", value),
             None => std::env::remove_var("TMPDIR"),
         }
-        eprintln!("test build_tests_private_pid_broker ... ok (staged and flat)");
+        eprintln!("test build_tests_private_pid_broker ... ok");
     }
 
     /// Grounds fdguard's mocked relay decision and `clone_args` layout, and
-    /// core's mocked fallback-flag mode, in real processes on both spawn funnels
-    /// with the staging switch on (`docs/design/private-pid-namespace.md`).
+    /// core's mocked fallback-flag mode, in real processes on both spawn funnels.
     /// Also grounds the production argv request policy through ConstrainedExecutor.
     /// Grounds the injected creator-report predicates and bounded teardown:
     /// live/reaped handles, exact status, adopted zombies and detached children.
@@ -2324,7 +2344,7 @@ mod native {
 
         let name = "build_tests_private_pid_namespace";
         // Like the other private-mode probes, use an uncovered scratch root:
-        // main's covered-input decision must remain in force with PID staging on.
+        // the covered-input decision must remain in force for private builds.
         let previous_scratch = std::env::var_os("NEWT_BUILD_SCRATCH_DIR");
         std::env::set_var("NEWT_BUILD_SCRATCH_DIR", root.join("private-pid-scratch"));
         let (workspace, _) = project(root, name);
@@ -2338,7 +2358,6 @@ mod native {
             .unwrap();
         let policy = std::sync::Arc::new(agent_bridle::SandboxPolicy {
             child_network: agent_bridle::ChildNetworkPolicy::PrivateBuild,
-            private_pid_namespace: true,
             ..Default::default()
         });
         let switch = |switch: &str| std::env::args().any(|arg| arg == switch);
@@ -3003,8 +3022,6 @@ mod native {
         let private = brush.contains("Build isolation: private loopback only");
         let fallback = brush.contains("Build isolation: deny-all fallback");
         assert!(private || fallback, "missing build mode: {brush}");
-        // PID-only denials leave the production worker's default-off PID
-        // policy unchanged; use the shared per-switch mode expectations.
         assert_build_mode(&brush, "worker_result_channel_is_not_reopenable", "Brush");
         let mode = if private {
             "private loopback only"

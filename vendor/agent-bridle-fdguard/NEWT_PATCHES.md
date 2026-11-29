@@ -297,3 +297,10 @@ Pure tests cover options, the read-only access mask, and argv-range parsing;
 `brush_build_pipeline`'s `--build-proc-probe` grounds them through both fixed
 spawn funnels, including `--deny-build-proc` at mount flags 15. The worker test
 image probes before its separately staged control authentication.
+
+## One private build mode (#3321, stage 9)
+
+`build_isolation::confine` no longer accepts a PID toggle. Private builds on
+both routes require the existing PID and procfs setup; failure still retries
+in a fresh deny-all child. There is one diagnostic per outcome. No new
+post-fork operation is introduced.
