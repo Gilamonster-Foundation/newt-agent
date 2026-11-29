@@ -1,5 +1,8 @@
 +++
 role = "shepherd-coder"
+
+[caveats]
+net = "none"
 +++
 
 # Coder

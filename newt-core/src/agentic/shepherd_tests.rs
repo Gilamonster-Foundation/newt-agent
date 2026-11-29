@@ -631,6 +631,80 @@ async fn a_change_that_was_sent_back_is_not_judged_again_until_it_changes() {
     }
 }
 
+/// A command's output, a reviewer's reply and the command line itself reach
+/// a durable record, the next coder and `main`. Credential-shaped text is
+/// replaced where it enters, by the pass every other store uses, and one
+/// reply cannot make a record as long as it likes.
+#[tokio::test]
+async fn a_trial_holds_no_credential_shaped_text_and_no_unbounded_reply() {
+    let roster = roster();
+    let mut host = FakeHost::new(&roster);
+    host.exits = vec![1, 0];
+    host.reviewer = vec![Box::leak(
+        format!(
+            "The fixture logs password=hunter2hunter2.\n{}\nVERDICT: continue",
+            "more. ".repeat(4_000)
+        )
+        .into_boxed_str(),
+    )];
+    let (runner, host) = runner(host, &roster);
+    let command = "password=hunter2hunter2 cargo test";
+    let mut plan = plan_from_steps(None, &steps(1, Some(command)));
+
+    run_plan(&mut plan, &Caveats::top(), &runner).await;
+
+    let (lines, _) = runner.trials();
+    assert_eq!(lines.len(), 3, "a failed command, then two reviews");
+    let written: String = lines
+        .iter()
+        .map(|line| line.render_line().unwrap())
+        .collect();
+    assert!(!written.contains("hunter2"), "{written}");
+    assert!(written.contains("[REDACTED]"));
+    for line in &lines {
+        assert!(line.node.payload.verdict.reasons.chars().count() <= REASONS_CAP);
+    }
+    let state = host.state.lock().unwrap();
+    assert!(
+        state.calls.contains(&format!("check {command}")),
+        "the command that ran is the one that was written: {:?}",
+        state.calls
+    );
+    // What the next coder is told about the attempt before it is redacted
+    // too. (Its brief also lists the command to be run, as written.)
+    let carried = &state.seats[1].2;
+    let about_before = carried
+        .split_once("The previous attempt was not accepted.")
+        .expect("a second coder is told about the first")
+        .1;
+    assert!(about_before.contains("[REDACTED]"), "{about_before}");
+    assert!(!about_before.contains("hunter2"), "{about_before}");
+}
+
+/// A failing command's verdict is at the end of its output, and the next
+/// coder is handed that end whole, whatever the command line's length.
+#[tokio::test]
+async fn the_next_coder_is_handed_the_end_of_a_failed_commands_output() {
+    let roster = roster();
+    let mut host = FakeHost::new(&roster);
+    host.exits = vec![1];
+    let (runner, host) = runner(host, &roster);
+    let command = format!("cargo test -- {}", "--skip slow ".repeat(200));
+    let mut plan = plan_from_steps(None, &steps(1, Some(&command)));
+
+    run_plan(&mut plan, &Caveats::top(), &runner).await;
+
+    let carried = host.state.lock().unwrap().seats[1].2.clone();
+    let about_before = carried
+        .split_once("The previous attempt was not accepted.")
+        .expect("a second coder is told about the first")
+        .1;
+    assert!(
+        about_before.contains("cannot find function"),
+        "{about_before}"
+    );
+}
+
 #[tokio::test]
 async fn a_command_that_changes_the_workspace_is_named_as_the_cause() {
     let roster = roster();
@@ -927,9 +1001,20 @@ fn approved_steps_lower_into_a_sequential_plan_at_session_authority() {
 }
 
 #[test]
-fn the_bundled_roles_parse_and_the_reviewer_is_clamped_in_its_own_file() {
+fn the_bundled_roles_parse_and_each_is_clamped_in_its_own_file() {
     let roles = Roles::bundled();
     assert!(roles.coder.prompt.contains("Do not commit"));
+    // Neither shipped role holds network, whatever the session holds: a
+    // member works unattended, with no gate to ask at. It is each role
+    // file's own line, so an operator who wants otherwise writes their own.
+    let session = Caveats::top();
+    let coder = seat_caveats(&session, &roles.coder, false);
+    assert_eq!(coder.net, Scope::none());
+    assert_eq!(coder.fs_write, Scope::All, "and the coder still writes");
+    assert_eq!(
+        seat_caveats(&session, &roles.reviewer, true).net,
+        Scope::none()
+    );
     let clamp = roles.reviewer.caveats.unwrap().to_caveats();
     assert!(!clamp.permits_fs_write("/ws/src/lib.rs"));
     assert!(roles.reviewer.prompt.contains("VERDICT: complete"));

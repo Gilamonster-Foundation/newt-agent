@@ -47,6 +47,16 @@ pub const RETURN_CAP: usize = 1_200;
 pub const REVIEW_DIFF_CAP: usize = 24_000;
 /// Upper bound, in characters, of failed-check output carried to the next coder.
 const CHECK_TAIL_CAP: usize = 1_500;
+/// Upper bound, in characters, of a command as a verdict's reasons quote it.
+const COMMAND_CAP: usize = 200;
+/// Upper bound, in characters, of what the next coder is handed about the
+/// attempt before it: a failed command's whole kept tail, with the line
+/// that names the command.
+const CARRY_CAP: usize = CHECK_TAIL_CAP + COMMAND_CAP + 100;
+/// Upper bound, in characters, of the reasons a verdict keeps. More than a
+/// coder or `main` is ever handed, and a bound on what one reviewer's reply
+/// can add to a durable record.
+pub const REASONS_CAP: usize = 4_000;
 
 pub use crate::config::{AtApproval, ShepherdSetting};
 
@@ -292,10 +302,15 @@ pub struct Verdict {
 }
 
 impl Verdict {
+    /// The one place a verdict's words are set. They are a command's output, a
+    /// model's reply, a dying member's last lines or a git error, and they go
+    /// to a durable record, to the next coder and to `main`: so credential
+    /// shapes are replaced here, by the pass every other store uses, and the
+    /// text is bounded.
     fn new(kind: VerdictKind, reasons: impl Into<String>) -> Self {
         Self {
             kind,
-            reasons: reasons.into(),
+            reasons: clip(&crate::redact::redact_secrets(&reasons.into()), REASONS_CAP),
         }
     }
 }
@@ -527,7 +542,8 @@ pub trait MemberHost: Send + Sync {
 pub struct Check {
     pub command: String,
     pub exit: Option<i32>,
-    /// Identity of the command's output; the text is not kept on the record.
+    /// Identity of what the host kept of the command's output (its tail, when
+    /// the host bounds it); the text is not kept on the record.
     pub output: RawContentId,
 }
 
@@ -693,16 +709,15 @@ pub fn trials_path() -> Option<std::path::PathBuf> {
 }
 
 /// Append a run's trials to the durable chain at `path`, extending whatever
-/// is already there, and advance its stored head.
+/// is already there, and advance its stored head. The file is one per
+/// operator and every session writes to it, so the batch is appended under
+/// the file's lock ([`extend`](crate::event_journal::extend)).
 ///
 /// # Errors
-/// The first trial that could not be appended; earlier ones stay written.
+/// The lock could not be taken, or a trial could not be appended; earlier
+/// ones stay written.
 pub fn persist(lines: &[JournalLine<Trial>], path: &std::path::Path) -> anyhow::Result<()> {
-    let mut journal = crate::event_journal::resume(path);
-    for line in lines {
-        crate::event_journal::append_to(&mut journal, path, line.node.payload.clone())?;
-    }
-    Ok(())
+    crate::event_journal::extend(path, lines.iter().map(|line| line.node.payload.clone()))
 }
 
 impl TrialLog {
@@ -760,7 +775,8 @@ pub struct Roles {
 }
 
 impl Roles {
-    /// The profiles shipped in `personas/`.
+    /// The profiles shipped with this crate, beside this module. Inside the
+    /// crate, because the crate is packaged and built without its workspace.
     ///
     /// # Panics
     /// Never in a released build: the bundled files are parsed by a test.
@@ -768,8 +784,8 @@ impl Roles {
     pub fn bundled() -> Self {
         let parse = |text| RoleProfile::parse(text).expect("bundled shepherd role parses");
         Self {
-            coder: parse(include_str!("../../../personas/shepherd-coder.md")),
-            reviewer: parse(include_str!("../../../personas/shepherd-reviewer.md")),
+            coder: parse(include_str!("shepherd/shepherd-coder.md")),
+            reviewer: parse(include_str!("shepherd/shepherd-reviewer.md")),
         }
     }
 
@@ -1246,20 +1262,23 @@ impl ShepherdRunner {
             // failed, or it was ended) says nothing about the change.
             if run.exit.is_none() && unjudged.is_none() {
                 unjudged = Some(format!(
-                    "`{command}` could not be run to an exit code, so the change was not judged: {}",
+                    "`{}` could not be run to an exit code, so the change was not judged: {}",
+                    clip(command, COMMAND_CAP),
                     tail(&run.output, CHECK_TAIL_CAP).trim()
                 ));
             }
             if run.exit != Some(0) && failed.is_none() {
                 failed = Some(format!(
-                    "`{command}` exited {}:\n{}",
+                    "`{}` exited {}:\n{}",
+                    clip(command, COMMAND_CAP),
                     run.exit
                         .map_or("without a code".to_string(), |c| c.to_string()),
                     tail(&run.output, CHECK_TAIL_CAP)
                 ));
             }
             checks.push(Check {
-                command: command.clone(),
+                // As `DenialRecord` keeps a command: what ran, redacted.
+                command: crate::redact::redact_secrets(command),
                 exit: run.exit,
                 output: RawContentId::from_content(run.output.as_bytes()),
             });
@@ -1610,7 +1629,7 @@ fn coder_brief(step: &Step<'_>, commands: &[String], carry: Option<&str>) -> Str
         brief.push_str(&format!(
             "\nThe previous attempt was not accepted. Its changes are still in this \
              worktree; fix them and do not start over.\n{}\n",
-            clip(reasons.trim(), CHECK_TAIL_CAP)
+            clip(reasons.trim(), CARRY_CAP)
         ));
     }
     brief
@@ -1690,8 +1709,11 @@ fn clip(text: &str, cap: usize) -> String {
     out
 }
 
-/// The last `cap` characters of `text`: a failing command's verdict is at the end.
+/// The last `cap` characters of `text`: a failing command's verdict is at the
+/// end. Redacted before it is cut, so a credential the cut would split does
+/// not survive as a tail without the prefix that marks it.
 fn tail(text: &str, cap: usize) -> String {
+    let text = crate::redact::redact_secrets(text);
     let count = text.chars().count();
     text.chars().skip(count.saturating_sub(cap)).collect()
 }

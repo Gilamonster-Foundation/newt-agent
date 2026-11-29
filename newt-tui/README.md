@@ -62,9 +62,19 @@ reviewer sub-agent while the planner stays read-only; with `ask`, the default,
 the approval question offers that as an answer and a blank answer is still the
 plain yes. A step may carry a `verify` command; the
 commands are shown before the question, and your yes lets the harness run them
-confined. A step that lands writes where it landed under that step in the plan;
-the planner is given a turn only when a step is blocked, and a plan it submits
-then asks for approval again.
+on the build lane your own builds use, without network. A step that lands
+writes where it landed under that step in the plan; the planner is given a turn
+only when a step is blocked, and a plan it submits then asks for approval
+again. A run you approve after one stopped continues it from the last commit
+that run landed.
+
+A step lands the exact tree that was judged: the repository's formatters run
+first, the acceptance commands and the reviewer see the result, and that tree
+is what is committed. A reviewer approves only with a closing line that says
+`VERDICT: complete` and nothing else; anything less clear stops the step and
+goes to the planner with the reviewer's words. Neither shipped role holds
+network. To give a seat network, or any other clamp, put your own
+`shepherd-coder.md` or `shepherd-reviewer.md` in your personas directory.
 
 Each seat runs on the session's backend and model unless you name its own:
 `/settings shepherd-reviewer model=<id>` puts the reviewer on another model of

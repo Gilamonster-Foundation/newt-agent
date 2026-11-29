@@ -292,15 +292,10 @@ impl ExecRequest {
                 .find(|(key, _)| key == "PATH")
                 .map(|(_, value)| value.as_str())
                 .unwrap_or("");
-            let mut paths: Vec<PathBuf> = evidence
-                .iter()
-                .map(|entry| PathBuf::from(&entry.bin))
-                .collect();
-            for path in std::env::split_paths(old) {
-                if !paths.contains(&path) {
-                    paths.push(path);
-                }
-            }
+            let paths = bins_first(
+                evidence.iter().map(|entry| PathBuf::from(&entry.bin)),
+                std::env::split_paths(old),
+            );
             let path =
                 std::env::join_paths(paths).map_err(|e| ExecRefused::Authorize(e.to_string()))?;
             self.env.retain(|(key, _)| key != "PATH");
@@ -1087,6 +1082,20 @@ fn toolchain_request(
             request = request.env(name, path);
         }
     }
+    #[cfg(target_os = "macos")]
+    if let Some(sdk) = selected_macos_sdk() {
+        request = request.env("SDKROOT", sdk);
+    }
+    if let Ok(path) = std::env::join_paths(build_base_path()) {
+        request = request.env("PATH", path.to_string_lossy());
+    }
+    request.with_build_git_reads(workspace)
+}
+
+/// The directories a build's `PATH` starts from, before any admitted
+/// toolchain is put ahead of them ([`bins_first`]): Xcode's own compiler
+/// directories on macOS, then the operator's `PATH`.
+pub(crate) fn build_base_path() -> Vec<PathBuf> {
     let mut paths = Vec::new();
     #[cfg(target_os = "macos")]
     if let Some(developer) = selected_developer_directory() {
@@ -1094,17 +1103,28 @@ fn toolchain_request(
         // actual compiler, which needs no per-user xcrun cache/frameworks.
         paths.push(PathBuf::from(developer).join("Toolchains/XcodeDefault.xctoolchain/usr/bin"));
         paths.push(PathBuf::from(developer).join("usr/bin"));
-        if let Some(sdk) = selected_macos_sdk() {
-            request = request.env("SDKROOT", sdk);
-        }
     }
     if let Some(path) = std::env::var_os("PATH") {
         paths.extend(std::env::split_paths(&path));
     }
-    if let Ok(path) = std::env::join_paths(paths) {
-        request = request.env("PATH", path.to_string_lossy());
+    paths
+}
+
+/// `bins` ahead of `rest`, with no directory of `rest` repeated: where an
+/// admitted toolchain's `bin` goes on a build's `PATH`. One function, so
+/// what a build searches and what `newt toolchain check` says a build will
+/// find cannot differ. Pure.
+pub(crate) fn bins_first(
+    bins: impl IntoIterator<Item = PathBuf>,
+    rest: impl IntoIterator<Item = PathBuf>,
+) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = bins.into_iter().collect();
+    for path in rest {
+        if !paths.contains(&path) {
+            paths.push(path);
+        }
     }
-    request.with_build_git_reads(workspace)
+    paths
 }
 
 fn operator_tool_home(name: &str, default: &str) -> Option<String> {

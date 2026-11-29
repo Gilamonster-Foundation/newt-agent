@@ -696,7 +696,7 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
             .with_context(|| format!("reading --member-caveats {}", path.display()))?;
         let handed: Caveats = serde_json::from_str(&text)
             .with_context(|| format!("parsing --member-caveats {}", path.display()))?;
-        dc.caveats = member_caveats(&dc.caveats, &handed);
+        dc.caveats = member_caveats(&dc.caveats, &handed, &resolve_headless_grant);
     }
     let launch = smart_launch(&args.launch, smart_enabled, args.hermetic_explicit);
     anyhow::ensure!(
@@ -1392,7 +1392,7 @@ fn calibrate_headless_filesystem(baseline: &mut Caveats, build: &Caveats, smart:
         (&mut baseline.fs_read, &build.fs_read),
         (&mut baseline.fs_write, &build.fs_write),
     ] {
-        let covered = headless_fs_intersection(scope, requested);
+        let covered = headless_fs_intersection(scope, requested, &resolve_headless_grant);
         if smart {
             *scope = covered;
         } else if let (Scope::Only(roots), Scope::Only(covered)) = (scope, covered) {
@@ -1435,15 +1435,24 @@ fn lifeline(
 /// `/repo/.scratch/worktrees/w` name different strings for nested places;
 /// the lattice's exact-set meet of those is empty, which would leave every
 /// member of a fenced session unable to write its own worktree.
-fn member_caveats(lane: &Caveats, handed: &Caveats) -> Caveats {
+fn member_caveats(lane: &Caveats, handed: &Caveats, resolve: ResolveGrant<'_>) -> Caveats {
     Caveats {
-        fs_read: headless_fs_intersection(&lane.fs_read, &handed.fs_read),
-        fs_write: headless_fs_intersection(&lane.fs_write, &handed.fs_write),
+        fs_read: headless_fs_intersection(&lane.fs_read, &handed.fs_read, resolve),
+        fs_write: headless_fs_intersection(&lane.fs_write, &handed.fs_write, resolve),
         ..lane.meet(handed)
     }
 }
 
-fn headless_fs_intersection(left: &Scope<String>, right: &Scope<String>) -> Scope<String> {
+/// A grant's physical path, or `None` when it names nothing that can be
+/// granted. Production passes [`resolve_headless_grant`], which asks the
+/// filesystem; a unit test passes a function of the text alone.
+type ResolveGrant<'a> = &'a dyn Fn(&str) -> Option<String>;
+
+fn headless_fs_intersection(
+    left: &Scope<String>,
+    right: &Scope<String>,
+    resolve: ResolveGrant<'_>,
+) -> Scope<String> {
     use newt_policy::caveats::permits_path;
     let (Scope::Only(left), Scope::Only(right)) = (left, right) else {
         return if matches!(left, Scope::All) {
@@ -1454,17 +1463,11 @@ fn headless_fs_intersection(left: &Scope<String>, right: &Scope<String>) -> Scop
     };
     let mut covered = std::collections::BTreeSet::new();
     for (candidates, allowed) in [(left, right), (right, left)] {
-        let physical = Scope::only(
-            allowed
-                .iter()
-                .filter_map(|path| resolve_headless_grant(path)),
-        );
+        let physical = Scope::only(allowed.iter().filter_map(|path| resolve(path)));
         covered.extend(
             candidates
                 .iter()
-                .filter(|path| {
-                    resolve_headless_grant(path).is_some_and(|path| permits_path(&physical, &path))
-                })
+                .filter(|path| resolve(path).is_some_and(|path| permits_path(&physical, &path)))
                 .cloned(),
         );
     }
@@ -2696,7 +2699,10 @@ mod tests {
             ..Caveats::top()
         };
 
-        let coder = member_caveats(&lane, &fenced_session);
+        // Each grant is its own physical path: the meet is what is under
+        // test, and the real resolver would ask this machine's filesystem.
+        let as_written = |path: &str| Some(path.to_string());
+        let coder = member_caveats(&lane, &fenced_session, &as_written);
         assert!(permits_path(
             &coder.fs_write,
             &at("repo-3370/.scratch/worktrees/w1/src/lib.rs")
@@ -2717,11 +2723,12 @@ mod tests {
                 fs_write: Scope::none(),
                 ..fenced_session.clone()
             },
+            &as_written,
         );
         assert_eq!(reviewer.fs_write, Scope::none());
 
         // An unfenced session hands the lane through unchanged.
-        assert_eq!(member_caveats(&lane, &Caveats::top()), lane);
+        assert_eq!(member_caveats(&lane, &Caveats::top(), &as_written), lane);
     }
 
     #[test]
