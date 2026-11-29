@@ -4,8 +4,9 @@
 //! host reads its stderr one line at a time. Two kinds of line report on it.
 //! One is written as each tool call starts ([`MEMBER_ACTIVITY_PREFIX`]).
 //! Between tool calls a [`MemberProgress`] is written a few times a second
-//! at most: a request waiting on the model, the reply arriving, a command's
-//! output. Without them a model writing for minutes looked like a hung one.
+//! at most: a request waiting on the model, the reply or a tool call
+//! arriving, a command's output. Without them a model writing for minutes
+//! looked like a hung one.
 //!
 //! The turn never waits on its host. Every producer here records and
 //! returns: a tool start is queued for the one thread that writes these
@@ -18,7 +19,7 @@ use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use newt_core::agentic::live_progress::{decode_text, LiveProgress};
+use newt_core::agentic::live_progress::{decode_text, LiveProgress, Part};
 use newt_core::agentic::shepherd::{MemberPhase, MemberProgress, MEMBER_ACTIVITY_PREFIX};
 use newt_core::agentic::{LiveHooks, LiveToolOutput, ToolOutputStream};
 
@@ -51,8 +52,9 @@ struct State {
     /// is not shown over the newer.
     newest: u64,
     /// The running command's output cut inside a character, kept for the
-    /// rest of the character.
-    carry: Vec<u8>,
+    /// rest of the character: one for its stdout, one for its stderr, whose
+    /// chunks can arrive between the two halves.
+    carry: [Vec<u8>; 2],
 }
 
 impl State {
@@ -143,22 +145,24 @@ impl LiveProgress for Report {
         self.state().set(MemberPhase::Waiting);
     }
 
-    fn received(&self, reasoning: bool, text: &str) {
-        let mut state = self.state();
+    fn received(&self, part: Part, text: &str) {
         if text.is_empty() {
-            // Heard from, with nothing to show: half of a line, a tool call
-            // being written, a keep-alive. What the member is doing has not
-            // changed, and what it was writing stays on screen.
-            state.unsent = true;
-            return;
+            return self.heard();
         }
-        state.set(if reasoning {
-            MemberPhase::Thinking
-        } else {
-            MemberPhase::Writing
+        let mut state = self.state();
+        state.set(match part {
+            Part::Reasoning => MemberPhase::Thinking,
+            Part::Reply => MemberPhase::Writing,
+            Part::Call => MemberPhase::Calling,
         });
         state.chars += text.chars().count() as u64;
         state.push(text);
+    }
+
+    fn heard(&self) {
+        // Heard from, with nothing to show. What the member is doing has not
+        // changed, and what it was writing stays on screen.
+        self.state().unsent = true;
     }
 }
 
@@ -168,17 +172,19 @@ impl LiveToolOutput for Report {
         if generation >= state.newest {
             state.newest = generation;
             state.command = Some(generation);
-            state.carry.clear();
+            state.carry = Default::default();
         }
     }
 
-    fn write(&self, generation: u64, _stream: ToolOutputStream, chunk: &[u8]) {
+    fn write(&self, generation: u64, stream: ToolOutputStream, chunk: &[u8]) {
         let mut state = self.state();
         if state.command == Some(generation) {
             state.set(MemberPhase::Output);
-            let mut carry = std::mem::take(&mut state.carry);
-            let text = decode_text(&mut carry, chunk);
-            state.carry = carry;
+            let carry = match stream {
+                ToolOutputStream::Stdout => 0,
+                ToolOutputStream::Stderr => 1,
+            };
+            let text = decode_text(&mut state.carry[carry], chunk);
             state.push(&text);
         }
     }
@@ -269,8 +275,9 @@ mod tests {
     fn a_chunk_that_shows_nothing_leaves_the_phase_and_the_crawl() {
         let lines = written(|report| {
             report.requested();
-            report.received(true, "I need to read lib.rs");
-            report.received(false, "");
+            report.received(Part::Reasoning, "I need to read lib.rs");
+            report.heard();
+            report.received(Part::Reply, "");
         });
         let progress = MemberProgress::parse(&lines[0]).unwrap();
         assert_eq!(progress.phase, MemberPhase::Thinking);
@@ -278,7 +285,7 @@ mod tests {
 
         let waiting = written(|report| {
             report.requested();
-            report.received(false, "");
+            report.heard();
         });
         let progress = MemberProgress::parse(&waiting[0]).unwrap();
         assert_eq!(
@@ -292,10 +299,26 @@ mod tests {
     fn a_tool_start_is_its_own_line_and_ends_what_was_arriving() {
         let lines = written(|report| {
             report.requested();
-            report.received(false, "I will read it");
+            report.received(Part::Reply, "I will read it");
             report.tool_started("read_file");
         });
         assert_eq!(lines, ["newt-activity: read_file"]);
+    }
+
+    /// A tool call the model is writing is its own phase, counted with the
+    /// rest of what the model sent and shown as it is written.
+    #[test]
+    fn a_tool_call_being_written_is_reported_as_one() {
+        let lines = written(|report| {
+            report.requested();
+            report.received(Part::Reply, "Next:");
+            report.received(Part::Call, "write_file ");
+            report.received(Part::Call, "{\"path\":");
+        });
+        let progress = MemberProgress::parse(&lines[0]).unwrap();
+        assert_eq!(progress.phase, MemberPhase::Calling);
+        assert_eq!(progress.chars, 5 + 11 + 8);
+        assert_eq!(progress.crawl, "write_file {\"path\":");
     }
 
     /// Progress is the latest state, not a log of every piece: a model
@@ -305,9 +328,9 @@ mod tests {
         let lines = written(|report| {
             report.requested();
             for piece in ["think", "ing", " hard"] {
-                report.received(true, piece);
+                report.received(Part::Reasoning, piece);
             }
-            report.received(false, "café");
+            report.received(Part::Reply, "café");
         });
         assert_eq!(lines.len(), 1, "{lines:?}");
         let progress = MemberProgress::parse(&lines[0]).unwrap();
@@ -321,8 +344,8 @@ mod tests {
     #[test]
     fn a_reply_of_any_shape_stays_one_bounded_line() {
         let lines = written(|report| {
-            report.received(false, &"x".repeat(CRAWL_KEEP));
-            report.received(false, "\nlast\r\nwords\u{1b}[2K");
+            report.received(Part::Reply, &"x".repeat(CRAWL_KEEP));
+            report.received(Part::Reply, "\nlast\r\nwords\u{1b}[2K");
         });
         assert_eq!(lines.len(), 1, "{lines:?}");
         let progress = MemberProgress::parse(&lines[0]).unwrap();
@@ -356,22 +379,24 @@ mod tests {
         assert_eq!(progress.crawl, "Checking newt-core\n");
     }
 
-    /// A character the pipe cut between two chunks arrives whole.
+    /// A character the pipe cut between two chunks arrives whole, even
+    /// with the other stream's output between its halves.
     #[test]
     fn a_character_cut_between_chunks_of_output_arrives_whole() {
         let bytes = "café\n".as_bytes();
         let lines = written(|report| {
             report.start(1);
             report.write(1, ToolOutputStream::Stdout, &bytes[..4]);
+            report.write(1, ToolOutputStream::Stderr, b"warning: x\n");
             report.write(1, ToolOutputStream::Stdout, &bytes[4..]);
         });
         let progress = MemberProgress::parse(&lines[0]).unwrap();
-        assert_eq!(progress.crawl, "café\n");
+        assert_eq!(progress.crawl, "cafwarning: x\né\n");
     }
 
     /// The host is never waited for: with the queue full, a tool start is
-    /// dropped and the call returns. Run on a thread with a deadline, so a
-    /// regression to a waiting send fails here instead of hanging the suite.
+    /// dropped and the call returns. Run on a thread under the hang guard, so
+    /// a regression to a waiting send fails here instead of hanging the suite.
     #[test]
     fn a_host_that_stops_reading_costs_lines_never_time() {
         let (lines, queued) = sync_channel(1);
@@ -385,10 +410,7 @@ mod tests {
             report.tool_started("grep");
             let _ = done.send(());
         });
-        assert!(
-            returned.recv_timeout(Duration::from_secs(5)).is_ok(),
-            "a tool start waited for a host that was not reading"
-        );
+        newt_core::test_guard::recv_guarded(&returned, "two tool starts with the host not reading");
         drop(queued);
     }
 }

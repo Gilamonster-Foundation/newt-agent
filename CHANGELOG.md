@@ -102,14 +102,15 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   name files; the coder no longer starts by rediscovering the plan.
 - **A working sub-agent shows that it is working** (#3370, #3334). A member
   reports to its shepherd as it goes: a request waiting on the model, the
-  model's reasoning or reply arriving, a command's output. Its row's `○` is
+  model's reasoning, reply or tool call arriving, a command's output. Its row's `○` is
   lit each time a report arrives, in two colours that take turns, and fades
   when they stop, so a member streaming its reply strobes and a stalled one
   goes still; nothing animates on a clock. The row says what the member is
-  doing (`waiting for the model`, `the model is writing`, or the tool it is
-  running), how much the model has sent (`3.4k chars`, reasoning and reply;
-  the token count is known only at the end, and `↓ 0` no longer stands in
-  for it), and `quiet
+  doing (`waiting for the model`, `the model is thinking`, `the model is
+  writing`, `the model is writing a tool call`, or the tool it is running),
+  how much the model has sent (`3.4k chars`: reasoning, reply and tool
+  calls; the token count is known only at the end, and `↓ 0` no longer
+  stands in for it), and `quiet
   45s` once nothing has arrived for fifteen seconds. Enter on a member opens
   a view that is kept current while it is open: its log, then what is
   arriving now under a heading that says whose words they are, following
@@ -117,7 +118,9 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   writes them on the chat-completions and Anthropic wires. An Ollama or
   Responses reply arrives whole, so there the row says `waiting for the
   model` until the reply has been written. An error reply, such as a backend
-  still loading its model, is not counted as the model at work.
+  still loading its model, is not counted as the model at work. A backend
+  that declares a leading reasoning block (`emits_leading_reasoning`) has
+  that block shown as reasoning as it arrives, as the loop reads it.
 - **Sub-agent list under the prompt** (#3334), on the rich surface: `main` and
   one row per sub-agent that is still working, with the model it runs on, a
   harness-written activity line, elapsed time and tokens. A sub-agent that has

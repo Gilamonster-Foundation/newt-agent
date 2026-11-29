@@ -754,6 +754,7 @@ mod terminal {
         terminal.clear()?;
         let mut view = super::OutputView::new(lines).at_end();
         let mut page_rows = 1usize;
+        let mut due = std::time::Instant::now() + refresh;
         loop {
             terminal.draw(|f| {
                 // The view's own legend is the only one: the frame's would
@@ -771,18 +772,21 @@ mod terminal {
                 page_cols = usize::from(body.width).max(1);
                 view.draw(f, body);
             })?;
-            if !event::poll(refresh)? {
+            if event::poll(due.saturating_duration_since(std::time::Instant::now()))? {
+                if let Event::Key(key) = event::read()? {
+                    if key.kind == KeyEventKind::Press && view.key(key, page_rows) {
+                        return Ok(());
+                    }
+                }
+            }
+            // On time whatever the reader does: a held key or a stream of
+            // resizes does not hold the view back.
+            if std::time::Instant::now() >= due {
                 if let Some((now, lines)) = read(page_cols) {
                     subtitle = now;
                     view.replace(lines, page_rows);
                 }
-                continue;
-            }
-            let Event::Key(key) = event::read()? else {
-                continue;
-            };
-            if key.kind == KeyEventKind::Press && view.key(key, page_rows) {
-                return Ok(());
+                due = std::time::Instant::now() + refresh;
             }
         }
     }

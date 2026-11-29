@@ -21,25 +21,45 @@
 use std::cell::RefCell;
 use std::sync::Arc;
 
+/// Which part of a reply some text is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    /// The model's thinking.
+    Reasoning,
+    /// Its answer.
+    Reply,
+    /// A tool call it is writing: the tool's name, then its arguments.
+    Call,
+}
+
 /// Hears a turn's traffic with the model.
 pub trait LiveProgress: Send + Sync {
     /// A request went to the model; its reply has not started.
     fn requested(&self);
-    /// Part of a reply arrived. `text` is what it said when the wire's stream
-    /// could be read for that, and empty when not (a tool call being written,
-    /// or a wire this does not parse). `reasoning` tells the model's thinking
-    /// from its answer.
-    fn received(&self, reasoning: bool, text: &str);
+    /// Part of a reply arrived, and this is what it said. Never empty.
+    fn received(&self, part: Part, text: &str);
+    /// Bytes of a reply arrived that show nothing: half of a line, a
+    /// keep-alive. The model is at work; what it is doing has not changed.
+    fn heard(&self);
+}
+
+/// What [`scoped`] installs: the watcher, and how this turn's replies read.
+#[derive(Clone)]
+struct Installed {
+    watcher: Arc<dyn LiveProgress>,
+    /// The backend declares that a reply opens with its reasoning, closed by
+    /// `</think>` (#528), which is how the loop reads it too.
+    leading_reasoning: bool,
 }
 
 thread_local! {
-    static WATCHER: RefCell<Option<Arc<dyn LiveProgress>>> = const { RefCell::new(None) };
+    static WATCHER: RefCell<Option<Installed>> = const { RefCell::new(None) };
 }
 
 /// Puts back the watcher this thread had before [`scoped`].
 #[must_use = "the watcher is removed when this is dropped"]
 pub struct Scoped {
-    previous: Option<Arc<dyn LiveProgress>>,
+    previous: Option<Installed>,
     _thread_bound: std::marker::PhantomData<*const ()>,
 }
 
@@ -50,15 +70,20 @@ impl Drop for Scoped {
     }
 }
 
-/// Install `watcher` on this thread until the returned guard drops.
-pub fn scoped(watcher: Option<Arc<dyn LiveProgress>>) -> Scoped {
+/// Install `watcher` on this thread until the returned guard drops, for a
+/// turn whose backend does or does not declare `leading_reasoning`.
+pub fn scoped(watcher: Option<Arc<dyn LiveProgress>>, leading_reasoning: bool) -> Scoped {
+    let installed = watcher.map(|watcher| Installed {
+        watcher,
+        leading_reasoning,
+    });
     Scoped {
-        previous: WATCHER.with(|slot| slot.replace(watcher)),
+        previous: WATCHER.with(|slot| slot.replace(installed)),
         _thread_bound: std::marker::PhantomData,
     }
 }
 
-fn watcher() -> Option<Arc<dyn LiveProgress>> {
+fn installed() -> Option<Installed> {
     // Cloned out of the slot, so a watcher that reaches this module again
     // cannot find the slot borrowed.
     WATCHER.with(|slot| slot.borrow().clone())
@@ -66,15 +91,22 @@ fn watcher() -> Option<Arc<dyn LiveProgress>> {
 
 /// A request is going to the model.
 pub(crate) fn requested() {
-    if let Some(watcher) = watcher() {
-        watcher.requested();
+    if let Some(installed) = installed() {
+        installed.watcher.requested();
     }
 }
 
 /// Part of a reply arrived on a wire that reads its own stream.
-pub(crate) fn received(reasoning: bool, text: &str) {
-    if let Some(watcher) = watcher() {
-        watcher.received(reasoning, text);
+pub(crate) fn received(part: Part, text: &str) {
+    if let Some(installed) = installed().filter(|_| !text.is_empty()) {
+        installed.watcher.received(part, text);
+    }
+}
+
+/// Bytes arrived on a wire that reads its own stream, showing nothing.
+pub(crate) fn heard() {
+    if let Some(installed) = installed() {
+        installed.watcher.heard();
     }
 }
 
@@ -87,13 +119,16 @@ pub fn decode_text(carry: &mut Vec<u8>, bytes: &[u8]) -> String {
 /// One reply's stream, read for the watcher as it arrives. A character cut
 /// between two chunks is carried to the next, and so is an event-stream line
 /// ([`SseAccumulator`](super::openai_sse::SseAccumulator)). Reasoning a
-/// model writes inline in its reply (`<think>…</think>`) is told apart the
-/// way the loop tells it apart ([`ThinkFilter`](crate::reasoning::ThinkFilter)).
+/// model writes inline in its reply is told apart the way the loop tells it
+/// apart ([`ThinkFilter`](crate::reasoning::ThinkFilter)), including a
+/// declared backend's leading block, which is shown as it arrives.
 pub(crate) struct Relay {
     watcher: Option<Arc<dyn LiveProgress>>,
     carry: Vec<u8>,
     stream: super::openai_sse::SseAccumulator,
     think: crate::reasoning::ThinkFilter,
+    /// How much of a leading block was shown before its closer arrived.
+    shown: usize,
 }
 
 impl Relay {
@@ -101,11 +136,18 @@ impl Relay {
     /// for a refusal or an error does nothing: its body is not the model at
     /// work, and a backend still loading answers a retry storm of them.
     pub(crate) fn new(succeeded: bool) -> Self {
+        let installed = installed().filter(|_| succeeded);
+        let think = if installed.as_ref().is_some_and(|i| i.leading_reasoning) {
+            crate::reasoning::ThinkFilter::with_leading_reasoning()
+        } else {
+            crate::reasoning::ThinkFilter::new()
+        };
         Self {
-            watcher: watcher().filter(|_| succeeded),
+            watcher: installed.map(|installed| installed.watcher),
             carry: Vec::new(),
             stream: super::openai_sse::SseAccumulator::new(),
-            think: crate::reasoning::ThinkFilter::new(),
+            think,
+            shown: 0,
         }
     }
 
@@ -116,10 +158,10 @@ impl Relay {
             return;
         };
         let mut shown = false;
-        let mut say = |reasoning: bool, text: &str| {
+        let mut say = |part: Part, text: &str| {
             if !text.is_empty() {
                 shown = true;
-                watcher.received(reasoning, text);
+                watcher.received(part, text);
             }
         };
         for action in self
@@ -129,43 +171,96 @@ impl Relay {
             match action {
                 StreamAction::TextDelta(text) => {
                     let (reply, reasoning) = self.think.feed_split(&text);
-                    say(true, &reasoning);
-                    say(false, &reply);
+                    // The filter holds a leading block until its closer
+                    // proves it reasoning; it is shown as reasoning as it
+                    // arrives, and only its unshown rest once it closes.
+                    let provisional = self.think.provisional();
+                    if reasoning.is_empty() {
+                        say(
+                            Part::Reasoning,
+                            provisional.get(self.shown..).unwrap_or_default(),
+                        );
+                        self.shown = provisional.len();
+                    } else {
+                        say(
+                            Part::Reasoning,
+                            reasoning.get(self.shown..).unwrap_or_default(),
+                        );
+                        self.shown = 0;
+                    }
+                    say(Part::Reply, &reply);
                 }
-                StreamAction::ReasoningDelta(text) => say(true, &text),
+                StreamAction::ReasoningDelta(text) => say(Part::Reasoning, &text),
+                StreamAction::CallDelta(text) => say(Part::Call, &text),
             }
         }
         if !shown {
-            // Bytes arrived that say nothing to show: a tool call being
-            // written, or half of a line. The member is heard from; what it
-            // is doing has not changed.
-            watcher.received(false, "");
+            // Bytes arrived that say nothing to show: half of a line, a
+            // keep-alive. The member is heard from; what it is doing has not
+            // changed.
+            watcher.heard();
         }
+    }
+}
+
+/// A watcher that writes down what it hears, for tests here and in the
+/// modules that report to one.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct Heard(std::sync::Mutex<Vec<String>>);
+
+#[cfg(test)]
+impl Heard {
+    /// What it heard, beats left out.
+    pub(crate) fn said(&self) -> Vec<String> {
+        self.all()
+            .into_iter()
+            .filter(|said| said != "heard")
+            .collect()
+    }
+
+    /// What it heard, beats included.
+    pub(crate) fn all(&self) -> Vec<String> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+#[cfg(test)]
+impl LiveProgress for Heard {
+    fn requested(&self) {
+        self.0.lock().unwrap().push("requested".to_string());
+    }
+    fn received(&self, part: Part, text: &str) {
+        let kind = match part {
+            Part::Reasoning => "thinking",
+            Part::Reply => "reply",
+            Part::Call => "call",
+        };
+        self.0.lock().unwrap().push(format!("{kind}:{text}"));
+    }
+    fn heard(&self) {
+        self.0.lock().unwrap().push("heard".to_string());
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
 
-    #[derive(Default)]
-    struct Heard(Mutex<Vec<String>>);
-
-    impl LiveProgress for Heard {
-        fn requested(&self) {
-            self.0.lock().unwrap().push("requested".to_string());
-        }
-        fn received(&self, reasoning: bool, text: &str) {
-            let kind = if reasoning { "thinking" } else { "reply" };
-            self.0.lock().unwrap().push(format!("{kind}:{text}"));
-        }
+    fn installed(leading_reasoning: bool) -> (Arc<Heard>, Scoped) {
+        let heard = Arc::new(Heard::default());
+        let guard = scoped(
+            Some(Arc::clone(&heard) as Arc<dyn LiveProgress>),
+            leading_reasoning,
+        );
+        (heard, guard)
     }
 
-    fn installed() -> (Arc<Heard>, Scoped) {
-        let heard = Arc::new(Heard::default());
-        let guard = scoped(Some(Arc::clone(&heard) as Arc<dyn LiveProgress>));
-        (heard, guard)
+    fn content(text: &str) -> String {
+        format!(
+            "data: {}\n\n",
+            serde_json::json!({"choices": [{"delta": {"content": text}}]})
+        )
     }
 
     /// A reply's stream arrives in chunks cut anywhere: inside an
@@ -173,7 +268,7 @@ mod tests {
     /// the text as sent, reasoning apart from the answer.
     #[test]
     fn a_stream_cut_anywhere_reaches_the_watcher_whole_and_in_order() {
-        let (heard, _guard) = installed();
+        let (heard, _guard) = installed(false);
         let body = concat!(
             "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"find it\"}}]}\n\n",
             "data: {\"choices\":[{\"delta\":{\"content\":\"caf\u{e9} \"}}]}\n\n",
@@ -187,25 +282,42 @@ mod tests {
         for part in [&body[..17], &body[17..cut], &body[cut..]] {
             relay.chunk(part);
         }
-        let said: Vec<String> = heard
-            .0
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|said| *said != "reply:")
-            .cloned()
-            .collect();
-        assert_eq!(said, ["thinking:find it", "reply:caf\u{e9} ", "reply:done"]);
+        assert_eq!(
+            heard.said(),
+            ["thinking:find it", "reply:caf\u{e9} ", "reply:done"]
+        );
     }
 
-    /// Bytes that show nothing are still heard: a tool call being written
-    /// arrives as such chunks.
+    /// Bytes that show nothing are still heard, and only heard.
     #[test]
     fn a_chunk_that_shows_nothing_is_still_heard() {
-        let (heard, _guard) = installed();
+        let (heard, _guard) = installed(false);
         let mut relay = Relay::new(true);
-        relay.chunk(b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[]}}]}\n\n");
-        assert_eq!(*heard.0.lock().unwrap(), ["reply:"]);
+        relay.chunk(b": keep-alive\n\n");
+        relay.chunk(b"data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n");
+        assert_eq!(heard.all(), ["heard", "heard"]);
+    }
+
+    /// A tool call being written is part of the reply: its name, then its
+    /// arguments as they arrive.
+    #[test]
+    fn a_tool_call_is_heard_as_it_is_written() {
+        let (heard, _guard) = installed(false);
+        let mut relay = Relay::new(true);
+        for delta in [
+            serde_json::json!({"tool_calls": [{"index": 0, "id": "c1", "type": "function",
+                "function": {"name": "write_file", "arguments": ""}}]}),
+            serde_json::json!({"tool_calls": [{"index": 0, "function": {"arguments": "{\"path\":"}}]}),
+        ] {
+            relay.chunk(
+                format!(
+                    "data: {}\n\n",
+                    serde_json::json!({"choices": [{"delta": delta}]})
+                )
+                .as_bytes(),
+            );
+        }
+        assert_eq!(heard.all(), ["call:write_file ", "call:{\"path\":"]);
     }
 
     /// An error is not the model at work: a backend still loading its model
@@ -213,36 +325,62 @@ mod tests {
     /// as writing.
     #[test]
     fn a_failed_reply_is_not_heard() {
-        let (heard, _guard) = installed();
+        let (heard, _guard) = installed(false);
         Relay::new(false).chunk(b"{\"error\":{\"message\":\"Loading model\"}}");
-        assert!(heard.0.lock().unwrap().is_empty());
+        assert!(heard.all().is_empty());
     }
 
     /// Reasoning written inline in the reply is reasoning, as the loop reads it.
     #[test]
     fn inline_reasoning_is_heard_as_reasoning() {
-        let (heard, _guard) = installed();
+        let (heard, _guard) = installed(false);
         let mut relay = Relay::new(true);
-        relay.chunk(
-            b"data: {\"choices\":[{\"delta\":{\"content\":\"<think>plan it</think>Done.\"}}]}\n\n",
-        );
+        relay.chunk(content("<think>plan it</think>Done.").as_bytes());
+        assert_eq!(heard.said(), ["thinking:plan it", "reply:Done."]);
+    }
+
+    /// A backend that declares a leading reasoning block sends it with no
+    /// opening tag. It is heard as reasoning as it arrives, not held until
+    /// its closer, and each piece is heard once; what follows the closer is
+    /// the reply. Undeclared, the same text is all reply, as the loop reads it.
+    #[test]
+    fn a_declared_leading_block_is_heard_as_reasoning_as_it_arrives() {
+        let pieces = ["The user wants", " a fix</th", "ink>Done."];
+        let (heard, _guard) = installed(true);
+        let mut relay = Relay::new(true);
+        for piece in pieces {
+            relay.chunk(content(piece).as_bytes());
+        }
         assert_eq!(
-            *heard.0.lock().unwrap(),
-            ["thinking:plan it", "reply:Done."]
+            heard.said(),
+            ["thinking:The user wants", "thinking: a fix", "reply:Done."]
+        );
+        drop(_guard);
+
+        let (heard, _guard) = installed(false);
+        let mut relay = Relay::new(true);
+        for piece in pieces {
+            relay.chunk(content(piece).as_bytes());
+        }
+        assert_eq!(
+            heard.said().concat(),
+            "reply:The user wantsreply: a fix</threply:ink>Done."
         );
     }
 
     #[test]
     fn with_no_watcher_nothing_is_heard_and_a_scope_puts_the_previous_one_back() {
-        let (outer, _outer_guard) = installed();
+        let (outer, _outer_guard) = installed(false);
         {
-            let _none = scoped(None);
+            let _none = scoped(None, false);
             requested();
-            Relay::new(true).chunk(b"data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n\n");
+            heard();
+            Relay::new(true).chunk(content("x").as_bytes());
         }
-        assert!(outer.0.lock().unwrap().is_empty());
+        assert!(outer.all().is_empty());
         requested();
-        received(true, "back");
-        assert_eq!(*outer.0.lock().unwrap(), ["requested", "thinking:back"]);
+        received(Part::Reasoning, "back");
+        received(Part::Reply, "");
+        assert_eq!(outer.all(), ["requested", "thinking:back"]);
     }
 }

@@ -126,6 +126,20 @@ impl ThinkFilter {
         }
     }
 
+    /// What an assumed leading block holds so far, less a trailing partial
+    /// closer: its reasoning if the closer arrives, the reply if none does.
+    /// Empty outside such a block. For a display that shows the reasoning as
+    /// it streams (#3370); what [`feed_split`](Self::feed_split) returns is
+    /// unchanged.
+    #[must_use]
+    pub fn provisional(&self) -> &str {
+        if self.inside && self.implicit {
+            &self.buf[..safe_len(&self.buf, CLOSE)]
+        } else {
+            ""
+        }
+    }
+
     /// Feed one streamed token; returns the clean text to emit now (may be empty).
     pub fn feed(&mut self, token: &str) -> String {
         self.feed_split(token).0

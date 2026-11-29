@@ -702,8 +702,10 @@ async fn run_one_turn(
     let _initiative = crate::initiative::scoped_effective_initiative(runtime.initiative);
     // The read of each reply is polled on this thread, several calls below
     // anything that holds this config.
-    let _live =
-        super::live_progress::scoped(config.live.as_ref().map(|live| Arc::clone(&live.progress)));
+    let _live = super::live_progress::scoped(
+        config.live.as_ref().map(|live| Arc::clone(&live.progress)),
+        config.emits_leading_reasoning,
+    );
     // Capture the per-tool trajectory + end reason for the outcome. The ChatCtx
     // borrows these mutably; the borrows release when `ctx` is consumed by the
     // await below, after which they move into the TurnOutcome.
@@ -1302,6 +1304,63 @@ mod tests {
         ) -> Result<String, String> {
             Ok("unused fixture crew".to_string())
         }
+    }
+
+    /// #3370: a turn's watcher is installed on the turn's own thread, where
+    /// the read of its reply runs, so a shepherd member hears its request go
+    /// out and its reply arrive. The backend's declared reading goes with it:
+    /// a leading block is heard as reasoning, as the loop reads it.
+    #[tokio::test]
+    async fn a_turn_tells_its_watcher_of_its_request_and_its_reply() {
+        struct NoOutput;
+        impl crate::agentic::LiveToolOutput for NoOutput {
+            fn start(&self, _: u64) {}
+            fn write(&self, _: u64, _: crate::agentic::ToolOutputStream, _: &[u8]) {}
+            fn finish(&self, _: u64) {}
+            fn abandon(&self, _: u64) {}
+        }
+        let body = [
+            r#"{"choices":[{"delta":{"content":"plan it"}}]}"#,
+            r#"{"choices":[{"delta":{"content":"</think>the answer is 4"}}]}"#,
+            r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
+            "[DONE]",
+        ]
+        .iter()
+        .map(|frame| format!("data: {frame}\n\n"))
+        .collect::<String>();
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_raw(body.into_bytes(), "text/event-stream"),
+            )
+            .mount(&server)
+            .await;
+        let mut config = TurnDriverConfig::new(
+            server.uri(),
+            "test-model",
+            BackendKind::Openai,
+            "newt-core-test-workspace-that-does-not-exist",
+        );
+        // Pin the wire: `new` follows NEWT_OPENAI_API, which parallel tests set.
+        config.openai_api = crate::OpenAiApi::ChatCompletions;
+        config.emits_leading_reasoning = true;
+        let heard = Arc::new(crate::agentic::live_progress::Heard::default());
+        config.live = Some(LiveHooks {
+            progress: Arc::clone(&heard) as _,
+            tool_output: Arc::new(NoOutput),
+        });
+        let mut driver = TurnDriver::new(config);
+        driver.submit("what is two plus two").expect("submit");
+        let TurnStatus::Completed(_) = pump_to_done(&mut driver).await else {
+            panic!("the turn did not complete");
+        };
+        let said = heard.said();
+        assert_eq!(
+            said.get(..3),
+            Some(&["requested", "thinking:plan it", "reply:the answer is 4"].map(String::from)[..]),
+            "{said:?}"
+        );
     }
 
     /// #2313 (b2): a headless turn owns a per-turn attempt ledger and returns

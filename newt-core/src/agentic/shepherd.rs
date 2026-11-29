@@ -478,6 +478,8 @@ pub enum MemberPhase {
     Thinking,
     /// The model's reply is arriving.
     Writing,
+    /// The model is writing a tool call.
+    Calling,
     /// A command the member started is writing output.
     Output,
 }
@@ -491,6 +493,7 @@ impl MemberPhase {
             Self::Waiting => Some("waiting for the model"),
             Self::Thinking => Some("the model is thinking"),
             Self::Writing => Some("the model is writing"),
+            Self::Calling => Some("the model is writing a tool call"),
             Self::Output => None,
         }
     }
@@ -504,6 +507,7 @@ impl MemberPhase {
             Self::Waiting => "",
             Self::Thinking => "the model's reasoning, as it arrives",
             Self::Writing => "the model's reply, as it arrives",
+            Self::Calling => "the tool call, as the model writes it",
             Self::Output => "the command's output, as it arrives",
         }
     }
@@ -514,8 +518,8 @@ impl MemberPhase {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemberProgress {
     pub phase: MemberPhase,
-    /// Characters the model has sent in this member's turn so far, its
-    /// reasoning and its reply.
+    /// Characters the model has sent in this member's turn so far: its
+    /// reasoning, its reply and the tool calls it wrote.
     pub chars: u64,
     /// The last of what is arriving now: the model's words or a command's
     /// output. Untrusted text, shown and never read for meaning.

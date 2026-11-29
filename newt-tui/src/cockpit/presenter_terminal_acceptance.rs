@@ -380,17 +380,32 @@ fn agent_list_case() {
     // released stdin: opened from inside it, this is the hang a live run hit.
     // While it is open the member reports, and what arrives is painted with
     // no key pressed: the view is kept current, not a snapshot. Its log is
-    // longer than a page, so what arrives is on screen only if the view
-    // follows the end. This grounds `a_reader_at_the_end_follows_new_lines_…`
-    // and the roster's crawl tests. (A terminal is sent only the cells that
-    // changed, so the needle has no space in it and shares no character with
-    // the lines it scrolls over: its cells all change, and arrive together.)
+    // longer than any terminal is tall (the view is sized from the
+    // controlling terminal, which can be a developer's), so what arrives is
+    // on screen only if the view follows the end. This grounds
+    // `a_reader_at_the_end_follows_new_lines_…` and the roster's crawl tests.
+    // (A terminal is sent only the cells that changed, so the needle has no
+    // space in it and shares no character with the lines it scrolls over:
+    // its cells all change, and arrive together.)
+    //
+    // The session prints while the view is open, as a run does: more than
+    // its pty holds, and more lines than the screen takes in one go. The
+    // member reports only once that print has returned, so its report is
+    // painted only if the session was not left blocked, and the printed
+    // lines reach the transcript once the view closes. This grounds
+    // `hold_until` and the pieces the hold is shown in.
     coder.record("── brief to the coder ──");
-    for line in 0..40 {
+    for line in 0..300 {
         coder.record(&format!("brief line {line}"));
     }
     let before = tty.painted().len();
     let live = tty.when_painted("read-only", move || {
+        use std::io::Write;
+        let mut printed = ".\n".repeat(70_000);
+        printed.push_str("QXJZHELD\n");
+        let mut out = std::io::stdout().lock();
+        let _ = out.write_all(printed.as_bytes());
+        let _ = out.flush();
         coder.progress(
             Some("the model is writing"),
             12,
@@ -403,14 +418,38 @@ fn agent_list_case() {
     let closer = tty.type_when_painted_within("ZQXJZQXJ", b"q", Duration::from_secs(6));
     tty.type_bytes(b"\r");
     cockpit.poll_keys().unwrap();
-    let (opened, coder) = live.join().unwrap();
-    assert!(opened, "the log view was painted: {:?}", tty.painted());
+    // Drain until the session's print has returned, so that a failure below
+    // is reported, not left blocked behind a full pty with its message.
+    while !live.is_finished() {
+        cockpit.drain_pty().unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // The end of what was painted: the whole of it is megabytes by now.
+    let last = |painted: String| {
+        let chars = painted.chars().count();
+        painted
+            .chars()
+            .skip(chars.saturating_sub(2000))
+            .collect::<String>()
+    };
     assert!(
         closer.join().unwrap(),
-        "what arrived while the view was open was painted in it: {:?}",
-        tty.painted()
+        "the session printed while the view was open without blocking, and what the member \
+         reported after that was painted in the view: {:?}",
+        last(tty.painted())
     );
-    assert!(seen(before, "read-only"), "{:?}", tty.painted());
+    let (opened, coder) = live.join().unwrap();
+    assert!(
+        opened,
+        "the log view was painted: {:?}",
+        last(tty.painted())
+    );
+    assert!(seen(before, "read-only"), "{:?}", last(tty.painted()));
+    assert!(
+        seen(before, "QXJZHELD"),
+        "what the session printed while the view was open reached the transcript: {:?}",
+        last(tty.painted())
+    );
     assert_eq!(
         cockpit.editor.draft(),
         "still typing",
