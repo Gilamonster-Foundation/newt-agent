@@ -1151,6 +1151,7 @@ pub fn git_config_parameters(settings: &[(&str, &str)]) -> String {
 /// Strip the broker's own suffix from the `GIT_CONFIG_PARAMETERS` its Git
 /// exported, leaving the caller's environment value and argv `-c` settings in
 /// order. `None` when the suffix is not there: the caller refuses, never guesses.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn without_injected(exported: Option<&OsString>, injected: &str) -> Option<Option<OsString>> {
     let exported = exported?.to_str()?;
     if exported == injected {
