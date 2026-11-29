@@ -105,6 +105,7 @@ changes. The unit of delivery is **one original source file per PR**.
    For top-level free functions, prefer `write_file {path, content: "", move_from: {path, items}}` over retyping them with `edit_file`.
    It moves named function bodies verbatim to the new file, wires the module, parses both files, and rolls back both if `cargo check` fails.
    For a struct with its `impl`, methods, or line ranges, move whole items manually and follow the recovery rule below.
+   After moving an item, `grep` its name in `spec/behavior-map.toml` and update the `path` of any entry that names it; then run `python3 spec/lint-behavior-map.py` (offline, ~20s). A stale entry passes the build and tests and fails CI.
 4. Rebalance imports and visibility:
    - make only the reached items `pub(crate)`,
    - keep module-private internals private,
