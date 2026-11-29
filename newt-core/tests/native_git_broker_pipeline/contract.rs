@@ -110,6 +110,15 @@ async fn gh_config_3374(home: &Path) {
     std::fs::create_dir(&config).unwrap();
     std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o700)).unwrap();
     std::fs::write(config.join("config.yml"), "fake-config-marker\n").unwrap();
+    // #3395: the read broker must take the host's token under host authority,
+    // although the session below holds NO read grant on this directory.
+    let hosts = config.join("hosts.yml");
+    std::fs::write(
+        &hosts,
+        "github.com:\n  oauth_token: fixture-3395-token\notherhost:\n  oauth_token: wrong-token\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&hosts, std::fs::Permissions::from_mode(0o600)).unwrap();
     newt_core::process_env::set_var("GH_CONFIG_DIR", config.to_str().unwrap());
     newt_core::process_env::set_var("NEWT_CONFIG_DIR", home.to_str().unwrap());
     for key in [
@@ -138,6 +147,7 @@ case "$1 $2" in
     'pr checks'|'pr view')
         [ "$3 $4 $5" = '7 --repo github.com/fixture/repo' ] || exit 6
         [ "$GH_CONFIG_DIR" -ef "$PWD" ] && [ -S "$GH_CONFIG_DIR/http.sock" ] || exit 7
+        [ "$GH_TOKEN" = fixture-3395-token ] || exit 8
         echo "fake gh: staged $2"
         ;;
     *)
@@ -269,6 +279,7 @@ esac
         let out = dispatch_with_operator(&session, &main, &caveats, &command, &mut operator).await;
         let expected = format!("fake gh: staged {verb}");
         assert!(out.contains(&expected), "{command}: {out}");
+        assert!(!out.contains("fixture-3395-token"), "{command}: {out}");
         assert!(operator.asked.is_empty(), "{command}: {:?}", operator.asked);
         println!("{command}: {expected}; prompts: none");
     }
