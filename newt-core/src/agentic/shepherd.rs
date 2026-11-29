@@ -28,7 +28,7 @@ use serde_json::Value;
 
 use super::crew_attest::{crew_authz, crew_step_up_policy, CrewAuthz, Presence};
 use super::crew_tool::CrewRunner;
-use super::roster::{Member, MemberState, Roster};
+use super::roster::{Member, MemberState, Roster, StepState};
 use super::scheduled::{PlanSnapshot, StepStatus};
 use crate::event_journal::{Journal, JournalLine};
 use crate::plan::{CaveatPolicy, Plan, Subtask, SubtaskStatus};
@@ -171,8 +171,12 @@ pub fn ledger_after(ledger: &PlanSnapshot, run: &Plan) -> PlanSnapshot {
 fn step_result(subtask: &Subtask) -> Option<String> {
     let text = subtask.result.as_deref()?;
     match (subtask.status, subtask.artifact_ref.as_ref()) {
+        // The planner reads this at the head of its next turn, and it reads
+        // the session's checkout, which a run never switches. Live, a
+        // planner that was told only where a step landed looked at the
+        // checkout, saw the old tree, and planned the same step again.
         (SubtaskStatus::Done, Some(landed)) => Some(format!(
-            "landed on `{}` @ {}",
+            "landed on `{}` @ {} (on that branch, not in this checkout)",
             landed.branch.as_deref().unwrap_or("?"),
             landed.commit.as_deref().unwrap_or("?")
         )),
@@ -852,6 +856,7 @@ impl ShepherdRunner {
     async fn round(&self, step: &Step<'_>, session: &Caveats) -> Result<String, String> {
         let host = &*self.host;
         if self.still_on.as_ref().is_some_and(|on| !on()) {
+            self.stop_step(step.id, "shepherd mode was turned off before it started");
             return Err(format!(
                 "step: {}\nshepherd mode was turned off before this step started",
                 clip(step.task.lines().next().unwrap_or_default().trim(), 160)
@@ -872,11 +877,19 @@ impl ShepherdRunner {
         for attempt in 1..=self.attempts {
             if self.roster.halted() {
                 host.close(&workspace, true);
+                self.stop_step(step.id, "stopped by the operator");
                 return Err(format!(
                     "step: {}\nstopped by the operator",
                     clip(subject, 160)
                 ));
             }
+            self.roster.step(
+                step.id,
+                StepState::Running {
+                    attempt,
+                    of: self.attempts,
+                },
+            );
             let brief = coder_brief(step, &commands, carry.as_deref());
             let (coder, stopped) = self
                 .seat(
@@ -892,6 +905,9 @@ impl ShepherdRunner {
             let diff = host.diff(&workspace);
             let mut checks = Vec::new();
             let mut failed_output = String::new();
+            // A command that gave no exit code (it was refused, its runner
+            // failed, or it was killed) says nothing about the change.
+            let mut unjudged = None;
             let verdict = if stopped {
                 Verdict::new(VerdictKind::Blocked, "the operator stopped the coder")
             } else if diff.trim().is_empty() {
@@ -905,6 +921,12 @@ impl ShepherdRunner {
             } else {
                 for command in &commands {
                     let run = host.check(&workspace, command).await;
+                    if run.exit.is_none() && unjudged.is_none() {
+                        unjudged = Some(format!(
+                            "`{command}` could not be run to an exit code, so the change was not judged: {}",
+                            tail(&run.output, CHECK_TAIL_CAP).trim()
+                        ));
+                    }
                     if run.exit != Some(0) && failed_output.is_empty() {
                         failed_output = format!(
                             "`{command}` exited {}:\n{}",
@@ -919,7 +941,12 @@ impl ShepherdRunner {
                         output: RawContentId::from_content(run.output.as_bytes()),
                     });
                 }
-                if failed_output.is_empty() {
+                if let Some(why) = unjudged {
+                    // Not the coder's failure, and nothing a coder can fix:
+                    // sending it back would spend every attempt on a lane
+                    // that cannot run. Stop and say so.
+                    Verdict::new(VerdictKind::Blocked, why)
+                } else if failed_output.is_empty() {
                     let brief = reviewer_brief(step, &checks, &diff);
                     let (reviewer, stopped) = self
                         .seat(
@@ -985,30 +1012,73 @@ impl ShepherdRunner {
             last = trial.summary(subject, self.attempts, RETURN_CAP);
             let kind = trial.verdict.kind;
             let landed = trial.landed.clone();
+            let (added, removed) = (trial.added, trial.removed);
             carry = Some(trial.verdict.reasons.clone());
             self.log
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .record(trial)
                 .map_err(|error| format!("{last}\ntrial could not be recorded: {error}"))?;
+            // What came of the attempt, in one line, for whoever is watching.
+            let why = clip(
+                carry
+                    .as_deref()
+                    .unwrap_or_default()
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .trim(),
+                160,
+            );
+            let place = self.roster.place(step.id);
             match (kind, landed) {
                 (VerdictKind::Complete, Some(landed)) => {
                     host.close(&workspace, false);
+                    self.roster.announce(format!(
+                        "✓ {place} landed on `{}` @ {} (+{added} −{removed})",
+                        landed.branch, landed.commit
+                    ));
+                    self.roster.step(
+                        step.id,
+                        StepState::Landed {
+                            branch: landed.branch.clone(),
+                            commit: landed.commit.clone(),
+                        },
+                    );
                     // The executor reads this marker to place the next step.
                     return Ok(format!(
                         "✓ LANDED on branch `{}` @ {}\n{last}",
                         landed.branch, landed.commit
                     ));
                 }
-                (VerdictKind::Continue, _) if land_error.is_none() => {}
+                (VerdictKind::Continue, _) if land_error.is_none() => {
+                    self.roster.announce(format!(
+                        "{place}: attempt {attempt} of {} not accepted: {why}",
+                        self.attempts
+                    ));
+                }
                 _ => {
                     host.close(&workspace, true);
+                    self.stop_step(step.id, &why);
                     return Err(last);
                 }
             }
         }
         host.close(&workspace, true);
+        self.stop_step(step.id, "out of attempts");
         Err(format!("{last}\nretry limit reached"))
+    }
+
+    /// Record that step `id` stopped, on its row and as a committed line.
+    fn stop_step(&self, id: &str, reason: &str) {
+        self.roster
+            .announce(format!("✗ {} stopped: {reason}", self.roster.place(id)));
+        self.roster.step(
+            id,
+            StepState::Stopped {
+                reason: reason.to_string(),
+            },
+        );
     }
 }
 
@@ -1016,23 +1086,72 @@ impl ShepherdRunner {
 /// and ends to report. A display cadence; nothing waits on it for correctness.
 const TICK: std::time::Duration = std::time::Duration::from_millis(50);
 
+/// One committed line of a run. When it reports a member's end, `log` is
+/// that member's harness-written record (its brief, each tool call, its
+/// closing message). A surface with somewhere to keep it does, and names
+/// where on the line: the list shows only members that are still working,
+/// so the scrollback is where a finished one is found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Said {
+    pub line: String,
+    pub log: Vec<String>,
+}
+
+impl Said {
+    fn line(line: String) -> Self {
+        Self {
+            line,
+            log: Vec::new(),
+        }
+    }
+}
+
+/// What an operator who typed during a run is told after its status: their
+/// words were not lost, and what would end the wait.
+pub const HELD_FOR_PLANNER: &str =
+    "What you typed is held for the planner until the run ends or a step stops. Esc stops the run.";
+
 /// Drive `plan` through `runner` to its end, writing one line per member
-/// start and end through `say`. The operator's interrupt becomes a stop of
-/// every member, so the run ends through its own path and each stopped step
-/// keeps its worktree; the future is never dropped mid-member.
+/// start and end, and one per step outcome, through `say`. The operator's
+/// interrupt becomes a stop of every member, so the run ends through its own
+/// path and each stopped step keeps its worktree; the future is never dropped
+/// mid-member.
+///
+/// The planner takes no turn while members run, so a question typed at the
+/// prompt would otherwise meet silence until the run ended. A surface that
+/// holds such input calls [`Roster::ask`]; the run answers at its next tick
+/// with [`Roster::status`], which no model writes.
 pub async fn run_members(
     plan: &mut Plan,
     caveats: &Caveats,
     runner: &dyn CrewRunner,
     roster: &Arc<Roster>,
     cancel: &std::sync::atomic::AtomicBool,
-    say: &mut dyn FnMut(String),
+    say: &mut dyn FnMut(Said),
 ) -> super::PlanRun {
-    let report = |say: &mut dyn FnMut(String)| {
+    let report = |say: &mut dyn FnMut(Said)| {
         for event in roster.drain_events() {
-            say(event.line(roster.now()));
+            let log = match &event {
+                super::roster::RosterEvent::Ended(_, log) => log.clone(),
+                _ => Vec::new(),
+            };
+            say(Said {
+                line: event.line(roster.now()),
+                log,
+            });
+        }
+        if roster.take_ask() {
+            for line in roster.status() {
+                say(Said::line(line));
+            }
+            say(Said::line(HELD_FOR_PLANNER.to_string()));
         }
     };
+    roster.set_steps(
+        plan.subtasks
+            .iter()
+            .map(|step| (step.id.clone(), subject_of(&step.instruction))),
+    );
     let mut relayed = false;
     let run = super::run_plan(plan, caveats, runner);
     tokio::pin!(run);
@@ -1049,6 +1168,9 @@ pub async fn run_members(
         }
     };
     report(say);
+    // The run is over: `main` is no longer waiting on anything, and a list
+    // with nothing live in it goes away.
+    roster.set_steps(std::iter::empty());
     done
 }
 

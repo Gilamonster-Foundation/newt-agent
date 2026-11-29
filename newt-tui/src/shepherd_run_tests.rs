@@ -105,6 +105,7 @@ fn deps<'a>(
         trials: None,
         still_on: Box::new(|| true),
         checks_approved: false,
+        retain: None,
     }
 }
 
@@ -130,15 +131,19 @@ async fn a_run_completes_the_ledger_and_hands_the_planner_one_bounded_turn() {
         end.consult, None,
         "the planner is asked nothing when every step lands"
     );
-    assert!(
-        end.notice.starts_with("shepherd: 2 step(s) landed."),
-        "{}",
-        end.notice
+    // The notice says where the work is and that the operator is not
+    // looking at it: a run never switches the checkout.
+    assert_eq!(
+        end.notice,
+        "shepherd: 2 step(s) landed on `shepherd/all`. This checkout is unchanged and still \
+         shows the tree from before the run; `git switch shepherd/all` takes the result."
     );
     // It receives the returns through the ledger it sees at its next turn.
     let block = newt_core::plan_block(&ledger).unwrap();
     assert!(
-        block.contains("✓ 2. Extract a.rs\n     result: landed on `shepherd/0` @ c0\n"),
+        block.contains(
+            "✓ 2. Extract a.rs\n     result: landed on `shepherd/0` @ c0 (on that branch, not in this checkout)\n"
+        ),
         "{block}"
     );
     assert!(ledger
@@ -258,4 +263,129 @@ fn a_plan_submitted_while_consulting_asks_again_when_steps_remain() {
         !resubmitted_while_consulting(false, true, &open),
         "no run is waiting"
     );
+}
+
+/// The planner takes no turn while members run. An operator who types then
+/// (the surface calls `Roster::ask`) is answered by the run itself: where
+/// each step stands, written by the harness, and that their words are held.
+/// The control is the same run with nobody asking: it says none of this.
+#[tokio::test(start_paused = true)]
+async fn a_question_during_a_run_is_answered_by_the_harness_with_its_status() {
+    for asks in [true, false] {
+        let roster = roster();
+        let ledger = ledger(&[
+            ("Extract a.rs", StepStatus::Active),
+            ("Extract b.rs", StepStatus::Todo),
+        ]);
+        let cancel = AtomicBool::new(false);
+        let said = Mutex::new(Vec::<String>::new());
+        let run = async {
+            drive(
+                deps(true, &roster, &ledger, &cancel),
+                &Caveats::top(),
+                &mut |line| said.lock().unwrap().push(line),
+            )
+            .await
+        };
+        let operator = async {
+            // Wait for the coder to be running, ask, give the run a tick to
+            // answer, then stop it so the test ends.
+            while roster.rows().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            if asks {
+                roster.ask();
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        };
+        let (_end, ()) = tokio::join!(run, operator);
+
+        let said = said.into_inner().unwrap();
+        let status: Vec<&String> = said
+            .iter()
+            .filter(|line| line.starts_with("shepherd: ") || line.starts_with("  → "))
+            .collect();
+        let held = said
+            .iter()
+            .any(|line| line == newt_core::agentic::shepherd::HELD_FOR_PLANNER);
+        if asks {
+            assert_eq!(
+                status[0], "shepherd: 0 of 2 landed · step 1: attempt 1 of 1.",
+                "{said:?}"
+            );
+            assert!(
+                status[1].starts_with("  → 1. Extract a.rs — coder: "),
+                "{said:?}"
+            );
+            assert!(
+                said.iter().any(|line| line == "  ☐ 2. Extract b.rs"),
+                "{said:?}"
+            );
+            assert!(held, "{said:?}");
+        } else {
+            assert!(status.is_empty() && !held, "nobody asked: {said:?}");
+        }
+        // Either way the stop is a committed line about the step.
+        assert!(
+            said.iter()
+                .any(|line| line.starts_with("✗ step 1 of 2 stopped: ")),
+            "{said:?}"
+        );
+    }
+}
+
+/// A finished member leaves the list, so the line that says it ended is where
+/// its record is found: the surface keeps the log and the line names how to
+/// open it. Lines that are not a member's end carry no log and are untouched,
+/// and when the run is over nothing is left on the roster for a list to show.
+#[tokio::test(start_paused = true)]
+async fn a_finished_members_log_is_kept_and_its_line_says_where() {
+    let roster = roster();
+    let ledger = ledger(&[
+        ("Extract a.rs", StepStatus::Active),
+        ("Extract b.rs", StepStatus::Todo),
+    ]);
+    let cancel = AtomicBool::new(false);
+    let kept = Mutex::new(Vec::<String>::new());
+    let keep = |log: &str| {
+        let mut kept = kept.lock().unwrap();
+        kept.push(log.to_string());
+        Some(format!("/spill open [k{}]", kept.len()))
+    };
+    let mut said = Vec::new();
+    let mut deps = deps(false, &roster, &ledger, &cancel);
+    deps.retain = Some(&keep);
+    drive(deps, &Caveats::top(), &mut |line| said.push(line)).await;
+
+    let ended: Vec<&String> = said
+        .iter()
+        .filter(|line| line.contains(" ended: "))
+        .collect();
+    assert_eq!(ended.len(), 4, "a coder and a reviewer per step: {said:?}");
+    for (index, line) in ended.iter().enumerate() {
+        assert!(
+            line.ends_with(&format!(" · log: /spill open [k{}]", index + 1)),
+            "{line}"
+        );
+    }
+    let kept = kept.into_inner().unwrap();
+    assert_eq!(kept.len(), 4);
+    assert!(
+        kept[0].contains("brief to the coder") || kept[0].contains("closing message"),
+        "the kept text is the member's own record: {}",
+        kept[0]
+    );
+    // Start lines and step lines carry no log, so nothing is appended.
+    for line in said.iter().filter(|line| !line.contains(" ended: ")) {
+        assert!(!line.contains("/spill open"), "{line}");
+    }
+    assert!(
+        said.iter()
+            .any(|line| line.starts_with("✓ step 1 of 2 landed on `")),
+        "{said:?}"
+    );
+    // The run is over: no steps, and no member still working.
+    assert_eq!(roster.headline(), None);
+    assert!(roster.rows().iter().all(|row| !row.state.is_live()));
 }

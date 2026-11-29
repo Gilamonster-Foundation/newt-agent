@@ -76,9 +76,15 @@ backend uses that backend's model unless it names one. A backend the config
 does not define is refused when you set it, and members are not offered while a
 seat names one.
 
-While sub-agents exist, the rich surface lists them under the prompt, each row
-with the model it runs on once that is known, and the prompt's hint names the
-key. Down from the prompt's last row moves the keys to the list (so does the
+While a run is in progress the rich surface lists, under the prompt, `main` and
+each sub-agent that is still working, with the model it runs on once that is
+known, and the prompt's hint names the key. The `main` row says what the run is
+doing (`1 of 3 landed · step 2: attempt 1 of 3`), every step outcome is a
+committed line, and a sub-agent that has ended leaves the list: the line that
+says it ended names where its log was kept. `main` takes no turn during a run,
+so anything you type then is answered at once by the harness with the run's
+status and held for `main` until the run ends. When the last step lands the
+notice names the branch the work is on; the checkout is never switched. Down from the prompt's last row moves the keys to the list (so does the
 prefix chord then `a`): Up and Down select, Enter shows what the selected
 sub-agent was asked, its tool calls and its closing message, read-only; `x`
 asks it to stop, `X` asks all to stop, and Up from `main` or Esc returns to the

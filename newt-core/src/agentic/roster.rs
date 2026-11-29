@@ -95,7 +95,40 @@ impl MemberRow {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RosterEvent {
     Started(MemberRow),
-    Ended(MemberRow),
+    /// A member ended: its row as it ended, and its harness-written log.
+    /// The log travels with the event because the row is not listed once it
+    /// has ended, and a reader that drains late must still get the record.
+    Ended(MemberRow, Vec<String>),
+    /// A line the run writes about a step: that it landed, that an attempt
+    /// was not accepted, that it stopped. Member lines say who ran; these
+    /// say what came of it, so the scrollback alone reports the run.
+    Step(String),
+}
+
+/// Where one plan step stands in the run that is carrying it out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StepState {
+    Pending,
+    /// A member is working on it.
+    Running {
+        attempt: u32,
+        of: u32,
+    },
+    Landed {
+        branch: String,
+        commit: String,
+    },
+    Stopped {
+        reason: String,
+    },
+}
+
+/// One plan step as the run sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepRow {
+    pub id: String,
+    pub title: String,
+    pub state: StepState,
 }
 
 impl RosterEvent {
@@ -104,8 +137,9 @@ impl RosterEvent {
     #[must_use]
     pub fn line(&self, now: Duration) -> String {
         match self {
+            Self::Step(line) => line.clone(),
             Self::Started(row) => format!("{} started: {}", row.role, row.activity),
-            Self::Ended(row) => format!(
+            Self::Ended(row, _) => format!(
                 "{} {} {}: {} · {} · {} tokens",
                 row.state.glyph(),
                 row.role,
@@ -141,6 +175,10 @@ struct State {
     members: Vec<Entry>,
     halted: bool,
     events: VecDeque<RosterEvent>,
+    /// The steps of the run in progress, in plan order.
+    steps: Vec<StepRow>,
+    /// The operator asked how the run is going and has not been told yet.
+    asked: bool,
 }
 
 impl State {
@@ -286,6 +324,140 @@ impl Roster {
         let mut state = self.lock();
         state.halted = false;
         state.members.retain(|e| e.row.state.is_live());
+        state.steps.clear();
+        state.asked = false;
+    }
+
+    /// The steps the run now starting will carry out, `(id, title)` in plan
+    /// order. Each begins [`StepState::Pending`].
+    pub fn set_steps(&self, steps: impl IntoIterator<Item = (String, String)>) {
+        self.lock().steps = steps
+            .into_iter()
+            .map(|(id, title)| StepRow {
+                id,
+                title: one_line(&title),
+                state: StepState::Pending,
+            })
+            .collect();
+    }
+
+    /// Record where step `id` now stands. A step the run was not told about
+    /// is added, so a caller that skipped [`set_steps`](Self::set_steps)
+    /// still gets a truthful, if untitled, report.
+    pub fn step(&self, id: &str, state: StepState) {
+        let mut guard = self.lock();
+        match guard.steps.iter_mut().find(|step| step.id == id) {
+            Some(step) => step.state = state,
+            None => guard.steps.push(StepRow {
+                id: id.to_string(),
+                title: id.to_string(),
+                state,
+            }),
+        }
+    }
+
+    /// The run's steps, in plan order.
+    #[must_use]
+    pub fn steps(&self) -> Vec<StepRow> {
+        self.lock().steps.clone()
+    }
+
+    /// `step 2 of 3` for step `id`, or the id itself when the run was not
+    /// told its steps.
+    #[must_use]
+    pub fn place(&self, id: &str) -> String {
+        let state = self.lock();
+        match state.steps.iter().position(|step| step.id == id) {
+            Some(index) => format!("step {} of {}", index + 1, state.steps.len()),
+            None => id.to_string(),
+        }
+    }
+
+    /// Commit one line about the run to every surface (see
+    /// [`RosterEvent::Step`]).
+    pub fn announce(&self, line: impl Into<String>) {
+        self.lock().record(RosterEvent::Step(line.into()));
+    }
+
+    /// What the run is doing, in a few words, for the `main` row: how many
+    /// steps have landed and what the one in hand is on. `None` when no run
+    /// has named its steps.
+    #[must_use]
+    pub fn headline(&self) -> Option<String> {
+        let state = self.lock();
+        if state.steps.is_empty() {
+            return None;
+        }
+        let total = state.steps.len();
+        let landed = state
+            .steps
+            .iter()
+            .filter(|step| matches!(step.state, StepState::Landed { .. }))
+            .count();
+        let mut line = format!("{landed} of {total} landed");
+        for (index, step) in state.steps.iter().enumerate() {
+            match &step.state {
+                StepState::Running { attempt, of } => {
+                    line.push_str(&format!(" · step {}: attempt {attempt} of {of}", index + 1));
+                }
+                StepState::Stopped { .. } => {
+                    line.push_str(&format!(" · step {} stopped", index + 1));
+                }
+                StepState::Pending | StepState::Landed { .. } => {}
+            }
+        }
+        Some(line)
+    }
+
+    /// The run's status, written by the harness from what it holds: one
+    /// headline, then a line per step with where it landed, who has it now,
+    /// or why it stopped. No model is asked, so this is available whatever
+    /// the members and the backend are doing. Empty when no run has named
+    /// its steps.
+    #[must_use]
+    pub fn status(&self) -> Vec<String> {
+        let Some(headline) = self.headline() else {
+            return Vec::new();
+        };
+        let now = self.now();
+        let state = self.lock();
+        let live = state
+            .members
+            .iter()
+            .map(|e| &e.row)
+            .find(|row| row.state.is_live());
+        let mut lines = vec![format!("shepherd: {headline}.")];
+        for (index, step) in state.steps.iter().enumerate() {
+            let (mark, detail) = match &step.state {
+                StepState::Pending => ("☐", String::new()),
+                StepState::Running { .. } => (
+                    "→",
+                    live.map_or_else(String::new, |row| {
+                        format!(
+                            " — {}: {}, {}",
+                            row.role,
+                            row.activity,
+                            super::fmt_duration(row.elapsed(now))
+                        )
+                    }),
+                ),
+                StepState::Landed { branch, commit } => ("✓", format!(" — `{branch}` @ {commit}")),
+                StepState::Stopped { reason } => ("✗", format!(" — {}", one_line(reason))),
+            };
+            lines.push(format!("  {mark} {}. {}{detail}", index + 1, step.title));
+        }
+        lines
+    }
+
+    /// The operator asked how the run is going (they typed at the prompt
+    /// while it ran). The run answers at its next tick.
+    pub fn ask(&self) {
+        self.lock().asked = true;
+    }
+
+    /// Whether a question is waiting, clearing it.
+    pub fn take_ask(&self) -> bool {
+        std::mem::take(&mut self.lock().asked)
     }
 
     /// Apply `change` to member `id`, then keep only the newest
@@ -297,11 +469,11 @@ impl Roster {
             let was_live = entry.row.state.is_live();
             change(entry);
             if was_live && !entry.row.state.is_live() {
-                ended = Some(entry.row.clone());
+                ended = Some((entry.row.clone(), entry.log.iter().cloned().collect()));
             }
         }
-        if let Some(row) = ended {
-            state.record(RosterEvent::Ended(row));
+        if let Some((row, log)) = ended {
+            state.record(RosterEvent::Ended(row, log));
         }
         let ended = state
             .members

@@ -26,6 +26,7 @@ fn list(members: &[(&str, &str, Option<MemberState>)]) -> AgentList {
     let list = AgentList {
         members: roster.rows(),
         now: roster.now(),
+        headline: None,
     };
     // Rows are copies; ending the handles afterwards does not change them.
     drop(live);
@@ -35,10 +36,39 @@ fn list(members: &[(&str, &str, Option<MemberState>)]) -> AgentList {
 #[test]
 fn there_is_no_list_without_members() {
     for term_h in [0, 5, 24, 200] {
-        assert_eq!(list_rows(0, term_h), 0);
+        assert_eq!(list_rows(&AgentList::default(), term_h), 0);
         assert!(layout(&AgentList::default(), None, 80, term_h).is_empty());
         assert!(layout(&AgentList::default(), Some(&Focus::default()), 80, term_h).is_empty());
     }
+}
+
+/// While a run is in progress the list keeps one member row even when no
+/// member is working (one has ended, the next has not started), so its
+/// height does not change between members; every change of height moves the
+/// prompt. With no run and no member there is no list at all.
+#[test]
+fn a_run_between_members_keeps_its_row_and_no_run_means_no_list() {
+    let between = AgentList {
+        headline: Some("1 of 3 landed".to_string()),
+        ..AgentList::default()
+    };
+    assert!(!between.is_empty());
+    assert_eq!(list_rows(&between, 40), 2);
+    assert_eq!(
+        layout(&between, None, 80, 40),
+        ["  ● main  1 of 3 landed", BETWEEN]
+    );
+    // One member working: the same two rows.
+    let mut working = list(&[("coder", "step", None)]);
+    working.headline = between.headline.clone();
+    assert_eq!(list_rows(&working, 40), 2);
+    // No run, no member: nothing.
+    assert!(AgentList::default().is_empty());
+    // The keys have nowhere to go but `main` while nobody is working.
+    let mut focus = Focus::entering(&between);
+    assert_eq!(focus.selected(&between), 0);
+    assert_eq!(focus.key(ListKey::Down, &between), ListAction::None);
+    assert_eq!(focus.selected(&between), 0);
 }
 
 #[test]
@@ -48,7 +78,7 @@ fn a_short_terminal_gets_one_summary_line() {
         ("reviewer", "Extract a.rs", Some(MemberState::Done)),
         ("coder", "Extract b.rs", Some(MemberState::Done)),
     ]);
-    assert_eq!(list_rows(3, MIN_FULL_HEIGHT - 1), 1);
+    assert_eq!(list_rows(&list, MIN_FULL_HEIGHT - 1), 1);
     assert_eq!(
         layout(&list, None, 80, MIN_FULL_HEIGHT - 1),
         ["  3 agents · 1 running"]
@@ -64,6 +94,7 @@ fn a_waiting_member_shows_in_the_summary_and_in_its_row() {
     let list = AgentList {
         members: roster.rows(),
         now,
+        headline: None,
     };
     assert_eq!(summary(&list), "1 agent · 0 running · 1 waiting");
     assert!(layout(&list, None, 80, 40)[1].starts_with("  ◆ coder"));
@@ -103,6 +134,30 @@ fn narrowing_cuts_the_activity_then_the_tokens_then_the_elapsed_time() {
         "{no_tokens}"
     );
     assert_eq!(at(10), "  ○ coder");
+}
+
+/// `main` takes no turn while sub-agents run. Its row says what the run is
+/// doing, so a waiting operator can tell a working session from a hung one;
+/// the key hint takes the row while the list has the keys, and the one-line
+/// form on a short terminal carries the same words.
+#[test]
+fn the_main_row_says_what_the_run_is_doing() {
+    let mut list = list(&[("coder", "step", None)]);
+    list.headline = Some("1 of 3 landed · step 2: attempt 1 of 3".to_string());
+    assert_eq!(
+        layout(&list, None, 80, 40)[0],
+        "  ● main  1 of 3 landed · step 2: attempt 1 of 3"
+    );
+    assert_eq!(
+        layout(&list, Some(&Focus::default()), 80, 40)[0],
+        format!("❯ ● main  {HINT}")
+    );
+    assert_eq!(
+        summary(&list),
+        "1 agent · 1 running · 1 of 3 landed · step 2: attempt 1 of 3"
+    );
+    // Narrow: cut to fit, never wider than the terminal.
+    assert!(layout(&list, None, 20, 40)[0].chars().count() <= 20);
 }
 
 #[test]
@@ -196,6 +251,7 @@ fn a_selected_member_that_leaves_the_list_selects_main() {
     let one = AgentList {
         members: two.members[..1].to_vec(),
         now: two.now,
+        headline: None,
     };
     assert_eq!(focus.selected(&one), 0);
 }
@@ -248,7 +304,11 @@ proptest! {
                 None => live.push(member),
             }
         }
-        let list = AgentList { members: roster.rows(), now };
+        let list = AgentList {
+            members: roster.rows(),
+            now,
+            headline: None,
+        };
         let mut focus = Focus::default();
         for key in keys {
             let at = focus.selected(&list);
@@ -265,7 +325,7 @@ proptest! {
                 ListAction::StopAll | ListAction::Leave | ListAction::None => {}
             }
             let lines = layout(&list, Some(&focus), width, term_h);
-            prop_assert_eq!(lines.len(), list_rows(list.members.len(), term_h) as usize);
+            prop_assert_eq!(lines.len(), list_rows(&list, term_h) as usize);
             for line in &lines {
                 prop_assert!(str_width(line) <= width as usize, "{:?} at {}", line, width);
             }

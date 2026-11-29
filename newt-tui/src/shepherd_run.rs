@@ -61,7 +61,14 @@ pub(crate) struct ShepherdDeps<'a> {
     pub still_on: Box<dyn Fn() -> bool + Send + Sync>,
     /// See [`ShepherdStart::checks_approved`].
     pub checks_approved: bool,
+    /// See [`KeepLog`]. `None`: a surface with nowhere to keep a log.
+    pub retain: Option<KeepLog<'a>>,
 }
+
+/// Keeps a finished member's log for later inspection and returns the words
+/// that open it (`F4 inspect · /spill open [id]`), or `None` if it could not
+/// be kept.
+pub(crate) type KeepLog<'a> = &'a dyn Fn(&str) -> Option<String>;
 
 /// Run the ledger's open steps through members and settle the session's side
 /// of it: the ledger, the trial file, the notice and the planner's next turn.
@@ -88,7 +95,26 @@ pub(crate) async fn drive(
     if let Some(attempts) = deps.attempts {
         runner = runner.with_attempts(attempts);
     }
-    let run = run_members(&mut plan, caveats, &runner, deps.roster, deps.cancel, say).await;
+    let retain = deps.retain;
+    let run = run_members(
+        &mut plan,
+        caveats,
+        &runner,
+        deps.roster,
+        deps.cancel,
+        &mut |said| {
+            // A finished member's row leaves the list; its record stays
+            // reachable from the line that says it ended.
+            let kept = (!said.log.is_empty())
+                .then(|| retain.and_then(|keep| keep(&said.log.join("\n"))))
+                .flatten();
+            say(match kept {
+                Some(open) => format!("{} · log: {open}", said.line),
+                None => said.line,
+            });
+        },
+    )
+    .await;
     deps.ledger.restore(&ledger_after(&before, &plan));
     let (trials, _) = runner.trials();
     if let Some(path) = &deps.trials {
@@ -120,7 +146,16 @@ pub(crate) fn resubmitted_while_consulting(
 fn notice(run: &PlanRun) -> String {
     let landed = run.dispatched.len() - usize::from(run.failed.is_some());
     match (&run.failed, &run.consolidated) {
-        (None, Some(all)) => format!("shepherd: {landed} step(s) landed. {all}"),
+        // Where the work is, and that it is not where the operator is
+        // looking: a run lands on a branch and never switches the checkout.
+        (None, Some(all)) => match all.split('`').nth(1) {
+            Some(branch) => format!(
+                "shepherd: {landed} step(s) landed on `{branch}`. This checkout is unchanged \
+                 and still shows the tree from before the run; `git switch {branch}` takes \
+                 the result."
+            ),
+            None => format!("shepherd: {landed} step(s) landed. {all}"),
+        },
         (None, None) => format!("shepherd: {landed} step(s) landed."),
         (Some(_), _) => format!(
             "shepherd: stopped at {} after {landed} step(s) landed; handing it to the planner.",
