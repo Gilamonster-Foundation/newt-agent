@@ -48,6 +48,162 @@ impl Respond for ToolsThenAnswer {
     }
 }
 
+/// #3373: spelling changes and a filler command cannot hide a repeated broker
+/// refusal, but retrying after a new commit is legitimate. Only broker I/O is mocked.
+#[cfg(feature = "confine")]
+#[tokio::test(start_paused = true)]
+#[serial_test::serial(anthropic_loop_env)]
+async fn governed_push_refusal_stops_only_for_the_same_commit() {
+    let _env = crate::agentic::anthropic_loop_tests::test_env(false);
+    for (second_command, second_push, stop) in [
+        ("git push origin", ("commit-a", "task", false), true),
+        ("git push origin task", ("commit-b", "task", false), false),
+        ("git push origin", ("commit-a", "other", false), false),
+        ("git push origin", ("commit-a", "task", true), false),
+    ] {
+        let (answer, end) = tools::native_git::PUSH_FIXTURE
+            .scope(
+                std::cell::RefCell::new(vec![("commit-a", "task", false), second_push].into_iter()),
+                scripted_publication(
+                    ["git push origin task", "cd .", second_command],
+                    display::PRE_PUSH_REFUSAL,
+                    stop,
+                ),
+            )
+            .await;
+        if stop {
+            assert_eq!(end, Some(crate::TurnEndReason::RepeatedPushRefusal));
+            assert!(
+                answer.contains("Stopped: governed `git push`")
+                    && answer.contains("pre-push hook refused"),
+                "{answer}"
+            );
+        }
+    }
+}
+
+/// A refused merge is the same operation only for the same PR, pinned head,
+/// and reason. The broker's forge response and human decision are mocked.
+#[cfg(feature = "confine")]
+#[tokio::test(start_paused = true)]
+#[serial_test::serial(anthropic_loop_env)]
+async fn governed_merge_refusal_stops_only_for_the_same_pr_head_and_reason() {
+    let _env = crate::agentic::anthropic_loop_tests::test_env(false);
+    for (second_merge, stop) in [
+        ((7, "head-a", true), true),
+        ((7, "head-b", true), false),
+        ((8, "head-a", true), false),
+        ((7, "head-a", false), false),
+    ] {
+        let second_command = if second_merge.0 == 7 {
+            "gh pr merge 7"
+        } else {
+            "gh pr merge 8"
+        };
+        let (answer, end) = tools::native_git::gh_merge::MERGE_FIXTURE
+            .scope(
+                std::cell::RefCell::new([(7, "head-a", true), second_merge].into_iter()),
+                scripted_publication(
+                    ["gh pr merge 7", "cd .", second_command],
+                    "operator did not approve squash merge",
+                    stop,
+                ),
+            )
+            .await;
+        if stop {
+            assert_eq!(end, Some(crate::TurnEndReason::RepeatedMergeRefusal));
+            assert!(
+                answer.contains("Stopped: governed `gh pr merge`")
+                    && answer.contains("operator did not approve squash merge"),
+                "{answer}"
+            );
+        }
+    }
+}
+
+#[cfg(feature = "confine")]
+async fn scripted_publication(
+    commands: [&str; 3],
+    refusal: &str,
+    stop: bool,
+) -> (String, Option<crate::TurnEndReason>) {
+    let server = MockServer::start().await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    Mock::given(method("POST"))
+        .respond_with(ToolsThenAnswer {
+            wire: "ollama",
+            calls: calls.clone(),
+            tools: commands
+                .into_iter()
+                .map(|command| ("run_command", serde_json::json!({"command":command})))
+                .collect(),
+            answer: "Script finished.",
+        })
+        .mount(&server)
+        .await;
+    let uri = server.uri();
+    let messages = msgs();
+    let caveats = Caveats {
+        fs_read: crate::Scope::none(),
+        ..Caveats::top()
+    };
+    let mut end = None;
+    let mut events = Vec::new();
+    let mut ctx = hard_budget_ctx(
+        &uri,
+        &messages,
+        &caveats,
+        "Publish the task branch.",
+        BackendKind::Ollama,
+    );
+    ctx.workspace = ".";
+    ctx.safe_context = None;
+    ctx.max_tool_rounds = 8;
+    ctx.action_nudges = false;
+    ctx.end_reason = Some(&mut end);
+    ctx.tool_events = Some(&mut events);
+    let mut mcp = NoMcp;
+    let mut turn = Box::pin(chat_complete(ctx, &mut mcp));
+    // Local HTTP uses real I/O; keep the paused clock from auto-advancing
+    // request deadlines while wiremock services a request.
+    let answer = loop {
+        tokio::select! {
+            result = &mut turn => break result.unwrap().0,
+            _ = tokio::task::yield_now() => {},
+        }
+    };
+    drop(turn);
+    let requests = server.received_requests().await.unwrap();
+    assert!(String::from_utf8_lossy(&requests[2].body).contains(refusal));
+    assert!(
+        tools::native_git::PUSH_FIXTURE
+            .try_with(|calls| calls.borrow().len())
+            .unwrap_or(0)
+            == 0
+            && tools::native_git::gh_merge::MERGE_FIXTURE
+                .try_with(|calls| calls.borrow().len())
+                .unwrap_or(0)
+                == 0,
+        "both attempts must reach their broker",
+    );
+    assert_eq!(events.len(), 3, "{answer}");
+    if stop {
+        assert_eq!(calls.load(Ordering::SeqCst), 3, "{answer}");
+    } else {
+        assert_eq!(end, Some(crate::TurnEndReason::Completed));
+        assert_eq!(
+            crate::agentic::model_explanation(&answer),
+            "Script finished."
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
+    }
+    assert!(
+        !events[0].ok && !events[2].ok,
+        "both attempts must record failures"
+    );
+    (answer, end)
+}
+
 async fn complete_read_assignment(
     wire: &'static str,
     grace: usize,

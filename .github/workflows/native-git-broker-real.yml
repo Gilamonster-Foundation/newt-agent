@@ -117,6 +117,9 @@ jobs:
             build_tests_private_procfs \
             build_tests_production_own_stat \
             worker_result_channel_is_not_reopenable
+          # #3372: the governed pre-push hook itself runs in private mode.
+          cargo test -p newt-core --test native_git_broker_pipeline -- \
+            --confined-contract --pre-push --require-build-netns
           # A workspace beneath a covered temporary mount deliberately falls
           # back even on namespace-capable hosts; never require private mode.
           cargo test -p newt-core --test brush_build_pipeline -- --ignored \

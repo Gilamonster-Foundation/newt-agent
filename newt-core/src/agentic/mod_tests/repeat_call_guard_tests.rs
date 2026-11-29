@@ -1171,15 +1171,24 @@ fn a_passing_build_stays_repeatable() {
     );
 }
 
-/// Wrong-path probes remain failed tool results and cannot earn progress or
-/// make a previously observed compiler error count as new evidence again.
+/// #3373: new compiler diagnostics may inform the short brake but never buy
+/// more rounds. Wrong paths and rereads of the same diagnostic buy neither.
 #[test]
 fn an_fs_producer_failure_does_not_count_as_progress() {
     let compile_error = "error[E0425]: cannot find value `X` in this scope\n --> src/main.rs:1:1\n";
     let enoent_read = "error: reading src/missing.rs: No such file or directory (os error 2)";
     let args = serde_json::json!({"command": "cargo check"});
     let mut state = WorkflowRuntimeState::default();
-    assert!(state.record_observation("run_command", &args, compile_error, false, None, None));
+    let progress = state.record_observation("run_command", &args, compile_error, false, None, None);
+    state.record_round_outcome(false, progress);
+    assert!(
+        !state.admit_round(1, &mut 1, 5),
+        "failed check bought rounds"
+    );
+    assert!(
+        std::mem::take(&mut state.round_progressed),
+        "new diagnostic lost"
+    );
     assert!(!state.record_observation(
         "read_file",
         &serde_json::json!({"path": "src/missing.rs"}),
@@ -1189,6 +1198,15 @@ fn an_fs_producer_failure_does_not_count_as_progress() {
         None,
     ));
     assert!(!state.record_observation("run_command", &args, compile_error, false, None, None));
+    assert!(!state.round_progressed);
+    assert!(!state.record_observation(
+        "read_file",
+        &serde_json::json!({"path":"check.log"}),
+        &format!("{compile_error}\nFinished in 42ms."),
+        true,
+        None,
+        None,
+    ));
 }
 
 #[test]

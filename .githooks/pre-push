@@ -165,6 +165,12 @@
 #     It then runs netns/mounts/devpts/identity/alias-bind and PID/init/proc
 #     failure injection, requiring deny-all fallback on both routes.
 #     The temporary workspace probe always requires fallback. CI-only like the Git broker tier.
+#   - governed pre-push private-mode proof (#3372), native-git-broker-real.yml
+#     "Require private builds": native_git_broker_pipeline --confined-contract
+#     --pre-push --require-build-netns runs a hook that needs loopback and a
+#     shell worker through `git push` and requires the private mode line. It
+#     also checks the documented fallback when no runtime/cache dir is usable.
+#     Real kernel namespaces, so CI-only like the rest of that tier.
 #   - ambient worktree dispatch proof (#2750), .github/workflows/ci.yml test job:
 #     explicitly runs the exact ignored fullaccess_tests::adoption_2750_full_access_creation_then_task_command
 #     in newt-core's worktree module. Real Git/host shell, Linux CI only.

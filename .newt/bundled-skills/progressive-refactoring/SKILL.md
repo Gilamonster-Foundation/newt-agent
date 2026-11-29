@@ -138,17 +138,33 @@ changes. The unit of delivery is **one original source file per PR**.
   git push -u origin <name>/refactor
   ```
 
-- Open the PR with these sections:
-  - `What this PR does`
-  - `Test plan`
-  - `Out of scope`
+- In a confined Newt session, use `run_command` with `cwd` set to the task
+  worktree (not the original checkout). Run this standalone command, replacing
+  the placeholders with the actual default branch, checked-out branch, title,
+  and body. Newt brokers the call with the operator's credentials:
 
-- In the PR body, state:
+  ```bash
+  gh pr create --base <default-branch> --head <current-branch> --title '<title>' --body '<body>'
+  ```
+
+- Put these sections in the PR body: `What this PR does`, `Test plan`, and
+  `Out of scope`. State:
   - the original file targeted,
   - the extracted module files,
   - the new line count of the original file,
   - the threshold,
   - the coverage result.
+
+- From the task worktree, use standalone `gh pr checks <n>` to inspect CI and
+  `gh pr view <n>` to inspect PR state, with the numeric PR number in place of
+  `<n>`. Check again as needed; do not pass `--watch` or use `gh auth status`.
+
+- To request a squash merge, run standalone `gh pr merge <n>` from the task
+  worktree, with no flags. The PR must be open, not a draft, and opened by this
+  session after it pushed the unchanged head. All checks must be successful,
+  the merge state clean, and the operator must approve this merge. If the base
+  branch uses a merge queue, leave it to the operator. Do not start the next
+  round until the merge is confirmed.
 
 ## Repeat Loop
 

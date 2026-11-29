@@ -5,6 +5,8 @@
 mod chat;
 #[path = "contract_diagnostics.rs"]
 mod diagnostics;
+#[path = "pr_merge.rs"]
+mod pr_merge;
 #[path = "pre_push.rs"]
 mod pre_push;
 #[path = "contract_removal.rs"]
@@ -76,7 +78,9 @@ pub fn run() {
         .build()
         .unwrap()
         .block_on(async {
-            if std::env::args().any(|arg| arg == "--creation-3273") {
+            if std::env::args().any(|arg| arg == "--gh-config-3374") {
+                gh_config_3374(home.path()).await;
+            } else if std::env::args().any(|arg| arg == "--creation-3273") {
                 approved_creation_from_read_only_workspace().await;
             } else if std::env::args().any(|arg| arg == "--pre-push") {
                 pre_push::run().await;
@@ -94,6 +98,208 @@ pub fn run() {
                 println!("NATIVE_CONFINED_CONTRACT_CONFIRMED");
             }
         });
+}
+
+/// #3374: ground the mocked gh refusal and broker routing in production Brush.
+/// This stand-in cannot connect to a forge and never prints config bytes.
+async fn gh_config_3374(home: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let gh = home.join("bin/gh");
+    let config = home.join("fake-gh-config");
+    std::fs::create_dir(&config).unwrap();
+    std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(config.join("config.yml"), "fake-config-marker\n").unwrap();
+    newt_core::process_env::set_var("GH_CONFIG_DIR", config.to_str().unwrap());
+    newt_core::process_env::set_var("NEWT_CONFIG_DIR", home.to_str().unwrap());
+    for key in [
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "GH_ENTERPRISE_TOKEN",
+        "GITHUB_ENTERPRISE_TOKEN",
+        "SSH_AUTH_SOCK",
+    ] {
+        newt_core::process_env::remove_var(key);
+    }
+    std::fs::remove_file(&gh).unwrap(); // replace the existing inert symlink, not its target
+    let witness = home.join("pr-witness");
+    std::fs::write(
+        &gh,
+        format!(
+            r#"#!/bin/sh
+case "$1 $2" in
+    'pr create')
+        [ "$GH_CONFIG_DIR" = '{config}' ] || exit 2
+        [ "$3 $4" = '--repo github.com/fixture/repo' ] || exit 3
+        read -r marker < "$GH_CONFIG_DIR/config.yml" && [ "$marker" = fake-config-marker ] || exit 4
+        printf '%s\n' "$PWD" > '{witness}' || exit 5
+        echo 'https://github.com/fixture/repo/pull/7'
+        ;;
+    'pr checks'|'pr view')
+        [ "$3 $4 $5" = '7 --repo github.com/fixture/repo' ] || exit 6
+        [ "$GH_CONFIG_DIR" -ef "$PWD" ] && [ -S "$GH_CONFIG_DIR/http.sock" ] || exit 7
+        echo "fake gh: staged $2"
+        ;;
+    *)
+        : > gh-unavailable-spawned
+        if read -r marker < '{config}/config.yml'; then
+            echo 'fake gh: config readable'
+        else
+            echo 'fake gh: config unreadable'
+            exit 1
+        fi
+        ;;
+esac
+"#,
+            config = config.display(),
+            witness = witness.display(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(
+        newt_core::git_hardening::trusted_gh_program(std::env::var_os("PATH").as_deref()).unwrap(),
+        gh,
+    );
+    newt_core::launch_authority::freeze(
+        newt_core::launch_authority::LaunchAuthority::WORKSPACE_ACCESS,
+    );
+    let (_temp, main, task, _) = fixture();
+    let mut caveats = newt_core::confined_exec::workspace_confined_caveats(&main);
+    // The inert script lives outside system executable roots; let the shell
+    // execute/read only its bin directory, not the neighboring config.
+    caveats.fs_read =
+        Scope::only([main.clone(), home.join("bin")].map(|p| p.to_string_lossy().into_owned()));
+    caveats.net = Scope::only(["github.com".into(), "api.github.com".into()]);
+    real_git(
+        &main,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/fixture/repo.git",
+        ],
+    );
+    real_git(
+        &main,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
+    // Approve creation of the sibling worktree, just as in the interactive flow.
+    let session = WorktreeSession::default();
+    let mut creation = Operator::new(true);
+    let out = dispatch_with_operator(
+        &session,
+        &main,
+        &caveats,
+        "git worktree add -b task ../task",
+        &mut creation,
+    )
+    .await;
+    assert!(out.contains("Adopted task worktree:"), "{out}");
+    let out = dispatch(&session, &main, &caveats, "which gh").await;
+    assert!(out.contains(gh.to_str().unwrap()), "{out}");
+    let out = dispatch(&session, &main, &caveats, "pwd").await;
+    assert!(out.contains(task.to_str().unwrap()), "{out}");
+
+    let pr = "gh pr create --base main --head task --title fixture --body fixture";
+    let mut operator = Operator::new(false);
+    let out = dispatch_with_operator(
+        &session,
+        &main,
+        &caveats,
+        &format!("cd '{}' && {pr}", main.display()),
+        &mut operator,
+    )
+    .await;
+    assert!(
+        out.contains("--head must match the checked-out branch"),
+        "{out}"
+    );
+    assert!(operator.asked.is_empty(), "{out}: {:?}", operator.asked);
+    assert!(!witness.exists(), "original checkout spawned gh");
+    println!(
+        "PR create, original: --head must match the checked-out branch; fake gh not spawned; prompts: none"
+    );
+
+    let offline = Caveats {
+        net: Scope::none(),
+        ..caveats.clone()
+    };
+    let out = dispatch_with_operator(&session, &main, &offline, pr, &mut operator).await;
+    assert!(
+        out.contains("an operator must approve PR creation"),
+        "{out}"
+    );
+    assert_eq!(operator.asked, ["github.com"]);
+    assert!(!witness.exists(), "denied destination spawned gh");
+    println!(
+        "PR create, task, no pregrant: github.com network prompt; denial prevented fake gh from spawning"
+    );
+
+    let mut operator = Operator::new(false);
+    let out = dispatch_with_operator(&session, &main, &caveats, pr, &mut operator).await;
+    assert!(
+        out.contains("pr_created https://github.com/fixture/repo/pull/7"),
+        "{out}"
+    );
+    let stage = std::fs::read_to_string(&witness).unwrap();
+    // The staging child has exited, but its parent still exists. Canonicalize
+    // the parents so /var and /private/var compare the same on macOS.
+    assert_eq!(
+        Path::new(stage.trim())
+            .parent()
+            .unwrap()
+            .canonicalize()
+            .unwrap(),
+        home.join("staging").canonicalize().unwrap(),
+        "{out}"
+    );
+    assert!(operator.asked.is_empty(), "{out}: {:?}", operator.asked);
+    println!(
+        "PR create, task: fake gh read config in private staging; pr_created https://github.com/fixture/repo/pull/7; prompts: none"
+    );
+
+    for verb in ["checks", "view"] {
+        let command = format!("gh pr {verb} 7");
+        let mut operator = Operator::new(false);
+        let out = dispatch_with_operator(&session, &main, &caveats, &command, &mut operator).await;
+        let expected = format!("fake gh: staged {verb}");
+        assert!(out.contains(&expected), "{command}: {out}");
+        assert!(operator.asked.is_empty(), "{command}: {:?}", operator.asked);
+        println!("{command}: {expected}; prompts: none");
+    }
+    for command in ["gh auth status", "gh api user"] {
+        let out = dispatch_with_operator(&session, &main, &caveats, command, &mut operator).await;
+        let refusal = out
+            .lines()
+            .find(|line| line.contains("not available to this session"));
+        assert!(
+            refusal.is_some_and(|line| [
+                "`gh pr create`",
+                "task worktree as cwd",
+                "`gh pr checks <n>`",
+                "`gh pr view <n>`",
+                "`gh pr merge <n>`"
+            ]
+            .iter()
+            .all(|hint| line.contains(hint))),
+            "{command}: {out}"
+        );
+        assert!(
+            !task.join("gh-unavailable-spawned").exists(),
+            "{command} spawned gh"
+        );
+        assert!(operator.asked.is_empty(), "{command}: {:?}", operator.asked);
+        println!(
+            "{command}: {}; fake gh not spawned; prompts: none",
+            refusal.unwrap()
+        );
+    }
+    pr_merge::run(home, &main, &task, &caveats, &session).await;
 }
 
 fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf, Caveats) {
@@ -162,6 +368,21 @@ impl PermissionGate for Operator {
 
     fn ask_question(&mut self, _: &str) -> newt_policy::HumanQuestionOutcome {
         newt_policy::HumanQuestionOutcome::Unavailable
+    }
+
+    fn ask_choice(
+        &mut self,
+        question: &str,
+        options: &[newt_policy::permissions::ChoiceSpec],
+    ) -> newt_policy::HumanQuestionOutcome {
+        assert_eq!(
+            options.iter().map(|option| option.id).collect::<Vec<_>>(),
+            ["deny", "allow_once"]
+        );
+        self.asked.push(question.into());
+        newt_policy::HumanQuestionOutcome::Answer(
+            if self.allow { "allow_once" } else { "deny" }.into(),
+        )
     }
 }
 
