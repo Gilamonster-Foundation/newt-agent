@@ -48,6 +48,7 @@ fn every_ladder_claimant_is_reachable_from_the_editors_own_state() {
         mounted.set_agents(crate::agent_list::AgentList {
             members: roster.rows(),
             now: roster.now(),
+            headline: None,
         });
         assert!(mounted.toggle_agent_focus());
         assert!(mounted.claim_set().is_live("agent-list"));

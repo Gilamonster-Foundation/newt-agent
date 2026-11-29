@@ -97,9 +97,17 @@ pub fn resolve_on_path(path: Option<&OsStr>, name: &str) -> Option<PathBuf> {
 
 /// The programs a build of `repo_dir` launches that the build lane cannot,
 /// on this host, right now.
+///
+/// Empty on a host with no kernel fence: there is no lane there for a
+/// program to be outside of, and the lookup below finds nothing on Windows
+/// (the shared resolver hands back the bare name for `CreateProcess` to
+/// search), so reporting from it would call every program missing.
 #[cfg(feature = "confine")]
 #[must_use]
 pub fn unlaunchable(repo_dir: &Path) -> Vec<Unlaunchable> {
+    if !crate::confined_exec::kernel_fs_fence_available() {
+        return Vec::new();
+    }
     let path = std::env::var_os("PATH");
     unlaunchable_with(
         &crate::tooling::needed_programs(repo_dir),

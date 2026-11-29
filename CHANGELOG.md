@@ -51,9 +51,19 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   config does not define is refused when set, and members are not offered
   while a seat names one. Each trial already records the model every member
   ran on, so pairings can be compared on your own work.
+- **A shepherd run reports itself** (#3370). Each step outcome is a committed
+  line (`✓ step 2 of 3 landed on … @ sha`, `step 2 of 3: attempt 1 of 3 not
+  accepted: why`, `✗ step 2 of 3 stopped: why`). The `main` row says what the
+  run is doing (`1 of 3 landed · step 2: attempt 1 of 3`). `main` takes no turn
+  while sub-agents run, so anything typed then is answered at once by the
+  harness with where each step stands, and is held for `main` until the run
+  ends. No model writes any of it.
 - **Sub-agent list under the prompt** (#3334), on the rich surface: `main` and
-  one row per sub-agent, with the model it runs on, a harness-written activity
-  line, elapsed time and tokens. Down from the prompt's last row, or
+  one row per sub-agent that is still working, with the model it runs on, a
+  harness-written activity line, elapsed time and tokens. A sub-agent that has
+  ended leaves the list; the line that says it ended names where its log was
+  kept (`F4 inspect · /spill open [id]`). The list keeps one height for the
+  whole run and is gone when the run ends. Down from the prompt's last row, or
   `prefix a`, gives the list the keys (Enter shows what a sub-agent was
   asked, its tool calls and its closing message, read-only; `x` stops it, `X`
   stops all, Up from `main` or Esc returns), and `prefix k` stops all
@@ -151,6 +161,22 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 
 ### Fixed
 
+- An acceptance command that gave no exit code (refused before it ran, its
+  runner failed, or it was killed) was treated as a failed check, so the coder
+  was sent back to fix something no coder could, to the retry limit. The step
+  now stops after that one run and says the command could not be run.
+- Shepherd members were offered, and `newt plan --execute --shepherd` started,
+  on a host with no kernel fence (Windows today), where every acceptance
+  command is refused. Members are not offered there and the command says why.
+  `newt toolchain check`, `newt toolchain admit` and `newt doctor` no longer
+  call every build program missing on such a host: they say it has no
+  confined build lane.
+- The end-of-run notice and each landed step's result in the plan now say the
+  work is on a branch and not in the checkout, which a run never switches.
+  Live, a planner told only where a step had landed read the unchanged
+  checkout and planned the same step again.
+- A 2.7 MB coverage profile committed by accident is removed, and
+  `*.profraw` / `*.profdata` are ignored in every directory.
 - A shepherd member ran the backend's configured model instead of the model
   the session had switched to with `/model`: a member is a fresh headless
   process, which does not read that choice. The session's model is now passed

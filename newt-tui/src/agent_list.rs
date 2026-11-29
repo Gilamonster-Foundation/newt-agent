@@ -29,18 +29,36 @@ pub(crate) const HINT: &str = "enter view · x stop · X stop all · ↑ or esc 
 pub(crate) struct AgentList {
     pub members: Vec<MemberRow>,
     pub now: Duration,
+    /// What `main` is doing while sub-agents run, in a few words, written by
+    /// the harness (`Roster::headline`). `main` takes no turn during a run,
+    /// so without this its row says nothing and a waiting operator cannot
+    /// tell a working session from a hung one.
+    pub headline: Option<String>,
 }
 
+/// The row a run holds open while no sub-agent is working (one has ended and
+/// the next has not started).
+pub(crate) const BETWEEN: &str = "    between sub-agents";
+
 impl AgentList {
+    /// Nothing to list: no sub-agent, and no run in progress to report on.
     pub(crate) fn is_empty(&self) -> bool {
-        self.members.is_empty()
+        self.members.is_empty() && self.headline.is_none()
+    }
+
+    /// Member rows the list holds: one per member, and one while a run is in
+    /// progress even between members. Without that the list would change
+    /// height every time a member ended and the next started, and every such
+    /// change moves the prompt.
+    fn slots(&self) -> usize {
+        self.members.len().max(usize::from(self.headline.is_some()))
     }
 }
 
-/// How many rows the list wants: none without members, one on a short
-/// terminal, otherwise `main` plus a bounded window of members.
-pub(crate) fn list_rows(members: usize, term_h: u16) -> u16 {
-    match members {
+/// How many rows the list wants: none when there is nothing to list, one on
+/// a short terminal, otherwise `main` plus a bounded window of members.
+pub(crate) fn list_rows(list: &AgentList, term_h: u16) -> u16 {
+    match list.slots() {
         0 => 0,
         _ if term_h < MIN_FULL_HEIGHT => 1,
         n => 1 + n.min(MAX_MEMBER_ROWS) as u16,
@@ -60,6 +78,9 @@ pub(crate) fn summary(list: &AgentList) -> String {
     let waiting = count(MemberState::Waiting);
     if waiting > 0 {
         text.push_str(&format!(" · {waiting} waiting"));
+    }
+    if let Some(headline) = &list.headline {
+        text.push_str(&format!(" · {headline}"));
     }
     text
 }
@@ -114,13 +135,14 @@ fn fit(text: &str, width: usize) -> String {
     line
 }
 
-/// The `main` row. It carries the key hint while the list has the keys.
-fn main_line(selected: bool, focused: bool, width: usize) -> String {
+/// The `main` row. It carries the key hint while the list has the keys, and
+/// otherwise what the run is doing.
+fn main_line(selected: bool, focused: bool, headline: Option<&str>, width: usize) -> String {
     let head = format!("{} ● main", if selected { "❯" } else { " " });
-    let line = if focused {
-        format!("{head}  {HINT}")
-    } else {
-        head
+    let line = match (focused, headline) {
+        (true, _) => format!("{head}  {HINT}"),
+        (false, Some(headline)) => format!("{head}  {headline}"),
+        (false, None) => head,
     };
     fit(&line, width)
 }
@@ -134,7 +156,7 @@ pub(crate) fn layout(
     term_h: u16,
 ) -> Vec<String> {
     let width = width as usize;
-    match list_rows(list.members.len(), term_h) {
+    match list_rows(list, term_h) {
         0 => Vec::new(),
         1 => {
             vec![fit(&format!("  {}", summary(list)), width)]
@@ -147,7 +169,12 @@ pub(crate) fn layout(
                 Some(index) if index > shown => index - shown,
                 _ => 0,
             };
-            let mut lines = vec![main_line(selected == Some(0), focus.is_some(), width)];
+            let mut lines = vec![main_line(
+                selected == Some(0),
+                focus.is_some(),
+                list.headline.as_deref(),
+                width,
+            )];
             lines.extend(
                 list.members
                     .iter()
@@ -156,6 +183,8 @@ pub(crate) fn layout(
                     .take(shown)
                     .map(|(i, row)| member_line(row, selected == Some(i + 1), list.now, width)),
             );
+            // A run between two members keeps its row.
+            lines.resize(rows as usize, fit(BETWEEN, width));
             lines
         }
     }

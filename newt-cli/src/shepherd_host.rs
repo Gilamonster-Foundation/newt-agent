@@ -46,8 +46,17 @@ pub struct WorktreeHost {
 
 impl WorktreeHost {
     /// # Errors
-    /// When the running binary's own path cannot be resolved.
+    /// When this host cannot confine a member or run an acceptance command
+    /// (no kernel fence: Landlock on Linux, Seatbelt on macOS), or the
+    /// running binary's own path cannot be resolved. A session with no host
+    /// is never offered members, so the first is a refusal up front and not
+    /// a run that spends every attempt on a lane that refuses each command.
     pub fn new(dir: PathBuf, config: Option<PathBuf>) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            newt_core::confined_exec::kernel_fs_fence_available(),
+            "shepherd members need the confined lane, which this host cannot run \
+             (it needs Landlock on Linux or Seatbelt on macOS)"
+        );
         Ok(Self {
             dir,
             newt: std::env::current_exe()?,
@@ -212,8 +221,8 @@ pub async fn run_plan_shepherded(
     // A plain terminal's interrupt is the signal itself: it reaches every
     // member process, so there is no flag to relay.
     let never = std::sync::atomic::AtomicBool::new(false);
-    let run = run_members(plan, caveats, &runner, &roster, &never, &mut |line| {
-        println!("  {line}");
+    let run = run_members(plan, caveats, &runner, &roster, &never, &mut |said| {
+        println!("  {}", said.line);
     })
     .await;
     if let Some(path) = trials_path() {

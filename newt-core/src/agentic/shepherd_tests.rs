@@ -28,6 +28,8 @@ struct FakeHost {
     exits: Vec<i32>,
     reviewer: Vec<&'static str>,
     reviewer_writes: bool,
+    /// The acceptance command is refused before it runs: no exit code.
+    check_refused: bool,
     default_check: Option<String>,
     closing: String,
     state: Mutex<FakeState>,
@@ -51,6 +53,7 @@ impl FakeHost {
             exits: vec![0],
             reviewer: vec!["Looks right.\nVERDICT: complete"],
             reviewer_writes: false,
+            check_refused: false,
             default_check: None,
             closing: "done".to_string(),
             state: Mutex::default(),
@@ -144,6 +147,12 @@ impl MemberHost for FakeHost {
     }
     async fn check(&self, workspace: &str, command: &str) -> CheckRun {
         let attempt = self.state.lock().unwrap().attempts[workspace] - 1;
+        if self.check_refused {
+            return CheckRun {
+                exit: None,
+                output: "the command was refused before it ran: no kernel fence".to_string(),
+            };
+        }
         let exit = scripted(&self.exits, attempt);
         CheckRun {
             exit: Some(exit),
@@ -697,7 +706,7 @@ async fn a_run_updates_the_ledger_and_hands_main_one_bounded_turn() {
     );
     assert_eq!(
         after.steps[1].result.as_deref(),
-        Some("landed on `shepherd/1` @ c0ffee1")
+        Some("landed on `shepherd/1` @ c0ffee1 (on that branch, not in this checkout)")
     );
     assert!(after.steps[3]
         .result
@@ -873,10 +882,11 @@ async fn a_reviewers_row_ends_with_its_verdict() {
         .drain_events()
         .into_iter()
         .filter_map(|event| match event {
-            crate::agentic::roster::RosterEvent::Ended(row) => {
+            crate::agentic::roster::RosterEvent::Ended(row, _) => {
                 Some(format!("{} {}", row.role, row.outcome))
             }
-            crate::agentic::roster::RosterEvent::Started(_) => None,
+            crate::agentic::roster::RosterEvent::Started(_)
+            | crate::agentic::roster::RosterEvent::Step(_) => None,
         })
         .collect();
     assert_eq!(
@@ -985,4 +995,127 @@ fn a_seat_on_an_unconfigured_backend_is_refused_with_the_configured_names() {
         problem.contains("backend `hosted` is not configured"),
         "{problem}"
     );
+}
+
+/// The scrollback alone reports a run. Each attempt that is not accepted,
+/// each landing and each stop is one committed line naming the step by its
+/// place in the plan, and the step rows the `main` row and the status report
+/// are drawn from follow. Before this an operator saw only members starting
+/// and ending and had to infer what came of them.
+#[tokio::test]
+async fn each_step_outcome_is_announced_and_the_step_rows_follow() {
+    use crate::agentic::roster::{RosterEvent, StepState};
+    let roster = roster();
+    let mut host = FakeHost::new(&roster);
+    // Step 1 is sent back once and then accepted. Step 2 never produces a
+    // change, so it runs out of attempts.
+    host.reviewer = vec!["Not yet.\nVERDICT: continue", "VERDICT: complete"];
+    let (runner, _host) = runner(host, &roster);
+    let runner = runner.with_attempts(2);
+    let mut plan = plan_from_steps(None, &steps(1, None));
+    roster.set_steps(
+        plan.subtasks
+            .iter()
+            .map(|step| (step.id.clone(), step.instruction.clone())),
+    );
+    run_plan(&mut plan, &Caveats::top(), &runner).await;
+
+    let said = |roster: &Arc<Roster>| -> Vec<String> {
+        roster
+            .drain_events()
+            .into_iter()
+            .filter_map(|event| match event {
+                RosterEvent::Step(line) => Some(line),
+                RosterEvent::Started(_) | RosterEvent::Ended(..) => None,
+            })
+            .collect()
+    };
+    let lines = said(&roster);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(
+        lines[0],
+        "step 1 of 1: attempt 1 of 2 not accepted: Not yet."
+    );
+    assert!(
+        lines[1].starts_with("✓ step 1 of 1 landed on `shepherd/") && lines[1].ends_with("−0)"),
+        "{lines:?}"
+    );
+    assert!(matches!(roster.steps()[0].state, StepState::Landed { .. }));
+    assert_eq!(roster.headline().as_deref(), Some("1 of 1 landed"));
+
+    // A step that runs out of attempts says so, and its row says why.
+    let roster = self::roster();
+    let mut host = FakeHost::new(&roster);
+    host.coder = vec![Coder::Nothing];
+    let (runner, _host) = self::runner(host, &roster);
+    let runner = runner.with_attempts(2);
+    let mut plan = plan_from_steps(None, &steps(2, None));
+    roster.set_steps(
+        plan.subtasks
+            .iter()
+            .map(|step| (step.id.clone(), step.instruction.clone())),
+    );
+    run_plan(&mut plan, &Caveats::top(), &runner).await;
+    let lines = said(&roster);
+    assert_eq!(
+        lines.last().map(String::as_str),
+        Some("✗ step 1 of 2 stopped: out of attempts"),
+        "{lines:?}"
+    );
+    assert_eq!(lines.len(), 3, "two refusals and the stop: {lines:?}");
+    assert_eq!(
+        roster.steps()[0].state,
+        StepState::Stopped {
+            reason: "out of attempts".to_string()
+        }
+    );
+    assert_eq!(roster.steps()[1].state, StepState::Pending, "never started");
+    assert_eq!(
+        roster.headline().as_deref(),
+        Some("0 of 2 landed · step 1 stopped")
+    );
+}
+
+/// An acceptance command that gives no exit code (refused before it ran, its
+/// runner failed, or it was killed) has not judged the change. The step stops
+/// after that ONE coder run, says why, and no reviewer is asked. The control
+/// is a command that ran and failed: that is the coder's to fix, so it is
+/// sent back.
+///
+/// Found by review and seen live in another form: a lane that could not run
+/// told a correct coder it had failed, three times.
+#[tokio::test]
+async fn a_check_that_could_not_run_stops_the_step_instead_of_blaming_the_coder() {
+    let roster = roster();
+    let mut host = FakeHost::new(&roster);
+    host.check_refused = true;
+    let (runner, host) = runner(host, &roster);
+    let mut plan = plan_from_steps(None, &steps(1, Some("cargo check -p x")));
+    run_plan(&mut plan, &Caveats::top(), &runner).await;
+
+    let (trials, _) = runner.trials();
+    assert_eq!(trials.len(), 1, "one attempt, not the retry limit");
+    let trial = &trials[0].node.payload;
+    assert_eq!(trial.verdict.kind, VerdictKind::Blocked);
+    assert!(
+        trial
+            .verdict
+            .reasons
+            .starts_with("`cargo check -p x` could not be run to an exit code"),
+        "{}",
+        trial.verdict.reasons
+    );
+    assert!(trial.verdict.reasons.contains("no kernel fence"));
+    assert_eq!(trial.checks[0].exit, None);
+    assert_eq!(host.roles_seen(), ["coder"], "no reviewer, no second coder");
+
+    // Control: a command that ran and exited non-zero is sent back.
+    let roster = self::roster();
+    let mut host = FakeHost::new(&roster);
+    host.exits = vec![1, 0];
+    let (runner, host) = self::runner(host, &roster);
+    let mut plan = plan_from_steps(None, &steps(1, Some("cargo check -p x")));
+    run_plan(&mut plan, &Caveats::top(), &runner).await;
+    assert_eq!(runner.trials().0.len(), 2);
+    assert_eq!(host.roles_seen(), ["coder", "coder", "reviewer"]);
 }

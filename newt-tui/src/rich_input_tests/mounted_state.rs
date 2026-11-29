@@ -307,6 +307,7 @@ fn down_from_the_prompt_reaches_the_agent_list_and_up_from_main_returns() {
     mounted.set_agents(crate::agent_list::AgentList {
         members: roster.rows(),
         now: roster.now(),
+        headline: None,
     });
 
     // Recalling history: ↑ shows the earlier line, ↓ returns to the draft.

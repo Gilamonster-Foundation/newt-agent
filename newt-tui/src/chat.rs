@@ -3771,7 +3771,20 @@ fn session_body(
             }
             let tui = cfg.tui.clone().unwrap_or_default();
             let configured = newt_core::config::shepherd_setting(&cfg);
+            // A finished member's log goes where every retained output of
+            // this session goes, and its line says how to open it.
+            #[cfg(feature = "live-spill")]
+            let keep_log = |log: &str| {
+                use newt_core::agentic::CompletedSpillRenderer as _;
+                completed_spills
+                    .retain(log)
+                    .map(|id| completed_spills.recovery_hint(&id))
+            };
+            // Without the retained-output feature there is nowhere to keep it.
+            #[cfg(not(feature = "live-spill"))]
+            let keep_log = |_: &str| None::<String>;
             let deps = crate::shepherd_run::ShepherdDeps {
+                retain: Some(&keep_log),
                 host: std::sync::Arc::clone(host),
                 roles,
                 roster: &roster,

@@ -2228,6 +2228,14 @@ impl Presenter {
         } else {
             self.queued.push_back(body);
             self.screen.queued = self.queued.len();
+            // #3370: while sub-agents run, `main` takes no turn, so what was
+            // just typed would meet silence until the run ends. Ask the run
+            // for its status; it answers at its next tick, without a model.
+            if let Some(roster) = self.surface.roster() {
+                if roster.rows().iter().any(|row| row.state.is_live()) {
+                    roster.ask();
+                }
+            }
         }
     }
 

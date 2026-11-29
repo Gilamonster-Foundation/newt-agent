@@ -131,7 +131,7 @@ fn every_start_and_end_is_reported_once_even_after_its_row_is_gone() {
     assert!(matches!(&events[0], RosterEvent::Started(row) if row.activity == "step 0"));
     assert!(matches!(
         &events[1],
-        RosterEvent::Ended(row) if row.activity == "step 0" && row.outcome == "completed"
+        RosterEvent::Ended(row, _) if row.activity == "step 0" && row.outcome == "completed"
     ));
     assert!(roster.drain_events().is_empty(), "drained once");
 
@@ -141,8 +141,8 @@ fn every_start_and_end_is_reported_once_even_after_its_row_is_gone() {
         .drain_events()
         .into_iter()
         .filter_map(|event| match event {
-            RosterEvent::Ended(row) => Some(row.state),
-            RosterEvent::Started(_) => None,
+            RosterEvent::Ended(row, _) => Some(row.state),
+            RosterEvent::Started(_) | RosterEvent::Step(_) => None,
         })
         .collect();
     assert_eq!(ends, [MemberState::Failed]);
@@ -220,4 +220,93 @@ proptest! {
             }
         }
     }
+}
+
+/// The run's status is written from what the roster holds, with no model in
+/// the loop: a headline for the `main` row, and a line per step saying where
+/// it landed, who has it now, or why it stopped. A roster no run has named
+/// steps for has neither, so an idle session shows nothing.
+#[test]
+fn the_runs_status_is_written_from_the_steps_and_the_live_member() {
+    let (roster, _clock) = roster();
+    assert_eq!(roster.headline(), None);
+    assert!(roster.status().is_empty());
+
+    roster.set_steps([
+        (
+            "step-1".to_string(),
+            "Extract a.rs\nsecond line".to_string(),
+        ),
+        ("step-2".to_string(), "Extract b.rs".to_string()),
+        ("step-3".to_string(), "Extract c.rs".to_string()),
+    ]);
+    assert_eq!(roster.headline().as_deref(), Some("0 of 3 landed"));
+    assert_eq!(roster.place("step-2"), "step 2 of 3");
+    assert_eq!(roster.place("elsewhere"), "elsewhere");
+
+    roster.step(
+        "step-1",
+        StepState::Landed {
+            branch: "shepherd/1".to_string(),
+            commit: "c0ffee1".to_string(),
+        },
+    );
+    roster.step("step-2", StepState::Running { attempt: 2, of: 3 });
+    let coder = roster.start("coder", None, "Extract b.rs");
+    coder.note("read_file (call 4)");
+    assert_eq!(
+        roster.headline().as_deref(),
+        Some("1 of 3 landed · step 2: attempt 2 of 3")
+    );
+    let status = roster.status();
+    assert_eq!(
+        status[0],
+        "shepherd: 1 of 3 landed · step 2: attempt 2 of 3."
+    );
+    assert_eq!(status[1], "  ✓ 1. Extract a.rs — `shepherd/1` @ c0ffee1");
+    assert!(
+        status[2].starts_with("  → 2. Extract b.rs — coder: read_file (call 4), "),
+        "{status:?}"
+    );
+    assert_eq!(status[3], "  ☐ 3. Extract c.rs");
+
+    roster.step(
+        "step-2",
+        StepState::Stopped {
+            reason: "out of attempts\nmore".to_string(),
+        },
+    );
+    assert_eq!(roster.status()[2], "  ✗ 2. Extract b.rs — out of attempts");
+    assert_eq!(
+        roster.headline().as_deref(),
+        Some("1 of 3 landed · step 2 stopped")
+    );
+
+    // A step the run was never told about is still reported, by its id.
+    roster.step("surprise", StepState::Pending);
+    assert_eq!(roster.steps().last().unwrap().title, "surprise");
+
+    // A new run starts clean.
+    roster.reset();
+    assert_eq!(roster.headline(), None);
+}
+
+/// An ask is one-shot, and a line the run announces is an event like a
+/// member's start: it reaches whatever surface drains the roster.
+#[test]
+fn an_ask_is_answered_once_and_an_announced_line_is_an_event() {
+    let (roster, _clock) = roster();
+    assert!(!roster.take_ask());
+    roster.ask();
+    roster.ask();
+    assert!(roster.take_ask());
+    assert!(!roster.take_ask());
+
+    roster.announce("✓ step 1 of 2 landed on `b` @ c");
+    let lines: Vec<String> = roster
+        .drain_events()
+        .iter()
+        .map(|event| event.line(roster.now()))
+        .collect();
+    assert_eq!(lines, ["✓ step 1 of 2 landed on `b` @ c"]);
 }

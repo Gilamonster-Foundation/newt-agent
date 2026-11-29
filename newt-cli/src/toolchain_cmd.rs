@@ -45,7 +45,22 @@ pub enum ToolchainCmd {
     },
 }
 
+/// What both subcommands say on a host with no confined build lane.
+const NO_LANE: &str = "this host has no confined build lane (it needs Landlock on Linux or \
+                       Seatbelt on macOS), so there is no toolchain policy to check or admit to";
+
 pub fn run(cmd: &ToolchainCmd) -> Result<()> {
+    if !newt_core::confined_exec::kernel_fs_fence_available() {
+        // Said plainly, and not as an empty list: "the lane can launch every
+        // program" would be false where there is no lane.
+        return match cmd {
+            ToolchainCmd::Check { .. } => {
+                println!("newt toolchain: {NO_LANE}.");
+                Ok(())
+            }
+            ToolchainCmd::Admit { .. } => anyhow::bail!("{NO_LANE}"),
+        };
+    }
     match cmd {
         ToolchainCmd::Check { dir } => check(dir.as_deref().unwrap_or(Path::new("."))),
         ToolchainCmd::Admit {

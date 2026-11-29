@@ -1428,9 +1428,17 @@ impl RichSurface {
     pub(crate) fn agent_list(&self) -> crate::agent_list::AgentList {
         self.agents
             .as_ref()
+            // Only members still working are listed. One that has ended is a
+            // committed line in the scrollback, with its log; rows that
+            // nothing ever cleared were held here until the next run.
             .map(|roster| crate::agent_list::AgentList {
-                members: roster.rows(),
+                members: roster
+                    .rows()
+                    .into_iter()
+                    .filter(|row| row.state.is_live())
+                    .collect(),
                 now: roster.now(),
+                headline: roster.headline(),
             })
             .unwrap_or_default()
     }
