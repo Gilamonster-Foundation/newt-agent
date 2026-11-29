@@ -26,7 +26,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use newt_core::agentic::roster::Member;
+use newt_core::agentic::roster::{Member, Roster};
 use newt_core::agentic::shepherd::{
     Change, CheckRun, MemberEnd, MemberHost, Seat, MEMBER_ACTIVITY_PREFIX,
 };
@@ -80,9 +80,9 @@ impl WorktreeHost {
              (it needs Landlock on Linux or Seatbelt on macOS)"
         );
         Ok(Self {
-            // A relative `--dir` would make every worktree path relative, and
-            // the build lane admits toolchains against absolute paths only.
-            dir: std::path::absolute(dir)?,
+            // The build lane admits toolchains against absolute paths with no
+            // `..` in them, and every worktree path is built on this one.
+            dir: dir.canonicalize()?,
             newt: std::env::current_exe()?,
             config,
             deadline: DEFAULT_DEADLINE,
@@ -104,6 +104,13 @@ impl WorktreeHost {
     pub fn with_deadline(mut self, deadline: Duration) -> Self {
         self.deadline = deadline;
         self
+    }
+
+    fn past_deadline(&self) -> String {
+        format!(
+            "ended by the host at its deadline of {} minute(s)",
+            self.deadline.as_secs() / 60
+        )
     }
 
     fn workspaces(&self) -> MutexGuard<'_, HashMap<String, WorktreeWorkspace>> {
@@ -312,6 +319,22 @@ async fn next_line(lines: &mut tokio::io::Lines<impl AsyncBufRead + Unpin>) -> O
             Err(_) => return None,
         }
     }
+}
+
+/// Keep the build lane's own directory out of a step's change. The lane sets
+/// `CARGO_TARGET_DIR` to `<worktree>/target` for every command, whatever the
+/// project's own target directory is, so in a repository with no ignore rule
+/// for a root `target/` an acceptance command that built anything would
+/// itself change the tree it had just been asked about. The directory gets
+/// the same self-ignore the harness's scratch directory has. A `target` the
+/// repository already has there is the repository's own and is left alone.
+fn ignore_build_target(worktree: &Path) -> std::io::Result<()> {
+    let target = worktree.join("target");
+    if target.symlink_metadata().is_ok() {
+        return Ok(());
+    }
+    std::fs::create_dir(&target)?;
+    std::fs::write(target.join(".gitignore"), "*\n")
 }
 
 /// One acceptance or format command as a request on the build lane the
@@ -547,6 +570,7 @@ impl MemberHost for WorktreeHost {
         let workspace =
             WorktreeWorkspace::create(&self.dir, &worktree_id(), base_ref, "true".to_string())
                 .map_err(|error| error.to_string())?;
+        ignore_build_target(workspace.path()).map_err(|error| error.to_string())?;
         let handle = workspace.path().to_string_lossy().into_owned();
         self.workspaces().insert(handle.clone(), workspace);
         Ok(handle)
@@ -569,39 +593,56 @@ impl MemberHost for WorktreeHost {
         crew_normalize_commands(Path::new(workspace))
     }
 
-    async fn check(&self, workspace: &str, command: &str) -> CheckRun {
-        let run = match check_request(Path::new(workspace), command) {
-            // Dropping this future kills the command's process group.
-            Ok(request) => ConstrainedExecutor::run_async(request.timeout(self.deadline)).await,
-            Err(refusal) => Err(refusal),
-        };
-        match run {
-            Ok(out) => {
-                let output = format!(
-                    "{}{}",
-                    String::from_utf8_lossy(&out.stdout),
-                    String::from_utf8_lossy(&out.stderr)
-                );
-                if out.timed_out {
-                    CheckRun {
-                        exit: None,
-                        output: format!(
-                            "{output}\nended by the host at its deadline of {} minute(s)",
-                            self.deadline.as_secs() / 60
-                        ),
-                    }
-                } else {
-                    CheckRun {
-                        exit: out.code,
-                        output,
-                    }
+    async fn check(&self, workspace: &str, command: &str, run: &Roster) -> CheckRun {
+        let request = match check_request(Path::new(workspace), command) {
+            Ok(request) => request.timeout(self.deadline),
+            Err(refusal) => {
+                return CheckRun {
+                    exit: None,
+                    output: format!("the command was refused before it ran: {refusal}"),
                 }
             }
-            Err(refusal) => CheckRun {
-                exit: None,
-                output: format!("the command was refused before it ran: {refusal}"),
+        };
+        let ended = |why: String| CheckRun {
+            exit: None,
+            output: why,
+        };
+        // The executor kills the command at the deadline, and on a halt, and
+        // then returns. It first reads the command's output to its end, and
+        // something the command started that left its process group can
+        // hold that open: the two walls below are for that case alone, so
+        // that neither a stop nor the deadline waits on it.
+        let stopped = async {
+            run.halt().await;
+            tokio::time::sleep(GRACE).await;
+        };
+        tokio::select! {
+            out = ConstrainedExecutor::run_async_until(request, run.halt()) => match out {
+                Ok(out) => {
+                    let output = format!(
+                        "{}{}",
+                        String::from_utf8_lossy(&out.stdout),
+                        String::from_utf8_lossy(&out.stderr)
+                    );
+                    if out.timed_out {
+                        ended(format!("{output}\n{}", self.past_deadline()))
+                    } else {
+                        CheckRun {
+                            exit: out.code,
+                            output,
+                        }
+                    }
+                }
+                Err(refusal) => ended(format!("the command could not be run: {refusal}")),
             },
+            () = stopped => ended("stopped by the operator".to_string()),
+            () = tokio::time::sleep(self.deadline + GRACE) => ended(self.past_deadline()),
         }
+    }
+
+    fn checkout_holds(&self, commit: &str) -> bool {
+        // Exit 0 when `commit` is an ancestor of the checkout's HEAD.
+        crate::crew::git(&self.dir, &["merge-base", "--is-ancestor", commit, "HEAD"]).is_ok()
     }
 
     fn change(&self, workspace: &str) -> Result<Change, String> {
@@ -880,7 +921,14 @@ mod tests {
         let Scope::Only(writes) = &caveats.fs_write else {
             panic!("a bounded write scope");
         };
-        let cargo_home = std::env::var_os("CARGO_HOME").map(std::path::PathBuf::from);
+        // Where the lane itself looks: the variable, else `~/.cargo`.
+        let cargo_home = std::env::var_os("CARGO_HOME")
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".cargo")))
+            .or_else(|| {
+                std::env::var_os("USERPROFILE").map(|home| Path::new(&home).join(".cargo"))
+            });
+        assert!(cargo_home.is_some(), "a Cargo home to check against");
         for root in writes {
             let root = Path::new(root);
             assert!(
@@ -897,6 +945,44 @@ mod tests {
         assert!(
             writes.iter().any(|root| Path::new(root) == worktree),
             "{writes:?}"
+        );
+    }
+
+    /// Real git and a real directory: whether a file reaches a change is
+    /// git's ignore resolution. It grounds what the mocked round takes for
+    /// granted, that a command which only builds leaves the change as it was.
+    #[test]
+    fn what_a_command_builds_into_the_lanes_target_is_not_part_of_the_change() {
+        let repo = tempfile::tempdir().unwrap();
+        let git = |dir: &Path, args: &[&str]| crate::crew::git(dir, args).unwrap();
+        for args in [
+            vec!["init", "-q"],
+            vec!["config", "user.email", "t@t"],
+            vec!["config", "user.name", "t"],
+        ] {
+            git(repo.path(), &args);
+        }
+        // No ignore rule for `target/` anywhere in this repository.
+        std::fs::write(repo.path().join("lib.rs"), "pub fn f() {}\n").unwrap();
+        git(repo.path(), &["add", "-A"]);
+        git(repo.path(), &["commit", "-qm", "init"]);
+        let step = WorktreeWorkspace::create(repo.path(), "t1", "HEAD", "true".into()).unwrap();
+        ignore_build_target(step.path()).unwrap();
+        std::fs::write(step.path().join("lib.rs"), "pub fn g() {}\n").unwrap();
+        let (before, _) = step.snapshot().unwrap();
+
+        let built = step.path().join("target/debug");
+        std::fs::create_dir_all(&built).unwrap();
+        std::fs::write(built.join("libdemo.rlib"), "an artifact").unwrap();
+
+        let (after, diff) = step.snapshot().unwrap();
+        assert_eq!(after, before);
+        assert!(!diff.contains("target"), "{diff}");
+        // Asked again, it leaves what is there as it is.
+        ignore_build_target(step.path()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(step.path().join("target/.gitignore")).unwrap(),
+            "*\n"
         );
     }
 

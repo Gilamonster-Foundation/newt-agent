@@ -236,8 +236,11 @@ impl Roster {
 
     /// Register a member and return the handle its host reports through.
     pub fn start(self: &Arc<Self>, role: &str, model: Option<&str>, activity: &str) -> Member {
-        let (stop, stopped) = watch::channel(false);
+        // The halt is read under the lock `stop_all` sets it under. A member
+        // is therefore either started already stopped, or is on the list
+        // `stop_all` signals: no halt falls between the two and misses it.
         let mut state = self.lock();
+        let (stop, stopped) = watch::channel(*self.halt.borrow());
         state.next_id += 1;
         let id = state.next_id;
         let row = MemberRow {
@@ -304,8 +307,8 @@ impl Roster {
     /// Ask every live member to stop and halt the run that starts them.
     /// Returns how many members received the request.
     pub fn stop_all(&self) -> usize {
-        self.halt.send_replace(true);
         let state = self.lock();
+        self.halt.send_replace(true);
         state
             .members
             .iter()
@@ -332,8 +335,8 @@ impl Roster {
 
     /// Clear the halt before a new run and drop the previous run's rows.
     pub fn reset(&self) {
-        self.halt.send_replace(false);
         let mut state = self.lock();
+        self.halt.send_replace(false);
         state.members.retain(|e| e.row.state.is_live());
         state.steps.clear();
         state.asked = false;

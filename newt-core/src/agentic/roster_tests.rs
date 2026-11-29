@@ -185,16 +185,23 @@ fn ops() -> impl Strategy<Value = Vec<Op>> {
 
 proptest! {
     /// Over any sequence of starts, ends and stops: a stop reaches exactly the
-    /// member it names, stop-all reaches every live one, an ended member is
-    /// never reached, and the list of ended rows stays short.
+    /// member it names, stop-all reaches every live one and every one started
+    /// after it, an ended member is never reached, and the list of ended rows
+    /// stays short.
     #[test]
     fn stops_reach_exactly_the_live_members_they_name(ops in ops()) {
         let (roster, _) = roster();
         let mut live: Vec<Member> = Vec::new();
         let mut asked: std::collections::BTreeSet<u64> = Default::default();
+        let mut halted = false;
         for op in ops {
             match op {
-                Op::Start => live.push(roster.start("coder", None, "step")),
+                Op::Start => {
+                    live.push(roster.start("coder", None, "step"));
+                    if halted {
+                        asked.extend(live.last().map(Member::id));
+                    }
+                }
                 Op::Finish(i) if i < live.len() => {
                     live.remove(i).finish(MemberState::Done, "completed");
                 }
@@ -205,6 +212,7 @@ proptest! {
                 Op::StopAll => {
                     prop_assert_eq!(roster.stop_all(), live.len());
                     asked.extend(live.iter().map(Member::id));
+                    halted = true;
                 }
                 Op::Finish(_) | Op::Stop(_) => {}
             }
@@ -309,4 +317,19 @@ fn an_ask_is_answered_once_and_an_announced_line_is_an_event() {
         .map(|event| event.line(roster.now()))
         .collect();
     assert_eq!(lines, ["✓ step 1 of 2 landed on `b` @ c"]);
+}
+
+/// "A runner starts no member while it holds", by construction: a member
+/// started under a halt is already stopped, so nothing has to remember to
+/// ask first.
+#[tokio::test]
+async fn a_member_started_while_the_run_is_halted_is_already_stopped() {
+    let (roster, _) = roster();
+    roster.stop_all();
+    let mut late = roster.start("reviewer", None, "a step");
+    assert!(late.stop_requested());
+    late.stopped().await;
+
+    roster.reset();
+    assert!(!roster.start("coder", None, "a step").stop_requested());
 }

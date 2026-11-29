@@ -118,6 +118,20 @@ impl ConstrainedExecutor {
     /// signals the existing wait loop to kill/reap the confined process group;
     /// dropping a bare spawn_blocking handle alone would leave it running.
     pub async fn run_async(req: ExecRequest) -> Result<ConfinedOutput, ExecRefused> {
+        Self::run_async_until(req, std::future::pending()).await
+    }
+
+    /// [`run_async`](Self::run_async), ended early when `stop` resolves.
+    /// Dropping the future also ends the child, but only asks: the kill
+    /// happens on the wait loop's own thread, some time after the drop. This
+    /// returns once the child has been killed and reaped, with what it had
+    /// printed, so a caller that reports "stopped" and then exits is not
+    /// leaving the child running. A `stop` that has already resolved starts
+    /// nothing.
+    pub async fn run_async_until(
+        req: ExecRequest,
+        stop: impl std::future::Future<Output = ()>,
+    ) -> Result<ConfinedOutput, ExecRefused> {
         use std::sync::{
             atomic::{AtomicBool, Ordering},
             Arc,
@@ -144,13 +158,28 @@ impl ConstrainedExecutor {
             done_rx,
             req.sandbox_policy().child_network == agent_bridle::ChildNetworkPolicy::PrivateBuild,
         );
+        tokio::pin!(stop);
+        // Asked before anything is started, so the answer does not depend on
+        // which thread runs first.
+        let stopped_already = tokio::select! {
+            biased;
+            () = &mut stop => true,
+            () = std::future::ready(()) => false,
+        };
+        cancel.0.store(stopped_already, Ordering::Release);
         let flag = Arc::clone(&cancel.0);
-        let result = tokio::task::spawn_blocking(move || {
+        let mut run = tokio::task::spawn_blocking(move || {
             let _done = done_tx;
             Self::run_until_cancelled(&req, Some(&flag))
-        })
-        .await
-        .map_err(|error| ExecRefused::Spawn(std::io::Error::other(error)))?;
+        });
+        let joined = tokio::select! {
+            joined = &mut run => joined,
+            () = &mut stop, if !stopped_already => {
+                cancel.0.store(true, Ordering::Release);
+                run.await
+            }
+        };
+        let result = joined.map_err(|error| ExecRefused::Spawn(std::io::Error::other(error)))?;
         drop(cancel);
         result
     }
@@ -706,6 +735,24 @@ mod tests {
         let cancel = std::sync::atomic::AtomicBool::new(true);
         assert!(
             matches!(ConstrainedExecutor::run_until_cancelled(&request, Some(&cancel)), Err(ExecRefused::Spawn(error)) if error.kind() == std::io::ErrorKind::Interrupted)
+        );
+    }
+
+    /// A stop that has already happened starts nothing: the same refusal a
+    /// pre-set cancel flag gets, whatever this host can or cannot confine.
+    #[tokio::test]
+    async fn a_run_stopped_before_it_starts_never_attempts_spawn() {
+        let request = ExecRequest::new(
+            ExecOrigin::AgentInfluenced,
+            "missing-program",
+            ["unused"],
+            "/missing",
+            workspace_confined_caveats(Path::new("/missing")),
+        );
+        let refused = ConstrainedExecutor::run_async_until(request, std::future::ready(())).await;
+        assert!(
+            matches!(&refused, Err(ExecRefused::Spawn(error)) if error.kind() == std::io::ErrorKind::Interrupted),
+            "{refused:?}"
         );
     }
 

@@ -474,7 +474,16 @@ struct Source;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 impl Source {
     fn open(prefix: &Path) -> Result<Self> {
-        Ok(Self(newt_core::fs_cap::WorkspaceDir::open_root(prefix)?))
+        // On macOS each directory on the way down is opened, not just
+        // searched, so one the operator cannot list stops it here.
+        newt_core::fs_cap::WorkspaceDir::open_root(prefix)
+            .map(Self)
+            .with_context(|| {
+                format!(
+                    "opening {} (it and every directory above it must be readable)",
+                    prefix.display()
+                )
+            })
     }
 
     /// Copy the regular file at `from`, a path inside the tree, to the new

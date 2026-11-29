@@ -317,53 +317,87 @@ impl Verdict {
 
 /// Read a reviewer's verdict from its reply.
 ///
-/// A verdict line is a line whose first two words are `verdict` and one of the
-/// three verdict words. `complete` is the one verdict that commits a change,
-/// so it is held to more: each line that gives it says nothing else, and the
-/// last of them is the reply's closing line. Lines that disagree, and a reply
-/// with no verdict line, are `blocked`: a reviewer that did not clearly
-/// approve has not approved. A word elsewhere in the reply is never a
-/// verdict, so a reviewer that quotes the format, or refuses an instruction
-/// planted in the diff, is not read as approving. The same refusal rule as
+/// A verdict line is a line whose first two words are `verdict` and one of
+/// the three verdict words, a list number before them aside. Lines the reply
+/// quotes are not read: fenced blocks, block quotes and indented code. A word
+/// is a run of letters or digits of any script, so a qualifier in another
+/// language, or in numbers, is a word like any other.
+///
+/// `complete` is the one verdict that commits a change, so it is held to
+/// more. Each line that gives it holds only the two words and markdown's own
+/// marks, and the last such line closes the reply. Lines that disagree, and a
+/// reply with no verdict line, are `blocked`: a reviewer that did not clearly
+/// approve has not approved. The same refusal rule as
 /// [`parse_adjudication_reply`](super::adjudicate::parse_adjudication_reply).
+/// `continue` and `blocked` commit nothing, so they are also read from a line
+/// that goes on to give its reason, and from the end of the closing line.
+///
+/// This reads text and has the limit of that: a reply whose closing line is
+/// a bare `VERDICT: complete` approves, whatever the line before it meant.
 #[must_use]
 fn parse_verdict(reply: &str) -> Verdict {
-    /// The line's verdict, and whether the line says nothing else.
-    fn said(line: &str) -> Option<(VerdictKind, bool)> {
-        let mut words = line
-            .split(|c: char| !c.is_ascii_alphabetic())
-            .filter(|word| !word.is_empty());
-        if !words.next()?.eq_ignore_ascii_case("verdict") {
-            return None;
-        }
-        let word = words.next()?;
-        let kind = [
+    /// What a line may hold beside the two words and still say only its
+    /// verdict: markdown's emphasis, list and heading marks, a full stop, a
+    /// tick.
+    const MARKS: &str = ":*_`-.#✅✓✔";
+    /// What a line may consist of and still say nothing: a rule or a fence.
+    const RULE: &str = "`~-*_=";
+    fn words(line: &str) -> impl Iterator<Item = &str> {
+        line.split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+    }
+    fn kind_of(word: &str) -> Option<VerdictKind> {
+        [
             VerdictKind::Complete,
             VerdictKind::Continue,
             VerdictKind::Blocked,
         ]
         .into_iter()
-        .find(|kind| kind.as_str().eq_ignore_ascii_case(word))?;
-        Some((kind, words.next().is_none()))
+        .find(|kind| kind.as_str().eq_ignore_ascii_case(word))
+    }
+    /// The line's verdict, and whether the line says nothing else.
+    fn said(line: &str) -> Option<(VerdictKind, bool)> {
+        let mut words = words(line).peekable();
+        if words
+            .peek()
+            .is_some_and(|word| word.bytes().all(|byte| byte.is_ascii_digit()))
+        {
+            words.next();
+        }
+        if !words.next()?.eq_ignore_ascii_case("verdict") {
+            return None;
+        }
+        let kind = kind_of(words.next()?)?;
+        // A space between the two words: `Verdict::Complete` is quoted code.
+        let lower = line.to_lowercase();
+        let after = &lower[lower.find("verdict")? + "verdict".len()..];
+        let spaced = after[..after.find(kind.as_str())?].contains(char::is_whitespace);
+        let alone = words.next().is_none()
+            && line
+                .chars()
+                .all(|c| c.is_alphanumeric() || c.is_whitespace() || MARKS.contains(c));
+        Some((kind, spaced && alone))
     }
     let lines: Vec<&str> = reply.lines().collect();
-    let verdicts: Vec<(usize, VerdictKind, bool)> = lines
-        .iter()
-        .enumerate()
-        .filter_map(|(index, line)| said(line).map(|(kind, exact)| (index, kind, exact)))
-        .collect();
-    // Everything the reviewer wrote that is not a verdict line.
-    let rest = || -> String {
-        lines
-            .iter()
-            .enumerate()
-            .filter(|(index, line)| {
-                !line.trim().is_empty() && verdicts.iter().all(|(at, ..)| at != index)
-            })
-            .map(|(_, line)| line.trim())
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
+    let mut fenced = false;
+    let mut verdicts: Vec<(usize, VerdictKind, bool)> = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        let text = line.trim_start();
+        if text.starts_with("```") || text.starts_with("~~~") {
+            fenced = !fenced;
+        } else if !(fenced
+            || text.starts_with('>')
+            || line.starts_with("    ")
+            || line.starts_with('\t'))
+        {
+            verdicts.extend(said(line).map(|(kind, exact)| (index, kind, exact)));
+        }
+    }
+    // The last line that says anything. A rule or a fence mark says nothing.
+    let closing = lines.iter().rposition(|line| {
+        line.chars()
+            .any(|c| !(c.is_whitespace() || RULE.contains(c)))
+    });
     // The planner decides what happens to a blocked step, so it is handed
     // what the reviewer wrote along with why that was not a verdict.
     let unclear = |why: &str| {
@@ -373,15 +407,22 @@ fn parse_verdict(reply: &str) -> Verdict {
         )
     };
     let Some(&(_, kind, _)) = verdicts.first() else {
-        return unclear("the reviewer returned no verdict line");
+        // "The helper was copied. VERDICT: continue": read for the two
+        // verdicts that commit nothing, and never for the one that does.
+        let closes_with = closing.and_then(|at| {
+            let mut words: Vec<&str> = words(lines[at]).collect();
+            let kind = kind_of(words.pop()?)?;
+            (words.pop()?.eq_ignore_ascii_case("verdict") && kind != VerdictKind::Complete)
+                .then_some(kind)
+        });
+        return match closes_with {
+            Some(kind) => Verdict::new(kind, reply.trim()),
+            None => unclear("the reviewer returned no verdict line"),
+        };
     };
     if verdicts.iter().any(|(_, other, _)| *other != kind) {
         return unclear("the reviewer gave more than one verdict");
     }
-    // A line of fence marks or punctuation after the verdict is not more said.
-    let closing = lines
-        .iter()
-        .rposition(|line| line.chars().any(char::is_alphanumeric));
     let closes = verdicts.last().map(|(at, ..)| *at) == closing;
     if kind == VerdictKind::Complete && !(closes && verdicts.iter().all(|(.., exact)| *exact)) {
         return unclear(
@@ -389,7 +430,17 @@ fn parse_verdict(reply: &str) -> Verdict {
              said more than that",
         );
     }
-    Verdict::new(kind, rest())
+    // Everything the reviewer wrote but its bare verdict lines. A verdict
+    // line that goes on to give its reason is kept: it is the reason.
+    let reasons: Vec<&str> = lines
+        .iter()
+        .enumerate()
+        .filter(|(index, line)| {
+            !line.trim().is_empty() && !verdicts.iter().any(|(at, _, exact)| at == index && *exact)
+        })
+        .map(|(_, line)| line.trim())
+        .collect();
+    Verdict::new(kind, reasons.join("\n"))
 }
 
 // ---------------------------------------------------------------------------
@@ -509,10 +560,19 @@ pub trait MemberHost: Send + Sync {
     fn formatters(&self, _workspace: &str) -> Vec<String> {
         Vec::new()
     }
-    /// Run one command in `workspace`, bounded by the host's deadline.
-    /// Dropping the returned future ends the command: a round does that when
-    /// the operator stops the run.
-    async fn check(&self, workspace: &str, command: &str) -> CheckRun;
+    /// Run one command in `workspace`, bounded by the host's deadline and
+    /// ended when `run` is halted ([`Roster::halt`]). It returns once the
+    /// command has ended, however it ended: a stop that returned sooner
+    /// could leave the command running after the run reported itself
+    /// stopped.
+    async fn check(&self, workspace: &str, command: &str, run: &Roster) -> CheckRun;
+    /// Whether the session's checkout already holds `commit`. A run that
+    /// continues a stopped one starts from that run's last landed commit
+    /// only while this is false: an operator who has taken the landed
+    /// branch, and worked on from it, is continued from where they are.
+    fn checkout_holds(&self, _commit: &str) -> bool {
+        false
+    }
     /// The workspace's change against its base, pinned. The host computes
     /// it; it is never a member's account of what it changed.
     ///
@@ -967,7 +1027,13 @@ impl ShepherdRunner {
             workspace,
             caveats,
         };
-        let end = self.host.run(seat, &mut member).await;
+        // Started while the run is halted, it is already stopped: no process
+        // is started for it.
+        let end = if member.stop_requested() {
+            MemberEnd::default()
+        } else {
+            self.host.run(seat, &mut member).await
+        };
         let stopped = member.stop_requested();
         member.set_model(&end.model);
         member.set_tokens(end.tokens_in + end.tokens_out);
@@ -1017,8 +1083,11 @@ impl ShepherdRunner {
         // the run never named has no place in a plan to report.
         let context = self.context(step.id);
         let mut carry: Option<String> = None;
-        // The tree of the last change that was judged and sent back, and why.
-        let mut sent_back: Option<(String, String)> = None;
+        // Every tree this round judged and sent back, with why, and the most
+        // recent of those reasons: the objection that still stands.
+        let mut sent_back: std::collections::BTreeMap<String, String> =
+            std::collections::BTreeMap::new();
+        let mut standing: Option<String> = None;
         let mut last = String::new();
         for attempt in 1..=self.attempts {
             if self.roster.halted() {
@@ -1064,7 +1133,8 @@ impl ShepherdRunner {
                         workspace: &workspace,
                         commands: &commands,
                         coder: &coder,
-                        sent_back: sent_back.as_ref(),
+                        sent_back: &sent_back,
+                        standing: standing.as_deref(),
                         session,
                     },
                     &mut members,
@@ -1118,7 +1188,8 @@ impl ShepherdRunner {
             if kind == VerdictKind::Continue
                 && (trial.members.len() > 1 || trial.checks.iter().any(|check| !check.passed()))
             {
-                sent_back = Some((trial.tree.clone(), trial.verdict.reasons.clone()));
+                sent_back.insert(trial.tree.clone(), trial.verdict.reasons.clone());
+                standing = Some(trial.verdict.reasons.clone());
             }
             carry = Some(trial.verdict.reasons.clone());
             self.log
@@ -1176,16 +1247,10 @@ impl ShepherdRunner {
         Err(format!("{last}\nretry limit reached"))
     }
 
-    /// Run one host command, ended when the operator stops the run: dropping
-    /// the host's future is what ends the command.
+    /// Run one host command. The host ends it when the operator stops the
+    /// run, and returns once it has ended.
     async fn command(&self, workspace: &str, command: &str) -> CheckRun {
-        tokio::select! {
-            run = self.host.check(workspace, command) => run,
-            () = self.roster.halt() => CheckRun {
-                exit: None,
-                output: "stopped by the operator".to_string(),
-            },
-        }
+        self.host.check(workspace, command, &self.roster).await
     }
 
     /// Judge what a coder left in its workspace: format it, pin it, run the
@@ -1213,26 +1278,42 @@ impl ShepherdRunner {
             Err(error) => return (Change::default(), unread(error)),
         };
         let again = |why: String| verdict(VerdictKind::Continue, why);
+        // An attempt that judged nothing leaves the earlier objection
+        // standing, so the next coder is told both.
+        let unjudged_attempt = |why: String| {
+            again(match on.standing {
+                Some(objection) => format!(
+                    "{why}\nWhat an earlier attempt was sent back for still stands:\n{objection}"
+                ),
+                None => why,
+            })
+        };
+        // A tree a command or a reviewer already turned down stays turned
+        // down. A fresh reviewer would not know of it and could let it
+        // through.
+        let turned_down = |change: &Change| {
+            on.sent_back.get(&change.tree).map(|why| {
+                again(format!(
+                    "the coder left the change as it was when it was sent back:\n{why}"
+                ))
+            })
+        };
         if let Some(error) = &on.coder.error {
             // Its change may be half made, and nothing says otherwise.
-            return (left, again(format!("the coder did not finish: {error}")));
+            return (
+                left,
+                unjudged_attempt(format!("the coder did not finish: {error}")),
+            );
         }
         if left.diff.trim().is_empty() {
             let ended = end_label(on.coder.end);
             return (
                 left,
-                again(format!("the coder changed nothing (it ended: {ended})")),
+                unjudged_attempt(format!("the coder changed nothing (it ended: {ended})")),
             );
         }
-        if let Some((_, why)) = on.sent_back.filter(|(tree, _)| *tree == left.tree) {
-            // The same tree a command or a reviewer already turned down. A
-            // fresh reviewer would not know that, and could let it through.
-            return (
-                left,
-                again(format!(
-                    "the coder left the change as it was when it was sent back:\n{why}"
-                )),
-            );
+        if let Some(verdict) = turned_down(&left) {
+            return (left, verdict);
         }
         // Formatted before it is judged, so what is judged is what lands.
         for command in host.formatters(workspace) {
@@ -1251,8 +1332,15 @@ impl ShepherdRunner {
         if change.diff.trim().is_empty() {
             return (
                 change,
-                again("the coder's change was only layout, which the formatter undid".into()),
+                unjudged_attempt(
+                    "the coder's change was only layout, which the formatter undid".into(),
+                ),
             );
+        }
+        // Asked again of the formatted tree: an edit the formatter undoes
+        // leaves the tree that was sent back.
+        if let Some(verdict) = turned_down(&change) {
+            return (change, verdict);
         }
         let unchanged = || host.change(workspace).is_ok_and(|now| now == change);
         let (mut failed, mut unjudged) = (None, None);
@@ -1263,14 +1351,14 @@ impl ShepherdRunner {
             if run.exit.is_none() && unjudged.is_none() {
                 unjudged = Some(format!(
                     "`{}` could not be run to an exit code, so the change was not judged: {}",
-                    clip(command, COMMAND_CAP),
+                    quoted(command),
                     tail(&run.output, CHECK_TAIL_CAP).trim()
                 ));
             }
             if run.exit != Some(0) && failed.is_none() {
                 failed = Some(format!(
                     "`{}` exited {}:\n{}",
-                    clip(command, COMMAND_CAP),
+                    quoted(command),
                     run.exit
                         .map_or("without a code".to_string(), |c| c.to_string()),
                     tail(&run.output, CHECK_TAIL_CAP)
@@ -1497,8 +1585,10 @@ struct Judging<'a> {
     workspace: &'a str,
     commands: &'a [String],
     coder: &'a MemberEnd,
-    /// The tree of the last change that was judged and sent back, and why.
-    sent_back: Option<&'a (String, String)>,
+    /// Every tree this round judged and sent back, with why.
+    sent_back: &'a std::collections::BTreeMap<String, String>,
+    /// The most recent of those reasons.
+    standing: Option<&'a str>,
     session: &'a Caveats,
 }
 
@@ -1697,6 +1787,12 @@ fn landing_text(task: &str) -> String {
     } else {
         format!("{subject}\n\n{task}")
     }
+}
+
+/// A command as a verdict's reasons quote it: redacted, then bounded. In
+/// that order, so a credential the cut would split is gone before the cut.
+fn quoted(command: &str) -> String {
+    clip(&crate::redact::redact_secrets(command), COMMAND_CAP)
 }
 
 /// At most `cap` characters of `text`, ending in `…` when cut.

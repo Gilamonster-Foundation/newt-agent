@@ -20,8 +20,14 @@ Judge what the commands cannot:
 
 Read a file when the diff alone does not answer. Be brief.
 
-End with exactly one of these lines:
+Write your reasons first. Then end your reply with your verdict, alone on the
+last line, with nothing after it. It is one of these three lines:
 
-- `VERDICT: complete`
-- `VERDICT: continue`, after saying what the coder must change
-- `VERDICT: blocked`, after saying what the planner must decide
+- VERDICT: complete
+- VERDICT: continue
+- VERDICT: blocked
+
+Say `continue` when the coder must change something, and say what before the
+verdict. Say `blocked` when the planner must decide something, and say what
+before the verdict. An approval counts only as that last line: a reason on
+the same line, or anything written after it, and the step is not approved.

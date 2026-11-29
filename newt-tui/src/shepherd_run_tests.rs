@@ -23,6 +23,8 @@ struct Host {
     diffs: Mutex<Vec<String>>,
     /// The base each workspace was opened at, in order.
     opened: Mutex<Vec<String>>,
+    /// The commits the session's checkout already holds.
+    checkout: Vec<&'static str>,
 }
 
 #[async_trait]
@@ -59,7 +61,7 @@ impl MemberHost for Host {
     fn default_check(&self) -> Option<String> {
         None
     }
-    async fn check(&self, _workspace: &str, _command: &str) -> CheckRun {
+    async fn check(&self, _workspace: &str, _command: &str, _run: &Roster) -> CheckRun {
         CheckRun {
             exit: Some(0),
             output: String::new(),
@@ -83,6 +85,9 @@ impl MemberHost for Host {
     }
     fn consolidate(&self, _: &str, branches: &[String]) -> Result<(String, String), String> {
         Ok(("shepherd/all".to_string(), format!("m{}", branches.len())))
+    }
+    fn checkout_holds(&self, commit: &str) -> bool {
+        self.checkout.contains(&commit)
     }
     fn close(&self, _: &str, _: bool) {}
 }
@@ -110,6 +115,7 @@ fn deps<'a>(
             hang,
             diffs: Mutex::default(),
             opened: Mutex::default(),
+            checkout: Vec::new(),
         }),
         roles: Roles::bundled(),
         roster,
@@ -267,6 +273,7 @@ async fn a_run_that_continues_a_stopped_one_starts_from_what_that_one_landed() {
         hang: false,
         diffs: Mutex::default(),
         opened: Mutex::default(),
+        checkout: Vec::new(),
     });
     let on_host = |host: &Arc<Host>| {
         let mut deps = deps(false, &roster, &ledger, &cancel);
@@ -307,6 +314,30 @@ async fn a_run_that_continues_a_stopped_one_starts_from_what_that_one_landed() {
     assert!(after.steps.iter().all(|s| s.status == StepStatus::Done));
     let first = after.steps[0].result.as_deref().unwrap();
     assert!(first.contains("shepherd/0"), "{first}");
+}
+
+/// An operator who took the landed branch, and worked on from it, is
+/// continued from where they are: the tip is the base only while the
+/// checkout lacks it.
+#[tokio::test(start_paused = true)]
+async fn a_continuation_starts_from_the_checkout_once_the_checkout_holds_the_tip() {
+    let roster = roster();
+    let ledger = ledger(&[("Extract b.rs", StepStatus::Active)]);
+    let cancel = AtomicBool::new(false);
+    let host = Arc::new(Host {
+        hang: false,
+        diffs: Mutex::default(),
+        opened: Mutex::default(),
+        checkout: vec!["c0"],
+    });
+    let mut deps = deps(false, &roster, &ledger, &cancel);
+    deps.host = Arc::clone(&host) as Arc<dyn MemberHost>;
+    deps.base = Some("c0".to_string());
+
+    let ended = drive(deps, &Caveats::top(), &mut |_| {}).await;
+
+    assert_eq!(*host.opened.lock().unwrap(), ["HEAD"]);
+    assert!(!ended.notice.contains("on top of"), "{}", ended.notice);
 }
 
 #[test]

@@ -70,9 +70,10 @@ that run landed.
 
 A step lands the exact tree that was judged: the repository's formatters run
 first, the acceptance commands and the reviewer see the result, and that tree
-is what is committed. A reviewer approves only with a closing line that says
+is what is committed. A reviewer approves only with a closing line that holds
 `VERDICT: complete` and nothing else; anything less clear stops the step and
-goes to the planner with the reviewer's words. Neither shipped role holds
+goes to the planner with what the reviewer wrote. That is strict on purpose,
+and it means an approval that adds a reason on its line stops the step too. Neither shipped role holds
 network. To give a seat network, or any other clamp, put your own
 `shepherd-coder.md` or `shepherd-reviewer.md` in your personas directory.
 

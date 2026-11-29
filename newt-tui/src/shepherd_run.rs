@@ -98,6 +98,10 @@ pub(crate) async fn drive(
     let steps = open_steps(&before);
     let mut plan = plan_from_steps(None, &steps);
     deps.roster.reset();
+    let base = deps
+        .base
+        .clone()
+        .filter(|tip| !deps.host.checkout_holds(tip));
     let mut runner = ShepherdRunner::new(
         deps.host,
         deps.roles,
@@ -107,7 +111,9 @@ pub(crate) async fn drive(
     )
     .while_on(deps.still_on)
     .with_source(plan_source(&before))
-    .with_base(deps.base.clone());
+    // Only while the checkout lacks it: an operator who has taken the landed
+    // branch and worked on from it is continued from where they are.
+    .with_base(base.clone());
     if deps.checks_approved {
         runner = runner.with_approved_checks(approved_checks(&steps));
     }
@@ -150,10 +156,10 @@ pub(crate) async fn drive(
         .rev()
         .filter(|step| step.status == SubtaskStatus::Done)
         .find_map(|step| step.artifact_ref.as_ref()?.commit.clone())
-        .or(deps.base.clone());
+        .or(deps.base);
     ShepherdEnd {
         consult: return_turn(&plan, &run),
-        notice: notice(&plan, &run, deps.base.is_some()),
+        notice: notice(&plan, &run, base.is_some()),
         tip,
     }
 }
