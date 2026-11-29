@@ -194,6 +194,9 @@ pub enum StreamAction {
     TextDelta(String),
     /// Thinking text — spinner detail only, never the transcript.
     ThinkingDelta(String),
+    /// A piece of a tool call: its name as its block opens, then its input
+    /// as it arrives. Shown only by a shepherd member's report (#3370).
+    CallDelta(String),
 }
 
 /// One in-flight content block (by SSE `index`).
@@ -297,11 +300,23 @@ impl SseAccumulator {
                 };
                 let block = &json["content_block"];
                 let open = match block["type"].as_str() {
-                    Some("tool_use") => OpenBlock::ToolUse {
-                        id: block["id"].as_str().unwrap_or_default().to_string(),
-                        name: block["name"].as_str().unwrap_or_default().to_string(),
-                        partial: String::new(),
-                    },
+                    Some("tool_use") => {
+                        let name = block["name"].as_str().unwrap_or_default().to_string();
+                        if !name.is_empty() {
+                            // A second call starts on a line of its own.
+                            let apart = if self.round.tool_uses.is_empty() {
+                                ""
+                            } else {
+                                "\n"
+                            };
+                            actions.push(StreamAction::CallDelta(format!("{apart}{name} ")));
+                        }
+                        OpenBlock::ToolUse {
+                            id: block["id"].as_str().unwrap_or_default().to_string(),
+                            name,
+                            partial: String::new(),
+                        }
+                    }
                     Some("thinking") => OpenBlock::Thinking,
                     _ => OpenBlock::Text,
                 };
@@ -328,9 +343,13 @@ impl SseAccumulator {
                         }
                     }
                     Some("input_json_delta") => {
+                        let piece = delta["partial_json"].as_str().unwrap_or_default();
                         if let Some(OpenBlock::ToolUse { partial, .. }) = self.open.get_mut(&index)
                         {
-                            partial.push_str(delta["partial_json"].as_str().unwrap_or_default());
+                            partial.push_str(piece);
+                            if !piece.is_empty() {
+                                actions.push(StreamAction::CallDelta(piece.to_string()));
+                            }
                         }
                     }
                     _ => {}
@@ -654,18 +673,38 @@ mod tests {
     #[test]
     fn sse_input_json_delta_accumulates_and_parses_at_stop() {
         let mut acc = SseAccumulator::new();
-        acc.feed(&frame(json!({"type": "content_block_start", "index": 0,
+        let mut actions = acc.feed(&frame(json!({"type": "content_block_start", "index": 0,
             "content_block": {"type": "tool_use", "id": "toolu_5", "name": "write_file"}})));
-        acc.feed(&frame(json!({"type": "content_block_delta", "index": 0,
-            "delta": {"type": "input_json_delta", "partial_json": "{\"path\": \"a"}})));
-        acc.feed(&frame(json!({"type": "content_block_delta", "index": 0,
-            "delta": {"type": "input_json_delta", "partial_json": ".rs\", \"content\": \"x\"}"}})));
-        acc.feed(&frame(json!({"type": "content_block_stop", "index": 0})));
+        actions.extend(
+            acc.feed(&frame(json!({"type": "content_block_delta", "index": 0,
+            "delta": {"type": "input_json_delta", "partial_json": "{\"path\": \"a"}}))),
+        );
+        actions.extend(
+            acc.feed(&frame(json!({"type": "content_block_delta", "index": 0,
+            "delta": {"type": "input_json_delta", "partial_json": ".rs\", \"content\": \"x\"}"}}))),
+        );
+        actions.extend(acc.feed(&frame(json!({"type": "content_block_stop", "index": 0}))));
+        // #3370: the call is shown as it is written; a second one would
+        // start on a line of its own.
+        actions.extend(
+            acc.feed(&frame(json!({"type": "content_block_start", "index": 1,
+            "content_block": {"type": "tool_use", "id": "toolu_6", "name": "grep"}}))),
+        );
+        acc.feed(&frame(json!({"type": "content_block_stop", "index": 1})));
+        assert_eq!(
+            actions,
+            [
+                StreamAction::CallDelta("write_file ".into()),
+                StreamAction::CallDelta("{\"path\": \"a".into()),
+                StreamAction::CallDelta(".rs\", \"content\": \"x\"}".into()),
+                StreamAction::CallDelta("\ngrep ".into()),
+            ]
+        );
         acc.feed(&frame(json!({"type": "message_delta",
             "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 9}})));
         acc.feed(&frame(json!({"type": "message_stop"})));
         let round = acc.finish();
-        assert_eq!(round.tool_uses.len(), 1);
+        assert_eq!(round.tool_uses.len(), 2);
         assert_eq!(round.tool_uses[0]["function"]["arguments"]["path"], "a.rs");
         assert_eq!(round.tool_uses[0]["function"]["arguments"]["content"], "x");
         assert_eq!(round.stop_reason.as_deref(), Some("tool_use"));

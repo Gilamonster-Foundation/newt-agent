@@ -234,6 +234,53 @@ mod tests {
     use super::*;
     use tokio::io::AsyncReadExt;
 
+    /// #3370: a shepherd member hears a streamed reply as this reads it, and
+    /// nothing of an error's body: a backend still loading its model answers
+    /// each retry with one, and the member must not read as writing then.
+    #[tokio::test]
+    async fn a_reply_is_heard_as_it_is_read_and_an_error_body_is_not() {
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(503)
+                    .set_body_string(r#"{"error":{"message":"Loading model"}}"#),
+            )
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\ndata: [DONE]\n\n",
+                "text/event-stream",
+            ))
+            .mount(&server)
+            .await;
+        let heard = std::sync::Arc::new(super::super::live_progress::Heard::default());
+        let _live = super::super::live_progress::scoped(Some(heard.clone()), false);
+        let client = reqwest::Client::new();
+        let send = || async {
+            let request = client
+                .post(format!("{}/v1/chat/completions", server.uri()))
+                .body("{}")
+                .build()
+                .unwrap();
+            let response = execute(&client, request, "test").await.unwrap();
+            let mut bytes = Vec::new();
+            read(response, &mut bytes).await.unwrap();
+        };
+        send().await;
+        assert_eq!(
+            heard.all(),
+            ["requested"],
+            "nothing of an error's body is heard, not even as a beat"
+        );
+        send().await;
+        assert_eq!(heard.said(), ["requested", "requested", "reply:hello"]);
+    }
+
     /// #2824: deadline/repetition state must not inflate every provider caller.
     #[test]
     fn bounds_2824_read_future_keeps_transport_state_off_caller_stack() {

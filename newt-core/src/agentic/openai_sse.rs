@@ -129,8 +129,9 @@ pub(crate) fn rejection_class(error: &anyhow::Error) -> Option<super::observabil
 
 /// One display-affecting thing a chunk produced.
 ///
-/// Two arms and no more, because those are the two channels a turn shows: the
-/// answer, and the thinking above it. A `finish_reason`, a role-only opening
+/// One arm for each thing a reply can be while it arrives: the answer, the
+/// thinking above it, and a tool call being written, which a shepherd
+/// member's report shows (#3370). A `finish_reason`, a role-only opening
 /// delta and an empty string change nothing on screen and so produce nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StreamAction {
@@ -138,6 +139,8 @@ pub enum StreamAction {
     TextDelta(String),
     /// A piece of the model's reasoning, for the trickle above the answer.
     ReasoningDelta(String),
+    /// A piece of a tool call: its name as it opens, then its arguments.
+    CallDelta(String),
 }
 
 /// What a completed streaming round amounts to.
@@ -282,6 +285,23 @@ impl SseAccumulator {
                 actions.push(StreamAction::TextDelta(text.to_string()));
             }
         }
+
+        // A tool call streams its name once, then its arguments in pieces. A
+        // second call in the same reply starts on a line of its own.
+        for call in delta["tool_calls"].as_array().into_iter().flatten() {
+            let function = &call["function"];
+            if let Some(name) = function["name"].as_str().filter(|name| !name.is_empty()) {
+                let apart = if call["index"].as_u64().unwrap_or(0) > 0 {
+                    "\n"
+                } else {
+                    ""
+                };
+                actions.push(StreamAction::CallDelta(format!("{apart}{name} ")));
+            }
+            if let Some(arguments) = function["arguments"].as_str().filter(|a| !a.is_empty()) {
+                actions.push(StreamAction::CallDelta(arguments.to_string()));
+            }
+        }
     }
 }
 
@@ -326,6 +346,33 @@ mod tests {
         let round = acc.finish();
         assert_eq!(round.text, "Hello");
         assert!(round.done);
+    }
+
+    /// #3370: a tool call is shown as it is written: its name once, then its
+    /// arguments as they arrive, and a second call on a line of its own. The
+    /// round's answer is untouched.
+    #[test]
+    fn a_tool_call_streams_its_name_then_its_arguments() {
+        let mut acc = SseAccumulator::new();
+        let actions = feed_all(
+            &mut acc,
+            &body(&[
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"read_file","arguments":""}}]}}]}"#,
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"path\":\"a.rs\"}"}}]}}]}"#,
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"c2","type":"function","function":{"name":"grep","arguments":"{}"}}]}}]}"#,
+                "[DONE]",
+            ]),
+        );
+        assert_eq!(
+            actions,
+            vec![
+                StreamAction::CallDelta("read_file ".into()),
+                StreamAction::CallDelta(r#"{"path":"a.rs"}"#.into()),
+                StreamAction::CallDelta("\ngrep ".into()),
+                StreamAction::CallDelta("{}".into()),
+            ]
+        );
+        assert_eq!(acc.finish().text, "");
     }
 
     /// The reason this parser holds a buffer at all. `reqwest` splits where the

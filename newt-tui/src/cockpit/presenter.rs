@@ -1089,38 +1089,50 @@ struct Turn {
     cancel: Arc<AtomicBool>,
 }
 
-/// The cockpit's owner of the terminal, the keyboard and the editor.
-/// One read of what the session has printed, if any is ready now.
-fn read_ready(capture: &PtyCapture, buf: &mut [u8]) -> io::Result<Option<usize>> {
+/// One read of what the session has printed, waiting up to `wait_ms` for
+/// it: `None` when nothing came, `Some(0)` once nothing more can come (the
+/// pty hung up or is in error).
+fn read_ready(capture: &PtyCapture, buf: &mut [u8], wait_ms: i32) -> io::Result<Option<usize>> {
     let mut pfd = libc::pollfd {
         fd: capture.master_fd(),
         events: libc::POLLIN,
         revents: 0,
     };
-    // SAFETY: poll on one descriptor we own, zero timeout.
-    let ready = unsafe { libc::poll(&mut pfd, 1, 0) };
-    if ready <= 0 || pfd.revents & libc::POLLIN == 0 {
+    // SAFETY: poll on one descriptor we own.
+    let ready = unsafe { libc::poll(&mut pfd, 1, wait_ms) };
+    if ready <= 0 {
         return Ok(None);
     }
-    let n = capture.read_available(buf)?;
-    Ok((n > 0).then_some(n))
+    if pfd.revents & libc::POLLIN == 0 {
+        return Ok(Some(0));
+    }
+    capture.read_available(buf).map(Some)
 }
 
-/// Most bytes [`hold_ready`] keeps while a view is open. Past it the session
+/// Most bytes [`hold_until`] keeps while a view is open. Past it the session
 /// waits for the view to close, as it did before anything was held.
 const HELD_MAX: usize = 4 * 1024 * 1024;
 
-/// Read what the session has printed into `held`, to be shown later.
-fn hold_ready(capture: &PtyCapture, held: &mut Vec<u8>) {
+/// What the session prints while a view owns the terminal, read into a hold
+/// until `stop` is set, and then whatever is ready. It waits for output a
+/// moment at a time, so the stop is seen.
+fn hold_until(capture: &PtyCapture, stop: &AtomicBool) -> Vec<u8> {
+    let wait_ms = i32::try_from(IDLE_POLL.as_millis()).unwrap_or(20);
+    let mut held = Vec::new();
     let mut buf = [0u8; 8192];
     while held.len() < HELD_MAX {
-        match read_ready(capture, &mut buf) {
+        let stopped = stop.load(Ordering::Acquire);
+        match read_ready(capture, &mut buf, if stopped { 0 } else { wait_ms }) {
+            Ok(Some(0)) | Err(_) => break,
             Ok(Some(n)) => held.extend_from_slice(&buf[..n]),
-            _ => break,
+            Ok(None) if stopped => break,
+            Ok(None) => {}
         }
     }
+    held
 }
 
+/// The cockpit's owner of the terminal, the keyboard and the editor.
 pub(crate) struct Presenter {
     surface: RichSurface,
     editor: MountedEditor,
@@ -1735,7 +1747,10 @@ impl Presenter {
     fn drain_pty(&mut self) -> io::Result<bool> {
         let mut any = false;
         let mut buf = [0u8; 8192];
-        while let Some(n) = read_ready(&self.capture, &mut buf)? {
+        while let Some(n) = read_ready(&self.capture, &mut buf, 0)? {
+            if n == 0 {
+                break;
+            }
             any = true;
             self.show(&buf[..n])?;
         }
@@ -2192,22 +2207,38 @@ impl Presenter {
         // The session goes on printing while the view is open: a run's line
         // as each member starts and ends. Nothing else reads its pty then,
         // and once the pty is full the session blocks, and with it the run
-        // the view is showing. So each refresh reads it into `held`, shown
-        // once the view closes.
-        let mut held = Vec::new();
+        // the view is showing. So a thread holds what it prints for as long
+        // as the view is open, shown once the view closes.
+        let stop = AtomicBool::new(false);
         let capture = &self.capture;
-        let result = crate::transcript_pager::run_lines_view(
-            &row.role,
-            CLOCK_TICK,
-            |width| {
-                hold_ready(capture, &mut held);
-                crate::agent_list::view(&roster, id, width)
-            },
-            output,
-        );
+        let (result, held) = std::thread::scope(|scope| {
+            let hold = std::thread::Builder::new()
+                .name("newt-view-hold".to_string())
+                .spawn_scoped(scope, || hold_until(capture, &stop))
+                .ok();
+            let result = {
+                // Set on every way out, a panic's included: the scope waits
+                // for the hold, which waits for this.
+                let _stop = crate::RestoreOnDrop {
+                    restore: || stop.store(true, Ordering::Release),
+                };
+                crate::transcript_pager::run_lines_view(
+                    &row.role,
+                    CLOCK_TICK,
+                    |width| crate::agent_list::view(&roster, id, width),
+                    output,
+                )
+            };
+            let held = hold.and_then(|hold| hold.join().ok()).unwrap_or_default();
+            (result, held)
+        });
         drop(window);
         let cleanup = self.finish_modal(None);
-        self.show(&held)?;
+        // In the pieces the pty is drained in: the screen takes at most so
+        // many rows at once.
+        for piece in held.chunks(8192) {
+            self.show(piece)?;
+        }
         self.screen.term.clear()?;
         self.draw()?;
         cleanup?;

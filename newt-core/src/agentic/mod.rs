@@ -8760,14 +8760,14 @@ async fn anthropic_dispatch_round(
                     // half a `data:` LINE, since both straddle chunk boundaries.
                     let actions = acc.feed(&decode_chunk(&mut carry, &chunk));
                     if actions.is_empty() {
-                        // A tool call being written, or half of a line: the
-                        // model at work, with nothing to show yet.
-                        live_progress::received(false, "");
+                        // Half of a line, or an event with nothing to show:
+                        // the model at work.
+                        live_progress::heard();
                     }
                     for action in actions {
                         match action {
                             anthropic_wire::StreamAction::TextDelta(t) => {
-                                live_progress::received(false, &t);
+                                live_progress::received(live_progress::Part::Reply, &t);
                                 if d.defer_answer {
                                     if let Some(sp) = spinner.take() {
                                         anth_reason.close(
@@ -8811,10 +8811,13 @@ async fn anthropic_dispatch_round(
                                 }
                             }
                             anthropic_wire::StreamAction::ThinkingDelta(t) => {
-                                live_progress::received(true, &t);
+                                live_progress::received(live_progress::Part::Reasoning, &t);
                                 if let Some(sp) = spinner.as_ref() {
                                     anth_reason.feed(sp, &t, anth_budget);
                                 }
+                            }
+                            anthropic_wire::StreamAction::CallDelta(t) => {
+                                live_progress::received(live_progress::Part::Call, &t);
                             }
                         }
                     }
