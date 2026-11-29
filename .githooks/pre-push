@@ -171,6 +171,11 @@
 #     shell worker through `git push` and requires the private mode line. It
 #     also checks the documented fallback when no runtime/cache dir is usable.
 #     Real kernel namespaces, so CI-only like the rest of that tier.
+#   - helper hook environment proof (#3389), native-git-broker-real.yml "Run
+#     native_git_broker_pipeline" (--confined-contract --pre-push) and ci.yml
+#     (--regression-2813): a repository pre-push / pre-commit hook that commits
+#     in a scratch repository must not inherit the broker's `-c` settings
+#     (GIT_CONFIG_PARAMETERS). Real Git and kernel fence, so CI-only.
 #   - ambient worktree dispatch proof (#2750), .github/workflows/ci.yml test job:
 #     explicitly runs the exact ignored fullaccess_tests::adoption_2750_full_access_creation_then_task_command
 #     in newt-core's worktree module. Real Git/host shell, Linux CI only.

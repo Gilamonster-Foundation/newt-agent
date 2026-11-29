@@ -28,6 +28,9 @@ const BROKER_FD: i32 = 198;
 const FD_ENV: &str = "NEWT_NATIVE_GIT_BROKER_FD";
 const HOOKS_ENV: &str = "NEWT_NATIVE_GIT_ORIGINAL_HOOKS";
 const PUSH_INPUT_ENV: &str = "NEWT_NATIVE_GIT_PUSH_INPUT";
+/// The caller's `GIT_CONFIG_PARAMETERS` before the broker's own `-c` settings.
+/// Git exports every `-c` to hooks through that variable (#3389).
+const CONFIG_ENV: &str = "NEWT_NATIVE_GIT_ORIGINAL_CONFIG";
 const HOOK_NAMES: &[&str] = &[
     "pre-push",
     "pre-commit",
@@ -615,6 +618,7 @@ impl CommandBroker for NativeGitBroker {
                     (FD_ENV.into(), BROKER_FD.to_string().into()),
                     (HOOKS_ENV.into(), hooks.into_os_string()),
                     (PUSH_INPUT_ENV.into(), input.into()),
+                    original_config(command),
                 ],
                 target_fd: BROKER_FD,
                 expected_process_image: (program != self.native_image)
@@ -663,6 +667,7 @@ impl CommandBroker for NativeGitBroker {
         let mut env = vec![
             (FD_ENV.into(), BROKER_FD.to_string().into()),
             (HOOKS_ENV.into(), original_hooks.into_os_string()),
+            original_config(command),
         ];
         if let Some(view) = &common_view {
             env.push((
@@ -1099,6 +1104,18 @@ fn forward_original_hook_input(mut stdin: impl std::io::Write, input: &[u8]) -> 
     Ok(())
 }
 
+/// What the helper restores as `GIT_CONFIG_PARAMETERS` for an original hook.
+/// Empty means the caller had none: Git reads an empty value as no settings.
+fn original_config(command: &BrokerCommand) -> (OsString, OsString) {
+    let value = command
+        .env
+        .iter()
+        .find(|(key, _)| key == "GIT_CONFIG_PARAMETERS")
+        .map(|(_, value)| value.clone())
+        .unwrap_or_default();
+    (CONFIG_ENV.into(), value)
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn run_helper(
     role: Option<agent_toolchain::native_git::helper::HelperRole>,
@@ -1164,7 +1181,14 @@ fn run_helper(
                     .args(args)
                     .env_remove(FD_ENV)
                     .env_remove(HOOKS_ENV)
-                    .env_remove(PUSH_INPUT_ENV);
+                    .env_remove(PUSH_INPUT_ENV)
+                    // Git exported the broker's `-c` settings (hooksPath,
+                    // signing) to this process; the hook gets the caller's.
+                    .env_remove(CONFIG_ENV);
+                match std::env::var_os(CONFIG_ENV).filter(|value| !value.is_empty()) {
+                    Some(value) => command.env("GIT_CONFIG_PARAMETERS", value),
+                    None => command.env_remove("GIT_CONFIG_PARAMETERS"),
+                };
                 if reads_stdin {
                     command.stdin(std::process::Stdio::piped());
                 }

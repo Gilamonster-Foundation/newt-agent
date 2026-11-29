@@ -20,6 +20,7 @@ pub fn run() {
         .unwrap();
     rt.block_on(async {
         nested_creation_without_session_is_refused().await;
+        commit_hook_descendants_keep_callers_config().await;
         for packed in [false, true] {
             commit_cleanup_preserves_shared_refs(true, packed).await;
             commit_cleanup_preserves_shared_refs(false, packed).await;
@@ -70,6 +71,73 @@ async fn nested_creation_without_session_is_refused() {
     );
     assert!(!main.join("agentic-refactor-wt").exists());
     assert!(!main.join(".git/refs/heads/agentic-refactor-wt").exists());
+}
+
+/// #3389: the broker's injected `-c` settings (hooksPath, signing) reach the
+/// chained original pre-commit hook as `GIT_CONFIG_PARAMETERS`. A hook that
+/// commits in a scratch repository must see the caller's configuration, not
+/// the broker's helper hooks. Grounds the helper's environment for commits.
+/// The main checkout is used: a linked worktree's private commit view adds
+/// `GIT_COMMON_DIR`, a separate variable this case does not cover.
+async fn commit_hook_descendants_keep_callers_config() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let (main, wt) = init_worktree(&temp.path().canonicalize().unwrap());
+    // The default branch is protected: use a checkout on the feature branch.
+    real_git(
+        &main,
+        &["worktree", "remove", "--force", wt.to_str().unwrap()],
+    );
+    real_git(&main, &["checkout", "-qb", "feature"]);
+    // Shell hardening sets `core.hooksPath=/dev/null`; only an explicit caller
+    // `-c core.hooksPath` chains an original hook, so the test supplies one.
+    let hooks = main.join("caller-hooks");
+    std::fs::create_dir(&hooks).unwrap();
+    let hook = hooks.join("pre-commit");
+    std::fs::write(
+        &hook,
+        concat!(
+            "#!/bin/sh\nset -e\nroot=$PWD\nrm -rf scratch-3389\nmkdir scratch-3389\n",
+            "printf '%s' \"${GIT_CONFIG_PARAMETERS-unset}\" > \"$root/hook-config-env\"\n",
+            "cd scratch-3389\ngit init -q\nprintf x > f\ngit add f\n",
+            "git -c user.name=n -c user.email=n@example.com -c commit.gpgsign=false commit -q -m scratch\n",
+            "(git config --show-origin --get core.hooksPath || echo none) > \"$root/hook-hookspath\"\n",
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(main.join("seed"), "changed by 3389").unwrap();
+    newt_core::git_hardening::own_gitdir_grants(&main);
+    let caveats = Caveats {
+        fs_read: Scope::All,
+        fs_write: Scope::only([main.to_string_lossy().into_owned()]),
+        net: Scope::none(),
+        ..Caveats::top()
+    };
+    let head = real_git_output(&main, &["rev-parse", "HEAD"]);
+    let command = format!(
+        "cd '{}' && git add seed && git -c core.hooksPath={} commit -q -m 'hook scratch'",
+        main.display(),
+        hooks.display()
+    );
+    let out = dispatch(&main, &command, &caveats, false).await;
+    assert_ne!(
+        real_git_output(&main, &["rev-parse", "HEAD"]),
+        head,
+        "{out}"
+    );
+    // The caller's own shell hardening (`core.hooksPath=/dev/null`, carried by
+    // `GIT_CONFIG_COUNT`) is kept; the broker's `-c` settings, which Git
+    // exports as `GIT_CONFIG_PARAMETERS`, are not.
+    assert_eq!(
+        std::fs::read_to_string(main.join("hook-hookspath"))
+            .unwrap()
+            .trim(),
+        "command line:\t/dev/null",
+        "injected hooks path leaked to the hook's descendants: {out}"
+    );
+    let env = std::fs::read_to_string(main.join("hook-config-env")).unwrap();
+    assert_eq!(env, "unset", "broker -c settings reached the hook");
 }
 
 /// #2813 reg3-A: native AUTO_MERGE cleanup must not try to lock shared refs
