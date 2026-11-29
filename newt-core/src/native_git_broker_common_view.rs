@@ -46,7 +46,15 @@ impl CommitView {
             "commit (amend)"
         };
         let entry = format!("{old} {new} {committer}\t{action}: {summary}\n");
-        crate::git_hardening::publish_detached_head(&self.admin, old, new, &entry)
+        crate::git_hardening::publish_detached_head(&self.admin, old, new, &entry)?;
+        // Plain `git commit` deletes AUTO_MERGE; the private view never held the
+        // real one, so drop what a cherry-pick left in the admin dir (#3388).
+        // Best effort: HEAD is already published, so failing to remove a stale
+        // pseudo-ref must never be reported as a failed publication.
+        if let Ok(admin) = crate::fs_cap::WorkspaceDir::from_granted_root(&self.admin) {
+            let _ = admin.unlink(Path::new("AUTO_MERGE"));
+        }
+        Ok(())
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     pub fn publish(&self, _old: &str, _new: &str, _verified_commit: &[u8]) -> Result<(), String> {

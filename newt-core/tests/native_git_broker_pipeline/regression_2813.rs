@@ -280,7 +280,16 @@ async fn lingering_auto_merge_does_not_block_commit() {
     real_git(&main, &["checkout", "-q", "-"]);
     real_git(&wt, &["cherry-pick", "side"]);
     let admin = main.join(".git/worktrees/wt");
-    assert!(admin.join("AUTO_MERGE").exists(), "fixture lost AUTO_MERGE");
+    // Whether a clean cherry-pick leaves AUTO_MERGE behind depends on the Git
+    // version, so make the fixture deterministic: create it when absent.
+    if !admin.join("AUTO_MERGE").exists() {
+        let tree = real_git_output(&wt, &["rev-parse", "HEAD^{tree}"]);
+        real_git(&wt, &["update-ref", "AUTO_MERGE", &tree]);
+    }
+    assert!(
+        admin.join("AUTO_MERGE").exists(),
+        "fixture lacks AUTO_MERGE"
+    );
     assert!(!admin.join("CHERRY_PICK_HEAD").exists());
     let caveats = session_caveats(&wt);
     std::fs::write(wt.join("seed"), "after cherry-pick").unwrap();
@@ -301,4 +310,33 @@ async fn lingering_auto_merge_does_not_block_commit() {
         real_git_output(&wt, &["show", "HEAD:seed"]),
         "after cherry-pick"
     );
+    // Plain `git commit` deletes AUTO_MERGE and the private view never held the
+    // real one, so the broker removes it: holds on any Git version.
+    assert!(!admin.join("AUTO_MERGE").exists(), "AUTO_MERGE left behind");
+    // Every real marker still refuses, naming itself and its resolution.
+    for (marker, resolve) in [
+        ("MERGE_HEAD", "git merge --abort"),
+        ("CHERRY_PICK_HEAD", "git cherry-pick --abort"),
+        ("REVERT_HEAD", "git revert --abort"),
+        ("rebase-merge", "git rebase --abort"),
+        ("rebase-apply", "git rebase --abort"),
+        ("sequencer", "git cherry-pick --continue"),
+    ] {
+        let path = admin.join(marker);
+        if marker.contains('-') || marker == "sequencer" {
+            std::fs::create_dir(&path).unwrap();
+        } else {
+            std::fs::write(&path, format!("{after}\n")).unwrap();
+        }
+        std::fs::write(wt.join("seed"), marker).unwrap();
+        let refused = dispatch(&wt, "git commit -q -a -m blocked", &caveats, false).await;
+        assert!(refused.contains(&format!("({marker} exists)")), "{refused}");
+        assert!(refused.contains(resolve), "{refused}");
+        assert_eq!(real_git_output(&wt, &["rev-parse", "HEAD"]), after);
+        if path.is_dir() {
+            std::fs::remove_dir(&path).unwrap();
+        } else {
+            std::fs::remove_file(&path).unwrap();
+        }
+    }
 }
