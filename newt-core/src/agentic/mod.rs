@@ -67,6 +67,7 @@ mod display;
 mod generation_bounds;
 mod generation_policy;
 mod generation_repetition;
+pub mod live_progress;
 mod output_budget;
 mod output_limit_recovery;
 mod output_stream;
@@ -276,8 +277,8 @@ pub use display::{
     Hidden, Recovery, ThinkingFold, NEWT_ORANGE_CT, REPLY_MARKER,
 };
 pub use driver::{
-    HeadlessCodeSearch, InstantiatedFeatures, TurnDriver, TurnDriverConfig, TurnDriverError,
-    TurnOutcome, TurnStatus,
+    HeadlessCodeSearch, InstantiatedFeatures, LiveHooks, TurnDriver, TurnDriverConfig,
+    TurnDriverError, TurnOutcome, TurnStatus,
 };
 pub use experiential::{
     experience_block, ExperienceStore, SessionExperienceStore, EXPERIENCE_TOP_K,
@@ -858,9 +859,10 @@ pub struct ChatCtx<'a> {
     /// ([`attempt_capture::send`]). `None` (every existing caller today) is
     /// bit-for-bit unchanged behavior: no reservation, no refusal.
     pub run_allowance: Option<&'a run_allowance::RunAllowance>,
-    /// Optional TTY-owned live tool-output sink (#1235). Owned in an `Arc`
-    /// because shell stdout/stderr drains may publish from worker threads.
-    /// `None` is the mandatory headless/non-TTY path.
+    /// Optional live tool-output sink (#1235). Owned in an `Arc` because
+    /// shell stdout/stderr drains may publish from worker threads. `None` on
+    /// every headless or non-TTY path but one: a shepherd member's, whose
+    /// host shows the output while the member works (#3370).
     pub live_tool_output: Option<std::sync::Arc<dyn LiveToolOutput>>,
     /// Optional TTY-owned COMPLETED spill renderer for Rich TUI (#1640).
     /// Only the Rich TUI (feature `rich-tui` + `live-spill`) implements this;
@@ -8756,9 +8758,16 @@ async fn anthropic_dispatch_round(
                     // Two rolling buffers: `decode_chunk` carries half a
                     // CHARACTER to the next chunk, and the accumulator carries
                     // half a `data:` LINE, since both straddle chunk boundaries.
-                    for action in acc.feed(&decode_chunk(&mut carry, &chunk)) {
+                    let actions = acc.feed(&decode_chunk(&mut carry, &chunk));
+                    if actions.is_empty() {
+                        // A tool call being written, or half of a line: the
+                        // model at work, with nothing to show yet.
+                        live_progress::received(false, "");
+                    }
+                    for action in actions {
                         match action {
                             anthropic_wire::StreamAction::TextDelta(t) => {
+                                live_progress::received(false, &t);
                                 if d.defer_answer {
                                     if let Some(sp) = spinner.take() {
                                         anth_reason.close(
@@ -8802,6 +8811,7 @@ async fn anthropic_dispatch_round(
                                 }
                             }
                             anthropic_wire::StreamAction::ThinkingDelta(t) => {
+                                live_progress::received(true, &t);
                                 if let Some(sp) = spinner.as_ref() {
                                     anth_reason.feed(sp, &t, anth_budget);
                                 }
@@ -13895,7 +13905,7 @@ impl ReasoningTrickle {
 /// Genuinely invalid bytes are consumed lossily and the loop continues, so a
 /// server emitting garbage cannot grow `carry` without bound or stall the
 /// stream waiting for a continuation that will never come.
-fn decode_chunk(carry: &mut Vec<u8>, chunk: &[u8]) -> String {
+pub(super) fn decode_chunk(carry: &mut Vec<u8>, chunk: &[u8]) -> String {
     carry.extend_from_slice(chunk);
     let mut out = String::new();
     loop {

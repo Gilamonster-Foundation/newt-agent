@@ -65,6 +65,107 @@ fn a_model_influenced_line_cannot_break_a_row() {
     assert_eq!(roster.rows()[0].activity, "run_command [31mred");
 }
 
+/// What a member reports while it works moves its row: the activity, the
+/// characters so far, when it was last heard and how often. The crawl is
+/// kept apart from the log, which stays the harness's record.
+#[test]
+fn progress_moves_the_row_and_the_crawl_and_leaves_the_log_alone() {
+    let (roster, now) = roster();
+    let member = roster.start("coder", None, "step");
+    member.record("── brief to the coder ──");
+    member.note("read_file (call 1)");
+    let id = member.id();
+    assert_eq!(roster.rows()[0].beats(), 1);
+
+    now.store(30, Ordering::Relaxed);
+    assert_eq!(
+        roster.rows()[0].quiet(roster.now()),
+        Duration::from_secs(30)
+    );
+    member.progress(
+        Some("the model is writing"),
+        1_234,
+        "the model's reply, as it arrives",
+        "I will move\nthe function",
+    );
+    now.store(31, Ordering::Relaxed);
+    let row = &roster.rows()[0];
+    assert_eq!(row.activity, "the model is writing");
+    assert_eq!(row.chars, 1_234);
+    assert_eq!(row.beats(), 2);
+    assert_eq!(row.quiet(roster.now()), Duration::from_secs(1));
+    assert_eq!(
+        roster.crawl(id),
+        Some((
+            "the model's reply, as it arrives".to_string(),
+            vec!["I will move".to_string(), "the function".to_string()]
+        ))
+    );
+    assert_eq!(
+        roster.log(id),
+        ["── brief to the coder ──", "read_file (call 1)"]
+    );
+
+    // A command's output keeps the row on the tool that started it.
+    member.note("run_command (call 2)");
+    assert_eq!(roster.crawl(id), None, "a tool call ends what was arriving");
+    member.progress(
+        None,
+        1_234,
+        "the command's output, as it arrives",
+        "Compiling",
+    );
+    assert_eq!(roster.rows()[0].activity, "run_command (call 2)");
+
+    // Anything heard counts, and an ended member's figures stop moving.
+    member.heard();
+    assert_eq!(roster.rows()[0].beats(), 5);
+    assert!(roster.crawl(id).is_some());
+    member.finish(MemberState::Done, "completed");
+    assert_eq!(
+        roster.crawl(id),
+        None,
+        "nothing arrives from an ended member"
+    );
+    now.store(500, Ordering::Relaxed);
+    let row = &roster.rows()[0];
+    assert_eq!(row.quiet(roster.now()), Duration::ZERO);
+    assert_eq!(row.beats(), 5);
+}
+
+/// What arrives is the model's words or a command's output: anything at
+/// all. It reaches a terminal cleaned the way the notes scan cleans text,
+/// and only its last characters are kept.
+#[test]
+fn a_crawl_is_cleaned_for_the_terminal_and_bounded() {
+    let (roster, _) = roster();
+    let member = roster.start("coder", None, "step");
+    member.progress(
+        None,
+        0,
+        "output",
+        "\u{1b}[31mred\u{1b}[0m\r\nnext\u{7}\tline \u{202e}evil",
+    );
+    let (_, lines) = roster.crawl(member.id()).unwrap();
+    let text = lines.join("\n");
+    assert!(
+        !text.chars().any(|c| c.is_control() && c != '\n'),
+        "{text:?}"
+    );
+    assert!(
+        text.starts_with("red\nnext"),
+        "one line break for a CRLF: {text:?}"
+    );
+    assert!(
+        !text.contains('\u{202e}'),
+        "a direction override is marked, not kept: {text:?}"
+    );
+
+    member.progress(None, 0, "output", &"x".repeat(CRAWL_CHARS * 3));
+    let (_, lines) = roster.crawl(member.id()).unwrap();
+    assert_eq!(lines.concat().chars().count(), CRAWL_CHARS);
+}
+
 #[test]
 fn the_log_keeps_only_its_newest_lines() {
     let (roster, _) = roster();

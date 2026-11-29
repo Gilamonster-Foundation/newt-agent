@@ -417,7 +417,7 @@ fn the_sub_agent_list_sits_under_the_prompt_and_is_absent_when_empty() {
 
     let editor = vi_editor();
     let textarea = TextArea::default();
-    let rows_of = |agents: &[String], height: u16| -> Vec<String> {
+    let rows_of = |agents: &[crate::agent_list::ListLine], height: u16| -> Vec<String> {
         let mut term = Terminal::new(TestBackend::new(60, height)).unwrap();
         term.draw(|f| {
             draw(
@@ -444,15 +444,48 @@ fn the_sub_agent_list_sits_under_the_prompt_and_is_absent_when_empty() {
             .collect()
     };
 
+    let line = |text: &str, pulse| crate::agent_list::ListLine {
+        text: text.to_string(),
+        pulse,
+    };
     let agents = vec![
-        "  ● main".to_string(),
-        "❯ ○ coder  read_file (call 3)  41s · ↓ 18.4k".to_string(),
+        line("  ● main", None),
+        line(
+            "❯ ○ coder  read_file (call 3)  41s · 18.4k chars",
+            Some(crate::agent_list::Pulse::Flash(true)),
+        ),
     ];
     // Five regions: header, input, two list rows, footer.
     let rows = rows_of(&agents, 5);
     assert!(rows[1].contains('\u{276f}'), "the prompt: {:?}", rows[1]);
     assert!(rows[2].starts_with("  ● main"), "{:?}", rows[2]);
     assert!(rows[3].starts_with("❯ ○ coder  read_file"), "{:?}", rows[3]);
+    // The pulse colours the mark and nothing else on its row.
+    let mut term = Terminal::new(TestBackend::new(60, 5)).unwrap();
+    term.draw(|f| {
+        draw(
+            f,
+            &textarea,
+            &editor,
+            Some(1),
+            RichStatus {
+                model: "m",
+                endpoint: "http://e:1",
+                agents: &agents,
+                ..RichStatus::default()
+            },
+        );
+    })
+    .unwrap();
+    let buf = term.backend().buffer();
+    let lit = crate::theme::style(crate::theme::Role::Emphasis).fg;
+    assert_eq!(buf.cell((2, 3)).unwrap().symbol(), "○");
+    assert_eq!(buf.cell((2, 3)).unwrap().fg, lit.unwrap());
+    assert_ne!(
+        buf.cell((4, 3)).unwrap().fg,
+        lit.unwrap(),
+        "the role keeps its colour"
+    );
     assert!(
         rows[4].contains('['),
         "the footer clock stays last: {:?}",

@@ -3,7 +3,10 @@
 //!
 //! A [`Roster`] holds one [`MemberRow`] per sub-agent the session started. The
 //! harness writes every field: a member's activity line comes from its latest
-//! tool event, never from the model's description of its own progress.
+//! tool event or from a phase the member's own process reports (waiting for
+//! the model, its reply arriving), never from the model's description of its
+//! own progress. What the model writes as it works is kept apart, as the
+//! member's crawl ([`Roster::crawl`]), under a heading that says whose it is.
 //!
 //! Stopping is a request, delivered over a watch channel the member's host
 //! awaits beside the turn. Reading the roster never steers a member (Helm
@@ -20,6 +23,8 @@ use tokio::sync::watch;
 pub const KEEP_ENDED: usize = 3;
 /// Lines of harness-written activity kept per member for the read-only view.
 pub const LOG_LINES: usize = 400;
+/// Characters kept of what is arriving from a member now ([`Roster::crawl`]).
+pub const CRAWL_CHARS: usize = 600;
 
 /// Where a member is in its life.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,8 +82,15 @@ pub struct MemberRow {
     /// How it ended (`complete`, `round_cap`, …). Empty while live.
     pub outcome: String,
     pub tokens: u64,
+    /// Characters its model has sent so far, reasoning and reply, as the
+    /// member reported them while it worked. The token count is known only
+    /// once it ends.
+    pub chars: u64,
     started: Duration,
     ended: Option<Duration>,
+    /// When anything last arrived from the member, and how many times.
+    heard: Duration,
+    beats: u64,
 }
 
 impl MemberRow {
@@ -86,6 +98,22 @@ impl MemberRow {
     #[must_use]
     pub fn elapsed(&self, now: Duration) -> Duration {
         self.ended.unwrap_or(now).saturating_sub(self.started)
+    }
+
+    /// Time since anything last arrived from the member, frozen once it
+    /// ends. A member at work is heard from every few seconds at most; one
+    /// that is quiet for long is waiting on something, or stuck.
+    #[must_use]
+    pub fn quiet(&self, now: Duration) -> Duration {
+        self.ended.unwrap_or(now).saturating_sub(self.heard)
+    }
+
+    /// How many times the member has been heard from. A surface that shows
+    /// a member is alive changes something each time this does, so the
+    /// motion on screen is the member's and not a clock's.
+    #[must_use]
+    pub fn beats(&self) -> u64 {
+        self.beats
     }
 }
 
@@ -166,6 +194,10 @@ pub type Clock = Arc<dyn Fn() -> Duration + Send + Sync>;
 struct Entry {
     row: MemberRow,
     log: VecDeque<String>,
+    /// What is arriving from the member now, under its heading. Kept apart
+    /// from `log`: it is not harness-written, it changes several times a
+    /// second, and it is not part of the record a member leaves.
+    crawl: (String, String),
     stop: watch::Sender<bool>,
 }
 
@@ -251,13 +283,17 @@ impl Roster {
             state: MemberState::Running,
             outcome: String::new(),
             tokens: 0,
+            chars: 0,
             started: self.now(),
             ended: None,
+            heard: self.now(),
+            beats: 0,
         };
         state.record(RosterEvent::Started(row.clone()));
         state.members.push(Entry {
             row,
             log: VecDeque::new(),
+            crawl: (String::new(), String::new()),
             stop,
         });
         Member {
@@ -276,6 +312,19 @@ impl Roster {
     /// Take every start and end since the last call, oldest first.
     pub fn drain_events(&self) -> Vec<RosterEvent> {
         self.lock().events.drain(..).collect()
+    }
+
+    /// What is arriving from member `id` now, if anything: its heading
+    /// ([`MemberPhase::crawl_label`](super::shepherd::MemberPhase::crawl_label))
+    /// and its last lines, oldest first. The model's words or a command's
+    /// output, cleaned for a terminal; never part of [`Roster::log`].
+    #[must_use]
+    pub fn crawl(&self, id: u64) -> Option<(String, Vec<String>)> {
+        let state = self.lock();
+        let entry = state.members.iter().find(|e| e.row.id == id)?;
+        let (label, text) = &entry.crawl;
+        (!text.trim().is_empty())
+            .then(|| (label.clone(), text.lines().map(str::to_string).collect()))
     }
 
     /// The harness-written activity log of member `id`, oldest line first.
@@ -521,12 +570,41 @@ impl Member {
     /// Record one harness-written line and make it the row's activity.
     pub fn note(&self, line: &str) {
         let line = one_line(line);
+        let now = self.roster.now();
         self.roster.update(self.id, |entry| {
             if entry.log.len() == LOG_LINES {
                 entry.log.pop_front();
             }
             entry.log.push_back(line.clone());
             entry.row.activity = line;
+            // A tool call starting ends whatever was arriving before it.
+            entry.crawl = (String::new(), String::new());
+            heard(&mut entry.row, now);
+        });
+    }
+
+    /// Something arrived from the member that says nothing to show: it is
+    /// alive.
+    pub fn heard(&self) {
+        let now = self.roster.now();
+        self.roster
+            .update(self.id, |entry| heard(&mut entry.row, now));
+    }
+
+    /// What the member reported between tool calls: the row's activity (or
+    /// `None` to leave it), the characters its model has sent so far, and what is
+    /// arriving now under its heading. Nothing reaches the log: the crawl is
+    /// not harness-written, and it changes several times a second.
+    pub fn progress(&self, activity: Option<&str>, chars: u64, label: &str, crawl: &str) {
+        let now = self.roster.now();
+        let crawl = crawl_text(crawl);
+        self.roster.update(self.id, |entry| {
+            if let Some(activity) = activity {
+                entry.row.activity = one_line(activity);
+            }
+            entry.row.chars = chars;
+            entry.crawl = (one_line(label), crawl);
+            heard(&mut entry.row, now);
         });
     }
 
@@ -603,6 +681,8 @@ impl Member {
                 };
                 entry.row.outcome = one_line(outcome);
                 entry.row.ended = Some(now);
+                // Nothing is arriving from a member that has ended.
+                entry.crawl = (String::new(), String::new());
             }
         });
     }
@@ -612,6 +692,36 @@ impl Drop for Member {
     fn drop(&mut self) {
         self.end(MemberState::Failed, "ended without a result");
     }
+}
+
+fn heard(row: &mut MemberRow, now: Duration) {
+    if row.state.is_live() {
+        row.heard = now;
+        row.beats += 1;
+    }
+}
+
+/// What a member sent to show while it works, made safe for a terminal and
+/// bounded: escape sequences removed, invisible and direction-changing
+/// characters marked as the notes scan marks them, other control characters
+/// dropped, and only the last [`CRAWL_CHARS`] kept.
+fn crawl_text(text: &str) -> String {
+    let text: String = crate::tty::width::strip_ansi(text)
+        .replace("\r\n", "\n")
+        .chars()
+        .map(|c| match c {
+            '\r' => '\n',
+            '\t' => ' ',
+            c => c,
+        })
+        .filter(|c| *c == '\n' || !c.is_control())
+        .collect();
+    let kept: Vec<char> = crate::notes_scan::neutralize_for_display(&text)
+        .chars()
+        .collect();
+    kept[kept.len().saturating_sub(CRAWL_CHARS)..]
+        .iter()
+        .collect()
 }
 
 /// Collapse `text` to its first non-blank line with control characters removed,

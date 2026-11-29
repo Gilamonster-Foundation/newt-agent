@@ -28,7 +28,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use newt_core::agentic::roster::{Member, Roster};
 use newt_core::agentic::shepherd::{
-    Change, CheckRun, MemberEnd, MemberHost, Seat, MEMBER_ACTIVITY_PREFIX,
+    Change, CheckRun, MemberEnd, MemberHost, MemberProgress, Seat, MEMBER_ACTIVITY_PREFIX,
 };
 use newt_core::attribution::{Attribution, CommitAttribution};
 use newt_core::config::SeatModel;
@@ -230,7 +230,9 @@ impl MemberProcess for Spawned {
 }
 
 /// What a member's stderr said: each tool call goes to its row as it starts,
-/// and the last few other lines are kept to explain a member that died.
+/// what the member reports between tool calls moves its row, and the last
+/// few other lines are kept to explain a member that died. Every line is
+/// the member heard from.
 #[derive(Default)]
 struct Heard {
     calls: u32,
@@ -239,17 +241,22 @@ struct Heard {
 
 impl Heard {
     fn take(&mut self, line: String, member: &Member) {
-        match line.strip_prefix(MEMBER_ACTIVITY_PREFIX) {
-            Some(tool) => {
-                self.calls += 1;
-                member.note(&format!("{tool} (call {})", self.calls));
+        if let Some(tool) = line.strip_prefix(MEMBER_ACTIVITY_PREFIX) {
+            self.calls += 1;
+            member.note(&format!("{tool} (call {})", self.calls));
+        } else if let Some(progress) = MemberProgress::parse(&line) {
+            member.progress(
+                progress.phase.activity(),
+                progress.chars,
+                progress.phase.crawl_label(),
+                &progress.crawl,
+            );
+        } else {
+            member.heard();
+            if self.tail.len() == STDERR_TAIL {
+                self.tail.remove(0);
             }
-            None => {
-                if self.tail.len() == STDERR_TAIL {
-                    self.tail.remove(0);
-                }
-                self.tail.push(line);
-            }
+            self.tail.push(line);
         }
     }
 }
@@ -907,6 +914,53 @@ mod tests {
         assert_eq!(roster.rows()[0].activity, "read_file src/lib.rs (call 1)");
         assert!(!process.released && !process.killed);
         drop(held_open);
+    }
+
+    /// Between tool calls a member reports what it is doing. The report moves
+    /// its row and what the view shows arriving; it is neither a tool call
+    /// nor one of the lines kept to explain a member that died. Every line
+    /// counts as the member heard from.
+    #[tokio::test(start_paused = true)]
+    async fn what_a_member_reports_between_tool_calls_moves_its_row_and_nothing_else() {
+        use newt_core::agentic::shepherd::MemberPhase;
+        use tokio::io::AsyncWriteExt;
+        let (roster, mut member) = a_member();
+        let report = |phase, crawl: &str| {
+            MemberProgress {
+                phase,
+                chars: 42,
+                crawl: crawl.to_string(),
+            }
+            .line()
+        };
+        let (mut stderr, read) = tokio::io::duplex(4096);
+        let written = format!(
+            "newt-activity: run_command\n{}\nwarning: a line of its own\n{}\n",
+            report(MemberPhase::Output, "Compiling newt-core"),
+            report(MemberPhase::Writing, "I will now move"),
+        );
+        stderr.write_all(written.as_bytes()).await.unwrap();
+        drop(stderr);
+        let mut process = FakeProcess {
+            gone: true,
+            ..FakeProcess::default()
+        };
+
+        let (_, tail) = supervise(BufReader::new(read), &mut process, &mut member, DEADLINE).await;
+
+        assert_eq!(tail, ["warning: a line of its own"]);
+        let row = &roster.rows()[0];
+        assert_eq!(row.activity, "the model is writing");
+        assert_eq!(row.chars, 42);
+        assert_eq!(row.beats(), 4);
+        assert_eq!(roster.log(member.id()), ["run_command (call 1)"]);
+        assert_eq!(
+            roster.crawl(member.id()),
+            Some((
+                "the model's reply, as it arrives".to_string(),
+                vec!["I will now move".to_string()]
+            ))
+        );
     }
 
     /// The acceptance command's request is the build lane's: one that takes

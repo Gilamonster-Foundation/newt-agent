@@ -16,13 +16,19 @@ fn list(members: &[(&str, &str, Option<MemberState>)]) -> AgentList {
     let mut live = Vec::new();
     for (role, activity, end) in members {
         let member = roster.start(role, None, activity);
-        member.set_tokens(116_200);
         match end {
-            Some(state) => member.finish(*state, "completed"),
+            Some(state) => {
+                member.set_tokens(116_200);
+                member.finish(*state, "completed");
+            }
             None => live.push(member),
         }
     }
     now.store(200, Ordering::Relaxed);
+    // A working member has reported its model's reply so far, just now.
+    for member in &live {
+        member.progress(None, 116_200, "", "");
+    }
     let list = AgentList {
         members: roster.rows(),
         now: roster.now(),
@@ -107,8 +113,96 @@ fn a_full_row_reads_role_activity_elapsed_and_tokens() {
     assert_eq!(lines[0], "  ● main");
     assert_eq!(
         lines[1],
-        "  ○ coder  read_file (call 12)  3m 20s · ↓ 116.2k"
+        "  ○ coder  read_file (call 12)  3m 20s · 116.2k chars"
     );
+}
+
+/// The mark on a working member's row moves only when the member does: it
+/// is lit as each report arrives, in two colours that take turns, warm for
+/// a while after, then back to the row's own. A row's figure says when the
+/// member has been quiet long enough to matter.
+#[test]
+fn a_members_mark_is_lit_by_its_reports_and_its_row_says_when_it_is_quiet() {
+    let now = Arc::new(AtomicU64::new(0));
+    let clock = Arc::clone(&now);
+    let roster = Roster::new(Arc::new(move || {
+        Duration::from_millis(clock.load(Ordering::Relaxed))
+    }));
+    let member = roster.start("coder", None, "Extract a.rs");
+    let at = |ms: u64| {
+        now.store(ms, Ordering::Relaxed);
+        let list = AgentList {
+            members: roster.rows(),
+            now: roster.now(),
+            headline: None,
+        };
+        lines(&list, None, 80, 40).remove(1)
+    };
+    assert_eq!(at(0).pulse, None, "not heard from yet");
+
+    member.progress(Some("the model is writing"), 10, "", "");
+    let first = at(100).pulse;
+    member.progress(Some("the model is writing"), 20, "", "");
+    let second = at(200).pulse;
+    assert!(matches!(first, Some(Pulse::Flash(_))), "{first:?}");
+    assert!(matches!(second, Some(Pulse::Flash(_))), "{second:?}");
+    assert_ne!(first, second, "each report changes the colour");
+    assert_eq!(at(1_000).pulse, Some(Pulse::Warm));
+    let cold = at(5_000);
+    assert_eq!(cold.pulse, None);
+    assert!(cold.text.ends_with("5s · 20 chars"), "{}", cold.text);
+
+    let quiet = at(20_200);
+    assert!(quiet.text.ends_with("20s · quiet 20s"), "{}", quiet.text);
+    // The usual end: a last report, then the member exits. Its mark is not
+    // left lit.
+    member.progress(Some("the model is writing"), 30, "", "");
+    member.finish(MemberState::Done, "completed");
+    assert_eq!(at(20_250).pulse, None, "an ended member has no pulse");
+}
+
+/// A member's view is its status, its log, and then what is arriving from
+/// it under a heading that says whose words they are.
+#[cfg(unix)]
+#[test]
+fn a_members_view_is_its_status_its_log_and_what_is_arriving() {
+    let roster = Roster::new(Arc::new(|| Duration::from_secs(90)));
+    let member = roster.start("coder", None, "Extract a.rs");
+    member.record("── brief to the coder ──");
+    member.note("read_file (call 1)");
+    let (status, lines) = view(&roster, member.id(), 80).unwrap();
+    assert_eq!(status, "read_file (call 1) · 0s · read-only");
+    assert_eq!(lines, ["── brief to the coder ──", "read_file (call 1)"]);
+
+    member.progress(
+        Some("the model is writing"),
+        1_500,
+        "the model's reply, as it arrives",
+        "Next I will\nmove the function",
+    );
+    let (status, lines) = view(&roster, member.id(), 80).unwrap();
+    assert_eq!(status, "the model is writing · 0s · 1.5k chars · read-only");
+    assert_eq!(
+        lines,
+        [
+            "── brief to the coder ──",
+            "read_file (call 1)",
+            "── the model's reply, as it arrives ──",
+            "Next I will",
+            "move the function",
+        ]
+    );
+    // Narrow: what is arriving wraps, so its newest words are on screen.
+    let (_, lines) = view(&roster, member.id(), 8).unwrap();
+    assert_eq!(lines.last().map(String::as_str), Some("function"));
+    assert_eq!(view(&roster, member.id() + 1, 80), None);
+
+    // Ended: how it ended leads, and nothing is shown arriving.
+    let id = member.id();
+    member.finish(MemberState::Done, "complete");
+    let (status, lines) = view(&roster, id, 80).unwrap();
+    assert!(status.starts_with("✓ complete · "), "{status}");
+    assert_eq!(lines, ["── brief to the coder ──", "read_file (call 1)"]);
 }
 
 #[test]
@@ -123,15 +217,15 @@ fn narrowing_cuts_the_activity_then_the_tokens_then_the_elapsed_time() {
     let row = &list.members[0];
     let at = |width| member_line(row, false, list.now, width);
     assert!(at(80).contains("cap_exit.rs") && at(80).contains("116.2k"));
-    let cut = at(44);
+    let cut = at(50);
     assert!(
-        cut.contains('…') && cut.contains("3m 20s · ↓ 116.2k"),
+        cut.contains('…') && cut.contains("3m 20s · 116.2k chars"),
         "{cut}"
     );
-    let no_tokens = at(22);
+    let no_figure = at(22);
     assert!(
-        no_tokens.contains("3m 20s") && !no_tokens.contains('↓'),
-        "{no_tokens}"
+        no_figure.contains("3m 20s") && !no_figure.contains("chars"),
+        "{no_figure}"
     );
     assert_eq!(at(10), "  ○ coder");
 }

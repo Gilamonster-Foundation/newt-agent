@@ -77,7 +77,7 @@ pub(crate) struct MountedEditor {
     /// `wanted_rows` was last asked about (what `draw` then paints).
     agents: crate::agent_list::AgentList,
     agent_focus: Option<crate::agent_list::Focus>,
-    agent_lines: Vec<String>,
+    agent_lines: Vec<crate::agent_list::ListLine>,
 }
 
 impl MountedEditor {
@@ -322,7 +322,7 @@ impl MountedEditor {
         // this size, so `draw` paints exactly the rows counted. No members →
         // no lines → the height math is the pre-list shape.
         self.agent_lines =
-            crate::agent_list::layout(&self.agents, self.agent_focus.as_ref(), term_w, term_h);
+            crate::agent_list::lines(&self.agents, self.agent_focus.as_ref(), term_w, term_h);
         let agent_extra = self.agent_lines.len() as u16;
         let base = (rows + ex_extra).clamp(1, MAX_INPUT_ROWS)
             + 2

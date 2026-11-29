@@ -378,24 +378,39 @@ fn agent_list_case() {
     // Enter on a sub-agent opens its log, read-only, and `q` closes it. The
     // view reads its own keys, so it must open after the key dispatch has
     // released stdin: opened from inside it, this is the hang a live run hit.
+    // While it is open the member reports, and what arrives is painted with
+    // no key pressed: the view is kept current, not a snapshot. Its log is
+    // longer than a page, so what arrives is on screen only if the view
+    // follows the end. This grounds `a_reader_at_the_end_follows_new_lines_…`
+    // and the roster's crawl tests. (A terminal is sent only the cells that
+    // changed, so the needle has no space in it and shares no character with
+    // the lines it scrolls over: its cells all change, and arrive together.)
     coder.record("── brief to the coder ──");
+    for line in 0..40 {
+        coder.record(&format!("brief line {line}"));
+    }
     let before = tty.painted().len();
-    let closer = tty.type_when_painted("read-only", b"q");
+    let live = tty.when_painted("read-only", move || {
+        coder.progress(
+            Some("the model is writing"),
+            12,
+            "the model's reply, as it arrives",
+            "ZQXJZQXJ",
+        );
+        coder
+    });
+    // Patient: the view has to open, be seen, and refresh once first.
+    let closer = tty.type_when_painted_within("ZQXJZQXJ", b"q", Duration::from_secs(6));
     tty.type_bytes(b"\r");
     cockpit.poll_keys().unwrap();
+    let (opened, coder) = live.join().unwrap();
+    assert!(opened, "the log view was painted: {:?}", tty.painted());
     assert!(
         closer.join().unwrap(),
-        "the log view was painted: {:?}",
+        "what arrived while the view was open was painted in it: {:?}",
         tty.painted()
     );
-    // The view names whose log it is and that the harness wrote it. (A
-    // terminal is sent body words one cursor move at a time, so the body is
-    // not a contiguous string to look for.)
-    assert!(
-        seen(before, "2 line(s) · written by the harness"),
-        "{:?}",
-        tty.painted()
-    );
+    assert!(seen(before, "read-only"), "{:?}", tty.painted());
     assert_eq!(
         cockpit.editor.draft(),
         "still typing",
