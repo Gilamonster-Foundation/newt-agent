@@ -57,6 +57,7 @@ mod file_change;
 #[cfg(all(feature = "ast", feature = "confine"))]
 mod move_from;
 mod navigation;
+mod parse_check;
 mod path_suggest;
 #[cfg(test)]
 use dispatch::execute_tool_with_display_cancellable;
@@ -5988,6 +5989,7 @@ async fn execute_authorized_tool(
                         let check = build_check_cmd
                             .map(|cmd| run_build_check(cmd, build_workspace, caveats))
                             .unwrap_or_default();
+                        let check = format!("{}{check}", parse_check::advice(path, content));
                         receipt.present_success(format!("wrote {path} ({line_count} lines)"), &format!("{artifact}{check}{}", super::publish_early::bounded_move_hint(line_count)), presentation)
                     }
                     Err(tool_output) => receipt.present(file_capture::failure(tool_output.render(workspace, &caveats.fs_read), ""), "", presentation),
@@ -6329,6 +6331,7 @@ async fn execute_authorized_tool(
                     let check = build_check_cmd
                         .map(|cmd| run_build_check(cmd, build_workspace, caveats))
                         .unwrap_or_default();
+                    let check = format!("{}{check}", parse_check::advice(path, &updated));
                     let escape_warning = literal_newline_escape_warning(old_string, new_string)
                         .map(|w| format!("\n{w}"))
                         .unwrap_or_default();
