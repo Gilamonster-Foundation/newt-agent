@@ -1677,14 +1677,19 @@ fn render_confined_build_result(
     (text, outcome)
 }
 
-/// The interpreter + argv for the configured build-check string, per platform.
+/// The interpreter + argv for a repository-configured command string, per
+/// platform: the build check here, and a crew's or a shepherd's verify.
 #[cfg(windows)]
-fn build_check_argv(cmd: &str) -> (&'static str, Vec<String>) {
+#[must_use]
+pub fn build_check_argv(cmd: &str) -> (&'static str, Vec<String>) {
     ("cmd", vec!["/C".to_string(), cmd.to_string()])
 }
 
+/// The interpreter + argv for a repository-configured command string, per
+/// platform: the build check here, and a crew's or a shepherd's verify.
 #[cfg(not(windows))]
-fn build_check_argv(cmd: &str) -> (&'static str, Vec<String>) {
+#[must_use]
+pub fn build_check_argv(cmd: &str) -> (&'static str, Vec<String>) {
     ("sh", vec!["-c".to_string(), cmd.to_string()])
 }
 

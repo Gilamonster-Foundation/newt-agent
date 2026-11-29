@@ -162,9 +162,9 @@ pub enum NetGrant {
 /// child's *entire* environment.
 #[derive(Debug, Clone)]
 // Without `confine` no executor reads `origin`, `program`, `args`, `cwd`, `net_grant`,
-// `net_guard_bin` or `timeout`. The unit tests read `origin`, `args`, `net_grant` and
-// `timeout`, so `program`, `cwd` and `net_guard_bin` are unread in a test build too: the
-// expectation holds in every build without `confine`.
+// `net_guard_bin`, `timeout` or `output_tail`. The unit tests read `origin`, `args`,
+// `net_grant`, `timeout` and `output_tail`, so `program`, `cwd` and `net_guard_bin` are
+// unread in a test build too: the expectation holds in every build without `confine`.
 #[cfg_attr(
     not(feature = "confine"),
     expect(dead_code, reason = "only the executor reads the spawn description")
@@ -191,6 +191,8 @@ pub struct ExecRequest {
     /// SIGKILLs the child's whole process group at the deadline so a hostile
     /// child cannot hang the harness indefinitely.
     timeout: Option<Duration>,
+    /// See [`ExecRequest::keep_output_tail`].
+    output_tail: Option<usize>,
     /// Per-run scratch directories (a build's `TMPDIR`): created fresh and
     /// owner-only just before spawning, removed when the run ends, so building
     /// a request never touches the filesystem.
@@ -223,6 +225,7 @@ impl ExecRequest {
             caveats,
             env: Vec::new(),
             timeout: None,
+            output_tail: None,
             net_grant: NetGrant::Unrestricted,
             private_build_isolation: false,
             toolchains_pending: false,
@@ -430,6 +433,17 @@ impl ExecRequest {
     #[must_use]
     pub fn timeout(mut self, duration: Duration) -> Self {
         self.timeout = Some(duration);
+        self
+    }
+
+    /// Keep only the last `bytes` of each of the child's output streams. Both
+    /// are still read to their end, so the child never blocks on a full pipe;
+    /// what is older than the tail is dropped as it is read, so a child that
+    /// prints without end cannot grow this process's memory. Unset by default
+    /// (everything is kept).
+    #[must_use]
+    pub fn keep_output_tail(mut self, bytes: usize) -> Self {
+        self.output_tail = Some(bytes);
         self
     }
 
@@ -2042,8 +2056,13 @@ mod tests {
             workspace_confined_caveats(Path::new("/ws")),
         );
         assert_eq!(base.timeout, None);
-        let bounded = base.timeout(Duration::from_secs(5));
+        assert_eq!(
+            base.output_tail, None,
+            "and so is what is kept of its output"
+        );
+        let bounded = base.timeout(Duration::from_secs(5)).keep_output_tail(64);
         assert_eq!(bounded.timeout, Some(Duration::from_secs(5)));
+        assert_eq!(bounded.output_tail, Some(64));
     }
 
     #[test]

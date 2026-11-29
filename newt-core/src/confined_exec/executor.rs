@@ -238,8 +238,9 @@ impl ConstrainedExecutor {
         // buffer cannot deadlock the wait (matches `wait_with_output`).
         let out_pipe = child.child.stdout.take();
         let err_pipe = child.child.stderr.take();
-        let out_thread = std::thread::spawn(move || drain_pipe(out_pipe));
-        let err_thread = std::thread::spawn(move || drain_pipe(err_pipe));
+        let keep = req.output_tail;
+        let out_thread = std::thread::spawn(move || drain_pipe(out_pipe, keep));
+        let err_thread = std::thread::spawn(move || drain_pipe(err_pipe, keep));
 
         // Bounded wait: poll for exit until the optional deadline. At the
         // deadline (leader still alive → pgid valid, no pid-reuse race) SIGKILL
@@ -634,12 +635,34 @@ impl Drop for CgroupHandle {
 }
 
 /// Read a captured pipe to EOF (best-effort). Runs on its own thread so the
-/// wait loop cannot deadlock behind a full pipe buffer.
-fn drain_pipe(pipe: Option<impl Read>) -> Vec<u8> {
+/// wait loop cannot deadlock behind a full pipe buffer. With `keep`, only the
+/// last `keep` bytes are held ([`ExecRequest::keep_output_tail`]): the pipe is
+/// still read to its end, and older bytes are dropped as it goes.
+fn drain_pipe(pipe: Option<impl Read>, keep: Option<usize>) -> Vec<u8> {
     let mut buf = Vec::new();
-    if let Some(mut p) = pipe {
-        let _ = p.read_to_end(&mut buf);
+    let Some(mut pipe) = pipe else {
+        return buf;
+    };
+    let Some(keep) = keep else {
+        let _ = pipe.read_to_end(&mut buf);
+        return buf;
+    };
+    let mut chunk = [0u8; 8192];
+    loop {
+        match pipe.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => {
+                buf.extend_from_slice(&chunk[..read]);
+                // Cut in bulk, so the copy is paid once per `keep` bytes read.
+                if buf.len() > keep.saturating_mul(2) {
+                    buf.drain(..buf.len() - keep);
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
     }
+    buf.drain(..buf.len().saturating_sub(keep));
     buf
 }
 
@@ -684,6 +707,23 @@ mod tests {
         assert!(
             matches!(ConstrainedExecutor::run_until_cancelled(&request, Some(&cancel)), Err(ExecRefused::Spawn(error)) if error.kind() == std::io::ErrorKind::Interrupted)
         );
+    }
+
+    /// What `keep_output_tail` bounds. An in-memory reader stands in for the
+    /// pipe: the function is pure over `impl Read`.
+    #[test]
+    fn a_capped_drain_reads_to_the_end_and_holds_only_the_tail() {
+        let printed: Vec<u8> = (0..50_000u32)
+            .flat_map(|n| format!("{n}\n").into_bytes())
+            .collect();
+        assert_eq!(drain_pipe(Some(printed.as_slice()), None), printed);
+        assert_eq!(
+            drain_pipe(Some(printed.as_slice()), Some(64)),
+            printed[printed.len() - 64..]
+        );
+        assert_eq!(drain_pipe(Some(&b"short"[..]), Some(64)), b"short");
+        assert!(drain_pipe(Some(printed.as_slice()), Some(0)).is_empty());
+        assert!(drain_pipe(None::<&[u8]>, Some(64)).is_empty());
     }
 
     /// End to end: the child's TMPDIR is the scratch dir, and it is gone once

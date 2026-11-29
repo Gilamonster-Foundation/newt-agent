@@ -17,6 +17,7 @@ use newt_core::agentic::shepherd::{
     run_members, MemberHost, Roles, ShepherdRunner,
 };
 use newt_core::agentic::{PlanRun, Presence, StepLedger};
+use newt_core::plan::{Plan, SubtaskStatus};
 use newt_core::Caveats;
 
 /// A shepherd run the approval hook queued for the loop head.
@@ -32,6 +33,17 @@ pub(crate) struct ShepherdStart {
     /// commands in front of them, so the harness may run those commands.
     /// False under an automatic approval: nobody looked.
     pub checks_approved: bool,
+    /// See [`Stopped::tip`]: where this run starts, when it continues one.
+    pub base: Option<String>,
+}
+
+/// A run that stopped at a step and is waiting on the planner.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Stopped {
+    /// The last commit its members landed, when they landed any. A run the
+    /// operator approves from here starts there and not at the checkout,
+    /// which no run switches and which therefore does not hold those steps.
+    pub tip: Option<String>,
 }
 
 /// What a finished run hands back to the loop.
@@ -43,6 +55,9 @@ pub(crate) struct ShepherdEnd {
     /// each step landed.
     pub consult: Option<String>,
     pub notice: String,
+    /// The last commit this run's members landed, or the commit it started
+    /// from when they landed nothing more. See [`Stopped::tip`].
+    pub tip: Option<String>,
 }
 
 /// Everything a run needs from the session.
@@ -63,6 +78,8 @@ pub(crate) struct ShepherdDeps<'a> {
     pub checks_approved: bool,
     /// See [`KeepLog`]. `None`: a surface with nowhere to keep a log.
     pub retain: Option<KeepLog<'a>>,
+    /// See [`ShepherdStart::base`].
+    pub base: Option<String>,
 }
 
 /// Keeps a finished member's log for later inspection and returns the words
@@ -89,7 +106,8 @@ pub(crate) async fn drive(
         Presence::Prompt,
     )
     .while_on(deps.still_on)
-    .with_source(plan_source(&before));
+    .with_source(plan_source(&before))
+    .with_base(deps.base.clone());
     if deps.checks_approved {
         runner = runner.with_approved_checks(approved_checks(&steps));
     }
@@ -125,9 +143,18 @@ pub(crate) async fn drive(
             ));
         }
     }
+    // Steps are a chain, so the last one that landed holds all before it.
+    let tip = plan
+        .subtasks
+        .iter()
+        .rev()
+        .filter(|step| step.status == SubtaskStatus::Done)
+        .find_map(|step| step.artifact_ref.as_ref()?.commit.clone())
+        .or(deps.base.clone());
     ShepherdEnd {
         consult: return_turn(&plan, &run),
-        notice: notice(&run),
+        notice: notice(&plan, &run, deps.base.is_some()),
+        tip,
     }
 }
 
@@ -144,16 +171,28 @@ pub(crate) fn resubmitted_while_consulting(
     consulting && submitted_a_plan && !open_steps(after).is_empty()
 }
 
-fn notice(run: &PlanRun) -> String {
-    let landed = run.dispatched.len() - usize::from(run.failed.is_some());
+/// `continued`: the run started from what an earlier, stopped one landed.
+fn notice(plan: &Plan, run: &PlanRun, continued: bool) -> String {
+    // Counted from the steps themselves: a run whose last act failed after
+    // every step landed still landed every step.
+    let landed = plan
+        .subtasks
+        .iter()
+        .filter(|step| step.status == SubtaskStatus::Done)
+        .count();
+    let before = if continued {
+        ", on top of the steps the stopped run landed. All of them are"
+    } else {
+        ""
+    };
     match (&run.failed, &run.consolidated) {
         // Where the work is, and that it is not where the operator is
         // looking: a run lands on a branch and never switches the checkout.
         (None, Some(all)) => match all.split('`').nth(1) {
             Some(branch) => format!(
-                "shepherd: {landed} step(s) landed on `{branch}`. This checkout is unchanged \
-                 and still shows the tree from before the run; `git switch {branch}` takes \
-                 the result."
+                "shepherd: {landed} step(s) landed{before} on `{branch}`. This checkout is \
+                 unchanged and still shows the tree from before the run; `git switch {branch}` \
+                 takes the result."
             ),
             None => format!("shepherd: {landed} step(s) landed. {all}"),
         },

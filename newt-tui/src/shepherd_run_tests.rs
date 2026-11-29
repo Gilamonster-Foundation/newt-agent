@@ -1,7 +1,7 @@
 use super::*;
 use async_trait::async_trait;
 use newt_core::agentic::roster::Member;
-use newt_core::agentic::shepherd::{CheckRun, MemberEnd, Seat};
+use newt_core::agentic::shepherd::{Change, CheckRun, MemberEnd, Seat};
 use newt_core::agentic::{SessionStepLedger, Step, StepStatus};
 use newt_core::PlanSnapshot;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -21,6 +21,8 @@ fn roster() -> Arc<Roster> {
 struct Host {
     hang: bool,
     diffs: Mutex<Vec<String>>,
+    /// The base each workspace was opened at, in order.
+    opened: Mutex<Vec<String>>,
 }
 
 #[async_trait]
@@ -28,7 +30,8 @@ impl MemberHost for Host {
     fn root(&self) -> String {
         "/ws".to_string()
     }
-    fn open(&self, _base_ref: &str) -> Result<String, String> {
+    fn open(&self, base_ref: &str) -> Result<String, String> {
+        self.opened.lock().unwrap().push(base_ref.to_string());
         let mut diffs = self.diffs.lock().unwrap();
         diffs.push(String::new());
         Ok((diffs.len() - 1).to_string())
@@ -62,10 +65,20 @@ impl MemberHost for Host {
             output: String::new(),
         }
     }
-    fn diff(&self, workspace: &str) -> String {
-        self.diffs.lock().unwrap()[workspace.parse::<usize>().unwrap()].clone()
+    fn change(&self, workspace: &str) -> Result<Change, String> {
+        let diff = self.diffs.lock().unwrap()[workspace.parse::<usize>().unwrap()].clone();
+        Ok(Change {
+            tree: format!("tree:{diff}"),
+            diff,
+        })
     }
-    fn land(&self, workspace: &str, _: &str, _: &[String]) -> Result<(String, String), String> {
+    fn land(
+        &self,
+        workspace: &str,
+        _tree: &str,
+        _: &str,
+        _: &[String],
+    ) -> Result<(String, String), String> {
         Ok((format!("shepherd/{workspace}"), format!("c{workspace}")))
     }
     fn consolidate(&self, _: &str, branches: &[String]) -> Result<(String, String), String> {
@@ -96,6 +109,7 @@ fn deps<'a>(
         host: Arc::new(Host {
             hang,
             diffs: Mutex::default(),
+            opened: Mutex::default(),
         }),
         roles: Roles::bundled(),
         roster,
@@ -106,6 +120,7 @@ fn deps<'a>(
         still_on: Box::new(|| true),
         checks_approved: false,
         retain: None,
+        base: None,
     }
 }
 
@@ -234,6 +249,64 @@ async fn turning_the_setting_off_stops_the_run_at_the_next_step() {
     let after = ledger.snapshot();
     assert_eq!(after.steps[0].status, StepStatus::Done);
     assert_eq!(after.steps[1].status, StepStatus::Active);
+}
+
+/// A run never switches the checkout, so the checkout does not hold what
+/// members landed. A run approved after one stopped therefore starts from
+/// the stopped run's last landed commit, and what it lands descends from it.
+#[tokio::test(start_paused = true)]
+async fn a_run_that_continues_a_stopped_one_starts_from_what_that_one_landed() {
+    let roster = roster();
+    let ledger = ledger(&[
+        ("Extract a.rs", StepStatus::Active),
+        ("Extract b.rs", StepStatus::Todo),
+        ("Extract c.rs", StepStatus::Todo),
+    ]);
+    let cancel = AtomicBool::new(false);
+    let host = Arc::new(Host {
+        hang: false,
+        diffs: Mutex::default(),
+        opened: Mutex::default(),
+    });
+    let on_host = |host: &Arc<Host>| {
+        let mut deps = deps(false, &roster, &ledger, &cancel);
+        deps.host = Arc::clone(host) as Arc<dyn MemberHost>;
+        deps
+    };
+
+    // Step a lands; shepherd mode is turned off before b starts.
+    let asked = Arc::new(AtomicU64::new(0));
+    let count = Arc::clone(&asked);
+    let mut first = on_host(&host);
+    first.still_on = Box::new(move || count.fetch_add(1, Ordering::Relaxed) == 0);
+    let stopped = drive(first, &Caveats::top(), &mut |_| {}).await;
+    assert!(stopped.consult.is_some());
+    assert_eq!(stopped.tip.as_deref(), Some("c0"));
+
+    // A continuation that lands nothing keeps the tip for the next one.
+    let mut idle = on_host(&host);
+    idle.base = stopped.tip.clone();
+    idle.still_on = Box::new(|| false);
+    let still = drive(idle, &Caveats::top(), &mut |_| {}).await;
+    assert_eq!(still.tip.as_deref(), Some("c0"));
+
+    let mut second = on_host(&host);
+    second.base = still.tip;
+    let ended = drive(second, &Caveats::top(), &mut |_| {}).await;
+
+    assert_eq!(ended.consult, None);
+    assert_eq!(*host.opened.lock().unwrap(), ["HEAD", "c0", "c1"]);
+    assert!(
+        ended
+            .notice
+            .contains("on top of the steps the stopped run landed"),
+        "{}",
+        ended.notice
+    );
+    let after = ledger.snapshot();
+    assert!(after.steps.iter().all(|s| s.status == StepStatus::Done));
+    let first = after.steps[0].result.as_deref().unwrap();
+    assert!(first.contains("shepherd/0"), "{first}");
 }
 
 #[test]

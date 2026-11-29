@@ -120,10 +120,7 @@ pub(crate) fn run_confined_build(
         reads.insert(target_str.clone());
     }
 
-    #[cfg(unix)]
-    let (program, args): (&str, [String; 2]) = ("sh", ["-c".into(), cmd.into()]);
-    #[cfg(windows)]
-    let (program, args): (&str, [String; 2]) = ("cmd", ["/C".into(), cmd.into()]);
+    let (program, args) = newt_core::agentic::build_check_argv(cmd);
 
     let mut req = ExecRequest::new(
         ExecOrigin::AgentInfluenced,
@@ -263,16 +260,29 @@ impl WorktreeWorkspace {
         &self.worktree
     }
 
-    /// The crew's changes as a unified diff (all edits incl. new files), for the
-    /// overseer to review. Stages everything in the throwaway worktree, then diffs
-    /// the index against HEAD. Empty string if nothing changed or git errs.
-    pub fn diff(&self) -> String {
-        let _ = git(&self.worktree, &["add", "-A"]);
-        git(
+    /// Stage everything in the worktree and name the result: git's id for the
+    /// staged tree, and that tree's unified diff against the base (all edits
+    /// incl. new files). The id is what [`commit_tree`](Self::commit_tree)
+    /// lands, so a caller that judges the diff and then lands the id commits
+    /// what it judged whatever is written to the worktree in between.
+    ///
+    /// # Errors
+    /// When git cannot stage or read the worktree. A failed stage is an
+    /// error and never the previous index's answer.
+    pub fn snapshot(&self) -> anyhow::Result<(String, String)> {
+        git(&self.worktree, &["add", "-A"])?;
+        let tree = git(&self.worktree, &["write-tree"])?;
+        let diff = git(
             &self.worktree,
             &["diff", "--no-ext-diff", "--no-textconv", "--cached", "HEAD"],
-        )
-        .unwrap_or_default()
+        )?;
+        Ok((tree, diff))
+    }
+
+    /// The crew's changes as a unified diff, for the overseer to review.
+    /// Empty string if nothing changed or git errs.
+    pub fn diff(&self) -> String {
+        self.snapshot().map(|(_, diff)| diff).unwrap_or_default()
     }
 
     /// #880: run the repo-convention formatter (or the `NEWT_CREW_NORMALIZE`
@@ -312,8 +322,25 @@ impl WorktreeWorkspace {
         // #880: normalize (format) the model's edits before staging, so a quirk
         // like a dropped trailing newline doesn't bounce off the gate.
         self.normalize();
+        let (tree, _) = self.snapshot()?;
+        self.commit_tree(&tree, branch, author_name, author_email, message)
+    }
+
+    /// Land `tree`, a [`snapshot`](Self::snapshot) of this worktree, as a
+    /// commit on a new `branch`. The commit is made from the tree's id and
+    /// not from the directory: the index is set to `tree` first, and the
+    /// commit is refused unless it holds exactly that tree. Returns
+    /// `(branch, short_sha)`; errs if the tree is the base's own.
+    pub fn commit_tree(
+        &self,
+        tree: &str,
+        branch: &str,
+        author_name: &str,
+        author_email: &str,
+        message: &str,
+    ) -> anyhow::Result<(String, String)> {
         git(&self.worktree, &["checkout", "-q", "-b", branch])?;
-        git(&self.worktree, &["add", "-A"])?;
+        git(&self.worktree, &["read-tree", tree])?;
         // `diff --cached --quiet` exits 0 when the index matches HEAD (nothing to
         // land) → don't manufacture an empty commit.
         if git(
@@ -343,6 +370,11 @@ impl WorktreeWorkspace {
                 message,
             ],
         )?;
+        let landed = git(&self.worktree, &["rev-parse", "HEAD^{tree}"])?;
+        anyhow::ensure!(
+            landed == tree,
+            "the commit holds tree {landed}, not the tree that was asked for ({tree})"
+        );
         let sha = git(&self.worktree, &["rev-parse", "--short", "HEAD"])?;
         Ok((branch.to_string(), sha))
     }

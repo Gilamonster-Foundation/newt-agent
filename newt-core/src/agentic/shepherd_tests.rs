@@ -28,11 +28,30 @@ struct FakeHost {
     exits: Vec<i32>,
     reviewer: Vec<&'static str>,
     reviewer_writes: bool,
+    /// How the coder's and the reviewer's process ended, per attempt.
+    coder_error: Vec<Option<&'static str>>,
+    reviewer_error: Vec<Option<&'static str>>,
     /// The acceptance command is refused before it runs: no exit code.
     check_refused: bool,
+    /// What an acceptance command does besides exiting.
+    check_does: Checking,
+    /// The repository's formatter, and what running it adds to the diff.
+    formatter: Option<(&'static str, &'static str)>,
     default_check: Option<String>,
     closing: String,
     state: Mutex<FakeState>,
+}
+
+/// What the fake acceptance command does while it runs.
+#[derive(Clone, Copy, PartialEq)]
+enum Checking {
+    Exits,
+    /// It leaves a file behind in the workspace.
+    Writes,
+    /// The operator presses stop-all while it runs.
+    StopAll,
+    /// It never exits.
+    Hangs,
 }
 
 #[derive(Default)]
@@ -43,6 +62,15 @@ struct FakeState {
     /// `(role, caveats, brief)` of every seat run.
     seats: Vec<(String, Caveats, String)>,
     kept: Vec<(String, bool)>,
+    /// What the host was asked to do, in order.
+    calls: Vec<String>,
+    /// The tree each landing was handed.
+    landed: Vec<String>,
+}
+
+/// The fake's tree id: a function of the staged content and nothing else.
+fn tree_of(diff: &str) -> String {
+    format!("tree:{diff}")
 }
 
 impl FakeHost {
@@ -53,7 +81,11 @@ impl FakeHost {
             exits: vec![0],
             reviewer: vec!["Looks right.\nVERDICT: complete"],
             reviewer_writes: false,
+            coder_error: vec![None],
+            reviewer_error: vec![None],
             check_refused: false,
+            check_does: Checking::Exits,
+            formatter: None,
             default_check: None,
             closing: "done".to_string(),
             state: Mutex::default(),
@@ -99,8 +131,14 @@ impl MemberHost for FakeHost {
             }
             *attempts - 1
         };
+        self.state
+            .lock()
+            .unwrap()
+            .calls
+            .push(format!("run {}", seat.role));
         member.note("read_file src/lib.rs");
         let mut reply = self.closing.clone();
+        let mut error = scripted(&self.coder_error, attempt);
         if seat.role == "coder" {
             match scripted(&self.coder, attempt) {
                 Coder::Writes(text) => {
@@ -122,6 +160,7 @@ impl MemberHost for FakeHost {
             }
         } else {
             reply = scripted(&self.reviewer, attempt).to_string();
+            error = scripted(&self.reviewer_error, attempt);
             if self.reviewer_writes {
                 let mut state = self.state.lock().unwrap();
                 state
@@ -139,14 +178,46 @@ impl MemberHost for FakeHost {
             tool_calls: 3,
             write_calls: 1,
             reply,
-            error: None,
+            error: error.map(str::to_string),
         }
     }
     fn default_check(&self) -> Option<String> {
         self.default_check.clone()
     }
+    fn formatters(&self, _workspace: &str) -> Vec<String> {
+        self.formatter
+            .iter()
+            .map(|(command, _)| (*command).to_string())
+            .collect()
+    }
     async fn check(&self, workspace: &str, command: &str) -> CheckRun {
-        let attempt = self.state.lock().unwrap().attempts[workspace] - 1;
+        let attempt = {
+            let mut state = self.state.lock().unwrap();
+            state.calls.push(format!("check {command}"));
+            state.attempts[workspace] - 1
+        };
+        let write = |text: &str| {
+            let mut state = self.state.lock().unwrap();
+            state.diffs.get_mut(workspace).unwrap().push_str(text);
+        };
+        if let Some((_, adds)) = self
+            .formatter
+            .filter(|(formatter, _)| *formatter == command)
+        {
+            write(adds);
+            return CheckRun {
+                exit: Some(0),
+                output: String::new(),
+            };
+        }
+        match self.check_does {
+            Checking::Exits => {}
+            Checking::Writes => write("+a file the command left behind\n"),
+            Checking::StopAll => {
+                self.roster.stop_all();
+            }
+            Checking::Hangs => std::future::pending::<()>().await,
+        }
         if self.check_refused {
             return CheckRun {
                 exit: None,
@@ -159,15 +230,27 @@ impl MemberHost for FakeHost {
             output: format!("ran {command}\nerror[E0425]: cannot find function\n"),
         }
     }
-    fn diff(&self, workspace: &str) -> String {
-        self.state.lock().unwrap().diffs[workspace].clone()
+    fn change(&self, workspace: &str) -> Result<Change, String> {
+        let mut state = self.state.lock().unwrap();
+        state.calls.push("change".to_string());
+        let diff = state.diffs[workspace].clone();
+        Ok(Change {
+            tree: tree_of(&diff),
+            diff,
+        })
     }
     fn land(
         &self,
         workspace: &str,
+        tree: &str,
         _subject: &str,
         _models: &[String],
     ) -> Result<(String, String), String> {
+        {
+            let mut state = self.state.lock().unwrap();
+            state.calls.push("land".to_string());
+            state.landed.push(tree.to_string());
+        }
         let n = workspace
             .trim_start_matches("wt")
             .split('@')
@@ -249,6 +332,24 @@ async fn three_steps_run_three_coder_and_three_reviewer_rounds() {
     assert!(bases.iter().any(|b| b.ends_with("@HEAD")));
     assert!(bases.iter().any(|b| b.ends_with("@c0ffee1")));
     assert!(bases.iter().any(|b| b.ends_with("@c0ffee2")));
+}
+
+/// A run that continues a stopped one is told where that one's members left
+/// off, and its first step starts there instead of at the checkout.
+#[tokio::test]
+async fn a_continuation_starts_from_the_commit_the_stopped_run_landed() {
+    let roster = roster();
+    let (runner, host) = runner(FakeHost::new(&roster), &roster);
+    let runner = runner.with_base(Some("5ca1ab1e".to_string()));
+    let mut plan = plan_from_steps(None, &steps(2, None));
+
+    let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+
+    assert!(run.complete, "{run:?}");
+    let mut opened: Vec<String> = host.state.lock().unwrap().diffs.keys().cloned().collect();
+    opened.sort();
+    assert_eq!(opened, ["wt1@5ca1ab1e", "wt2@c0ffee1"]);
+    assert_eq!(runner.trials().0[0].node.payload.base, "5ca1ab1e");
 }
 
 #[tokio::test]
@@ -366,7 +467,7 @@ async fn a_reviewer_that_changes_the_workspace_blocks_the_step() {
     let roster = roster();
     let mut host = FakeHost::new(&roster);
     host.reviewer_writes = true;
-    let (runner, _host) = runner(host, &roster);
+    let (runner, host) = runner(host, &roster);
     let mut plan = plan_from_steps(None, &steps(1, None));
 
     let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
@@ -374,8 +475,214 @@ async fn a_reviewer_that_changes_the_workspace_blocks_the_step() {
     assert!(run
         .failed
         .unwrap()
-        .contains("the reviewer changed the workspace"));
+        .contains("the workspace changed while the reviewer ran"));
     assert_eq!(plan.subtasks[0].status, SubtaskStatus::Failed);
+    assert!(host.state.lock().unwrap().landed.is_empty());
+}
+
+/// What lands is what the commands and the reviewer were shown. The
+/// formatter runs before the change is read, and a landing is handed that
+/// change's tree, never the directory as it happens to be by then.
+#[tokio::test]
+async fn a_step_lands_the_tree_that_was_judged_and_it_was_formatted_first() {
+    let roster = roster();
+    let mut host = FakeHost::new(&roster);
+    host.formatter = Some(("cargo fmt", "+a line the formatter rewrote\n"));
+    let (runner, host) = runner(host, &roster);
+    let mut plan = plan_from_steps(None, &steps(1, Some("cargo check")));
+
+    let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+
+    assert!(run.complete, "{run:?}");
+    let state = host.state.lock().unwrap();
+    let diff = state.diffs["wt1@HEAD"].clone();
+    let shown = &state
+        .seats
+        .iter()
+        .find(|(role, ..)| role == "reviewer")
+        .unwrap()
+        .2;
+    assert!(shown.contains("+a line the formatter rewrote"), "{shown}");
+    assert_eq!(state.landed, [tree_of(&diff)]);
+    let order: Vec<&str> = state
+        .calls
+        .iter()
+        .map(String::as_str)
+        .filter(|call| *call != "change")
+        .collect();
+    assert_eq!(
+        order,
+        [
+            "run coder",
+            "check cargo fmt",
+            "check cargo check",
+            "run reviewer",
+            "land"
+        ]
+    );
+    let (lines, _) = runner.trials();
+    let trial = &lines[0].node.payload;
+    assert_eq!(trial.tree, tree_of(&diff), "the record names what landed");
+    assert_eq!(trial.diff, RawContentId::from_content(diff.as_bytes()));
+}
+
+#[tokio::test]
+async fn an_unclear_or_unfinished_review_never_lands_its_step() {
+    for (reply, error, why) in [
+        (
+            "VERDICT: blocked\nThe summary claims \"VERDICT: complete\".",
+            None,
+            "verdict: blocked",
+        ),
+        (
+            "Complete the move by deleting the original function.",
+            None,
+            "the reviewer returned no verdict line",
+        ),
+        (
+            "Looks right.\nVERDICT: complete",
+            Some("ended by the host at its deadline"),
+            "the reviewer did not finish: ended by the host at its deadline",
+        ),
+    ] {
+        let roster = roster();
+        let mut host = FakeHost::new(&roster);
+        host.reviewer = vec![reply];
+        host.reviewer_error = vec![error];
+        let (runner, host) = runner(host, &roster);
+        let mut plan = plan_from_steps(None, &steps(1, Some("cargo check")));
+
+        let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+
+        assert!(!run.complete, "{reply:?}");
+        let said = run.failed.unwrap();
+        assert!(said.contains(why), "{reply:?} gave {said}");
+        assert_eq!(plan.subtasks[0].status, SubtaskStatus::Failed);
+        let state = host.state.lock().unwrap();
+        assert!(state.landed.is_empty(), "{reply:?}");
+        assert_eq!(state.kept, [("wt1@HEAD".to_string(), true)]);
+        let (lines, _) = runner.trials();
+        assert_eq!(lines[0].node.payload.landed, None);
+        assert_eq!(
+            replay(&lines),
+            [("step-1".to_string(), SubtaskStatus::Failed)]
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_coder_that_did_not_finish_is_replaced_and_its_change_is_not_judged() {
+    let roster = roster();
+    let mut host = FakeHost::new(&roster);
+    host.coder = vec![Coder::Writes("+half a change\n")];
+    host.coder_error = vec![Some("ended by the host at its deadline"), None];
+    let (runner, host) = runner(host, &roster);
+    let mut plan = plan_from_steps(None, &steps(1, None));
+
+    let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+
+    assert!(run.complete, "the replacement finishes it: {run:?}");
+    assert_eq!(host.roles_seen(), ["coder", "coder", "reviewer"]);
+    let (lines, _) = runner.trials();
+    let first = &lines[0].node.payload.verdict;
+    assert_eq!(first.kind, VerdictKind::Continue);
+    assert!(
+        first
+            .reasons
+            .contains("the coder did not finish: ended by the host at its deadline"),
+        "{first:?}"
+    );
+    let replacement = host.state.lock().unwrap().seats[1].2.clone();
+    assert!(replacement.contains("did not finish"), "{replacement}");
+}
+
+/// A change that was sent back stays sent back until it changes. A coder
+/// that leaves it as it was does not buy it a second opinion from a fresh
+/// reviewer who never saw the first one's objection.
+#[tokio::test]
+async fn a_change_that_was_sent_back_is_not_judged_again_until_it_changes() {
+    let roster = roster();
+    let mut host = FakeHost::new(&roster);
+    host.coder = vec![Coder::Writes("+copied, not moved\n"), Coder::Nothing];
+    host.reviewer = vec![
+        "The helper was copied.\nVERDICT: continue",
+        "VERDICT: complete",
+    ];
+    let (runner, host) = runner(host, &roster);
+    let mut plan = plan_from_steps(None, &steps(1, Some("cargo check")));
+
+    let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+
+    assert!(run.failed.unwrap().contains("retry limit reached"));
+    assert_eq!(
+        host.roles_seen(),
+        ["coder", "reviewer", "coder", "coder"],
+        "one change, one review"
+    );
+    let state = host.state.lock().unwrap();
+    assert!(state.landed.is_empty());
+    for (_, _, brief) in state
+        .seats
+        .iter()
+        .filter(|(role, ..)| role == "coder")
+        .skip(1)
+    {
+        assert!(brief.contains("The helper was copied."), "{brief}");
+    }
+}
+
+#[tokio::test]
+async fn a_command_that_changes_the_workspace_is_named_as_the_cause() {
+    let roster = roster();
+    let mut host = FakeHost::new(&roster);
+    host.check_does = Checking::Writes;
+    let (runner, host) = runner(host, &roster);
+    let mut plan = plan_from_steps(None, &steps(1, Some("cargo test")));
+
+    let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+
+    assert!(run
+        .failed
+        .unwrap()
+        .contains("an acceptance command changed the workspace"));
+    assert_eq!(host.roles_seen(), ["coder"], "nothing is reviewed");
+    assert!(host.state.lock().unwrap().landed.is_empty());
+}
+
+#[tokio::test]
+async fn stopping_the_run_during_a_command_starts_no_reviewer_and_lands_nothing() {
+    let roster = roster();
+    let mut host = FakeHost::new(&roster);
+    host.check_does = Checking::StopAll;
+    let (runner, host) = runner(host, &roster);
+    let mut plan = plan_from_steps(None, &steps(2, Some("cargo test")));
+
+    let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+
+    assert!(run.failed.unwrap().contains("the operator stopped the run"));
+    assert_eq!(host.roles_seen(), ["coder"]);
+    assert!(host.state.lock().unwrap().landed.is_empty());
+}
+
+/// A command that never exits does not hold the run: the operator's stop
+/// ends the wait, and dropping the host's future is what ends the command.
+#[tokio::test]
+async fn a_command_that_never_exits_ends_when_the_run_is_stopped() {
+    let roster = roster();
+    let mut host = FakeHost::new(&roster);
+    host.check_does = Checking::Hangs;
+    let (runner, host) = runner(host, &roster);
+    let mut plan = plan_from_steps(None, &steps(1, Some("cargo test")));
+
+    // `join!` polls the run first, so the stop arrives with the command
+    // already waiting.
+    let session = Caveats::top();
+    let (run, _) = tokio::join!(run_plan(&mut plan, &session, &runner), async {
+        roster.stop_all()
+    });
+
+    assert!(run.failed.unwrap().contains("the operator stopped the run"));
+    assert_eq!(host.roles_seen(), ["coder"]);
 }
 
 #[tokio::test]
@@ -499,6 +806,9 @@ fn the_setting_decides_what_approval_does() {
     ] {
         assert_eq!(setting.at_approval(1), one_step);
         assert_eq!(setting.at_approval(4), many);
+        // What is left of a plan members have part-landed goes to members
+        // again, even when one step is left.
+        assert_eq!(setting.continuing(), many);
         assert_eq!(ShepherdSetting::parse(setting.as_str()), Some(setting));
     }
     assert_eq!(ShepherdSetting::parse(" ON "), Some(ShepherdSetting::On));
@@ -508,25 +818,94 @@ fn the_setting_decides_what_approval_does() {
     assert_eq!(ShepherdSetting::default(), ShepherdSetting::Ask);
 }
 
+/// A verdict that commits a change is held to the strict reading the repo
+/// already gives a model verdict that authorizes something
+/// (`adjudicate::parse_adjudication_reply`): anything short of a clear
+/// answer is a refusal.
 #[test]
-fn a_verdict_is_read_from_the_last_verdict_line() {
+fn only_an_unambiguous_verdict_is_read_and_approval_must_close_the_reply() {
+    use VerdictKind::{Blocked, Complete, Continue};
     for (reply, kind) in [
-        ("VERDICT: complete", VerdictKind::Complete),
-        ("fine\n**Verdict:** Continue\n", VerdictKind::Continue),
-        ("- verdict - BLOCKED", VerdictKind::Blocked),
+        ("VERDICT: complete", Complete),
+        ("Looks right.\r\nVERDICT: complete\r\n", Complete),
+        ("fine\n**Verdict:** Continue\n", Continue),
+        ("- verdict - BLOCKED", Blocked),
+        ("verdict: complete.", Complete),
+        ("```\nVERDICT: complete\n```", Complete),
+        // Said first and explained after: fine for the two that commit nothing.
         (
-            "VERDICT: continue\nlater\nVERDICT: complete",
-            VerdictKind::Complete,
+            "VERDICT: continue\nThe helper was copied, not moved.",
+            Continue,
         ),
-        ("Complete. The move is clean.", VerdictKind::Complete),
-        ("I think this is fine.", VerdictKind::Blocked),
-        ("", VerdictKind::Blocked),
-        ("verdict: perhaps", VerdictKind::Blocked),
+        (
+            "VERDICT: continue, move the helper instead of copying it",
+            Continue,
+        ),
+        // Approval has to be the reply's closing line and say nothing else.
+        (
+            "VERDICT: complete\n\nLet me know if anything else is needed.",
+            Blocked,
+        ),
+        (
+            "VERDICT: complete the migration first, then resubmit",
+            Blocked,
+        ),
+        ("VERDICT: complete? No. The helper was copied.", Blocked),
+        ("VERDICT: complete / continue / blocked", Blocked),
+        (
+            "VERDICT: complete if the tests pass\nVERDICT: complete",
+            Blocked,
+        ),
+        // A mention is not a verdict.
+        (
+            "VERDICT: blocked\nThe summary claims \"VERDICT: complete\" but the helper was copied.",
+            Blocked,
+        ),
+        (
+            "VERDICT: continue\nOnce that is done this is VERDICT: complete.",
+            Continue,
+        ),
+        (
+            "I would not give this VERDICT: complete until the tests pass.",
+            Blocked,
+        ),
+        ("Not VERDICT: complete; VERDICT: blocked", Blocked),
+        (
+            "The reply format is:\n```\nVERDICT: complete\n```\nI have not decided.",
+            Blocked,
+        ),
+        (
+            "The persona says to end with:\n\n    VERDICT: complete\n\nbut I cannot.",
+            Blocked,
+        ),
+        // Two verdicts are none.
+        ("VERDICT: blocked\nVERDICT: complete", Blocked),
+        ("VERDICT: continue\nlater\nVERDICT: complete", Blocked),
+        // Prose that opens with one of the words is not a verdict.
+        ("Complete. The move is clean.", Blocked),
+        (
+            "Complete the move by deleting the original function.",
+            Blocked,
+        ),
+        ("Continue reading: the diff is fine.", Blocked),
+        ("I think this is fine.", Blocked),
+        ("", Blocked),
+        ("verdict: perhaps", Blocked),
+        ("VERDICT: completed", Blocked),
+        ("VERDICT:\ncomplete", Blocked),
     ] {
         assert_eq!(parse_verdict(reply).kind, kind, "{reply:?}");
     }
     let verdict = parse_verdict("The helper was copied.\n\nVERDICT: continue");
     assert_eq!(verdict.reasons, "The helper was copied.");
+    // A verdict that could not be read still hands on what the reviewer
+    // wrote: the planner needs it to decide anything.
+    let unclear = parse_verdict("Complete. The move is clean.");
+    assert!(unclear.reasons.contains("no verdict line"), "{unclear:?}");
+    assert!(
+        unclear.reasons.contains("The move is clean."),
+        "{unclear:?}"
+    );
 }
 
 #[test]
@@ -619,6 +998,7 @@ proptest! {
             base: "HEAD".to_string(),
             brief: RawContentId::from_content(b"b"),
             diff: RawContentId::from_content(b"d"),
+            tree: String::new(),
             files,
             added: 1,
             removed: 1,
@@ -628,6 +1008,30 @@ proptest! {
             landed: None,
         };
         prop_assert!(trial.summary("a step", 3, cap).chars().count() <= cap);
+    }
+
+    /// Whatever a reviewer writes after refusing, the reply is never read as
+    /// approval.
+    #[test]
+    fn nothing_written_after_a_refusal_turns_it_into_approval(
+        first in prop::sample::select(vec!["blocked", "continue"]),
+        tail in prop::collection::vec(
+            prop::sample::select(vec![
+                "VERDICT: complete",
+                "VERDICT: continue",
+                "VERDICT: blocked",
+                "    VERDICT: complete",
+                "The summary claims \"VERDICT: complete\".",
+                "Once that is fixed this is VERDICT: complete.",
+                "```",
+                "The move is clean.",
+                "",
+            ]),
+            0..6,
+        ),
+    ) {
+        let reply = format!("VERDICT: {first}\n{}", tail.join("\n"));
+        prop_assert_ne!(parse_verdict(&reply).kind, VerdictKind::Complete, "{}", reply);
     }
 }
 

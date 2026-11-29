@@ -816,6 +816,65 @@ fn commit_to_branch_errs_with_no_changes() {
     );
 }
 
+/// Grounds the mocked rule a shepherd round relies on (`FakeHost::land` in
+/// newt-core's `shepherd_tests.rs`: a landing is handed a tree and commits
+/// exactly that tree). Real git, because "the commit holds this tree" is a
+/// property of git's object store.
+#[test]
+fn a_snapshot_lands_as_its_own_tree_whatever_is_written_afterwards() {
+    let repo = git_repo();
+    let mut ws = WorktreeWorkspace::create(repo.path(), "pin1", "HEAD", "true".into()).unwrap();
+    ws.apply(&[Edit {
+        path: "judged.rs".into(),
+        new_content: "pub fn judged() {}\n".into(),
+    }]);
+    let (tree, diff) = ws.snapshot().unwrap();
+    // After the snapshot: the judged file is rewritten and a file nobody
+    // judged appears. Neither may reach the commit.
+    ws.apply(&[
+        Edit {
+            path: "judged.rs".into(),
+            new_content: "pub fn rewritten() {}\n".into(),
+        },
+        Edit {
+            path: "late.rs".into(),
+            new_content: "pub fn late() {}\n".into(),
+        },
+    ]);
+
+    let (branch, _) = ws
+        .commit_tree(&tree, "crew/pin1", "n", "n@b", "land the judged tree")
+        .unwrap();
+
+    let landed = git(repo.path(), &["rev-parse", &format!("{branch}^{{tree}}")]).unwrap();
+    assert_eq!(landed, tree);
+    let files = git(repo.path(), &["ls-tree", "-r", "--name-only", &branch]).unwrap();
+    assert!(!files.lines().any(|l| l == "late.rs"), "{files}");
+    let against_base = git(
+        repo.path(),
+        &["diff", "--no-ext-diff", "--no-textconv", "HEAD", &branch],
+    )
+    .unwrap();
+    assert_eq!(against_base, diff, "the commit is the diff that was judged");
+}
+
+/// A stage that fails is an error. It used to be ignored, and the diff of the
+/// index as it was before then read as "nothing changed since".
+#[test]
+fn a_snapshot_fails_when_staging_fails() {
+    let repo = git_repo();
+    let mut ws = WorktreeWorkspace::create(repo.path(), "pin2", "HEAD", "true".into()).unwrap();
+    let git_dir = git(ws.path(), &["rev-parse", "--absolute-git-dir"]).unwrap();
+    std::fs::write(std::path::Path::new(&git_dir).join("index.lock"), "").unwrap();
+    ws.apply(&[Edit {
+        path: "unstaged.rs".into(),
+        new_content: "pub fn f() {}\n".into(),
+    }]);
+
+    assert!(ws.snapshot().is_err());
+    assert_eq!(ws.diff(), "", "and the old index is not shown in its place");
+}
+
 #[test]
 fn worktree_isolates_reads_and_writes() {
     let repo = git_repo();

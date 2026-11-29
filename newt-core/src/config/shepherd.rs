@@ -65,6 +65,15 @@ impl ShepherdSetting {
             _ => AtApproval::Implement,
         }
     }
+
+    /// What approving the rest of a plan does once members have landed part
+    /// of it: the same as for a plan of many steps, however few are left.
+    /// The checkout does not hold what they landed, so one last step carried
+    /// out there would be built on a tree without the steps before it.
+    #[must_use]
+    pub fn continuing(self) -> AtApproval {
+        self.at_approval(usize::MAX)
+    }
 }
 
 impl std::fmt::Display for ShepherdSetting {

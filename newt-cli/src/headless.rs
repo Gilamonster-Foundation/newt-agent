@@ -902,11 +902,24 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
     // pane shows Working for the duration of the driver loop.
     newt_core::lifecycle::emit(newt_core::lifecycle::LifecycleEvent::TurnStarted);
 
+    // A member's stdin is its lifeline (#3370). Its shepherd holds the other
+    // end open and writes nothing, so the end of the stream means "end now",
+    // or that the shepherd is gone.
+    let cut = args.member.then(|| lifeline(std::io::stdin()).0);
     let outcome = loop {
         match driver.poll() {
             TurnStatus::Completed(o) => break Ok(o),
             TurnStatus::Failed(e) => break Err(e),
             TurnStatus::Idle | TurnStatus::Running => {
+                if cut
+                    .as_ref()
+                    .is_some_and(|cut| cut.load(std::sync::atomic::Ordering::SeqCst))
+                {
+                    // Dropping the turn is what ends the tool processes it
+                    // started; killing this process would leave them running.
+                    driver.cancel();
+                    break Err("ended by its shepherd".to_string());
+                }
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             }
         }
@@ -1386,6 +1399,32 @@ fn calibrate_headless_filesystem(baseline: &mut Caveats, build: &Caveats, smart:
             roots.extend(covered);
         }
     }
+}
+
+/// Watch `stream` on its own thread and raise the returned flag when it
+/// ends. A read error ends it too: a member that cannot tell whether its
+/// shepherd is there does not keep working. Returns the watcher as well, so
+/// a test can wait for it.
+fn lifeline(
+    mut stream: impl std::io::Read + Send + 'static,
+) -> (
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+    std::thread::JoinHandle<()>,
+) {
+    let cut = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = std::sync::Arc::clone(&cut);
+    let watcher = std::thread::spawn(move || {
+        let mut sink = [0u8; 64];
+        loop {
+            match stream.read(&mut sink) {
+                Ok(read) if read > 0 => {}
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                _ => break,
+            }
+        }
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+    (cut, watcher)
 }
 
 /// A shepherd member's authority (#3370): what this lane grants, narrowed to
@@ -2601,6 +2640,28 @@ mod tests {
                 "{root} outside default"
             );
         }
+    }
+
+    /// #3370: a member ends when its lifeline does, and not while its
+    /// shepherd still holds it. A channel stands in for the pipe: a read
+    /// blocks while the sender lives and is at its end once it is dropped.
+    #[test]
+    fn a_members_lifeline_is_cut_when_its_stream_ends_and_not_before() {
+        struct Held(std::sync::mpsc::Receiver<()>);
+        impl std::io::Read for Held {
+            fn read(&mut self, sink: &mut [u8]) -> std::io::Result<usize> {
+                Ok(self.0.recv().map_or(0, |()| sink.len().min(1)))
+            }
+        }
+        let (shepherd, member) = std::sync::mpsc::channel();
+        let (cut, watcher) = lifeline(Held(member));
+        // Bytes on the lifeline are not its end.
+        shepherd.send(()).unwrap();
+        assert!(!cut.load(std::sync::atomic::Ordering::SeqCst));
+
+        drop(shepherd);
+        watcher.join().unwrap();
+        assert!(cut.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     /// #3370: a member writes its own worktree when the session is fenced to

@@ -173,7 +173,6 @@ struct Entry {
 struct State {
     next_id: u64,
     members: Vec<Entry>,
-    halted: bool,
     events: VecDeque<RosterEvent>,
     /// The steps of the run in progress, in plan order.
     steps: Vec<StepRow>,
@@ -195,6 +194,9 @@ impl State {
 pub struct Roster {
     clock: Clock,
     state: Mutex<State>,
+    /// Set by [`Roster::stop_all`]. A watch, so a run can wait on it while
+    /// no member is live to be signalled: during an acceptance command.
+    halt: watch::Sender<bool>,
 }
 
 impl std::fmt::Debug for Roster {
@@ -211,6 +213,7 @@ impl Roster {
         Arc::new(Self {
             clock,
             state: Mutex::default(),
+            halt: watch::channel(false).0,
         })
     }
 
@@ -301,8 +304,8 @@ impl Roster {
     /// Ask every live member to stop and halt the run that starts them.
     /// Returns how many members received the request.
     pub fn stop_all(&self) -> usize {
-        let mut state = self.lock();
-        state.halted = true;
+        self.halt.send_replace(true);
+        let state = self.lock();
         state
             .members
             .iter()
@@ -316,13 +319,21 @@ impl Roster {
     /// Set by [`stop_all`](Self::stop_all); a runner starts no member while it holds.
     #[must_use]
     pub fn halted(&self) -> bool {
-        self.lock().halted
+        *self.halt.borrow()
+    }
+
+    /// Resolves when [`stop_all`](Self::stop_all) has been called, at once
+    /// if it already was. One arm of a `select!` around work no member is
+    /// doing, so the operator's stop ends that work too.
+    pub async fn halt(&self) {
+        // The sender lives in `self`, so the wait cannot fail.
+        let _ = self.halt.subscribe().wait_for(|halted| *halted).await;
     }
 
     /// Clear the halt before a new run and drop the previous run's rows.
     pub fn reset(&self) {
+        self.halt.send_replace(false);
         let mut state = self.lock();
-        state.halted = false;
         state.members.retain(|e| e.row.state.is_live());
         state.steps.clear();
         state.asked = false;
