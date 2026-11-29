@@ -557,7 +557,7 @@ async fn unavailable_receipt_preview_preserves_mutation_outcome() {
     assert!(!model.contains("receipt capture limit"), "{model}");
     assert!(
         display.contains(
-            "file-change receipt unavailable: receipt capture limit exceeded (256 KiB per version)"
+            "file-change receipt unavailable: receipt capture limit exceeded (1 MiB per version)"
         ),
         "{display}"
     );

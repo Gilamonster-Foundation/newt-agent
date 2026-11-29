@@ -1087,9 +1087,13 @@ successful; safely observed partial changes remain visible with the error.
 Linux capture uses the existing object-bound filesystem capability. The
 non-Linux physical containment check is diagnostic and is not atomic with the
 open; this step does not claim to close that existing platform limitation.
-Receipt capture is limited to 256 KiB per version, and Diffy receives at most
-4096 lines across both versions. Exceeding either budget reports an unavailable
-receipt without a truncated patch; the underlying file operation remains allowed.
+Receipt capture is limited to 1 MiB per version. Diffy receives at most 32,768
+lines across both versions, and the middle left after accounting for identical
+leading and trailing lines must fit within 256 KiB per side and 4096 lines
+combined. Diffy still sees both complete versions so hunk coordinates and
+context are preserved. Rendered hunks have a separate 640 KiB budget.
+Exceeding a budget leaves the receipt unavailable without a truncated patch;
+the underlying file operation remains allowed.
 Canonical results preserve source bytes. Terminal display uses the established
 untrusted-text neutralizer plus visible tab markers through the existing result
 override; an explicit notice identifies an escaped display as unsuitable for

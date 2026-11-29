@@ -7,10 +7,13 @@ use std::fmt::{self, Write as _};
 
 use newtui::diff::{ChangeSet, FileKind, ParseError};
 
-// These bound the additional snapshots, line matching, and rendered receipt.
-// Larger operations remain allowed; their receipt explicitly becomes unavailable.
-pub(super) const MAX_VERSION_BYTES: usize = 256 * 1024;
-const MAX_DIFF_LINES: usize = 4096;
+// Bound snapshot/classification cost separately from Myers's unmatched input
+// and the rendered patch. A small edit need not fit the same budget as its file.
+pub(super) const MAX_VERSION_BYTES: usize = 1024 * 1024;
+const MAX_VERSION_LINES: usize = 32 * 1024;
+const MAX_CHANGED_BYTES: usize = 256 * 1024;
+const MAX_CHANGED_LINES: usize = 4096;
+const MAX_PATCH_BYTES: usize = 640 * 1024;
 
 #[derive(Debug)]
 pub(super) enum ReceiptError {
@@ -24,9 +27,8 @@ impl fmt::Display for ReceiptError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoVersions => formatter.write_str("neither file version exists"),
-            Self::Limit => formatter.write_str(
-                "receipt limit exceeded (256 KiB per version, 4096 lines across both versions)",
-            ),
+            Self::Limit => formatter
+                .write_str("receipt diff budget exceeded (input, changed span, or rendered patch)"),
             Self::PatchHeaders => {
                 formatter.write_str("diff engine returned unexpected file headers")
             }
@@ -46,12 +48,12 @@ pub(super) fn from_versions(
         return Err(ReceiptError::NoVersions);
     }
     let versions = [before.unwrap_or(""), after.unwrap_or("")];
-    if versions.iter().any(|text| text.len() > MAX_VERSION_BYTES)
-        || versions
-            .iter()
-            .map(|text| text.split_inclusive('\n').count())
-            .sum::<usize>()
-            > MAX_DIFF_LINES
+    if !within_budget(versions, MAX_VERSION_BYTES, MAX_VERSION_LINES)
+        || !within_budget(
+            changed_middle(versions),
+            MAX_CHANGED_BYTES,
+            MAX_CHANGED_LINES,
+        )
     {
         return Err(ReceiptError::Limit);
     }
@@ -66,7 +68,9 @@ pub(super) fn from_versions(
     options
         .set_original_filename("before")
         .set_modified_filename("after");
-    let patch = options.create_patch(before.unwrap_or(""), after.unwrap_or(""));
+    // Diffy's Myers search also skips identical outer lines. Give it the full
+    // versions so hunk coordinates and context, including EOF, stay accurate.
+    let patch = options.create_patch(versions[0], versions[1]);
     // Diffy quotes filenames itself, and its escaping differs from Git C
     // quoting. Use fixed engine labels and replace only their known headers;
     // source hunks are preserved byte-for-byte and our labels are quoted once.
@@ -78,10 +82,41 @@ pub(super) fn from_versions(
     let hunks = engine_text
         .strip_prefix("--- before\n+++ after\n")
         .ok_or(ReceiptError::PatchHeaders)?;
+    if hunks.len() > MAX_PATCH_BYTES {
+        return Err(ReceiptError::Limit);
+    }
     let unified = format!("--- {old_label}\n+++ {new_label}\n{hunks}");
     // An empty textual delta still distinguishes creation/deletion of an empty
     // file from an unchanged existing file. Diffy retains these file headers.
     newtui::diff::from_unified(&unified).map_err(ReceiptError::Parse)
+}
+
+fn within_budget(versions: [&str; 2], bytes_per_side: usize, total_lines: usize) -> bool {
+    versions.iter().all(|text| text.len() <= bytes_per_side)
+        && versions
+            .iter()
+            .flat_map(|text| text.split_inclusive('\n'))
+            .take(total_lines + 1)
+            .count()
+            <= total_lines
+}
+
+fn changed_middle([old, new]: [&str; 2]) -> [&str; 2] {
+    let prefix: usize = old
+        .split_inclusive('\n')
+        .zip(new.split_inclusive('\n'))
+        .take_while(|(a, b)| a == b)
+        .map(|(line, _)| line.len())
+        .sum();
+    let (old, new) = (&old[prefix..], &new[prefix..]);
+    let suffix: usize = old
+        .split_inclusive('\n')
+        .rev()
+        .zip(new.split_inclusive('\n').rev())
+        .take_while(|(a, b)| a == b)
+        .map(|(line, _)| line.len())
+        .sum();
+    [&old[..old.len() - suffix], &new[..new.len() - suffix]]
 }
 
 #[cfg(test)]
@@ -170,11 +205,27 @@ mod tests {
         let many_lines = "line\n".repeat(4097);
         assert!(from_versions("file", None, Some(&many_lines)).is_err());
         let combined_lines = "line\n".repeat(2049);
-        assert!(from_versions("file", Some(&combined_lines), Some(&combined_lines)).is_err());
+        let other_lines = "different line\n".repeat(2049);
+        assert!(from_versions("file", Some(&combined_lines), Some(&other_lines)).is_err());
+        let too_many_unchanged_lines = "\n".repeat(MAX_VERSION_LINES / 2);
+        let before = format!("{too_many_unchanged_lines}old\n");
+        let after = format!("{too_many_unchanged_lines}new\n");
+        assert!(from_versions("file", Some(&before), Some(&after)).is_err());
         let boundary = "x".repeat(256 * 1024);
         assert!(from_versions("file", None, Some(&boundary)).is_ok());
         let boundary_lines = "line\n".repeat(4096);
         assert!(from_versions("file", None, Some(&boundary_lines)).is_ok());
+    }
+
+    #[test]
+    fn oversized_context_does_not_produce_a_partial_patch() {
+        let shared = "x".repeat(MAX_PATCH_BYTES);
+        let before = format!("{shared}\nold\n");
+        let after = format!("{shared}\nnew\n");
+        assert!(matches!(
+            from_versions("file", Some(&before), Some(&after)),
+            Err(ReceiptError::Limit)
+        ));
     }
 
     #[test]
