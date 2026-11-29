@@ -348,11 +348,14 @@ fn relative(from_dir: &Path, target: &Path) -> PathBuf {
         .collect()
 }
 
-/// The script a link to an executable becomes.
+/// The script a link to an executable becomes. The target is appended as a
+/// quoted word of its own, after the double quotes that hold the script's
+/// directory: a `$`, a backtick or a quote in a file's name is part of the
+/// name, and inside those quotes the shell would have expanded it.
 fn wrapper_text(exec: &Path) -> String {
     format!(
-        "#!/bin/sh\nexec \"$(dirname \"$0\")/{}\" \"$@\"\n",
-        exec.display()
+        "#!/bin/sh\nexec \"$(dirname \"$0\")\"/{} \"$@\"\n",
+        newt_core::mcp::shell_quote_arg(&exec.to_string_lossy())
     )
 }
 
@@ -377,10 +380,15 @@ fn curate(prefix: &Path, parent: &Path, label: &str) -> Result<Curated> {
     );
     create_dirs(parent)?;
     let parent = std::fs::canonicalize(parent)?;
-    let staging = parent.join(format!(".{label}.staging-{}", std::process::id()));
-    if staging.exists() {
-        std::fs::remove_dir_all(&staging)?;
-    }
+    // A name of this run's own, created here and only if nothing is there.
+    // Whatever already has a name was made by something else: it is neither
+    // built into nor removed, here or in the cleanup below, which runs only
+    // once this create has succeeded.
+    let staging = parent.join(format!(
+        ".{label}.staging-{}",
+        newt_core::atomic_fs::unique_suffix()
+    ));
+    create_dir(&staging)?;
     let built = build(prefix, &staging);
     let (files, wrappers, skipped) = match built {
         Ok(counts) => counts,
@@ -420,31 +428,82 @@ fn curate(prefix: &Path, parent: &Path, label: &str) -> Result<Curated> {
     })
 }
 
-/// Scan `prefix` and write its curated form under `staging`.
+/// Scan `prefix` and write its curated form under `staging`, a directory
+/// that exists and is empty.
 fn build(prefix: &Path, staging: &Path) -> Result<(usize, usize, Vec<String>)> {
+    // Held open from before the scan: every file is copied through this
+    // handle, so what is copied lies beneath the tree that was scanned.
+    let source = Source::open(prefix)?;
     let mut entries = Vec::new();
     scan(prefix, prefix, &mut entries)?;
     let (ops, skipped) = plan(&entries);
-    create_dirs(staging)?;
     let (mut files, mut wrappers) = (0, 0);
     for op in &ops {
         match op {
-            Op::Dir(path) => create_dirs(&staging.join(path))?,
+            // Parents come before children, so each is created exactly once.
+            Op::Dir(path) => create_dir(&staging.join(path))?,
             Op::Copy { to, from, mode } => {
-                // `copy` writes a new file, so the copy is never a hard link.
-                std::fs::copy(prefix.join(from), staging.join(to))
+                source
+                    .copy(from, &staging.join(to))
                     .with_context(|| format!("copying {}", from.display()))?;
                 set_mode(&staging.join(to), *mode)?;
                 files += 1;
             }
             Op::Wrapper { at, exec } => {
-                std::fs::write(staging.join(at), wrapper_text(exec))?;
+                use std::io::Write as _;
+                new_file(&staging.join(at))?.write_all(wrapper_text(exec).as_bytes())?;
                 set_mode(&staging.join(at), 0o755)?;
                 wrappers += 1;
             }
         }
     }
     Ok((files, wrappers, skipped))
+}
+
+/// A toolchain's source tree, held open. The scan classifies each entry by
+/// its path, and a path can name something else by the time it is copied: a
+/// file swapped for a link to anything the operator can read would land in
+/// the curated root as a regular file a build may read. A copy through this
+/// handle opens the scanned name without following a link at it and without
+/// leaving the tree, so that swap fails the admission instead.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+struct Source(newt_core::fs_cap::WorkspaceDir);
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+struct Source;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl Source {
+    fn open(prefix: &Path) -> Result<Self> {
+        Ok(Self(newt_core::fs_cap::WorkspaceDir::open_root(prefix)?))
+    }
+
+    /// Copy the regular file at `from`, a path inside the tree, to the new
+    /// file `to`. The bytes are written, never linked or cloned by name.
+    fn copy(&self, from: &Path, to: &Path) -> Result<()> {
+        let mut read = self.0.open_regular(from, true)?;
+        std::io::copy(&mut read, &mut new_file(to)?)?;
+        Ok(())
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+impl Source {
+    fn open(_: &Path) -> Result<Self> {
+        anyhow::bail!("toolchain admission is unavailable on this platform")
+    }
+
+    fn copy(&self, _: &Path, _: &Path) -> Result<()> {
+        anyhow::bail!("toolchain admission is unavailable on this platform")
+    }
+}
+
+/// Create `path` as a new file. Something already there is an error.
+fn new_file(path: &Path) -> Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .with_context(|| format!("creating {}", path.display()))
 }
 
 /// Walk `dir` without following links, parents before children, in name order.
@@ -515,8 +574,19 @@ fn set_mode(_: &Path, _: u32) -> Result<()> {
 
 /// Create `dir` and any missing parents, none group- or other-writable.
 fn create_dirs(dir: &Path) -> Result<()> {
+    make_dir(dir, true)
+}
+
+/// Create the one directory `dir`, not group- or other-writable. Its parent
+/// must exist, and anything already at `dir`, a link included, is an error:
+/// a directory this makes is one nothing else made.
+fn create_dir(dir: &Path) -> Result<()> {
+    make_dir(dir, false)
+}
+
+fn make_dir(dir: &Path, recursive: bool) -> Result<()> {
     let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
+    builder.recursive(recursive);
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt as _;
@@ -618,8 +688,91 @@ mod tests {
         }
         assert_eq!(
             wrapper_text(Path::new("../lib/npm-cli.js")),
-            "#!/bin/sh\nexec \"$(dirname \"$0\")/../lib/npm-cli.js\" \"$@\"\n"
+            "#!/bin/sh\nexec \"$(dirname \"$0\")\"/../lib/npm-cli.js \"$@\"\n"
         );
+    }
+
+    /// A target's name is the name of a file, whatever characters are in it.
+    /// The shell's own word parser reads each wrapper's target back as the
+    /// exact path: nothing in it is expanded, and nothing ends the word.
+    #[test]
+    fn a_wrapper_names_its_target_literally_whatever_the_name_holds() {
+        for name in [
+            "../lib/we$ird.sh",
+            "../lib/$(touch pwned).sh",
+            "../lib/back`tick`.sh",
+            "../lib/dou\"ble.sh",
+            "../lib/sin'gle.sh",
+            "../lib/back\\\\slash.sh",
+            "../lib/two words.sh",
+        ] {
+            let text = wrapper_text(Path::new(name));
+            let word = text
+                .strip_prefix("#!/bin/sh\nexec \"$(dirname \"$0\")\"/")
+                .and_then(|rest| rest.strip_suffix(" \"$@\"\n"))
+                .unwrap_or_else(|| panic!("the wrapper's shape: {text}"));
+            assert_eq!(
+                newt_core::shell_inspect::literal_shell_word(word).ok(),
+                Some(name.to_string()),
+                "{text}"
+            );
+        }
+    }
+
+    /// Real filesystem, because "a name that became a link is not followed"
+    /// is a property of how a file is opened, which no fake can show. It
+    /// grounds the pure `plan` tests above: a plan is made from a scan, and
+    /// this is what stops a copy acting on a name that no longer holds what
+    /// the scan saw.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_file_that_became_a_link_after_the_scan_is_refused_not_copied() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path().canonicalize().unwrap();
+        let (prefix, staging) = (dir.join("tool"), dir.join("staging"));
+        std::fs::create_dir_all(prefix.join("bin")).unwrap();
+        std::fs::create_dir(&staging).unwrap();
+        std::fs::write(prefix.join("bin/tool"), "a program").unwrap();
+        std::fs::write(dir.join("outside.txt"), "not part of the toolchain").unwrap();
+        let source = Source::open(&prefix).unwrap();
+
+        let from = Path::new("bin/tool");
+        source.copy(from, &staging.join("copied")).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(staging.join("copied")).unwrap(),
+            "a program"
+        );
+        assert!(
+            source.copy(from, &staging.join("copied")).is_err(),
+            "and a copy never writes over a file that is there"
+        );
+
+        std::fs::remove_file(prefix.join("bin/tool")).unwrap();
+        std::os::unix::fs::symlink(dir.join("outside.txt"), prefix.join("bin/tool")).unwrap();
+        assert!(source.copy(from, &staging.join("swapped")).is_err());
+        assert!(!staging.join("swapped").exists());
+    }
+
+    /// Real filesystem: that a create fails when the name is taken is the
+    /// kernel's guarantee. What is already at a staging name was made by
+    /// something else, so it is neither built into nor removed.
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_or_a_link_already_at_a_staging_name_is_refused_and_left_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        std::fs::create_dir(at("taken")).unwrap();
+        std::fs::write(at("taken").join("kept"), "someone else's").unwrap();
+        std::fs::create_dir(at("elsewhere")).unwrap();
+        std::os::unix::fs::symlink(at("elsewhere"), at("link")).unwrap();
+
+        assert!(create_dir(&at("taken")).is_err());
+        assert!(create_dir(&at("link")).is_err());
+
+        assert!(at("taken").join("kept").exists());
+        assert!(std::fs::read_dir(at("elsewhere")).unwrap().next().is_none());
+        create_dir(&at("free")).unwrap();
+        assert!(at("free").is_dir());
     }
 
     #[test]

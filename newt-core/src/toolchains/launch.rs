@@ -108,7 +108,17 @@ pub fn unlaunchable(repo_dir: &Path) -> Vec<Unlaunchable> {
     if !crate::confined_exec::kernel_fs_fence_available() {
         return Vec::new();
     }
-    let path = std::env::var_os("PATH");
+    // The lane's own search path, not the operator's. An admitted
+    // toolchain's `bin` comes first there, so a program that was admitted
+    // resolves to its admitted copy, and is not reported a second time from
+    // where the operator's shell finds it.
+    let path = std::env::join_paths(crate::confined_exec::bins_first(
+        super::configured_roots()
+            .into_iter()
+            .map(|root| Path::new(&root).join("bin")),
+        crate::confined_exec::build_base_path(),
+    ))
+    .ok();
     unlaunchable_with(
         &crate::tooling::needed_programs(repo_dir),
         &build_read_roots(),
@@ -149,6 +159,47 @@ mod tests {
             Some(LaunchDenial::OutsideReadSet)
         );
         assert_eq!(launch_denial(None, &roots), Some(LaunchDenial::NotFound));
+    }
+
+    /// A build searches its admitted toolchains first. Resolved the same way,
+    /// a program that was admitted is found at its admitted copy. Resolved on
+    /// the operator's own `PATH`, as it used to be, it is found where the
+    /// operator's shell finds it and is recommended for admission again.
+    #[test]
+    fn an_admitted_program_is_found_where_a_build_finds_it_and_not_reported_again() {
+        let executables = [
+            "/home/op/toolchains/node-abc/bin/node",
+            "/home/op/.nvm/versions/node/v22/bin/node",
+        ];
+        let found_on = |dirs: Vec<PathBuf>| {
+            move |name: &str| {
+                dirs.iter()
+                    .map(|dir| dir.join(name))
+                    .find(|file| executables.iter().any(|exe| Path::new(exe) == file))
+            }
+        };
+        let operator: Vec<PathBuf> = ["/home/op/.nvm/versions/node/v22/bin", "/usr/bin"]
+            .iter()
+            .map(PathBuf::from)
+            .collect();
+        let lane = crate::confined_exec::bins_first(
+            ["/home/op/toolchains/node-abc/bin".into(), "/usr/bin".into()],
+            operator.clone(),
+        );
+        assert_eq!(
+            lane,
+            [
+                PathBuf::from("/home/op/toolchains/node-abc/bin"),
+                "/usr/bin".into(),
+                "/home/op/.nvm/versions/node/v22/bin".into(),
+            ],
+            "admitted first, in order, and nothing twice"
+        );
+        let names = ["node".to_string()];
+
+        assert_eq!(unlaunchable_with(&names, &roots(), found_on(lane)), []);
+        let on_the_operators = unlaunchable_with(&names, &roots(), found_on(operator));
+        assert_eq!(on_the_operators[0].denial, LaunchDenial::OutsideReadSet);
     }
 
     #[test]

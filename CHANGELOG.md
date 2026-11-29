@@ -25,6 +25,29 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   attempt is recorded as a chained trial in `shepherd-trials.jsonl`. A member
   is a `newt headless` process on a new hidden member lane whose authority is
   met with the session's and the role's.
+- What a shepherd step lands is what was judged. The repository's formatters
+  run before the change is read. The round then pins the change as a git tree,
+  runs the acceptance commands and the reviewer on it, and commits that tree:
+  nothing written to the worktree afterwards can reach the commit, and a
+  change that differs once the commands or the reviewer have run stops the
+  step. The trial records the tree.
+- A reviewer approves only with a closing line that says `VERDICT: complete`
+  and nothing else. A verdict word elsewhere in its reply is not a verdict,
+  two different verdicts are none, and a reviewer that did not finish gave
+  none: each stops the step and hands the planner the reviewer's own words. A
+  coder that did not finish is replaced without its change being judged, and a
+  change that was sent back is not judged again until it changes.
+- A run approved after one stopped continues it: its first step starts from
+  the last commit the stopped run landed, and what is left of a part-landed
+  plan goes to members even when it is one step. A run never switches the
+  checkout, so the checkout does not hold what members landed.
+- Stopping a run reaches whatever it is doing. An acceptance command has the
+  member deadline and ends when the run is stopped; a stop during one starts
+  no reviewer and lands nothing. A member is asked to end before it is killed:
+  it cancels its turn, which ends the tool processes it started, and one still
+  running ten seconds later is killed with its process group. On a plain
+  terminal, Ctrl-C stops a `--shepherd` run through the same path, so its
+  trials are still written.
 - `newt plan <file> --execute --shepherd` runs a plan file the same way from a
   plain terminal: a coder and a reviewer member per leaf in place of a crew.
 - `update_plan` accepts an optional `verify` command per step and an optional
@@ -34,14 +57,19 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   re-sends the plan.
 - When members will carry out a plan, the approval question is preceded by the
   steps' acceptance commands, quoted. A person's yes approves those commands
-  by name: the harness runs them in the confined build lane, without network,
-  even when the session's exec scope does not name them. They are never run by
-  a member and add nothing to a member's authority. An automatic approval
+  by name: the harness runs them on the build lane the session's own builds
+  use (the operator's admitted toolchains, the step's worktree as the only
+  place they may write), without network, even when the session's exec scope
+  does not name them. They are never run by a member and add nothing to a
+  member's authority. An automatic approval
   (`/mode full-auto`) approves no command; a step's command then runs only if
   the session's exec scope permits it.
-- Shepherd roles are role profiles: `personas/shepherd-coder.md` and
-  `personas/shepherd-reviewer.md`, each replaceable by a file of the same name
-  in the operator's personas directory, with its own `model` or `backend`.
+- Shepherd roles are role profiles, `shepherd-coder.md` and
+  `shepherd-reviewer.md`, shipped inside `newt-core` and each replaceable by a
+  file of the same name in the operator's personas directory, with its own
+  `model` or `backend`. Neither shipped role holds network, whatever the
+  session holds: a member works unattended. It is one line of each role file
+  (`[caveats] net = "none"`), so a role file of your own decides otherwise.
 - **A backend and model per shepherd seat** (#3370).
   `/settings shepherd-coder` and `/settings shepherd-reviewer` take
   `backend=<name>`, `model=<id>` or both (`reset` releases the seat), and
@@ -75,7 +103,8 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   short terminal. A plain or piped surface gets one committed line when a
   sub-agent starts and one when it ends.
 - **Guided toolchain admission** (#3371). `newt toolchain check` lists the
-  programs a repository's build launches that the confined build lane cannot.
+  programs a repository's build launches that the confined build lane cannot,
+  found the way a build finds them: admitted toolchains first.
   `newt toolchain admit [program|dir]` (with no name: each program the
   repository's build needs that the lane cannot launch) copies the toolchain into a curated
   directory, pins it by its `newt caps digest` tree id, adds it to

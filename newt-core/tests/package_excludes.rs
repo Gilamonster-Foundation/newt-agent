@@ -104,17 +104,22 @@ fn reads_outside_the_crate(source: &str, depth: usize) -> bool {
         || runs_cargo(source)
 }
 
-/// The `.rs` files under `tests`'s subdirectories that read outside the crate, as paths
-/// relative to the crate.
-fn nested_reading_outside_the_crate(dir: &Path, root: &Path, found: &mut Vec<String>) {
-    for entry in std::fs::read_dir(dir).expect("a test directory is readable") {
+/// The `.rs` files under `dir` for which `reads(source, depth)` holds, as paths relative
+/// to the crate.
+fn nested_reading_outside_the_crate(
+    dir: &Path,
+    root: &Path,
+    reads: &dyn Fn(&str, usize) -> bool,
+    found: &mut Vec<String>,
+) {
+    for entry in std::fs::read_dir(dir).expect("a source directory is readable") {
         let path = entry.expect("a directory entry").path();
         if path.is_dir() {
-            nested_reading_outside_the_crate(&path, root, found);
+            nested_reading_outside_the_crate(&path, root, reads, found);
         } else if path.extension().is_some_and(|ext| ext == "rs") {
             let relative = path.strip_prefix(root).expect("under the crate");
             let depth = relative.components().count() - 1;
-            if reads_outside_the_crate(&std::fs::read_to_string(&path).unwrap_or_default(), depth) {
+            if reads(&std::fs::read_to_string(&path).unwrap_or_default(), depth) {
                 found.push(relative.to_string_lossy().replace('\\', "/"));
             }
         }
@@ -140,6 +145,31 @@ fn reading_outside_the_crate(tests: &Path) -> Vec<String> {
     }
     found.sort();
     found
+}
+
+/// `src/` is packaged whole, so nothing in it may embed a file the package lacks: the
+/// crate then builds in the workspace and from nowhere else. The files named here embed
+/// fixtures above the crate from their `#[cfg(test)]` code only. The list may shrink; a
+/// new entry is a file that has to move inside the crate.
+#[test]
+fn source_embeds_nothing_from_above_the_crate_outside_its_tests() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut embedding = Vec::new();
+    nested_reading_outside_the_crate(
+        &root.join("src"),
+        root,
+        &embeds_outside_the_crate,
+        &mut embedding,
+    );
+    embedding.sort();
+    assert_eq!(
+        embedding,
+        [
+            "src/agentic/observed_report/stage2_fixture.rs",
+            "src/api_surface.rs",
+            "src/role_profile.rs",
+        ]
+    );
 }
 
 #[test]
@@ -168,7 +198,7 @@ fn a_test_that_reads_outside_the_crate_is_excluded_from_the_package() {
     for entry in std::fs::read_dir(root.join("tests")).expect("tests/ is readable") {
         let path = entry.expect("a directory entry").path();
         if path.is_dir() {
-            nested_reading_outside_the_crate(&path, root, &mut nested);
+            nested_reading_outside_the_crate(&path, root, &reads_outside_the_crate, &mut nested);
         }
     }
     let (common, other): (Vec<_>, Vec<_>) = nested

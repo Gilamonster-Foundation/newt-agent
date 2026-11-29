@@ -492,6 +492,46 @@ pub fn append_to<T: Serialize>(
     Ok(line)
 }
 
+/// Append `events` to the journal at `path` as one batch, under the journal's
+/// `.lock` sidecar: the chain is resumed, extended and its head advanced with
+/// the lock held, so two processes that extend one file each link onto the
+/// line the other left, and not both onto the head they found. For a journal
+/// written once at the end of some work, which can wait its turn.
+/// [`append_to`] takes no lock because its callers record refusals, and a
+/// refusal must not wait on a journal.
+///
+/// # Errors
+///
+/// The lock could not be taken, or an event could not be appended. Events
+/// before the failed one stay written.
+pub fn extend<T: Serialize>(
+    path: &Path,
+    events: impl IntoIterator<Item = T>,
+) -> anyhow::Result<()> {
+    let lock = crate::atomic_fs::stable_lock_path_for(path)?;
+    extend_with(
+        events,
+        || crate::atomic_fs::acquire_lock(&lock),
+        || resume(path),
+        |journal, event| append_to(journal, path, event).map(drop),
+    )
+}
+
+/// [`extend`] with its lock and its file injected, so the unit tier can check
+/// that the lock is held across the resume and every append.
+fn extend_with<T, L>(
+    events: impl IntoIterator<Item = T>,
+    lock: impl FnOnce() -> anyhow::Result<L>,
+    resume: impl FnOnce() -> Journal,
+    mut append: impl FnMut(&mut Journal, T) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let _held = lock()?;
+    let mut journal = resume();
+    events
+        .into_iter()
+        .try_for_each(|event| append(&mut journal, event))
+}
+
 /// Where a pre-chain journal is moved to when a migrating journal adopts the
 /// chain. Shared by every adopter ([`crate::denial_journal`],
 /// [`crate::permission_journal`], …) so "one encoding, not two" is one
@@ -556,6 +596,40 @@ pub fn record_event(event: JournalEvent) -> Option<JournalLine> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What lets two writers share one journal: the lock is held from before
+    /// the chain is resumed until the last event is appended. A mutex stands
+    /// in for the sidecar lock, as in `settings::update_with`'s test.
+    #[test]
+    fn a_batch_is_resumed_and_appended_with_the_lock_held() {
+        let lock = std::sync::Mutex::new(());
+        let held = || lock.try_lock().is_err();
+        let mut ids = Vec::new();
+        extend_with(
+            ["a", "b", "c"],
+            || Ok(lock.lock().unwrap()),
+            || {
+                assert!(held(), "resumed under the lock");
+                Journal::new()
+            },
+            |journal, event| {
+                assert!(held(), "appended under the lock");
+                ids.push(journal.append(event)?.id);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(ids.len(), 3);
+        assert!(!held(), "and released once the batch is written");
+
+        let refused = extend_with(
+            ["a"],
+            || Err::<(), _>(anyhow::anyhow!("contended")),
+            Journal::new,
+            |_, _| panic!("appended without the lock"),
+        );
+        assert!(refused.is_err());
+    }
 
     fn event(subject: &str) -> JournalEvent {
         JournalEvent::new(EventKind::Grant, subject, "allow", "/settings")
