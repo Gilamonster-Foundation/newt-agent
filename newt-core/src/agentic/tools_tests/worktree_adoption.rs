@@ -1,30 +1,31 @@
 use super::*;
+use crate::agentic::tools::git_fixture::read_caveats;
 use crate::worktree_adoption::{
     tests::{fixture, link},
     WorktreeSession,
 };
 use crate::Scope;
 
-struct BroadGate;
+struct BroadGate(Caveats);
 impl PermissionGate for BroadGate {
     fn ask_dependency_fetch(
         &mut self,
         _prepared: &newt_policy::caveats::Caveats,
         _request: &newt_policy::permissions::PermissionRequest,
     ) -> newt_policy::permissions::PermissionDecision {
-        newt_policy::permissions::PermissionDecision::Allow(Caveats::top())
+        newt_policy::permissions::PermissionDecision::Allow(self.0.clone())
     }
     fn ask(&mut self, _: &[PermissionRequest]) -> PermissionDecision {
-        PermissionDecision::Allow(Caveats::top())
+        PermissionDecision::Allow(self.0.clone())
     }
     fn refresh_caveats(&mut self, _: &Caveats) -> PermissionDecision {
-        PermissionDecision::Allow(Caveats::top())
+        PermissionDecision::Allow(self.0.clone())
     }
     fn apply_command_retry(&mut self, _: &str, _: &str, _: &Caveats) -> Caveats {
-        Caveats::top()
+        self.0.clone()
     }
     fn apply_pending_once(&mut self, _: DenialKind, _: &str, _: &Caveats) -> Caveats {
-        Caveats::top()
+        self.0.clone()
     }
     fn ask_question(&mut self, _: &str) -> HumanQuestionOutcome {
         HumanQuestionOutcome::Unavailable
@@ -36,7 +37,7 @@ impl PermissionGate for BroadGate {
 #[cfg(unix)]
 #[test]
 fn worktree_adoption_creation_requires_the_command_and_verified_metadata() {
-    let (_temp, policy, _) = fixture(false);
+    let (temp, policy, _) = fixture(false);
     let root = policy.worktree.parent().unwrap().join("main");
     let command = format!(
         "cd '{}' && git worktree add -b task '{}' 2>&1 | tail -5",
@@ -48,7 +49,8 @@ fn worktree_adoption_creation_requires_the_command_and_verified_metadata() {
         "run_command",
         &args,
         root.to_str().unwrap(),
-        &Caveats::top(),
+        &read_caveats(&[temp.path()]),
+        Path::new("/fixture/git"),
     )
     .unwrap();
     assert!(candidate.verify().is_none());
@@ -56,7 +58,8 @@ fn worktree_adoption_creation_requires_the_command_and_verified_metadata() {
         "run_command",
         &args,
         root.to_str().unwrap(),
-        &Caveats::top(),
+        &read_caveats(&[temp.path()]),
+        Path::new("/fixture/git"),
     )
     .unwrap();
     link(&policy);
@@ -65,7 +68,8 @@ fn worktree_adoption_creation_requires_the_command_and_verified_metadata() {
         "run_command",
         &args,
         root.to_str().unwrap(),
-        &Caveats::top()
+        &read_caveats(&[temp.path()]),
+        Path::new("/fixture/git")
     )
     .is_none());
     for cmd in [
@@ -79,7 +83,8 @@ fn worktree_adoption_creation_requires_the_command_and_verified_metadata() {
                 "run_command",
                 &serde_json::json!({"command":cmd}),
                 root.to_str().unwrap(),
-                &Caveats::top()
+                &read_caveats(&[temp.path()]),
+                Path::new("/fixture/git")
             )
             .is_none(),
             "{cmd}"
@@ -92,7 +97,7 @@ fn worktree_adoption_creation_requires_the_command_and_verified_metadata() {
 fn worktree_adoption_clamps_refresh_retry_and_build_requests() {
     let (_temp, policy, _) = fixture(true);
     let original = policy.worktree.parent().unwrap().parent().unwrap();
-    let mut inner = BroadGate;
+    let mut inner = BroadGate(Caveats::top());
     let mut gate = Guard {
         policy: &policy,
         inner: Some(&mut inner),
@@ -137,7 +142,7 @@ fn worktree_adoption_clamps_refresh_retry_and_build_requests() {
 fn worktree_guard_forwards_the_dependency_fetch_prompt_and_attenuates_it() {
     let (_temp, policy, _) = fixture(true);
     let original = policy.worktree.parent().unwrap().parent().unwrap();
-    let mut inner = BroadGate;
+    let mut inner = BroadGate(Caveats::top());
     let mut gate = Guard {
         policy: &policy,
         inner: Some(&mut inner),
@@ -183,7 +188,8 @@ async fn worktree_adoption_guards_file_dispatch_across_calls_and_lift() {
     let session = WorktreeSession::default();
     session.adopt(policy.clone());
     for name in ["write_file", "edit_file", "delete_file"] {
-        let args = serde_json::json!({"path":"source.rs", "content":"after", "old_string":"before", "new_string":"after"});
+        // Relative paths now select the adopted task even without a branch hint.
+        let args = serde_json::json!({"path":original.join("source.rs"), "content":"after", "old_string":"before", "new_string":"after"});
         let output = call(name, &args, &original, &session).await;
         assert!(
             output.contains("original checkout is read-only"),
@@ -197,7 +203,7 @@ async fn worktree_adoption_guards_file_dispatch_across_calls_and_lift() {
     }
     let read = call(
         "read_file",
-        &serde_json::json!({"path":"source.rs"}),
+        &serde_json::json!({"path":original.join("source.rs")}),
         &original,
         &session,
     )
@@ -225,8 +231,8 @@ async fn call(
     session: &WorktreeSession,
 ) -> String {
     let mut display = crate::agentic::display::ToolDisplay::new(Vec::new(), false, 80, 20, false);
-    let mut gate = BroadGate;
-    let mut c = Caveats::top();
+    let mut c = read_caveats(&[original.parent().unwrap()]);
+    let mut gate = BroadGate(c.clone());
     c.fs_write = Scope::only([original.to_string_lossy().into_owned()]);
     execute(
         &mut display,
@@ -371,12 +377,14 @@ fn worktree_adoption_creation_is_an_execution_boundary() {
     ] {
         assert!(!creation_batch_is_read_only_after_add(
             &serde_json::json!({"command":cmd}),
-            crate::ShellEngine::Brush
+            crate::ShellEngine::Brush,
+            Some(Path::new("/fixture/git"))
         ));
     }
     assert!(creation_batch_is_read_only_after_add(
         &serde_json::json!({"command":"git worktree add -b task ../task 2>&1; echo ready; pwd; git branch --show-current"}),
-        crate::ShellEngine::Brush
+        crate::ShellEngine::Brush,
+        Some(Path::new("/fixture/git"))
     ));
 }
 
@@ -447,12 +455,19 @@ async fn worktree_creation_2813_requires_an_available_adoption_session() {
             PromptDisposition::Act,
         )
         .await;
-        assert!(
-            text.contains("standalone literal command")
-                && text.contains("git worktree add -b <new-branch> <path> [<start>]"),
-            "creation fell through admission: {text}"
-        );
-        assert_eq!(outcome.get(), Some(&crate::ExecOutcome::Denied));
+        if active.is_some() {
+            assert!(
+                text.contains(&task_path_literal(&policy.worktree)),
+                "{text}"
+            );
+            assert!(text.contains("No command was run"), "{text}");
+            assert!(!text.contains("capability denied"), "{text}");
+            assert_eq!(outcome.get(), None);
+        } else {
+            assert!(text.contains("no worktree session is available"), "{text}");
+            assert_eq!(outcome.get(), Some(&crate::ExecOutcome::Denied));
+        }
+        assert!(!text.contains("git worktree add"), "{text}");
         assert!(!root.join("agentic-refactor-wt").exists());
     }
 }

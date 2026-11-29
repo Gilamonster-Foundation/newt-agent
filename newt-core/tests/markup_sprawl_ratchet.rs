@@ -363,7 +363,9 @@ const CATEGORIES: &[Category] = &[
         },
         // The shared modal/prompt-window adapter — the common path every
         // other row is a duplicate BESIDE.
-        destinations: &[("newt-core/src/tty/modal.rs", 5)],
+        // The polling loop shares one redraw for input and the operator-wait
+        // clock; the other write is the piped prompt.
+        destinations: &[("newt-core/src/tty/modal.rs", 2)],
         baseline: &[
             // D1b-0 (#1892) split `setup.rs` into `setup/{mod,commit,tests}.rs`.
             // The row was REPOINTED, not lowered: all 23 sites moved intact to
@@ -1746,8 +1748,8 @@ fn the_real_workspace_root_set_is_unchanged() {
     let roots = production_roots(&workspace_root());
     assert_eq!(
         roots.len(),
-        33,
-        "32 production members + newt-web; a change here rescopes every \
+        32,
+        "31 production members + newt-web; a change here rescopes every \
          law and every baseline. Moved 21 -> 22 by #1828 A2.0, which adds \
          the `newt-interaction` protocol crate; 22 -> 23 by the \
          `crates/newt-launch` launch-configuration crate; 23 -> 24 by \
@@ -1759,8 +1761,8 @@ fn the_real_workspace_root_set_is_unchanged() {
          helper in scripts/eval/rust-evidence (#2804); 29 -> 30 adds `newt-flock`, the \
          verified read-only flock follower (agent-mesh#109 step 12a); 30 -> 31 adds `newt-router`, the tier \
          router extracted from newt-core (#2234); 31 -> 32 adds `newt-policy`, the policy layer \
-         extracted from newt-core (#3160); 32 -> 33 adds `newt-fdguard`, the descriptor guard \
-         copied from agent-bridle-fdguard (#3160). All production laws also scan \
+         extracted from newt-core (#3160). The temporary descriptor-guard copy is \
+         removed in favor of the shared vendored leaf. All production laws also scan \
          these new crates; their existing baselines do not increase"
     );
     for member in [

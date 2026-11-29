@@ -28,8 +28,10 @@ pub use agent_mesh_protocol::{Caveats, CountBound, Scope};
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod delegated_control;
+#[cfg(target_os = "linux")]
+pub use delegated_control::receive_process_handle;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub use delegated_control::{receive_control_endpoint, send_control_endpoint};
+pub use delegated_control::{receive_control_endpoint, send_control_endpoint, send_descriptor};
 
 mod config;
 mod context;
@@ -107,10 +109,13 @@ pub use sandbox::{
 pub use sandbox::{landlock_is_supported, landlock_net_is_supported, LandlockSandbox};
 #[cfg(all(target_os = "macos", feature = "macos-seatbelt"))]
 pub use sandbox::{seatbelt_is_supported, SeatbeltSandbox};
+#[cfg(target_os = "linux")]
+pub use spawn::{nspid_innermost, process_handle_pid, BuildNamespace, BUILD_TEARDOWN_BOUND};
 pub use spawn::{
     confinement_unenforceable, decode_trusted_worker_frame_header, decode_trusted_worker_hello,
     decode_trusted_worker_request, encode_trusted_worker_frame_header, encode_trusted_worker_hello,
-    spawn_confined_subprocess, trusted_worker_frame_digest, ConfinedChild, ConfinedCommand,
+    spawn_confined_subprocess, trusted_worker_frame_digest, BuildIsolation, ConfinedChild,
+    ConfinedCommand,
     ConfinedStdio, ManagedSpawn, SandboxedWorker, SandboxedWorkerChild, TrustedWorkerKind,
     TrustedWorkerRequest, TRUSTED_WORKER_ACK, TRUSTED_WORKER_BOOTSTRAP,
     TRUSTED_WORKER_FRAME_HEADER_LEN, TRUSTED_WORKER_HELLO_LEN, TRUSTED_WORKER_MAX_BODY,

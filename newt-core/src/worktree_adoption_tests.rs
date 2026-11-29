@@ -1,5 +1,63 @@
 use super::*;
 
+/// #3377: only a successful push to the PR's repo/branch and this task
+/// worktree can bind the immutable head. A fresh task inherits no merge rights.
+#[cfg(feature = "confine")]
+#[test]
+fn broker_merge_evidence_is_task_bound() {
+    use crate::git_staging::Outcome;
+    let session = WorktreeSession::default();
+    let task = Path::new("task");
+    let other = Path::new("other");
+    let url = "https://github.com/o/r/pull/7";
+    let pr = Outcome::PrCreated { url: url.into() };
+    let push = |oid: &str| Outcome::Pushed {
+        oid: oid.into(),
+        owner: "o".into(),
+        name: "r".into(),
+        branch: "topic".into(),
+    };
+    session.record_broker_create(task, "o/r", "topic", &pr);
+    assert!(session.merge_head(task, url).is_none());
+    session.record_broker_push(task, &Outcome::DryRunChecked);
+    session.record_broker_create(task, "o/r", "topic", &pr);
+    assert!(session.merge_head(task, url).is_none());
+    session.record_broker_push(task, &push("first"));
+    session.record_broker_create(task, "o/different", "topic", &pr);
+    session.record_broker_create(task, "o/r", "different", &pr);
+    session.record_broker_create(other, "o/r", "topic", &pr);
+    assert!(session.merge_head(task, url).is_none());
+    assert!(session.merge_head(other, url).is_none());
+    session.record_broker_create(task, "o/r", "topic", &pr);
+    session.record_broker_push(task, &push("second"));
+    assert_eq!(session.merge_head(task, url).as_deref(), Some("first"));
+    assert!(session
+        .merge_head(task, "https://github.com/o/r/pull/8")
+        .is_none());
+    session.lift();
+    assert!(session.merge_head(task, url).is_none());
+}
+#[cfg(unix)]
+use crate::agentic::tools::git_fixture::read_caveats;
+
+// Invocation-local metadata seam: None simulates invalidated reciprocal links.
+tokio::task_local! {
+    pub(crate) static TASK_ROOT: std::cell::RefCell<Option<PathBuf>>;
+}
+
+pub(crate) fn policy_fixture(original: PathBuf, worktree: PathBuf) -> AdoptedWorktree {
+    let common = original.join(".git");
+    AdoptedWorktree {
+        original,
+        worktree,
+        task_branch: Some("task".into()),
+        admin: common.join("worktrees/task"),
+        common,
+        protected_branch: Some("main".into()),
+        relocate_workspace_access: false,
+    }
+}
+
 pub(crate) fn fixture(nested: bool) -> (tempfile::TempDir, AdoptedWorktree, PathBuf) {
     let temp = tempfile::tempdir().unwrap();
     let original = temp.path().join("main");
@@ -20,15 +78,10 @@ pub(crate) fn fixture(nested: bool) -> (tempfile::TempDir, AdoptedWorktree, Path
         std::fs::set_permissions(&worktree, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
     std::fs::write(common.join("HEAD"), "ref: refs/heads/main\n").unwrap();
-    let policy = AdoptedWorktree {
-        original: original.canonicalize().unwrap(),
-        worktree: worktree.canonicalize().unwrap(),
-        task_branch: Some("task".into()),
-        common: common.canonicalize().unwrap(),
-        admin: admin.canonicalize().unwrap(),
-        protected_branch: Some("main".into()),
-        relocate_workspace_access: false,
-    };
+    let policy = policy_fixture(
+        original.canonicalize().unwrap(),
+        worktree.canonicalize().unwrap(),
+    );
     (temp, policy, unrelated.canonicalize().unwrap())
 }
 
@@ -109,28 +162,48 @@ pub(crate) fn link(policy: &AdoptedWorktree) {
 #[cfg(unix)]
 #[test]
 fn verified_creation_requires_new_matching_git_metadata() {
-    let (_temp, policy, _) = fixture(false);
-    let candidate = Creation::before(&policy.original, &policy.worktree, &Caveats::top()).unwrap();
+    let (temp, policy, _) = fixture(false);
+    let candidate = Creation::before(
+        &policy.original,
+        &policy.worktree,
+        &read_caveats(&[temp.path()]),
+    )
+    .unwrap();
     assert!(candidate.verify().is_none());
-    let candidate = Creation::before(&policy.original, &policy.worktree, &Caveats::top()).unwrap();
+    let candidate = Creation::before(
+        &policy.original,
+        &policy.worktree,
+        &read_caveats(&[temp.path()]),
+    )
+    .unwrap();
     link(&policy);
     // #2766: use the linked checkout's branch, never the protected source branch.
     std::fs::write(policy.admin.join("HEAD"), "ref: refs/heads/task\n").unwrap();
     let verified = candidate.verify().unwrap();
     assert_eq!(verified.task_branch.as_deref(), Some("task"));
     assert_eq!(verified.worktree, policy.worktree);
-    assert!(Creation::before(&policy.original, &policy.worktree, &Caveats::top()).is_none());
-    assert!(verified.valid(&Caveats::top()));
+    assert!(Creation::before(
+        &policy.original,
+        &policy.worktree,
+        &read_caveats(&[temp.path()])
+    )
+    .is_none());
+    assert!(verified.valid(&read_caveats(&[temp.path()])));
     std::fs::write(policy.admin.join("commondir"), "/unrelated\n").unwrap();
-    assert!(!verified.valid(&Caveats::top()));
+    assert!(!verified.valid(&read_caveats(&[temp.path()])));
 }
 
 /// #2733: forged reverse links do not establish creation evidence.
 #[cfg(unix)]
 #[test]
 fn creation_rejects_wrong_reverse_link() {
-    let (_temp, policy, _) = fixture(false);
-    let candidate = Creation::before(&policy.original, &policy.worktree, &Caveats::top()).unwrap();
+    let (temp, policy, _) = fixture(false);
+    let candidate = Creation::before(
+        &policy.original,
+        &policy.worktree,
+        &read_caveats(&[temp.path()]),
+    )
+    .unwrap();
     link(&policy);
     std::fs::write(
         policy.admin.join("gitdir"),
@@ -192,7 +265,12 @@ fn adoption_preserves_deny_all_and_unrelated_only_authority() {
 #[test]
 fn creation_rejects_a_foreign_repository() {
     let (temp, policy, _) = fixture(false);
-    let candidate = Creation::before(&policy.original, &policy.worktree, &Caveats::top()).unwrap();
+    let candidate = Creation::before(
+        &policy.original,
+        &policy.worktree,
+        &read_caveats(&[temp.path()]),
+    )
+    .unwrap();
     let foreign = temp.path().join("foreign.git");
     std::fs::create_dir(&foreign).unwrap();
     link(&policy);
@@ -271,15 +349,19 @@ fn adoption_fences_common_metadata_outside_the_original_checkout() {
 #[cfg(unix)]
 #[test]
 fn adoption_2759_canonical_nested_destination() {
-    let (_temp, policy, _) = fixture(false);
+    let (temp, policy, _) = fixture(false);
     std::fs::create_dir(policy.original.join("sub")).unwrap();
     for (destination, expected) in [
         (policy.original.join(".worktrees/task"), true),
         (policy.original.join("sub/../task"), true),
         (policy.worktree.clone(), false),
     ] {
-        let candidate =
-            Creation::before(&policy.original.join("sub"), &destination, &Caveats::top()).unwrap();
+        let candidate = Creation::before(
+            &policy.original.join("sub"),
+            &destination,
+            &read_caveats(&[temp.path()]),
+        )
+        .unwrap();
         assert_eq!(candidate.nested_in_original(), expected, "{destination:?}");
     }
 }
@@ -328,18 +410,21 @@ fn relative_task_root_requires_reciprocal_repository_binding() {
     let (_temp, policy, other) = fixture(false);
     let session = WorktreeSession::default();
     session.record_task_worktree(&policy.worktree, "task");
-    assert!(session.task_root(&policy.original).is_none());
+    assert!(session.task_root(&policy.original).unwrap().is_none());
     std::fs::create_dir(policy.worktree.join(".git")).unwrap();
-    assert!(session.task_root(&policy.original).is_none());
+    assert!(session.task_root(&policy.original).unwrap().is_none());
     std::fs::remove_dir(policy.worktree.join(".git")).unwrap();
     link(&policy);
     assert_eq!(
-        session.task_root(&policy.original),
+        session.task_root(&policy.original).unwrap(),
         Some(policy.worktree.clone())
     );
     for backlink in ["", "missing", policy.common.to_str().unwrap()] {
         std::fs::write(policy.admin.join("gitdir"), backlink).unwrap();
-        assert!(session.task_root(&policy.original).is_none(), "{backlink}");
+        assert!(
+            session.task_root(&policy.original).unwrap().is_none(),
+            "{backlink}"
+        );
         assert!(session.task_hint().is_some());
     }
     link(&policy);
@@ -351,7 +436,10 @@ fn relative_task_root_requires_reciprocal_repository_binding() {
     )
     .unwrap();
     std::fs::write(other_admin.join("commondir"), "../..").unwrap();
-    assert_eq!(session.task_root(&other), Some(policy.worktree.clone()));
+    assert_eq!(
+        session.task_root(&other).unwrap(),
+        Some(policy.worktree.clone())
+    );
     // A self-consistent foreign admin cannot bind to the session repository.
     let foreign = other.join("foreign");
     std::fs::create_dir(&foreign).unwrap();
@@ -365,6 +453,6 @@ fn relative_task_root_requires_reciprocal_repository_binding() {
         format!("gitdir: {}", foreign.display()),
     )
     .unwrap();
-    assert!(session.task_root(&policy.original).is_none());
+    assert!(session.task_root(&policy.original).unwrap().is_none());
     assert!(session.task_hint().is_some());
 }

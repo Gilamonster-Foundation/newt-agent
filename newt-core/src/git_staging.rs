@@ -381,7 +381,7 @@ fn effective_uid() -> u32 {
 mod held_root;
 
 /// The session's read roots, bound ONCE per broker call as held file or directory
-/// handles (INV-BENEATH, `newt-fdguard/src/beneath.rs`): the handle
+/// handles (INV-BENEATH, `vendor/agent-bridle-fdguard/src/beneath.rs`): the handle
 /// is the authority, the canonical path is its provenance. Every planning
 /// read opens beneath a held handle, and the confined copy's roots are
 /// admitted only after each handle's identity is re-verified against the
@@ -403,6 +403,18 @@ impl HeldRoots {
     /// When an existing root cannot be resolved or its handle cannot be
     /// acquired (a symlink component at acquisition time included).
     pub fn bind(fs_read: &Scope<String>) -> Result<Self, Refusal> {
+        #[cfg(test)]
+        if matches!(fs_read, Scope::All) {
+            if let Ok(view) = crate::agentic::tools::git_fixture::READ_VIEW.try_with(Clone::clone) {
+                assert!(
+                    matches!(view, Scope::Only(_)),
+                    "fixture view must be bounded"
+                );
+                let mut held = Self::bind(&view)?;
+                held.scope = Scope::All;
+                return Ok(held);
+            }
+        }
         let canonical = bind_canonical_paths(fs_read)?;
         #[cfg(unix)]
         let handles = canonical
@@ -485,7 +497,7 @@ impl HeldRoots {
         match self.handles[idx].open_read(&beneath) {
             Ok(file) => Ok(Some(file)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) if newt_fdguard::is_resolution_refusal(&e) => Err(format!(
+            Err(e) if agent_bridle_fdguard::is_resolution_refusal(&e) => Err(format!(
                 "refused: '{}/{}' contains a symlink; planning reads must not follow symlinks",
                 anchor.display(),
                 rel.display()
@@ -871,6 +883,15 @@ pub fn trusted_gh_config_dir(ctx: &TrustContext) -> Result<Option<PathBuf>, Refu
 /// When no repository is found inside the read roots, a pointer file is
 /// malformed, or an administrative directory is outside read authority.
 pub fn discover_git_dirs(cwd: &Path, held: &HeldRoots) -> Result<(PathBuf, PathBuf), Refusal> {
+    discover_worktree(cwd, held).map(|(_, common, admin)| (common, admin))
+}
+
+/// The same held-root discovery, also retaining the worktree that owns `.git`.
+/// Hooks run there even when the push was requested from a subdirectory.
+pub(crate) fn discover_worktree(
+    cwd: &Path,
+    held: &HeldRoots,
+) -> Result<(PathBuf, PathBuf, PathBuf), Refusal> {
     let readable = |p: &Path| -> Result<PathBuf, Refusal> {
         let resolved = std::fs::canonicalize(p)
             .map_err(|e| format!("refused: '{}' cannot be resolved ({e})", p.display()))?;
@@ -925,7 +946,7 @@ pub fn discover_git_dirs(cwd: &Path, held: &HeldRoots) -> Result<(PathBuf, PathB
             Some(text) => readable(&git_dir.join(text.trim()))?,
             None => git_dir.clone(),
         };
-        return Ok((common_dir, git_dir));
+        return Ok((dir.to_path_buf(), common_dir, git_dir));
     }
     Err(
         "refused: no git repository found inside this session's read authority"
@@ -1527,9 +1548,47 @@ pub enum Outcome {
     PrCreated {
         url: String,
     },
+    PrMerged(MergeReceipt),
     Failed {
         category: FailureCategory,
     },
+}
+
+/// Structured evidence from a successful, head-pinned squash mutation.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct MergeReceipt {
+    url: String,
+    head: String,
+    oid: String,
+}
+
+impl MergeReceipt {
+    #[cfg(any(feature = "confine", test))]
+    pub(crate) fn validate(url: String, head: &str, oid: &str) -> Option<Self> {
+        let url = validate_pr_url(&url)?;
+        if !is_hex_oid(head) || !is_hex_oid(oid) || oid.bytes().all(|byte| byte == b'0') {
+            return None;
+        }
+        Some(Self {
+            url,
+            head: head.into(),
+            oid: oid.into(),
+        })
+    }
+
+    pub(crate) fn url(&self) -> &str {
+        &self.url
+    }
+
+    pub(crate) fn oid(&self) -> &str {
+        &self.oid
+    }
+}
+
+impl content_addressable::ContentAddressable for MergeReceipt {
+    fn canonical_form(&self) -> Result<Vec<u8>, content_addressable::ContentError> {
+        content_addressable::canonical::to_canonical_dagcbor(self)
+    }
 }
 
 #[path = "git_staging/failure.rs"]
@@ -1549,6 +1608,11 @@ impl std::fmt::Display for Outcome {
                 write!(f, "pushed {oid} → github.com/{owner}/{name}:{branch}")
             }
             Self::PrCreated { url } => write!(f, "pr_created {url}"),
+            Self::PrMerged(receipt) => {
+                use content_addressable::ContentAddressable;
+                let id = receipt.content_id().map_err(|_| std::fmt::Error)?;
+                write!(f, "pr_merged {} at {} ({id})", receipt.url(), receipt.oid())
+            }
             Self::Failed { category } => {
                 write!(f, "failed({category})")?;
                 category.write_guidance(f)
@@ -2785,6 +2849,7 @@ mod real_process_tests {
         /// `git config --global …` into this test's HOME, then 0600 it.
         fn global(&self, args: &[&str]) {
             let out = Command::new("/usr/bin/git")
+                .current_dir(self.home.path())
                 .args(["config", "--global"])
                 .args(args)
                 .env_clear()
@@ -2829,6 +2894,7 @@ mod real_process_tests {
 
     fn staged_values(staging: &StagingRepo, key: &str) -> Vec<String> {
         let out = Command::new("/usr/bin/git")
+            .current_dir(staging.path())
             .args(["config", "--file"])
             .arg(staging.config_path())
             .args(["--get-all", key])

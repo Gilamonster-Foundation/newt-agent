@@ -109,7 +109,20 @@ fn main() {
     if let Some(code) = newt_core::maybe_dispatch() {
         std::process::exit(code);
     }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if std::env::args_os().next().is_some_and(|program| {
+        std::path::Path::new(&program)
+            .file_name()
+            .is_some_and(|name| name == "git")
+    }) {
+        std::process::exit(fixture_git());
+    }
     newt_core::answer_nextest_listing("native_git_broker_pipeline");
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if std::env::args().any(|arg| arg == "--regression-3276") {
+        native::descendant_exec_regression();
+        return;
+    }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if std::env::args().any(|arg| arg == "--confined-contract") {
         contract::run();
@@ -135,9 +148,55 @@ fn main() {
         return;
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    native::run();
+    {
+        native::descendant_exec_regression();
+        native::run();
+        // Keep each fixture's environment isolated from the commit fixtures,
+        // and run them in the same scheduled/release real-resource tier.
+        for scenario in ["--pre-push", "--creation-3273", "--gh-config-3374"] {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--confined-contract", scenario])
+                .status()
+                .unwrap();
+            assert!(status.success(), "confined {scenario} regression failed");
+        }
+    }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     panic!("the native Git broker's hook round-trip is unverified outside Linux/macOS");
+}
+
+/// Fixture-only Git image; record the staged push without opening a network
+/// connection. Keep the wrapper alive for the broker's native-image check.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn fixture_git() -> i32 {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if let [config, redirects, push, porcelain, url, refspec] = args.as_slice() {
+        if [config, redirects, push, porcelain, url].map(String::as_str)
+            == [
+                "-c",
+                "http.followRedirects=false",
+                "push",
+                "--porcelain",
+                "https://github.com/fixture/repo.git",
+            ]
+        {
+            let Some(home) = std::env::var_os("HOME") else {
+                return 2;
+            };
+            let wrote = std::fs::write(std::path::Path::new(&home).join("fixture-push"), refspec);
+            return if wrote.is_ok() { 0 } else { 2 };
+        }
+    }
+    assert!(
+        !args.iter().any(|arg| arg == "push"),
+        "unexpected fixture push argv"
+    );
+    std::process::Command::new("/usr/bin/git")
+        .args(args)
+        .status()
+        .ok()
+        .and_then(|status| status.code())
+        .unwrap_or(3)
 }
 
 #[cfg(target_os = "linux")]
@@ -165,6 +224,139 @@ mod native {
     const MARKER: &str = "NATIVE_GIT_BROKER_PIPELINE_CONFIRMED";
     const TRAILER: &str =
         "Co-Authored-By: native-git-broker-pipeline-fixture <fixture@example.invalid>";
+
+    /// #3276: real Brush, xargs and wc ground the mocked child-grant preflight.
+    /// The skill's exact measurement command must see nested tracked sources
+    /// under the default fence and recover after a missing child grant.
+    pub fn descendant_exec_regression() {
+        use newt_policy::permissions::{
+            HumanQuestionOutcome, PermissionDecision, PermissionGate, PermissionRequest,
+        };
+        struct AllowOnce(usize);
+        impl PermissionGate for AllowOnce {
+            fn ask(&mut self, _: &[PermissionRequest]) -> PermissionDecision {
+                panic!("the current invocation's caveats must be retained")
+            }
+            fn ask_with_caveats(
+                &mut self,
+                base: &Caveats,
+                requests: &[PermissionRequest],
+            ) -> PermissionDecision {
+                self.0 += 1;
+                assert!(
+                    requests.iter().any(|r| r.target.ends_with("/wc")),
+                    "{requests:?}"
+                );
+                PermissionDecision::Allow(newt_policy::permissions::widen_caveats(
+                    base,
+                    &requests
+                        .iter()
+                        .map(|r| (r.kind, r.target.clone()))
+                        .collect::<Vec<_>>(),
+                ))
+            }
+            fn ask_dependency_fetch(
+                &mut self,
+                _: &Caveats,
+                _: &PermissionRequest,
+            ) -> PermissionDecision {
+                panic!("measurement needs no dependencies")
+            }
+            fn ask_question(&mut self, _: &str) -> HumanQuestionOutcome {
+                HumanQuestionOutcome::Unavailable
+            }
+        }
+        let temp = tempfile::tempdir().unwrap();
+        newt_core::process_env::set_var(
+            "NEWT_EVENT_JOURNAL",
+            temp.path().join("events.jsonl").to_str().unwrap(),
+        );
+        newt_core::process_env::set_var("NEWT_SHELL_ENGINE", "brush");
+        assert!(newt_core::confined_exec::kernel_fs_fence_available());
+        let (root, _) = init_worktree(&temp.path().canonicalize().unwrap());
+        std::fs::create_dir_all(root.join("src/nested")).unwrap();
+        std::fs::write(root.join("src/nested/largest.rs"), "// line\n".repeat(12)).unwrap();
+        std::fs::write(root.join("small.rs"), "// line\n").unwrap();
+        real_git(&root, &["add", "src", "small.rs"]);
+        let command = "git ls-files '*.rs' | xargs wc -l | sort -nr | head -10";
+        let default =
+            newt_core::config::ToolPermissions::default().to_caveats(root.to_str().unwrap());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            for mode in ["deny", "allow-child", "allow-both", "default"] {
+                let mut caveats = default.clone();
+                if mode != "default" {
+                    let Scope::Only(exec) = &mut caveats.exec else {
+                        panic!("default exec must be restricted")
+                    };
+                    assert!(exec.remove("wc"));
+                    if mode == "allow-both" {
+                        assert!(exec.remove("xargs"));
+                    }
+                }
+                let mut gate = AllowOnce(0);
+                let invocation = if mode.starts_with("allow") {
+                    format!("printf x >> {mode}; {command}")
+                } else {
+                    command.to_owned()
+                };
+                let out = newt_core::execute_tool(
+                    "run_command",
+                    &serde_json::json!({"command": invocation}),
+                    root.to_str().unwrap(),
+                    false,
+                    200,
+                    &caveats,
+                    &mut NoMcp,
+                    None,
+                    None,
+                    None,
+                    None,
+                    mode.starts_with("allow")
+                        .then_some(&mut gate as &mut dyn PermissionGate),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .await;
+                if mode == "deny" {
+                    assert!(
+                        out.contains("capability denied")
+                            && out.contains("wc")
+                            && out.contains("request_permissions"),
+                        "{out}"
+                    );
+                    assert!(!out.contains("src/nested/largest.rs"), "{out}");
+                    println!("REGRESSION_3276_CHILD_DENIAL_CONFIRMED");
+                } else {
+                    assert!(!out.contains("capability denied"), "{out}");
+                    let rows: Vec<_> = out.lines().filter(|line| line.contains(".rs")).collect();
+                    assert_eq!(rows.len(), 2, "{out}");
+                    assert_eq!(
+                        rows[0].split_whitespace().collect::<Vec<_>>(),
+                        ["12", "src/nested/largest.rs"]
+                    );
+                    assert_eq!(
+                        rows[1].split_whitespace().collect::<Vec<_>>(),
+                        ["1", "small.rs"]
+                    );
+                    assert_eq!(gate.0, usize::from(mode.starts_with("allow")));
+                    if mode.starts_with("allow") {
+                        assert_eq!(std::fs::read(root.join(mode)).unwrap(), b"x");
+                    }
+                    println!("REGRESSION_3276_{mode}_SKILL_COMMAND_CONFIRMED");
+                }
+            }
+        });
+    }
 
     pub fn run() {
         // Cancellation may leave an orphan candidate; never journal fixtures
@@ -496,6 +688,12 @@ mod native {
              exec-floor mismatch #2693 fixed (see this file's module doc) — a regression in \
              `ExecOrigin::BrokerMediated`, or a revert to `AgentInfluenced`, in \
              native_git_broker.rs: {out}"
+        );
+        // Grounds the mocked build-only mechanism selection: Git also holds
+        // an execution lease, but must retain its original deny-all floor.
+        assert!(
+            !out.contains("Build isolation:"),
+            "Git entered the build network lane: {out}"
         );
 
         // #2720: full access must never turn a failed signer into an unsigned commit.

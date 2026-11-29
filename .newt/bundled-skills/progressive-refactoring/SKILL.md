@@ -100,8 +100,12 @@ changes. The unit of delivery is **one original source file per PR**.
    ```
 
 2. Select one or more cohesive clusters from that **same original file**.
-3. Move code and its co-located tests into new module files. Keep the first pass
-   as mechanical as possible.
+3. Move whole items (including their attributes, docs, and closing delimiters)
+   and co-located tests into new module files. Keep the move mechanical.
+   For top-level free functions, prefer `write_file {path, content: "", move_from: {path, items}}` over retyping them with `edit_file`.
+   It moves named function bodies verbatim to the new file, wires the module, parses both files, and rolls back both if `cargo check` fails.
+   For a struct with its `impl`, methods, or line ranges, move whole items manually and follow the recovery rule below.
+   After moving an item, search non-source files (registries, manifests, docs) for its name and old file path and update them, then run the repository's own reference or docs linter if it has one: such an entry passes build and tests and fails CI.
 4. Rebalance imports and visibility:
    - make only the reached items `pub(crate)`,
    - keep module-private internals private,
@@ -115,6 +119,13 @@ changes. The unit of delivery is **one original source file per PR**.
    ```bash
    cargo build --workspace
    ```
+
+   Read the full compiler output for the first error and its location. Don't
+   pipe the build through `tail` or `grep`. If the same error survives
+   two edit cycles after an extraction, restore the source file from Git to
+   its last known-good version and undo the matching changes in the new module.
+   Redo the move in smaller steps. Preserve unrelated edits; if you can't
+   separate them safely, stop and ask before restoring.
 
 7. Before commit, run the local acceptance gate:
 
@@ -138,17 +149,33 @@ changes. The unit of delivery is **one original source file per PR**.
   git push -u origin <name>/refactor
   ```
 
-- Open the PR with these sections:
-  - `What this PR does`
-  - `Test plan`
-  - `Out of scope`
+- In a confined Newt session, use `run_command` with `cwd` set to the task
+  worktree (not the original checkout). Run this standalone command, replacing
+  the placeholders with the actual default branch, checked-out branch, title,
+  and body. Newt brokers the call with the operator's credentials:
 
-- In the PR body, state:
+  ```bash
+  gh pr create --base <default-branch> --head <current-branch> --title '<title>' --body '<body>'
+  ```
+
+- Put these sections in the PR body: `What this PR does`, `Test plan`, and
+  `Out of scope`. State:
   - the original file targeted,
   - the extracted module files,
   - the new line count of the original file,
   - the threshold,
   - the coverage result.
+
+- From the task worktree, use standalone `gh pr checks <n>` to inspect CI and
+  `gh pr view <n>` to inspect PR state, with the numeric PR number in place of
+  `<n>`. Check again as needed; do not pass `--watch` or use `gh auth status`.
+
+- To request a squash merge, run standalone `gh pr merge <n>` from the task
+  worktree, with no flags. The PR must be open, not a draft, and opened by this
+  session after it pushed the unchanged head. All checks must be successful,
+  the merge state clean, and the operator must approve this merge. If the base
+  branch uses a merge queue, leave it to the operator. Do not start the next
+  round until the merge is confirmed.
 
 ## Repeat Loop
 

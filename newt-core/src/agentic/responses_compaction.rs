@@ -368,10 +368,10 @@ pub(super) fn compaction_to_responses(messages: &[CompactionMessage]) -> Vec<Val
 /// sending an oversized request. The fields attribute the overflow: how much of
 /// the post-bridge size is the framing the compressor could not see.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct PostBridgeBudgetExceeded {
-    pub(super) actionable_budget: usize,
-    pub(super) post_bridge_estimate: usize,
-    pub(super) framing_overhead: usize,
+pub(crate) struct PostBridgeBudgetExceeded {
+    pub(crate) actionable_budget: usize,
+    pub(crate) post_bridge_estimate: usize,
+    pub(crate) framing_overhead: usize,
 }
 
 impl std::fmt::Display for PostBridgeBudgetExceeded {

@@ -33,6 +33,7 @@ pub(crate) mod observed_report;
 use final_reply::FinalReply;
 pub use observed_report::assistant_prose as model_reply_for_history;
 pub use observed_report::split_report as split_observed_report;
+pub use observed_report::transcript_reply as reply_for_transcript;
 mod selected_target;
 mod semantic_pins;
 pub use claim_check::{
@@ -205,6 +206,9 @@ mod resume;
 // #1528: pure Value↔Value bridge letting the Responses `input` shape reuse the
 // chat-shaped `compress::compress` compactor on a context-window-400 recovery.
 mod responses_compaction;
+// Orchestration for the Responses API compaction path (#1528 B2/B3): the
+// transactional driver that classifies, compacts, rebuilds, and validates.
+mod responses_compact;
 // #1528 B5: the ONE typed strict-wire validator — every Responses dispatch goes
 // through `validate_responses_request` and `dispatch_responses_json` accepts only a
 // `ValidatedResponsesRequest`, so a broken request cannot reach `POST /v1/responses`.
@@ -367,8 +371,7 @@ pub use warmup::warmup_if_cold;
 
 use crate::retry::{with_backoff_notify_error, RetryPolicy};
 use compress::{
-    compression_trigger, CompressAction, CompressRequest, CompressTrigger,
-    CompressionTriggerLimits, RefusalReason,
+    compression_trigger, CompressAction, CompressRequest, CompressTrigger, CompressionTriggerLimits,
 };
 use crossterm::{
     execute,
@@ -452,370 +455,11 @@ fn ollama_auth_headers(api_key: Option<&str>) -> reqwest::header::HeaderMap {
 #[path = "mod_tests/first_request_budget_after_switch_tests.rs"]
 mod first_request_budget_after_switch_tests;
 
-/// The outcome of the ONE Responses compaction path (#1528 B2/B3): classify the
-/// running `input` into typed provenance, compact via the ONE `compress`, rebuild
-/// EXHAUSTIVELY, and validate the fenced request against the budget. Both triggers
-/// — the REACTIVE cw-400 recovery and the PROACTIVE pre-dispatch guard — call the
-/// same [`compact_responses_input`]; they differ ONLY in how they MAP this outcome
-/// (reactive surfaces the provider's original 400; proactive fails closed with a
-/// fresh refusal). Making the compaction unrepresentable in two places is the
-/// point (reuse discipline): a fix or a guard added here can never be missed at
-/// one call site.
-enum ResponsesCompaction {
-    HarnessFailure(String),
-    /// Compression fired and the rebuilt (fenced) request fits the budget — the
-    /// caller's `input` was rewritten to the compacted form.
-    Compacted,
-    /// Compression did not fire (nothing left to reclaim) — `input` unchanged.
-    NotFired,
-    /// The compressor refused: the protected head alone exceeds the budget.
-    Refused,
-    /// The compressor refused because the selected context manager is
-    /// append-only — a different cause with a different remedy, kept distinct so
-    /// the rejection diagnostic cannot assert a head size it never measured.
-    AppendOnlyRefused,
-    /// The rebuilt request still exceeds the budget AFTER fencing — `input` is left
-    /// UNCHANGED (BHV-BUDGET-004: never dispatch an oversized request).
-    OverBudgetAfterFence(responses_compaction::PostBridgeBudgetExceeded),
-    /// `input` could not be classified (a forbidden `system` item) — fail closed.
-    BridgeError,
-    /// The staged compaction spill batch could not be committed (a poisoned store or a
-    /// content-integrity violation) — fail CLOSED, committing NOTHING (BHV-SPILL-007).
-    SpillCommitFailed(crate::agentic::content_spill::SpillError),
-}
-
-/// The bail message for a [`CompressAction::Refused`] outcome.
-///
-/// The two refusal causes need DIFFERENT remedies — one is a stuck pipeline, the
-/// other is the operator's own policy choice — so the message is selected by
-/// [`RefusalReason`] rather than asserting the anti-thrash cause unconditionally.
-/// Sending an append-only operator to `newt tunings reset` wastes their time and
-/// hides the one action that resolves it.
-fn refusal_bail_message(reason: Option<RefusalReason>, current: usize, model: &str) -> String {
-    match reason {
-        Some(RefusalReason::AppendOnly) => format!(
-            "context (~{current} tokens) exceeds the model's input budget and the \
-             append-only context manager never rewrites recorded turns — select \
-             `/context manager standard` to re-enable compaction, or start a new \
-             conversation / ask a more focused question"
-        ),
-        _ => format!(
-            "context (~{current} tokens) exceeds the model's input budget and \
-             auto-compression is disabled after repeated ineffective passes — \
-             start a new conversation or ask a more focused question, or run \
-             `newt tunings reset {model}` if this model's learned budget looks wrong"
-        ),
-    }
-}
-
-/// Why a proactive / reactive compaction attempt did NOT yield a dispatchable
-/// request (#1528 B3, item 4). Carried into the fail-closed error CHAIN (as anyhow
-/// context on the authoritative preflight, or the provider error for reactive
-/// recovery) so headless / structured callers see the reason WITHOUT depending on
-/// terminal rendering. No user-facing notice is emitted for a rejected candidate;
-/// this reason IS the single diagnostic.
-#[derive(Debug, Clone)]
-enum CompactionRejection {
-    HarnessFailure(String),
-    /// `input` could not be classified into typed provenance (a forbidden `system`
-    /// item) — BHV-PROVENANCE-002.
-    BridgeClassification,
-    /// The compressor refused: the protected head alone exceeds the budget.
-    CompressorRefused,
-    /// The compressor refused because the selected context manager is append-only.
-    AppendOnlyRefused,
-    /// Compaction could not reduce the request further (nothing left to reclaim).
-    NoProgress,
-    /// The fenced rebuild still exceeds the budget after framing (BHV-BUDGET-004).
-    PostBridgeBudgetExceeded(responses_compaction::PostBridgeBudgetExceeded),
-    /// The compacted candidate fit, but its staged spill batch could not be committed
-    /// (a poisoned store or a content-integrity violation) — fail closed (BHV-SPILL-007).
-    SpillCommit(crate::agentic::content_spill::SpillError),
-}
-
-impl std::fmt::Display for CompactionRejection {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::HarnessFailure(error) => write!(f, "smart harness projection: {error}"),
-            Self::BridgeClassification => write!(
-                f,
-                "proactive compaction could not classify the request (a forbidden system item)"
-            ),
-            Self::CompressorRefused => write!(
-                f,
-                "proactive compaction refused: the protected head alone exceeds the input budget"
-            ),
-            Self::AppendOnlyRefused => write!(
-                f,
-                "proactive compaction refused: the append-only context manager never rewrites \
-                 recorded turns — select `/context manager standard` to re-enable compaction"
-            ),
-            Self::NoProgress => write!(
-                f,
-                "proactive compaction made no progress: nothing left to reclaim under the budget"
-            ),
-            Self::PostBridgeBudgetExceeded(e) => {
-                write!(f, "proactive compaction fit the compressor budget but {e}")
-            }
-            Self::SpillCommit(e) => write!(
-                f,
-                "proactive compaction could not commit its staged spill batch \
-                 ({e:?}) — refusing to install a request that names an uncommitted spill"
-            ),
-        }
-    }
-}
-
-impl ResponsesCompaction {
-    /// The rejection reason when this outcome is NOT a committed compaction — for
-    /// the fail-closed error chain. `Compacted` → `None`; `NotFired` (compaction
-    /// made no reduction) → `NoProgress`.
-    fn rejection(self) -> Option<CompactionRejection> {
-        match self {
-            Self::HarnessFailure(error) => Some(CompactionRejection::HarnessFailure(error)),
-            Self::Compacted => None,
-            Self::NotFired => Some(CompactionRejection::NoProgress),
-            Self::Refused => Some(CompactionRejection::CompressorRefused),
-            Self::AppendOnlyRefused => Some(CompactionRejection::AppendOnlyRefused),
-            Self::BridgeError => Some(CompactionRejection::BridgeClassification),
-            Self::OverBudgetAfterFence(e) => Some(CompactionRejection::PostBridgeBudgetExceeded(e)),
-            Self::SpillCommitFailed(e) => Some(CompactionRejection::SpillCommit(e)),
-        }
-    }
-}
-
-/// A candidate-local staging buffer for the compaction spill(s) built while
-/// compressing a Responses candidate (#1528 B3, §2.6). The compressor STAGES each
-/// evicted middle span into this buffer PURELY (the CID is a pure function of the
-/// content, so its `compaction:<cid>` handle can ride the summary before any commit);
-/// nothing reaches the live store. [`compact_responses_input`] drains it and
-/// `commit_batch`es into the live store ONLY on the accept branch — a rejected
-/// candidate drops the buffer, leaving the live store untouched (BHV-SPILL-006/007).
-pub(crate) type CompactionStageBuffer =
-    std::sync::Mutex<Vec<crate::agentic::content_spill::StagedSpill>>;
-
-/// Compact the Responses `input` toward `compaction_budget` via the B2 provenance
-/// bridge + the ONE `compress`, then validate the fenced rebuild against
-/// `actionable_budget` before committing.
-///
-/// TRANSACTIONAL (#1528 B3, B3-CG-004 / §2.6): the compressor runs against a CLONE of
-/// `compress_state` AND a candidate-local [`CompactionStageBuffer`] — the evicted
-/// middle span(s) are STAGED PURELY (no live-store mutation) while the candidate is
-/// validated (provenance + post-bridge budget). On success — and only then — the
-/// helper commits ALL FOUR effects together: it rewrites `*input`, writes the
-/// candidate anti-thrash state back into `*compress_state`, `commit_batch`es the
-/// staged spills to the real store, and emits the compaction notice. On ANY
-/// reject/refuse/over-budget/bridge-error path, `*input`, `*compress_state`, the spill
-/// store, and the notice stream are ALL left UNTOUCHED — the staged buffer is dropped
-/// and no `compaction:<cid>` was committed — so no caller can dispatch a
-/// half-compacted request or believe an uncommitted compaction occurred. Single-shot
-/// (one attempt) — the caller decides whether to gate on an estimate (proactive) or
-/// always call (reactive), and how to map a non-`Compacted` outcome (see
-/// [`CompactionRejection`]).
-#[allow(clippy::too_many_arguments)]
-async fn compact_responses_input(
-    observed_facts: Option<&semantic_pins::Projection>,
-    worktree_session: Option<&crate::worktree_adoption::WorktreeSession>,
-    input: &mut Vec<serde_json::Value>,
-    instructions: Option<&str>,
-    tools: Option<&[serde_json::Value]>,
-    actionable_budget: Option<usize>,
-    compaction_budget: usize,
-    cal: f32,
-    estimation: crate::tokens::TokenEstimation,
-    task: &str,
-    summary_input_cap_floor_chars: usize,
-    rewrites_history: bool,
-    compaction_store: Option<&dyn crate::agentic::content_spill::SpillStore>,
-    summarizer: Option<&SummarizeFn>,
-    compress_state: &mut CompressState,
-    color: bool,
-    smart_harness: Option<&smart_harness::SmartHarness>,
-    overflow_recovery: bool,
-    exposure: &tools::ExposureSettings,
-) -> ResponsesCompaction {
-    // #2766: the task location outlives lossy history. Reuse the continuation
-    // marker so repeated compactions replace the old hint; include its bytes
-    // before the existing transactional request-budget checks in either path.
-    let with_task = |mut candidate: Vec<serde_json::Value>| {
-        if let Some(hint) =
-            worktree_session.and_then(crate::worktree_adoption::WorktreeSession::task_hint)
-        {
-            candidate.retain(|item| !compress::is_continuation_message(item));
-            candidate.push(serde_json::json!({"role":"user", "content":
-                format!("{} {}", compress::CONTINUATION_PREFIX, workflow_guidance(hint, exposure))}));
-        }
-        candidate
-    };
-
-    if let Some(harness) = smart_harness {
-        // Preserve native call IDs and reasoning items through host selection.
-        // The legacy summarizer bridge intentionally flattens them to prose.
-        let max_bytes =
-            match smart_harness::projection_byte_budget(input, compaction_budget, estimation) {
-                Ok(max_bytes) => max_bytes,
-                Err(error) => return ResponsesCompaction::HarnessFailure(error.to_string()),
-            };
-        let projected = match harness.project(input, max_bytes).await {
-            Ok(messages) => with_task(messages),
-            Err(error) => return ResponsesCompaction::HarnessFailure(error.to_string()),
-        };
-        let required = estimate_responses_request_real_tokens(
-            instructions,
-            &projected,
-            tools,
-            estimation,
-            cal,
-        );
-        if let Some(budget) = actionable_budget.filter(|budget| required > *budget) {
-            return ResponsesCompaction::OverBudgetAfterFence(
-                responses_compaction::PostBridgeBudgetExceeded {
-                    actionable_budget: budget,
-                    post_bridge_estimate: required,
-                    framing_overhead: 0,
-                },
-            );
-        }
-        if projected == *input {
-            return ResponsesCompaction::NotFired;
-        }
-        *input = projected;
-        return ResponsesCompaction::Compacted;
-    }
-    // Classify the Responses `input` into TYPED provenance (fail-closed) and render
-    // it to chat with `instructions` as a protected system head. A forbidden
-    // `system` item in `input` fails closed here (BHV-PROVENANCE-002).
-    // Only the exact note owned by this turn bypasses the untrusted-input
-    // bridge. Unknown system items still fail closed; no marker classification.
-    let (host_notes, conversation): (Vec<_>, Vec<_>) = input
-        .iter()
-        .cloned()
-        .partition(|item| observed_facts.is_some_and(|facts| facts.owns_note(item)));
-    let messages = match responses_compaction::responses_input_to_compaction(&conversation) {
-        Ok(m) => m,
-        Err(_) => return ResponsesCompaction::BridgeError,
-    };
-    let mut chat = host_notes.clone();
-    if let Some(ins) = instructions {
-        chat.push(serde_json::json!({ "role": "system", "content": ins }));
-    }
-    chat.extend(responses_compaction::compaction_to_chat(&messages));
-    // Run the compressor against a CANDIDATE state AND a candidate-local staging
-    // buffer — the live anti-thrash counters / disabled latch and the session
-    // compaction store are mutated only on commit (below). The live `compaction_store`
-    // is passed so the compressor can STAMP its session scope onto each span and render
-    // the pure `compaction:<cid>` handle; the buffer receives the staged span(s)
-    // instead of the live store, so nothing is committed until accept. A `None` store
-    // passes through as `None` (no buffer), so with no real store the compressor
-    // invents no retrieval handle (correction 1).
-    let mut candidate_state = compress_state.clone();
-    let stage_buffer: CompactionStageBuffer = std::sync::Mutex::new(Vec::new());
-    let request = CompressRequest {
-        messages: &chat,
-        // Real-token cap minus real-token schema overhead → pipeline chars/4
-        // currency (mirrors the Chat path).
-        budget: compaction_budget,
-        max_messages: None,
-        replay_protected_tail_len: context_recovery::protected_tool_tail(&chat),
-        task,
-        hard_budget: true,
-        authoritative: true,
-        focus: None,
-        est: estimation,
-        summary_input_cap_floor_chars,
-        rewrites_history,
-        compaction_store,
-        compaction_stage: compaction_store.map(|_| &stage_buffer),
-    };
-    let compression = if overflow_recovery {
-        context_recovery::compress(request, summarizer, &mut candidate_state, smart_harness).await
-    } else {
-        smart_harness::compress(request, summarizer, &mut candidate_state, smart_harness).await
-    };
-    let outcome = match compression {
-        Ok(outcome) => outcome,
-        Err(error) => return ResponsesCompaction::HarnessFailure(error.to_string()),
-    };
-    // The notice is NOT emitted yet — only a committed compaction surfaces one.
-    if outcome.action == CompressAction::Refused {
-        // Carry the CAUSE across, not just the fact: `CompressorRefused` names a
-        // protected-head size that the append-only guard returns before ever
-        // measuring, and this string is the diagnostic headless callers read.
-        return match outcome.refusal {
-            Some(RefusalReason::AppendOnly) => ResponsesCompaction::AppendOnlyRefused,
-            _ => ResponsesCompaction::Refused,
-        };
-    }
-    if !outcome.fired {
-        return ResponsesCompaction::NotFired;
-    }
-    // Drop the instructions system head we prepended for head protection:
-    // Both the base instructions and owned facts stay in the protected head.
-    let compacted = &outcome.messages;
-    let protected = usize::from(instructions.is_some()) + host_notes.len();
-    let rebuilt_chat = &compacted[protected..];
-    // Reclassify to typed provenance, then rebuild exhaustively (untrusted-derived
-    // → fenced `user`).
-    let rebuilt_msgs = responses_compaction::chat_to_compaction(rebuilt_chat);
-    let with_notes = |mut items: Vec<serde_json::Value>| {
-        let mut result = host_notes.clone();
-        result.append(&mut items);
-        result
-    };
-    let rebuilt_input = with_task(with_notes(responses_compaction::compaction_to_responses(
-        &rebuilt_msgs,
-    )));
-    // #1528 B2 (BHV-BUDGET-004): the provenance fences are added AFTER the
-    // compressor fit its budget, so validate the REBUILT request against the
-    // authoritative budget (the SHARED B1 estimator, same real-token currency
-    // dispatch enforces) BEFORE committing. `pre_bridge` estimates the SAME
-    // messages WITHOUT the fences, attributing any overflow to the framing.
-    if let Some(budget) = actionable_budget {
-        let est_tokens = |items: &[serde_json::Value]| {
-            estimate_responses_request_real_tokens(instructions, items, tools, estimation, cal)
-        };
-        let post_bridge = est_tokens(&rebuilt_input);
-        let pre_bridge = est_tokens(&with_notes(
-            responses_compaction::rebuild_unfenced_for_estimate(&rebuilt_msgs),
-        ));
-        if let Err(exceeded) =
-            responses_compaction::check_post_bridge_budget(budget, pre_bridge, post_bridge)
-        {
-            // REJECT: the staged buffer is dropped WITHOUT commit, so every staged span
-            // is retired unused — nothing is fetchable in the live store, its counts are
-            // unchanged; `*input`, `*compress_state`, and the notice stream are likewise
-            // UNTOUCHED — the candidate is discarded whole.
-            return ResponsesCompaction::OverBudgetAfterFence(exceeded);
-        }
-    }
-    // COMMIT — all FOUR effects, now that the candidate is accepted. Ordered so live
-    // input never references an uncommitted spill: install the staged spill batch
-    // FIRST — and if that batch commit fails (a poisoned buffer or a content-integrity
-    // violation), fail CLOSED, leaving `*input`, `*compress_state`, and the notice
-    // stream UNTOUCHED (BHV-SPILL-007). Then swap in the input that names those spills,
-    // the anti-thrash state, and the notice.
-    if let Some(store) = compaction_store {
-        let staged = match stage_buffer.into_inner() {
-            Ok(s) => s,
-            Err(_) => {
-                return ResponsesCompaction::SpillCommitFailed(
-                    content_spill::SpillError::PoisonedStore,
-                )
-            }
-        };
-        if !staged.is_empty() {
-            if let Err(e) = store.commit_batch(&staged) {
-                return ResponsesCompaction::SpillCommitFailed(e);
-            }
-        }
-    }
-    *input = rebuilt_input;
-    *compress_state = candidate_state;
-    if let Some(notice) = outcome.notice {
-        print_harness_notice(&notice, color);
-    }
-    ResponsesCompaction::Compacted
-}
+// Re-export the compaction orchestration types from the new module
+pub(crate) use responses_compact::{
+    compact_responses_input, refusal_bail_message, CompactionRejection, CompactionStageBuffer,
+    ResponsesCompaction,
+};
 
 /// Hook recovering a hard context-window 400:
 /// `(error, model, today) → parsed full context window`. The loop composes the
@@ -1338,28 +982,35 @@ mod retry_ledger_tests;
 /// `outcome`), so the frame stays consistent.
 macro_rules! no_progress_gate {
     (
-        $runtime:expr, $steer_allowed:expr, $messages:expr, $end_reason:expr,
+        $runtime:expr, $worktree_session:expr, $disposition:expr, $steer_allowed:expr, $messages:expr, $end_reason:expr,
         $solve_obs:expr, $usage:expr, $halluc:expr, $smart:expr, ($workspace:expr, $read:expr, $evidence:expr, $disclosure:expr, $claims:expr, $verification:expr), |$h:ident| $record:expr
     ) => {
-        match $runtime.no_progress_verdict($steer_allowed) {
+        match $runtime.no_progress_verdict($disposition, $steer_allowed, $worktree_session) {
             NoProgress::Continue => {}
             NoProgress::Steer(text) => {
                 $messages.push(serde_json::json!({ "role": "user", "content": text }));
             }
-            NoProgress::Stop => {
-                let notice = finalize_final_text(FinalReply::harness($runtime.no_progress_notice()), $workspace, $read, $evidence, $disclosure, $claims, $verification);
-                if let Some($h) = $smart {
-                    $record;
-                    $h.outcome(crate::TurnEndReason::NoProgress, &notice)?;
-                }
-                if let Some(slot) = &mut $end_reason {
-                    **slot = Some(crate::TurnEndReason::NoProgress);
-                }
-                observability::observe_harness_reply(&mut $solve_obs);
-                return Ok((notice, false, $usage, $halluc));
-            }
+            NoProgress::Stop => no_progress_gate!(@stop
+                crate::TurnEndReason::NoProgress, $runtime.no_progress_notice($disposition),
+                $end_reason, $solve_obs, $usage, $halluc, $smart,
+                ($workspace, $read, $evidence, $disclosure, $claims, $verification), |$h| $record
+            ),
         }
     };
+    (@stop $reason:expr, $notice:expr, $end_reason:expr, $solve_obs:expr, $usage:expr, $halluc:expr,
+        $smart:expr, ($workspace:expr, $read:expr, $evidence:expr, $disclosure:expr, $claims:expr, $verification:expr), |$h:ident| $record:expr
+    ) => {{
+        let notice = finalize_final_text(FinalReply::harness($notice), $workspace, $read, $evidence, $disclosure, $claims, $verification);
+        if let Some($h) = $smart {
+            $record;
+            $h.outcome($reason, &notice)?;
+        }
+        if let Some(slot) = &mut $end_reason {
+            **slot = Some($reason);
+        }
+        observability::observe_harness_reply(&mut $solve_obs);
+        return Ok((notice, false, $usage, $halluc));
+    }};
 }
 
 pub async fn chat_complete(
@@ -1855,14 +1506,17 @@ pub async fn chat_complete_with_prompt_and_artifacts(
             false,
         );
         observed_facts.verbatim = exposure.verbatim_system;
-        observed_facts.planning = output_budget::guidance(
-            output_allowance,
-            step_ledger,
-            &selected_target::root(workspace, worktree_session),
-            &caveats.fs_read,
-            estimation,
-            &exposure,
-        );
+        observed_facts.planning = match selected_target::root(workspace, worktree_session) {
+            Ok(root) => output_budget::guidance(
+                output_allowance,
+                step_ledger,
+                &root,
+                &caveats.fs_read,
+                estimation,
+                &exposure,
+            ),
+            Err(error) => error,
+        };
         semantic_pins::refresh(
             &mut observed_facts,
             smart_harness,
@@ -1941,6 +1595,8 @@ pub async fn chat_complete_with_prompt_and_artifacts(
         if round > 0 {
             no_progress_gate!(
                 workflow_runtime,
+                worktree_session,
+                prompt_disposition,
                 action_nudges,
                 messages,
                 end_reason,
@@ -2933,7 +2589,6 @@ pub async fn chat_complete_with_prompt_and_artifacts(
                 let out = readonly_completion_handoff(
                     &probe_content,
                     &mut end_reason,
-                    more_rounds,
                     workspace,
                     &caveats.fs_read,
                     &capability_evidence,
@@ -3102,32 +2757,11 @@ pub async fn chat_complete_with_prompt_and_artifacts(
                             accumulated_usage = merge_round_usage(accumulated_usage, $usage);
                             continue 'round_loop;
                         }
-                        // Every rescue gate passed on this content: it is
-                        // about to be accepted as the final answer. Record
-                        // WHY — before this, a narration acceptance was
-                        // indistinguishable from a normal completion, even
-                        // under NEWT_DEBUG (2026-07-08 ornith:35b forensics).
-                        //
-                        // #1261: the reason MIRRORS the rescue gate above —
-                        // including its `action_turn` guard. On a turn where
-                        // the rescue can never arm (non-Act disposition forces
-                        // `action_nudges = false`, or the prompt does not
-                        // invite action), prose is this turn's LEGITIMATE
-                        // ending: reporting "rescue budget spent" there blamed
-                        // the model for a harness decision — the budget was
-                        // untouched and no cap value could have changed
-                        // anything (the diagnosed ornith:35b Explain turn).
-                        let accepted_reason = if nudge_classification.is_pending_action()
-                            && action_turn
-                        {
-                            if !workflow_runtime.has_next_round(round, current_tool_round_limit, workflow_grace_rounds) {
-                                crate::TurnEndReason::NarrationFinalRound
-                            } else {
-                                crate::TurnEndReason::NarrationCapExhausted
-                            }
-                        } else {
-                            crate::TurnEndReason::Completed
-                        };
+                        let accepted_reason = accepted_reply_end_reason(
+                            Some(&nudge_classification),
+                            action_turn,
+                            workflow_runtime.has_next_round(round, current_tool_round_limit, workflow_grace_rounds),
+                        );
                         if debug && accepted_reason != crate::TurnEndReason::Completed {
                             print_debug(
                                 &format!(
@@ -3639,16 +3273,16 @@ pub async fn chat_complete_with_prompt_and_artifacts(
                 round_wrote = true;
             }
             record_organic_note_use(name, &note_sink, &mut note_nudge);
+            let workspace_change = std::sync::OnceLock::new();
             // retry technique: snapshot the file's pre-write bytes before the
             // write tool runs, so the post-turn gate can revert exactly newt's writes.
-            let before_change =
-                progress_workspace_state(name, &args, workspace, &caveats.fs_read).await;
             ledger_note_write(write_ledger, name, &args, workspace);
-            let tool_t0 = std::time::Instant::now();
+            let tool_t0 = attribution::ToolTimer::start();
             let execution = std::sync::OnceLock::new();
             let retry_authorized = std::sync::OnceLock::new();
             let routed_to = std::sync::OnceLock::new();
             let governed_pr = std::sync::OnceLock::new();
+            let governed_publication = std::sync::OnceLock::new();
             let report_capture = std::sync::Mutex::new(observed_report::Capture::default());
             let command_directory = std::sync::OnceLock::new();
             let attribution_epoch =
@@ -3752,8 +3386,10 @@ pub async fn chat_complete_with_prompt_and_artifacts(
                         live_tool_output: live_tool_output.clone(),
                         completed_spill_renderer: completed_spill_renderer.clone(),
                         execution: Some(&execution),
+                        workspace_change: Some(&workspace_change),
                         retry_authorized: Some(&retry_authorized),
                         governed_pr: Some(&governed_pr),
+                        governed_publication: Some(&governed_publication),
                         report_capture: Some(&report_capture),
                         command_directory: Some(&command_directory),
                         routed_to: Some(&routed_to),
@@ -3783,13 +3419,9 @@ pub async fn chat_complete_with_prompt_and_artifacts(
             attribution_epoch.finish(&args, ok);
             run_command_denial_observed |= run_command_result_is_denial(name, ok, &result);
             capability_evidence.record(name, ok, execution.get().copied());
-            let after_change = if before_change.is_some() {
-                progress_workspace_state(name, &args, workspace, &caveats.fs_read).await
-            } else {
-                None
-            };
-            round_modified_workspace |=
-                workflow_runtime.record_workspace_change(before_change, after_change);
+            let (before_change, after_change) = workspace_change.get().copied().unzip();
+            let changed = workflow_runtime.record_workspace_change(before_change, after_change);
+            round_modified_workspace |= ok && changed;
             round_progress |= workflow_runtime.record_observation(
                 name,
                 &args,
@@ -3871,6 +3503,17 @@ pub async fn chat_complete_with_prompt_and_artifacts(
                 }),
                 invocation.as_ref(),
             )?;
+            if let Some((reason, notice)) =
+                repeat_calls.record_publication(&args, governed_publication.into_inner())
+            {
+                dismiss_completed_spill(&completed_spill_renderer);
+                no_progress_gate!(@stop
+                    reason, notice,
+                    end_reason, solve_obs, accumulated_usage, hallucination_count, smart_harness,
+                    (workspace, &caveats.fs_read, &capability_evidence, disclosure, &turn_claims, &verification),
+                    |harness| harness.record_messages(&messages)?
+                );
+            }
         }
         for message in tool_warnings {
             smart_harness::push_tool_message(
@@ -4109,15 +3752,69 @@ impl ReadScope<'_> {
     }
 }
 
+/// Turn-local evidence from a governed broker, not tool-result text.
+#[derive(PartialEq, Eq)]
+pub(crate) struct PublicationRefusal {
+    id: content_addressable::ContentId,
+    operation: &'static str,
+    reason: &'static str,
+    end: crate::TurnEndReason,
+}
+
+#[cfg(feature = "confine")]
+impl PublicationRefusal {
+    fn new(
+        operation: &'static str,
+        target: impl serde::Serialize,
+        reason: &'static str,
+        end: crate::TurnEndReason,
+    ) -> Option<Self> {
+        let bytes =
+            content_addressable::canonical::to_canonical_dagcbor(&(operation, target, reason))
+                .ok()?;
+        Some(Self {
+            id: content_addressable::ContentId::from_canonical_bytes(&bytes),
+            operation,
+            reason,
+            end,
+        })
+    }
+}
+
 #[derive(Default)]
 struct RepeatCallGuard {
     /// `(name + canonical args)` → the prior outcome that should steer an exact repeat.
     repeat_memos: std::collections::HashMap<String, RepeatMemo>,
     /// `name` → how many times it has failed this run (any args).
     fails_by_tool: std::collections::HashMap<String, usize>,
+    publication_refusal: Option<PublicationRefusal>,
 }
 
 impl RepeatCallGuard {
+    fn record_publication(
+        &mut self,
+        args: &serde_json::Value,
+        publication: Option<Option<PublicationRefusal>>,
+    ) -> Option<(crate::TurnEndReason, String)> {
+        let refusal = publication?;
+        // Exact arguments cannot prove that the publication pins the same revision.
+        self.repeat_memos.remove(&Self::key("run_command", args));
+        let previous = std::mem::replace(&mut self.publication_refusal, refusal);
+        let current = self.publication_refusal.as_ref()?;
+        // Like the exact-call guard, intervene on the second occurrence. Other
+        // tools do not reset this evidence; a different publication outcome does.
+        (previous.as_ref() == Some(current)).then(|| {
+            (
+                current.end,
+                format!(
+                "Stopped: governed `{}` was refused twice for the same target and revision: {}. \
+                 Resolve the refusal before retrying.",
+                current.operation, current.reason,
+            ),
+            )
+        })
+    }
+
     fn permit_authorized_retry(
         &mut self,
         name: &str,
@@ -4423,7 +4120,7 @@ impl RepeatCallGuard {
 }
 
 #[derive(Debug, Clone, Copy)]
-enum ProgressSnapshot {
+pub(crate) enum ProgressSnapshot {
     File(content_addressable::ContentId),
     Tree(content_addressable::ContentId),
 }
@@ -4436,6 +4133,7 @@ async fn progress_workspace_state(
     args: &serde_json::Value,
     workspace: &str,
     fs_read: &newt_policy::caveats::Scope<String>,
+    worktree_session: Option<&crate::worktree_adoption::WorktreeSession>,
 ) -> Option<ProgressSnapshot> {
     if !matches!(
         name,
@@ -4444,7 +4142,7 @@ async fn progress_workspace_state(
     {
         return None;
     }
-    let root = std::path::PathBuf::from(workspace);
+    let root = selected_target::root(workspace, worktree_session).ok()?;
     let target = matches!(name, "write_file" | "edit_file" | "delete_file")
         .then(|| args.get("path").and_then(serde_json::Value::as_str))
         .flatten()
@@ -4515,6 +4213,11 @@ struct WorkflowRuntimeState {
     /// `consecutive_read_only_rounds` on purpose: that counter RESETS whenever its
     /// nudge fires, so it cannot measure a whole stall.
     rounds_without_change: usize,
+    /// Counts every completed round, including early continues, but fresh
+    /// evidence and action-forcing nudges cannot reset this longer ceiling.
+    rounds_without_action_progress: usize,
+    /// A workspace change, task adoption, or newly verified check in the completed round.
+    round_action_progressed: bool,
     /// The one steer for this stall has been sent.
     no_progress_steered: bool,
     /// Fresh evidence, an observed workspace change, or a newly verified check
@@ -4588,12 +4291,14 @@ impl WorkflowRuntimeState {
                 args.remove("trim");
                 args.remove("echo_dropped");
             }
-            return content_addressable::canonical::to_canonical_dagcbor(&call)
+            let fresh = content_addressable::canonical::to_canonical_dagcbor(&call)
                 .ok()
                 .is_some_and(|bytes| {
                     self.verified_checks
                         .insert(content_addressable::ContentId::from_canonical_bytes(&bytes))
                 });
+            self.round_action_progressed |= fresh;
+            return fresh;
         }
         // Passing non-gate build phases do not prove new work. The tool's
         // recorded route, never a text/keyword guess, identifies these.
@@ -4609,15 +4314,28 @@ impl WorkflowRuntimeState {
                 "update_plan" | "state_set" | "state_clear" | "render_report"
             )
             || tools::is_context_remaining_call(name)
-            || (!ok && workflow_error_fingerprint(result).is_none())
         {
             return false;
         }
-        let error = (!ok).then(|| workflow_error_fingerprint(result)).flatten();
-        self.observed_results
-            .insert(content_addressable::RawContentId::from_content(
-                error.as_deref().unwrap_or(result).as_bytes(),
-            ))
+        let raw = content_addressable::RawContentId::from_content(result.as_bytes());
+        let diagnostic = (!ok || result.contains("error"))
+            .then(|| workflow_error_fingerprint(result))
+            .flatten()
+            .map(|error| content_addressable::RawContentId::from_content(error.as_bytes()));
+        if ok {
+            // Reading a previously observed diagnostic is not new evidence.
+            return !diagnostic.is_some_and(|id| self.observed_results.contains(&id))
+                && self.observed_results.insert(raw);
+        }
+        let fresh = diagnostic.is_some_and(|id| self.observed_results.insert(id));
+        self.observed_results.insert(raw);
+        if matches!(name, "run_command" | "lifecycle" | "build_exec") {
+            // A fresh failure can help diagnose the problem, but only the
+            // short brake treats that as evidence, not the round allowance.
+            self.round_progressed |= fresh;
+            return false;
+        }
+        fresh
     }
 
     /// Operator steering was delivered this round. A human steer is new
@@ -4626,14 +4344,29 @@ impl WorkflowRuntimeState {
     /// the very next statement would throw the operator's words away unread.
     fn note_operator_steering(&mut self) {
         self.round_progressed = true;
+        self.round_action_progressed = true;
     }
 
     /// U4b: called at the start of every round after the first. First it counts
     /// the round that just completed (idle unless it progressed), then decides.
-    /// Applies to read-only loops too; `0` disables that half of the brake.
+    /// The short brake applies to read-only loops too; the evidence-only
+    /// ceiling applies only to Act. `0` disables each threshold.
     /// The STOP is a cost bound and always applies; the STEER is advice, so the
     /// caller passes `steer_allowed = action_nudges`.
-    fn no_progress_verdict(&mut self, steer_allowed: bool) -> NoProgress {
+    fn no_progress_verdict(
+        &mut self,
+        disposition: PromptDisposition,
+        steer_allowed: bool,
+        worktree_session: Option<&crate::worktree_adoption::WorktreeSession>,
+    ) -> NoProgress {
+        self.round_action_progressed |= worktree_session
+            .is_some_and(crate::worktree_adoption::WorktreeSession::take_adoption_progress);
+        if std::mem::take(&mut self.round_action_progressed) {
+            self.rounds_without_action_progress = 0;
+        } else {
+            self.rounds_without_action_progress =
+                self.rounds_without_action_progress.saturating_add(1);
+        }
         if std::mem::take(&mut self.round_progressed) {
             self.rounds_without_change = 0;
             self.no_progress_steered = false;
@@ -4641,7 +4374,9 @@ impl WorkflowRuntimeState {
             self.rounds_without_change = self.rounds_without_change.saturating_add(1);
         }
         let (n, cfg) = (self.rounds_without_change, self.no_progress);
-        if cfg.stop_after > 0 && n >= cfg.stop_after {
+        if (cfg.stop_after > 0 && n >= cfg.stop_after)
+            || self.evidence_only_ceiling_reached(disposition)
+        {
             return NoProgress::Stop;
         }
         if steer_allowed && cfg.steer_after > 0 && n >= cfg.steer_after && !self.no_progress_steered
@@ -4656,16 +4391,33 @@ impl WorkflowRuntimeState {
         NoProgress::Continue
     }
 
+    fn evidence_only_ceiling_reached(&self, disposition: PromptDisposition) -> bool {
+        disposition == PromptDisposition::Act
+            && self.no_progress.evidence_only_stop_after > 0
+            && self.rounds_without_action_progress >= self.no_progress.evidence_only_stop_after
+    }
+
     /// The harness-written reply when the brake ends the turn.
-    fn no_progress_notice(&self) -> String {
+    fn no_progress_notice(&self, disposition: PromptDisposition) -> String {
+        let (rounds, missing) = if self.evidence_only_ceiling_reached(disposition) {
+            (
+                self.rounds_without_action_progress,
+                "workspace change or newly verified check",
+            )
+        } else {
+            (
+                self.rounds_without_change,
+                "new evidence, workspace change, or newly verified check",
+            )
+        };
         format!(
-            "Stopped: {} consecutive rounds produced no new evidence, workspace change, or \
-             newly verified check. Work done so far is left in the workspace.",
-            self.rounds_without_change
+            "Stopped: {rounds} consecutive rounds produced no {missing}. \
+             Work done so far is left in the workspace."
         )
     }
 
     fn record_round_outcome(&mut self, round_wrote: bool, round_progress: bool) {
+        self.round_action_progressed |= round_wrote;
         // Only concrete progress renews the round allowance. The gate also
         // counts rounds which continue before reaching this hook.
         if round_wrote || round_progress {
@@ -5370,6 +5122,23 @@ fn looks_like_intent_to_act(content: &str) -> bool {
     crate::NudgeClassifier::builtin().is_pending_action(content)
 }
 
+/// Recording an unfinished reply does not authorize another inference. #1261's
+/// action-pressure guard still owns rescue eligibility; #3256 records narration
+/// even when that guard prevents a rescue. `None` denotes an empty reply.
+fn accepted_reply_end_reason(
+    classification: Option<&crate::classifiers::NudgeClassification>,
+    action_rescue: bool,
+    more_rounds: bool,
+) -> crate::TurnEndReason {
+    match classification {
+        None => crate::TurnEndReason::Empty,
+        Some(c) if !c.is_pending_action() => crate::TurnEndReason::Completed,
+        Some(_) if !action_rescue => crate::TurnEndReason::NarrationUnrescued,
+        Some(_) if !more_rounds => crate::TurnEndReason::NarrationFinalRound,
+        Some(_) => crate::TurnEndReason::NarrationCapExhausted,
+    }
+}
+
 /// Completing an evidence question is independent of permission to mutate.
 /// Reuse the classifier's bare-evidence-promise refinement. Findings, blockers,
 /// and future plans can themselves be the requested read-only deliverable.
@@ -5421,7 +5190,6 @@ fn retry_readonly_completion(
 fn readonly_completion_handoff(
     content: &str,
     end_reason: &mut Option<&mut Option<crate::TurnEndReason>>,
-    more_rounds: bool,
     workspace: &str,
     read_scope: &crate::Scope<String>,
     capability_evidence: &capability_check::Evidence,
@@ -5430,11 +5198,7 @@ fn readonly_completion_handoff(
     verification: &self_verify::VerificationLedger,
 ) -> String {
     if let Some(slot) = end_reason {
-        **slot = Some(if more_rounds {
-            crate::TurnEndReason::NarrationCapExhausted
-        } else {
-            crate::TurnEndReason::NarrationFinalRound
-        });
+        **slot = Some(crate::TurnEndReason::NarrationUnrescued);
     }
     finalize_final_text(
         FinalReply::from(content.to_owned()).with_notice(
@@ -7212,18 +6976,21 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
             false,
         );
         observed_facts.verbatim = exposure.verbatim_system;
-        observed_facts.planning = output_budget::guidance(
-            Some(generation_bounds::output_cap(
-                generation_policy.output_allowance,
-                None,
-                0,
-            )?),
-            step_ledger,
-            &selected_target::root(workspace, worktree_session),
-            &caveats.fs_read,
-            estimation,
-            &exposure,
-        );
+        observed_facts.planning = match selected_target::root(workspace, worktree_session) {
+            Ok(root) => output_budget::guidance(
+                Some(generation_bounds::output_cap(
+                    generation_policy.output_allowance,
+                    None,
+                    0,
+                )?),
+                step_ledger,
+                &root,
+                &caveats.fs_read,
+                estimation,
+                &exposure,
+            ),
+            Err(error) => error,
+        };
         semantic_pins::refresh(
             &mut observed_facts,
             smart_harness,
@@ -7296,6 +7063,8 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
         if round > 0 {
             no_progress_gate!(
                 workflow_runtime,
+                worktree_session,
+                prompt_disposition,
                 action_nudges,
                 messages,
                 end_reason,
@@ -8373,7 +8142,6 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                 let out = readonly_completion_handoff(
                     &content,
                     &mut end_reason,
-                    more_rounds,
                     workspace,
                     &caveats.fs_read,
                     &capability_evidence,
@@ -8635,30 +8403,15 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                     round_est_raw,
                 );
             }
-            // Acceptance forensics (mirrors the Ollama macro): record WHY
-            // this no-tool reply ends the turn. #1261: includes the gate's
-            // `action_turn` guard — where the rescue can never arm (non-Act
-            // turn / non-action-inviting prompt), prose is the legitimate
-            // ending, never a "budget spent" anomaly.
-            let accepted_reason = if content.is_empty() {
-                crate::TurnEndReason::Empty
-            } else if nudge_classification
-                .as_ref()
-                .is_some_and(|c| c.is_pending_action())
-                && action_turn
-            {
-                if !workflow_runtime.has_next_round(
+            let accepted_reason = accepted_reply_end_reason(
+                nudge_classification.as_ref(),
+                action_turn,
+                workflow_runtime.has_next_round(
                     round,
                     current_tool_round_limit,
                     workflow_grace_rounds,
-                ) {
-                    crate::TurnEndReason::NarrationFinalRound
-                } else {
-                    crate::TurnEndReason::NarrationCapExhausted
-                }
-            } else {
-                crate::TurnEndReason::Completed
-            };
+                ),
+            );
             let accepted_reason = verification_stop.unwrap_or(accepted_reason);
             if debug && accepted_reason != crate::TurnEndReason::Completed {
                 print_debug(
@@ -8946,16 +8699,16 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                 .map(|batch| batch.start(call_index, disclosure))
                 .transpose()?;
             record_organic_note_use(name, &note_sink, &mut note_nudge);
+            let workspace_change = std::sync::OnceLock::new();
             // retry technique: snapshot the file's pre-write bytes before the
             // write tool runs, so the post-turn gate can revert exactly newt's writes.
-            let before_change =
-                progress_workspace_state(name, &args, workspace, &caveats.fs_read).await;
             ledger_note_write(write_ledger, name, &args, workspace);
-            let tool_t0 = std::time::Instant::now();
+            let tool_t0 = attribution::ToolTimer::start();
             let execution = std::sync::OnceLock::new();
             let retry_authorized = std::sync::OnceLock::new();
             let routed_to = std::sync::OnceLock::new();
             let governed_pr = std::sync::OnceLock::new();
+            let governed_publication = std::sync::OnceLock::new();
             let report_capture = std::sync::Mutex::new(observed_report::Capture::default());
             let command_directory = std::sync::OnceLock::new();
             let attribution_epoch =
@@ -9047,8 +8800,10 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                         live_tool_output: live_tool_output.clone(),
                         completed_spill_renderer: completed_spill_renderer.clone(),
                         execution: Some(&execution),
+                        workspace_change: Some(&workspace_change),
                         retry_authorized: Some(&retry_authorized),
                         governed_pr: Some(&governed_pr),
+                        governed_publication: Some(&governed_publication),
                         report_capture: Some(&report_capture),
                         command_directory: Some(&command_directory),
                         routed_to: Some(&routed_to),
@@ -9086,13 +8841,9 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
             attribution_epoch.finish(&args, ok);
             run_command_denial_observed |= run_command_result_is_denial(name, ok, &result);
             capability_evidence.record(name, ok, execution.get().copied());
-            let after_change = if before_change.is_some() {
-                progress_workspace_state(name, &args, workspace, &caveats.fs_read).await
-            } else {
-                None
-            };
-            round_modified_workspace |=
-                workflow_runtime.record_workspace_change(before_change, after_change);
+            let (before_change, after_change) = workspace_change.get().copied().unzip();
+            let changed = workflow_runtime.record_workspace_change(before_change, after_change);
+            round_modified_workspace |= ok && changed;
             round_progress |= workflow_runtime.record_observation(
                 name,
                 &args,
@@ -9173,6 +8924,17 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                 }),
                 invocation.as_ref(),
             )?;
+            if let Some((reason, notice)) =
+                repeat_calls.record_publication(&args, governed_publication.into_inner())
+            {
+                dismiss_completed_spill(&completed_spill_renderer);
+                no_progress_gate!(@stop
+                    reason, notice,
+                    end_reason, solve_obs, accumulated_usage, hallucination_count, smart_harness,
+                    (workspace, &caveats.fs_read, &capability_evidence, disclosure, &turn_claims, &verification),
+                    |harness| harness.record_messages(&messages)?
+                );
+            }
         }
         for message in tool_warnings {
             smart_harness::push_tool_message(
@@ -10143,14 +9905,17 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
             false,
         );
         observed_facts.verbatim = exposure.verbatim_system;
-        observed_facts.planning = output_budget::guidance(
-            Some(max_tokens),
-            step_ledger,
-            &selected_target::root(workspace, worktree_session),
-            &caveats.fs_read,
-            estimation,
-            &exposure,
-        );
+        observed_facts.planning = match selected_target::root(workspace, worktree_session) {
+            Ok(root) => output_budget::guidance(
+                Some(max_tokens),
+                step_ledger,
+                &root,
+                &caveats.fs_read,
+                estimation,
+                &exposure,
+            ),
+            Err(error) => error,
+        };
         semantic_pins::refresh(
             &mut observed_facts,
             smart_harness,
@@ -10220,6 +9985,8 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
         if round > 0 {
             no_progress_gate!(
                 workflow_runtime,
+                worktree_session,
+                prompt_disposition,
                 action_nudges,
                 messages,
                 end_reason,
@@ -11263,7 +11030,6 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                 let out = readonly_completion_handoff(
                     &content,
                     &mut end_reason,
-                    more_rounds,
                     workspace,
                     &caveats.fs_read,
                     &capability_evidence,
@@ -11512,26 +11278,15 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                     round_est_raw,
                 );
             }
-            // Acceptance forensics — mirrors the OpenAI path.
-            let accepted_reason = if content.is_empty() {
-                crate::TurnEndReason::Empty
-            } else if nudge_classification
-                .as_ref()
-                .is_some_and(|c| c.is_pending_action())
-                && action_turn
-            {
-                if !workflow_runtime.has_next_round(
+            let accepted_reason = accepted_reply_end_reason(
+                nudge_classification.as_ref(),
+                action_turn,
+                workflow_runtime.has_next_round(
                     round,
                     current_tool_round_limit,
                     workflow_grace_rounds,
-                ) {
-                    crate::TurnEndReason::NarrationFinalRound
-                } else {
-                    crate::TurnEndReason::NarrationCapExhausted
-                }
-            } else {
-                crate::TurnEndReason::Completed
-            };
+                ),
+            );
             let accepted_reason = verification_stop.unwrap_or(accepted_reason);
             if debug && accepted_reason != crate::TurnEndReason::Completed {
                 print_debug(
@@ -11790,16 +11545,16 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                 .map(|batch| batch.start(call_index, disclosure))
                 .transpose()?;
             record_organic_note_use(name, &note_sink, &mut note_nudge);
+            let workspace_change = std::sync::OnceLock::new();
             // retry technique: snapshot the file's pre-write bytes before the
             // write tool runs (mirrors the OpenAI path).
-            let before_change =
-                progress_workspace_state(name, &args, workspace, &caveats.fs_read).await;
             ledger_note_write(write_ledger, name, &args, workspace);
-            let tool_t0 = std::time::Instant::now();
+            let tool_t0 = attribution::ToolTimer::start();
             let execution = std::sync::OnceLock::new();
             let retry_authorized = std::sync::OnceLock::new();
             let routed_to = std::sync::OnceLock::new();
             let governed_pr = std::sync::OnceLock::new();
+            let governed_publication = std::sync::OnceLock::new();
             let report_capture = std::sync::Mutex::new(observed_report::Capture::default());
             let command_directory = std::sync::OnceLock::new();
             let attribution_epoch =
@@ -11885,8 +11640,10 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                         live_tool_output: live_tool_output.clone(),
                         completed_spill_renderer: completed_spill_renderer.clone(),
                         execution: Some(&execution),
+                        workspace_change: Some(&workspace_change),
                         retry_authorized: Some(&retry_authorized),
                         governed_pr: Some(&governed_pr),
+                        governed_publication: Some(&governed_publication),
                         report_capture: Some(&report_capture),
                         command_directory: Some(&command_directory),
                         routed_to: Some(&routed_to),
@@ -11921,13 +11678,9 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
             attribution_epoch.finish(&args, ok);
             run_command_denial_observed |= run_command_result_is_denial(name, ok, &result);
             capability_evidence.record(name, ok, execution.get().copied());
-            let after_change = if before_change.is_some() {
-                progress_workspace_state(name, &args, workspace, &caveats.fs_read).await
-            } else {
-                None
-            };
-            round_modified_workspace |=
-                workflow_runtime.record_workspace_change(before_change, after_change);
+            let (before_change, after_change) = workspace_change.get().copied().unzip();
+            let changed = workflow_runtime.record_workspace_change(before_change, after_change);
+            round_modified_workspace |= ok && changed;
             round_progress |= workflow_runtime.record_observation(
                 name,
                 &args,
@@ -12011,6 +11764,17 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                 }),
                 invocation.as_ref(),
             )?;
+            if let Some((reason, notice)) =
+                repeat_calls.record_publication(&args, governed_publication.into_inner())
+            {
+                dismiss_completed_spill(&completed_spill_renderer);
+                no_progress_gate!(@stop
+                    reason, notice,
+                    end_reason, solve_obs, accumulated_usage, hallucination_count, smart_harness,
+                    (workspace, &caveats.fs_read, &capability_evidence, disclosure, &turn_claims, &verification),
+                    |harness| harness.record_messages(&messages)?
+                );
+            }
         }
         for message in tool_warnings {
             smart_harness::push_tool_message(
@@ -12841,18 +12605,21 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
             true,
         );
         observed_facts.verbatim = exposure.verbatim_system;
-        observed_facts.planning = output_budget::guidance(
-            Some(generation_bounds::output_cap(
-                generation_policy.output_allowance,
-                None,
-                0,
-            )?),
-            step_ledger,
-            &selected_target::root(workspace, worktree_session),
-            &caveats.fs_read,
-            estimation,
-            &exposure,
-        );
+        observed_facts.planning = match selected_target::root(workspace, worktree_session) {
+            Ok(root) => output_budget::guidance(
+                Some(generation_bounds::output_cap(
+                    generation_policy.output_allowance,
+                    None,
+                    0,
+                )?),
+                step_ledger,
+                &root,
+                &caveats.fs_read,
+                estimation,
+                &exposure,
+            ),
+            Err(error) => error,
+        };
         semantic_pins::refresh(
             &mut observed_facts,
             smart_harness,
@@ -12911,6 +12678,8 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
         if round > 0 {
             no_progress_gate!(
                 workflow_runtime,
+                worktree_session,
+                prompt_disposition,
                 action_nudges,
                 input,
                 end_reason,
@@ -13523,7 +13292,6 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
                 let out = readonly_completion_handoff(
                     &text,
                     &mut end_reason,
-                    more_rounds,
                     workspace,
                     &caveats.fs_read,
                     &capability_evidence,
@@ -13565,6 +13333,17 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
             }
             // The decoder guarantees affirmative output here (text or calls); with
             // no calls, `text` is non-empty — return it as the turn's answer.
+            if let Some(slot) = &mut end_reason {
+                **slot = Some(accepted_reply_end_reason(
+                    Some(&nudge_classifier.classify(&text)),
+                    false, // Responses has no action rescue.
+                    workflow_runtime.has_next_round(
+                        round,
+                        current_tool_round_limit,
+                        workflow_grace_rounds,
+                    ),
+                ));
+            }
             // #1964: this normal (non-cap) finish gets the same claim check
             // + disclosure gate as a cap-exit summary.
             let text = finalize_final_text(
@@ -13766,14 +13545,14 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
                 .map(|batch| batch.start(call_index, disclosure))
                 .transpose()?;
             record_organic_note_use(name, &note_sink, &mut note_nudge);
-            let before_change =
-                progress_workspace_state(name, &args, workspace, &caveats.fs_read).await;
+            let workspace_change = std::sync::OnceLock::new();
             ledger_note_write(write_ledger, name, &args, workspace);
-            let tool_t0 = std::time::Instant::now();
+            let tool_t0 = attribution::ToolTimer::start();
             let execution = std::sync::OnceLock::new();
             let retry_authorized = std::sync::OnceLock::new();
             let routed_to = std::sync::OnceLock::new();
             let governed_pr = std::sync::OnceLock::new();
+            let governed_publication = std::sync::OnceLock::new();
             let report_capture = std::sync::Mutex::new(observed_report::Capture::default());
             let command_directory = std::sync::OnceLock::new();
             let attribution_epoch =
@@ -13879,8 +13658,10 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
                         live_tool_output: live_tool_output.clone(),
                         completed_spill_renderer: completed_spill_renderer.clone(),
                         execution: Some(&execution),
+                        workspace_change: Some(&workspace_change),
                         retry_authorized: Some(&retry_authorized),
                         governed_pr: Some(&governed_pr),
+                        governed_publication: Some(&governed_publication),
                         report_capture: Some(&report_capture),
                         command_directory: Some(&command_directory),
                         routed_to: Some(&routed_to),
@@ -13913,13 +13694,9 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
             // (mirrors Ollama path).
             let ok = tools::tool_ok(&result, execution.get().copied());
             round_succeeded |= ok;
-            let after_change = if before_change.is_some() {
-                progress_workspace_state(name, &args, workspace, &caveats.fs_read).await
-            } else {
-                None
-            };
-            round_modified_workspace |=
-                workflow_runtime.record_workspace_change(before_change, after_change);
+            let (before_change, after_change) = workspace_change.get().copied().unzip();
+            let changed = workflow_runtime.record_workspace_change(before_change, after_change);
+            round_modified_workspace |= ok && changed;
             round_progress |= workflow_runtime.record_observation(
                 name,
                 &args,
@@ -14002,6 +13779,17 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
                 }),
                 invocation.as_ref(),
             )?;
+            if let Some((reason, notice)) =
+                repeat_calls.record_publication(&args, governed_publication.into_inner())
+            {
+                dismiss_completed_spill(&completed_spill_renderer);
+                no_progress_gate!(@stop
+                    reason, notice,
+                    end_reason, solve_obs, accumulated_usage, hallucination_count, smart_harness,
+                    (workspace, &caveats.fs_read, &capability_evidence, disclosure, &turn_claims, &verification),
+                    |harness| harness.record_responses_messages(instructions.as_deref(), &input)?
+                );
+            }
         }
         for message in tool_warnings {
             smart_harness::push_tool_message(

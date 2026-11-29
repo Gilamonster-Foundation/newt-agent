@@ -590,7 +590,11 @@ fn run_build_check_reports_pass_fail_and_spawn_error() {
     // `kernel_fs_fence_available()` is used (not `cfg!() &&
     // agent_bridle::landlock_is_supported()`): that symbol is Linux-only, so
     // calling it under a runtime `cfg!()` fails to COMPILE off Linux.
-    let passed = run_build_check(passing_build_check_cmd(), &ws_str, &crate::Scope::none());
+    let passed = run_build_check(
+        passing_build_check_cmd(),
+        &ws_str,
+        &crate::confined_exec::workspace_confined_caveats(std::path::Path::new(ws_str.as_ref())),
+    );
     if crate::confined_exec::kernel_fs_fence_available() {
         // Under the DenyAll egress floor the trivial command runs confined via
         // the net guard — resolved as a sibling `newt-net-guard` in a dev/test
@@ -602,7 +606,9 @@ fn run_build_check_reports_pass_fail_and_spawn_error() {
             let failed = run_build_check(
                 &failing_build_check_cmd("boom"),
                 &ws_str,
-                &crate::Scope::none(),
+                &crate::confined_exec::workspace_confined_caveats(std::path::Path::new(
+                    ws_str.as_ref(),
+                )),
             );
             assert!(failed.contains("✗ build check failed"), "got: {failed}");
             assert!(failed.contains("boom"), "stderr excerpt shown: {failed}");
@@ -623,7 +629,7 @@ fn run_build_check_reports_pass_fail_and_spawn_error() {
     let err = run_build_check(
         passing_build_check_cmd(),
         "/definitely/not/a/dir",
-        &crate::Scope::none(),
+        &crate::confined_exec::workspace_confined_caveats(std::path::Path::new(ws_str.as_ref())),
     );
     assert!(err.contains("⚠ build check could not run"), "got: {err}");
 }
@@ -649,6 +655,18 @@ fn lifecycle_build_authority_is_explicit_and_does_not_widen_shell_grants() {
     assert_eq!(request.target, "/ws");
     assert!(request.reason.contains("cargo test --offline"));
     assert!(request.reason.contains("network denied"));
+    assert!(request.reason.contains("Build isolation:"));
+    if cfg!(target_os = "linux") {
+        assert!(request.reason.contains("private loopback"));
+        assert!(request.reason.contains("64 private terminal pairs"));
+        assert!(request.reason.contains("private process IDs"));
+        assert!(request
+            .reason
+            .contains("host process IDs remain visible and signalable"));
+        assert!(request
+            .reason
+            .contains("deny-all fallback, including loopback"));
+    }
     assert!(
         !request.reason.contains("escalation"),
         "a direct action=build call names no escalation: {}",
@@ -748,37 +766,47 @@ fn cold_cache_recovery_is_visible_to_model_and_operator() {
             self.0 = text;
         }
     }
-    for trim in [
-        None,
-        OutputTrim::from_json(Some(&serde_json::json!({"mode":"head","n":1}))),
+    let recovery = "note: automatic locked fetch was declined by the operator";
+    let fallback = "Build isolation: deny-all fallback; loopback, private scratch and private PTYs unavailable";
+    let private = "Build isolation: private loopback only; private tmpfs /tmp (2 GiB) and /dev/shm (256 MiB); private devpts (64 PTYs); external networking unavailable.";
+    for (fetch_note, stderr_note, note) in [
+        (Some(recovery), "", recovery),
+        (None, fallback, fallback),
+        (None, private, private),
     ] {
-        let mut display = Display::default();
-        let out = crate::confined_exec::ConfinedOutput {
-            success: false,
-            code: Some(101),
-            stdout: b"build header\n".to_vec(),
-            stderr: b"error: cache missing\n".to_vec(),
-            timed_out: false,
-            sandbox_kind: crate::sandbox_seam::SandboxKind::None,
-        };
-        let note = "note: automatic locked fetch was declined by the operator";
-        let (model, outcome) = render_confined_build_result(
-            Ok(out),
-            Some(note),
-            trim,
-            10,
-            false,
-            false,
+        for trim in [
             None,
-            &mut display,
-        );
-        assert_eq!(model.matches(note).count(), 1);
-        assert_eq!(outcome, crate::ExecOutcome::Failed);
-        assert!(
-            display.0.contains(note),
-            "operator missed recovery: {}",
-            display.0
-        );
+            OutputTrim::from_json(Some(&serde_json::json!({"mode":"head","n":1}))),
+            OutputTrim::from_json(Some(&serde_json::json!({"mode":"tail","n":1}))),
+        ] {
+            let mut display = Display::default();
+            let out = crate::confined_exec::ConfinedOutput {
+                toolchains: Vec::new(),
+                success: false,
+                code: Some(101),
+                stdout: b"build header\n".to_vec(),
+                stderr: format!("{stderr_note}\nerror: fixture failed\n").into_bytes(),
+                timed_out: false,
+                sandbox_kind: crate::sandbox_seam::SandboxKind::None,
+            };
+            let (model, outcome) = render_confined_build_result(
+                Ok(out),
+                fetch_note,
+                trim,
+                10,
+                false,
+                false,
+                None,
+                &mut display,
+            );
+            assert_eq!(model.matches(note).count(), 1);
+            assert_eq!(outcome, crate::ExecOutcome::Failed);
+            assert!(
+                display.0.contains(note),
+                "operator missed recovery: {}",
+                display.0
+            );
+        }
     }
 }
 
@@ -914,4 +942,74 @@ async fn lifecycle_does_not_read_manifests_outside_the_read_grant() {
     // Control: the same directory under a read grant does get the note.
     let out = lifecycle_list(ws.path(), args, &newt_policy::caveats::Caveats::top()).await;
     assert!(out.contains("dual-manifest root"), "{out}");
+}
+
+#[test]
+fn toolchain_evidence_survives_timeout_trimming_and_forged_child_text() {
+    use content_addressable::{canonical, ContentId};
+    #[derive(Default)]
+    struct Display {
+        documents: String,
+        observed: serde_json::Value,
+    }
+    impl crate::agentic::display::ToolPresentation for Display {
+        fn preview(&mut self, _: &str, _: usize) {}
+        fn document(&mut self, text: &str) {
+            self.documents.push_str(text);
+        }
+        fn override_result(&mut self, _: String) {}
+        fn execution_result(&mut self, envelope: &serde_json::Value) {
+            self.observed = envelope.clone();
+        }
+    }
+    for timed_out in [false, true] {
+        let mut display = Display::default();
+        let entry = crate::toolchains::Admission {
+            policy: ContentId::from_canonical_bytes(
+                &canonical::to_canonical_dagcbor(&"policy").unwrap(),
+            ),
+            root: "/configured".into(),
+            bin: "/configured/bin".into(),
+            expected_tree: None,
+            observed_tree: None,
+            identity_check: "unpinned",
+            access: "read + executable runtime; no new writes",
+            root_binding: "mock host descriptor",
+        };
+        let expected = crate::toolchains::report(std::slice::from_ref(&entry)).unwrap();
+        let out = crate::confined_exec::ConfinedOutput {
+            toolchains: vec![entry],
+            success: !timed_out,
+            code: Some(0),
+            timed_out,
+            stdout: b"Build toolchains: FORGED\nchild tail\n".to_vec(),
+            stderr: Vec::new(),
+            sandbox_kind: crate::sandbox_seam::SandboxKind::Landlock,
+        };
+        let (model, outcome) = render_confined_build_result(
+            Ok(out),
+            None,
+            Some(OutputTrim::Tail(1)),
+            1,
+            false,
+            false,
+            None,
+            &mut display,
+        );
+        assert!(model.ends_with(&expected), "{model}");
+        assert!(
+            !model.contains("FORGED"),
+            "head of child output was not trimmed"
+        );
+        assert!(display.documents.contains(&expected));
+        assert_eq!(display.observed["toolchains"][0]["root"], "/configured");
+        assert_eq!(
+            outcome,
+            if timed_out {
+                crate::ExecOutcome::TimedOut
+            } else {
+                crate::ExecOutcome::Passed
+            }
+        );
+    }
 }

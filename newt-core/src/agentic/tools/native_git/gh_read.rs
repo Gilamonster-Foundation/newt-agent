@@ -1,10 +1,33 @@
 //! Host-side gh reads. Shares PR-create's source-bound parser, gate, trusted
 //! executables and private staging directory; never executes model shell text.
+use super::super::git_words::{gh_verb, is_pr_create_verb};
 use super::{
-    ensure_net_granted, inspect_shell, is_gh, literal, Caveats, CaveatsExt, GovernedCommand, Path,
+    ensure_net_granted, inspect_shell, is_gh, Caveats, CaveatsExt, GovernedCommand, Path,
     PermissionGate, ShellInspection,
 };
 use crate::git_staging as staging;
+
+pub(in crate::agentic::tools) const UNAVAILABLE: &str = "refused: this gh verb is not available to this session; use standalone `gh pr create` with the task worktree as cwd, `gh pr checks <n>` and `gh pr view <n>` to inspect a PR, or `gh pr merge <n>` to request a governed squash merge of this session's PR.";
+
+/// Known gh calls with no governed route, including calls delegated to a
+/// shell child. This is routing guidance, not a new confinement boundary.
+pub(in crate::agentic::tools) fn has_unsupported_gh(inspection: &ShellInspection) -> bool {
+    inspection.commands.iter().any(|command| {
+        (command.program.as_deref().is_some_and(is_gh)
+            && !gh_verb(&command.argv).is_some_and(|(kind, verb)| {
+                is_pr_create_verb(&kind, &verb) || read_verb(&kind, &verb)
+            }))
+            || command
+                .descendant_execs
+                .iter()
+                .any(|child| is_gh(&child.program))
+    }) || inspection.constructs.iter().any(|construct| {
+        construct
+            .inspection
+            .as_deref()
+            .is_some_and(has_unsupported_gh)
+    })
+}
 
 pub(in crate::agentic::tools) struct ReadOutcome {
     pub stdout: String,
@@ -24,12 +47,7 @@ pub(in crate::agentic::tools) fn recognizes(source: &str) -> bool {
     fn contains(inspection: &ShellInspection) -> bool {
         inspection.commands.iter().any(|command| {
             command.program.as_deref().is_some_and(is_gh)
-                && command
-                    .argv
-                    .get(1)
-                    .and_then(|a| literal(a))
-                    .zip(command.argv.get(2).and_then(|a| literal(a)))
-                    .is_some_and(|(kind, verb)| read_verb(&kind, &verb))
+                && gh_verb(&command.argv).is_some_and(|(kind, verb)| read_verb(&kind, &verb))
         }) || inspection
             .constructs
             .iter()
@@ -248,6 +266,13 @@ pub(in crate::agentic::tools) fn execute(
     }
 }
 
+/// Name the failed preparation step; the cause stays out of model-visible
+/// text (it can quote a path or operator configuration).
+#[cfg(unix)]
+fn step<T, E>(name: &str, result: Result<T, E>) -> Result<T, String> {
+    result.map_err(|_| format!("host gh read unavailable: {name} failed"))
+}
+
 #[cfg(unix)]
 fn run_staged_read(
     argv: &[String],
@@ -256,52 +281,47 @@ fn run_staged_read(
     caveats: &Caveats,
 ) -> Result<ReadOutcome, String> {
     use std::os::unix::fs::PermissionsExt;
-    let prepare = || -> Result<_, staging::Refusal> {
-        staging::preflight_availability(caveats).map_err(|e| e.to_string())?;
-        let tools =
-            staging::TrustedTools::authenticate(staging::TrustContext::bind(&caveats.fs_write)?)?;
+    let prepare = || -> Result<_, String> {
+        step(
+            "availability preflight",
+            staging::preflight_availability(caveats),
+        )?;
+        let ctx = step(
+            "write-root binding",
+            staging::TrustContext::bind(&caveats.fs_write),
+        )?;
+        let tools = step(
+            "trusted executable authentication",
+            staging::TrustedTools::authenticate(ctx),
+        )?;
         // A short owner-only parent keeps the socket below macOS's 104-byte limit.
         // StagingRepo still authenticates it against the bound model-write roots.
-        let short = tempfile::Builder::new()
-            .prefix("ngh-")
-            .permissions(std::fs::Permissions::from_mode(0o700))
-            .tempdir_in("/tmp")
-            .map_err(|e| e.to_string())?;
-        let staging = staging::StagingRepo::create(&short.path().join("s"), tools.ctx())?;
-        let mut child = tools.gh(argv)?;
+        let short = step(
+            "staging parent",
+            tempfile::Builder::new()
+                .prefix("ngh-")
+                .permissions(std::fs::Permissions::from_mode(0o700))
+                .tempdir_in("/tmp"),
+        )?;
+        let staging = step(
+            "staging directory",
+            staging::StagingRepo::create(&short.path().join("s"), tools.ctx()),
+        )?;
+        let mut child = step("trusted gh", tools.gh(argv))?;
         pin_environment(&mut child, staging.path(), host);
-        if let Some(dir) = staging::trusted_gh_config_dir(tools.ctx())? {
-            let held = staging::HeldRoots::bind(&caveats.fs_read)?;
-            let file = dir.join("hosts.yml");
-            if file.exists() {
-                staging::trust_check(&file, tools.ctx())?;
-                let text = held
-                    .read_to_string(&dir, Path::new("hosts.yml"))?
-                    .unwrap_or_default();
-                let config: serde_yaml::Value = serde_yaml::from_str(&text)
-                    .map_err(|_| "invalid gh credentials".to_string())?;
-                // Copy only the selected host's token, never configuration/aliases.
-                if let Some(token) = config
-                    .get(host)
-                    .and_then(|h| h.get("oauth_token"))
-                    .and_then(serde_yaml::Value::as_str)
-                {
-                    child.env(
-                        if cloud_host(host) {
-                            "GH_TOKEN"
-                        } else {
-                            "GH_ENTERPRISE_TOKEN"
-                        },
-                        token,
-                    );
-                }
-            }
+        if let Some(token) = step("credential read", host_token(&tools, host))? {
+            child.env(
+                if cloud_host(host) {
+                    "GH_TOKEN"
+                } else {
+                    "GH_ENTERPRISE_TOKEN"
+                },
+                token,
+            );
         }
         Ok((short, staging, child))
     };
-    let (_short, staging, mut child) = prepare().map_err(|_| {
-        "host gh read unavailable; check executable trust and read grants".to_string()
-    })?;
+    let (_short, staging, mut child) = prepare()?;
     super::gh_http::with_approved_http(staging.path(), approved, || {
         let output = child
             .output()
@@ -311,6 +331,36 @@ fn run_staged_read(
             code: output.status.code(),
         })
     })
+}
+
+/// The selected host's token from gh's `hosts.yml`, read under HOST authority:
+/// the file is trust-checked, then opened beneath a handle on its own
+/// directory alone. The session's `fs_read` is neither consulted nor widened,
+/// so the model's file tools never gain access to the credential. Only the
+/// selected host's token is returned, never configuration or aliases.
+#[cfg(unix)]
+fn host_token(tools: &staging::TrustedTools, host: &str) -> Result<Option<String>, String> {
+    let Some(dir) = staging::trusted_gh_config_dir(tools.ctx()).map_err(|e| e.to_string())? else {
+        return Ok(None);
+    };
+    let file = dir.join("hosts.yml");
+    if !file.exists() {
+        return Ok(None);
+    }
+    staging::trust_check(&file, tools.ctx()).map_err(|e| e.to_string())?;
+    let held = staging::HeldRoots::bind(&crate::Scope::only([dir.to_string_lossy().into_owned()]))
+        .map_err(|e| e.to_string())?;
+    let text = held
+        .read_to_string(&dir, Path::new("hosts.yml"))
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
+    let config: serde_yaml::Value =
+        serde_yaml::from_str(&text).map_err(|_| "invalid gh credentials".to_string())?;
+    Ok(config
+        .get(host)
+        .and_then(|h| h.get("oauth_token"))
+        .and_then(serde_yaml::Value::as_str)
+        .map(str::to_owned))
 }
 
 #[cfg(not(unix))]
@@ -359,6 +409,17 @@ fn pin_environment(child: &mut std::process::Command, dir: &Path, host: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// #3395: one sentence for every failure hid which step failed.
+    #[cfg(unix)]
+    #[test]
+    fn preparation_refusal_names_the_step_without_the_cause() {
+        let refusal = step::<(), _>("credential read", Err("/home/u/.config/gh: token abc"));
+        assert_eq!(
+            refusal.unwrap_err(),
+            "host gh read unavailable: credential read failed"
+        );
+    }
+
     #[test]
     fn gh_read_child_pinning_overrides_ambient_selectors_and_credentials() {
         // Command construction is pure: this executable is never resolved or run.

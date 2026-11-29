@@ -1,4 +1,219 @@
 use super::*;
+use crate::agentic::tools::git_fixture::read_caveats;
+
+/// #3274: verified adoption at the evidence-only ceiling earns one reset.
+/// Inject the existing policy fixture; no filesystem or subprocess is needed.
+#[test]
+fn adoption_progress_resets_evidence_only_ceiling_once() {
+    use crate::agentic::{NoProgress, WorkflowRuntimeState};
+
+    for (bypass, detached) in [(false, false), (false, true), (true, false)] {
+        let session = crate::worktree_adoption::WorktreeSession::default();
+        let mut policy =
+            crate::worktree_adoption::tests::policy_fixture("original".into(), "task".into());
+        if detached {
+            policy.task_branch = None;
+        }
+        let mut state = WorkflowRuntimeState::default();
+        for round in 1..=47 {
+            state.record_round_outcome(false, true);
+            assert!(
+                matches!(
+                    state.no_progress_verdict(PromptDisposition::Act, false, Some(&session)),
+                    NoProgress::Continue
+                ),
+                "round {round}"
+            );
+        }
+        assert_eq!(state.rounds_without_action_progress, 47);
+        record_verified_creation(&session, policy.clone(), bypass);
+        state.record_round_outcome(false, true);
+        assert!(
+            matches!(
+                state.no_progress_verdict(PromptDisposition::Act, false, Some(&session)),
+                NoProgress::Continue
+            ),
+            "adoption must reset the ceiling: bypass={bypass}, detached={detached}"
+        );
+        assert_eq!(state.rounds_without_action_progress, 0);
+
+        for round in 1..=48 {
+            // A redundant receipt or branch hint cannot keep renewing progress.
+            record_verified_creation(&session, policy.clone(), bypass);
+            if !detached {
+                session.record_task_worktree(&policy.worktree, &format!("renamed-{round}"));
+            }
+            state.record_round_outcome(false, true);
+            let verdict = state.no_progress_verdict(PromptDisposition::Act, false, Some(&session));
+            assert_eq!(matches!(verdict, NoProgress::Stop), round == 48);
+            assert_eq!(state.rounds_without_action_progress, round);
+        }
+    }
+}
+
+/// #3274: failed/refused creation and success-looking text carry no adoption.
+#[test]
+fn adoption_progress_requires_session_transition() {
+    use crate::agentic::{NoProgress, WorkflowRuntimeState};
+
+    for outcome in [
+        None,
+        Some(crate::ExecOutcome::Denied),
+        Some(crate::ExecOutcome::Failed),
+    ] {
+        let session = crate::worktree_adoption::WorktreeSession::default();
+        let args = serde_json::json!({"command":"git worktree add -b task task"});
+        nudge::record_unarmed_creation(&session, &args, ".", outcome.as_ref());
+        let mut state = WorkflowRuntimeState {
+            rounds_without_action_progress: 47,
+            ..Default::default()
+        };
+        let progress = state.record_observation(
+            "run_command",
+            &args,
+            "Adopted task worktree: task",
+            true,
+            outcome,
+            None,
+        );
+        state.record_round_outcome(false, progress);
+        assert!(matches!(
+            state.no_progress_verdict(PromptDisposition::Act, false, Some(&session)),
+            NoProgress::Stop
+        ));
+        assert_eq!(state.rounds_without_action_progress, 48);
+    }
+}
+
+/// #3274: a lift discards pending progress; a new adoption leaves the short
+/// brake intact, and its consumed signal cannot be replayed in another turn.
+#[test]
+fn adoption_progress_lifecycle_preserves_short_brake() {
+    use crate::agentic::{NoProgress, WorkflowRuntimeState};
+
+    let session = crate::worktree_adoption::WorktreeSession::default();
+    session.record_task_worktree(Path::new("task"), "task");
+    session.lift();
+    assert!(!session.take_adoption_progress());
+
+    let mut state = WorkflowRuntimeState::default();
+    state.rounds_without_change = state.no_progress.stop_after - 1;
+    session.record_task_worktree(Path::new("task"), "task");
+    assert!(matches!(
+        state.no_progress_verdict(PromptDisposition::Act, false, Some(&session)),
+        NoProgress::Stop
+    ));
+    assert_eq!(state.rounds_without_action_progress, 0);
+    assert_eq!(state.rounds_without_change, state.no_progress.stop_after);
+
+    let mut next_turn = WorkflowRuntimeState {
+        rounds_without_action_progress: 47,
+        ..Default::default()
+    };
+    assert!(matches!(
+        next_turn.no_progress_verdict(PromptDisposition::Act, false, Some(&session)),
+        NoProgress::Stop
+    ));
+}
+
+/// #3290: ground the mocked 71-round replay in successful native edits with
+/// base read/write caveats confined to the original checkout.
+#[cfg(unix)]
+#[tokio::test]
+async fn projected_task_progress_edit() {
+    projected_task_progress("edit_file").await;
+}
+
+/// #3290: ground the same replay's tree snapshots in real confined sed writes.
+#[cfg(all(target_os = "linux", feature = "confine"))]
+#[tokio::test]
+async fn projected_task_progress_shell() {
+    projected_task_progress("run_command").await;
+}
+
+#[cfg(unix)]
+async fn projected_task_progress(name: &str) {
+    use crate::agentic::tools::disable_ocap_tests::{env_lock, EnvVar};
+    let _lock = env_lock().await;
+    let _ocap = EnvVar::set("NEWT_DISABLE_OCAP", "0");
+    let _engine = EnvVar::set("NEWT_SHELL_ENGINE", "brush");
+    let (temp, policy, _) = crate::worktree_adoption::tests::fixture(false);
+    let original = policy.worktree.parent().unwrap().join("main");
+    let task = policy.worktree.clone();
+    let mut candidate = Creation::before(&original, &task, &read_caveats(&[temp.path()])).unwrap();
+    candidate.prepare(&read_caveats(&[temp.path()])).unwrap();
+    crate::worktree_adoption::tests::link(&policy);
+    let session = crate::worktree_adoption::WorktreeSession::default();
+    record_verified_creation(&session, candidate.verify().unwrap(), false);
+    let base = Caveats {
+        fs_read: crate::Scope::only([original.to_string_lossy().into_owned()]),
+        fs_write: crate::Scope::only([original.to_string_lossy().into_owned()]),
+        ..Caveats::top()
+    };
+    std::fs::write(task.join("probe.txt"), "before\n").unwrap();
+    let mut changes = Vec::new();
+    for (old, new) in [
+        ("before", "first"),
+        ("first", "second"),
+        ("second", "second"),
+    ] {
+        let args = if name == "edit_file" {
+            serde_json::json!({"path":"probe.txt", "old_string":old, "new_string":new})
+        } else {
+            serde_json::json!({"command":format!("sed -i 's/{old}/{new}/' probe.txt")})
+        };
+        let workspace_change = std::sync::OnceLock::new();
+        let outcome = std::sync::OnceLock::new();
+        let result = execute(
+            &mut Notices::default(),
+            name,
+            &args,
+            original.to_str().unwrap(),
+            false,
+            20,
+            &base,
+            &mut crate::agentic::NoMcp,
+            ToolCollaborators {
+                worktree_session: Some(&session),
+                execution: Some(&outcome),
+                workspace_change: Some(&workspace_change),
+                ..Default::default()
+            },
+            false,
+            PromptDisposition::Act,
+        )
+        .await;
+        assert!(
+            crate::agentic::tools::tool_ok(&result, outcome.get().copied()),
+            "{result}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(task.join("probe.txt")).unwrap(),
+            format!("{new}\n")
+        );
+        for scope in [&base.fs_read, &base.fs_write] {
+            assert!(!newt_policy::caveats::permits_path(
+                scope,
+                task.to_str().unwrap()
+            ));
+        }
+        let (before, after) = workspace_change.get().copied().unzip();
+        assert!(
+            before.is_some() && after.is_some(),
+            "{name}: missing snapshots"
+        );
+        if old == new {
+            assert!(
+                !crate::agentic::WorkflowRuntimeState::default()
+                    .record_workspace_change(before, after),
+                "a no-op is not progress"
+            );
+        } else {
+            changes.push((before, after));
+        }
+    }
+    crate::agentic::repeat_call_guard_tests::projected_task_progress_replay(&changes);
+}
 
 struct Approve {
     asked: bool,
@@ -66,6 +281,7 @@ impl ToolPresentation for Notices {
 /// #2763 also grounds bypass admission for standalone and compound creations,
 /// including destinations the confined verifier rejects. #2766 checks that the
 /// actual dispatch records task location for post-compaction/captured state.
+/// #3274 grounds the mocked adoption-progress reset in actual Git creation.
 /// Selected explicitly by ci.yml's Linux `test` job (ambient worktree proof).
 #[cfg(unix)]
 #[tokio::test]
@@ -143,6 +359,8 @@ async fn adoption_2750_full_access_creation_then_task_command() {
             Some(&crate::ExecOutcome::Passed),
             "call {index}: {text}"
         );
+        assert_eq!(session.take_adoption_progress(), matches!(index, 0 | 3));
+        assert!(!session.take_adoption_progress());
         if index == 0 {
             // #2766: this scheduled real-dispatch proof must exercise recording,
             // not merely seed session state before testing compaction.
@@ -448,6 +666,7 @@ fn assert_task_handoff(
 
 /// #2771: native dispatch regression for relative file operands after confined
 /// creation. Grounds path routing in real files while retaining adoption fences.
+/// #3278: grounds the mocked progress replay in an actual task-worktree write.
 #[cfg(unix)]
 #[tokio::test]
 async fn relative_task_root_confined() {
@@ -455,6 +674,7 @@ async fn relative_task_root_confined() {
 }
 
 /// #2771: recorded ambient worktrees must also become the file-tool base.
+/// #3278: grounds the mocked progress replay for file and shell writes.
 #[tokio::test]
 async fn relative_task_root_ambient() {
     relative_task_root(true).await;
@@ -480,7 +700,8 @@ async fn relative_task_root(bypass: bool) {
             original.to_string_lossy().into_owned(),
             task.to_string_lossy().into_owned(),
         ]),
-        ..Caveats::top()
+        // Recorded task roots use the canonical (verbatim on Windows) spelling.
+        ..read_caveats(&[temp.path(), &temp.path().canonicalize().unwrap()])
     };
     struct Quiet;
     impl ToolPresentation for Quiet {
@@ -525,13 +746,52 @@ async fn relative_task_root(bypass: bool) {
     assert_eq!(session.snapshot().is_none(), bypass);
     let out = call("read_file", read()).await;
     assert!(out.contains("task marker"), "{out}");
-    let out = call(
+    let args = serde_json::json!({"path":"created.txt","content":"new task file\n"});
+    let before = crate::agentic::progress_workspace_state(
         "write_file",
-        serde_json::json!({"path":"created.txt","content":"new task file\n"}),
+        &args,
+        original.to_str().unwrap(),
+        &authority.fs_read,
+        Some(&session),
     )
     .await;
+    let out = call("write_file", args.clone()).await;
+    assert!(crate::agentic::tools::tool_ok(&out, None), "{out}");
     assert!(task.join("created.txt").is_file(), "{out}");
     assert!(!original.join("created.txt").exists());
+    let after = crate::agentic::progress_workspace_state(
+        "write_file",
+        &args,
+        original.to_str().unwrap(),
+        &authority.fs_read,
+        Some(&session),
+    )
+    .await;
+    if bypass {
+        let args = serde_json::json!({"command":"echo changed > shell.txt"});
+        let before = crate::agentic::progress_workspace_state(
+            "run_command",
+            &args,
+            original.to_str().unwrap(),
+            &authority.fs_read,
+            Some(&session),
+        )
+        .await;
+        let out = call("run_command", args.clone()).await;
+        assert!(crate::agentic::tools::tool_ok(&out, None), "{out}");
+        assert!(task.join("shell.txt").is_file(), "{out}");
+        assert!(!original.join("shell.txt").exists());
+        let after = crate::agentic::progress_workspace_state(
+            "run_command",
+            &args,
+            original.to_str().unwrap(),
+            &authority.fs_read,
+            Some(&session),
+        )
+        .await;
+        crate::agentic::repeat_call_guard_tests::task_worktree_progress_replay(before, after);
+    }
+    crate::agentic::repeat_call_guard_tests::task_worktree_progress_replay(before, after);
     let out = call("edit_file", serde_json::json!({"path":"probe.txt","old_string":"task marker","new_string":"edited task"})).await;
     assert_eq!(
         std::fs::read_to_string(task.join("probe.txt")).unwrap(),

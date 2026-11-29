@@ -9,7 +9,7 @@ use super::super::display::ToolPresentation;
 use super::super::smart_harness::SmartHarness;
 use super::shell;
 #[cfg(feature = "confine")]
-use super::{PermissionDecision, PermissionGate, PermissionRequest};
+use super::{PermissionGate, PermissionRequest};
 #[cfg(feature = "confine")]
 use crate::confined_exec::build_tool_request;
 use crate::ExecOutcome;
@@ -172,13 +172,18 @@ pub(super) async fn execute(
 
     // The existing argv request supplies the authority, environment, and
     // scratch policy. Its argv is not executed: Brush evaluates source once.
-    let request = build_tool_request(
+    let request = match build_tool_request(
         &root,
         &cwd,
         program,
         std::iter::empty::<String>(),
         &caveats.net,
-    );
+    )
+    .with_operator_toolchains(&caveats.fs_write)
+    {
+        Ok(request) => request,
+        Err(error) => return (error.to_string(), ExecOutcome::Denied),
+    };
     let build = request.caveats();
     if let Some(harness) = harness {
         if let Err(error) = harness.validate_tool_authority(build, &root) {
@@ -197,50 +202,29 @@ pub(super) async fn execute(
             ExecOutcome::Denied,
         );
     }
-    if !build.leq(caveats) {
-        let permission =
-            super::lifecycle_build_request(&root.to_string_lossy(), source, build, None);
-        let allowed = gate.as_deref_mut().is_some_and(|gate| {
-            matches!(gate.ask_with_caveats(build, &[permission]), PermissionDecision::Allow(allowed) if build.leq(&allowed))
-        });
-        if !allowed {
-            return (
-                "capability denied: command requires explicit confined build authority; no command ran".into(),
-                ExecOutcome::Denied,
-            );
-        }
+    if !super::build_authorized(&root, source, build, caveats, gate, None) {
+        return (
+            "capability denied: command requires explicit confined build authority; no command ran"
+                .into(),
+            ExecOutcome::Denied,
+        );
     }
 
-    // Admission precedes even scratch creation, redirections, and pipeline
-    // stages. Transfer a lease to the actual worker owner so cancellation of
-    // this future cannot remove scratch before that worker has been reaped.
-    let scratch: Arc<dyn Send + Sync> = match request.prepare_scratch() {
-        Ok(scratch) => Arc::new(scratch),
-        Err(error) => {
-            return (
-                format!("error: build scratch: {error}"),
-                ExecOutcome::Unavailable,
-            )
-        }
-    };
-    let environment: std::collections::BTreeMap<_, _> =
-        request.env_grants().iter().cloned().collect();
-    let args = serde_json::json!({"cmd": source, "cwd": cwd, "env": environment, "timeout_secs": timeout_secs});
     // Never retry this source after execution: an earlier pipeline stage may
     // already have had an effect, even if a later command was denied.
-    match shell::dispatch_bridled_build_shell(
-        args,
-        build,
+    let (mut text, outcome) = match shell::dispatch_bridled_build_shell(
+        source,
+        &cwd,
+        &request,
         live_output,
-        scratch,
         command_broker,
-        request.build_held_read_roots(),
-        command_budget,
+        shell::command_wall(source, timeout_secs, command_budget),
     )
     .await
     {
         Ok(envelope) => shell::confined_result(
             source,
+            &cwd.to_string_lossy(),
             &envelope,
             build,
             color,
@@ -257,12 +241,56 @@ pub(super) async fn execute(
             command_budget,
         ),
         Err(error) => (format!("error: {error}"), ExecOutcome::Unavailable),
+    };
+    if let Some(note) = crate::toolchains::report(request.toolchains()) {
+        presentation.document(&note);
+        text.push('\n');
+        text.push_str(&note);
     }
+    (text, outcome)
 }
 
 #[cfg(test)]
 mod tests {
     use super::build_program;
+
+    #[test]
+    fn refused_timeout_descendants_grant_no_build_or_broker_projection() {
+        use super::super::governed_command::GovernedCommand;
+        for prefix in [
+            "timeout -f 5",
+            "timeout -p 5",
+            "timeout 5 --",
+            "timeout 5 '-v'",
+            r"timeout 5 \-v",
+            "timeout 5 @(cargo)",
+            "timeout 5 {x}{cargo,}",
+            "timeout 5 a=(b c)",
+            r#"timeout 5 "$PROGRAM""#,
+        ] {
+            let source = format!("{prefix} cargo check");
+            assert!(
+                crate::shell_inspect::inspect_shell(&source).is_err(),
+                "{source}"
+            );
+            assert_eq!(build_program(&source), None, "{source}");
+            assert!(!super::has_build_work(&source), "{source}");
+            assert_eq!(
+                crate::agentic::routing::RouteTable::builtin().classify(
+                    &source,
+                    std::path::Path::new("."),
+                    &crate::Scope::All,
+                ),
+                crate::agentic::routing::RouteDecision::Exec,
+                "{source}",
+            );
+            assert!(GovernedCommand::parse(&source).is_err(), "{source}");
+        }
+        assert_eq!(
+            build_program("timeout -- 5 cargo check").as_deref(),
+            Some("cargo")
+        );
+    }
 
     #[test]
     fn build_selection_uses_executables_not_text_or_pipeline_shapes() {

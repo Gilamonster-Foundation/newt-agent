@@ -1,5 +1,5 @@
 //! #3160: `shell_inspect` is a copy of agent-bridle-tool-shell's inspector, so newt-core
-//! needs no bridle crate to read shell syntax. While bridle is a dependency the two must
+//! needs no confinement backend to read shell syntax. While bridle is a dependency the two must
 //! agree on every input: the same inspection (compared as JSON), the same refusal, the same
 //! literal word. The corpus is every string literal in the inherited tests, plus `extras`:
 //! the boundary inputs and the inputs those tests build at run time.
@@ -206,6 +206,67 @@ const CORPUS: &[&str] = &[
     "warnings",
 ];
 
+const WORDS: &[(&str, Option<&str>)] = &[
+    ("/usr/bin/@(env)", None),
+    ("/usr/bin/@(timeout)", None),
+    ("@(a|b)", None),
+    ("+(x)", None),
+    ("!(x)", None),
+    ("?(x)", None),
+    ("*(x)", None),
+    ("a@(b)", None),
+    ("!()", None),
+    ("{a}{b,c}", None),
+    ("{}{1..2}", None),
+    ("'{a}'{b,c}", None),
+    ("x{a}{,}", None),
+    ("{a}{b,c}{d}", None),
+    ("a=(b c)", None),
+    ("*", None),
+    ("x.*", None),
+    ("[", None),
+    ("{a,b}", None),
+    ("{1..2}", None),
+    ("literal", Some("literal")),
+    ("owner/r", Some("owner/r")),
+    ("done", Some("done")),
+    ("a=~/x", Some("a=~/x")),
+    ("{a}b{c}", Some("{a}b{c}")),
+    ("''", Some("")),
+    ("'two words'", Some("two words")),
+    ("'!(x)'", Some("!(x)")),
+    (r#""@(a|b)""#, Some("@(a|b)")),
+    (r"a\(b", Some("a(b")),
+    (r"@\(a\|b\)", Some("@(a|b)")),
+    ("'a=(b c)'", Some("a=(b c)")),
+    (r"a=\(b\ c\)", Some("a=(b c)")),
+    ("'*.rs'", Some("*.rs")),
+    ("résumé", Some("résumé")),
+];
+
+const REFUSED_TIMEOUTS: &[&str] = &[
+    "timeout 5 - git status",
+    "timeout 5 -- git status",
+    "timeout 5 -v git status",
+    "timeout 5 --foreground git status",
+    "timeout 5 -k git status",
+    "timeout 5 --signal=TERM git status",
+    "timeout 5 --unknown git status",
+    "timeout 5 '-v' git status",
+    r"timeout 5 \-v git status",
+    r"timeout 5 \-- git status",
+    "timeout 5 '--' git status",
+    r#"timeout 5 "--" git status"#,
+    "timeout -f 5 git status",
+    "timeout -p 5 git status",
+    "timeout -fp 5 git status",
+    "timeout -sTERM 5 git status",
+    "timeout -k1 5 git status",
+    "timeout --sig=TERM 5 git status",
+    "timeout --help 5 git status",
+    "timeout --version 5 git status",
+];
+
 fn extras() -> Vec<String> {
     let mut inputs: Vec<String> = ["", " ", "\n", "\0", "é ü $(echo é)"]
         .iter()
@@ -247,6 +308,17 @@ fn extras() -> Vec<String> {
         "f() { echo a; }",
     ] {
         inputs.push(source.to_string());
+    }
+    inputs.extend(REFUSED_TIMEOUTS.iter().map(|s| (*s).to_string()));
+    inputs.push("timeout -- 5 git status".to_string());
+    for (word, _) in WORDS {
+        inputs.extend([
+            (*word).to_string(),
+            format!("timeout 5 {word} status"),
+            format!("printf {word} literal"),
+            format!("find . -exec {word} \\;"),
+            format!("find . -exec word-probe {word} \\;"),
+        ]);
     }
     inputs
 }
@@ -343,5 +415,85 @@ fn every_refusal_arm_has_a_corpus_input() {
             covered,
             "refusal arm for {construct:?} (`{message}`) has no corpus input"
         );
+    }
+}
+
+#[test]
+fn timeout_and_find_descendants_have_explicit_refusal_expectations() {
+    let sources = REFUSED_TIMEOUTS.iter().map(|s| (*s).to_string()).chain(
+        WORDS
+            .iter()
+            .filter(|(_, expected)| expected.is_none())
+            .flat_map(|(word, _)| {
+                [
+                    format!("timeout 5 {word} status"),
+                    format!(r"find . -exec {word} \;"),
+                ]
+            }),
+    );
+    for source in sources {
+        assert!(ours::inspect_shell(&source).is_err(), "newt: {source}");
+        assert!(
+            agent_bridle::inspect_shell(&source).is_err(),
+            "bridle: {source}"
+        );
+    }
+    let source = "timeout -- 5 git status";
+    assert_eq!(
+        ours::inspect_shell(source).unwrap().commands[0].descendant_execs[0].program,
+        "git"
+    );
+    assert_eq!(
+        agent_bridle::inspect_shell(source).unwrap().commands[0].descendant_execs[0].program,
+        "git"
+    );
+}
+
+#[test]
+fn static_word_corpus_has_explicit_runtime_expectations() {
+    for &(word, expected) in WORDS {
+        assert_eq!(
+            ours::literal_shell_word(word).ok().as_deref(),
+            expected,
+            "{word}"
+        );
+        assert_eq!(
+            agent_bridle_tool_shell::literal_shell_word(word)
+                .ok()
+                .as_deref(),
+            expected,
+            "{word}"
+        );
+        let find = format!("find . -exec word-probe {word} \\;");
+        match expected {
+            Some(value) => {
+                assert_eq!(
+                    ours::inspect_shell(&find).unwrap().commands[0].descendant_execs[0].argv[1],
+                    value
+                );
+                assert!(
+                    ours::inspect_shell(&format!("printf {word} literal")).is_ok(),
+                    "{word}"
+                );
+            }
+            None => {
+                assert!(ours::inspect_shell(&find).is_err(), "{word}");
+                assert!(
+                    ours::inspect_shell(&format!("printf {word} literal")).is_err(),
+                    "{word}"
+                );
+                assert!(
+                    ours::inspect_shell(&format!("find . -exec {word} \\;")).is_err(),
+                    "{word}"
+                );
+                assert!(
+                    ours::inspect_shell(word).map_or(true, |inspection| inspection
+                        .commands
+                        .iter()
+                        .all(|command| command.program.is_none())),
+                    "{word}"
+                );
+            }
+        }
     }
 }

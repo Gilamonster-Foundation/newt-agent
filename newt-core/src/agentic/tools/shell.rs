@@ -285,14 +285,17 @@ pub(super) fn command_args_with_default_cwd<'a>(
     workspace: &str,
     default_cwd: Option<&std::path::Path>,
     session: Option<&crate::worktree_adoption::WorktreeSession>,
-) -> Result<std::borrow::Cow<'a, serde_json::Value>, &'static str> {
+) -> Result<std::borrow::Cow<'a, serde_json::Value>, String> {
     let Some(key) = command_cwd_key(name) else {
         return Ok(std::borrow::Cow::Borrowed(args));
     };
     if args.get(key).is_some() || !args.is_object() {
         return Ok(std::borrow::Cow::Borrowed(args));
     }
-    let task_root = session.and_then(|session| session.task_root(std::path::Path::new(workspace)));
+    let task_root = session
+        .map(|session| session.task_root(std::path::Path::new(workspace)))
+        .transpose()?
+        .flatten();
     // Without a task, preserve the existing lifecycle/build defaults.
     let is_shell = name == "run_command"
         || matches!(
@@ -963,6 +966,7 @@ fn b1_run_command_sandbox_policy() -> agent_bridle::SandboxPolicy {
 #[cfg(feature = "confine")]
 fn bridle_registry(
     engine: crate::ShellEngine,
+    (policy, private_scratch): (agent_bridle::SandboxPolicy, Vec<std::path::PathBuf>),
     live: Option<std::sync::Arc<LiveOutputRelay>>,
     wall: std::time::Duration,
     held_read_roots: Vec<agent_bridle::HeldReadRoot>,
@@ -971,12 +975,12 @@ fn bridle_registry(
 ) -> agent_bridle::Registry {
     use std::sync::Arc;
     #[cfg(test)]
-    let _ = &command_broker;
+    let _ = (&command_broker, &private_scratch);
     let shell: Arc<dyn agent_bridle::Tool> = match engine {
         crate::ShellEngine::SafeSubset => {
             // F20: the wall rides on the limits — see `shell_limits`.
             let mut tool = agent_bridle::ShellTool::with_config(shell_limits(wall))
-                .with_sandbox_policy(b1_run_command_sandbox_policy())
+                .with_sandbox_policy(policy.clone())
                 .with_held_read_roots(held_read_roots.clone());
             if let Some(lease) = execution_lease {
                 tool = tool.with_execution_lease(lease);
@@ -989,7 +993,7 @@ fn bridle_registry(
         crate::ShellEngine::Host => {
             let mut tool = agent_bridle::HostShellTool::new()
                 .with_timeout(wall)
-                .sandbox_policy(Arc::new(b1_run_command_sandbox_policy()))
+                .sandbox_policy(Arc::new(policy.clone()))
                 .with_held_read_roots(held_read_roots.clone());
             if let Some(lease) = execution_lease {
                 tool = tool.with_execution_lease(lease);
@@ -1008,7 +1012,7 @@ fn bridle_registry(
             #[cfg(test)]
             let shell = {
                 let mut tool = agent_bridle::ShellTool::with_config(shell_limits(wall))
-                    .with_sandbox_policy(b1_run_command_sandbox_policy())
+                    .with_sandbox_policy(policy.clone())
                     .with_held_read_roots(held_read_roots.clone());
                 if let Some(lease) = execution_lease {
                     tool = tool.with_execution_lease(lease);
@@ -1024,10 +1028,11 @@ fn bridle_registry(
                 // policies. Unsupported targets refuse rather than bypassing its
                 // private transport; startup checks that capability.
                 let mut tool = agent_bridle::BrushShellTool::new()
+                    .with_private_build_scratch(private_scratch)
                     .with_max_output_bytes(shell_limits(wall).max_output_bytes)
                     .expect("shared shell output limit fits Brush protocol bounds")
                     .with_timeout(wall)
-                    .with_sandbox_policy(Arc::new(b1_run_command_sandbox_policy()))
+                    .with_sandbox_policy(Arc::new(policy.clone()))
                     .with_held_read_roots(held_read_roots.clone());
                 if let Some(lease) = execution_lease {
                     tool = tool.with_execution_lease(lease);
@@ -1137,6 +1142,13 @@ pub(super) async fn dispatch_bridled_shell(
     caveats: &newt_policy::caveats::Caveats,
     sink: Option<std::sync::Arc<dyn crate::agentic::LiveToolOutput>>,
 ) -> agent_bridle::ToolResult<serde_json::Value> {
+    let wall = command_wall(
+        args.get("cmd")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default(),
+        args.get("timeout_secs").and_then(serde_json::Value::as_u64),
+        Default::default(),
+    );
     dispatch_bridled_shell_with_floor(
         args,
         caveats,
@@ -1145,49 +1157,80 @@ pub(super) async fn dispatch_bridled_shell(
         None,
         None,
         Vec::new(),
-        Default::default(),
+        wall,
+        None,
     )
     .await
 }
 
 /// A prepared build keeps the native build executor's strength floor while
 /// the same shell engine evaluates the original source and pipelines once.
-#[allow(clippy::too_many_arguments)]
 #[cfg(feature = "confine")]
 pub(super) async fn dispatch_bridled_build_shell(
-    args: serde_json::Value,
-    caveats: &newt_policy::caveats::Caveats,
+    source: &str,
+    cwd: &std::path::Path,
+    request: &crate::confined_exec::ExecRequest,
     sink: Option<std::sync::Arc<dyn crate::agentic::LiveToolOutput>>,
-    execution_lease: std::sync::Arc<dyn Send + Sync>,
     command_broker: Option<std::sync::Arc<dyn agent_bridle_tool_shell::CommandBroker>>,
-    held_read_roots: Vec<agent_bridle::HeldReadRoot>,
-    command_budget: crate::RunCommandBudget,
+    wall: std::time::Duration,
 ) -> agent_bridle::ToolResult<serde_json::Value> {
-    dispatch_bridled_shell_with_floor(
+    // Admission precedes scratch creation. The worker owns the lease through
+    // cancellation so scratch survives until all hook/build descendants exit.
+    request
+        .require_toolchain_admission()
+        .map_err(|e| agent_bridle::ToolError::Other(anyhow::anyhow!("{e}")))?;
+    let scratch = request.prepare_scratch().map_err(|error| {
+        agent_bridle::ToolError::Other(anyhow::anyhow!("build scratch: {error}"))
+    })?;
+    let private_scratch = request.private_build_scratch(&scratch);
+    let spawn_caveats = request.spawn_caveats(&private_scratch);
+    let environment: std::collections::BTreeMap<_, _> =
+        request.env_grants().iter().cloned().collect();
+    let args = serde_json::json!({"cmd": source, "cwd": cwd, "env": environment});
+    let mut envelope = dispatch_bridled_shell_with_floor(
         args,
-        caveats,
+        &spawn_caveats,
         sink,
-        Some(agent_bridle::AxisEnforcement::Kernel),
-        Some(execution_lease),
+        Some(agent_bridle::EnforcementFloor::from_scalar(
+            agent_bridle::AxisEnforcement::Kernel,
+        )),
+        Some(std::sync::Arc::new(scratch)),
         command_broker,
-        held_read_roots,
-        command_budget,
+        request.build_held_read_roots(),
+        wall,
+        Some((
+            crate::confined_exec::sandbox_policy::build_sandbox_policy(&request.caveats().net),
+            private_scratch,
+        )),
     )
-    .await
+    .await?;
+    envelope["toolchains"] =
+        serde_json::to_value(request.toolchains()).map_err(anyhow::Error::from)?;
+    Ok(envelope)
 }
 
 #[allow(clippy::too_many_arguments)]
 #[cfg(feature = "confine")]
-async fn dispatch_bridled_shell_with_floor(
+pub(super) async fn dispatch_bridled_shell_with_floor(
     mut args: serde_json::Value,
     caveats: &newt_policy::caveats::Caveats,
     sink: Option<std::sync::Arc<dyn crate::agentic::LiveToolOutput>>,
-    strength_floor: Option<agent_bridle::AxisEnforcement>,
+    strength_floor: Option<agent_bridle::EnforcementFloor>,
     execution_lease: Option<std::sync::Arc<dyn Send + Sync>>,
     command_broker: Option<std::sync::Arc<dyn agent_bridle_tool_shell::CommandBroker>>,
     held_read_roots: Vec<agent_bridle::HeldReadRoot>,
-    command_budget: crate::RunCommandBudget,
+    wall: std::time::Duration,
+    sandbox_policy: Option<(agent_bridle::SandboxPolicy, Vec<std::path::PathBuf>)>,
 ) -> agent_bridle::ToolResult<serde_json::Value> {
+    if let Some(denied) = descendant_exec_denial(
+        args.get("cmd")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default(),
+        caveats,
+        host_path_lookup,
+    ) {
+        return Ok(denied);
+    }
     #[cfg(test)]
     if let Some(envelope) =
         super::command_probe::with_io(|probe| super::command_probe::Probe::ran(&probe.confined))
@@ -1208,14 +1251,7 @@ async fn dispatch_bridled_shell_with_floor(
     // blanket Kernel floor would refuse every exec-restricted command even on
     // Landlock. The correct fix is a PER-AXIS floor at the bridle boundary
     // (fs/net = Kernel, exec = Interceptor-OK); tracked as an ACTIVE deviation.
-    // #2732: prepared build work retains its build budget; version/help probes
-    // must not lend a following arbitrary command that longer deadline.
     let cmd = args.get("cmd").and_then(serde_json::Value::as_str);
-    let wall = command_wall(
-        cmd.unwrap_or_default(),
-        args.get("timeout_secs").and_then(serde_json::Value::as_u64),
-        command_budget,
-    );
     // dec1-build-grant round 2 (Reviewer FIX-FIRST, PR #2579): the toolchain
     // read roots for a build-tool command are added ONLY to the caveats used
     // for THIS dispatch, never folded back into the session's standing
@@ -1241,8 +1277,13 @@ async fn dispatch_bridled_shell_with_floor(
     ) else {
         unreachable!("bridled dispatch cannot bypass confinement")
     };
+    // A lease also belongs to native Git recovery. Only the explicit build
+    // entry point supplies a build network policy; ordinary shell/Git retain
+    // their existing floor regardless of resource ownership.
+    let policy = sandbox_policy.unwrap_or_else(|| (b1_run_command_sandbox_policy(), Vec::new()));
     let registry = bridle_registry(
         engine,
+        policy,
         live.as_ref().map(LiveOutputSession::relay),
         wall,
         held_read_roots,
@@ -1258,7 +1299,7 @@ async fn dispatch_bridled_shell_with_floor(
     let result = match strength_floor {
         Some(floor) => {
             registry
-                .dispatch_with_strength_floor("shell", args, &grant, floor)
+                .dispatch_with_enforcement_floor("shell", args, &grant, floor)
                 .await
         }
         None => registry.dispatch("shell", args, &grant).await,
@@ -1578,7 +1619,9 @@ pub(super) async fn exec_confined_command_with_broker(
                         spill_store,
                         Some(&mut *presentation),
                     );
-                    if let Some(hint) = super::worktree::creation_failure_hint(cmd, envelope) {
+                    if let Some(hint) =
+                        super::worktree::creation_failure_hint(cmd, envelope, cwd, &caveats.fs_read)
+                    {
                         text.push_str(hint);
                     }
                     text
@@ -1696,6 +1739,12 @@ async fn exec_bridled(
     // retain their existing statically inspected matching behavior below.
     let bound = permission_gate.as_deref_mut().map(|gate| {
         let mut current = gate.apply_command_retry(cmd, cwd, caveats);
+        for program in crate::shell_inspect::known_delegated_programs(cmd) {
+            current = gate.apply_pending_once(DenialKind::Exec, &program, &current);
+            if let Some(target) = host_path_lookup(&program) {
+                current = gate.apply_pending_once(DenialKind::Exec, &target, &current);
+            }
+        }
         let Ok(inspection) = crate::shell_inspect::inspect_shell(cmd) else {
             return current;
         };
@@ -1743,18 +1792,26 @@ async fn exec_bridled(
     // which the confined safe-subset engine refuses.
     let mut dispatch_args = confined_dispatch_args(cmd, cwd, caveats);
     dispatch_args["timeout_secs"] = serde_json::json!(timeout_secs);
-    let result = match dispatch_bridled_shell_with_floor(
-        dispatch_args.clone(),
-        caveats,
-        live_tool_output.clone(),
-        None,
-        execution_lease.clone(),
-        command_broker.clone(),
-        Vec::new(),
-        command_budget,
-    )
-    .await
-    {
+    let preflight = descendant_exec_denial(cmd, caveats, host_path_lookup);
+    let no_command_ran = preflight.is_some();
+    let dispatched = match preflight {
+        Some(denied) => Ok(denied),
+        None => {
+            dispatch_bridled_shell_with_floor(
+                dispatch_args.clone(),
+                caveats,
+                live_tool_output.clone(),
+                None,
+                execution_lease.clone(),
+                command_broker.clone(),
+                Vec::new(),
+                command_wall(cmd, timeout_secs, command_budget),
+                None,
+            )
+            .await
+        }
+    };
+    let result = match dispatched {
         // The confined shell ran. Its envelope carries
         // `{ exit_code, stdout, stderr, timed_out, ... }` plus — when the leash
         // refused a capability — the STRUCTURED denial fields
@@ -1845,7 +1902,10 @@ async fn exec_bridled(
                             // model's own next matching call instead of
                             // spending it on a replay that could duplicate an
                             // effect.
-                            if !requests_are_replay_safe(&requests, cmd) {
+                            // A preflight refusal ran no stage, even in a pipeline.
+                            // Execute once with the widened invocation so an unused
+                            // parent allow-once grant is not lost on a later retry.
+                            if !no_command_ran && !requests_are_replay_safe(&requests, cmd) {
                                 if requests
                                     .iter()
                                     .all(|request| request.kind == DenialKind::Exec)
@@ -1897,7 +1957,8 @@ async fn exec_bridled(
                                 execution_lease.clone(),
                                 command_broker,
                                 Vec::new(),
-                                command_budget,
+                                command_wall(cmd, timeout_secs, command_budget),
+                                None,
                             )
                             .await
                             {
@@ -1917,6 +1978,7 @@ async fn exec_bridled(
                                 }
                                 Ok(env2) => confined_result(
                                     cmd,
+                                    cwd,
                                     &env2,
                                     &widened,
                                     color,
@@ -1951,6 +2013,7 @@ async fn exec_bridled(
             }
             confined_result(
                 cmd,
+                cwd,
                 &envelope,
                 caveats,
                 color,
@@ -2028,6 +2091,7 @@ pub(super) fn envelope_outcome(envelope: &serde_json::Value) -> ExecOutcome {
 #[cfg(any(test, feature = "confine"))]
 pub(super) fn confined_result(
     cmd: &str,
+    cwd: &str,
     envelope: &serde_json::Value,
     caveats: &newt_policy::caveats::Caveats,
     color: bool,
@@ -2074,7 +2138,8 @@ pub(super) fn confined_result(
     // this can be rendered as a named denial.
     let outcome = envelope_outcome(envelope);
     let mut text = render(envelope);
-    if let Some(hint) = super::worktree::creation_failure_hint(cmd, envelope) {
+    if let Some(hint) = super::worktree::creation_failure_hint(cmd, envelope, cwd, &caveats.fs_read)
+    {
         text.push_str(hint);
     }
     if let Some(note) = absent {
@@ -2130,13 +2195,22 @@ pub(super) fn command_wall(
     command_budget: crate::RunCommandBudget,
 ) -> std::time::Duration {
     if super::build_shell::has_build_work(cmd) {
-        requested
-            .filter(|secs| *secs > 0)
-            .map(|secs| std::time::Duration::from_secs(command_budget.seconds(Some(secs))))
-            .unwrap_or(LIFECYCLE_BUILD_TIMEOUT)
+        build_wall(requested, command_budget)
     } else {
         std::time::Duration::from_secs(command_budget.seconds(requested))
     }
+}
+
+/// Prepared build work, including repository hooks, uses the build budget.
+/// Explicit per-call hang guards retain the ordinary bounded override.
+pub(super) fn build_wall(
+    requested: Option<u64>,
+    command_budget: crate::RunCommandBudget,
+) -> std::time::Duration {
+    requested
+        .filter(|secs| *secs > 0)
+        .map(|secs| std::time::Duration::from_secs(command_budget.seconds(Some(secs))))
+        .unwrap_or(LIFECYCLE_BUILD_TIMEOUT)
 }
 
 pub(super) fn dispatch_wall(
@@ -3421,13 +3495,6 @@ pub(super) fn dispatch_caveats_for_git_shell(
     if write.is_empty() {
         return caveats.clone();
     }
-    let mut widened = caveats.clone();
-    widened.fs_write = match &widened.fs_write {
-        newt_policy::caveats::Scope::All => newt_policy::caveats::Scope::All,
-        newt_policy::caveats::Scope::Only(set) => {
-            newt_policy::caveats::Scope::only(set.iter().cloned().chain(write))
-        }
-    };
     // Real git ALWAYS tries to read the system config (`/etc/gitconfig`),
     // regardless of repo/branch — not just on a host that happens to have
     // one. Landlock's base read allowlist does not include it (CI caught
@@ -3437,15 +3504,17 @@ pub(super) fn dispatch_caveats_for_git_shell(
     // silently worked only because it has no such file). One extra,
     // non-secret, well-known system path, granted only on this ONE widened
     // dispatch, same as the write grant above.
-    widened.fs_read = match &widened.fs_read {
-        newt_policy::caveats::Scope::All => newt_policy::caveats::Scope::All,
-        newt_policy::caveats::Scope::Only(set) => newt_policy::caveats::Scope::only(
-            set.iter()
-                .cloned()
-                .chain(std::iter::once("/etc/gitconfig".to_string())),
-        ),
-    };
-    widened
+    // Reuse grant normalization: a main checkout already covers its .git
+    // and objects roots. Emitting them again fails stable-anchor validation.
+    let grants: Vec<_> = write
+        .into_iter()
+        .map(|path| (DenialKind::FsWrite, path))
+        .chain(std::iter::once((
+            DenialKind::FsRead,
+            "/etc/gitconfig".into(),
+        )))
+        .collect();
+    newt_policy::widen_caveats(caveats, &grants)
 }
 
 /// The leading program of `cmd`: `FOO=bar prog ...` - an env assignment is not
@@ -3520,6 +3589,10 @@ fn granted_host_binaries(exec: &newt_policy::caveats::Scope<String>) -> String {
 /// answers "is it installed on this host", which is exactly the question the
 /// confined child cannot answer about itself.
 fn host_path_lookup(prog: &str) -> Option<String> {
+    #[cfg(test)]
+    if let Some(program) = super::command_probe::with_io(|_| prog.to_owned()) {
+        return Some(program);
+    }
     fn executable(p: &std::path::Path) -> bool {
         #[cfg(unix)]
         {
@@ -3540,6 +3613,44 @@ fn host_path_lookup(prog: &str) -> Option<String> {
         .map(|dir| dir.join(prog))
         .find(|cand| executable(cand))
         .map(|p| p.display().to_string())
+}
+
+/// #3276: external dispatchers cannot report their child's kernel exec denial
+/// through Brush. Refuse known missing children before dispatch using the same
+/// envelope as Brush, so the existing prompt/retry and recovery text apply.
+#[cfg(feature = "confine")]
+fn descendant_exec_denial(
+    source: &str,
+    caveats: &newt_policy::caveats::Caveats,
+    resolve: impl Fn(&str) -> Option<String>,
+) -> Option<serde_json::Value> {
+    use newt_policy::caveats::CaveatsExt as _;
+    if matches!(caveats.exec, newt_policy::caveats::Scope::All) {
+        return None;
+    }
+    let mut denials = std::collections::BTreeMap::new();
+    for program in crate::shell_inspect::known_delegated_programs(source) {
+        let target = resolve(&program).unwrap_or_else(|| program.clone());
+        if caveats.permits_exec(&program)
+            || caveats.permits_exec(&target)
+            || std::path::Path::new(&target)
+                .file_name()
+                .and_then(|p| p.to_str())
+                .is_some_and(|name| caveats.permits_exec(name))
+        {
+            continue;
+        }
+        denials.entry(target.clone()).or_insert_with(|| serde_json::json!({
+            "kind": "exec", "target": target,
+            "reason": format!("descendant exec of {program:?} is not within the granted authority; no command ran")
+        }));
+    }
+    (!denials.is_empty()).then(|| {
+        serde_json::json!({
+            "denied": true, "denials": denials.into_values().collect::<Vec<_>>(),
+            "exit_code": 126, "stdout": "", "stderr": ""
+        })
+    })
 }
 
 /// The standard `run_command` success path: return stdout/stderr, or `(exit N)`
@@ -3862,6 +3973,7 @@ mod bridle_registry_tests {
     fn bridle_registry_registers_only_the_shell_tool() {
         let registry = bridle_registry(
             crate::ShellEngine::SafeSubset,
+            (b1_run_command_sandbox_policy(), Vec::new()),
             None,
             std::time::Duration::from_secs(1),
             Vec::new(),
@@ -3876,6 +3988,35 @@ mod bridle_registry_tests {
 mod dispatch_caveats_tests {
     use super::*;
     use newt_policy::caveats::{Caveats, CaveatsExt as _, CountBound, Scope};
+
+    #[cfg(feature = "confine")]
+    #[test]
+    fn descendant_exec_3276_honors_exact_paths_and_deduplicates_denials() {
+        let mut caveats = base("workspace");
+        caveats.exec = Scope::only(["find".into(), "xargs".into(), "/tools/wc".into()]);
+        let source = "find . -exec wc -l {} +; xargs wc -l";
+        assert!(descendant_exec_denial(source, &caveats, |_| Some("/tools/wc".into())).is_none());
+        let denied =
+            descendant_exec_denial(source, &caveats, |_| Some("/other/wc".into())).unwrap();
+        assert_eq!(denied["denials"].as_array().unwrap().len(), 1);
+        assert_eq!(denied["denials"][0]["target"], "/other/wc");
+        caveats.exec = Scope::only(["find".into(), "xargs".into(), "wc".into()]);
+        assert!(descendant_exec_denial(source, &caveats, |_| Some("/other/wc".into())).is_none());
+        assert!(descendant_exec_denial("xargs /tools/wc", &caveats, |_| None).is_none());
+    }
+
+    #[cfg(feature = "confine")]
+    #[test]
+    fn descendant_exec_3276_batches_missing_dispatcher_and_child() {
+        let denied =
+            descendant_exec_denial("xargs wc -l", &base("workspace"), |p| Some(p.into())).unwrap();
+        let targets: Vec<_> = exec_denial_requests(&denied)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.target)
+            .collect();
+        assert_eq!(targets, ["wc", "xargs"]);
+    }
 
     fn base(ws: &str) -> Caveats {
         Caveats {

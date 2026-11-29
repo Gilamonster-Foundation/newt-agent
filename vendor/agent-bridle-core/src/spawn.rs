@@ -41,6 +41,11 @@ use crate::{
     ConfinementMechanism, EnforcementFloor, RuntimeClosure, SandboxKind, SandboxPolicy, Scope,
     ToolContext, ToolError, ToolResult,
 };
+#[cfg(target_os = "linux")]
+mod build_namespace;
+#[cfg(target_os = "linux")]
+pub use build_namespace::{BuildNamespace, BUILD_TEARDOWN_BOUND};
+
 mod worker_image;
 use worker_image::WorkerImage;
 
@@ -52,6 +57,31 @@ use serde::{Deserialize, Serialize};
 // an unused-import warning in the non-test build.
 #[cfg(test)]
 use crate::effective_sandbox_kind;
+
+/// The build-only isolation actually in force around a `PrivateBuild` child.
+///
+/// Harness memory, read from the spawn funnel's shared fallback flag. A child's
+/// diagnostic line says the same thing but is child output, which a build can
+/// imitate; a caller that decides anything on the mode reads this instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuildIsolation {
+    /// Every private mechanism was installed before the program ran.
+    Private,
+    /// Private setup was declined or failed before exec; the child ran under both
+    /// deny-all floors and never entered a namespace.
+    DenyAllFallback,
+}
+
+impl BuildIsolation {
+    #[cfg(any(target_os = "linux", test))]
+    fn from_fallback(fallback: bool) -> Self {
+        if fallback {
+            Self::DenyAllFallback
+        } else {
+            Self::Private
+        }
+    }
+}
 
 /// A spawned child together with the OS sandbox actually in force around it.
 ///
@@ -74,6 +104,12 @@ pub struct ConfinedChild {
     pub fence_id: AdmittedFenceId,
     /// The inspectable body verified at the actual NamedRoot launch boundary.
     pub admitted: Option<AdmittedFenceBody>,
+    /// The effective build isolation; `None` unless the child was spawned
+    /// under `ChildNetworkPolicy::PrivateBuild` on Linux.
+    pub build_isolation: Option<BuildIsolation>,
+    /// Owned private PID namespace handles, absent on fallback.
+    #[cfg(target_os = "linux")]
+    pub build_namespace: Option<BuildNamespace>,
 }
 
 /// A confined child together with **every** fence whose lifetime brackets it.
@@ -99,6 +135,9 @@ pub struct ManagedSpawn {
     /// engaged one. The receiver owns it and **must** finalize it with
     /// [`crate::ProxyHandle::shutdown_and_join`] before publishing a terminal.
     pub proxy: Option<crate::net_proxy::ProxyHandle>,
+    /// Owned build namespace; retain it until execution is quiescent.
+    #[cfg(target_os = "linux")]
+    pub build_namespace: Option<BuildNamespace>,
 }
 
 /// A fixed internal worker together with its take-once parent control channel.
@@ -110,14 +149,39 @@ pub struct ManagedSpawn {
 /// trusted supervisor.
 #[derive(Debug)]
 pub struct SandboxedWorkerChild {
-    /// The spawned worker process.
+    /// The spawned worker process, with socket readers in `stdout` and `stderr`.
     pub child: Child,
     /// The OS-level sandbox actually applied to the worker.
     pub sandbox_kind: SandboxKind,
+    /// The worker's effective build isolation, as on [`ConfinedChild`].
+    pub build_isolation: Option<BuildIsolation>,
+    /// Owned private PID namespace handles, absent on fallback.
+    #[cfg(target_os = "linux")]
+    pub build_namespace: Option<BuildNamespace>,
     control: Option<TrustedWorkerControl>,
 }
 
 impl SandboxedWorkerChild {
+    /// Verify the fixed worker's kernel identity before delegating any endpoint.
+    /// Repeated calls reuse the same take-once hello; no authority is sent here.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn authenticate(&mut self, timeout: Duration) -> ToolResult<u32> {
+        let result = self
+            .control
+            .as_mut()
+            .ok_or_else(|| ToolError::denied("trusted worker request was already sent"))?
+            .authenticate(
+                self.child.id(),
+                timeout,
+                #[cfg(target_os = "linux")]
+                self.build_namespace.as_ref(),
+            );
+        if result.is_err() {
+            self.control.take();
+        }
+        result
+    }
+
     /// Authenticate the fixed worker and send one authority-bearing request.
     ///
     /// Core—not the caller—serializes the effective caveats, strength floor,
@@ -126,6 +190,8 @@ impl SandboxedWorkerChild {
     /// is consumed and closed after this frame, so a launch can authorize at
     /// most one request.
     pub fn send_payload<T: Serialize>(&mut self, payload: &T, timeout: Duration) -> ToolResult<()> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        self.authenticate(timeout)?;
         let mut control = self
             .control
             .take()
@@ -145,6 +211,7 @@ impl SandboxedWorkerChild {
         channel: std::os::unix::net::UnixStream,
         timeout: Duration,
     ) -> ToolResult<()> {
+        self.authenticate(timeout)?;
         let mut control = self
             .control
             .take()
@@ -160,6 +227,10 @@ impl SandboxedWorkerChild {
 #[derive(Debug)]
 struct TrustedWorkerControl {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    hello: Option<(u32, [u8; 32])>,
+    #[cfg(target_os = "linux")]
+    image: (u64, u64),
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     stream: std::os::unix::net::UnixStream,
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     unavailable: (),
@@ -169,6 +240,65 @@ struct TrustedWorkerControl {
 }
 
 impl TrustedWorkerControl {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn authenticate(
+        &mut self,
+        child_pid: u32,
+        timeout: Duration,
+        #[cfg(target_os = "linux")] namespace: Option<&BuildNamespace>,
+    ) -> ToolResult<u32> {
+        if let Some((pid, _)) = self.hello {
+            return Ok(pid);
+        }
+        self.stream.set_read_timeout(Some(timeout))?;
+        self.stream.set_write_timeout(Some(timeout))?;
+        // This fixed non-authority prelude also establishes macOS peer metadata.
+        self.stream.write_all(&TRUSTED_WORKER_BOOTSTRAP)?;
+        self.stream.flush()?;
+        let mut hello = [0; TRUSTED_WORKER_HELLO_LEN];
+        #[cfg(target_os = "linux")]
+        let credentials = receive_worker_hello(&self.stream, &mut hello)?;
+        #[cfg(target_os = "macos")]
+        self.stream.read_exact(&mut hello)?;
+        let (reported_pid, challenge) = decode_trusted_worker_hello(&hello)
+            .map_err(|error| ToolError::denied(format!("invalid worker hello: {error}")))?;
+        #[cfg(target_os = "linux")]
+        let pid = {
+            use std::os::unix::fs::MetadataExt;
+            let payload = namespace.map(live_worker_payload).transpose()?;
+            // Only the kernel-attested coordinate is ever a procfs operand.
+            let status = std::fs::read_to_string(format!("/proc/{}/status", credentials.0))?;
+            let image = std::fs::metadata(format!("/proc/{}/exe", credentials.0))?;
+            let pid = verify_worker_hello(
+                child_pid,
+                payload,
+                reported_pid,
+                credentials,
+                &status,
+                (image.dev(), image.ino()) == self.image,
+                rustix::process::getuid().as_raw(),
+            )?;
+            // A dead/reaped handle must not authenticate a reused numeric PID.
+            if namespace.map(live_worker_payload).transpose()? != payload {
+                return Err(ToolError::denied(
+                    "worker payload changed during authentication",
+                ));
+            }
+            pid
+        };
+        #[cfg(target_os = "macos")]
+        let pid = {
+            if reported_pid != child_pid {
+                return Err(ToolError::denied(format!(
+                    "worker hello PID mismatch: spawned {child_pid}, reported {reported_pid}"
+                )));
+            }
+            child_pid
+        };
+        self.hello = Some((pid, challenge));
+        Ok(pid)
+    }
+
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn send<T: Serialize>(
         &mut self,
@@ -194,24 +324,13 @@ impl TrustedWorkerControl {
             .set_write_timeout(Some(timeout))
             .map_err(ToolError::from)?;
 
-        // Establish kernel peer metadata before the worker snapshots its
-        // parent. On macOS LOCAL_PEERTOKEN is populated only after a write
-        // from that peer; this fixed prelude carries no authority.
-        self.stream
-            .write_all(&TRUSTED_WORKER_BOOTSTRAP)
-            .and_then(|()| self.stream.flush())
-            .map_err(ToolError::from)?;
-        let mut hello = [0_u8; TRUSTED_WORKER_HELLO_LEN];
-        self.stream
-            .read_exact(&mut hello)
-            .map_err(ToolError::from)?;
-        let (reported_pid, challenge) = decode_trusted_worker_hello(&hello)
-            .map_err(|error| ToolError::denied(format!("invalid worker hello: {error}")))?;
-        if reported_pid != child_pid {
-            return Err(ToolError::denied(format!(
-                "worker hello PID mismatch: spawned {child_pid}, reported {reported_pid}"
-            )));
-        }
+        self.authenticate(
+            child_pid,
+            timeout,
+            #[cfg(target_os = "linux")]
+            None,
+        )?;
+        let (_, challenge) = self.hello.expect("authenticated worker hello");
 
         let request = TrustedWorkerRequest {
             version: TRUSTED_WORKER_PROTOCOL_VERSION,
@@ -273,6 +392,155 @@ impl TrustedWorkerControl {
             "trusted worker control channels are unavailable on this platform",
         ))
     }
+}
+
+// Harness-side only: the private worker is a descendant, so its SCM PID is
+// representable as rustix::Pid. Inside-to-ancestor zero credentials are handled
+// by the worker's existing private_control receiver instead.
+#[cfg(target_os = "linux")]
+fn receive_worker_hello(
+    stream: &std::os::unix::net::UnixStream,
+    hello: &mut [u8],
+) -> ToolResult<(u32, u32)> {
+    use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags};
+    use std::mem::MaybeUninit;
+    let mut offset = 0;
+    let mut identity = None;
+    while offset < hello.len() {
+        let mut space =
+            [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(253), ScmCredentials(1))];
+        let mut ancillary = RecvAncillaryBuffer::new(&mut space);
+        let received = rustix::net::recvmsg(
+            stream,
+            &mut [rustix::io::IoSliceMut::new(&mut hello[offset..])],
+            &mut ancillary,
+            RecvFlags::CMSG_CLOEXEC,
+        )
+        .map_err(std::io::Error::from)?;
+        let mut credentials = None;
+        let mut invalid = received.bytes == 0
+            || received
+                .flags
+                .intersects(ReturnFlags::CTRUNC | ReturnFlags::TRUNC);
+        for item in ancillary.drain() {
+            match item {
+                RecvAncillaryMessage::ScmCredentials(peer) => {
+                    invalid |= credentials
+                        .replace((peer.pid.as_raw_pid() as u32, peer.uid.as_raw()))
+                        .is_some();
+                }
+                // Owned ancillary rights are dropped even when the frame refuses.
+                _ => invalid = true,
+            }
+        }
+        if invalid
+            || credentials.is_none()
+            || identity.is_some_and(|previous| Some(previous) != credentials)
+        {
+            return Err(ToolError::denied("invalid worker hello kernel credentials"));
+        }
+        identity = credentials;
+        offset += received.bytes;
+    }
+    identity.ok_or_else(|| ToolError::denied("worker hello carried no kernel credentials"))
+}
+
+#[cfg(target_os = "linux")]
+fn process_field<'a>(status: &'a str, name: &str) -> ToolResult<&'a str> {
+    let mut fields = status.lines().filter_map(|line| line.strip_prefix(name));
+    let field = fields
+        .next()
+        .ok_or_else(|| ToolError::denied("missing worker process identity field"))?;
+    if fields.next().is_some() {
+        return Err(ToolError::denied("duplicate worker process identity field"));
+    }
+    Ok(field.trim())
+}
+
+#[cfg(target_os = "linux")]
+fn pid_namespace_ids(status: &str) -> ToolResult<Vec<u32>> {
+    let ids = process_field(status, "NSpid:")?
+        .split_whitespace()
+        .map(str::parse::<u32>)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| ToolError::denied("invalid worker PID namespace translation"))?;
+    if ids.is_empty() || ids.contains(&0) {
+        return Err(ToolError::denied(
+            "invalid worker PID namespace translation",
+        ));
+    }
+    Ok(ids)
+}
+
+/// Parse the innermost PID from kernel status read in the caller's namespace.
+/// This translates a kernel-attested process; it does not authenticate a report.
+#[cfg(target_os = "linux")]
+pub fn nspid_innermost(status: &str) -> ToolResult<u32> {
+    pid_namespace_ids(status)?
+        .last()
+        .copied()
+        .ok_or_else(|| ToolError::denied("empty PID namespace translation"))
+}
+
+/// Read a live process handle's coordinate from the caller's own procfs.
+/// A non-pidfd, invisible process or reaped handle is refused. Keep the handle
+/// owned and recheck it around process metadata reads to detect intervening reap.
+#[cfg(target_os = "linux")]
+pub fn process_handle_pid(handle: std::os::fd::BorrowedFd<'_>) -> ToolResult<u32> {
+    use std::os::fd::AsRawFd;
+    let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", handle.as_raw_fd()))?;
+    live_pid_from_info(&info)
+}
+
+#[cfg(target_os = "linux")]
+fn live_pid_from_info(info: &str) -> ToolResult<u32> {
+    let pid = process_field(info, "Pid:")?
+        .parse::<u32>()
+        .map_err(|_| ToolError::denied("process handle is no longer live"))?;
+    if pid == 0 {
+        return Err(ToolError::denied("process handle is not visible"));
+    }
+    Ok(pid)
+}
+
+#[cfg(target_os = "linux")]
+fn live_worker_payload(namespace: &BuildNamespace) -> ToolResult<u32> {
+    let pid = process_handle_pid(namespace.payload_handle())?;
+    if pid != namespace.payload_pid {
+        return Err(ToolError::denied(
+            "worker payload handle does not match startup report",
+        ));
+    }
+    Ok(pid)
+}
+
+#[cfg(target_os = "linux")]
+fn verify_worker_hello(
+    child_pid: u32,
+    payload_pid: Option<u32>,
+    reported_pid: u32,
+    credentials: (u32, u32),
+    status: &str,
+    image_matches: bool,
+    own_uid: u32,
+) -> ToolResult<u32> {
+    let ids = pid_namespace_ids(status)?;
+    let parent = process_field(status, "PPid:")?
+        .parse::<u32>()
+        .map_err(|_| ToolError::denied("invalid worker parent coordinate"))?;
+    let ancestry = match payload_pid {
+        Some(payload) => credentials.0 == payload && parent == child_pid && ids.len() == 2,
+        None => credentials.0 == child_pid,
+    };
+    if !ancestry
+        || credentials.1 != own_uid
+        || !image_matches
+        || ids.first() != Some(&credentials.0)
+        || ids.last() != Some(&reported_pid)
+    {
+        return Err(ToolError::denied("worker hello kernel identity mismatch"));
+    }
+    Ok(credentials.0)
 }
 
 /// Version of the private trusted-worker authority envelope.
@@ -419,7 +687,8 @@ pub fn decode_trusted_worker_request<P: DeserializeOwned>(
 /// audit covers — a descriptor this process just minted, which cannot already
 /// be a connected endpoint. [`Self::WorkerControl`] is the trusted-worker's
 /// one-shot authenticated control channel — audited for a DIFFERENT reason;
-/// see its own doc. [`Self::Other`] is everything else (inherited, a
+/// see its own doc. [`Self::WorkerOutput`] carries only worker output to
+/// the host, which cannot send through it. [`Self::Other`] is everything else (inherited, a
 /// redirected file, an existing fd) and is a legitimate, supported shape
 /// (shell redirects) — it just does not qualify a Seatbelt `net:none` spawn
 /// for the Kernel witness; see [`ConfinementMechanism::with_stdio_posture`].
@@ -449,6 +718,13 @@ pub enum ConfinedStdio {
     /// claim this credit for an arbitrary fd.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     WorkerControl(WorkerControlHandle),
+    /// A fresh, one-way worker output socket. The host only drains bytes and
+    /// has its write direction shut down; this endpoint has reads shut down.
+    /// There is no host I/O service or request protocol on this channel.
+    /// Only this module's worker spawn can mint the opaque handle, so an
+    /// arbitrary connected descriptor cannot acquire audited stdio credit.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    WorkerOutput(WorkerOutputHandle),
     /// Any other descriptor: inherited, a redirected file, a raw or dup'd fd.
     Other(Stdio),
 }
@@ -468,6 +744,26 @@ impl WorkerControlHandle {
     }
 }
 
+/// Opaque owner of a fresh worker output endpoint. Socketpairs cannot be
+/// opened again by pathname; the only constructor also seals both endpoints'
+/// unused directions before either reaches the child.
+#[cfg(all(unix, any(test, target_os = "linux", target_os = "macos")))]
+#[derive(Debug)]
+pub struct WorkerOutputHandle(std::os::fd::OwnedFd);
+
+#[cfg(all(unix, any(test, target_os = "linux", target_os = "macos")))]
+impl WorkerOutputHandle {
+    fn pair() -> std::io::Result<(std::os::fd::OwnedFd, Self)> {
+        use std::net::Shutdown;
+        let (reader, writer) = std::os::unix::net::UnixStream::pair()?;
+        // This fresh pair has no queued parent bytes: closing parent writes
+        // also gives the child EOF. A redundant child Read shutdown can return
+        // ENOTCONN on macOS. Keep one shutdown and propagate every failure.
+        reader.shutdown(Shutdown::Write)?;
+        Ok((reader.into(), Self(writer.into())))
+    }
+}
+
 impl ConfinedStdio {
     fn into_stdio(self) -> Stdio {
         match self {
@@ -475,17 +771,22 @@ impl ConfinedStdio {
             Self::Null => Stdio::null(),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             Self::WorkerControl(handle) => Stdio::from(handle.0),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Self::WorkerOutput(handle) => Stdio::from(handle.0),
             Self::Other(stdio) => stdio,
         }
     }
 
     /// `true` for [`Self::Piped`]/[`Self::Null`] (ADR 0015 amendment E6) and
-    /// [`Self::WorkerControl`] (ADR 0015 amendment E7) — the shapes the
-    /// Seatbelt audit covers.
+    /// [`Self::WorkerControl`] (ADR 0015 amendment E7), plus the sealed
+    /// one-way [`Self::WorkerOutput`] transport described above.
     fn is_audited(&self) -> bool {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
-            matches!(self, Self::Piped | Self::Null | Self::WorkerControl(_))
+            matches!(
+                self,
+                Self::Piped | Self::Null | Self::WorkerControl(_) | Self::WorkerOutput(_)
+            )
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
@@ -550,6 +851,7 @@ pub struct ConfinedCommand {
     /// Read roots the caller holds as directory descriptors; the Landlock
     /// ruleset anchors on them instead of re-opening the root by path.
     held_read_roots: Vec<crate::sandbox::HeldReadRoot>,
+    private_build_scratch: Vec<PathBuf>,
     /// The sandbox mechanism config (read/exec allow-lists). Rides the builder —
     /// NOT the `ToolContext`, which carries only authority (I5-B, #144, ADR 0017
     /// D2). Defaults to today's built-in allow-lists.
@@ -577,6 +879,7 @@ impl ConfinedCommand {
             new_process_group: false,
             worker_read_resources: BTreeSet::new(),
             held_read_roots: Vec::new(),
+            private_build_scratch: Vec::new(),
             sandbox_policy: Arc::new(SandboxPolicy::default()),
         }
     }
@@ -593,6 +896,16 @@ impl ConfinedCommand {
         roots: impl IntoIterator<Item = crate::sandbox::HeldReadRoot>,
     ) -> Self {
         self.held_read_roots.extend(roots);
+        self
+    }
+
+    /// Recreate these exact, caller-owned empty run directories in private
+    /// temporary mounts. The trusted caller must have created and retained them;
+    /// never supply model-selected paths, input directories, or environment values.
+    /// Host-side consumers must not expect files back from the private copy.
+    #[must_use]
+    pub fn private_build_scratch(mut self, paths: Vec<PathBuf>) -> Self {
+        self.private_build_scratch = paths;
         self
     }
 
@@ -752,7 +1065,7 @@ impl ConfinedCommand {
         // (Landlock `net:none` = Kernel only under `DenyDirect`) cannot diverge
         // from the mechanism actually applied to the spawn.
         // The stdio shape ADR 0015 amendment E6's Seatbelt audit assumed —
-        // every one of stdin/stdout/stderr a pipe or `/dev/null` — checked
+        // pipes/null or the sealed worker control/output transports — checked
         // against what THIS spawn actually configured, not assumed
         // (agent-bridle#416 round-2 review, item 1). Unset defaults to the
         // same inherited-stdio behavior `std::process::Command` always had,
@@ -969,13 +1282,14 @@ impl ConfinedCommand {
             sandbox_policy: _,
             worker_read_resources: _,
             held_read_roots,
+            private_build_scratch,
             // Consulted only on the `spawn_tokio` path, not this sync `spawn`.
             #[cfg(all(unix, feature = "spawn-tokio"))]
                 private_hosts: _,
         } = self;
 
         let apply_admitted = admitted.clone();
-        let spawned = std::thread::spawn(move || -> ToolResult<Child> {
+        let spawned = std::thread::spawn(move || -> ToolResult<ConfinedChild> {
             // Prepare the exact Command operand first. NamedRoot currently
             // supports only Landlock (no wrapper), so the actual program operand
             // is the root; unsupported wrappers refuse rather than guessing at
@@ -1052,28 +1366,54 @@ impl ConfinedCommand {
             // involved, and calling `apply` would be wrong (AppContainer fails
             // closed; Seatbelt is a no-op). Skip `apply` when the prefix is
             // non-empty. The held roots stay alive here, past `restrict_self`.
-            if prefix.is_empty() {
-                if let Some(image) = &worker_image {
-                    sandbox.apply_with_worker(&mechanism_effective, &image.program, &image.file, &held_read_roots)?;
-                } else {
-                    sandbox.apply_with_held_roots(&mechanism_effective, &held_read_roots)?;
-                }
-            }
+            let isolation_fallback = if prefix.is_empty() {
+                sandbox.apply_to_command(
+                    &mut cmd, &mechanism_effective,
+                    worker_image.as_ref().map(|image| (image.program.as_str(), &image.file)),
+                    &held_read_roots,
+                    &private_build_scratch,
+                )?
+            } else { None };
 
             after_apply();
-            cmd.spawn().map_err(ToolError::from)
+            let spawned = cmd.spawn();
+            #[cfg(target_os = "linux")]
+            if let Some(prepared) = isolation_fallback {
+                let fallback = prepared.fallback;
+                // The first child failed in namespace setup BEFORE exec.
+                // Retry only that failure, once, with both deny-all floors.
+                let retry = matches!(&spawned, Err(error) if error.raw_os_error()
+                    == Some(agent_bridle_fdguard::build_isolation::RETRY_DENY_ALL));
+                let child = if retry {
+                    fallback.store(true, std::sync::atomic::Ordering::Relaxed);
+                    cmd.spawn()
+                } else {
+                    spawned
+                };
+                let mut child = child?;
+                drop(cmd); // Close the harness's captured sender before requiring EOF.
+                let build_isolation = BuildIsolation::from_fallback(fallback.load(std::sync::atomic::Ordering::Relaxed));
+                let build_namespace = if build_isolation == BuildIsolation::Private {
+                    match prepared.report.map(|report| BuildNamespace::receive(report, child.id())).transpose() {
+                        Ok(namespace) => namespace,
+                        Err(error) => { let _ = child.kill(); let _ = child.wait(); return Err(error.into()); }
+                    }
+                } else { None };
+                return Ok(ConfinedChild { child, build_isolation: Some(build_isolation), build_namespace,
+                    sandbox_kind: reported_kind, fence_id: apply_admitted.fence_id().clone(),
+                    admitted: apply_admitted.admitted_body().cloned() });
+            }
+            #[cfg(not(target_os = "linux"))]
+            let _ = isolation_fallback;
+            Ok(ConfinedChild { child: spawned?, build_isolation: None,
+                #[cfg(target_os = "linux")]
+                build_namespace: None,
+                sandbox_kind: reported_kind, fence_id: apply_admitted.fence_id().clone(),
+                admitted: apply_admitted.admitted_body().cloned() })
         })
         .join()
         .map_err(|_| ToolError::denied("confined-spawn thread panicked before exec"))?;
-
-        Ok(ConfinedChild {
-            child: spawned?,
-            sandbox_kind: reported_kind,
-            // The identity of the object admission produced and `verify_applied`
-            // confirmed above — copied out, never recomputed downstream.
-            fence_id: admitted.fence_id().clone(),
-            admitted: admitted.admitted_body().cloned(),
-        })
+        spawned
     }
 
     /// Admission-check, confine, spawn, **and hand back every fence that
@@ -1134,9 +1474,14 @@ impl ConfinedCommand {
             sandbox_kind,
             fence_id,
             admitted,
+            build_isolation: _,
+            #[cfg(target_os = "linux")]
+            build_namespace,
         } = self.spawn_authorized(cx, effective, authority)?;
 
         Ok(ManagedSpawn {
+            #[cfg(target_os = "linux")]
+            build_namespace,
             child,
             sandbox_kind,
             fence_id,
@@ -1182,6 +1527,8 @@ pub struct SandboxedWorker {
     sandbox_policy: Arc<SandboxPolicy>,
     read_only_resources: Vec<PathBuf>,
     held_read_roots: Vec<crate::HeldReadRoot>,
+    temporary_env: Vec<(String, String)>,
+    private_build_scratch: Vec<PathBuf>,
 }
 
 impl SandboxedWorker {
@@ -1198,7 +1545,41 @@ impl SandboxedWorker {
             sandbox_policy: Arc::new(SandboxPolicy::default()),
             read_only_resources: Vec::new(),
             held_read_roots: Vec::new(),
+            temporary_env: Vec::new(),
+            private_build_scratch: Vec::new(),
         }
+    }
+
+    /// Carry build directory controls (including PATH and tool homes) into pre-exec
+    /// setup. The full environment remains in the authenticated worker payload;
+    /// loader controls and the worker nonce cannot enter through this seam.
+    #[must_use]
+    pub fn temporary_env(mut self, env: &std::collections::BTreeMap<String, String>) -> Self {
+        self.temporary_env = {
+            #[cfg(target_os = "linux")]
+            {
+                env.iter()
+                    .filter(|(name, _)| {
+                        agent_bridle_fdguard::build_isolation::is_path_env(name.as_ref())
+                    })
+                    .map(|(name, value)| (name.clone(), value.clone()))
+                    .collect()
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = env;
+                Vec::new()
+            }
+        };
+        self
+    }
+
+    /// Carry trusted empty run directories independently of worker environment.
+    /// See [`ConfinedCommand::private_build_scratch`] for the ownership contract.
+    #[must_use]
+    pub fn private_build_scratch(mut self, paths: Vec<PathBuf>) -> Self {
+        self.private_build_scratch = paths;
+        self
     }
 
     /// Set the sandbox mechanism policy used by the shared spawn funnel.
@@ -1231,7 +1612,7 @@ impl SandboxedWorker {
         self
     }
 
-    /// Spawn the fixed worker with empty ambient environment, piped output, and
+    /// Spawn the fixed worker with empty ambient environment, socketpair output, and
     /// a private authenticated-control transport in place of ordinary stdin.
     ///
     /// `nonce` binds the worker request carried over stdin to this launch. The
@@ -1290,45 +1671,67 @@ impl SandboxedWorker {
             ToolError::denied(format!("create worker control channel: {error}"))
         })?;
 
+        #[cfg(target_os = "linux")]
+        rustix::net::sockopt::set_socket_passcred(&control, true).map_err(std::io::Error::from)?;
+        #[cfg(target_os = "linux")]
+        let image = {
+            use std::os::unix::fs::MetadataExt;
+            // The running image stays pinned for this supervisor's lifetime.
+            let metadata = std::fs::metadata("/proc/self/exe")?;
+            (metadata.dev(), metadata.ino())
+        };
+
+        let (stdout, child_stdout) = WorkerOutputHandle::pair()
+            .map_err(|error| ToolError::denied(format!("create worker stdout channel: {error}")))?;
+        let (stderr, child_stderr) = WorkerOutputHandle::pair()
+            .map_err(|error| ToolError::denied(format!("create worker stderr channel: {error}")))?;
+
+        let private_build = self.sandbox_policy.child_network
+            == crate::ChildNetworkPolicy::PrivateBuild
+            && crate::sandbox::net_fully_denied(cx.caveats());
         let mut command = ConfinedCommand::new(executable)
             .held_read_roots(self.held_read_roots)
+            .private_build_scratch(self.private_build_scratch)
             .args([flag, kind])
             .env("AGENT_BRIDLE_WORKER_NONCE", nonce)
             .current_dir(cwd)
             .stdin(ConfinedStdio::WorkerControl(WorkerControlHandle::new(
                 std::os::fd::OwnedFd::from(child_control),
             )))
-            .stdout(ConfinedStdio::Piped)
-            .stderr(ConfinedStdio::Piped)
+            .stdout(ConfinedStdio::WorkerOutput(child_stdout))
+            .stderr(ConfinedStdio::WorkerOutput(child_stderr))
             .new_process_group()
             .sandbox_policy(self.sandbox_policy);
+        if private_build {
+            for (name, value) in self.temporary_env {
+                command = command.env(name, value);
+            }
+        }
         command.worker_read_resources = worker_read_resources;
 
-        let confined = if crate::is_unbridled() {
+        let mut confined = if crate::is_unbridled() {
             command.spawn_authorized(cx, Caveats::top(), SpawnAuthority::TrustedWorker)
         } else {
+            // No user-namespace precondition: a thread under a Landlock
+            // filesystem ruleset cannot `mount(2)`, in a new namespace or not
+            // (#498, `bind_mount_in_a_new_user_namespace_is_refused_...`).
             let effective = cx.caveats().clone();
-            let available = best_available_sandbox(&command.sandbox_policy).kind();
-            let reported = crate::effective_sandbox_kind(available, &effective);
-            #[cfg(not(target_os = "linux"))]
-            let _ = reported;
-            #[cfg(target_os = "linux")]
-            if reported == SandboxKind::Landlock
-                && crate::sandbox::restricts_fs(&effective)
-                && !linux_user_namespaces_hardened()
-            {
-                return Err(ToolError::denied(
-                    "refusing the Brush worker: Landlock filesystem confinement \
-                     is not a complete boundary while unprivileged user namespaces \
-                     remain available; disable them or add the namespace syscall backstop",
-                ));
-            }
             command.spawn_authorized(cx, effective, SpawnAuthority::TrustedWorker)
         }?;
+        // Keep the existing Child reader interface for framing, diagnostics,
+        // EOF and supervisor ownership; only the underlying transport changes.
+        confined.child.stdout = Some(std::process::ChildStdout::from(stdout));
+        confined.child.stderr = Some(std::process::ChildStderr::from(stderr));
         Ok(SandboxedWorkerChild {
             child: confined.child,
             sandbox_kind: confined.sandbox_kind,
+            build_isolation: confined.build_isolation,
+            #[cfg(target_os = "linux")]
+            build_namespace: confined.build_namespace,
             control: Some(TrustedWorkerControl {
+                hello: None,
+                #[cfg(target_os = "linux")]
+                image,
                 stream: control,
                 nonce: nonce.to_string(),
                 caveats: request_caveats,
@@ -1714,20 +2117,6 @@ fn trusted_worker_closure(
     }
 }
 
-#[cfg(target_os = "linux")]
-fn linux_user_namespaces_hardened() -> bool {
-    fn sysctl_is(path: &str, expected: &str) -> bool {
-        std::fs::read_to_string(path).is_ok_and(|value| value.trim() == expected)
-    }
-
-    sysctl_is("/proc/sys/kernel/unprivileged_userns_clone", "0")
-        || sysctl_is("/proc/sys/user/max_user_namespaces", "0")
-        || sysctl_is(
-            "/proc/sys/kernel/apparmor_restrict_unprivileged_userns",
-            "1",
-        )
-}
-
 /// Spawn `program args` confined by `cx`, with the inherited stdio of the parent.
 ///
 /// The convenience form of [`ConfinedCommand`]: `env_allow` is the child's
@@ -1796,6 +2185,8 @@ mod tokio_spawn {
         stderr: Option<pipe::Receiver>,
         /// `Some` until dropped; owned so kill-on-drop governs the process.
         child: Option<Child>,
+        #[cfg(target_os = "linux")]
+        build_namespace: Option<super::BuildNamespace>,
         /// The live egress proxy fencing this child's net (#257) — `Some` iff the
         /// grant was a general remote-host allow-list AND the loopback kernel
         /// fence engaged. Owned here so the proxy's lifetime brackets the
@@ -1853,6 +2244,8 @@ mod tokio_spawn {
                     let _ = child.wait();
                 });
             }
+            #[cfg(target_os = "linux")]
+            drop(self.build_namespace.take());
             // #372: `ProxyHandle`'s own `Drop` now force-closes and BLOCKS
             // joining every connection worker (bounded by `CONN_TIMEOUT` each),
             // not just the accept thread — dropping it inline here could block
@@ -1938,6 +2331,9 @@ mod tokio_spawn {
                 sandbox_kind,
                 fence_id: _,
                 admitted: _,
+                build_isolation: _,
+                #[cfg(target_os = "linux")]
+                build_namespace,
             } = self.spawn_with_effective(cx, effective)?;
 
             // Convert each *piped* std handle into a tokio pipe end.
@@ -1963,6 +2359,8 @@ mod tokio_spawn {
                 .transpose()?;
 
             Ok(ConfinedTokioChild {
+                #[cfg(target_os = "linux")]
+                build_namespace,
                 sandbox_kind,
                 stdin,
                 stdout,
@@ -2242,6 +2640,166 @@ mod tests {
     use crate::enforcement_report;
     use crate::{Gate, Tool};
 
+    /// Real socket grounding for the sealed output handle's one-way contract.
+    /// Nonblocking I/O makes a missing half-close fail instead of hanging.
+    #[cfg(unix)]
+    #[test]
+    fn worker_output_pair_is_one_way() {
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixStream;
+
+        let (parent, child) = WorkerOutputHandle::pair().expect("worker output pair");
+        let mut parent = UnixStream::from(parent);
+        let mut child = UnixStream::from(child.0);
+        parent.set_nonblocking(true).unwrap();
+        child.set_nonblocking(true).unwrap();
+
+        assert!(parent.write(b"forbidden").is_err(), "parent cannot send");
+        let mut byte = [0];
+        assert_eq!(child.read(&mut byte).unwrap(), 0, "child only receives EOF");
+
+        child.write_all(b"result").unwrap();
+        let mut result = [0; 6];
+        parent.read_exact(&mut result).unwrap();
+        assert_eq!(&result, b"result");
+        drop(child);
+        assert_eq!(parent.read(&mut byte).unwrap(), 0, "parent receives EOF");
+    }
+
+    /// The shared fallback flag is the only source of the reported mode. It
+    /// covers both a pre-fork decision and a retry after failed private setup.
+    #[test]
+    fn build_isolation_is_read_from_the_fallback_flag() {
+        assert_eq!(
+            BuildIsolation::from_fallback(false),
+            BuildIsolation::Private
+        );
+        assert_eq!(
+            BuildIsolation::from_fallback(true),
+            BuildIsolation::DenyAllFallback
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn private_worker_bootstrap_excludes_loader_and_authentication_controls() {
+        let env = [
+            ("HOME", "/tmp/home"),
+            ("TMPDIR", "/tmp/scratch"),
+            ("XDG_RUNTIME_DIR", "/dev/shm/runtime"),
+            ("PATH", "/usr/bin:/tmp/bin"),
+            ("CARGO_HOME", "/tmp/cargo"),
+            ("RUSTUP_HOME", "/dev/shm/rustup"),
+            ("JAVA_HOME", "/tmp/java"),
+            ("LD_PRELOAD", "/tmp/attacker.so"),
+            ("BASH_ENV", "/tmp/attacker.sh"),
+            ("AGENT_BRIDLE_WORKER_NONCE", "forged"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+        assert!(SandboxedWorker::brush().temporary_env.is_empty());
+        assert_eq!(
+            SandboxedWorker::brush().temporary_env(&env).temporary_env,
+            vec![
+                ("CARGO_HOME".to_owned(), "/tmp/cargo".to_owned()),
+                ("HOME".to_owned(), "/tmp/home".to_owned()),
+                ("JAVA_HOME".to_owned(), "/tmp/java".to_owned()),
+                ("PATH".to_owned(), "/usr/bin:/tmp/bin".to_owned()),
+                ("RUSTUP_HOME".to_owned(), "/dev/shm/rustup".to_owned()),
+                ("TMPDIR".to_owned(), "/tmp/scratch".to_owned()),
+                ("XDG_RUNTIME_DIR".to_owned(), "/dev/shm/runtime".to_owned()),
+            ]
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pidns_translation_parses_only_complete_positive_coordinates() {
+        assert_eq!(nspid_innermost("NSpid: 42\n").unwrap(), 42);
+        assert_eq!(nspid_innermost("Name: worker\nNSpid:\t42\t2\n").unwrap(), 2);
+        for status in [
+            "",
+            "NSpid:",
+            "NSpid: 42 0",
+            "NSpid: 0 2",
+            "NSpid: -1",
+            "NSpid: wrong 2",
+            "NSpid: 42\nNSpid: 2",
+        ] {
+            assert!(nspid_innermost(status).is_err(), "{status:?}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pidns_process_handle_requires_live_kernel_pid_metadata() {
+        assert_eq!(
+            live_pid_from_info("pos: 0\nPid: 43\nNSpid: 43 3").unwrap(),
+            43
+        );
+        for info in [
+            "pos: 0\nflags: 02000002",
+            "Pid: -1",
+            "Pid: 0",
+            "Pid: nope",
+            "Pid: 43\nPid: 44",
+        ] {
+            assert!(live_pid_from_info(info).is_err(), "{info:?}");
+        }
+    }
+
+    /// Injected kernel facts; the private PID Brush probe grounds these checks.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn worker_hello_uses_the_kernel_payload_coordinate() {
+        let status = "PPid:\t40\nNSpid:\t42\t2\n";
+        assert_eq!(
+            verify_worker_hello(40, Some(42), 2, (42, 1000), status, true, 1000).unwrap(),
+            42
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn worker_hello_refuses_wrong_kernel_facts() {
+        for (payload, reported, credentials, status, image) in [
+            (Some(42), 2, (42, 1000), "PPid: 41\nNSpid: 42 2\n", true),
+            (Some(42), 2, (42, 1000), "PPid: 40\nNSpid: 42 3 2\n", true),
+            (Some(43), 2, (42, 1000), "PPid: 40\nNSpid: 42 2\n", true),
+            (Some(42), 3, (42, 1000), "PPid: 40\nNSpid: 42 2\n", true),
+            (Some(42), 2, (42, 1001), "PPid: 40\nNSpid: 42 2\n", true),
+            (Some(42), 2, (42, 1000), "PPid: 40\nNSpid: 42 2\n", false),
+            (None, 40, (41, 1000), "PPid: 20\nNSpid: 41\n", true),
+            (None, 40, (40, 1001), "PPid: 20\nNSpid: 40\n", true),
+            (None, 40, (40, 1000), "PPid: 20\nNSpid: 40\n", false),
+            (None, 40, (40, 1000), "PPid: 20\nNSpid: 39\n", true),
+        ] {
+            assert!(verify_worker_hello(40, payload, reported, credentials, status, image, 1000).is_err(),
+                "payload={payload:?}, reported={reported}, credentials={credentials:?}, status={status:?}, image={image}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn worker_hello_flat_coordinate_keeps_the_wire_identity() {
+        assert_eq!(
+            verify_worker_hello(
+                40,
+                None,
+                40,
+                (40, 1000),
+                "PPid: 20\nNSpid: 40\n",
+                true,
+                1000
+            )
+            .unwrap(),
+            40
+        );
+        let hello = encode_trusted_worker_hello(40, [7; 32]);
+        assert_eq!(decode_trusted_worker_hello(&hello).unwrap(), (40, [7; 32]));
+    }
+
     /// Mint a `ToolContext` the only legitimate way — through the gate.
     fn ctx(granted: Caveats) -> ToolContext {
         struct AnyTool;
@@ -2354,14 +2912,7 @@ mod tests {
         let (seen_tx, seen_rx) = std::sync::mpsc::channel();
 
         let peer = std::thread::spawn(move || {
-            let mut bootstrap = [0_u8; TRUSTED_WORKER_BOOTSTRAP.len()];
-            server.read_exact(&mut bootstrap).expect("read bootstrap");
-            assert_eq!(bootstrap, TRUSTED_WORKER_BOOTSTRAP);
             let challenge = [0x5a; 32];
-            server
-                .write_all(&encode_trusted_worker_hello(child_pid, challenge))
-                .and_then(|()| server.flush())
-                .expect("write hello");
 
             let mut header = [0_u8; TRUSTED_WORKER_FRAME_HEADER_LEN];
             server.read_exact(&mut header).expect("read header");
@@ -2385,6 +2936,11 @@ mod tests {
             ..Caveats::top()
         };
         let control = TrustedWorkerControl {
+            // Inject the verified hello: this test is about authority freezing
+            // and consumption; kernel identity has its own pure and real probes.
+            hello: Some((child_pid, [0x5a; 32])),
+            #[cfg(target_os = "linux")]
+            image: (7, 11),
             stream: client,
             nonce: "core-owned-nonce".to_string(),
             caveats: frozen.clone(),
@@ -2393,6 +2949,9 @@ mod tests {
         let mut worker = SandboxedWorkerChild {
             child: process,
             sandbox_kind: SandboxKind::None,
+            build_isolation: None,
+            #[cfg(target_os = "linux")]
+            build_namespace: None,
             control: Some(control),
         };
         let forged_payload = serde_json::json!({
@@ -3099,6 +3658,170 @@ mod landlock_child_tests {
 
         let _ = fs::remove_dir_all(&allowed);
         let _ = fs::remove_dir_all(&extra);
+    }
+
+    /// Whether a proof test should skip for a missing prerequisite. A required
+    /// run (the `Userns Proofs` lane) fails instead, so it cannot go green
+    /// without exercising the kernel boundary.
+    fn skip_unless(present: bool, required: bool, what: &str) -> bool {
+        if present {
+            return false;
+        }
+        assert!(!required, "a required proof cannot run: {what}");
+        eprintln!("skipping: {what}");
+        true
+    }
+
+    #[test]
+    fn a_required_proof_with_a_missing_prerequisite_fails_not_skips() {
+        assert!(!skip_unless(true, true, "present"));
+        assert!(skip_unless(false, false, "absent, not required"));
+        let refused = std::panic::catch_unwind(|| skip_unless(false, true, "absent, required"));
+        assert!(refused.is_err(), "required and absent must fail");
+    }
+
+    /// The helper for the #498 proof: unshare a user and a mount namespace,
+    /// bind-mount `argv[1]` over `argv[2]`, and print `argv[2]/payload`. It
+    /// makes the two syscalls itself and writes no `uid_map`, as ADR 0011's
+    /// scenario does, so its exit code says which step was refused: 3 for
+    /// `unshare`, 4 for `mount`.
+    const BIND_MOUNT_ESCAPE: &str = r#"
+import ctypes, os, sys
+libc = ctypes.CDLL(None, use_errno=True)
+CLONE_NEWNS, CLONE_NEWUSER, MS_BIND = 0x00020000, 0x10000000, 4096
+if libc.unshare(CLONE_NEWUSER | CLONE_NEWNS) != 0:
+    sys.stderr.write("unshare: " + os.strerror(ctypes.get_errno()))
+    sys.exit(3)
+if libc.mount(sys.argv[1].encode(), sys.argv[2].encode(), None, MS_BIND, None) != 0:
+    sys.stderr.write("mount: " + os.strerror(ctypes.get_errno()))
+    sys.exit(4)
+sys.stdout.write(open(os.path.join(sys.argv[2], "payload")).read())
+"#;
+
+    /// #498: the bind-mount escape, on a real host with a positive control
+    /// (#361). ADR 0011 recorded this escape as confirmed: a confined process
+    /// unshares a user and a mount namespace, bind-mounts a payload over a
+    /// path its grant can read, and reads the payload there. It is not: a
+    /// thread with Landlock filesystem rules cannot change the mount topology,
+    /// and the confined helper's `mount` fails with `EPERM`.
+    ///
+    /// The control runs the same helper unconfined and must read the payload.
+    /// Where it cannot (a host that restricts unprivileged user namespaces),
+    /// the host cannot show the escape and this proves nothing: the test
+    /// skips, or fails when `BRIDLE_REQUIRE_USERNS` is set.
+    /// Grounds the pure `unenforceable_predicate_fs_axes_always_strength_floor_for_exec`
+    /// test's claim that Landlock can enforce restricted filesystem axes.
+    #[test]
+    fn bind_mount_in_a_new_user_namespace_is_refused_under_an_fs_restricted_grant() {
+        // The `Userns Proofs` lane sets both flags, so a runner that lost
+        // Landlock or python3 fails the lane instead of passing it unproven.
+        let flag = |name: &str| std::env::var_os(name).is_some();
+        if skip_unless(
+            landlock_is_supported(),
+            flag("BRIDLE_REQUIRE_LANDLOCK"),
+            "kernel lacks Landlock",
+        ) {
+            return;
+        }
+        let python = "/usr/bin/python3";
+        if skip_unless(
+            std::path::Path::new(python).exists(),
+            flag("BRIDLE_REQUIRE_USERNS"),
+            "no /usr/bin/python3",
+        ) {
+            return;
+        }
+        let readable = unique_dir("userns-readable");
+        let secret = unique_dir("userns-secret");
+        let mount_point = readable.join("mnt");
+        fs::create_dir(&mount_point).unwrap();
+        fs::write(secret.join("payload"), "escaped").unwrap();
+        let cleanup = || {
+            let _ = fs::remove_dir_all(&readable);
+            let _ = fs::remove_dir_all(&secret);
+        };
+
+        // The grant can read `readable` but not `secret`. The interpreter's
+        // own files come from the sandbox policy's base read paths, as for any
+        // confined program; naming `/lib` here would be refused, because it is
+        // a symlink on a merged-`/usr` host and admission cannot decide a
+        // symlinked grant root.
+        let cx = ctx(Caveats {
+            fs_read: Scope::only([readable.to_string_lossy().into_owned()]),
+            fs_write: Scope::only([readable.to_string_lossy().into_owned()]),
+            ..Caveats::top()
+        });
+
+        // First control, on every Landlock host: under this grant the
+        // interpreter starts, and the fence hides the payload at its real
+        // path. Without it, a helper that died for an unrelated reason could
+        // pass for a refused mount.
+        let direct = ConfinedCommand::new(python)
+            .args([
+                "-c",
+                "import sys\ntry:\n    open(sys.argv[1]).read()\nexcept PermissionError:\n    sys.exit(7)",
+            ])
+            .arg(secret.join("payload"))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn(&cx)
+            .expect("an fs-restricted spawn is admitted under Landlock")
+            .child
+            .wait_with_output()
+            .unwrap();
+        assert_eq!(
+            direct.status.code(),
+            Some(7),
+            "the confined interpreter must start and be denied the payload's real path: {}",
+            String::from_utf8_lossy(&direct.stderr)
+        );
+
+        // Second control: unconfined, the escape works on this host.
+        let control = std::process::Command::new(python)
+            .args(["-c", BIND_MOUNT_ESCAPE])
+            .arg(&secret)
+            .arg(&mount_point)
+            .output()
+            .expect("run the unconfined control");
+        if control.stdout != b"escaped" {
+            let why = String::from_utf8_lossy(&control.stderr).into_owned();
+            cleanup();
+            assert!(
+                std::env::var_os("BRIDLE_REQUIRE_USERNS").is_none(),
+                "BRIDLE_REQUIRE_USERNS is set, but the unconfined control could not \
+                 bind-mount in a new user namespace ({why}); this host cannot show the escape"
+            );
+            eprintln!("skipping: the unconfined control cannot bind-mount here ({why})");
+            return;
+        }
+
+        // The same helper, under the grant that already hid the payload.
+        let confined = ConfinedCommand::new(python)
+            .args(["-c", BIND_MOUNT_ESCAPE])
+            .arg(&secret)
+            .arg(&mount_point)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn(&cx)
+            .expect("an fs-restricted spawn is admitted under Landlock")
+            .child
+            .wait_with_output()
+            .unwrap();
+        cleanup();
+        let stderr = String::from_utf8_lossy(&confined.stderr);
+        eprintln!(
+            "confined helper: status {:?}, stderr {stderr:?}",
+            confined.status.code()
+        );
+        assert_ne!(
+            confined.stdout, b"escaped",
+            "the payload was read through a bind mount: the escape is real"
+        );
+        assert_eq!(
+            confined.status.code(),
+            Some(4),
+            "Landlock must refuse the mount itself (exit 4), not some earlier step: {stderr}"
+        );
     }
 
     /// A held root's descriptor is genuinely paired with its label (so

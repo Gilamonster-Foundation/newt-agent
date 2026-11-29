@@ -7,6 +7,7 @@ pub(crate) mod review;
 pub use prose::assistant_prose;
 pub(crate) use prose::replay_messages;
 pub use prose::split_report;
+pub use prose::transcript_reply;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -181,6 +182,9 @@ impl State {
             Some(crate::git_staging::Outcome::PrCreated { url }) => {
                 crate::git_staging::validate_pr_url(url)
                     .map(|url| format!("PR creation observed: {url}"))
+            }
+            Some(outcome @ crate::git_staging::Outcome::PrMerged(_)) => {
+                Some(format!("PR merge observed: {outcome}"))
             }
             _ => None,
         };

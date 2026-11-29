@@ -69,6 +69,62 @@ fn request(kind: DenialKind, target: &Path) -> PermissionRequest {
     }
 }
 
+/// Grounds `refusal_tests::pre_prompt_refusal_records_guard_reason_and_notifies_operator_once`:
+/// a real mutable build anchor produces the same refusal and the production
+/// append path persists its reason in a verifiable chain. Run single-threaded
+/// with the existing native permission test feature.
+#[cfg(feature = "native-permission-test")]
+#[test]
+fn real_build_refusal_writes_one_chained_record_and_one_notice() {
+    let fixture = Fixture::new();
+    let git = fixture.workspace.join(".git");
+    std::fs::create_dir(&git).unwrap();
+    let mut build = newt_core::confined_exec::build_tool_caveats(&fixture.workspace);
+    if let Scope::Only(reads) = &mut build.fs_read {
+        reads.insert(git.to_string_lossy().into_owned());
+    }
+    let reason = fixture
+        .guard
+        .validate_caveats(&build)
+        .unwrap_err()
+        .to_string();
+    assert!(reason.contains("model-writable ancestor"), "{reason}");
+    let log = fixture._temp.path().join("permission-log.jsonl");
+    let notices = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut state = fixture.state();
+    state.notices = Some(notices.clone());
+    let prompts = Rc::new(Cell::new(0));
+    let mut gate = scripted_gate(
+        &mut state,
+        build.clone(),
+        None,
+        Some(log.clone()),
+        vec![],
+        prompts.clone(),
+    );
+    assert!(matches!(
+        gate.ask_with_caveats(&build, &[request(DenialKind::Build, &fixture.workspace)]),
+        newt_policy::PermissionDecision::Deny
+    ));
+    assert_eq!(prompts.get(), 0);
+    assert_eq!(gate.state.decisions.len(), 1);
+    let notices = notices.lock().unwrap();
+    assert_eq!(
+        *notices,
+        [format!(
+            "permission refused (workspace-protection): {reason}"
+        )]
+    );
+    let lines = newt_core::permission_journal::read_jsonl(&std::fs::read_to_string(&log).unwrap());
+    assert_eq!(lines.len(), 1);
+    let record = lines[0].node.payload();
+    assert_eq!(record.decision, "deny");
+    assert_eq!(record.scope, "workspace-protection");
+    assert_eq!(record.reason.as_deref(), Some(reason.as_str()));
+    let head = newt_core::permission_journal::read_head(&log).unwrap();
+    assert!(newt_core::permission_journal::verify_chain(&lines, Some(&head)).is_empty());
+}
+
 #[test]
 fn protected_batch_denies_before_prompt_consumption_or_persistence() {
     let fixture = Fixture::new();
@@ -374,5 +430,104 @@ fn dead_covered_grants_do_not_add_unstable_nested_roots() {
     assert_ne!(
         state.widen_caveats(&base, &[(DenialKind::FsWrite, outside)]),
         base
+    );
+}
+
+/// Grounds `refusal_tests::refresh_refusal_records_mint_reason_and_notifies_operator_once`
+/// against real Git metadata and the production guard. A failed worktree add
+/// must leave both spellings of Git usable under workspace-scoped authority.
+/// Run explicitly with `native-permission-test`, single-threaded.
+#[cfg(all(unix, feature = "native-permission-test"))]
+#[tokio::test]
+async fn failed_worktree_creation_does_not_poison_git_refresh() {
+    use crate::disable_ocap_session_tests::EnvVar;
+    let _env = crate::test_env_guard::env_write_guard_async().await;
+    let _engine = EnvVar::set("NEWT_SHELL_ENGINE", "safe-subset");
+    let _ocap = EnvVar::unset("NEWT_DISABLE_OCAP");
+    let _full = EnvVar::unset("NEWT_FULL_ACCESS");
+    assert!(newt_core::confined_exec::kernel_fs_fence_available());
+    let fixture = Fixture::new();
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .current_dir(&fixture.workspace)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    assert!(git(&["init", "-b", "main"]).status.success());
+    assert!(git(&["commit", "--allow-empty", "-m", "fixture"])
+        .status
+        .success());
+    newt_core::git_hardening::own_gitdir_grants(&fixture.workspace);
+    assert!(git(&["checkout", "-b", "refresh-fixture"]).status.success());
+    let base = fixture.caveats();
+    let destination = fixture._temp.path().join("destination");
+    let mut state = fixture.state();
+    let mut gate = scripted_gate(
+        &mut state,
+        base.clone(),
+        None,
+        None,
+        vec![PromptChoice::AllowOnce, PromptChoice::AllowOnce],
+        Rc::new(Cell::new(0)),
+    );
+    assert!(matches!(
+        gate.ask_with_caveats(
+            &base,
+            &[
+                request(DenialKind::FsRead, &destination),
+                request(DenialKind::FsWrite, &destination),
+            ]
+        ),
+        newt_policy::PermissionDecision::Allow(_)
+    ));
+    std::fs::create_dir(&destination).unwrap();
+    let failed = git(&[
+        "worktree",
+        "add",
+        "-b",
+        "refresh-fixture",
+        destination.to_str().unwrap(),
+    ]);
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("already exists"));
+    for program in ["git", "/usr/bin/git"] {
+        let out = newt_core::execute_tool(
+            "run_command",
+            &serde_json::json!({"command": format!("{program} status --short --branch")}),
+            fixture.workspace.to_str().unwrap(),
+            false,
+            20,
+            &base,
+            &mut newt_core::NoMcp,
+            None,
+            None,
+            None,
+            None,
+            Some(&mut gate),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await;
+        assert!(out.contains("## refresh-fixture"), "{program}: {out}");
+    }
+    assert_eq!(
+        gate.state.decisions.len(),
+        2,
+        "only the destination approvals are recorded"
     );
 }

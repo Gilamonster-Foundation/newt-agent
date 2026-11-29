@@ -11,7 +11,7 @@ mod detect;
 #[path = "worktree_git.rs"]
 mod git_identity;
 mod nudge;
-mod prepare;
+pub(super) mod prepare;
 
 /// Match the actual Git subcommand, never words appearing in path operands.
 fn worktree_add_args(words: &[String]) -> Option<&[String]> {
@@ -26,6 +26,8 @@ fn worktree_add_args(words: &[String]) -> Option<&[String]> {
 pub(super) fn creation_failure_hint(
     source: &str,
     envelope: &serde_json::Value,
+    cwd: &str,
+    read: &crate::Scope<String>,
 ) -> Option<&'static str> {
     if shell::envelope_outcome(envelope) != crate::ExecOutcome::Failed {
         return None;
@@ -34,8 +36,9 @@ pub(super) fn creation_failure_hint(
     // Admission allows only -C before the subcommand, not config overrides.
     let mut global = words.iter().skip(1);
     let mut word = global.next()?;
+    let mut cwd = PathBuf::from(cwd);
     while word == "-C" {
-        global.next()?;
+        cwd = cwd.join(global.next()?);
         word = global.next()?;
     }
     if word != "worktree" {
@@ -57,10 +60,52 @@ pub(super) fn creation_failure_hint(
     if args.len() == 2 && stderr.lines().any(|line| line == invalid_reference) {
         return Some("\nWorktree hint: To create a new branch for the worktree, use `git worktree add -b <name> <path>`.");
     }
+    let already_exists = format!("fatal: a branch named '{branch}' already exists");
+    if args.first() == Some(&"-b") && stderr.lines().any(|line| line == already_exists) {
+        let start = args.get(3).copied().unwrap_or("HEAD");
+        if revision_oid(&cwd, &format!("refs/heads/{branch}"), read)
+            .is_some_and(|oid| revision_oid(&cwd, start, read).as_ref() == Some(&oid))
+        {
+            return Some("\nWorktree hint: the existing branch equals the start point and has no commits of its own relative to it. Use `git worktree add <path> <branch>` without `-b` to attach it. If it is checked out in the original checkout, switch the original back with `git switch -` first.");
+        }
+        return Some("\nWorktree hint: the branch already exists; equality with the start point was not established. Preserve it and choose a new branch name for `git worktree add -b <new-branch> <path> [<start>]`. Do not create the branch in the original checkout first; -b creates it for the new worktree.");
+    }
     let prefix = format!("fatal: '{branch}' is already used by worktree at ");
     stderr.lines().any(|line| line.starts_with(&prefix)).then_some(
-        "\nWorktree hint: if you switched the original to that branch, switch it back with `git switch -`. To create a new task branch, pick a new branch name and run `git worktree add -b <new-branch> <path> [<start>]` as a standalone command."
+        "\nWorktree hint: if you switched the original to that branch, switch it back with `git switch -`. To create a new task branch, pick a new branch name and run `git worktree add -b <new-branch> <path> [<start>]` as a standalone command. Do not create the branch in the original checkout first; -b creates it for the new worktree."
     )
+}
+
+/// Advisory ref reads reuse the broker's scoped, symlink-safe metadata readers.
+/// Unsupported revision expressions remain unknown; no Git subprocess is run.
+fn revision_oid(cwd: &Path, revision: &str, read: &crate::Scope<String>) -> Option<String> {
+    #[cfg(test)]
+    if let Ok(oid) = invalid_reference_tests::REFS
+        .try_with(|refs| refs.get(&(cwd.to_owned(), revision.to_owned())).cloned())
+    {
+        return oid;
+    }
+    use crate::git_staging::{
+        discover_git_dirs, is_hex_oid, read_branch_oid, read_head_branch, HeldRoots,
+    };
+    let held = HeldRoots::bind(read).ok()?;
+    let (common, admin) = discover_git_dirs(cwd, &held).ok()?;
+    if revision == "HEAD" {
+        let head = held.read_to_string(&admin, Path::new("HEAD")).ok()??;
+        if is_hex_oid(head.trim()) {
+            return Some(head.trim().to_owned());
+        }
+        return read_branch_oid(&common, &read_head_branch(&admin, &held).ok()?, &held).ok();
+    }
+    if is_hex_oid(revision) {
+        return Some(revision.to_owned());
+    }
+    read_branch_oid(
+        &common,
+        revision.strip_prefix("refs/heads/").unwrap_or(revision),
+        &held,
+    )
+    .ok()
 }
 
 /// Literal standalone Git argv, shared by advisory notices and task recording.
@@ -159,15 +204,15 @@ fn creation_admission(
     {
         return Ok(None);
     }
-    if !creation_batch_is_read_only_after_add(args, engine) {
+    if !creation_batch_is_read_only_after_add(args, engine, None) {
         return Err(());
     }
-    let candidate = creation(name, args, workspace, caveats).ok_or(())?;
-    let source = git_identity::pin(
-        args["command"].as_str().ok_or(())?,
-        &trusted_git(caveats)?,
-        caveats,
-    )?;
+    let git = trusted_git(caveats)?;
+    if !creation_batch_is_read_only_after_add(args, engine, Some(&git)) {
+        return Err(());
+    }
+    let candidate = creation(name, args, workspace, caveats, &git).ok_or(())?;
+    let source = git_identity::pin(args["command"].as_str().ok_or(())?, &git, caveats)?;
     Ok(Some((candidate, source)))
 }
 
@@ -176,6 +221,7 @@ fn creation(
     args: &serde_json::Value,
     workspace: &str,
     caveats: &Caveats,
+    git: &Path,
 ) -> Option<Creation> {
     if name != "run_command" {
         return None;
@@ -188,7 +234,7 @@ fn creation(
         if command.program.as_deref() == Some("cd") {
             return None;
         }
-        if command.program.as_deref()? != "git" {
+        if !git_identity::matches(command.program.as_deref()?, git) {
             continue;
         }
         let words = command
@@ -252,6 +298,7 @@ fn display_builtin(program: &str, engine: crate::ShellEngine) -> bool {
 fn creation_batch_is_read_only_after_add(
     args: &serde_json::Value,
     engine: crate::ShellEngine,
+    git: Option<&Path>,
 ) -> bool {
     let Some(command) = args.get("command").and_then(|v| v.as_str()) else {
         return false;
@@ -283,7 +330,14 @@ fn creation_batch_is_read_only_after_add(
         };
         let args: Vec<_> = words.iter().skip(1).map(String::as_str).collect();
         match c.program.as_deref() {
-            Some("git") => {
+            // Preflight rejects unsafe syntax before resolving any executable;
+            // admission then repeats this check against the pinned identity.
+            Some(program)
+                if git.map_or_else(
+                    || resembles_git(program),
+                    |git| git_identity::matches(program, git),
+                ) =>
+            {
                 if worktree_add_args(&words).is_some() {
                     additions += 1;
                     c.redirects.iter().all(|r| {
@@ -384,6 +438,16 @@ impl PermissionGate for Guard<'_, '_> {
             |g| g.ask_question(q),
         )
     }
+    fn ask_choice(
+        &mut self,
+        question: &str,
+        options: &[newt_policy::permissions::ChoiceSpec],
+    ) -> newt_policy::permissions::HumanQuestionOutcome {
+        self.inner.as_deref_mut().map_or(
+            newt_policy::permissions::HumanQuestionOutcome::Unavailable,
+            |gate| gate.ask_choice(question, options),
+        )
+    }
     fn consume_pending_once(&mut self, kind: DenialKind, target: &str) {
         if let Some(g) = self.inner.as_deref_mut() {
             g.consume_pending_once(kind, target);
@@ -442,12 +506,12 @@ fn record_verified_creation(
     }
 }
 
-fn report_leftover(
+fn cleanup_creation(
     presentation: &mut dyn ToolPresentation,
     candidate: &Creation,
     mut result: String,
 ) -> String {
-    if let Some(notice) = candidate.leftover_notice() {
+    if let Some(notice) = candidate.cleanup_notice() {
         presentation.preview(&notice, 0);
         result.push_str(&format!("\n{notice}"));
     }
@@ -470,17 +534,52 @@ pub(super) async fn execute(
 ) -> String {
     let bypass = ocap_disabled();
     let session = collab.worktree_session;
+    let policy = session.and_then(crate::worktree_adoption::WorktreeSession::snapshot);
+    // Resolve redundant or unavailable creation from session state before
+    // probing paths or permissions. No part of this command batch needs to run.
+    if !bypass
+        && name == "run_command"
+        && (session.is_none() || policy.is_some())
+        && args
+            .get("command")
+            .and_then(|v| v.as_str())
+            .is_some_and(possible_creation)
+    {
+        if let Some(invocation) = collab.invocation {
+            invocation.host();
+        }
+        if let Some(policy) = &policy {
+            return format!(
+                "Task worktree already bound: {}. Commands default there and stop if the binding is unavailable. No command was run.",
+                task_path_literal(&policy.worktree)
+            );
+        }
+        if let Some(slot) = collab.execution {
+            let _ = slot.set(crate::ExecOutcome::Denied);
+        }
+        return "capability denied: no worktree session is available to bind a task worktree; no command was run".into();
+    }
     // #2771: choose the file-tool base once, before both the adoption fence
     // and native dispatch. This changes path resolution, never authority.
     // Shell calls (including routed file reads) retain their explicit cwd.
-    let task_root = session.and_then(|session| {
-        matches!(
-            name,
-            "read_file" | "write_file" | "edit_file" | "delete_file" | "list_dir" | "find" | "grep"
-        )
-        .then(|| session.task_root(Path::new(workspace)))
-        .flatten()
-    });
+    let task_root = match matches!(
+        name,
+        "read_file" | "write_file" | "edit_file" | "delete_file" | "list_dir" | "find" | "grep"
+    )
+    .then(|| crate::agentic::selected_target::root(workspace, session))
+    .transpose()
+    {
+        Ok(root) => root,
+        Err(error) => {
+            if let Some(invocation) = collab.invocation {
+                invocation.host();
+            }
+            if let Some(slot) = collab.execution {
+                let _ = slot.set(crate::ExecOutcome::Unavailable);
+            }
+            return error;
+        }
+    };
     // Absolute searches retain the original workspace-only boundary. Only
     // relative operands select the task's search root; no fence is widened.
     let absolute_search = matches!(name, "find" | "grep")
@@ -495,7 +594,6 @@ pub(super) async fn execute(
         .unwrap_or(workspace);
     let objective = collab.prompt_context.map(|context| context.active_text());
     let command_directory = collab.command_directory;
-    let policy = session.and_then(crate::worktree_adoption::WorktreeSession::snapshot);
     let mut collab = collab;
     // Project the approved workspace switch before refreshing current ceilings.
     // Native file tools must see the same limits as the shell; never re-project
@@ -523,14 +621,51 @@ pub(super) async fn execute(
         None
     };
     let caveats = task_authority.as_ref().unwrap_or(caveats);
-    let mut normalized = shell::command_args_with_default_cwd(
+    let mut normalized = match shell::command_args_with_default_cwd(
         name,
         args,
         workspace,
         collab.default_command_cwd,
         collab.worktree_session,
-    )
-    .unwrap_or(std::borrow::Cow::Borrowed(args));
+    ) {
+        Ok(args) => args,
+        Err(error) => {
+            if let Some(invocation) = collab.invocation {
+                invocation.host();
+            }
+            if let Some(slot) = collab.execution {
+                let _ = slot.set(crate::ExecOutcome::Unavailable);
+            }
+            return error;
+        }
+    };
+    // #3298: a post-success reminder is too late to protect the original branch.
+    if name == "run_command" {
+        if let (Some(session), Some(objective), Some(raw)) = (
+            session,
+            objective,
+            normalized.get("command").and_then(|value| value.as_str()),
+        ) {
+            let (cd, command) = shell::split_leading_cd(raw);
+            let base = shell::resolve_exec_cwd(
+                workspace,
+                normalized.get("cwd").and_then(|value| value.as_str()),
+            );
+            let cwd = PathBuf::from(shell::resolve_exec_cwd(&base, cd.as_deref()));
+            if let Some(hint) =
+                nudge::branch_in_place(session, objective, &command, &cwd, &caveats.fs_read)
+            {
+                if let Some(invocation) = collab.invocation {
+                    invocation.host();
+                }
+                if let Some(slot) = collab.execution {
+                    let _ = slot.set(crate::ExecOutcome::Denied);
+                }
+                presentation.preview(hint, 0);
+                return hint.into();
+            }
+        }
+    }
     // Announce only an implicit task default, never an explicit cwd/dir/cd.
     // Keep the path chosen for this call; the inner dispatcher receives the
     // same projected args, rather than independently choosing another root.
@@ -543,7 +678,7 @@ pub(super) async fn execute(
         {
             return None;
         }
-        let task = session?.task_root(Path::new(workspace))?;
+        let task = session?.task_root(Path::new(workspace)).ok()??;
         let child_path = dunce::simplified(&task);
         (normalized.get(key)?.as_str()? == child_path.to_str()?).then(|| {
             format!(
@@ -552,30 +687,17 @@ pub(super) async fn execute(
             )
         })
     });
-    // #2813: no adoption slot is not permission to run creation ungoverned.
-    // A second worktree cannot replace the session's already-bound task either.
-    let unavailable_creation = !bypass
-        && name == "run_command"
-        && (session.is_none() || policy.is_some())
-        && normalized
-            .get("command")
-            .and_then(|v| v.as_str())
-            .is_some_and(possible_creation);
-    let admission = if unavailable_creation {
-        Err(())
-    } else {
-        session.filter(|_| policy.is_none()).map_or(Ok(None), |_| {
-            creation_admission(
-                bypass,
-                name,
-                &normalized,
-                workspace,
-                caveats,
-                shell::shell_engine(),
-                git_identity::resolve,
-            )
-        })
-    };
+    let admission = session.filter(|_| policy.is_none()).map_or(Ok(None), |_| {
+        creation_admission(
+            bypass,
+            name,
+            &normalized,
+            workspace,
+            caveats,
+            shell::shell_engine(),
+            git_identity::resolve,
+        )
+    });
     let Ok(candidate) = admission else {
         if let Some(invocation) = collab.invocation {
             invocation.host();
@@ -622,7 +744,7 @@ pub(super) async fn execute(
                 if let Some(slot) = collab.execution {
                     let _ = slot.set(crate::ExecOutcome::Denied);
                 }
-                return report_leftover(
+                return cleanup_creation(
                     presentation,
                     candidate,
                     format!("capability denied: {reason}"),
@@ -644,7 +766,7 @@ pub(super) async fn execute(
             if let Some(slot) = execution {
                 let _ = slot.set(crate::ExecOutcome::Denied);
             }
-            return report_leftover(
+            return cleanup_creation(
                 presentation,
                 candidate,
                 format!("capability denied: {reason}"),
@@ -654,6 +776,15 @@ pub(super) async fn execute(
     let before = (name == "run_command" && session.is_some())
         .then(|| detect::Snapshot::before(Path::new(workspace), &caveats.fs_read))
         .flatten();
+    // Observe under the same approved projection and refreshed ceilings as
+    // dispatch. The backend loop's base scope may exclude the task checkout.
+    let workspace_change = collab.workspace_change;
+    let before_change = if workspace_change.is_some() {
+        crate::agentic::progress_workspace_state(name, args, workspace, &caveats.fs_read, session)
+            .await
+    } else {
+        None
+    };
     // #2831: keep the large tool state off the provider/cancellation stack.
     let mut result = if let Some(policy) = &policy {
         let refuse_git = name == "git"
@@ -704,6 +835,7 @@ pub(super) async fn execute(
             },
             tool_offload,
             disposition,
+            None,
         ))
         .await
     } else if let Some(candidate) = &candidate {
@@ -726,6 +858,7 @@ pub(super) async fn execute(
             },
             tool_offload,
             disposition,
+            Some(candidate),
         ))
         .await
     } else {
@@ -741,9 +874,23 @@ pub(super) async fn execute(
             collab,
             tool_offload,
             disposition,
+            None,
         ))
         .await
     };
+    if let (Some(slot), Some(before)) = (workspace_change, before_change) {
+        if let Some(after) = crate::agentic::progress_workspace_state(
+            name,
+            args,
+            workspace,
+            &caveats.fs_read,
+            session,
+        )
+        .await
+        {
+            let _ = slot.set((before, after));
+        }
+    }
     if let (Some(session), Some(notice)) = (session, command_default_notice) {
         if !session
             .command_cwd_notice_shown
@@ -751,30 +898,6 @@ pub(super) async fn execute(
         {
             presentation.preview(&notice, 0);
             result.push_str(&format!("\n{notice}"));
-        }
-    }
-    if name == "run_command"
-        && execution.and_then(|slot| slot.get()) == Some(&crate::ExecOutcome::Passed)
-    {
-        if let (Some(session), Some(objective), Some(raw)) = (
-            session,
-            objective,
-            normalized.get("command").and_then(|value| value.as_str()),
-        ) {
-            let (cd, command) = shell::split_leading_cd(raw);
-            let base = shell::resolve_exec_cwd(
-                workspace,
-                normalized.get("cwd").and_then(|value| value.as_str()),
-            );
-            let fallback = PathBuf::from(shell::resolve_exec_cwd(&base, cd.as_deref()));
-            let cwd = command_directory
-                .and_then(|slot| slot.get())
-                .unwrap_or(&fallback);
-            if let Some(hint) =
-                nudge::branch_in_place(session, objective, &command, cwd, &caveats.fs_read)
-            {
-                result.push_str(&format!("\n{hint}"));
-            }
         }
     }
     // This describes launch policy, not verified creation success. Recognition
@@ -799,7 +922,7 @@ pub(super) async fn execute(
         result.push_str(&format!("\n{UNARMED_NOTICE}"));
     }
     if let Some(candidate) = &candidate {
-        result = report_leftover(presentation, candidate, result);
+        result = cleanup_creation(presentation, candidate, result);
     }
     if let (Some(session), Some(candidate)) = (session, candidate) {
         if matches!(
@@ -907,6 +1030,107 @@ mod sibling_tests;
 mod invalid_reference_tests {
     use super::*;
 
+    tokio::task_local! {
+        pub(super) static REFS: std::collections::HashMap<(PathBuf, String), String>;
+    }
+
+    #[test]
+    fn worktree_3298_existing_branch_at_start_gets_attach_guidance() {
+        let failure = serde_json::json!({"exit_code":128,"stderr":"fatal: a branch named 'task' already exists"});
+        for (command, cwd, start) in [
+            ("git worktree add -b task ../task main", "original", "main"),
+            ("git worktree add -b task ../task", "original", "HEAD"),
+            (
+                "git -C child worktree add -b task ../task main",
+                "original/child",
+                "main",
+            ),
+        ] {
+            for tip in [Some("a"), Some("b"), None] {
+                let mut refs = std::collections::HashMap::from([(
+                    (PathBuf::from(cwd), "refs/heads/task".into()),
+                    "a".repeat(40),
+                )]);
+                if let Some(tip) = tip {
+                    refs.insert((PathBuf::from(cwd), start.into()), tip.repeat(40));
+                }
+                REFS.sync_scope(refs, || {
+                    let (text, outcome) = shell::confined_result(
+                        command,
+                        "original",
+                        &failure,
+                        &Caveats::top(),
+                        false,
+                        |_| String::new(),
+                        Default::default(),
+                    );
+                    assert_eq!(outcome, crate::ExecOutcome::Failed);
+                    assert!(text.contains("Worktree hint:"), "{text}");
+                    for phrase in [
+                        "no commits of its own",
+                        "git worktree add <path> <branch>",
+                        "without `-b`",
+                    ] {
+                        assert_eq!(text.contains(phrase), tip == Some("a"), "{text}");
+                    }
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn worktree_3298_existing_branch_hint_requires_matching_failed_stderr() {
+        let command = "git worktree add -b task ../task main";
+        let fatal = "fatal: a branch named 'task' already exists";
+        for (source, envelope) in [
+            (command, serde_json::json!({"exit_code":0,"stderr":fatal})),
+            (command, serde_json::json!({"exit_code":128,"stdout":fatal})),
+            (
+                command,
+                serde_json::json!({"exit_code":128,"stderr":fatal,"denied":true}),
+            ),
+            (
+                command,
+                serde_json::json!({"exit_code":128,"stderr":fatal,"timed_out":true}),
+            ),
+            (
+                command,
+                serde_json::json!({"exit_code":128,"stderr":"fatal: a branch named 'other' already exists"}),
+            ),
+            (
+                "echo fake; git worktree add -b task ../task main",
+                serde_json::json!({"exit_code":128,"stderr":fatal}),
+            ),
+            (
+                "git worktree add -B task ../task main",
+                serde_json::json!({"exit_code":128,"stderr":fatal}),
+            ),
+        ] {
+            REFS.sync_scope(Default::default(), || {
+                assert!(creation_failure_hint(
+                    source,
+                    &envelope,
+                    "original",
+                    &crate::Scope::none()
+                )
+                .is_none());
+            });
+        }
+    }
+
+    #[test]
+    fn worktree_3298_already_used_guidance_teaches_branch_at_creation() {
+        let hint = creation_failure_hint(
+            "git worktree add ../task main",
+            &serde_json::json!({"exit_code":128,"stderr":"fatal: 'main' is already used by worktree at 'original'"}),
+                "original", &crate::Scope::none(),
+        ).expect("worktree guidance");
+        assert!(
+            hint.contains("Do not create the branch in the original checkout first"),
+            "{hint}"
+        );
+    }
+
     /// #2778: only the missing explicit branch of worktree add gets -b advice.
     #[test]
     fn worktree_invalid_reference_2778_requires_matching_git_failure() {
@@ -917,7 +1141,12 @@ mod invalid_reference_tests {
             "git -C repo worktree add '../task path' task",
         ] {
             assert_eq!(
-                creation_failure_hint(command, &failed("fatal: invalid reference: task\r\n")),
+                creation_failure_hint(
+                    command,
+                    &failed("fatal: invalid reference: task\r\n"),
+                    "original",
+                    &crate::Scope::none()
+                ),
                 Some(hint)
             );
         }
@@ -964,7 +1193,8 @@ mod invalid_reference_tests {
             ),
         ] {
             assert!(
-                creation_failure_hint(command, &envelope).is_none(),
+                creation_failure_hint(command, &envelope, "original", &crate::Scope::none())
+                    .is_none(),
                 "{command}: {envelope}"
             );
         }

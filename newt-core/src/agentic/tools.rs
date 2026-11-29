@@ -57,6 +57,7 @@ mod file_change;
 #[cfg(all(feature = "ast", feature = "confine"))]
 mod move_from;
 mod navigation;
+mod parse_check;
 mod path_suggest;
 #[cfg(test)]
 use dispatch::execute_tool_with_display_cancellable;
@@ -73,7 +74,7 @@ mod governed_command;
 mod grep_tool;
 mod live_output;
 #[cfg(feature = "confine")]
-mod native_git;
+pub(super) mod native_git;
 pub(crate) mod output_budget;
 mod publication;
 mod read_history;
@@ -425,7 +426,8 @@ pub(crate) fn validate_tool_call_batch(
 /// a statement about today's feature graph or published-crate buildability.
 ///
 /// Since #3160, `confine` controls the compiled backend. With it off, core's
-/// selected normal/build closure has no bridle crate, and commands reaching the
+/// selected normal/build closure has no agent-bridle-core, agent-bridle-tool-shell
+/// or agent-bridle facade; small leaf crates may be shared. Commands reaching the
 /// confined shell route return Unavailable. This does not assert the runtime
 /// bypass: host admission still requires it, no broker/lease, and a permitting
 /// execution floor. Full access alone is insufficient. See
@@ -1059,23 +1061,24 @@ fn mutation_confirm_definition(question: &str) -> newt_interaction::InteractionD
 /// existing operator grant, with deny-all as the default. Where that fence cannot be established
 /// the spawn is **refused** rather than run unconfined (#10). It is no longer a
 /// raw `sh -c` on the host.
-pub(crate) fn run_build_check(
-    cmd: &str,
-    workspace: &str,
-    network: &crate::Scope<String>,
-) -> String {
+pub(crate) fn run_build_check(cmd: &str, workspace: &str, caveats: &crate::Caveats) -> String {
     use crate::confined_exec::{build_tool_request, ConstrainedExecutor};
     let (program, args) = build_check_argv(cmd);
     let workspace = std::path::Path::new(workspace);
-    let req = build_tool_request(workspace, workspace, program, args, network);
-
-    render_build_check_result(ConstrainedExecutor::run(&req))
+    let run = build_tool_request(workspace, workspace, program, args, &caveats.net)
+        .with_operator_toolchains(&caveats.fs_write)
+        .and_then(|req| ConstrainedExecutor::run(&req));
+    render_build_check_result(run)
 }
 
 fn render_build_check_result(
     run: Result<crate::confined_exec::ConfinedOutput, crate::confined_exec::ExecRefused>,
 ) -> String {
-    match run {
+    let note = run
+        .as_ref()
+        .ok()
+        .and_then(|out| crate::toolchains::report(&out.toolchains));
+    let mut text = match run {
         Ok(out) if out.success => "  ✓ build check passed".to_string(),
         Ok(out) => {
             let stderr = String::from_utf8_lossy(&out.stderr);
@@ -1085,7 +1088,12 @@ fn render_build_check_result(
             format!("  ✗ build check failed:\n{excerpt}")
         }
         Err(e) => format!("  ⚠ build check could not run: {e}"),
+    };
+    if let Some(note) = note {
+        text.push('\n');
+        text.push_str(&note);
     }
+    text
 }
 
 /// U5: a model that sends `\n` as two characters on a single line lands a
@@ -1356,19 +1364,46 @@ fn lifecycle_build_request(
     let escalation = escalation_note
         .map(|note| format!("\nThis is an escalation: {note}."))
         .unwrap_or_default();
-    let network = build_network_description(&build.net);
+    let network = build_isolation_description(&build.net);
     PermissionRequest {
         tool: "lifecycle".into(),
         kind: DenialKind::Build,
         target: workspace.into(),
-        reason: format!("Run this resolved lifecycle command: {command}\nRead roots (including any credentials stored within them):\n{reads}\nWrites within the workspace and its build scratch directory; {network}. Compiler, build-script and test subprocesses inherit the same filesystem fence.{escalation}"),
+        reason: format!("Run this resolved lifecycle command: {command}\nRead roots (including any credentials stored within them):\n{reads}\nBuild isolation: {network}.\nWrites within the workspace and its build scratch directory. Compiler, build-script and test subprocesses inherit the same filesystem fence.{escalation}"),
         harness_bound: false,
     }
 }
 
-fn build_network_description(network: &crate::Scope<String>) -> &'static str {
+/// Admit the exact prepared build fence, retaining call-scoped consent and
+/// rechecking the returned grant before scratch or subprocesses can be created.
+fn build_authorized(
+    root: &std::path::Path,
+    display: &str,
+    build: &crate::Caveats,
+    caveats: &crate::Caveats,
+    gate: &mut Option<&mut dyn PermissionGate>,
+    escalation_note: Option<&str>,
+) -> bool {
+    // These roots were admitted against the complete write scope before this
+    // call. Their signed policy supplies build-only reads; it must not add them
+    // to the session's ordinary shell/read authority merely to pass this gate.
+    let mut baseline = build.clone();
+    if let crate::Scope::Only(reads) = &mut baseline.fs_read {
+        for root in crate::toolchains::configured_roots() {
+            reads.remove(&root);
+        }
+    }
+    baseline.leq(caveats) || gate.as_deref_mut().is_some_and(|gate| {
+        let permission = lifecycle_build_request(&root.to_string_lossy(), display, build, escalation_note);
+        matches!(gate.ask_with_caveats(build, &[permission]), PermissionDecision::Allow(allowed) if build.leq(&allowed))
+    })
+}
+
+fn build_isolation_description(network: &crate::Scope<String>) -> &'static str {
     match network {
         crate::Scope::All => "network allowed by the existing operator grant",
+        crate::Scope::Only(hosts) if hosts.is_empty() && cfg!(target_os = "linux") =>
+            "private loopback, bounded private /tmp and /dev/shm, up to 64 private terminal pairs, and private process IDs and /proc when setup succeeds; otherwise network denied, private temporary filesystems and terminals unavailable (deny-all fallback, including loopback), and host process IDs remain visible and signalable; effective mode reported at execution",
         crate::Scope::Only(hosts) if hosts.is_empty() => "network denied",
         crate::Scope::Only(_) => "network limited to the existing operator grant",
     }
@@ -1492,7 +1527,13 @@ async fn run_confined_build_lane(
         Ok(directory) => directory,
         Err(refusal) => return refusal,
     };
-    let request = build_tool_request(&root, &cwd, program, argv, &caveats.net).timeout(wall);
+    let request = match build_tool_request(&root, &cwd, program, argv, &caveats.net)
+        .timeout(wall)
+        .with_operator_toolchains(&caveats.fs_write)
+    {
+        Ok(request) => request,
+        Err(error) => return (error.to_string(), crate::ExecOutcome::Denied),
+    };
     let build = request.caveats();
     if let Some(harness) = smart_harness {
         if let Err(error) = harness.validate_tool_authority(build, &root) {
@@ -1502,19 +1543,20 @@ async fn run_confined_build_lane(
             );
         }
     }
-    if !build.leq(caveats) {
-        let permission =
-            lifecycle_build_request(&root.to_string_lossy(), display, build, escalation_note);
-        let allowed = permission_gate.as_deref_mut().is_some_and(|gate| {
-            matches!(gate.ask_with_caveats(build, &[permission]), PermissionDecision::Allow(allowed) if build.leq(&allowed))
-        });
-        if !allowed {
-            return (
-                "capability denied: lifecycle action=build requires explicit confined build authority; no command ran".into(),
-                crate::ExecOutcome::Denied,
-            );
-        }
+    if !build_authorized(
+        &root,
+        display,
+        build,
+        caveats,
+        permission_gate,
+        escalation_note,
+    ) {
+        return (
+            "capability denied: lifecycle action=build requires explicit confined build authority; no command ran".into(),
+            crate::ExecOutcome::Denied,
+        );
     }
+    let evidence = crate::toolchains::report(request.toolchains());
     let mut run = ConstrainedExecutor::run_async(request.clone()).await;
     let mut fetch_note = None;
     if let Ok(out) = &run {
@@ -1537,7 +1579,8 @@ async fn run_confined_build_lane(
             }
         }
     }
-    render_confined_build_result(
+    let refused_evidence = run.is_err().then_some(evidence).flatten();
+    let (mut text, outcome) = render_confined_build_result(
         run,
         fetch_note.as_deref(),
         trim,
@@ -1546,7 +1589,13 @@ async fn run_confined_build_lane(
         tool_offload,
         spill_store,
         presentation,
-    )
+    );
+    if let Some(note) = refused_evidence {
+        presentation.document(&note);
+        text.push('\n');
+        text.push_str(&note);
+    }
+    (text, outcome)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1560,6 +1609,11 @@ fn render_confined_build_result(
     spill_store: Option<&dyn super::content_spill::SpillStore>,
     presentation: &mut dyn ToolPresentation,
 ) -> (String, crate::ExecOutcome) {
+    let toolchain_note = run
+        .as_ref()
+        .ok()
+        .and_then(|out| crate::toolchains::report(&out.toolchains));
+    let mut isolation_note = None;
     let (mut text, outcome) = match run {
         Ok(out) => {
             // The build's own exit code (`out.code`) is untouched by `trim` —
@@ -1568,18 +1622,29 @@ fn render_confined_build_result(
             // exists to avoid).
             let stdout = String::from_utf8_lossy(&out.stdout);
             let stderr = String::from_utf8_lossy(&out.stderr);
+            isolation_note = stderr
+                .lines()
+                .find(|line| line.starts_with("Build isolation: "))
+                .map(str::to_owned);
             let view = trim.map(|trim| trim.apply(&stdout, &stderr));
             // #2731: the terminal override is installed inside the renderer.
             // Include recovery there, not only in the returned model text.
-            let recovery_view = fetch_note.map(|note| {
-                let selected = view.clone().unwrap_or_else(|| format!("{stdout}{stderr}"));
-                format!("{selected}\n{note}")
+            let recovery_view = (fetch_note.is_some() || isolation_note.is_some()).then(|| {
+                let mut selected = view.clone().unwrap_or_else(|| format!("{stdout}{stderr}"));
+                for note in fetch_note.into_iter().chain(isolation_note.as_deref()) {
+                    if !selected.contains(note) {
+                        selected.push('\n');
+                        selected.push_str(note);
+                    }
+                }
+                selected
             });
             let envelope = serde_json::json!({
                 "exit_code": out.code,
                 "stdout": stdout,
                 "stderr": stderr,
                 "timed_out": out.timed_out,
+                "toolchains": out.toolchains,
             });
             (
                 shell::shell_envelope_output_with_view(
@@ -1596,9 +1661,18 @@ fn render_confined_build_result(
         }
         Err(error) => (format!("error: {error}"), crate::ExecOutcome::Unavailable),
     };
-    if let Some(note) = fetch_note.filter(|note| !text.contains(note)) {
+    // Keep recovery and the effective network mode outside the model's output
+    // cap as well: a failed mock server must not lose its fence diagnostic.
+    for note in fetch_note.into_iter().chain(isolation_note.as_deref()) {
+        if !text.contains(note) {
+            text.push('\n');
+            text.push_str(note);
+        }
+    }
+    if let Some(note) = toolchain_note {
+        presentation.document(&note);
         text.push('\n');
-        text.push_str(note);
+        text.push_str(&note);
     }
     (text, outcome)
 }
@@ -3760,6 +3834,7 @@ async fn execute_tool_unadopted(
     mut collab: ToolCollaborators<'_, '_>,
     tool_offload: bool,
     disposition: PromptDisposition,
+    worktree_creation: Option<&crate::worktree_adoption::Creation>,
 ) -> String {
     let Some(invocation) = collab.invocation else {
         return execute_authorized_tool(
@@ -3774,6 +3849,7 @@ async fn execute_tool_unadopted(
             collab,
             tool_offload,
             disposition,
+            worktree_creation,
         )
         .await;
     };
@@ -3813,6 +3889,7 @@ async fn execute_tool_unadopted(
         },
         tool_offload,
         disposition,
+        worktree_creation,
     )
     .await;
     match gate.and_then(|gate| gate.refusal) {
@@ -3844,6 +3921,7 @@ async fn execute_authorized_tool(
     // the boundary that refuses fabricated tool names before MCP routing,
     // aliases, or permission widening can run.
     disposition: PromptDisposition,
+    worktree_creation: Option<&crate::worktree_adoption::Creation>,
 ) -> String {
     // One unpack; the dispatch body below binds the same names it always has.
     let ToolCollaborators {
@@ -3883,8 +3961,10 @@ async fn execute_authorized_tool(
         live_tool_output,
         completed_spill_renderer: _,
         execution,
+        workspace_change: _,
         report_capture,
         governed_pr,
+        governed_publication,
         command_directory,
         routed_to: routed_to_slot,
         pending_rerun,
@@ -4049,7 +4129,7 @@ async fn execute_authorized_tool(
         worktree_session,
     ) {
         Ok(args) => args,
-        Err(error) => return host_return(error.to_owned()),
+        Err(error) => return host_return(executed((error, crate::ExecOutcome::Unavailable))),
     };
     let args = command_args.as_ref();
 
@@ -4289,7 +4369,13 @@ async fn execute_authorized_tool(
                             return "error: target revision requires prompt-artifact recording; previous selection retained".into();
                         }
                         if let Some(target) = &mut after.target {
-                            let root = super::selected_target::root(workspace, worktree_session);
+                            let root = match super::selected_target::root(workspace, worktree_session) {
+                                Ok(root) => root,
+                                Err(error) => {
+                                    ledger.restore(&before);
+                                    return host_return(error);
+                                }
+                            };
                             if let Err(error) = target.bind_baseline(super::selected_target::baseline(&root, &caveats.fs_read)) {
                                 ledger.restore(&before);
                                 return format!("error: {error}");
@@ -4714,6 +4800,16 @@ async fn execute_authorized_tool(
                 ));
             }
 
+            // #3296: the broker sees expanded argv, too late to protect message prose.
+            if git_words::commit_has_command_substitution(cmd) {
+                return host_return(
+                    "error: refusing command substitution in git commit arguments: \
+                     backticks and $() execute shell commands and can silently alter the commit message. \
+                     Pass message text literally with single quotes, or use git commit -F - \
+                     with a quoted here-document (<<'EOF'). No command ran.".into()
+                );
+            }
+
             // Native commit runs the original shell source once, with Git's
             // expanded command bound to host-held attribution/signing policy.
             // Other commit-producing verbs still need multi-commit lifecycle
@@ -4721,6 +4817,13 @@ async fn execute_authorized_tool(
             // Match the ordinary host route: an explicit preset floor still wins.
             let publication_bypass = ocap_disabled() && shell::exec_floor_permits(exec_floor, cmd);
             let governed_git = publication::governed(cmd, publication_bypass, presentation);
+            if governed_git {
+                if let Ok(inspection) = crate::shell_inspect::inspect_shell(cmd) {
+                    if let Err(reason) = git_words::check_policy_words(&inspection) {
+                        return host_return(reason);
+                    }
+                }
+            }
             let commit_requested = governed_git && git_words::needs_commit_broker(cmd);
             #[cfg(feature = "confine")]
             let commit_broker = if commit_requested {
@@ -4769,13 +4872,26 @@ async fn execute_authorized_tool(
             // `cwd` arg — it's the more specific, in-command intent).
             let command_cwd = resolve_exec_cwd(workspace, args["cwd"].as_str());
             let run_cwd = resolve_exec_cwd(&command_cwd, cd_path.as_deref());
-            let check_cwd = || shell::existing_exec_cwd(std::path::Path::new(&run_cwd));
+            let check_cwd = || {
+                #[cfg(all(test, feature = "confine"))]
+                if governed_git && (
+                    git_words::needs_push_broker(cmd) && native_git::PUSH_FIXTURE.try_with(|_| ()).is_ok()
+                    || git_words::needs_pr_merge_broker(cmd) && native_git::gh_merge::MERGE_FIXTURE.try_with(|_| ()).is_ok()
+                )
+                {
+                    return Ok(std::path::PathBuf::from(&run_cwd));
+                }
+                shell::existing_exec_cwd(std::path::Path::new(&run_cwd))
+            };
             #[cfg(test)]
             let cwd_result = command_probe.map_or_else(check_cwd, |_| Ok(std::path::PathBuf::from(&run_cwd)));
             #[cfg(not(test))]
             let cwd_result = check_cwd();
             if let Err((error, outcome)) = cwd_result {
-                let task_root = worktree_session.and_then(|session| session.task_root(std::path::Path::new(workspace)));
+                let task_root = match worktree_session.map(|session| session.task_root(std::path::Path::new(workspace))).transpose() {
+                    Ok(root) => root.flatten(),
+                    Err(task_error) => return host_return(executed((format!("{error}; {task_error}"), outcome))),
+                };
                 let previous = task_root.as_deref().or(default_command_cwd).unwrap_or_else(|| std::path::Path::new(workspace));
                 return host_return(executed((
                     format!("{error}; default working directory remains {}", crate::worktree_adoption::task_path_literal(previous)),
@@ -4796,24 +4912,48 @@ async fn execute_authorized_tool(
             // narrowing ever regressed) inherit the session's full net scope
             // inside a hostile-repo-influenced child.
             #[cfg(feature = "confine")]
-            if governed_git && git_words::needs_push_broker(cmd) {
-                return host_return(native_git::execute_governed_push(
-                    cmd,
-                    std::path::Path::new(&run_cwd),
-                    caveats,
-                    &mut permission_gate,
-                    governed_pr,
-                ));
-            }
-            #[cfg(feature = "confine")]
-            if governed_git && git_words::needs_pr_create_broker(cmd) {
-                return host_return(native_git::execute_governed_pr_create(
-                    cmd,
-                    std::path::Path::new(&run_cwd),
-                    caveats,
-                    &mut permission_gate,
-                    governed_pr,
-                ));
+            if governed_git {
+                let cwd = std::path::Path::new(&run_cwd);
+                let workspace = std::path::Path::new(workspace);
+                if git_words::needs_pr_merge_broker(cmd) {
+                    let (text, outcome, refusal) = native_git::gh_merge::execute(
+                        cmd, workspace, cwd, caveats, &mut permission_gate, worktree_session, governed_pr,
+                    ).await;
+                    if let Some(slot) = governed_publication {
+                        let _ = slot.set(refusal);
+                    }
+                    return host_return(executed((text, outcome)));
+                }
+                if crate::shell_inspect::inspect_shell(cmd).is_ok_and(|inspection| {
+                    native_git::gh_read::has_unsupported_gh(&inspection)
+                }) {
+                    return host_return(native_git::gh_read::UNAVAILABLE.into());
+                }
+                if git_words::needs_push_broker(cmd) {
+                    let local = std::sync::OnceLock::new();
+                    let result = native_git::execute_governed_push(
+                        cmd, cwd, caveats, &mut permission_gate, Some(&local), governed_publication,
+                        shell::build_wall(args.get("timeout_secs").and_then(serde_json::Value::as_u64), command_budget),
+                    ).await;
+                    if let Some(outcome) = local.into_inner() {
+                        if let Some((session, task)) = native_git::gh_merge::task_at(worktree_session, workspace, cwd) {
+                            session.record_broker_push(&task, &outcome);
+                        }
+                        if let Some(slot) = governed_pr {
+                            let _ = slot.set(outcome);
+                        }
+                    }
+                    if let Some(slot) = governed_publication {
+                        slot.get_or_init(|| None);
+                    }
+                    return host_return(executed(result));
+                }
+                if git_words::needs_pr_create_broker(cmd) {
+                    return host_return(native_git::execute_session_pr_create(
+                        cmd, cwd, caveats, &mut permission_gate, governed_pr,
+                        native_git::gh_merge::task_at(worktree_session, workspace, cwd),
+                    ));
+                }
             }
             #[cfg(feature = "confine")]
             if governed_git && native_git::gh_read::recognizes(cmd) {
@@ -4856,7 +4996,7 @@ async fn execute_authorized_tool(
             // prompt. Those commands take the shell route below unbrokered, and nothing
             // records a publication in `governed_pr`.
             #[cfg(not(feature = "confine"))]
-            let _ = governed_pr;
+            let _ = (governed_pr, governed_publication);
             #[cfg(not(feature = "confine"))]
             let network_read: Option<newt_policy::caveats::Caveats> = None;
             let caveats = network_read.as_ref().unwrap_or(caveats);
@@ -4864,6 +5004,33 @@ async fn execute_authorized_tool(
                 Ok(requests) => requests,
                 Err(error) => return host_return(error),
             };
+            if let Some(candidate) = worktree_creation.filter(|candidate| {
+                !newt_policy::caveats::permits_path(&caveats.fs_write, &candidate.repository().1.to_string_lossy())
+            }) {
+                // The frame, disposition, and Git preflight checks above still govern
+                // this broker. The destination guard rechecks identity on this refresh.
+                let current = match permission_gate.as_deref_mut().map(|gate| gate.refresh_caveats(caveats)) {
+                    Some(PermissionDecision::Allow(current)) => current,
+                    Some(PermissionDecision::Deny) => return host_return(executed((
+                        "capability denied: current permissions refuse worktree creation".into(), crate::ExecOutcome::Denied,
+                    ))),
+                    None => caveats.clone(),
+                };
+                if filesystem_requests.iter().any(|request| !shell::permits_filesystem_request(&current, request)) {
+                    return host_return(executed(("capability denied: worktree creation requires the declared filesystem permissions".into(), crate::ExecOutcome::Denied)));
+                }
+                return host_return(executed(match worktree::prepare::broker_creation(candidate, cmd, &current).await {
+                    Ok(output) => {
+                        let envelope = serde_json::json!({"exit_code": output.code, "timed_out": output.timed_out, "stdout": String::from_utf8_lossy(&output.stdout), "stderr": String::from_utf8_lossy(&output.stderr)});
+                        let mut text = shell::shell_envelope_output(&envelope, tool_output_lines, color, tool_offload, spill_store, Some(presentation));
+                        if let Some(hint) = worktree::creation_failure_hint(cmd, &envelope, &run_cwd, &current.fs_read) {
+                            text.push_str(hint);
+                        }
+                        (text, shell::envelope_outcome(&envelope))
+                    }
+                    Err(reason) => (format!("capability denied: {reason}"), crate::ExecOutcome::Denied),
+                }));
+            }
             if let Some(policy) = &adopted {
                 if let Some(result) = worktree::branch::execute(policy, cmd, std::path::Path::new(&run_cwd), caveats, &filesystem_requests) {
                     if let Some(invocation) = invocation { invocation.host(); }
@@ -5501,7 +5668,7 @@ async fn execute_authorized_tool(
                 }
             };
             let wall_desc = format_wall(wall);
-            let network = build_network_description(&caveats.net);
+            let network = build_isolation_description(&caveats.net);
             let note = match trim {
                 Some(trim) => format!(
                     "[routed `{display}` to the confined build lane — {wall_desc} limit, \
@@ -5820,8 +5987,9 @@ async fn execute_authorized_tool(
                             }
                         };
                         let check = build_check_cmd
-                            .map(|cmd| run_build_check(cmd, build_workspace, &caveats.net))
+                            .map(|cmd| run_build_check(cmd, build_workspace, caveats))
                             .unwrap_or_default();
+                        let check = format!("{}{check}", parse_check::advice(path, content));
                         receipt.present_success(format!("wrote {path} ({line_count} lines)"), &format!("{artifact}{check}{}", super::publish_early::bounded_move_hint(line_count)), presentation)
                     }
                     Err(tool_output) => receipt.present(file_capture::failure(tool_output.render(workspace, &caveats.fs_read), ""), "", presentation),
@@ -5948,7 +6116,7 @@ async fn execute_authorized_tool(
                         }
                     };
                     let check = build_check_cmd
-                        .map(|cmd| run_build_check(cmd, build_workspace, &caveats.net))
+                        .map(|cmd| run_build_check(cmd, build_workspace, caveats))
                         .unwrap_or_default();
                     receipt.present_success(format!("deleted {path}"), &format!("{artifact}{check}"), presentation)
                 }
@@ -6161,8 +6329,9 @@ async fn execute_authorized_tool(
                         }
                     };
                     let check = build_check_cmd
-                        .map(|cmd| run_build_check(cmd, build_workspace, &caveats.net))
+                        .map(|cmd| run_build_check(cmd, build_workspace, caveats))
                         .unwrap_or_default();
+                    let check = format!("{}{check}", parse_check::advice(path, &updated));
                     let escape_warning = literal_newline_escape_warning(old_string, new_string)
                         .map(|w| format!("\n{w}"))
                         .unwrap_or_default();
@@ -6621,7 +6790,7 @@ pub(crate) use shell::test_windows_ambient_dispatch;
 
 #[cfg(test)]
 #[path = "tools_tests/git_fixture.rs"]
-pub(super) mod git_fixture;
+pub(crate) mod git_fixture;
 
 #[cfg(test)]
 #[path = "tools_tests/command_shape_contract.rs"]

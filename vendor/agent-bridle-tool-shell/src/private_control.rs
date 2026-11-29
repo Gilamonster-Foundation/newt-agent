@@ -402,7 +402,9 @@ fn prepare_receiver(stream: &UnixStream) -> Result<(), String> {
 
 /// Enable per-message credentials before the peer writes its handshake.
 pub(crate) fn prepare_broker_receiver(stream: &UnixStream) -> agent_bridle_core::ToolResult<()> {
-    prepare_receiver(stream).map_err(agent_bridle_core::ToolError::denied)
+    prepare_receiver(stream).map_err(|error| {
+        agent_bridle_core::ToolError::denied(format!("broker RPC socket prepare receiver: {error}"))
+    })
 }
 
 /// Read the handshake then inspect the actual writer, not the socketpair creator.
@@ -411,7 +413,9 @@ pub(crate) fn read_broker_peer(
     bytes: &mut [u8],
 ) -> agent_bridle_core::ToolResult<u32> {
     use agent_bridle_core::ToolError;
-    let credentials = recv_exact_frame(stream, bytes).map_err(ToolError::denied)?;
+    let credentials = recv_exact_frame(stream, bytes).map_err(|error| {
+        ToolError::denied(format!("broker RPC socket read peer handshake: {error}"))
+    })?;
     #[cfg(target_os = "linux")]
     let pid = {
         if credentials.uid != nix::unistd::getuid().as_raw() {
@@ -425,9 +429,9 @@ pub(crate) fn read_broker_peer(
     let pid = {
         let _ = credentials;
         let pid = nix::sys::socket::getsockopt(stream, nix::sys::socket::sockopt::LocalPeerPid)
-            .map_err(|error| ToolError::denied(error.to_string()))?;
+            .map_err(|error| crate::broker_transport::broker_io("LOCAL_PEERPID", error.into()))?;
         let token = nix::sys::socket::getsockopt(stream, nix::sys::socket::sockopt::LocalPeerToken)
-            .map_err(|error| ToolError::denied(error.to_string()))?;
+            .map_err(|error| crate::broker_transport::broker_io("LOCAL_PEERTOKEN", error.into()))?;
         // audit_token: auid,euid,egid,ruid,rgid,pid,asid,pidversion.
         if token.val[1] != nix::unistd::geteuid().as_raw() || token.val[5] != pid as u32 {
             return Err(ToolError::denied("broker writer audit identity mismatch"));
@@ -435,6 +439,15 @@ pub(crate) fn read_broker_peer(
         pid
     };
     u32::try_from(pid).map_err(|_| ToolError::denied("invalid broker writer PID"))
+}
+
+/// Preserve syscall metadata before contextual wrappers turn an I/O error into text.
+pub(crate) fn io_diagnostic(operation: &str, error: std::io::Error) -> String {
+    format!(
+        "{operation}: {error} (kind={:?}, raw_os_error={:?})",
+        error.kind(),
+        error.raw_os_error(),
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -452,11 +465,11 @@ fn recv_exact_frame(stream: &UnixStream, bytes: &mut [u8]) -> Result<FrameCreden
             Some(&mut cmsgspace),
             MsgFlags::MSG_WAITALL,
         )
-        .map_err(|error| format!("receive authenticated control frame: {error}"))?;
+        .map_err(|error| io_diagnostic("receive authenticated control frame", error.into()))?;
         let mut credentials = None;
         for control in message
             .cmsgs()
-            .map_err(|error| format!("decode control-frame credentials: {error}"))?
+            .map_err(|error| io_diagnostic("decode control-frame credentials", error.into()))?
         {
             if let ControlMessageOwned::ScmCredentials(seen) = control {
                 if credentials.replace(seen).is_some() {
@@ -484,7 +497,7 @@ fn recv_exact_frame(stream: &UnixStream, bytes: &mut [u8]) -> Result<FrameCreden
 fn recv_exact_frame(stream: &UnixStream, bytes: &mut [u8]) -> Result<FrameCredentials, String> {
     (&*stream)
         .read_exact(bytes)
-        .map_err(|error| format!("receive authenticated control frame: {error}"))?;
+        .map_err(|error| io_diagnostic("receive authenticated control frame", error))?;
     Ok(FrameCredentials {})
 }
 
@@ -498,7 +511,7 @@ fn parent_snapshot(stream: &UnixStream) -> Result<ParentSnapshot, String> {
     #[cfg(target_os = "macos")]
     let peer_pid = nix::sys::socket::getsockopt(stream, nix::sys::socket::sockopt::LocalPeerPid)
         .map_err(|error| format!("read worker-control peer PID: {error}"))?;
-    let image = inspect_image_with_fallback(peer_pid)?;
+    let image = parent_image(ppid, peer_pid, inspect_image_with_fallback)?;
     Ok(ParentSnapshot {
         ppid,
         peer_pid,
@@ -510,10 +523,47 @@ fn parent_snapshot(stream: &UnixStream) -> Result<ParentSnapshot, String> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+fn parent_image(
+    ppid: i32,
+    peer_pid: i32,
+    inspect: impl FnOnce(i32) -> Result<ImageIdentityState, String>,
+) -> Result<ImageIdentityState, String> {
+    // Linux reports zero only for a parent/peer outside this PID namespace.
+    // There is no /proc/0/exe to inspect. This narrow branch is paired with
+    // the zero SCM credential and uid checks in verify_parent; the host
+    // authenticates the worker's image and parentage before sending authority.
+    #[cfg(target_os = "linux")]
+    if ppid == 0 && peer_pid == 0 {
+        return Ok(ImageIdentityState::Unknown);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = ppid;
+    inspect(peer_pid)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn verify_parent(
     pre: Result<ParentSnapshot, String>,
     post: Result<ParentSnapshot, String>,
     frame: FrameCredentials,
+) -> Result<(), String> {
+    verify_parent_with(
+        pre,
+        post,
+        frame,
+        current_image,
+        #[cfg(target_os = "linux")]
+        nix::unistd::getuid().as_raw(),
+    )
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn verify_parent_with(
+    pre: Result<ParentSnapshot, String>,
+    post: Result<ParentSnapshot, String>,
+    frame: FrameCredentials,
+    own_image: impl FnOnce() -> Result<ImageIdentity, String>,
+    #[cfg(target_os = "linux")] own_uid: u32,
 ) -> Result<(), String> {
     let pre = pre?;
     let post = post?;
@@ -530,13 +580,13 @@ fn verify_parent(
         ));
     }
     if let ImageIdentityState::Known(peer_image) = pre.image {
-        if current_image()? != peer_image {
+        if own_image()? != peer_image {
             return Err("worker-control parent image is not this executable".to_string());
         }
     }
     #[cfg(target_os = "linux")]
     {
-        if frame.pid != pre.peer_pid || frame.uid != nix::unistd::getuid().as_raw() {
+        if frame.pid != pre.peer_pid || frame.uid != own_uid {
             return Err("worker authority frame sender credentials do not match its parent".into());
         }
     }
@@ -754,6 +804,81 @@ fn set_cloexec(fd: &impl AsFd) -> Result<(), String> {
 mod tests {
     #[cfg(any(target_os = "linux", feature = "carried-coreutils"))]
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ancestor_launcher_has_no_image_in_the_worker_namespace() {
+        let image = parent_image(0, 0, |_| Err("outside image is unnameable".into()))
+            .expect("a kernel-attested ancestor must not inspect /proc/0/exe");
+        assert_eq!(image, ImageIdentityState::Unknown);
+        for (ppid, peer) in [(0, 21), (21, 0), (21, 21)] {
+            assert!(parent_image(ppid, peer, |_| Err("image read failed".into())).is_err());
+        }
+        let image = ImageIdentityState::Known(ImageIdentity { dev: 7, ino: 11 });
+        assert_eq!(
+            parent_image(21, 21, |pid| {
+                assert_eq!(pid, 21);
+                Ok(image.clone())
+            }),
+            Ok(image)
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn launcher_credentials_match_both_namespace_coordinates() {
+        for (ppid, peer, sender, uid, accepted) in [
+            (21, 21, 21, 42, true),
+            (0, 0, 0, 42, true),
+            (0, 0, 21, 42, false),
+            (21, 0, 0, 42, false),
+            (0, 21, 21, 42, false),
+            (21, 21, 0, 42, false),
+            (0, 0, 0, 43, false),
+            (21, 21, 21, 43, false),
+        ] {
+            let snapshot = ParentSnapshot {
+                ppid,
+                peer_pid: peer,
+                image: ImageIdentityState::Unknown,
+            };
+            let result = verify_parent_with(
+                Ok(snapshot.clone()),
+                Ok(snapshot),
+                FrameCredentials { pid: sender, uid },
+                || panic!("unknown parent image needs no current-image lookup"),
+                42,
+            );
+            assert_eq!(
+                result.is_ok(),
+                accepted,
+                "ppid={ppid} peer={peer} sender={sender} uid={uid}: {result:?}"
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn flat_launcher_keeps_image_and_snapshot_checks() {
+        let snapshot = ParentSnapshot {
+            ppid: 21,
+            peer_pid: 21,
+            image: ImageIdentityState::Known(ImageIdentity { dev: 7, ino: 11 }),
+        };
+        let frame = FrameCredentials { pid: 21, uid: 42 };
+        let verify = |post, image| {
+            verify_parent_with(Ok(snapshot.clone()), Ok(post), frame, || Ok(image), 42)
+        };
+        assert!(verify(snapshot.clone(), ImageIdentity { dev: 7, ino: 11 }).is_ok());
+        assert!(verify(snapshot.clone(), ImageIdentity { dev: 7, ino: 12 }).is_err());
+        assert!(verify(snapshot.clone(), ImageIdentity { dev: 8, ino: 11 }).is_err());
+        let mut changed = snapshot.clone();
+        changed.ppid = 22;
+        assert!(verify(changed, ImageIdentity { dev: 7, ino: 11 }).is_err());
+        let mut changed = snapshot.clone();
+        changed.peer_pid = 22;
+        assert!(verify(changed, ImageIdentity { dev: 7, ino: 11 }).is_err());
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

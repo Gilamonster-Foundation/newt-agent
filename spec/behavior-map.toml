@@ -1136,7 +1136,7 @@ symbol = "exhausted_validation_aborts"
 module = "NewtPolicy.CompactionLifecycle"
 symbol = "no_lifecycle_step_advances_round"
 [[BHV-CONTEXT-004.refs.production]]
-path = "newt-core/src/agentic/mod.rs"
+path = "newt-core/src/agentic/responses_compact.rs"
 symbol = "compact_responses_input"
 # Pure post-bridge budget admission/rejection (fence-budget unit level)…
 [[BHV-CONTEXT-004.refs.rust_tests]]

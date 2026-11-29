@@ -77,7 +77,7 @@ A deviation is only real if the system *enforces* the bound. Two enforcement poi
 | `unconfined-fallback-on-missing-backend` | attacker-exec refuses (never runs advisory) when the native fs/net backend is unavailable | 🟠 ACTIVE | (run_command advisory-fallback; fixed by a per-axis bridle strength floor) |
 | `disclosure-gate-live-path` | tool-derived text value-filtered before it reaches the model, at every funnel | 🟢 closed | (a NEW model-ingress path added without routing through a funnel — guarded by the convergence audit) |
 | `exec-behavior-bound` | exec bound to resolved-path behavior tier | 🟠 high | (bounded by `b1`) |
-| `native-git-broker-exec-floor` | `NativeGitBroker`'s own `git` re-dispatch exec axis is kernel-enforced | 🟡 BOUNDED | (narrowed to `ExecOrigin::BrokerMediated`'s two call sites; fs/net stay Kernel — #2693) |
+| `native-git-broker-exec-floor` | `NativeGitBroker`'s own `git` re-dispatch exec axis is kernel-enforced | 🟡 BOUNDED | (native Git broker operations only; fs/net stay Kernel — #2693, #3273) |
 | `fs-canonical-containment` | object-bound fs (`openat2 RESOLVE_BENEATH`; macOS `O_NOFOLLOW` fd walk) | 🟢 closed (Linux) / 🟡 partial (macOS) | (macOS: `find_root_contained` and the `newt-tools` applier stay lexical; other platforms: lexical fallback) |
 | `sod-proposer-not-worker` | cryptographic proposer ≠ worker | 🟠 high | auto-apply of any proposed policy |
 | `mcp-under-leash` | every MCP call mediated at call time (witness-typed leash; authority = structural grant, never the tool name; no-persona ≠ unrestricted) | 🟢 closed | (credential broker → `b1`; per-call budget = follow-on) |
@@ -96,8 +96,9 @@ A deviation is only real if the system *enforces* the bound. Two enforcement poi
 - **Invariant (ideal):** operations requiring confinement have a compiled backend
   and report only enforcement they can deliver.
 - **Practical caveat (now):** `newt-core` can be built without its default-on
-  `confine` feature. Its selected normal/build closure then contains no bridle
-  crate. This does not assert the runtime OCAP bypass (R1).
+  `confine` feature. Its selected normal/build closure contains no agent-bridle-core,
+  agent-bridle-tool-shell or the agent-bridle facade without `confine`; small leaf
+  crates such as agent-bridle-fdguard may be shared. This does not assert the runtime OCAP bypass (R1).
 - **Residual:** a deliberately selected optional build posture provides no
   confined executor or shell backend. Explicit OCAP-off host execution is
   unconfined; full access or selecting Host alone does not authorize it. Core's
@@ -204,8 +205,8 @@ A deviation is only real if the system *enforces* the bound. Two enforcement poi
 - **Invariant (ideal):** a confined attacker-exec child cannot cause network egress by ANY path —
   neither a direct off-box socket NOR an indirect relay through an ambient local deputy (a host
   process reachable over local IPC that performs network on the child's behalf).
-- **Practical caveat (now):** the DIRECT half is enforced — the seccomp floor denies
-  `socket(AF_INET/AF_INET6/AF_PACKET)` on every live path. The INDIRECT half is NOT: the floor
+- **Practical caveat (now):** the ordinary DenyDirect floor enforces the DIRECT half by denying
+  `socket(AF_INET/AF_INET6/AF_PACKET)`. The INDIRECT half is NOT enforced: the floor
   deliberately allows `AF_UNIX`, and Landlock's `AccessFs` rights include no unix-socket-connect
   right, so a confined child can `connect()` to ANY host AF_UNIX socket it can address — BOTH pathname
   (outside the fs fence) AND abstract-namespace. Proven by `af_unix_deputy.rs` (control: an
@@ -216,8 +217,102 @@ A deviation is only real if the system *enforces* the bound. Two enforcement poi
   (`newt-core/tests/windows_appcontainer_adversarial.rs`) proves the child can send a payload to the
   pipe and cause the host deputy to relay over loopback. If a network-relaying local deputy is
   reachable (e.g. an exposed container-runtime socket or pipe), indirect egress is possible.
-- **Residual:** 🟠 REACHABLE — this is exactly why the public claim is "direct AF_INET/AF_INET6/
-  AF_PACKET socket creation is denied", NOT "hostile code cannot exfiltrate over the network".
+- **Build-only exception (#3297, #3314, #3320):** deny-all Linux builds attempt private user/network/mount
+  namespaces before installing their fences. Success allows AF_INET/AF_INET6 within that namespace, initially
+  containing only loopback, without a host interface or external route; AF_PACKET and io_uring stay
+  denied. Host abstract Unix sockets are isolated too. Private tmpfs mounts hide host `/tmp` and
+  `/dev/shm`; pathname Unix deputies outside those roots remain reachable. Host writes remain limited
+  to their admitted roots, including the workspace and the owned build scratch run. The additional temporary read/write rules bind
+  only handles opened on the private mounts after mounting, never host temporary roots. Limits are
+  2 GiB/65,536 inodes for `/tmp` and 256 MiB/16,384 inodes for `/dev/shm`, charged to the build's
+  existing memory cgroup rather than a namespace-specific budget. Their final namespace/mount
+  references release the filesystems; Landlock prevents subsequent mounts. Environment paths stay
+  unchanged. Before fork, a covered working directory, read/write root, PATH entry,
+  tool home or temporary-directory value selects fallback, including symlinks into the
+  covered roots. Missing inputs use their nearest existing ancestor; other resolution
+  failures, `..`, and known account-lookup failures select fallback before setup.
+  The exact, existing, canonical empty run directory acquired by the trusted caller
+  is exempt as a grant root and temporary HOME/TMPDIR/TMP/TEMP/XDG_RUNTIME_DIR value
+  (#3361). Its path is passed separately from child environment, never inferred by
+  name. It is recreated empty with mode 0700 inside private temporary mounts; no
+  host contents are copied. Ancestor, sibling and descendant grants, workspaces,
+  PATH/GOPATH and tool-home inputs retain the covered-input rule. Prepared Build
+  requests expose the stable scratch partition for approval, pre-push, ceilings
+  and remembered grants, preserving exact lattice comparisons. Only after lease
+  acquisition do argv execution and Brush dispatch project scratch-contributed
+  roots to the owned run; independent input grants remain intact. This transient
+  fence never replaces or enters stored approval authority.
+  An operator override inside a covered mount follows this same rule; an override
+  outside stays host-backed. Host scratch access is ownership and cleanup only:
+  artifacts live in the workspace target, toolchains use held operator roots, Brush
+  results use socketpairs, and the PID relay/init use a credentialed report socketpair, lifeline pipes and wait status.
+  Fallback retains the host mount view and existing grants: an explicitly granted
+  temporary write persists on the host; no new host write authority is added (#3337).
+  The harness also verifies the system Git and its same-image exec-path alias in the host namespace
+  (root-owned, unwritable ancestry on held descriptors) and binds that Git read-only over the alias
+  in the build's mount namespace (#3318). A nested `git`-only fence then covers both names with its
+  one rule for the granted object; the root-ownership rule is not relaxed inside the user namespace,
+  and a different object at the alias stays refused. Fallback builds get no binding.
+  A private devpts mount supplies at most 64 terminal pairs, with `/dev/ptmx` bound to its allocator.
+  Post-mount handles grant read/write and, when the configured Landlock ABI handles it, IOCTL_DEV
+  only within that instance. The default ABI 3 does not gate device ioctls; ABI 5 does. Builds can
+  allocate their own terminals and use PTY allocation, window-size and termios ioctls. No host
+  terminal path is granted. Seccomp denies TIOCSTI and TIOCLINUX; terminal stdio is refused before
+  exec, and the descriptor guard closes ambient inherited terminals and sockets in either mode.
+  The devpts limit is per instance, also subject to the kernel's global PTY pool; it does not
+  reserve 64 pairs or impose an aggregate budget across builds. Failed namespace/mount setup
+  retries in a fresh child with the original DenyDirect floor and its existing IPC limitations.
+  This narrows the build route's abstract-socket surface; it does not close this deviation.
+  The Brush worker's stdout and stderr are one-way socketpairs on Linux and macOS
+  (#3321), which cannot be opened again by pathname. The host only drains output;
+  this channel provides no I/O service. Framing, bounded stderr diagnostics and
+  supervisor lifetime are unchanged. The private-build stdio check already permits
+  these AF_UNIX sockets while refusing terminals and other socket families.
+  Every Linux private build (argv or Brush) gets a private PID namespace
+  ([`../design/private-pid-namespace.md`](../design/private-pid-namespace.md), #3321).
+  Its payload is PID 2 and cannot name host processes through PID syscalls.
+  A PID or procfs setup failure takes the fresh-child deny-all fallback; the
+  diagnostic names host process IDs as still visible and signalable.
+  Creation-time pidfds arrive over a harness-created report socketpair;
+  only the never-exec'd relay sends, before restricting itself. Init and payload close
+  its sender immediately after creation. The receiver requires one complete message,
+  exactly two pidfds, kernel credentials matching the relay and operator uid/gid, and
+  EOF; every exposed live PID/namespace-role fact must match. **Residual:** after reap,
+  fdinfo loses the PID and namespace coordinates. Such a handle's role is attested by
+  channel provenance and kernel sender credentials, not per-descriptor metadata;
+  a trusted-creator defect substituting another reaped pidfd is not detectable there.
+  Timeout/cancellation/drop wait at most 500 ms for init's pidfd to become readable.
+  Expiry reports incomplete teardown: an uninterruptible syscall may outlast the bound.
+  No process is reopened by its reported number, and no payload exec gate is added.
+  The worker hello now carries kernel credentials. Before sending authority, the
+  harness verifies the sender's uid, executable, namespace translation and, for
+  private workers, relay parentage and the live creation-time payload pidfd.
+  Brush binds its broker to this authenticated host coordinate. Inside a private
+  namespace, an outside launcher is accepted only when both parent/peer PIDs and
+  the frame's kernel sender PID are zero with the same uid and stable snapshots;
+  its image cannot be named there. Flat launcher image checks remain in place.
+  Broker transport now translates the kernel sender's PID and accepts an
+  ancestor's zero coordinate only inside a non-initial PID namespace, retaining
+  the same-uid check. Native spawn registration transfers a pidfd, checks its
+  host parent/image and namespace translation, and retains it through the
+  session. A bootstrap-bound private worker's non-dumpable relay image is not
+  reopened; its parent/birth and own image/birth are checked on both snapshots.
+  Flat worker and helper image checks remain. Linux rights receipt skips raw
+  credential bytes in fdguard, avoiding rustix's nonzero-only PID representation
+  without changing SO_PASSCRED. No new authority or wire identity is introduced.
+  The real native commit is exercised in private and forced-fallback modes.
+  The private payload mounts read-only `subset=pid` procfs
+  and grants reads against that new object. Host processes and global proc files
+  are absent; init's environment remains denied and its inherited command line
+  is zeroed. Setup failure selects the same deny-all fallback. **Residual:** own
+  per-process mount/cgroup files disclose host mount and cgroup information;
+  same-build siblings can inspect one another, and init's stat/status/statm
+  disclose the harness's memory footprint. Syscalls still expose boot time,
+  resource totals and hostname. The worker's spent nonce remains readable in its
+  environment; its result sockets cannot be reopened by pathname. This stage
+  does not enable the switch on any additional production route.
+- **Residual:** 🟠 REACHABLE — the public claim must name the direct mechanism (socket-family
+  denial or private-loopback isolation), NOT "hostile code cannot exfiltrate over the network".
 - **Disabled while open:** nothing — this is a confinement LIMITATION on the always-reachable
   `run_command` / build_check / crew paths, not a gated capability: there is no fail-closed toggle
   (the child runs with the incomplete confinement). It is therefore honestly **ACTIVE**, not
@@ -313,6 +408,10 @@ A deviation is only real if the system *enforces* the bound. Two enforcement poi
   `run_command`-via-Brush now ALSO reaches this entry's `net: none` zero-floor promotion — closing a
   gap this entry did not previously name. Does not change this entry's residual (loopback/host-grant
   net is still unaffected on either route); does not change its Status.
+  The worker's output channels now use sealed `ConfinedStdio::WorkerOutput` handles
+  (#3321): fresh socketpairs with the host's write direction and the child's read
+  direction shut down. Only the worker spawn can mint these handles; arbitrary
+  `Other` stdio remains unaudited. The output channel has no host request protocol.
 
 ### windows-inheritable-handle-leak
 - **Invariant (ideal):** an attacker-exec child receives only explicitly granted capabilities; arbitrary
@@ -1126,7 +1225,7 @@ A deviation is only real if the system *enforces* the bound. Two enforcement poi
 - **Invariant (ideal):** every attacker/host-influenced confined spawn's `exec` axis is kernel-enforced
   (`AxisEnforcement::Kernel`) before it is trusted — never admitted at a weaker tier.
 - **Practical caveat (now):** `NativeGitBroker`'s own `git` re-dispatch (`RepositoryProbe::output`,
-  `original_hooks` — `newt-core/src/native_git_broker.rs`) mints its `ExecRequest` under
+  `original_hooks`, and approved task creation — `newt-core/src/native_git_broker.rs`) mints its `ExecRequest` under
   `confined_exec::ExecOrigin::BrokerMediated`, which raises the gate's floor via
   `agent_bridle::EnforcementFloor::CONFINED` instead of the scalar `AxisEnforcement::Kernel`:
   `fs_read`/`fs_write`/`net` still require `Kernel` (unchanged — a restricted fs/net axis the governing
@@ -1135,22 +1234,27 @@ A deviation is only real if the system *enforces* the bound. Two enforcement poi
   loader/interpreter trampoline is the same documented, permanent residual `exec-behavior-bound` above
   already names (agent-bridle ADR 0011 D7) — so the PRIOR scalar `ExecOrigin::AgentInfluenced` `Kernel`
   floor refused this dispatch UNCONDITIONALLY on every Linux host, making a governed commit through the
-  broker impossible in a default-permission session (#2693). `BrokerMediated` is minted ONLY at these two
-  call sites: a host-side, fixed-program (`git`), policy-mediated re-dispatch — never a raw model
+  broker impossible in a default-permission session (#2693). These are host-side,
+  fixed-program (`git`), policy-mediated operations — never a raw model
   `run_command`, which keeps the stricter `AgentInfluenced` scalar floor unchanged.
 - **Residual:** 🟡 — this is a relaxation of the exec enforcement requirement: the broker's
   `git` re-dispatch accepts Interceptor enforcement instead of Kernel. The loader/interpreter
   trampoline residual remains. The floor preserves the request's existing fs/net authority; it does
   not turn granted access into deny-all authority or make a trampolined process harmless.
 - **Disabled while open:** raw model `run_command` spawns retain the stricter `AgentInfluenced`
-  floor. The two broker probe sites accept the weaker exec tier so governed commits can proceed.
+  floor. Broker operations accept the weaker exec tier so governed commits and approved task creation can proceed.
 - **Compensating controls:** `EnforcementFloor::CONFINED` still demands `Kernel` for restricted
-  fs/net axes (fail-closed unchanged). The two current `BrokerMediated` call sites are inside
-  `NativeGitBroker`. The executable is host-selected and the appended probe operation is
+  fs/net axes (fail-closed unchanged). The `BrokerMediated` operations are inside the native Git
+  broker module. The executable is host-selected and the appended probe operation is
   host-constructed, but `RepositoryProbe` copies the command's global-option prefix, environment,
   and cwd; these inputs are not wholly host-controlled. The broker also checks message/signature/
   object policy. The attribution-only fixture proves its trailer policy reached the commit through
   the hook handshake; it does not establish general commit unforgeability or exercise signing.
+  Approved task creation (#3273) grants common Git-directory and exact destination writes only
+  to fixed `git worktree add --no-checkout -b` registration. Hooks are disabled. Checkout then
+  uses `read-tree --reset -u HEAD` with writes limited to the new destination and its registered
+  admin directory; repository filters never receive shared metadata writes. Neither fence is
+  stored in session authority. Unsupported creation forms require a standalone new-branch command.
 - **Closure criterion:** the SAME kernel-granularity exec fence `exec-behavior-bound` already names
   (Tier-2, `b1` / #57 — W^X + a micro-VM rootfs, or seccomp `execve` argument binding) that makes the
   loader trampoline unrepresentable, OR evidence that Landlock's `Execute` rule is a complete identity
@@ -1292,6 +1396,17 @@ resolved in a later release:
   confined fetch may read. On Linux the fence anchors on the held
   descriptors (`agent_bridle::HeldReadRoot`), which closes the window;
   `verify_identities` stays as defence in depth.
+- The governed pre-push hook runs in the private build mode (#3372). The
+  broker's hook-symlink directory is a read-only input of that run, and a
+  covered-input path under `/tmp` or `/dev/shm` selects the deny-all fallback
+  (the covered-input rule is unchanged). It is now created beneath the user's
+  runtime directory, then the user's cache directory, and only then the system
+  temporary directory. **Residual:** a host with neither a usable runtime nor
+  cache directory outside the temporary roots keeps the fallback and says so in
+  the mode line. Nothing the host reads after the hook returns exists only in a
+  private mount: the verdict is the exit status and the captured output, the
+  staging repository lives in the state directory, and the run's managed scratch
+  is created and removed by the host.
 - A newt-core built without its `confine` feature (#3160) has none of these
   brokers and none of their checks: no push, PR-create, gh read, fetch or
   commit broker, and no preflight refusal, data-loss confirmation or
@@ -1306,9 +1421,34 @@ resolved in a later release:
   the host route may run; otherwise the same shell refusal applies.
   Full-access alone does not authorize host execution. The shell's documented
   advisory fallback in builds with `confine` is unchanged. The selected core
-  closure now contains no bridle crate with `confine` off; repository consumers
-  still take core defaults, so this is not a bridle-free binary. See
+  closure contains no agent-bridle-core, agent-bridle-tool-shell or the agent-bridle
+  facade without `confine`; small leaf crates may be shared. Repository consumers
+  still take core defaults, so this is not a backend-free binary. See
   [confine-off-build](#confine-off-build).
+
+### Governed squash merge (#3377)
+
+The host broker accepts only standalone `gh pr merge <number>` from the task
+worktree. It binds the literal GitHub `origin` and session-owned create receipt
+to the successful push captured at creation; model text and local refs confer
+no merge authority. It uses the create broker’s trusted executable and private
+staging configuration, not a session read grant or a session token. It requires
+network authority for GitHub and its API. Only a bounded, fixed read-only
+GraphQL preflight runs before consent. Draft, queue-enabled, non-clean,
+non-mergeable, and incomplete check rollups refuse. Diagnostics are discarded.
+
+The operator sees the PR, head, and check summary and may allow once or deny.
+Only an explicit allow spends one direct `mergePullRequest` mutation using
+`SQUASH` and `expectedHeadOid`. No auto-merge, queue, admin, or branch deletion
+is requested. The result goes to the report and claim ledger only when the
+structured success includes the merged commit. The forge enforces the pinned
+head at the mutation. **Residual:** GitHub does not make the observed check
+results or branch configuration a precondition of that mutation. They may
+change between preflight and mutation even with the same head, including when
+the trusted operator account can bypass branch rules. The broker checks them
+itself before the prompt; it does not turn those privileges into a standing
+grant or claim atomic check enforcement. After an ambiguous failure or timeout,
+inspect the PR before retrying; an in-flight forge mutation may have landed.
 
 ### Native commit cancellation: lease shutdown is not tree completion (#2686)
 

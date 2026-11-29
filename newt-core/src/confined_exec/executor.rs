@@ -20,6 +20,7 @@ use newt_policy::caveats::Scope;
 
 #[cfg(unix)]
 use super::kill_process_group;
+#[cfg(target_os = "macos")]
 use super::runtime_sandbox_policy;
 #[cfg(target_os = "windows")]
 use super::WindowsJob;
@@ -121,18 +122,35 @@ impl ConstrainedExecutor {
             atomic::{AtomicBool, Ordering},
             Arc,
         };
-        struct CancelOnDrop(Arc<AtomicBool>);
+        struct CancelOnDrop(Arc<AtomicBool>, std::sync::mpsc::Receiver<()>, bool);
         impl Drop for CancelOnDrop {
             fn drop(&mut self) {
                 self.0.store(true, Ordering::Release);
+                let _ = (&self.1, self.2);
+                #[cfg(target_os = "linux")]
+                if self.2
+                    && matches!(
+                        self.1.recv_timeout(agent_bridle::BUILD_TEARDOWN_BOUND),
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                    )
+                {
+                    eprintln!("confined cancellation cleanup did not finish within its budget");
+                }
             }
         }
-        let cancel = CancelOnDrop(Arc::new(AtomicBool::new(false)));
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let cancel = CancelOnDrop(
+            Arc::new(AtomicBool::new(false)),
+            done_rx,
+            req.sandbox_policy().child_network == agent_bridle::ChildNetworkPolicy::PrivateBuild,
+        );
         let flag = Arc::clone(&cancel.0);
-        let result =
-            tokio::task::spawn_blocking(move || Self::run_until_cancelled(&req, Some(&flag)))
-                .await
-                .map_err(|error| ExecRefused::Spawn(std::io::Error::other(error)))?;
+        let result = tokio::task::spawn_blocking(move || {
+            let _done = done_tx;
+            Self::run_until_cancelled(&req, Some(&flag))
+        })
+        .await
+        .map_err(|error| ExecRefused::Spawn(std::io::Error::other(error)))?;
         drop(cancel);
         result
     }
@@ -147,7 +165,10 @@ impl ConstrainedExecutor {
                 "confined execution cancelled before spawn",
             )));
         }
-        let _scratch = req.prepare_scratch().map_err(ExecRefused::Spawn)?;
+        req.require_toolchain_admission()?;
+        let scratch = req.prepare_scratch().map_err(ExecRefused::Spawn)?;
+        let private_scratch = req.private_build_scratch(&scratch);
+        let caveats = req.spawn_caveats(&private_scratch);
         // For a guarded (DenyAll) child, place it in a fresh cgroup-v2 subtree so
         // the whole descendant TREE — including a setsid / double-fork daemon that
         // escapes the process group — can be terminated with one `cgroup.kill`.
@@ -168,11 +189,13 @@ impl ConstrainedExecutor {
         // under `newt-net-guard` (seccomp egress deny) with the guard's dir added
         // to the fs fence's read set so it can be exec'd. Refuses if the floor
         // cannot be established (never a weaker net floor).
-        let (program, args, caveats) = Self::resolve_net_floor(req, cgroup_procs.as_deref())?;
+        let (program, args, caveats) =
+            Self::resolve_net_floor(req, caveats, cgroup_procs.as_deref())?;
         let cx = mint_context(req.origin, &caveats)?;
 
         let mut cmd = ConfinedCommand::new(&program)
-            .sandbox_policy(std::sync::Arc::new(runtime_sandbox_policy()))
+            .private_build_scratch(private_scratch)
+            .sandbox_policy(std::sync::Arc::new(req.sandbox_policy()))
             .args(&args)
             .current_dir(&req.cwd)
             // A fresh process group so a supervisor could kill the whole
@@ -188,7 +211,7 @@ impl ConstrainedExecutor {
             .stdin(agent_bridle::ConfinedStdio::Null)
             .stdout(agent_bridle::ConfinedStdio::Piped)
             .stderr(agent_bridle::ConfinedStdio::Piped)
-            .held_read_roots(req.held_read_roots.iter().cloned());
+            .held_read_roots(req.build_held_read_roots());
         // The child's ENTIRE environment: the explicit grants and nothing else
         // (ConfinedCommand starts env-empty). No inherited credentials/switches.
         for (k, v) in &req.env {
@@ -255,12 +278,29 @@ impl ConstrainedExecutor {
         #[cfg(target_os = "windows")]
         kill_child_tree(&mut child.child, pgid, windows_job.as_ref());
         #[cfg(not(target_os = "windows"))]
-        kill_child_tree(&mut child.child, pgid);
+        {
+            #[cfg(target_os = "linux")]
+            let group_cleanup = child.build_namespace.is_none();
+            #[cfg(not(target_os = "linux"))]
+            let group_cleanup = true;
+            // A private relay is already reaped here. Its namespace handle,
+            // not a possibly recycled numeric process-group ID, owns cleanup.
+            if group_cleanup {
+                kill_child_tree(&mut child.child, pgid);
+            }
+        }
 
+        #[cfg(target_os = "linux")]
+        if let Some(namespace) = &child.build_namespace {
+            namespace
+                .wait_gone(agent_bridle::BUILD_TEARDOWN_BOUND)
+                .map_err(ExecRefused::Spawn)?;
+        }
         let stdout = out_thread.join().unwrap_or_default();
         let stderr = err_thread.join().unwrap_or_default();
 
         Ok(ConfinedOutput {
+            toolchains: req.toolchains.clone(),
             // A killed/timed-out run is never a success even if the reaped status
             // is a signal-death the OS reports oddly.
             success: status.success() && !timed_out,
@@ -280,6 +320,7 @@ impl ConstrainedExecutor {
     /// `cgroup.procs` is added to the write fence) before it execs.
     fn resolve_net_floor(
         req: &ExecRequest,
+        caveats: Caveats,
         cgroup_procs: Option<&Path>,
     ) -> Result<(String, Vec<String>, Caveats), ExecRefused> {
         // Only the Linux `DenyAll` arm reads `cgroup_procs`; on other platforms
@@ -289,9 +330,7 @@ impl ConstrainedExecutor {
         #[cfg(not(target_os = "linux"))]
         let _ = cgroup_procs;
         match req.net_grant {
-            NetGrant::Unrestricted => {
-                Ok((req.program.clone(), req.args.clone(), req.caveats.clone()))
-            }
+            NetGrant::Unrestricted => Ok((req.program.clone(), req.args.clone(), caveats)),
             #[cfg(target_os = "linux")]
             NetGrant::DenyAll => {
                 // `(guard_program, prefix_args)`: a standalone `newt-net-guard`
@@ -300,7 +339,7 @@ impl ConstrainedExecutor {
                 // `newt`. Either way the child inherits the fs fence + gets the
                 // seccomp egress floor before the real program runs.
                 let (guard, prefix) = Self::resolve_net_guard(req)?;
-                let mut caveats = req.caveats.clone();
+                let mut caveats = caveats;
                 if let Some(dir) = Path::new(&guard).parent() {
                     extend_read_root(&mut caveats, dir.to_string_lossy().into_owned());
                 }
@@ -314,6 +353,13 @@ impl ConstrainedExecutor {
                     args.push("--cgroup-procs".to_string());
                     args.push(procs);
                 }
+                if req.sandbox_policy().child_network
+                    == agent_bridle::ChildNetworkPolicy::PrivateBuild
+                {
+                    // The spawn funnel installs either private loopback or both
+                    // deny-all mechanisms before this helper can run.
+                    args.push("--inherit-build-network".to_string());
+                }
                 args.push("--".to_string());
                 args.push(req.program.clone());
                 args.extend(req.args.iter().cloned());
@@ -325,7 +371,7 @@ impl ConstrainedExecutor {
                 // below; it includes the deputy audit and caller privilege.
                 // Admission checks the actual spawn again, so this preflight
                 // cannot replace or weaken the kernel floor.
-                let caveats = deny_all_net(&req.caveats);
+                let caveats = deny_all_net(&caveats);
                 let mechanism = agent_bridle::ConfinementMechanism::new(
                     agent_bridle::SandboxKind::Seatbelt,
                     runtime_sandbox_policy().child_network,

@@ -97,6 +97,7 @@ pub struct BrushShellTool {
     schema: Arc<serde_json::Value>,
     output_observer: Option<Arc<dyn crate::ShellOutputObserver>>,
     execution_lease: Option<crate::ExecutionLease>,
+    private_build_scratch: Vec<std::path::PathBuf>,
     held_read_roots: Vec<agent_bridle_core::HeldReadRoot>,
     command_broker: Option<Arc<dyn crate::CommandBroker>>,
     launcher_image_dir: Option<std::path::PathBuf>,
@@ -128,6 +129,7 @@ impl BrushShellTool {
             schema: DEFAULT_SCHEMA.clone(),
             output_observer: None,
             execution_lease: None,
+            private_build_scratch: Vec::new(),
             held_read_roots: Vec::new(),
             command_broker: None,
             launcher_image_dir: None,
@@ -165,6 +167,15 @@ impl BrushShellTool {
     #[must_use]
     pub fn with_execution_lease(mut self, lease: crate::ExecutionLease) -> Self {
         self.execution_lease = Some(lease);
+        self
+    }
+
+    /// Carry trusted empty run directories separately from model-facing arguments.
+    /// The caller retains their ownership through the execution lease; see
+    /// [`agent_bridle_core::ConfinedCommand::private_build_scratch`].
+    #[must_use]
+    pub fn with_private_build_scratch(mut self, paths: Vec<std::path::PathBuf>) -> Self {
+        self.private_build_scratch = paths;
         self
     }
 
@@ -287,7 +298,7 @@ impl Tool for BrushShellTool {
         // safe-subset engines. Before this, brush silently DROPPED `env` even
         // though the schema advertised it — losing HOME/USER/VIRTUAL_ENV and
         // re-opening the #783-class `~`-expansion bug under this engine.
-        let env: BTreeMap<String, String> = args
+        let mut env: BTreeMap<String, String> = args
             .get("env")
             .and_then(serde_json::Value::as_object)
             .map(|m| {
@@ -308,6 +319,10 @@ impl Tool for BrushShellTool {
             RESTRICTED_PATH.to_string()
         };
 
+        // Pre-exec must see the same effective search path as the shell below.
+        env.entry("PATH".to_string())
+            .or_insert_with(|| path_value.clone());
+
         if let Some((root, argv)) = crate::named_host_root::select_named_host_root(
             self.named_host_roots && self.command_broker.is_none(),
             &cmd,
@@ -318,8 +333,6 @@ impl Tool for BrushShellTool {
             let mut request = agent_bridle_core::ExecutionRequest::new(root)
                 .args(argv)
                 .cwd(cwd);
-            let mut env = env;
-            env.entry("PATH".to_string()).or_insert(path_value);
             request.env = env.into_iter().collect();
             return crate::named_host_root_execution::invoke_named_host_root(
                 cx,
@@ -353,6 +366,12 @@ impl Tool for BrushShellTool {
             Some(broker) => broker.read_only_resources(cx)?,
             None => Vec::new(),
         };
+        let worker = SandboxedWorker::brush()
+            .sandbox_policy(Arc::clone(&self.sandbox_policy))
+            .temporary_env(&env)
+            .private_build_scratch(self.private_build_scratch.clone())
+            .read_only_resources(resources)
+            .held_read_roots(self.held_read_roots.clone());
         let mut payload = WorkerPayload::new(
             cmd,
             Some(cwd.to_string_lossy().into_owned()),
@@ -362,11 +381,7 @@ impl Tool for BrushShellTool {
         )
         .with_launcher_image_dir(self.launcher_image_dir.clone());
         payload.broker = self.command_broker.is_some();
-        let confined = SandboxedWorker::brush()
-            .sandbox_policy(Arc::clone(&self.sandbox_policy))
-            .read_only_resources(resources)
-            .held_read_roots(self.held_read_roots.clone())
-            .spawn(cx, &nonce, &cwd)?;
+        let confined = worker.spawn(cx, &nonce, &cwd)?;
         let sandbox_kind = confined.sandbox_kind;
         let caveats = cx.caveats().clone();
         // The mechanism governing the worker: reported kind + the child-network
@@ -391,33 +406,31 @@ impl Tool for BrushShellTool {
             // cancellable async waiter's stack.
             let _execution_lease = execution_lease;
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            let (broker_runtime, endpoint) = match command_broker {
-                Some(broker) => {
-                    // OwnedWorker below must reap before this runtime drops.
-                    // If broker setup fails, reap the newly spawned worker too.
-                    match crate::broker_runtime::BrokerRuntime::start(
-                        broker,
-                        context,
-                        confined.child.id(),
-                        cancelled.clone(),
-                        std::time::Instant::now() + timeout,
-                    ) {
-                        Ok((runtime, endpoint)) => (Some(runtime), Some(endpoint)),
-                        Err(error) => {
-                            drop(OwnedWorker {
-                                confined,
-                                reaped: false,
-                            });
-                            return Err(error);
-                        }
+            let mut broker_runtime = None;
+            let deadline = std::time::Instant::now() + timeout;
+            // No broker endpoint exists before the worker hello is verified.
+            // OwnedWorker in supervise_worker reaps before this runtime drops.
+            let delegate = |worker_pid| {
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                match command_broker {
+                    Some(broker) => {
+                        let (runtime, endpoint) = crate::broker_runtime::BrokerRuntime::start(
+                            broker,
+                            context,
+                            worker_pid,
+                            cancelled.clone(),
+                            deadline,
+                        )?;
+                        broker_runtime = Some(runtime);
+                        Ok(Some(endpoint))
                     }
+                    None => Ok(None),
                 }
-                None => (None, None),
-            };
-            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-            let endpoint = {
-                let _ = (command_broker, context);
-                None
+                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                {
+                    let _ = (worker_pid, command_broker, context, deadline);
+                    Ok(None)
+                }
             };
             let result = supervise_worker(
                 confined,
@@ -426,7 +439,7 @@ impl Tool for BrushShellTool {
                 max_output,
                 worker_output,
                 &cancelled,
-                endpoint,
+                delegate,
             );
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             drop(broker_runtime);
@@ -493,7 +506,7 @@ fn supervise_worker(
     max_output: usize,
     output: OutputEmitter,
     cancelled: &AtomicBool,
-    endpoint: Option<crate::brush_worker::WorkerEndpoint>,
+    delegate: impl FnOnce(u32) -> ToolResult<Option<crate::brush_worker::WorkerEndpoint>>,
 ) -> ToolResult<Supervised> {
     let mut worker = OwnedWorker {
         confined,
@@ -504,7 +517,7 @@ fn supervise_worker(
     }
     let auth_started = std::time::Instant::now();
     if let Err(error) =
-        authenticate_worker(&mut worker.confined, payload, timeout, cancelled, endpoint)
+        authenticate_worker(&mut worker.confined, payload, timeout, cancelled, delegate)
     {
         worker.terminate()?;
         let stdout = worker
@@ -512,13 +525,13 @@ fn supervise_worker(
             .child
             .stdout
             .take()
-            .ok_or_else(|| ToolError::denied("brush worker stdout was not piped"))?;
+            .ok_or_else(|| ToolError::denied("brush worker stdout reader is missing"))?;
         let stderr = worker
             .confined
             .child
             .stderr
             .take()
-            .ok_or_else(|| ToolError::denied("brush worker stderr was not piped"))?;
+            .ok_or_else(|| ToolError::denied("brush worker stderr reader is missing"))?;
         let protocol_cap = max_output.saturating_mul(4).saturating_add(1024 * 1024);
         let stdout_reader = std::thread::spawn(move || read_capped(stdout, protocol_cap));
         let stderr_reader =
@@ -541,13 +554,13 @@ fn supervise_worker(
         .child
         .stdout
         .take()
-        .ok_or_else(|| ToolError::denied("brush worker stdout was not piped"))?;
+        .ok_or_else(|| ToolError::denied("brush worker stdout reader is missing"))?;
     let stderr = worker
         .confined
         .child
         .stderr
         .take()
-        .ok_or_else(|| ToolError::denied("brush worker stderr was not piped"))?;
+        .ok_or_else(|| ToolError::denied("brush worker stderr reader is missing"))?;
 
     let limits = stream_limits(max_output)?;
     let stdout_reader = std::thread::spawn(move || {
@@ -585,7 +598,7 @@ fn supervise_worker(
         }
         return Ok(Supervised::TimedOut);
     }
-    let outcome = stdout_reader
+    let mut outcome = stdout_reader
         .join()
         .map_err(|_| ToolError::denied("brush worker stdout reader panicked"))??;
     let stderr = stderr_reader
@@ -599,6 +612,15 @@ fn supervise_worker(
             "brush worker diagnostic stderr: {}",
             String::from_utf8_lossy(&stderr)
         );
+    }
+    // The build network hook reports its actual mode before the worker starts
+    // its authenticated stream. Preserve that bounded diagnostic in the result
+    // so a fallback mock-server failure cannot look like an ordinary test bug.
+    for line in String::from_utf8_lossy(&stderr).lines() {
+        if line.starts_with("Build isolation: ") {
+            outcome.stderr.extend_from_slice(line.as_bytes());
+            outcome.stderr.push(b'\n');
+        }
     }
     Ok(Supervised::Complete(outcome))
 }
@@ -615,6 +637,10 @@ impl OwnedWorker {
         crate::kill_child_tree(&mut self.confined.child);
         self.confined.child.wait().map_err(ToolError::from)?;
         self.reaped = true;
+        #[cfg(target_os = "linux")]
+        if let Some(namespace) = &self.confined.build_namespace {
+            namespace.wait_gone(agent_bridle_core::BUILD_TEARDOWN_BOUND)?;
+        }
         Ok(())
     }
 
@@ -638,7 +664,7 @@ fn authenticate_worker(
     payload: &WorkerPayload,
     timeout: Duration,
     cancelled: &AtomicBool,
-    endpoint: Option<crate::brush_worker::WorkerEndpoint>,
+    delegate: impl FnOnce(u32) -> ToolResult<Option<crate::brush_worker::WorkerEndpoint>>,
 ) -> ToolResult<()> {
     #[cfg(unix)]
     {
@@ -647,8 +673,10 @@ fn authenticate_worker(
             .and_then(rustix::process::Pid::from_raw)
             .ok_or_else(|| ToolError::denied("invalid brush worker PID"))?;
         watch_worker_authentication(pid, cancelled, || {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            let endpoint = delegate(confined.authenticate(timeout)?)?;
             #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-            let _ = endpoint;
+            let _ = delegate;
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             if let Some(endpoint) = endpoint {
                 return confined.send_payload_with_control_channel(payload, endpoint, timeout);
@@ -660,7 +688,7 @@ fn authenticate_worker(
     // Linux. Preserve the existing refusal on other platforms.
     #[cfg(not(unix))]
     {
-        let _ = (cancelled, endpoint);
+        let _ = (cancelled, delegate);
         confined.send_payload(payload, timeout)
     }
 }

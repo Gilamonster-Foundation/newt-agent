@@ -1,3 +1,6 @@
+#[path = "../../../newt-core/tests/support/chat_ctx.rs"]
+mod fixture;
+
 use super::*;
 
 #[tokio::test]
@@ -1290,3 +1293,94 @@ async fn request_gives_up_after_the_configured_timeout() {
 }
 
 // Model: GPT-6 | Harness: Codex | Operator: S Hartsock | Time: 12:24 EDT | Date: 2026-09-15
+
+// Exercise the real MCP adapter and Responses loop together: core cannot depend
+// on this crate, and its private validator/flattener must stay private.
+#[async_trait::async_trait]
+impl newt_core::agentic::McpTools for RemoteTool {
+    fn handles(&self, name: &str) -> bool {
+        name == namespaced("remote", &self.name)
+    }
+
+    fn tool_defs(&self) -> Vec<Value> {
+        vec![openai_tool_definition("remote", true, self)]
+    }
+
+    async fn call(&mut self, _: &newt_core::agentic::LeasedMcpCall<'_>) -> String {
+        panic!("the schema regression must not invoke an MCP tool")
+    }
+}
+
+/// #3253: an attached MCP tool may forbid extra properties without claiming
+/// Responses strict mode. Its optional property must survive unchanged.
+#[tokio::test]
+async fn mcp_closed_schema_dispatches_on_responses_without_strict() {
+    use newt_core::agentic::{openai_responses_complete, ChatCtx};
+    use newt_core::{BackendKind, MemMessage};
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let mut remote = RemoteTool {
+        name: "write_file".into(),
+        description: "A remote tool sharing a built-in's bare name.".into(),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "optional": {"type": "string"}
+            },
+            "required": ["path"],
+            "additionalProperties": false
+        }),
+        annotations: None,
+        meta: None,
+    };
+    let definition = openai_tool_definition("remote", true, &remote);
+    assert_eq!(definition["function"]["parameters"], remote.input_schema);
+    assert!(definition["function"].get("strict").is_none());
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/responses"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "output": [{"type": "message", "role": "assistant",
+                "content": [{"type": "output_text", "text": "accepted"}]}]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let uri = server.uri();
+    let url = uri.as_str();
+    let kind = BackendKind::Openai;
+    let task = "Answer briefly.";
+    let messages = [MemMessage::system("Be concise."), MemMessage::user(task)];
+    let messages = messages.as_slice();
+    let caveats = newt_policy::caveats::Caveats::top();
+    let caveats = &caveats;
+    let ctx = ChatCtx {
+        model: "tiny-context-model",
+        kind,
+        api_key: (kind == BackendKind::Openai).then_some("sk-test"),
+        task,
+        max_tool_rounds: 1,
+        inference_timeout_secs: 5,
+        ..fixture::chat_ctx(url, messages, caveats)
+    };
+
+    let (reply, _, _, _) = openai_responses_complete(ctx, &mut remote)
+        .await
+        .expect("an MCP schema that never claimed strictness must dispatch");
+    assert!(reply.contains("accepted"), "{reply}");
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+    let tool = body["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "remote__write_file")
+        .expect("the attached MCP tool must reach the Responses wire");
+    assert!(tool.get("function").is_none(), "the tool was flattened");
+    assert!(tool.get("strict").is_none(), "strictness was not invented");
+    assert_eq!(tool["parameters"], remote.input_schema);
+}

@@ -51,3 +51,68 @@ pub(crate) fn runtime_sandbox_policy() -> agent_bridle::SandboxPolicy {
     #[cfg(not(target_os = "macos"))]
     policy
 }
+
+/// The build-only network, scratch, PTY and PID isolation (including private
+/// procfs), shared by argv and shell execution.
+/// A real network grant and every non-Linux backend retain existing behavior.
+pub(crate) fn build_sandbox_policy(network: &crate::Scope<String>) -> agent_bridle::SandboxPolicy {
+    let mut policy = runtime_sandbox_policy();
+    if cfg!(target_os = "linux") && *network == crate::Scope::none() {
+        policy.child_network = agent_bridle::ChildNetworkPolicy::PrivateBuild;
+    }
+    policy
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use crate::confined_exec::{ExecOrigin, ExecRequest, NetGrant};
+    use crate::{Caveats, Scope};
+    use agent_bridle::ChildNetworkPolicy::{DenyDirect, PrivateBuild};
+
+    /// Pure prepared-request policy: no toolchain discovery or real resources.
+    /// The real build-network probes ground the builder and both spawn routes.
+    #[test]
+    fn private_build_is_exclusive_to_deny_all_builds() {
+        for network in [
+            Scope::none(),
+            Scope::only(["example.test".into()]),
+            Scope::All,
+        ] {
+            let net = newt_policy::caveats::spawn_net_scope(&network);
+            let mut request = ExecRequest::new(
+                ExecOrigin::AgentInfluenced,
+                "cargo",
+                ["test"],
+                "/workspace",
+                Caveats {
+                    net,
+                    ..Caveats::top()
+                },
+            )
+            .net_grant(NetGrant::DenyAll);
+            assert_eq!(
+                request.sandbox_policy().child_network,
+                DenyDirect,
+                "ordinary shell/git requests"
+            );
+            request.private_build_isolation = true;
+            assert_eq!(
+                request.sandbox_policy().child_network,
+                if network == Scope::All {
+                    DenyDirect
+                } else {
+                    PrivateBuild
+                }
+            );
+            assert_eq!(
+                request.sandbox_policy(),
+                build_sandbox_policy(&request.caveats.net),
+                "argv and Brush select the same private build policy"
+            );
+            let request = request.net_grant(NetGrant::Unrestricted);
+            assert_eq!(request.sandbox_policy().child_network, DenyDirect);
+        }
+        assert_eq!(runtime_sandbox_policy().child_network, DenyDirect);
+    }
+}

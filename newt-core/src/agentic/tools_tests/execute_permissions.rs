@@ -2,6 +2,97 @@ use super::*;
 use crate::agentic::ReadScope;
 use crate::ExecOutcome;
 
+#[tokio::test]
+async fn pre_prompt_refusal_cause_reaches_model_and_does_not_leak_to_next_call() {
+    struct Gate(Option<&'static str>);
+    impl PermissionGate for Gate {
+        fn take_refusal_cause(&mut self) -> Option<&'static str> {
+            self.0.take()
+        }
+        fn ask(&mut self, _: &[PermissionRequest]) -> PermissionDecision {
+            self.0 = Some("workspace-protection");
+            PermissionDecision::Deny
+        }
+        fn refresh_caveats(&mut self, _: &Caveats) -> PermissionDecision {
+            self.0 = Some("authority-mint");
+            PermissionDecision::Deny
+        }
+        fn ask_dependency_fetch(
+            &mut self,
+            _: &Caveats,
+            _: &PermissionRequest,
+        ) -> PermissionDecision {
+            unreachable!("this test requests an exec permission")
+        }
+        fn ask_question(&mut self, _: &str) -> HumanQuestionOutcome {
+            HumanQuestionOutcome::Unavailable
+        }
+    }
+    let probe = crate::agentic::tools::command_probe::Probe {
+        io_only: true,
+        ..Default::default()
+    };
+    let mut gate = Gate(None);
+    let mut display = ToolDisplay::new(Vec::new(), false, 80, 20, false);
+    for (tool, args) in [
+        (
+            "request_permissions",
+            serde_json::json!({"capability": "exec", "target": "cargo"}),
+        ),
+        #[cfg(feature = "confine")]
+        ("run_command", serde_json::json!({"command": "true"})),
+        (
+            "request_user_input",
+            serde_json::json!({"question": "Proceed?"}),
+        ),
+    ] {
+        if tool == "request_user_input" {
+            // Simulate evidence left by a cancelled previous invocation.
+            gate.0 = Some("workspace-protection");
+        }
+        let result = dispatch::execute_tool_with_display_cancellable(
+            &mut display,
+            tool,
+            &args,
+            "workspace",
+            false,
+            20,
+            &Caveats::top(),
+            &mut NoMcp,
+            ToolCollaborators {
+                command_probe: Some(&probe),
+                permission_gate: Some(&mut gate),
+                ..Default::default()
+            },
+            false,
+            PromptDisposition::Act,
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        if tool != "request_user_input" {
+            let cause = if tool == "run_command" {
+                "authority-mint"
+            } else {
+                "workspace-protection"
+            };
+            assert!(result.contains(cause), "{result}");
+            assert!(!result.contains("operator declined"), "{result}");
+            assert!(
+                result.contains("retry or a permission request cannot override"),
+                "{result}"
+            );
+        } else {
+            assert!(
+                !result.contains("workspace-protection"),
+                "stale refusal: {result}"
+            );
+        }
+    }
+    assert_eq!(gate.take_refusal_cause(), None);
+}
+
 /// Brush rejects this cwd before starting its worker, so the unit harness can
 /// exercise the actual out-of-band ToolError even though normal unit dispatch
 /// substitutes the safe-subset engine for Brush's worker re-exec.
@@ -174,6 +265,7 @@ fn denial_like_child_text_does_not_become_host_authority_evidence() {
     let envelope = serde_json::json!({"exit_code": 1, "stdout": "", "stderr": stderr});
     let (text, outcome) = shell::confined_result(
         "check",
+        "original",
         &envelope,
         &Caveats::top(),
         false,
@@ -2781,6 +2873,54 @@ async fn shell_route_count(
     .await;
     let reached = probe.confined.load(std::sync::atomic::Ordering::SeqCst);
     (result, reached)
+}
+
+/// #3296: commit prose must be refused before the shell can execute its code spans.
+/// The existing route probe and virtual workspace keep this regression fully mocked.
+#[tokio::test]
+async fn commit_message_substitution_3296_is_refused_before_the_shell_route() {
+    for command in [
+        "git commit -m \"Extract the `compact_responses_input` function\"",
+        "git add -A && git commit -m \"Extract\n\nMove `ResponsesCompaction` from `mod.rs`\"",
+        "git commit -m \"Extract $(compact_responses_input)\"",
+        "git commit --message=\"Extract `compact_responses_input`\"",
+        "git commit -am\"Extract `compact_responses_input`\"",
+        "'git' 'commit' '--message' \"Extract `compact_responses_input`\"",
+        "git commit -m subject -m \"Move `mod.rs`\"",
+    ] {
+        let (result, reached) = shell_route_count(command, None).await;
+        assert!(
+            result.contains("command substitution")
+                && result.contains("single quotes")
+                && result.contains("-F -")
+                && result.contains("No command ran"),
+            "{command}: {result}"
+        );
+        assert_eq!(reached, 0, "{command}: {result}");
+    }
+}
+
+/// #3296: the governed PR broker already rejects substitutions in either prose field.
+/// Windows refuses the governed route itself before inspecting those fields.
+#[cfg(feature = "confine")]
+#[tokio::test]
+async fn pr_prose_substitution_3296_is_already_refused_before_the_shell_route() {
+    for command in [
+        "gh pr create --title \"Extract `function_name`\" --body literal",
+        "gh pr create --title literal --body \"Extract `function_name`\"",
+        "gh pr create --title \"Extract $(function_name)\" --body literal",
+        "gh pr create --title literal --body \"Extract $(function_name)\"",
+    ] {
+        let (result, reached) = shell_route_count(command, None).await;
+        #[cfg(not(windows))]
+        assert!(result.contains("substitutions"), "{command}: {result}");
+        #[cfg(windows)]
+        assert!(
+            result.contains("governed push/PR-create is not available under Windows"),
+            "{command}: {result}"
+        );
+        assert_eq!(reached, 0, "{command}: {result}");
+    }
 }
 
 /// #3160: with `confine` the push and PR-create brokers take a standalone `git push`
@@ -5568,4 +5708,121 @@ async fn full_access_headless_permission_request_reports_existing_authority() {
     .unwrap()
     .unwrap();
     assert!(result.contains("already granted"), "{result}");
+}
+
+/// #3294: the shared Build gate must recheck consent, including an insufficient
+/// allow response; publication's network grant is never part of the hook request.
+#[test]
+fn pre_push_3294_requires_the_exact_build_authority() {
+    let root = std::path::Path::new("/workspace");
+    let build = crate::confined_exec::workspace_confined_caveats(root);
+    let mut session = build.clone();
+    session.exec = Scope::only(["git".into()]);
+    session.net = Scope::All;
+    assert!(!build_authorized(
+        root,
+        "git hook run pre-push",
+        &build,
+        &session,
+        &mut None,
+        None
+    ));
+    for (allow, granted, expected) in [
+        (false, &build, false),
+        (true, &session, false),
+        (true, &build, true),
+    ] {
+        let mut gate = MockGate::new(allow, granted);
+        assert_eq!(
+            build_authorized(
+                root,
+                "git hook run pre-push",
+                &build,
+                &session,
+                &mut Some(&mut gate),
+                None
+            ),
+            expected
+        );
+        assert_eq!(gate.asks, [("lifecycle".into(), "build:/workspace".into())]);
+    }
+    assert!(build_authorized(
+        root,
+        "git hook run pre-push",
+        &build,
+        &build,
+        &mut None,
+        None
+    ));
+}
+
+/// #3361: admission compares stable Build authority, never a transient run fence.
+#[test]
+fn build_admission_requires_stable_approved_roots() {
+    // Model a gate that returns the approved parent itself. MockGate's default
+    // ask_with_caveats intersects string sets before this recheck can see it.
+    struct ParentGrant(MockGate);
+    impl PermissionGate for ParentGrant {
+        fn ask_with_caveats(&mut self, _: &Caveats, _: &[PermissionRequest]) -> PermissionDecision {
+            PermissionDecision::Allow(self.0.base.clone())
+        }
+        fn ask(&mut self, requests: &[PermissionRequest]) -> PermissionDecision {
+            self.0.ask(requests)
+        }
+        fn ask_dependency_fetch(
+            &mut self,
+            prepared: &Caveats,
+            request: &PermissionRequest,
+        ) -> PermissionDecision {
+            self.0.ask_dependency_fetch(prepared, request)
+        }
+        fn ask_question(&mut self, question: &str) -> HumanQuestionOutcome {
+            self.0.ask_question(question)
+        }
+    }
+    let root = std::path::Path::new("/workspace");
+    let granted = Caveats {
+        fs_read: Scope::only(["/scratch/partition".into()]),
+        fs_write: Scope::only(["/scratch/partition".into()]),
+        net: Scope::none(),
+        ..Caveats::top()
+    };
+    for (path, expected) in [
+        ("/scratch/partition", true),
+        ("/scratch/partition/run", false),
+        ("/scratch/partition-neighbor/run", false),
+        ("/scratch/other/run", false),
+    ] {
+        let mut build = granted.clone();
+        build.fs_read = Scope::only([path.into()]);
+        build.fs_write = Scope::only([path.into()]);
+        assert_eq!(
+            build_authorized(root, "cargo test", &build, &granted, &mut None, None),
+            expected
+        );
+        let mut gate = ParentGrant(MockGate::new(true, &granted));
+        assert_eq!(
+            build_authorized(
+                root,
+                "cargo test",
+                &build,
+                &Caveats {
+                    fs_read: Scope::none(),
+                    ..granted.clone()
+                },
+                &mut Some(&mut gate),
+                None
+            ),
+            expected
+        );
+        build.net = Scope::All;
+        assert!(!build_authorized(
+            root,
+            "cargo test",
+            &build,
+            &granted,
+            &mut None,
+            None
+        ));
+    }
 }

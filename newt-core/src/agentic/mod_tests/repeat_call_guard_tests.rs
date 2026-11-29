@@ -1171,15 +1171,24 @@ fn a_passing_build_stays_repeatable() {
     );
 }
 
-/// Wrong-path probes remain failed tool results and cannot earn progress or
-/// make a previously observed compiler error count as new evidence again.
+/// #3373: new compiler diagnostics may inform the short brake but never buy
+/// more rounds. Wrong paths and rereads of the same diagnostic buy neither.
 #[test]
 fn an_fs_producer_failure_does_not_count_as_progress() {
     let compile_error = "error[E0425]: cannot find value `X` in this scope\n --> src/main.rs:1:1\n";
     let enoent_read = "error: reading src/missing.rs: No such file or directory (os error 2)";
     let args = serde_json::json!({"command": "cargo check"});
     let mut state = WorkflowRuntimeState::default();
-    assert!(state.record_observation("run_command", &args, compile_error, false, None, None));
+    let progress = state.record_observation("run_command", &args, compile_error, false, None, None);
+    state.record_round_outcome(false, progress);
+    assert!(
+        !state.admit_round(1, &mut 1, 5),
+        "failed check bought rounds"
+    );
+    assert!(
+        std::mem::take(&mut state.round_progressed),
+        "new diagnostic lost"
+    );
     assert!(!state.record_observation(
         "read_file",
         &serde_json::json!({"path": "src/missing.rs"}),
@@ -1189,6 +1198,15 @@ fn an_fs_producer_failure_does_not_count_as_progress() {
         None,
     ));
     assert!(!state.record_observation("run_command", &args, compile_error, false, None, None));
+    assert!(!state.round_progressed);
+    assert!(!state.record_observation(
+        "read_file",
+        &serde_json::json!({"path":"check.log"}),
+        &format!("{compile_error}\nFinished in 42ms."),
+        true,
+        None,
+        None,
+    ));
 }
 
 #[test]
@@ -1346,6 +1364,7 @@ fn no_progress_state(steer_after: usize, stop_after: usize) -> WorkflowRuntimeSt
         no_progress: crate::initiative::NoProgressRounds {
             steer_after,
             stop_after,
+            evidence_only_stop_after: 0,
         },
         ..Default::default()
     }
@@ -1353,11 +1372,328 @@ fn no_progress_state(steer_after: usize, stop_after: usize) -> WorkflowRuntimeSt
 
 /// The verdict at one round start, as a word.
 fn gate(state: &mut WorkflowRuntimeState, steer_allowed: bool) -> &'static str {
-    match state.no_progress_verdict(steer_allowed) {
+    match state.no_progress_verdict(PromptDisposition::Act, steer_allowed, None) {
         NoProgress::Continue => "continue",
         NoProgress::Steer(_) => "steer",
         NoProgress::Stop => "stop",
     }
+}
+
+/// #3255: distinct read results must not fund an unbounded implementation turn.
+#[test]
+fn evidence_only_progress_stops_at_a_bounded_round() {
+    let mut state = WorkflowRuntimeState::default();
+    for round in 1..=48 {
+        let progress = state.record_observation(
+            "read_file",
+            &serde_json::json!({"path": "source.rs", "offset": round}),
+            &format!("source page {round}"),
+            true,
+            None,
+            None,
+        );
+        assert!(progress);
+        state.record_round_outcome(false, progress);
+        assert_eq!(
+            gate(&mut state, false),
+            if round == 48 { "stop" } else { "continue" },
+            "fresh evidence at round {round}"
+        );
+    }
+}
+
+/// #3255 aggregate replay: the measured counts, with a synthetic interleaving
+/// and synthetic outputs (the original ledger and its disposition are absent).
+/// All tool observations are injected; no tool, filesystem, or clock is used.
+#[test]
+fn evidence_only_progress_replay_ends_no_progress_with_harness_notice() {
+    let mut state = WorkflowRuntimeState::default();
+    let mut end = None;
+    let mut observation = SolveObservation::default();
+    let mut completed = 0;
+    let mut run = || -> anyhow::Result<(String, bool, Option<crate::TokenUsage>, u32)> {
+        let mut messages = Vec::<serde_json::Value>::new();
+        let mut end_reason = Some(&mut end);
+        let mut solve_obs = Some(&mut observation);
+        let read_scope = crate::Scope::none();
+        let claims = claim_check::TurnClaims::capture(".", &read_scope, None);
+        for round in 0..221 {
+            // A permutation spreads 204 calls and 17 non-tool rounds across
+            // the turn instead of inventing a long contiguous idle block.
+            let index = (round * 37) % 221;
+            let (name, args, output, ok) = match index {
+                0..120 => (
+                    "run_command",
+                    serde_json::json!({"command": format!("probe {}", if index < 32 { index % 8 } else { index })}),
+                    format!("probe output {index}"),
+                    true,
+                ),
+                120..136 => (
+                    "run_command",
+                    serde_json::json!({"command": format!("refused probe {}", if index < 126 { 0 } else { index })}),
+                    "permission denied".into(),
+                    false,
+                ),
+                136..168 => (
+                    "prompt_read",
+                    serde_json::json!({"view": "full"}),
+                    "the same approved objective".into(),
+                    true,
+                ),
+                168..197 => (
+                    "read_file",
+                    serde_json::json!({"path": "source.rs", "offset": if index < 175 { 0 } else { index }}),
+                    format!("source span {}", if index < 175 { 0 } else { index }),
+                    true,
+                ),
+                197..204 => (
+                    "update_plan",
+                    serde_json::json!({"step": index % 5}),
+                    "plan receipt".into(),
+                    index < 202,
+                ),
+                _ => ("", serde_json::json!({}), String::new(), true),
+            };
+            let progress = state.record_observation(name, &args, &output, ok, None, None);
+            state.record_round_outcome(false, progress);
+            completed += 1;
+            no_progress_gate!(
+                state,
+                None,
+                PromptDisposition::Act,
+                false,
+                messages,
+                end_reason,
+                solve_obs,
+                None,
+                0,
+                None::<&smart_harness::SmartHarness>,
+                (
+                    ".",
+                    &read_scope,
+                    &capability_check::Evidence::default(),
+                    None,
+                    &claims,
+                    &self_verify::VerificationLedger::default()
+                ),
+                |harness| harness.record_messages(&messages)?
+            );
+        }
+        Ok(("completed".into(), false, None, 0))
+    };
+    let (text, _, _, _) = run().unwrap();
+    assert_eq!(end, Some(crate::TurnEndReason::NoProgress));
+    assert_eq!(completed, 48);
+    assert!(observation.harness_reply);
+    assert!(text.contains("Stopped: 48 consecutive rounds"), "{text}");
+    assert!(text.contains("Work done so far is left in the workspace."));
+    assert_eq!(model_reply_for_history(&text), "");
+    assert!(text.contains("Last turn harness notices (historical, not assistant-authored):"));
+    assert_eq!(
+        reply_for_transcript(&text),
+        text,
+        "#3277: the durable reply must retain the harness-authored stop notice"
+    );
+}
+
+#[test]
+fn evidence_only_progress_ceiling_exempts_non_act_and_zero_disables_it() {
+    for disposition in [
+        PromptDisposition::Explain,
+        PromptDisposition::Research,
+        PromptDisposition::Plan,
+        PromptDisposition::Ask,
+        PromptDisposition::Act,
+    ] {
+        let mut state = WorkflowRuntimeState::default();
+        if disposition == PromptDisposition::Act {
+            state.no_progress.evidence_only_stop_after = 0;
+        }
+        for _ in 0..221 {
+            state.record_round_outcome(false, true);
+            assert!(matches!(
+                state.no_progress_verdict(disposition, false, None),
+                NoProgress::Continue
+            ));
+        }
+        // The old short brake still bounds repeated/idle observations.
+        for _ in 1..12 {
+            assert!(matches!(
+                state.no_progress_verdict(disposition, false, None),
+                NoProgress::Continue
+            ));
+        }
+        assert!(matches!(
+            state.no_progress_verdict(disposition, false, None),
+            NoProgress::Stop
+        ));
+    }
+}
+
+/// #3278: replay 43 fresh reads, a write, and three fresh reads, then an
+/// early-continue round to reach attempt 48. Snapshots are injected here;
+/// the real task-root dispatch tests ground the same replay in file bytes.
+#[test]
+fn task_worktree_write_progress_replay_survives_attempt_48() {
+    let snapshot = |bytes: &[u8]| {
+        Some(ProgressSnapshot::File(
+            content_addressable::ContentId::from_canonical_bytes(bytes),
+        ))
+    };
+    task_worktree_progress_replay(snapshot(b"before"), snapshot(b"after"));
+}
+
+pub(in crate::agentic) fn task_worktree_progress_replay(
+    before: Option<ProgressSnapshot>,
+    after: Option<ProgressSnapshot>,
+) {
+    let mut state = WorkflowRuntimeState::default();
+    for round in 1..=48 {
+        if round == 44 {
+            let wrote = state.record_workspace_change(before, after);
+            assert!(
+                wrote,
+                "a task-worktree write must count as a workspace change"
+            );
+            state.record_round_outcome(wrote, false);
+        } else if round < 48 {
+            let progress = state.record_observation(
+                "read_file",
+                &serde_json::json!({"path":"source.rs", "offset":round}),
+                &format!("source page {round}"),
+                true,
+                None,
+                None,
+            );
+            state.record_round_outcome(false, progress);
+        }
+        assert_eq!(gate(&mut state, false), "continue", "attempt {round}");
+    }
+    assert_eq!(state.rounds_without_action_progress, 4);
+    assert_eq!(state.rounds_without_change, 1);
+}
+
+/// #3290: in-memory replay of adoption at 23 and edits at 30 and 42. Real
+/// dispatch tests supply the same replay with file/tree observations.
+#[test]
+fn projected_task_progress_replay_survives_attempt_71() {
+    let snapshot = |bytes: &[u8]| {
+        Some(ProgressSnapshot::File(
+            content_addressable::ContentId::from_canonical_bytes(bytes),
+        ))
+    };
+    projected_task_progress_replay(&[
+        (snapshot(b"before"), snapshot(b"first")),
+        (snapshot(b"first"), snapshot(b"second")),
+    ]);
+}
+
+pub(in crate::agentic) fn projected_task_progress_replay(
+    changes: &[(Option<ProgressSnapshot>, Option<ProgressSnapshot>)],
+) {
+    let session = crate::worktree_adoption::WorktreeSession::default();
+    let mut state = WorkflowRuntimeState::default();
+    let mut changes = changes.iter();
+    for round in 1..=71 {
+        if round == 23 {
+            session.adopt(crate::worktree_adoption::tests::policy_fixture(
+                "original".into(),
+                "task".into(),
+            ));
+        }
+        let wrote = if matches!(round, 30 | 42) {
+            let (before, after) = *changes.next().unwrap();
+            let wrote = state.record_workspace_change(before, after);
+            assert!(
+                wrote,
+                "round {round}: successful task edit must count as workspace change"
+            );
+            wrote
+        } else {
+            false
+        };
+        state.record_round_outcome(wrote, true);
+        assert!(
+            matches!(
+                state.no_progress_verdict(PromptDisposition::Act, false, Some(&session)),
+                NoProgress::Continue
+            ),
+            "round {round}"
+        );
+    }
+    assert_eq!(state.rounds_without_action_progress, 29);
+}
+
+#[test]
+fn evidence_only_progress_ceiling_resets_on_writes_checks_and_operator_steering() {
+    for reset in ["write", "check", "steering"] {
+        let mut state = no_progress_state(0, 0);
+        state.no_progress.evidence_only_stop_after = 3;
+        for _ in 0..2 {
+            assert_eq!(gate(&mut state, false), "continue");
+        }
+        match reset {
+            "write" => {
+                let snapshot = |value| {
+                    Some(ProgressSnapshot::Tree(
+                        content_addressable::ContentId::from_canonical_bytes(&[value]),
+                    ))
+                };
+                let wrote = state.record_workspace_change(snapshot(1), snapshot(2));
+                assert!(wrote);
+                state.record_round_outcome(wrote, false);
+            }
+            "check" => {
+                let fresh = state.record_observation(
+                    "lifecycle",
+                    &serde_json::json!({"phase": "test"}),
+                    "passed",
+                    true,
+                    Some(crate::ExecOutcome::Passed),
+                    None,
+                );
+                assert!(fresh);
+                state.record_round_outcome(false, fresh);
+            }
+            _ => state.note_operator_steering(),
+        }
+        assert_eq!(gate(&mut state, false), "continue", "{reset}");
+        // Early-continue rounds count even without record_round_outcome.
+        for _ in 0..2 {
+            assert_eq!(gate(&mut state, false), "continue", "{reset}");
+        }
+        assert_eq!(gate(&mut state, false), "stop", "{reset}");
+    }
+}
+
+#[test]
+fn evidence_only_progress_ceiling_ignores_duplicate_checks_and_action_nudges() {
+    let mut state = no_progress_state(0, 0);
+    state.no_progress.evidence_only_stop_after = 3;
+    for round in 0..=3 {
+        let fresh = state.record_observation(
+            "lifecycle",
+            &serde_json::json!({"phase": "check"}),
+            &format!("passed in {round} seconds"),
+            true,
+            Some(crate::ExecOutcome::Passed),
+            None,
+        );
+        assert_eq!(fresh, round == 0);
+        state.record_round_outcome(false, fresh);
+        // Force the existing nudge to fire without depending on global config.
+        state.consecutive_read_only_rounds = usize::MAX;
+        assert!(state
+            .action_forcing_nudge(None, None, None, &tools::ExposureSettings::default())
+            .is_some());
+        assert_eq!(
+            gate(&mut state, false),
+            if round == 3 { "stop" } else { "continue" }
+        );
+    }
+    let notice = state.no_progress_notice(PromptDisposition::Act);
+    assert!(notice.contains("no workspace change or newly verified check"));
+    assert!(!notice.contains("no new evidence"));
 }
 
 #[test]
@@ -1368,16 +1704,19 @@ fn a_write_then_idle_rounds_are_steered_once_then_stopped() {
     state.record_round_outcome(false, false);
     assert_eq!(gate(&mut state, true), "continue"); // 1 idle round
     state.record_round_outcome(false, false);
-    let NoProgress::Steer(text) = state.no_progress_verdict(true) else {
+    let NoProgress::Steer(text) = state.no_progress_verdict(PromptDisposition::Act, true, None)
+    else {
         panic!("2 idle rounds must steer");
     };
     assert!(text.contains("2 rounds produced no new evidence"), "{text}");
     state.record_round_outcome(false, false);
     assert_eq!(gate(&mut state, true), "stop"); // 3 idle rounds; the steer was sent once
     assert!(
-        state.no_progress_notice().contains("3 consecutive rounds"),
+        state
+            .no_progress_notice(PromptDisposition::Act)
+            .contains("3 consecutive rounds"),
         "{}",
-        state.no_progress_notice()
+        state.no_progress_notice(PromptDisposition::Act)
     );
 }
 
@@ -1557,22 +1896,22 @@ async fn workspace_progress_uses_real_bytes_without_reading_outside_authority() 
     let denied = newt_policy::caveats::Scope::none();
     let allowed = newt_policy::caveats::Scope::only([workspace.to_string()]);
     assert!(
-        progress_workspace_state("run_command", &args, workspace, &denied)
+        progress_workspace_state("run_command", &args, workspace, &denied, None)
             .await
             .is_none()
     );
     assert!(
-        progress_workspace_state("read_file", &args, workspace, &allowed)
+        progress_workspace_state("read_file", &args, workspace, &allowed, None)
             .await
             .is_none()
     );
-    let before = progress_workspace_state("run_command", &args, workspace, &allowed).await;
+    let before = progress_workspace_state("run_command", &args, workspace, &allowed, None).await;
     std::fs::write(root.path().join("output.txt"), "changed").unwrap();
-    let after = progress_workspace_state("run_command", &args, workspace, &allowed).await;
+    let after = progress_workspace_state("run_command", &args, workspace, &allowed, None).await;
     let mut state = WorkflowRuntimeState::default();
     assert!(state.record_workspace_change(before, after));
     std::fs::write(root.path().join("output.txt"), "changed").unwrap();
-    let unchanged = progress_workspace_state("run_command", &args, workspace, &allowed).await;
+    let unchanged = progress_workspace_state("run_command", &args, workspace, &allowed, None).await;
     assert!(
         !state.record_workspace_change(after, unchanged),
         "successful no-op write is not progress"
@@ -1588,19 +1927,19 @@ async fn named_mutation_progress_uses_exact_file_grants_and_absent_postimage() {
     let args = serde_json::json!({"path":"source.txt"});
     let scope = newt_policy::caveats::Scope::only([file.to_string_lossy().into_owned()]);
     std::fs::write(&file, "before").unwrap();
-    let before = progress_workspace_state("edit_file", &args, workspace, &scope).await;
+    let before = progress_workspace_state("edit_file", &args, workspace, &scope, None).await;
     assert!(matches!(before, Some(ProgressSnapshot::File(_))));
     std::fs::write(&file, "after").unwrap();
-    let after = progress_workspace_state("edit_file", &args, workspace, &scope).await;
+    let after = progress_workspace_state("edit_file", &args, workspace, &scope, None).await;
     let mut state = WorkflowRuntimeState::default();
     assert!(state.record_workspace_change(before, after));
     std::fs::remove_file(&file).unwrap();
-    let absent = progress_workspace_state("delete_file", &args, workspace, &scope).await;
+    let absent = progress_workspace_state("delete_file", &args, workspace, &scope, None).await;
     assert!(matches!(absent, Some(ProgressSnapshot::File(_))));
     assert!(state.record_workspace_change(after, absent));
     let sibling = serde_json::json!({"path":"not-granted.txt"});
     assert!(
-        progress_workspace_state("write_file", &sibling, workspace, &scope)
+        progress_workspace_state("write_file", &sibling, workspace, &scope, None)
             .await
             .is_none()
     );

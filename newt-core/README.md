@@ -21,6 +21,17 @@ Turn metrics distinguish an answer from a question awaiting the operator and
 from incomplete narration. `TurnEndReason::AwaitingOperator` serializes as
 `awaiting_operator`; both narration exits report incomplete work. These are
 control outcomes, not evidence that a claimed external action succeeded.
+
+The no-progress brake is configured in `[initiative.no_progress]`. `steer_after`
+(default 8) and `stop_after` (12) count rounds without fresh evidence, an observed
+workspace change, or a newly verified check. `evidence_only_stop_after` (48)
+also stops `act` turns after that many consecutive rounds without a workspace
+change or newly verified check, even if reads keep returning fresh bytes.
+Research, explain, and plan turns are exempt from this additional ceiling.
+Each threshold accepts `0` to disable it. Operator steering restarts both
+counters; context summarization does not. A stop ends the turn as `no_progress`
+with a harness-written notice and leaves existing workspace changes in place.
+
 Pending-action matching keeps whole-reply similarity for paraphrases and boosts
 prototype recall only when its configured opening phrase occurs in the reply.
 This reduces false narration warnings from shared nouns in completed reports.
@@ -97,6 +108,25 @@ tests that start localhost servers need a separately authorized execution
 policy. This action does not promise that a project's entire test suite can
 run offline.
 
+Confined builds also accept operator-signed directory roots from
+`<user-config-dir>/ocap/toolchains.toml`. Each root provides a `bin/` directory
+and an optional `expected_tree` using the exact CID from `newt caps digest`.
+The host verifies the whole ordered policy with the existing operator identity,
+checks ownership and every model write grant, and admits the roots before either
+argv or Brush builds enter confinement. They add read/execute access and ordered
+PATH entries, with no additional writes or ordinary-shell authority. Host reports
+identify verified pins or unpinned roots. Missing policy means no extra roots;
+invalid policy or changed policy bytes refuse builds. Restart after operator
+policy changes. Linux retains held root descriptors; macOS reports its path-only
+binding. Platforms without ownership/confinement checks refuse configured roots.
+`newt doctor --sign-toolchains` reviews exact ordered roots and optional pins,
+requires explicit operator-terminal approval with an existing identity, and saves
+a private backup before atomic replacement. It never signs at startup or through
+a model tool. Changed policy, key, or pinned tree during review refuses signing.
+Embedders call `toolchains::initialize` once at host startup
+and prepare build requests with `ExecRequest::with_operator_toolchains`, passing
+the complete session write scope.
+
 Confined shell and lifecycle calls refresh standing session and verified durable
 grants before starting a child, so a grant applies to the next call in the same
 turn. Refresh starts from the caller's baseline before adding standing grants
@@ -152,12 +182,13 @@ change the tool list. Normal permission and context-budget checks still apply.
 File mutation results use NewtUI's shared diff model and Markdown projection
 for authorized UTF-8 changes observed around each operation. Verification runs
 before an optional build check, so its failure does not erase the tool's diff.
-Unavailable preimages and receipt limits (256 KiB per version, 4096 total lines)
-are named explicitly without emitting partial patches. Durable observations
-retain their disclosure and secret-redaction policies. The session-only spill
-archive keeps its terminal sanitization and size limits; it does not promise
-secret redaction. Retained text is not a byte-exact patch export. See
-[Step 13.2](../docs/ROADMAP.md#step-132--observed-file-changes-in-tool-results).
+Unavailable preimages and receipt limits are named explicitly without emitting
+partial patches. Snapshots are capped at 1 MiB per version; small changes in
+large files still get complete diffs within the budgets in Step 13.2. Durable
+observations retain their disclosure and secret-redaction policies. The
+session-only spill archive keeps its terminal sanitization and size limits; it
+does not promise secret redaction. Retained text is not a byte-exact patch
+export. See [Step 13.2](../docs/ROADMAP.md#step-132--observed-file-changes-in-tool-results).
 Terminal displays visibly escape source controls and identify that projection;
 the canonical returned result keeps the source bytes.
 
@@ -228,6 +259,20 @@ Version/help probes do not extend a following search. A positive per-call
 override still narrows a build shell to the requested, capped budget.
 `build_exec` and `lifecycle` with `action=build` retain their own budgets. Permission and confinement checks
 are independent of time-budget selection.
+
+The pure shell inspector projects one literal `timeout` wrapper using a
+[bounded GNU coreutils 9.4 grammar](../vendor/agent-bridle-tool-shell/README.md):
+recognized options precede a finite, nonnegative duration and a static child
+program. `--` is supported before the duration; a child program beginning with
+`-` is refused even when quoted or escaped. Unsupported `-f`/`-p` options and
+runtime-dependent child program words are refused. Failed inspection selects no build
+projection and grants no commit-broker authority; ordinary confined execution
+still owns admission, and lexical refusal guards remain conservative tripwires.
+
+Without `--foreground`, GNU `timeout` gives its command a separate process group,
+so it can outlive Newt's own timeout or cancellation. The inspector reports this
+caveat. Projecting a descendant says nothing about its lifetime and does not
+make its native execution independently intercepted or brokered.
 
 ## Worktree adoption with ambient execution
 

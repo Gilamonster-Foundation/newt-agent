@@ -1,5 +1,6 @@
 //! #2733: admission tests must not depend on host Git or shell-engine selection.
 use super::*;
+use crate::agentic::tools::git_fixture::read_caveats;
 
 /// #2733 round 6: injected trust and engine decisions drive the classifier,
 /// including the exact CI wrapper. Rejection is an error, never “no creation.”
@@ -24,7 +25,7 @@ fn worktree_adoption_round6_injected_trust_and_engine_matrix() {
                     "run_command",
                     &serde_json::json!({"command":source}),
                     root.to_str().unwrap(),
-                    &Caveats::top(),
+                    &read_caveats(&[temp.path()]),
                     engine,
                     |_| {
                         if trusted {
@@ -50,7 +51,7 @@ fn worktree_adoption_round6_injected_trust_and_engine_matrix() {
             "run_command",
             &serde_json::json!({"command":"git branch --show-current"}),
             root.to_str().unwrap(),
-            &Caveats::top(),
+            &read_caveats(&[temp.path()]),
             engine,
             |_| panic!("noncreation must not resolve Git for adoption"),
         );
@@ -78,10 +79,17 @@ async fn worktree_adoption_round6_untrusted_host_git_refuses_dispatch() {
     let _virtual_env = EnvVar::unset("VIRTUAL_ENV");
     let _paths = EnvVar::set("NEWT_EXEC_PATHS", bin.to_str().unwrap());
     let _engine = EnvVar::set("NEWT_SHELL_ENGINE", "brush");
-    let caveats = Caveats::top();
+    let caveats = read_caveats(&[temp.path()]);
     assert!(git_identity::resolve(&caveats).is_err());
     let args = serde_json::json!({"command":"git worktree add ../fresh -b fresh; git branch --show-current"});
-    assert!(creation("run_command", &args, root.to_str().unwrap(), &caveats).is_some());
+    assert!(creation(
+        "run_command",
+        &args,
+        root.to_str().unwrap(),
+        &caveats,
+        Path::new("/fixture/git")
+    )
+    .is_some());
     let session = crate::worktree_adoption::WorktreeSession::default();
     std::fs::write(root.join("sentinel"), "unchanged").unwrap();
     let (text, outcome) =
@@ -105,6 +113,7 @@ fn worktree_2810_tail_shape_is_bounded_and_literal() {
             creation_batch_is_read_only_after_add(
                 &serde_json::json!({"command":format!("git worktree add -b task ../task 2>&1 | {tail} && git branch --show-current")}),
                 crate::ShellEngine::Brush,
+                Some(Path::new("/fixture/git"))
             ),
             "{tail}"
         );
@@ -125,6 +134,7 @@ fn worktree_2810_tail_shape_is_bounded_and_literal() {
             !creation_batch_is_read_only_after_add(
                 &serde_json::json!({"command":format!("git worktree add -b task ../task 2>&1 | {tail}")}),
                 crate::ShellEngine::Brush,
+                Some(Path::new("/fixture/git"))
             ),
             "{tail}"
         );
@@ -180,7 +190,7 @@ fn worktree_2810_admission_refuses_tail_input_redirects() {
     let _paths = EnvVar::set("NEWT_EXEC_PATHS", "/usr/bin:/bin");
     let caveats = Caveats {
         fs_write: crate::Scope::only([temp.path().to_string_lossy().into_owned()]),
-        ..Caveats::top()
+        ..read_caveats(&[temp.path()])
     };
     let admit = |redirect: &str| {
         creation_admission(
@@ -214,7 +224,8 @@ fn readonly_git_sibling_shapes() {
         assert!(
             creation_batch_is_read_only_after_add(
                 &serde_json::json!({"command":format!("git worktree add -b task ../task HEAD 2>&1 | tail -5 && {sibling}")}),
-                crate::ShellEngine::Brush
+                crate::ShellEngine::Brush,
+                Some(Path::new("/fixture/git"))
             ),
             "{sibling}"
         );
@@ -256,7 +267,8 @@ fn readonly_git_sibling_negatives() {
         assert!(
             !creation_batch_is_read_only_after_add(
                 &serde_json::json!({"command":format!("git worktree add -b task ../task && {sibling}")}),
-                crate::ShellEngine::Brush
+                crate::ShellEngine::Brush,
+                Some(Path::new("/fixture/git"))
             ),
             "{sibling}"
         );
@@ -303,7 +315,11 @@ fn readonly_git_redirect_boundary() {
     for redirect in ["< marker", "<&3", "1>&2", "2>&3", "> marker", "<<< text"] {
         let args = serde_json::json!({"command":format!("git worktree add -b task ../task {redirect} && git branch --show-current")});
         assert!(
-            !creation_batch_is_read_only_after_add(&args, crate::ShellEngine::Brush),
+            !creation_batch_is_read_only_after_add(
+                &args,
+                crate::ShellEngine::Brush,
+                Some(Path::new("/fixture/git"))
+            ),
             "{redirect}"
         );
     }

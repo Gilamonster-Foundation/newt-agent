@@ -127,6 +127,11 @@ fn run_platform() {
         "full_access_runs_dynamic_construct_and_captures",
         full_access_runs_dynamic_construct_and_captures,
     );
+    run_async_case(
+        &runtime,
+        "static_words_match_real_brush_argv",
+        static_words_match_real_brush_argv,
+    );
     #[cfg(unix)]
     run_async_case(
         &runtime,
@@ -146,6 +151,12 @@ fn run_platform() {
         &runtime,
         "brush_deny_direct_denies_a_childs_socket",
         brush_deny_direct_denies_a_childs_socket,
+    );
+    #[cfg(all(target_os = "linux", feature = "linux-landlock"))]
+    run_async_case(
+        &runtime,
+        "fs_restricted_command_runs_under_landlock",
+        fs_restricted_command_runs_under_landlock,
     );
     // agent-bridle#416 round-3 / newt#2673 regression: the trusted-worker
     // control channel is now an audited stdio shape (ADR 0015 E7), so a
@@ -678,7 +689,7 @@ async fn restricted_exec_denies_out_of_scope_command_in_worker() {
 /// seam the safe-subset engine uses.
 #[cfg(all(target_os = "linux", feature = "linux-landlock"))]
 async fn brush_deny_direct_denies_a_childs_socket() {
-    use agent_bridle_core::{ChildNetworkPolicy, SandboxPolicy, landlock_is_supported};
+    use agent_bridle_core::{landlock_is_supported, ChildNetworkPolicy, SandboxPolicy};
     if !landlock_is_supported() || !std::path::Path::new("/usr/bin/python3").exists() {
         eprintln!("skipping brush_deny_direct: needs Landlock + python3");
         return;
@@ -832,6 +843,66 @@ async fn restricted_exec_allows_in_scope_command() {
 
     assert_ne!(out["denied"], true, "in-scope command must run: {out}");
     assert_eq!(out["stdout"].as_str().unwrap_or("").trim(), "ok", "{out}");
+}
+
+/// #498: a filesystem-restricted Brush command runs under Landlock whether or
+/// not the host allows unprivileged user namespaces. Core refused the worker
+/// on a host that allows them; upstream's `Userns Proofs` lane runs this with them on.
+/// Grounds core's pure `unenforceable_predicate_fs_axes_always_strength_floor_for_exec`
+/// test through the real authenticated worker and its reported Landlock fence.
+#[cfg(all(target_os = "linux", feature = "linux-landlock"))]
+async fn fs_restricted_command_runs_under_landlock() {
+    if !agent_bridle_core::landlock_is_supported() {
+        // The `Userns Proofs` lane sets the flag: a runner without Landlock
+        // fails the lane instead of passing it unproven.
+        assert!(
+            std::env::var_os("BRIDLE_REQUIRE_LANDLOCK").is_none(),
+            "BRIDLE_REQUIRE_LANDLOCK is set, but this kernel lacks Landlock"
+        );
+        eprintln!("skipping: kernel lacks Landlock");
+        return;
+    }
+    let dir = unique_temp("fs-restricted");
+    std::fs::create_dir_all(&dir).expect("create the granted directory");
+    let caveats = Caveats {
+        fs_write: Scope::only([dir.to_string_lossy().into_owned()]),
+        ..Caveats::top()
+    };
+    let out = tool()
+        .invoke(
+            serde_json::json!({ "cmd": format!("echo written > '{}/out'", dir.display()) }),
+            &ctx(caveats),
+        )
+        .await
+        .expect("an fs-restricted Brush command must run");
+    assert_ne!(out["denied"], true, "{out}");
+    // The worker ran under the OS fence: the result names Landlock.
+    assert_eq!(out["sandbox_kind"], "landlock", "{out}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out")).expect("the command wrote its file"),
+        "written\n",
+        "{out}"
+    );
+    // A write outside the grant must not land. Brush's own open check (L2) or
+    // the fence (L3) refuses it; the Landlock proof is the `sandbox_kind`
+    // assertion above, not this one.
+    let outside = unique_temp("fs-restricted-outside");
+    std::fs::create_dir_all(&outside).expect("create the directory outside the grant");
+    let _ = tool()
+        .invoke(
+            serde_json::json!({ "cmd": format!("echo escaped > '{}/out'", outside.display()) }),
+            &ctx(Caveats {
+                fs_write: Scope::only([dir.to_string_lossy().into_owned()]),
+                ..Caveats::top()
+            }),
+        )
+        .await;
+    assert!(
+        !outside.join("out").exists(),
+        "a write outside the grant must be refused"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&outside);
 }
 
 /// A restricted filesystem grant is never silently downgraded to the L2
@@ -1124,4 +1195,87 @@ async fn a_child_gets_the_seeded_path_and_the_seam_but_no_ambient_variable() {
         !stdout.contains("ambient-secret") && !has(AMBIENT),
         "an ambient variable that was not passed must NOT reach the child: {out}"
     );
+}
+
+/// Grounds the inspector's static-word promise in the real worker's expansion.
+/// The public find projection resolves each descendant argument through
+/// static_shell_word, so this needs no test-only classification API. The find
+/// source is inspected only; the worker runs a builtin argv-recording function.
+async fn static_words_match_real_brush_argv() {
+    use agent_bridle_tool_shell::inspect_shell;
+    let dir = unique_temp("static-words");
+    std::fs::create_dir(&dir).expect("create word-expansion fixture");
+    for name in ["a", "b", "x", "x.rs", "ab"] {
+        std::fs::write(dir.join(name), "").expect("write glob fixture");
+    }
+    let cases = [
+        ("@(a|b)", None),
+        ("+(x)", None),
+        ("!(x)", None),
+        ("?(x)", None),
+        ("*(x)", None),
+        ("a@(b)", None),
+        ("!()", None),
+        ("{a}{b,c}", None),
+        ("{}{1..2}", None),
+        ("'{a}'{b,c}", None),
+        ("x{a}{,}", None),
+        ("{a}{b,c}{d}", None),
+        ("a=(b c)", None),
+        ("*", None),
+        ("x.*", None),
+        ("[", None),
+        ("{a,b}", None),
+        ("{1..2}", None),
+        ("literal", Some("literal")),
+        ("owner/r", Some("owner/r")),
+        ("done", Some("done")),
+        ("a=~/x", Some("a=~/x")),
+        ("{a}b{c}", Some("{a}b{c}")),
+        ("''", Some("")),
+        ("'two words'", Some("two words")),
+        ("'!(x)'", Some("!(x)")),
+        (r#""@(a|b)""#, Some("@(a|b)")),
+        (r"a\(b", Some("a(b")),
+        (r"@\(a\|b\)", Some("@(a|b)")),
+        ("'a=(b c)'", Some("a=(b c)")),
+        (r"a=\(b\ c\)", Some("a=(b c)")),
+        ("'*.rs'", Some("*.rs")),
+        ("résumé", Some("résumé")),
+    ];
+    let mut mismatches = Vec::new();
+    for (source, expected) in cases {
+        let claim = inspect_shell(&format!("find . -exec word-probe {source} \\;"))
+            .ok()
+            .map(|inspection| {
+                let argv = &inspection.commands[0].descendant_execs[0].argv;
+                assert_eq!(argv.len(), 2, "one source word: {source:?}");
+                argv[1].clone()
+            });
+        let cmd =
+            format!("capture_argv() {{ printf '%s\\0' \"$#\" \"$@\"; }}; capture_argv {source}");
+        let out = tool()
+            .invoke(
+                serde_json::json!({ "cmd": cmd, "cwd": dir }),
+                &ctx(Caveats::top()),
+            )
+            .await
+            .expect("invoke word-expansion worker");
+        assert_eq!(out["exit_code"], 0, "word {source:?}: {out}");
+        let mut fields = out["stdout"].as_str().unwrap().split_terminator('\0');
+        let count: usize = fields.next().unwrap().parse().expect("argument count");
+        let actual: Vec<_> = fields.collect();
+        assert_eq!(actual.len(), count, "framed argv: {source:?}");
+        let agrees = claim.as_deref().is_none_or(|literal| actual == [literal]);
+        if !agrees || claim.as_deref() != expected {
+            mismatches.push(format!("{source:?}: static={claim:?}, Brush={actual:?}"));
+        }
+    }
+    std::fs::remove_dir_all(&dir).expect("remove word-expansion fixture");
+    eprintln!(
+        "static word differential: {} cases, {} mismatches",
+        cases.len(),
+        mismatches.len()
+    );
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }

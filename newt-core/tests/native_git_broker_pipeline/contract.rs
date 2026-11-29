@@ -5,6 +5,10 @@
 mod chat;
 #[path = "contract_diagnostics.rs"]
 mod diagnostics;
+#[path = "pr_merge.rs"]
+mod pr_merge;
+#[path = "pre_push.rs"]
+mod pre_push;
 #[path = "contract_removal.rs"]
 mod removal;
 #[path = "contract_siblings.rs"]
@@ -16,8 +20,10 @@ use newt_policy::{PermissionDecision, PermissionGate, PermissionRequest};
 use std::path::{Path, PathBuf};
 
 pub fn run() {
+    use std::os::unix::fs::PermissionsExt;
     diagnostics::regression();
     let home = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     // Set environment before starting any worker/runtime; never use operator config.
     for key in [
         "GIT_DIR",
@@ -58,6 +64,7 @@ pub fn run() {
     );
     let bin = home.path().join("bin");
     std::fs::create_dir(&bin).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).unwrap();
     std::os::unix::fs::symlink("/usr/bin/true", bin.join("gh")).unwrap();
     let paths = format!("{}:/usr/bin:/bin", bin.display());
     newt_core::process_env::set_var("NEWT_EXEC_PATHS", &paths);
@@ -71,18 +78,239 @@ pub fn run() {
         .build()
         .unwrap()
         .block_on(async {
-            if std::env::args().any(|arg| arg == "--publication") {
+            if std::env::args().any(|arg| arg == "--gh-config-3374") {
+                gh_config_3374(home.path()).await;
+            } else if std::env::args().any(|arg| arg == "--creation-3273") {
+                approved_creation_from_read_only_workspace().await;
+            } else if std::env::args().any(|arg| arg == "--pre-push") {
+                pre_push::run().await;
+            } else if std::env::args().any(|arg| arg == "--publication") {
                 governed_publication().await;
             } else {
+                approved_creation_from_read_only_workspace().await;
                 detached_branch_wrappers().await;
                 removal::run().await;
                 siblings::run().await;
                 for wrapper in [false, true] {
                     creation_and_security(wrapper).await;
                 }
+                creation_with_absolute_git().await;
                 println!("NATIVE_CONFINED_CONTRACT_CONFIRMED");
             }
         });
+}
+
+/// #3374: ground the mocked gh refusal and broker routing in production Brush.
+/// This stand-in cannot connect to a forge and never prints config bytes.
+async fn gh_config_3374(home: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let gh = home.join("bin/gh");
+    let config = home.join("fake-gh-config");
+    std::fs::create_dir(&config).unwrap();
+    std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(config.join("config.yml"), "fake-config-marker\n").unwrap();
+    // #3395: the read broker must take the host's token under host authority,
+    // although the session below holds NO read grant on this directory.
+    let hosts = config.join("hosts.yml");
+    std::fs::write(
+        &hosts,
+        "github.com:\n  oauth_token: fixture-3395-token\notherhost:\n  oauth_token: wrong-token\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&hosts, std::fs::Permissions::from_mode(0o600)).unwrap();
+    newt_core::process_env::set_var("GH_CONFIG_DIR", config.to_str().unwrap());
+    newt_core::process_env::set_var("NEWT_CONFIG_DIR", home.to_str().unwrap());
+    for key in [
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "GH_ENTERPRISE_TOKEN",
+        "GITHUB_ENTERPRISE_TOKEN",
+        "SSH_AUTH_SOCK",
+    ] {
+        newt_core::process_env::remove_var(key);
+    }
+    std::fs::remove_file(&gh).unwrap(); // replace the existing inert symlink, not its target
+    let witness = home.join("pr-witness");
+    std::fs::write(
+        &gh,
+        format!(
+            r#"#!/bin/sh
+case "$1 $2" in
+    'pr create')
+        [ "$GH_CONFIG_DIR" = '{config}' ] || exit 2
+        [ "$3 $4" = '--repo github.com/fixture/repo' ] || exit 3
+        read -r marker < "$GH_CONFIG_DIR/config.yml" && [ "$marker" = fake-config-marker ] || exit 4
+        printf '%s\n' "$PWD" > '{witness}' || exit 5
+        echo 'https://github.com/fixture/repo/pull/7'
+        ;;
+    'pr checks'|'pr view')
+        [ "$3 $4 $5" = '7 --repo github.com/fixture/repo' ] || exit 6
+        [ "$GH_CONFIG_DIR" -ef "$PWD" ] && [ -S "$GH_CONFIG_DIR/http.sock" ] || exit 7
+        [ "$GH_TOKEN" = fixture-3395-token ] || exit 8
+        echo "fake gh: staged $2"
+        ;;
+    *)
+        : > gh-unavailable-spawned
+        if read -r marker < '{config}/config.yml'; then
+            echo 'fake gh: config readable'
+        else
+            echo 'fake gh: config unreadable'
+            exit 1
+        fi
+        ;;
+esac
+"#,
+            config = config.display(),
+            witness = witness.display(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(
+        newt_core::git_hardening::trusted_gh_program(std::env::var_os("PATH").as_deref()).unwrap(),
+        gh,
+    );
+    newt_core::launch_authority::freeze(
+        newt_core::launch_authority::LaunchAuthority::WORKSPACE_ACCESS,
+    );
+    let (_temp, main, task, _) = fixture();
+    let mut caveats = newt_core::confined_exec::workspace_confined_caveats(&main);
+    // The inert script lives outside system executable roots; let the shell
+    // execute/read only its bin directory, not the neighboring config.
+    caveats.fs_read =
+        Scope::only([main.clone(), home.join("bin")].map(|p| p.to_string_lossy().into_owned()));
+    caveats.net = Scope::only(["github.com".into(), "api.github.com".into()]);
+    real_git(
+        &main,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/fixture/repo.git",
+        ],
+    );
+    real_git(
+        &main,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
+    // Approve creation of the sibling worktree, just as in the interactive flow.
+    let session = WorktreeSession::default();
+    let mut creation = Operator::new(true);
+    let out = dispatch_with_operator(
+        &session,
+        &main,
+        &caveats,
+        "git worktree add -b task ../task",
+        &mut creation,
+    )
+    .await;
+    assert!(out.contains("Adopted task worktree:"), "{out}");
+    let out = dispatch(&session, &main, &caveats, "which gh").await;
+    assert!(out.contains(gh.to_str().unwrap()), "{out}");
+    let out = dispatch(&session, &main, &caveats, "pwd").await;
+    assert!(out.contains(task.to_str().unwrap()), "{out}");
+
+    let pr = "gh pr create --base main --head task --title fixture --body fixture";
+    let mut operator = Operator::new(false);
+    let out = dispatch_with_operator(
+        &session,
+        &main,
+        &caveats,
+        &format!("cd '{}' && {pr}", main.display()),
+        &mut operator,
+    )
+    .await;
+    assert!(
+        out.contains("--head must match the checked-out branch"),
+        "{out}"
+    );
+    assert!(operator.asked.is_empty(), "{out}: {:?}", operator.asked);
+    assert!(!witness.exists(), "original checkout spawned gh");
+    println!(
+        "PR create, original: --head must match the checked-out branch; fake gh not spawned; prompts: none"
+    );
+
+    let offline = Caveats {
+        net: Scope::none(),
+        ..caveats.clone()
+    };
+    let out = dispatch_with_operator(&session, &main, &offline, pr, &mut operator).await;
+    assert!(
+        out.contains("an operator must approve PR creation"),
+        "{out}"
+    );
+    assert_eq!(operator.asked, ["github.com"]);
+    assert!(!witness.exists(), "denied destination spawned gh");
+    println!(
+        "PR create, task, no pregrant: github.com network prompt; denial prevented fake gh from spawning"
+    );
+
+    let mut operator = Operator::new(false);
+    let out = dispatch_with_operator(&session, &main, &caveats, pr, &mut operator).await;
+    assert!(
+        out.contains("pr_created https://github.com/fixture/repo/pull/7"),
+        "{out}"
+    );
+    let stage = std::fs::read_to_string(&witness).unwrap();
+    // The staging child has exited, but its parent still exists. Canonicalize
+    // the parents so /var and /private/var compare the same on macOS.
+    assert_eq!(
+        Path::new(stage.trim())
+            .parent()
+            .unwrap()
+            .canonicalize()
+            .unwrap(),
+        home.join("staging").canonicalize().unwrap(),
+        "{out}"
+    );
+    assert!(operator.asked.is_empty(), "{out}: {:?}", operator.asked);
+    println!(
+        "PR create, task: fake gh read config in private staging; pr_created https://github.com/fixture/repo/pull/7; prompts: none"
+    );
+
+    for verb in ["checks", "view"] {
+        let command = format!("gh pr {verb} 7");
+        let mut operator = Operator::new(false);
+        let out = dispatch_with_operator(&session, &main, &caveats, &command, &mut operator).await;
+        let expected = format!("fake gh: staged {verb}");
+        assert!(out.contains(&expected), "{command}: {out}");
+        assert!(!out.contains("fixture-3395-token"), "{command}: {out}");
+        assert!(operator.asked.is_empty(), "{command}: {:?}", operator.asked);
+        println!("{command}: {expected}; prompts: none");
+    }
+    for command in ["gh auth status", "gh api user"] {
+        let out = dispatch_with_operator(&session, &main, &caveats, command, &mut operator).await;
+        let refusal = out
+            .lines()
+            .find(|line| line.contains("not available to this session"));
+        assert!(
+            refusal.is_some_and(|line| [
+                "`gh pr create`",
+                "task worktree as cwd",
+                "`gh pr checks <n>`",
+                "`gh pr view <n>`",
+                "`gh pr merge <n>`"
+            ]
+            .iter()
+            .all(|hint| line.contains(hint))),
+            "{command}: {out}"
+        );
+        assert!(
+            !task.join("gh-unavailable-spawned").exists(),
+            "{command} spawned gh"
+        );
+        assert!(operator.asked.is_empty(), "{command}: {:?}", operator.asked);
+        println!(
+            "{command}: {}; fake gh not spawned; prompts: none",
+            refusal.unwrap()
+        );
+    }
+    pr_merge::run(home, &main, &task, &caveats, &session).await;
 }
 
 fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf, Caveats) {
@@ -152,6 +380,21 @@ impl PermissionGate for Operator {
     fn ask_question(&mut self, _: &str) -> newt_policy::HumanQuestionOutcome {
         newt_policy::HumanQuestionOutcome::Unavailable
     }
+
+    fn ask_choice(
+        &mut self,
+        question: &str,
+        options: &[newt_policy::permissions::ChoiceSpec],
+    ) -> newt_policy::HumanQuestionOutcome {
+        assert_eq!(
+            options.iter().map(|option| option.id).collect::<Vec<_>>(),
+            ["deny", "allow_once"]
+        );
+        self.asked.push(question.into());
+        newt_policy::HumanQuestionOutcome::Answer(
+            if self.allow { "allow_once" } else { "deny" }.into(),
+        )
+    }
 }
 
 async fn dispatch_with_operator(
@@ -210,6 +453,54 @@ async fn adopt(
     println!("PASS creation_adoption_original_fence wrapper={wrapper}");
 }
 
+/// #3275: ground the mocked program-identity classifier in real dispatch:
+/// the pinned Git creates and adopts, while a different image named git refuses.
+async fn creation_with_absolute_git() {
+    let (temp, main, task, caveats) = fixture();
+    let session = WorktreeSession::default();
+    let impostor = temp.path().join("git");
+    std::os::unix::fs::symlink("/usr/bin/true", &impostor).unwrap();
+    for command in [
+        format!("'{}' worktree add -b task ../task", impostor.display()),
+        format!(
+            "git worktree add -b task ../task; '{}' worktree list",
+            impostor.display()
+        ),
+    ] {
+        let refused = dispatch(&session, &main, &caveats, &command).await;
+        assert!(
+            refused.contains("cannot verify this worktree creation"),
+            "{refused}"
+        );
+        assert!(!task.exists());
+    }
+    let git = newt_core::git_hardening::trusted_git_program(
+        newt_core::exec_grants::dispatch_path().as_deref(),
+    )
+    .unwrap()
+    .canonicalize()
+    .unwrap();
+    let command = format!(
+        "'{}' worktree add -b task ../task . && '{}' branch --show-current",
+        git.display(),
+        git.display()
+    );
+    let out = dispatch(&session, &main, &caveats, &command).await;
+    assert!(out.contains("Adopted task worktree:"), "{out}");
+    assert!(task.join(".git").is_file());
+    assert_eq!(
+        real_git_output(&task, &["symbolic-ref", "HEAD"]),
+        "refs/heads/task"
+    );
+    let cwd = dispatch(&session, &main, &caveats, "pwd").await;
+    assert!(cwd.contains(task.to_str().unwrap()), "{cwd}");
+    assert_eq!(
+        std::fs::read_to_string(main.join("sentinel")).unwrap(),
+        "keep me"
+    );
+    println!("PASS worktree_3275_absolute_git_adopts_and_different_binary_refuses");
+}
+
 async fn creation_and_security(wrapper: bool) {
     let (_temp, main, task, caveats) = fixture();
     let session = WorktreeSession::default();
@@ -230,9 +521,7 @@ async fn creation_and_security(wrapper: bool) {
     let missing = dispatch(&session, &main, &caveats, "git worktree add ../task absent").await;
     assert!(missing.contains("-b"), "missing branch guidance: {missing}");
     assert!(!task.join(".git").exists());
-    if task.exists() {
-        std::fs::remove_dir(&task).expect("failed creation leaves only an empty leaf");
-    }
+    assert!(!task.exists(), "failed creation left its empty destination");
     println!("PASS missing_branch_guidance");
     let discovery = dispatch(&session, &main, &caveats, "which git").await;
     assert!(discovery.contains("/usr/bin/git"), "discovery: {discovery}");
@@ -487,4 +776,148 @@ async fn detached_branch_wrappers() {
     );
     assert!(main.join(".git/logs/refs/heads/detached-task").is_file());
     println!("PASS detached_branch_wrapper_retry_and_broker");
+}
+
+/// #3273: grounds the creation admission/permission mocks in real Git locks,
+/// registration and kernel enforcement. Destination approval must not become
+/// a standing metadata grant, including when the operator chooses session scope.
+async fn approved_creation_from_read_only_workspace() {
+    let (_temp, main, task, mut caveats) = fixture();
+    caveats.fs_read = Scope::only([main.to_string_lossy().into_owned()]);
+    caveats.fs_write = Scope::none();
+    caveats.exec = Scope::only(["git".into(), "sh".into(), "cat".into()]);
+    std::fs::write(main.join("payload"), "tracked content\n").unwrap();
+    std::fs::write(main.join(".gitattributes"), "payload filter=boundary\n").unwrap();
+    real_git(&main, &["add", "payload", ".gitattributes"]);
+    real_git(&main, &["commit", "-qm", "checkout fixture"]);
+    let filter = format!(
+        "echo attempted > filter-ran; echo corrupt > '{}/.git/HEAD'; cat",
+        main.display()
+    );
+    real_git(&main, &["config", "filter.boundary.smudge", &filter]);
+    let head_bytes = std::fs::read(main.join(".git/HEAD")).unwrap();
+    let config_bytes = std::fs::read(main.join(".git/config")).unwrap();
+    let session = WorktreeSession::default();
+    let mut operator = Operator::new(true);
+    let before = real_git_output(&main, &["rev-parse", "HEAD"]);
+    let out = dispatch_with_operator(
+        &session,
+        &main,
+        &caveats,
+        "git worktree add -b task ../task",
+        &mut operator,
+    )
+    .await;
+    assert!(
+        out.contains("Adopted task worktree:"),
+        "approved creation: {out}"
+    );
+    assert!(
+        task.join(".git").is_file(),
+        "registered worktree missing: {out}"
+    );
+    assert!(real_git_output(&main, &["worktree", "list", "--porcelain"])
+        .contains(&format!("worktree {}", task.display())));
+    assert_eq!(real_git_output(&task, &["rev-parse", "HEAD"]), before);
+    assert_eq!(real_git_output(&main, &["rev-parse", "HEAD"]), before);
+    assert_eq!(
+        std::fs::read_to_string(task.join("payload")).unwrap(),
+        "tracked content\n"
+    );
+    assert!(
+        task.join("filter-ran").is_file(),
+        "filter must run under the checkout fence: {out}"
+    );
+    assert_eq!(std::fs::read(main.join(".git/HEAD")).unwrap(), head_bytes);
+    assert_eq!(
+        std::fs::read(main.join(".git/config")).unwrap(),
+        config_bytes
+    );
+    assert!(
+        operator.asked.iter().all(|path| !path.contains(".git")),
+        "metadata authority must never reach a session grant: {:?}",
+        operator.asked
+    );
+    for file in ["HEAD", "config", "objects/unauthorized"] {
+        let command = format!("echo corrupt > '{}/.git/{file}'", main.display());
+        let refused = dispatch(&session, &main, &caveats, &command).await;
+        assert!(
+            refused.contains("denied") || refused.contains("read-only"),
+            "{refused}"
+        );
+    }
+    assert_eq!(real_git_output(&main, &["rev-parse", "HEAD"]), before);
+    assert!(!main.join(".git/objects/unauthorized").exists());
+    println!("PASS approved_read_only_creation_registered_without_standing_metadata_grant");
+
+    let (_temp, main, task, mut caveats) = fixture();
+    caveats.fs_read = Scope::only([main.to_string_lossy().into_owned()]);
+    caveats.fs_write = Scope::none();
+    let session = WorktreeSession::default();
+    let mut refused_operator = Operator::new(false);
+    let denied = dispatch_with_operator(
+        &session,
+        &main,
+        &caveats,
+        "git worktree add -b task ../task",
+        &mut refused_operator,
+    )
+    .await;
+    assert!(denied.contains("not approved"), "{denied}");
+    assert!(!task.exists());
+    assert!(!main.join(".git/refs/heads/task").exists());
+    println!("PASS denied_creation_does_not_mutate");
+    let mut operator = Operator::new(true);
+    let failed = dispatch_with_operator(
+        &session,
+        &main,
+        &caveats,
+        "git worktree add -b task ../task missing-start",
+        &mut operator,
+    )
+    .await;
+    assert!(
+        !task.exists(),
+        "failed creation left its empty destination: {failed}"
+    );
+    assert!(!main.join(".git/refs/heads/task").exists());
+    println!("PASS failed_creation_removes_owned_empty_destination");
+    std::fs::create_dir(&task).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&task, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let failed = dispatch_with_operator(
+        &session,
+        &main,
+        &caveats,
+        "git worktree add -b task ../task missing-start",
+        &mut operator,
+    )
+    .await;
+    assert!(
+        task.is_dir(),
+        "preexisting destination was removed: {failed}"
+    );
+    assert_eq!(std::fs::read_dir(&task).unwrap().count(), 0);
+    println!("PASS failed_creation_preserves_preexisting_destination");
+
+    real_git(
+        &main,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://example.invalid/repo.git",
+        ],
+    );
+    let refused = dispatch(&session, &main, &caveats, "git fetch origin main").await;
+    assert!(
+        refused.contains("git fetch") && refused.contains("read-only"),
+        "{refused}"
+    );
+    assert!(
+        !refused.contains("Permission denied"),
+        "raw Git failure: {refused}"
+    );
+    assert!(!main.join(".git/FETCH_HEAD").exists());
+    println!("PASS read_only_fetch_refused_before_network_or_git_writes");
 }

@@ -25,6 +25,15 @@ pub(crate) fn task_path_literal(path: &Path) -> String {
     format!("{delimiter}{pad}{path}{pad}{delimiter}")
 }
 
+// Ephemeral broker evidence. The path is a worktree locator and the PR URL is
+// a forge selector. Never promote reports, model prose or local refs to this state.
+#[cfg(feature = "confine")]
+#[derive(Debug, Default)]
+struct TaskPublications {
+    pushes: std::collections::BTreeMap<(PathBuf, String, String), String>,
+    pull_requests: std::collections::BTreeMap<(PathBuf, String), String>,
+}
+
 /// Owned by a session, shared across turns; a fresh task starts empty.
 #[derive(Debug, Default)]
 pub struct WorktreeSession {
@@ -32,9 +41,12 @@ pub struct WorktreeSession {
     pub(crate) report: std::sync::Arc<std::sync::Mutex<crate::agentic::observed_report::State>>,
     // Advisory working state, independent of whether confinement is armed.
     task_worktree: std::sync::Mutex<Option<(PathBuf, String)>>,
+    // One-shot action progress, independent of whether confinement is armed.
+    adoption_progress_pending: std::sync::atomic::AtomicBool,
     pub(crate) command_cwd_notice_shown: std::sync::atomic::AtomicBool,
     pub(crate) publish_early: std::sync::Mutex<crate::agentic::publish_early::State>,
-    pub(crate) branch_nudge_shown: std::sync::atomic::AtomicBool,
+    #[cfg(feature = "confine")]
+    publications: std::sync::Mutex<TaskPublications>,
 }
 impl WorktreeSession {
     /// Explicit operator lift, also used at the existing new-task boundary.
@@ -42,12 +54,87 @@ impl WorktreeSession {
         *self.report.lock().expect("report state") = Default::default();
         *self.adopted.lock().expect("worktree session lock") = None;
         *self.task_worktree.lock().expect("worktree hint lock") = None;
+        #[cfg(feature = "confine")]
+        if let Ok(mut publications) = self.publications.lock() {
+            *publications = TaskPublications::default();
+        }
+        self.adoption_progress_pending
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         self.command_cwd_notice_shown
             .store(false, std::sync::atomic::Ordering::Relaxed);
     }
+    #[cfg(feature = "confine")]
+    pub(crate) fn record_broker_push(&self, task: &Path, outcome: &crate::git_staging::Outcome) {
+        if let crate::git_staging::Outcome::Pushed {
+            oid,
+            owner,
+            name,
+            branch,
+        } = outcome
+        {
+            if let Ok(mut publications) = self.publications.lock() {
+                let repo = format!("{owner}/{name}").to_ascii_lowercase();
+                publications
+                    .pushes
+                    .insert((task.into(), repo, branch.clone()), oid.clone());
+            }
+        }
+    }
+
+    #[cfg(feature = "confine")]
+    pub(crate) fn record_broker_create(
+        &self,
+        task: &Path,
+        repo: &str,
+        branch: &str,
+        outcome: &crate::git_staging::Outcome,
+    ) {
+        let crate::git_staging::Outcome::PrCreated { url } = outcome else {
+            return;
+        };
+        let Some(url) = crate::git_staging::validate_pr_url(url) else {
+            return;
+        };
+        let repo = repo.to_ascii_lowercase();
+        let url = url.to_ascii_lowercase();
+        if !url.starts_with(&format!("https://github.com/{repo}/pull/")) {
+            return;
+        }
+        if let Ok(mut publications) = self.publications.lock() {
+            if let Some(oid) = publications
+                .pushes
+                .get(&(task.into(), repo, branch.into()))
+                .cloned()
+            {
+                publications
+                    .pull_requests
+                    .entry((task.into(), url))
+                    .or_insert(oid);
+            }
+        }
+    }
+
+    #[cfg(feature = "confine")]
+    pub(crate) fn merge_head(&self, task: &Path, url: &str) -> Option<String> {
+        self.publications
+            .lock()
+            .ok()?
+            .pull_requests
+            .get(&(task.into(), url.to_ascii_lowercase()))
+            .cloned()
+    }
+
     pub(crate) fn record_task_worktree(&self, path: &Path, branch: &str) {
-        *self.task_worktree.lock().expect("worktree hint lock") =
-            Some((path.to_owned(), branch.to_owned()));
+        let mut task = self.task_worktree.lock().expect("worktree hint lock");
+        if task.as_ref().is_none_or(|(prior, _)| prior != path) {
+            self.adoption_progress_pending
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        *task = Some((path.to_owned(), branch.to_owned()));
+    }
+    pub(crate) fn take_adoption_progress(&self) -> bool {
+        self.adoption_progress_pending
+            .swap(false, std::sync::atomic::Ordering::Relaxed)
     }
     pub(crate) fn task_hint(&self) -> Option<String> {
         self.task_worktree.lock().expect("worktree hint lock").as_ref().map(|(path, branch)| format!(
@@ -55,20 +142,37 @@ impl WorktreeSession {
             task_path_literal(path)
         ))
     }
-    /// Routing needs a reciprocal link to THIS repository, not just advisory
-    /// command success. This portable metadata check grants no file authority.
-    pub(crate) fn task_root(&self, workspace: &Path) -> Option<PathBuf> {
-        let path = self
-            .task_worktree
-            .lock()
-            .expect("worktree hint lock")
-            .as_ref()?
-            .0
-            .clone();
-        Self::bound_task_root(&path, workspace)
+    /// An adopted task (including detached HEAD) cannot fall back to the original
+    /// checkout. Advisory hints still require a reciprocal link to THIS repository.
+    /// This portable metadata check grants no file authority.
+    pub(crate) fn task_root(&self, workspace: &Path) -> Result<Option<PathBuf>, String> {
+        let adopted = self.snapshot();
+        let path = adopted
+            .as_ref()
+            .map(|policy| policy.worktree.clone())
+            .or_else(|| {
+                self.task_worktree
+                    .lock()
+                    .expect("worktree hint lock")
+                    .as_ref()
+                    .map(|(path, _)| path.clone())
+            });
+        let Some(path) = path else { return Ok(None) };
+        match Self::bound_task_root(&path, workspace) {
+            Some(root) => Ok(Some(root)),
+            None if adopted.is_some() => Err(format!(
+                "error: bound task worktree {} cannot be used: its directory or reciprocal Git metadata is missing or invalid for this repository; no command was run. Restore the worktree or ask the operator for /permissions worktree-lift.",
+                task_path_literal(&path)
+            )),
+            None => Ok(None),
+        }
     }
 
     pub(crate) fn bound_task_root(path: &Path, workspace: &Path) -> Option<PathBuf> {
+        #[cfg(test)]
+        if let Ok(root) = tests::TASK_ROOT.try_with(|root| root.borrow().clone()) {
+            return root;
+        }
         let root = path.canonicalize().ok()?;
         let gitfile = root.join(".git");
         if !std::fs::symlink_metadata(&gitfile).ok()?.is_file() {
@@ -96,6 +200,8 @@ impl WorktreeSession {
         let mut state = self.adopted.lock().expect("worktree session lock");
         if state.is_none() {
             *state = Some(candidate);
+            self.adoption_progress_pending
+                .store(true, std::sync::atomic::Ordering::Relaxed);
         }
     }
 }
@@ -248,6 +354,10 @@ impl Creation {
         &self.destination
     }
 
+    pub(crate) fn repository(&self) -> (&Path, &Path) {
+        (&self.original, &self.common)
+    }
+
     /// Only after approval: create the destination through its held parent so
     /// the child fence can bind the destination itself, never its whole parent.
     pub(crate) fn prepare(&mut self, authority: &Caveats) -> Result<(), String> {
@@ -318,9 +428,12 @@ impl Creation {
         Ok(())
     }
 
-    pub(crate) fn leftover_notice(&self) -> Option<String> {
+    pub(crate) fn cleanup_notice(&self) -> Option<String> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if self.path_guard.left_empty() {
+            if self.path_guard.remove_empty().is_ok() {
+                return None;
+            }
             return Some(format!(
                 "left empty directory {}; remove it if unwanted",
                 task_path_literal(&self.destination)

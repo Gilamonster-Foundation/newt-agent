@@ -203,3 +203,238 @@ binding keeps both original objects after their pathnames are replaced
 Newt #3156 makes `xcselect::is_xcselect_stub` public (`pub use` in `lib.rs`). The
 shell tool's launcher substitution recognises Apple's locator stub by identity
 rather than by a fixed path. The function and its checks are unchanged.
+
+## Brush user-namespace refusal backport (agent-bridle#527, 2026-11-26)
+
+Backports upstream commit `67cf41243dc46ac73ce942a88a070b5907f9dfed`, released
+in `0.8.0-rc.8`. Remove the filesystem-restricted Brush worker refusal and
+`linux_user_namespaces_hardened` sysctl probe. Upstream corrected its claimed
+bind-mount escape: a thread under a Landlock filesystem ruleset cannot mount,
+even with capabilities in a new user namespace. No namespace syscall backstop
+is needed for that filesystem boundary.
+
+Port the upstream bind-mount proof and its required-prerequisite test into the
+existing Landlock child tests; the shell vendor carries the accompanying
+filesystem-restricted Brush proof. The mount proof first checks direct read
+denial, then requires an unconfined positive control before testing the confined
+mount. `BRIDLE_REQUIRE_USERNS=1` and `BRIDLE_REQUIRE_LANDLOCK=1` make unavailable
+prerequisites fail instead of silently leaving the namespace path unproven.
+The upstream conformance skip is absent from this vendor snapshot, so there is
+no skip to remove. Preserve Newt's held roots, bound worker image, helper read
+resources and authenticated worker-control integrations. No grant, protocol,
+record, dependency version or network policy changes.
+
+Run the excluded vendor crates through their own manifests, with Cargo path
+patches for this core and `agent-bridle-fdguard`; the workspace patch table does
+not apply to standalone vendor tests. Retire this section when the vendor base
+includes #527.
+
+## Confined build private loopback (#3297)
+
+`ChildNetworkPolicy::PrivateBuild` (formerly `PrivateLoopback`) is selected only
+by Newt's deny-all build requests. The Landlock rule builder prepares both base filesystem
+rulesets before fork: one with the original TCP deny and one without it. The
+existing fdguard seam creates a user/network namespace and brings up loopback
+before installing the chosen rules and seccomp program. The namespace has no
+host interface or external route. Namespace setup errors occur before exec;
+the spawn funnel retries once in a fresh child with the original deny-all floor.
+This avoids carrying partially mapped user namespaces into fallback builds.
+
+Both choices retain the filesystem rules, descriptor hygiene and io_uring deny.
+A separate network-only Landlock domain is deliberately avoided: its implicit
+REFER denial would break cross-directory build renames. Ordinary shell/git
+policy and real network grants are unchanged. The existing admitted-fence
+content identity and apply verifier remain the authority handoff.
+
+This composes with the #527 refusal removal above: the Brush worker and argv
+child use the same `ConfinedCommand` pre-exec setup. Setup completes before
+either seccomp or Landlock and before any worker/build code executes; seccomp
+sets no-new-privileges before Landlock is installed. No production namespace
+syscall backstop is added. Child capabilities belong to the new user namespace,
+not the host; subsequent namespace creation cannot remove either inherited fence
+or import host network devices. Landlock still refuses mount-topology changes.
+
+The network namespace isolates host internet and abstract Unix sockets, and
+the descriptor guard closes inherited host descriptors. Pathname Unix socket
+deputies remain the existing `local-deputy-egress` limitation; this patch does
+not claim to close that separate IPC surface.
+
+## Delegated control descriptor cleanup (newt #3311, 2026-11-26)
+
+Carries the receiver fix from agent-bridle commit
+`7a8bbf03c62ff2d700079e66eb87ac787c30d173`, prepared for upstream review.
+`src/delegated_control.rs` matches that source, including its named tests.
+Darwin installs an entire SCM_RIGHTS batch before truncating ancillary copyout;
+receive enough space for the kernel-supported batch so every installed
+file descriptor is owned and closed when an excess count is refused. Receive
+all marker fragments with recvmsg, rejecting extra rights on the marker tail.
+
+The added tests belong to the standalone vendor's real-kernel suite and run
+serially. They ground the receiver's exact-count and owned-cleanup contract with
+isolated descriptor-table snapshots and peer EOF before and after socket drop;
+they do not substitute mocked evidence for kernel behavior. The maximum-batch
+and marker-tail cases also reproduce the defects on Linux. Native macOS
+validation of this vendor port remains a separate required check.
+
+No authority, framing discriminator, dependency, or public API changes. Retire
+this section when the vendored base contains this fix. Standalone vendor tests
+need the Cargo path override for `agent-bridle-fdguard`; the workspace patch
+table does not apply to the excluded manifest.
+
+## Private build scratch (#3314)
+
+The same child setup now creates a mount namespace, makes propagation recursively
+private, and mounts bounded tmpfs instances at `/tmp` and `/dev/shm`. The private
+ruleset receives read/write rules from directory handles opened after mounting;
+the fallback ruleset never receives them. The access mask comes from the existing
+filesystem rule builder. No host temporary directory is added to a path grant.
+Setup failures discard the child before exec; fence installation failures refuse
+execution. Workspaces beneath the covered roots retain the original fallback.
+The existing trusted-worker builder carries only directory environment values
+into private-build setup, before the later authenticated payload is read. The
+shared fdguard allow-list excludes loader controls and the worker nonce; normal
+workers and real network grants retain their empty bootstrap environment.
+
+`PrivateBuild` names both network and scratch isolation. The serialized field
+shape is unchanged and the old `private-loopback` tag is accepted as an alias;
+new output uses `private-build`. Older readers cannot decode that new tag. The
+existing canonical fence identity therefore distinguishes the broader mechanism
+from old network-only evidence, and its production verifier remains in place.
+
+Namespace setup changes no cgroup membership and grants no host-namespace capability.
+Landlock prevents mounting after the fence, including in later namespaces.
+Temporary filesystems disappear when their final namespace/mount references are
+released. See the fdguard patch note for resource bounds and environment handling.
+
+## Private build PTYs (#3320)
+
+`PrivateBuild` also supplies bounded private devpts through the same fdguard
+setup. No new configuration field or host terminal grant is introduced. The
+prepared access mask carries IOCTL_DEV only when the configured ABI handles it;
+fdguard restricts the new terminal rules to read/write and applicable ioctl rights.
+The private-build seccomp filter denies TIOCSTI and TIOCLINUX, while preserving
+PTY allocation, terminal settings and window sizing. Ordinary execution retains
+its existing policy. See the fdguard patch note for setup, bounds and fallback.
+
+## Same-object Git alias in private builds (#3318)
+
+Inside a private build's user namespace, files owned by host root show as the
+overflow uid, so `git_exec_path_binaries` cannot establish that Git's exec-path
+alias is root-owned and a nested `git`-only fence refuses Git's own re-exec. The
+root-ownership rule is unchanged, and no uid is treated as root.
+
+`held_git_alias_binds` runs in the host namespace, in `apply_rules`, before the
+build child exists. For each `git` in `GIT_TRUSTED_DIRS` it takes the alias the
+existing rules admit and verifies it again on held descriptors: each path is
+walked from `/` through directories that stay open while the next component is
+opened beneath them with symlinks refused, every component is `fstat`ed for
+uid 0 and no group/other write, both ends must be regular files and different
+objects, and the bytes read from the two held descriptors must have one
+`RawContentId`. A verified pair goes to the fdguard hook, which attaches the
+primary read-only over the alias in the build's mount namespace (see the fdguard
+patch note). An alias claimed by two different Gits is bound to neither.
+Anything unverified stays unbound, which is the previous behaviour.
+
+Inside the build the alias and the primary are then one kernel object, so the
+nested fence's ordinary rule for the granted primary covers both names. The
+resolver gains one arm, `is_spelling_of_granted_object`: a candidate that is the
+same device and inode as the granted Git, with no group- or other-writable
+component on either path, is listed, so the projection names the spelling the
+kernel rule already admits. That arm adds no authority and judges no other
+file; a different object at the alias is still admitted only by the root-owned
+same-image rule. Visible effect: within a private build the alias path has the
+primary's inode. The host, the deny-all fallback and non-build spawns are
+unchanged. Retire with the upstream port of this mechanism.
+
+## Covered build inputs (#3337)
+
+Private-build selection now accounts for request read/write roots and directory
+environment values before fork. The existing worker bootstrap carries PATH and
+tool homes as well as temporary directories; loader and authentication controls
+remain excluded. Brush's existing PATH default is made explicit before bootstrap
+so inherited search directories participate in the same decision. No authority
+record, content identity, or caller grant changes.
+
+## Private PID namespace switch and reported build mode (#3321, stage 1)
+
+Design: `docs/design/private-pid-namespace.md`.
+
+The former `SandboxPolicy::private_pid_namespace` staging switch was default false and
+omitted from the serialized policy when false, so existing configuration and
+serialized policies were unchanged. `LandlockSandbox::apply_rules` passed it to
+fdguard's `build_isolation::confine`; it affected only Linux `PrivateBuild`.
+The serialized mechanism tag stays `private-build`.
+
+Stage 9 removes the switch: Linux `PrivateBuild` always installs the PID
+namespace and private procfs or uses the deny-all fallback. Old serialized
+policies still parse; either legacy boolean is ignored and not emitted again.
+The credentialed bootstrap authenticates private Brush workers in production.
+
+`BuildIsolation` (`Private` or `DenyAllFallback`) is new on `ConfinedChild` and
+`SandboxedWorkerChild` as `build_isolation: Option<BuildIsolation>`. The spawn
+funnel's shared fallback flag covers both preselected fallback and a retry after
+private setup fails; the reported mode reads that flag after spawning. This is harness memory, not child output: a build can imitate
+the diagnostic line on stderr but not this field. It is `None` unless the child
+was spawned under `PrivateBuild` on Linux. `ManagedSpawn` and
+`ConfinedTokioChild` do not carry it yet.
+
+## Worker result-channel hardening (#3321)
+
+`SandboxedWorker` supplies stdout and stderr with fresh Unix socketpairs on
+Linux and macOS. The worker's stdout and stderr cannot be opened again by
+pathname. A single parent write shutdown before spawn also gives the child's
+unused read side EOF on the fresh pair. This avoids a redundant read shutdown
+that can return ENOTCONN on macOS; errors from the required shutdown still
+propagate. A Unix constructor test checks both forbidden directions, result
+delivery and EOF. A sealed `ConfinedStdio::WorkerOutput` handle preserves
+audited stdio credit without admitting arbitrary descriptors or providing a
+host I/O service.
+
+The parent endpoints remain in `Child.stdout` and `Child.stderr`, preserving
+reader and supervisor ownership, including error paths. Ordinary argv stdio,
+the authenticated stdin channel and the framing protocol are unchanged.
+Retire with the upstream port of this transport change.
+
+## Owned empty build scratch (#3361)
+
+`ConfinedCommand` and `SandboxedWorker` carry caller-owned run paths separately
+from environment and serialized policy. The Linux command hook forwards them to
+fdguard for exact empty-directory recreation; all other backends retain their
+existing behavior. See the fdguard patch notes for ownership and fallback rules.
+Retire with the upstream port of this trusted scratch seam.
+
+## Private PID startup report and teardown (#3321)
+
+The shared spawn funnel receives one complete creator report and two pidfds, verifies relay pid/uid/gid kernel credentials, requires EOF, rejects malformed/truncated/extra data, and checks every exposed live PID/namespace-role fact. Reaped pidfds are accepted on authenticated creator-channel provenance: Linux discards their task metadata. BuildNamespace owns both handles across synchronous, managed and Tokio child conversions; bounded wait_gone reports incomplete teardown on expiry. Drop terminates through the init pidfd with a 500 ms bound, without repeating an already spent wait budget. The report contains foreign kernel coordinates, not a minted content identity.
+
+Managed execution retires the reaped leader's numeric signalling authority before its bounded namespace wait. The existing retirement transition takes an injected teardown callback; pure regressions prove that waiting cannot keep the old process-group number signalable. Private executions also forget that number before waiting, disabling forced numeric group cleanup; fallback executions retain their existing group cleanup.
+
+## Credentialed worker bootstrap (#3321, stage 4)
+
+The harness enables SO_PASSCRED before spawning and receives every hello
+fragment with kernel credentials. It verifies uid, the admitted executable's
+device/inode, and the reported PID against NSpid from the kernel sender's
+host coordinate. Private workers must also be the reported live payload,
+with exactly two PID levels and the spawned relay as parent. The creation-time
+payload pidfd is checked before and after reading process facts; reaped handles
+cannot authenticate a worker. Flat workers must remain the direct child.
+
+SandboxedWorkerChild::authenticate returns that verified host coordinate
+before any authority or broker endpoint is delegated. The hello is consumed
+once and reused for the original challenge/frame exchange; failure closes
+the channel. Wire bytes, authority capture and take-once behavior are unchanged.
+Pure injected-fact tests cover identity refusal; the private PID build probe
+grounds the successful no-broker command on real processes. Retire with the
+upstream namespace-aware bootstrap implementation.
+
+## Broker process handles across PID namespaces (#3321, PR 5)
+
+The existing descriptor marker and ownership checks now serve both connected
+control sockets and live process handles. `send_descriptor` is the shared
+sender; Linux `receive_process_handle` validates a pidfd through its kernel
+fdinfo. Shared strict parsers reject empty, duplicate, zero and malformed PID
+fields. Bootstrap still rechecks its live payload handle around identity reads.
+Linux rights receipt delegates to the existing fdguard unsafe seam to avoid
+constructing rustix credentials with an unrepresentable ancestor PID zero.
+Core remains `forbid(unsafe_code)`; role checks, descriptor count, framing and
+close-on-exec ownership remain in the safe layer. macOS behavior is unchanged.

@@ -1,5 +1,6 @@
 //! Native Git retains its CLI, index, author selection, hooks, and streams.
-//! Only message policy, signing, and verified publication cross to the host.
+//! Message policy, signing, verified publication, and approved task creation
+//! cross to the host broker.
 //!
 //! All repository probes use the original invocation's confined executor. The
 //! helper directory is a read-only mechanism resource outside child writes.
@@ -26,7 +27,14 @@ mod common_view;
 const BROKER_FD: i32 = 198;
 const FD_ENV: &str = "NEWT_NATIVE_GIT_BROKER_FD";
 const HOOKS_ENV: &str = "NEWT_NATIVE_GIT_ORIGINAL_HOOKS";
+const PUSH_INPUT_ENV: &str = "NEWT_NATIVE_GIT_PUSH_INPUT";
+/// The exact text Git appends to `GIT_CONFIG_PARAMETERS` for the broker's own
+/// `-c` settings. Git exports every `-c` to hooks through that variable, after
+/// the caller's environment value and argv `-c` settings; the helper strips this
+/// suffix so an original hook sees what plain Git would give it (#3389).
+const CONFIG_ENV: &str = "NEWT_NATIVE_GIT_ORIGINAL_CONFIG";
 const HOOK_NAMES: &[&str] = &[
+    "pre-push",
     "pre-commit",
     "prepare-commit-msg",
     "commit-msg",
@@ -36,23 +44,166 @@ const HOOK_NAMES: &[&str] = &[
     "reference-transaction",
 ];
 
+/// Register one approved task without lending shared metadata writes to a shell
+/// or checkout filters. Like commit publication, this is invocation authority,
+/// never a session grant. The caller admits only a standalone literal creation.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) async fn create_worktree(
+    candidate: &crate::worktree_adoption::Creation,
+    git: &Path,
+    branch: &str,
+    start: &str,
+    authority: &crate::Caveats,
+) -> Result<crate::confined_exec::ConfinedOutput, String> {
+    use crate::confined_exec::{ConstrainedExecutor, ExecOrigin, ExecRequest};
+    use newt_policy::caveats::{permits_path, CaveatsExt};
+    crate::git_staging::validate_branch_name(branch)?;
+    if branch.starts_with('-') || start.starts_with('-') || !authority.permits_exec("git") {
+        return Err(
+            "worktree creation requires Git execution and literal branch/start operands".into(),
+        );
+    }
+    let (original, common) = candidate.repository();
+    let destination = candidate.destination();
+    candidate.ready()?;
+    let held =
+        crate::git_staging::HeldRoots::bind(&authority.fs_read).map_err(|e| e.to_string())?;
+    if crate::git_staging::discover_git_dirs(original, &held)
+        .map_err(|e| e.to_string())?
+        .0
+        != common
+        || ![&authority.fs_read, &authority.fs_write]
+            .iter()
+            .all(|scope| permits_path(scope, &destination.to_string_lossy()))
+    {
+        return Err("approved worktree destination or repository identity changed".into());
+    }
+    let git = native_git_image(git)?;
+    let identity = crate::AgentIdentity::resolve().unwrap_or_default();
+    let (name, email) = identity.sandbox_author();
+    let env = crate::git_hardening::sandbox_git_env((&name, &email), &identity.git.config);
+    let exec_twins = match &authority.exec {
+        crate::Scope::Only(exec) => crate::confined_exec::developer_exec_twins(exec.iter()),
+        crate::Scope::All => Vec::new(),
+    };
+    // Only fixed, hook-free registration receives common-dir writes. No files
+    // are checked out here, so repository smudge/process filters cannot run.
+    let mut output = ConstrainedExecutor::run_async(
+        ExecRequest::new(
+            ExecOrigin::BrokerMediated,
+            git.to_string_lossy(),
+            [
+                "worktree",
+                "add",
+                "--no-checkout",
+                "-b",
+                branch,
+                "--",
+                destination
+                    .to_str()
+                    .ok_or("non-UTF8 worktree destination")?,
+                start,
+            ],
+            original,
+            worktree_caveats(authority, [common, destination], &exec_twins),
+        )
+        .envs(env.clone())
+        .env("GIT_NO_LAZY_FETCH", "1"),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    if !output.success {
+        return Ok(output);
+    }
+    candidate.ready()?;
+    let (registered, admin) =
+        crate::git_staging::discover_git_dirs(destination, &held).map_err(|e| e.to_string())?;
+    if registered != common || admin.parent() != Some(common.join("worktrees").as_path()) {
+        return Err("created worktree does not belong to the approved repository".into());
+    }
+    // read-tree populates the new index and checkout without updating any ref.
+    // Repository filters run here under only the task/admin write fence.
+    let checkout = ConstrainedExecutor::run_async(
+        ExecRequest::new(
+            ExecOrigin::BrokerMediated,
+            git.to_string_lossy(),
+            ["read-tree", "--reset", "-u", "HEAD"],
+            destination,
+            worktree_caveats(authority, [destination, &admin], &exec_twins),
+        )
+        .envs(env)
+        .env("GIT_NO_LAZY_FETCH", "1"),
+    )
+    .await;
+    let checkout = match checkout {
+        Ok(checkout) => checkout,
+        Err(error) => {
+            output.success = false;
+            output.code = None;
+            output.stderr.extend(
+                format!("\nWorktree registered, but checkout could not run: {error}").bytes(),
+            );
+            return Ok(output);
+        }
+    };
+    output.stdout.extend(checkout.stdout);
+    output.stderr.extend(checkout.stderr);
+    output.success = checkout.success;
+    output.code = checkout.code;
+    output.timed_out |= checkout.timed_out;
+    Ok(output)
+}
+
+/// Both creation steps use the shell commit path's developer exec identities
+/// with their own write fence. Runtime reads come from the executor's policy.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn worktree_caveats(
+    authority: &crate::Caveats,
+    writes: [&Path; 2],
+    exec_twins: &[String],
+) -> crate::Caveats {
+    let mut confined = authority.clone();
+    confined.net = crate::Scope::none();
+    confined.fs_write = crate::Scope::only(writes.map(|path| path.to_string_lossy().into_owned()));
+    if let crate::Scope::Only(exec) = &mut confined.exec {
+        exec.extend(exec_twins.iter().cloned());
+    }
+    confined
+}
+
 fn denied(error: impl std::fmt::Display) -> ToolError {
     ToolError::denied(format!("native Git commit: {error}"))
 }
 
 /// One shell invocation's owned policy and immutable mechanism resources.
 /// No repository is opened, and no session authority changes, on construction.
-pub(crate) struct NativeGitBroker {
-    policy: Arc<dyn CommitPolicy>,
-    helper_dir: tempfile::TempDir,
+#[derive(Clone)]
+pub struct NativeGitBroker {
+    purpose: Purpose,
+    helper_dir: Arc<tempfile::TempDir>,
     executable: PathBuf,
     git: PathBuf,
     native_image: PathBuf,
 }
 
+#[derive(Clone)]
+enum Purpose {
+    Commit(Arc<dyn CommitPolicy>),
+    PrePush { branch: String, oid: String },
+}
+
 impl NativeGitBroker {
+    /// Create the existing native commit broker for a trusted shell embedding.
+    pub fn new(policy: Arc<dyn CommitPolicy>) -> Result<Arc<Self>, String> {
+        Self::create(Purpose::Commit(policy))
+    }
+
+    pub(crate) fn pre_push(branch: String, oid: String) -> Result<Arc<Self>, String> {
+        Self::create(Purpose::PrePush { branch, oid })
+    }
+
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub(crate) fn new(policy: Arc<dyn CommitPolicy>) -> Result<Arc<Self>, String> {
+    fn create(purpose: Purpose) -> Result<Arc<Self>, String> {
         let executable = std::env::current_exe()
             .and_then(|path| path.canonicalize())
             .map_err(|error| error.to_string())?;
@@ -74,17 +225,14 @@ impl NativeGitBroker {
         .canonicalize()
         .map_err(|error| error.to_string())?;
         let native_image = native_git_image(&git)?;
-        let helper_dir = tempfile::Builder::new()
-            .prefix("newt-native-git-")
-            .tempdir()
-            .map_err(|error| error.to_string())?;
+        let helper_dir = helper_dir_builder().map_err(|error| error.to_string())?;
         for name in HOOK_NAMES {
             std::os::unix::fs::symlink(&executable, helper_dir.path().join(name))
                 .map_err(|error| error.to_string())?;
         }
         Ok(Arc::new(Self {
-            policy,
-            helper_dir,
+            purpose,
+            helper_dir: Arc::new(helper_dir),
             executable,
             git,
             native_image,
@@ -92,9 +240,74 @@ impl NativeGitBroker {
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    pub(crate) fn new(_policy: Arc<dyn CommitPolicy>) -> Result<Arc<Self>, String> {
+    fn create(_purpose: Purpose) -> Result<Arc<Self>, String> {
         Err("authenticated native Git helper transport is unavailable on this platform".into())
     }
+}
+
+// The pre-push helper only chains repository code inside the fence. It has no
+// signing, ref-publication, or other host callback authority.
+impl BrokerSession for NativeGitBroker {
+    fn on_spawn(&self, process: &BrokerProcess, control: &BrokerControl) -> ToolResult<()> {
+        control.check()?;
+        if process.executable != self.git && process.executable != self.native_image {
+            return Err(denied("native Git spawn image changed"));
+        }
+        Ok(())
+    }
+
+    fn request(&self, _: &BrokerPeer, _: &[u8], _: &BrokerControl) -> ToolResult<Vec<u8>> {
+        Err(denied("pre-push has no host callbacks"))
+    }
+}
+
+/// Create the hook-symlink directory outside the temporary roots (#3372).
+///
+/// A private build replaces `/tmp` and `/dev/shm` with empty mounts, so a
+/// read-only input there would vanish from the hook. The build fence therefore
+/// runs any request that names one in its deny-all fallback. Prefer the
+/// per-user runtime directory, then the per-user cache; with neither usable the
+/// directory stays in the system temporary directory and the push honestly
+/// reports the fallback it then gets.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn helper_dir_builder() -> std::io::Result<tempfile::TempDir> {
+    let outside_temporary = |dir: PathBuf| {
+        let dir = dir.canonicalize().ok()?;
+        (dir.is_dir()
+            && !["/tmp", "/dev/shm"]
+                .iter()
+                .any(|root| dir.starts_with(root)))
+        .then_some(dir)
+    };
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+    let cache = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".cache")));
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("newt-native-git-");
+    for parent in [runtime, cache]
+        .into_iter()
+        .flatten()
+        .filter(|dir| dir.is_absolute())
+        .filter_map(outside_temporary)
+    {
+        if let Ok(dir) = builder.tempdir_in(parent) {
+            return Ok(dir);
+        }
+    }
+    builder.tempdir()
+}
+
+fn pre_push_input(branch: &str, oid: &str, remote_oid: Option<&str>) -> Result<String, String> {
+    crate::git_staging::validate_branch_name(branch)?;
+    let zero = "0".repeat(oid.len());
+    let remote_oid = remote_oid.unwrap_or(&zero);
+    if !valid_oid(oid) || !valid_oid(remote_oid) || oid.len() != remote_oid.len() {
+        return Err("invalid pre-push object identifier".into());
+    }
+    Ok(format!(
+        "refs/heads/{branch} {oid} refs/heads/{branch} {remote_oid}\n"
+    ))
 }
 
 /// Apple's system Git is a locator stub that only forwards to the selected
@@ -123,7 +336,7 @@ fn native_git_image(program: &Path) -> Result<PathBuf, String> {
 
 /// Inspect only Git's expanded global-option boundary. Git itself still parses
 /// every commit option and pathspec; no shell source is rewritten or replayed.
-fn commit_position(args: &[OsString]) -> Option<usize> {
+fn operation_position(args: &[OsString]) -> Option<usize> {
     let mut position = 0;
     while let Some(arg) = args.get(position) {
         let arg = arg.to_str()?;
@@ -132,7 +345,7 @@ fn commit_position(args: &[OsString]) -> Option<usize> {
                 position += 2;
             }
             arg if arg.starts_with('-') => position += 1,
-            "commit" => return Some(position),
+            "commit" | "hook" => return Some(position),
             _ => return None,
         }
     }
@@ -294,9 +507,20 @@ impl CommandBroker for NativeGitBroker {
         context: &ToolContext,
         control: &BrokerControl,
     ) -> ToolResult<Option<PreparedBrokerCommand>> {
-        let Some(position) = commit_position(&command.args) else {
+        let Some(position) = operation_position(&command.args) else {
             return Ok(None);
         };
+        let pre_push = matches!(self.purpose, Purpose::PrePush { .. });
+        if !pre_push && command.args[position] != "commit" {
+            return Ok(None);
+        }
+        if pre_push
+            && (command.args.len() != position + 6
+                || command.args[position..position + 4]
+                    != ["hook", "run", "pre-push", "--"].map(OsString::from))
+        {
+            return Err(denied("unexpected pre-push hook invocation"));
+        }
         let program = command.program.canonicalize().map_err(denied)?;
         if program != self.git && program != self.native_image {
             if command
@@ -315,10 +539,14 @@ impl CommandBroker for NativeGitBroker {
             return Ok(None);
         }
         control.check()?;
-        let policy = self
-            .policy
-            .snapshot_for_commit()
-            .unwrap_or_else(|| self.policy.clone());
+        let policy = match &self.purpose {
+            Purpose::Commit(policy) => Some(
+                policy
+                    .snapshot_for_commit()
+                    .unwrap_or_else(|| policy.clone()),
+            ),
+            Purpose::PrePush { .. } => None,
+        };
         if context
             .check_exec(&command.program.to_string_lossy())
             .is_err()
@@ -368,6 +596,41 @@ impl CommandBroker for NativeGitBroker {
             &["rev-parse", "--path-format=absolute", "--git-common-dir"],
             control,
         )?);
+        if let Purpose::PrePush { branch, oid } = &self.purpose {
+            let remote = command.args[position + 4].to_string_lossy();
+            let remote_oid = probe.optional_text(
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    &format!("refs/remotes/{remote}/{branch}"),
+                ],
+                control,
+            )?;
+            let input = pre_push_input(branch, oid, remote_oid.as_deref()).map_err(denied)?;
+            let hooks = original_hooks(command, position, &common, &probe, control, true)?;
+            let mut args = command.args[..position].to_vec();
+            let (config_args, injected) = injected_config([(
+                "core.hooksPath",
+                self.helper_dir.path().as_os_str().to_owned(),
+            )])?;
+            args.extend(config_args);
+            args.extend_from_slice(&command.args[position..]);
+            return Ok(Some(PreparedBrokerCommand {
+                args: Some(args),
+                env: vec![
+                    (FD_ENV.into(), BROKER_FD.to_string().into()),
+                    (HOOKS_ENV.into(), hooks.into_os_string()),
+                    (PUSH_INPUT_ENV.into(), input.into()),
+                    (CONFIG_ENV.into(), injected.into()),
+                ],
+                target_fd: BROKER_FD,
+                expected_process_image: (program != self.native_image)
+                    .then(|| self.native_image.clone()),
+                session: Arc::new(self.clone()),
+            }));
+        }
+        let policy = policy.expect("commit purpose has a policy snapshot");
         context.check_path_write(&git_dir)?;
         context.check_path_write(&common.join("objects"))?;
         let reference = probe
@@ -391,7 +654,7 @@ impl CommandBroker for NativeGitBroker {
         // Resolve existing hook behavior before injecting our own final config.
         // The ordinary shell hardening may deliberately disable hooks; preserve
         // that choice, as well as an explicit caller-provided hooksPath.
-        let original_hooks = original_hooks(command, position, &git_dir, &probe, control)?;
+        let original_hooks = original_hooks(command, position, &git_dir, &probe, control, false)?;
         let common_view = if reference == "HEAD" && git_dir != common {
             Some(common_view::create(
                 &git_dir,
@@ -436,7 +699,7 @@ impl CommandBroker for NativeGitBroker {
                 ));
             }
         }
-        for (key, value) in [
+        let (config_args, injected) = injected_config([
             // Commit-scoped views must not initiate repository-wide maintenance.
             ("gc.auto", "0".into()),
             ("maintenance.auto", "false".into()),
@@ -460,13 +723,9 @@ impl CommandBroker for NativeGitBroker {
                 }
                 .into(),
             ),
-        ] {
-            args.push("-c".into());
-            let mut assignment = OsString::from(key);
-            assignment.push("=");
-            assignment.push(value);
-            args.push(assignment);
-        }
+        ])?;
+        args.extend(config_args);
+        env.push((CONFIG_ENV.into(), injected.into()));
         args.extend(command.args[position..].iter().cloned());
         // Do not scan commit arguments for a pathspec delimiter: `-m --` is
         // a valid message. Config requests signing; an explicit no-sign option
@@ -504,6 +763,7 @@ fn original_hooks(
     git_dir: &Path,
     probe: &RepositoryProbe,
     control: &BrokerControl,
+    repository_config: bool,
 ) -> ToolResult<PathBuf> {
     // `git config --get` is a native read with the original selectors and
     // environment. Unlike other probes it must observe the original hooksPath.
@@ -512,7 +772,15 @@ fn original_hooks(
         .iter()
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect::<Vec<_>>();
-    args.extend(["config".into(), "--get".into(), "core.hooksPath".into()]);
+    args.push("config".into());
+    if repository_config {
+        // Ordinary shell hardening disables hooks via command-scope config.
+        // The push broker explicitly chains the repository's own hook instead.
+        args.extend(["--null".into(), "--show-scope".into(), "--get-all".into()]);
+    } else {
+        args.push("--get".into());
+    }
+    args.push("core.hooksPath".into());
     plain.prefix.clear();
     // A config query does not execute hooks. It still runs inside the fence.
     let mut request = crate::confined_exec::ExecRequest::new(
@@ -535,16 +803,31 @@ fn original_hooks(
     let result = crate::confined_exec::ConstrainedExecutor::run(&request).map_err(denied)?;
     control.check()?;
     if result.success {
+        let text = String::from_utf8(result.stdout).map_err(denied)?;
         // Git resolves relative hooksPath in its hook working directory, not
         // the caller's cwd. The helper inherits that exact native directory.
-        Ok(PathBuf::from(
-            String::from_utf8(result.stdout).map_err(denied)?.trim_end(),
-        ))
+        if repository_config {
+            Ok(repository_hooks(&text).map_or_else(|| git_dir.join("hooks"), PathBuf::from))
+        } else {
+            Ok(PathBuf::from(text.trim_end()))
+        }
     } else if result.code == Some(1) {
         Ok(git_dir.join("hooks"))
     } else {
         Err(denied(String::from_utf8_lossy(&result.stderr)))
     }
+}
+
+fn repository_hooks(config: &str) -> Option<&str> {
+    config
+        .split_terminator('\0')
+        .collect::<Vec<_>>()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .filter(|pair| matches!(pair[0], "local" | "worktree"))
+        .map(|pair| pair[1])
+        .next_back()
 }
 
 struct SessionState {
@@ -671,19 +954,24 @@ impl NativeCommitSession {
         if phase == "preparing" {
             return Ok(());
         }
-        // Git removes its temporary AUTO_MERGE tree reference after publishing
-        // a commit, even when it is absent (zero -> zero). This is native
-        // cleanup under the admitted gitdir write grant, never another commit.
+        // Git removes its temporary AUTO_MERGE tree reference around a commit,
+        // even when it is absent (zero -> zero). This is native cleanup under
+        // the admitted gitdir write grant, never another commit.
         let auxiliary: Vec<_> = updates.split_whitespace().collect();
-        if state.published
-            && auxiliary.len() == 3
+        let auto_merge_cleanup = auxiliary.len() == 3
             && auxiliary[2] == "AUTO_MERGE"
             && valid_oid(auxiliary[0])
             && valid_oid(auxiliary[1])
             && auxiliary[0].len() == auxiliary[1].len()
-            && old_ref_matches(self.auto_merge.as_deref(), auxiliary[0])
             && auxiliary[1].bytes().all(|byte| byte == b'0')
-            && matches!(phase, "prepared" | "committed" | "aborted")
+            && matches!(phase, "prepared" | "committed" | "aborted");
+        // After publication the event may name the real AUTO_MERGE it removes.
+        // A private commit view holds no AUTO_MERGE, so newer Git also reports
+        // the removal of an absent ref (zero -> zero) BEFORE publication (#3388).
+        // That deletes nothing and moves no ref, so it is accepted in any phase.
+        if auto_merge_cleanup
+            && ((state.published && old_ref_matches(self.auto_merge.as_deref(), auxiliary[0]))
+                || auxiliary[0].bytes().all(|byte| byte == b'0'))
         {
             return Ok(());
         }
@@ -694,12 +982,18 @@ impl NativeCommitSession {
                 return Err("malformed native Git reference event".into());
             }
             if fields[2] != self.reference && fields[2] != "HEAD" {
-                return Err("native commit attempted an unrelated reference update".into());
+                return Err(format!(
+                    "native commit attempted an unrelated reference update ({} in {phase} phase)",
+                    fields[2]
+                ));
             }
             if fields[0].len() != fields[1].len()
                 || !old_ref_matches(self.head.as_deref(), fields[0])
             {
-                return Err("native Git reference changed after invocation admission".into());
+                return Err(format!(
+                    "native Git reference changed after invocation admission ({} in {phase} phase)",
+                    fields[2]
+                ));
             }
             if let Some(existing) = &candidate {
                 if existing != fields[1] {
@@ -820,6 +1114,64 @@ fn forward_original_hook_input(mut stdin: impl std::io::Write, input: &[u8]) -> 
     Ok(())
 }
 
+/// Git's `sq_quote`: single quotes, with `'` and `!` escaped as `'\'` + char.
+fn sq_quote(text: &str) -> String {
+    let mut out = String::from("'");
+    for c in text.chars() {
+        if matches!(c, '\'' | '!') {
+            out.push_str(&format!("'\\{c}'"));
+        } else {
+            out.push(c);
+        }
+    }
+    out.push('\'');
+    out
+}
+
+/// The `-c key=value` arguments for the broker's own settings, and the exact
+/// text Git exports for them in `GIT_CONFIG_PARAMETERS`. One list builds both,
+/// so the argument and its rendering cannot drift apart.
+fn injected_config<const N: usize>(
+    settings: [(&str, OsString); N],
+) -> ToolResult<(Vec<OsString>, String)> {
+    let mut args = Vec::with_capacity(2 * N);
+    let mut rendered = Vec::with_capacity(N);
+    for (key, value) in settings {
+        let text = value
+            .to_str()
+            .ok_or_else(|| denied("non-UTF8 native Git configuration value"))?;
+        rendered.push(format!("{}={}", sq_quote(key), sq_quote(text)));
+        let mut assignment = OsString::from(format!("{key}="));
+        assignment.push(&value);
+        args.extend([OsString::from("-c"), assignment]);
+    }
+    Ok((args, rendered.join(" ")))
+}
+
+/// The same rendering for the real-resource tier, which compares it with the
+/// text a real Git exports.
+#[doc(hidden)]
+pub fn git_config_parameters(settings: &[(&str, &str)]) -> String {
+    settings
+        .iter()
+        .map(|(key, value)| format!("{}={}", sq_quote(key), sq_quote(value)))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Strip the broker's own suffix from the `GIT_CONFIG_PARAMETERS` its Git
+/// exported, leaving the caller's environment value and argv `-c` settings in
+/// order. `None` when the suffix is not there: the caller refuses, never guesses.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn without_injected(exported: Option<&OsString>, injected: &str) -> Option<Option<OsString>> {
+    let exported = exported?.to_str()?;
+    if exported == injected {
+        return Some(None);
+    }
+    let rest = exported.strip_suffix(injected)?.strip_suffix(' ')?;
+    Some(Some(OsString::from(rest)))
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn run_helper(
     role: Option<agent_toolchain::native_git::helper::HelperRole>,
@@ -842,14 +1194,20 @@ fn run_helper(
     }
     let mut client = agent_bridle_tool_shell::BrokerClient::from_delegated_fd(fd)
         .map_err(|error| error.to_string())?;
-    let mut input = Vec::new();
+    let mut input = if name == "pre-push" {
+        std::env::var(PUSH_INPUT_ENV)
+            .map_err(|_| "pre-push helper has no approved input")?
+            .into_bytes()
+    } else {
+        Vec::new()
+    };
     // Message hooks receive no stdin contract. Do not drain a pipeline's input
     // merely to finalize the on-disk message file passed by native Git.
     let reads_stdin = matches!(
         role,
         Some(HelperRole::ReferenceTransaction | HelperRole::Sign)
-    ) || name == "post-rewrite";
-    if reads_stdin {
+    ) || matches!(name, "post-rewrite" | "pre-push");
+    if reads_stdin && name != "pre-push" {
         std::io::stdin()
             .take(MAX_COMMIT_BYTES as u64 + 1)
             .read_to_end(&mut input)
@@ -861,15 +1219,48 @@ fn run_helper(
     if !matches!(role, Some(HelperRole::Sign)) {
         if let Some(original) = std::env::var_os(HOOKS_ENV) {
             let hook = PathBuf::from(original).join(name);
-            if hook.is_file() {
+            let executable = if name == "pre-push" {
+                match std::fs::metadata(&hook) {
+                    Ok(metadata) => {
+                        use std::os::unix::fs::PermissionsExt;
+                        metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+                    Err(error) => return Err(error.to_string()),
+                }
+            } else {
+                hook.is_file()
+            };
+            if executable {
                 let mut command = std::process::Command::new(&hook);
-                command.args(args).env_remove(FD_ENV).env_remove(HOOKS_ENV);
+                command
+                    .args(args)
+                    .env_remove(FD_ENV)
+                    .env_remove(HOOKS_ENV)
+                    .env_remove(PUSH_INPUT_ENV)
+                    .env_remove(CONFIG_ENV);
+                // Git exported the broker's `-c` settings (hooksPath, signing)
+                // to this process after the caller's. The hook gets the caller's.
+                let injected = std::env::var(CONFIG_ENV)
+                    .map_err(|_| "native Git helper has no injected configuration record")?;
+                match without_injected(
+                    std::env::var_os("GIT_CONFIG_PARAMETERS").as_ref(),
+                    &injected,
+                ) {
+                    Some(Some(caller)) => command.env("GIT_CONFIG_PARAMETERS", caller),
+                    Some(None) => command.env_remove("GIT_CONFIG_PARAMETERS"),
+                    None => {
+                        return Err("native Git helper could not separate the caller's Git \
+                            configuration from its own; refusing to guess"
+                            .into())
+                    }
+                };
                 if reads_stdin {
                     command.stdin(std::process::Stdio::piped());
                 }
                 // This helper already inherits the kernel fence. Preserve the
                 // hook's stdio while withholding all private authority FDs.
-                newt_fdguard::deny_inherited_fds(&mut command);
+                agent_bridle_fdguard::deny_inherited_fds(&mut command);
                 match command.spawn() {
                     Ok(mut child) => {
                         if reads_stdin {
@@ -880,9 +1271,11 @@ fn run_helper(
                             return Err(format!("original {name} hook refused"));
                         }
                     }
-                    // Git ignores non-executable hook files rather than
-                    // changing a previously successful native commit to fail.
-                    Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {}
+                    // Non-executable hooks were skipped above. An executable
+                    // hook denied by the fence must refuse, never be skipped.
+                    Err(error)
+                        if name != "pre-push"
+                            && error.kind() == std::io::ErrorKind::PermissionDenied => {}
                     Err(error) => return Err(error.to_string()),
                 }
             }
@@ -912,9 +1305,120 @@ fn run_helper(
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
-    use super::forward_original_hook_input;
+    use super::{forward_original_hook_input, injected_config, sq_quote, without_injected};
+    use std::ffi::OsString;
     use std::io::Read;
     use std::process::{Command, Stdio};
+
+    /// #3389: the broker strips only its own suffix, in order, or refuses.
+    /// The rendering is grounded against a real Git in the real-resource tier.
+    #[test]
+    fn injected_config_is_stripped_as_an_exact_suffix_or_refused() {
+        assert_eq!(sq_quote("a b'c!d"), "'a b'\\''c'\\!'d'");
+        let (args, own) = injected_config([
+            ("core.hooksPath", OsString::from("/h")),
+            ("gc.auto", "0".into()),
+        ])
+        .unwrap();
+        assert_eq!(args, ["-c", "core.hooksPath=/h", "-c", "gc.auto=0"]);
+        assert_eq!(own, "'core.hooksPath'='/h' 'gc.auto'='0'");
+        let caller = OsString::from("'a.b'='c' 'x.y'='z'");
+        let joined = OsString::from(format!("{} {own}", caller.to_str().unwrap()));
+        assert_eq!(without_injected(Some(&joined), &own), Some(Some(caller)));
+        assert_eq!(
+            without_injected(Some(&OsString::from(&own)), &own),
+            Some(None)
+        );
+        // Not the broker's suffix, absent, or glued to a caller entry: refuse.
+        for exported in [
+            Some("'a.b'='c'"),
+            Some("x'core.hooksPath'='/h' 'gc.auto'='0'"),
+            None,
+        ] {
+            let exported = exported.map(OsString::from);
+            assert_eq!(without_injected(exported.as_ref(), &own), None);
+        }
+    }
+
+    /// Model the host-resolved Xcode twin without reading a real toolchain.
+    /// The native creation contract grounds this policy in Landlock/Seatbelt.
+    #[test]
+    fn worktree_creation_admits_developer_git_without_widening_writes() {
+        use crate::{Caveats, Scope};
+        use std::path::Path;
+
+        let authority = Caveats {
+            fs_read: Scope::only(["/repo".into(), "/task".into()]),
+            fs_write: Scope::only(["/task".into()]),
+            exec: Scope::only(["git".into(), "sh".into(), "cat".into()]),
+            ..Caveats::top()
+        };
+        let original = authority.clone();
+        let git = "/toolchain/usr/bin/git".to_owned();
+        for writes in [
+            ["/repo/.git", "/task"],
+            ["/task", "/repo/.git/worktrees/task"],
+        ] {
+            let confined = super::worktree_caveats(
+                &authority,
+                writes.map(Path::new),
+                std::slice::from_ref(&git),
+            );
+            assert_eq!(
+                confined.exec,
+                Scope::only(["git".into(), "sh".into(), "cat".into(), git.clone()]),
+                "both creation steps must admit the resolved developer Git image"
+            );
+            let expected = Caveats {
+                fs_write: Scope::only(writes.map(str::to_owned)),
+                net: Scope::none(),
+                exec: confined.exec.clone(),
+                ..original.clone()
+            };
+            assert_eq!(confined, expected);
+        }
+        assert_eq!(authority, original, "invocation grants must not escape");
+    }
+
+    #[test]
+    fn pre_push_3258_uses_the_original_hook_chain() {
+        assert!(
+            super::HOOK_NAMES.contains(&"pre-push"),
+            "governed pushes must dispatch the repository's pre-push hook"
+        );
+    }
+
+    #[test]
+    fn pre_push_3258_input_pins_local_and_tracking_oids() {
+        for width in [40, 64] {
+            let oid = "a".repeat(width);
+            for remote in [None, Some("b".repeat(width))] {
+                let expected = remote.clone().unwrap_or_else(|| "0".repeat(width));
+                assert_eq!(
+                    super::pre_push_input("task", &oid, remote.as_deref()).unwrap(),
+                    format!("refs/heads/task {oid} refs/heads/task {expected}\n")
+                );
+            }
+        }
+        assert!(super::pre_push_input("task\ninjected", &"a".repeat(40), None).is_err());
+        assert!(super::pre_push_input("task", "not-an-oid", None).is_err());
+        assert!(super::pre_push_input("task", &"a".repeat(40), Some(&"b".repeat(64))).is_err());
+    }
+
+    #[test]
+    fn pre_push_3258_resolves_repository_hook_precedence() {
+        assert_eq!(super::repository_hooks("command\0/dev/null\0"), None);
+        assert_eq!(
+            super::repository_hooks("local\0.githooks\0command\0/dev/null\0"),
+            Some(".githooks")
+        );
+        assert_eq!(
+            super::repository_hooks(
+                "local\0.githooks\0worktree\0custom hooks\0command\0/dev/null\0"
+            ),
+            Some("custom hooks")
+        );
+    }
 
     #[test]
     fn original_hook_closing_stdin_does_not_refuse_successful_hook() {

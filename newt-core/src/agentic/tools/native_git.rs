@@ -5,12 +5,14 @@
 pub(super) mod fetch;
 #[cfg(unix)]
 mod gh_http;
+pub(in crate::agentic) mod gh_merge;
 pub(super) mod gh_read;
 mod push_failure;
 use push_failure::classify_failure;
 
 use super::git_words::{
     bare_git_invocations, git_verb_in, invocation, is_gh, is_git, literal, unresolved,
+    NAME_IT_LITERALLY,
 };
 use super::governed_command::GovernedCommand;
 use super::{DenialKind, PermissionDecision, PermissionGate, PermissionRequest};
@@ -44,6 +46,7 @@ pub(super) fn preflight(
         // supply one.
         Err(_) => return Ok(()),
     };
+    super::git_words::check_policy_words(&inspection)?;
     let caps = GitCaveats::from_session(caveats);
     let mut destroys = Vec::new();
     inspect_commands(
@@ -133,8 +136,11 @@ fn other_data_loss_op(verb: &str, args: &[String]) -> Option<&'static str> {
 /// tripwire, not a boundary: it reads the bare words of [`bare_git_invocations`],
 /// which says what that sees and what it does not.
 fn hides_git_delete(source: &str) -> bool {
-    bare_git_invocations(source).iter().any(|(verb, args)| {
-        other_data_loss_op(verb, args).is_some()
+    bare_git_invocations(source).iter().any(|argv| {
+        let Ok((verb, args)) = super::git_words::policy_invocation(argv) else {
+            return true;
+        };
+        other_data_loss_op(&verb, args).is_some()
             || match verb.as_str() {
                 "branch" => has_option(args, "dD", &["--delete"]),
                 "stash" => args
@@ -144,11 +150,6 @@ fn hides_git_delete(source: &str) -> bool {
             }
     })
 }
-
-/// What to do instead when a delete names what it destroys only at runtime.
-const NAME_IT_LITERALLY: &str = "Retry with run_command writing the command out \
-    literally, for example `git branch -D old-a old-b` or `git worktree remove ../old`; \
-    newt then asks the operator.";
 
 /// Git verbs that read from a remote. Pure data: a three-Cs candidate for the
 /// tooling packs once a second forge CLI needs the same prompt.
@@ -246,6 +247,19 @@ pub(super) fn dispatch_network_read(
     caveats: &Caveats,
     gate: &mut Option<&mut dyn PermissionGate>,
 ) -> std::ops::ControlFlow<String, Option<Caveats>> {
+    if git_verb_in(source, &["fetch"]).is_some() {
+        if let Ok((common, admin)) = crate::git_staging::HeldRoots::bind(&caveats.fs_read)
+            .and_then(|held| crate::git_staging::discover_git_dirs(cwd, &held))
+        {
+            if [&common, &admin].iter().any(|dir| {
+                !newt_policy::caveats::permits_path(&caveats.fs_write, &dir.to_string_lossy())
+            }) {
+                return std::ops::ControlFlow::Break(
+                    "capability denied: `git fetch` is unavailable while Git metadata is read-only. Fetch from an operator terminal, then retry the task. No command ran and no network approval was requested.".into(),
+                );
+            }
+        }
+    }
     dispatch_network_read_with(
         source,
         caveats,
@@ -343,48 +357,254 @@ fn parse_governed_push(argv: &[String]) -> Result<GovernedPush, String> {
 }
 
 /// issue-1188 #2641 design round 4: execute a governed `git push` through the
-/// staging-repo broker (`crate::git_staging`), entirely host-side (never
-/// through the confined shell — see the call site's comment in `tools.rs`).
+/// staging-repo broker (`crate::git_staging`). The repository's pre-push hook
+/// runs in the confined shell before any host-side staging or publication.
 /// `cwd` is the resolved directory the model's `run_command` targeted (after
 /// any folded leading `cd`).
 ///
 /// F6: raw child output and refusal details can contain operator config and
-/// are dropped. #2719 adds only harness-authored syntax/permission guidance
+/// are dropped, except for the confined repository hook's failure diagnostics.
+/// #2719 adds only harness-authored syntax/permission guidance
 /// to the fixed outcome and interprets validated presentation wrappers in
 /// process. No model-supplied shell is executed by this host-side broker.
 ///
 /// [`Unavailable`]: crate::git_staging::Unavailable
 /// [`Outcome`]: crate::git_staging::Outcome
-pub(super) fn execute_governed_push(
+pub(super) async fn execute_governed_push(
     source: &str,
     cwd: &Path,
     caveats: &Caveats,
     gate: &mut Option<&mut dyn PermissionGate>,
     observed: Option<&std::sync::OnceLock<crate::git_staging::Outcome>>,
-) -> String {
+    refusal: Option<&std::sync::OnceLock<Option<crate::agentic::PublicationRefusal>>>,
+    wall: std::time::Duration,
+) -> (String, crate::ExecOutcome) {
+    use crate::ExecOutcome::{Denied, Failed, Passed, Unavailable};
+
+    #[cfg(test)]
+    if let Ok((oid, branch, timed_out)) = PUSH_FIXTURE.try_with(|calls| {
+        calls
+            .borrow_mut()
+            .next()
+            .expect("unexpected push in fixture")
+    }) {
+        let command = GovernedCommand::parse(source).unwrap();
+        let hook = Ok(
+            serde_json::json!({"exit_code":1, "timed_out":timed_out, "stderr":format!("fixture check failed for {source}")}),
+        );
+        let error = after_pre_push(hook, || panic!("refused hook staged")).unwrap_err();
+        return pre_push_refused(
+            &command,
+            false,
+            ("owner", "repo", branch, oid),
+            refusal,
+            error,
+        );
+    }
     if let Err(unavailable) = broker_available(caveats) {
-        return format!("{unavailable}. {PUSH_RETRY}");
+        return (format!("{unavailable}. {PUSH_RETRY}"), Unavailable);
     }
     let command = match GovernedCommand::parse(source) {
         Ok(command) => command,
-        Err(reason) => return format!("refused: {reason}. {PUSH_RETRY}"),
+        Err(reason) => return (format!("refused: {reason}. {PUSH_RETRY}"), Denied),
     };
     // These parser errors contain only harness-authored text, never config or
     // child diagnostics. Do not collapse an actionable syntax error into F6.
     if let Err(reason) = parse_governed_push(&command.argv) {
-        return format!("{reason}. {PUSH_RETRY}");
+        return (format!("{reason}. {PUSH_RETRY}"), Denied);
     }
     // The read roots are bound ONCE, before planning, and the same held
     // handles serve planning reads and the confined copy's admission.
-    let result = (|| {
+    let planned = (|| {
         let held = crate::git_staging::HeldRoots::bind(&caveats.fs_read)?;
         let plan = plan_governed_push(source, cwd, caveats, gate, &held)?;
-        run_staged_push(&plan, caveats, &held)
+        held.verify_identities()?;
+        Ok::<_, crate::git_staging::Refusal>((held, plan))
     })();
+    let (held, plan) = match planned {
+        Ok(planned) => planned,
+        Err(error) => {
+            return (
+                render_governed_result(&command, Err(error), PUSH_RETRY),
+                Denied,
+            )
+        }
+    };
+    let target = (
+        plan.owner.as_str(),
+        plan.name.as_str(),
+        plan.branch.as_str(),
+        plan.oid.as_str(),
+    );
+    let result = match after_pre_push(
+        run_pre_push(&plan, cwd, caveats, gate, &held, wall).await,
+        || run_staged_push(&plan, caveats, &held),
+    ) {
+        Ok(result) => result,
+        Err(error) => return pre_push_refused(&command, plan.dry_run, target, refusal, error),
+    };
     if let (Some(slot), Ok(outcome)) = (observed, &result) {
         let _ = slot.set(outcome.clone());
     }
-    render_governed_result(&command, result, PUSH_RETRY)
+    let outcome = match &result {
+        Err(error) => {
+            if let Some(reason) = error.safe_reason {
+                record_push_refusal(refusal, plan.dry_run, target, reason);
+            }
+            Denied
+        }
+        Ok(crate::git_staging::Outcome::Failed { .. }) => Failed,
+        Ok(_) => Passed,
+    };
+    (
+        render_governed_result(&command, result, PUSH_RETRY),
+        outcome,
+    )
+}
+
+fn pre_push_refused(
+    command: &GovernedCommand,
+    dry_run: bool,
+    target: (&str, &str, &str, &str),
+    refusal: Option<&std::sync::OnceLock<Option<crate::agentic::PublicationRefusal>>>,
+    (message, outcome): (String, crate::ExecOutcome),
+) -> (String, crate::ExecOutcome) {
+    let reason = match outcome {
+        crate::ExecOutcome::TimedOut => {
+            "pre-push hook refused: configured command deadline expired"
+        }
+        crate::ExecOutcome::Denied => "pre-push hook refused: confined execution denied",
+        crate::ExecOutcome::Unavailable => "pre-push hook refused: hook execution unavailable",
+        _ => "pre-push hook refused",
+    };
+    record_push_refusal(refusal, dry_run, target, reason);
+    (command.render(message, false), outcome)
+}
+
+fn record_push_refusal(
+    slot: Option<&std::sync::OnceLock<Option<crate::agentic::PublicationRefusal>>>,
+    dry_run: bool,
+    (owner, repo, branch, oid): (&str, &str, &str, &str),
+    reason: &'static str,
+) {
+    if let Some(slot) = slot {
+        let operation = if dry_run {
+            "git push --dry-run"
+        } else {
+            "git push"
+        };
+        // The verified plan pins the commit and remote ref. Neither the
+        // model's argv nor untrusted hook output proves refusal identity.
+        let _ = slot.set(crate::agentic::PublicationRefusal::new(
+            operation,
+            (
+                owner.to_ascii_lowercase(),
+                repo.to_ascii_lowercase(),
+                branch,
+                oid,
+            ),
+            reason,
+            crate::TurnEndReason::RepeatedPushRefusal,
+        ));
+    }
+}
+
+#[cfg(test)]
+type PushFixture = std::cell::RefCell<std::vec::IntoIter<(&'static str, &'static str, bool)>>;
+
+#[cfg(test)]
+tokio::task_local! {
+    pub(in crate::agentic) static PUSH_FIXTURE: PushFixture;
+}
+
+async fn run_pre_push(
+    plan: &GovernedPushPlan,
+    cwd: &Path,
+    caveats: &Caveats,
+    gate: &mut Option<&mut dyn PermissionGate>,
+    held: &crate::git_staging::HeldRoots,
+    wall: std::time::Duration,
+) -> agent_bridle::ToolResult<serde_json::Value> {
+    let (root, _, _) = crate::git_staging::discover_worktree(cwd, held)
+        .map_err(|error| agent_bridle::ToolError::denied(error.to_string()))?;
+    let (root, cwd) = super::build_shell::build_directory(&root.to_string_lossy(), cwd, caveats)
+        .map_err(|(reason, _)| agent_bridle::ToolError::denied(reason))?;
+    let cmd = format!(
+        "git hook run pre-push -- {} {}",
+        crate::mcp::shell_quote_arg(&plan.remote),
+        crate::mcp::shell_quote_arg(&plan.url)
+    );
+    // A repository hook is build code: use the existing Build fence, including
+    // its private environment and scratch. Publication consent never grants it network.
+    let request = crate::confined_exec::build_tool_request(
+        &root,
+        &cwd,
+        "git",
+        std::iter::empty::<String>(),
+        &crate::Scope::none(),
+    )
+    .with_operator_toolchains(&caveats.fs_write)
+    .map_err(|e| agent_bridle::ToolError::denied(e.to_string()))?;
+    if !super::build_authorized(
+        &root,
+        &cmd,
+        request.caveats(),
+        caveats,
+        gate,
+        Some("the repository pre-push hook runs build checks"),
+    ) {
+        return Err(agent_bridle::ToolError::denied(
+            "pre-push requires explicit confined build authority; no hook ran",
+        ));
+    }
+    let broker =
+        crate::native_git_broker::NativeGitBroker::pre_push(plan.branch.clone(), plan.oid.clone())
+            .map_err(agent_bridle::ToolError::denied)?;
+    super::shell::dispatch_bridled_build_shell(&cmd, &cwd, &request, None, Some(broker), wall).await
+}
+
+/// Keep staging unreachable for every hook failure, including missing confinement
+/// or timeout. The callback is the existing staging implementation (mocked in units).
+fn after_pre_push<T>(
+    hook: agent_bridle::ToolResult<serde_json::Value>,
+    stage: impl FnOnce() -> T,
+) -> Result<T, (String, crate::ExecOutcome)> {
+    use super::shell::{envelope_outcome, shell_envelope_output};
+
+    let (status, output, outcome) = match hook {
+        Ok(envelope) => {
+            let outcome = envelope_outcome(&envelope);
+            if outcome == crate::ExecOutcome::Passed {
+                return Ok(stage());
+            }
+            let status = match outcome {
+                crate::ExecOutcome::TimedOut => " Configured command deadline expired.",
+                crate::ExecOutcome::Denied => " Confined execution denied.",
+                _ => "",
+            };
+            let output = shell_envelope_output(&envelope, usize::MAX, false, false, None, None);
+            (status, output, outcome)
+        }
+        Err(error) => {
+            let outcome = if matches!(error, agent_bridle::ToolError::Denied { .. }) {
+                crate::ExecOutcome::Denied
+            } else {
+                crate::ExecOutcome::Unavailable
+            };
+            ("", error.to_string(), outcome)
+        }
+    };
+    // #3295: bound bytes as well as lines before exempting this diagnostic
+    // from folding; a single long hook line must not flood the transcript.
+    let tail =
+        super::OutputTrim::Tail(6).apply(crate::agentic::tail_on_char_boundary(&output, 2_048), "");
+    Err((
+        format!(
+            "{}{status}\n{tail}",
+            crate::agentic::display::PRE_PUSH_REFUSAL
+        ),
+        outcome,
+    ))
 }
 
 /// Only harness-authored reasons cross the fixed-form boundary; raw config
@@ -751,12 +971,27 @@ fn parse_governed_pr_create(argv: &[String]) -> Result<GovernedPrCreate, &'stati
 /// fresh staging directory (Phase 4 — `cwd = staging`, so no workspace
 /// `.git/config` is ever in scope for `gh`'s own git children). Same F6
 /// boundary as [`execute_governed_push`].
-pub(super) fn execute_governed_pr_create(
+#[cfg(all(test, unix))]
+fn execute_governed_pr_create(
     source: &str,
     cwd: &Path,
     caveats: &Caveats,
     gate: &mut Option<&mut dyn PermissionGate>,
     observed: Option<&std::sync::OnceLock<crate::git_staging::Outcome>>,
+) -> String {
+    execute_session_pr_create(source, cwd, caveats, gate, observed, None)
+}
+
+pub(super) fn execute_session_pr_create(
+    source: &str,
+    cwd: &Path,
+    caveats: &Caveats,
+    gate: &mut Option<&mut dyn PermissionGate>,
+    observed: Option<&std::sync::OnceLock<crate::git_staging::Outcome>>,
+    task: Option<(
+        &crate::worktree_adoption::WorktreeSession,
+        std::path::PathBuf,
+    )>,
 ) -> String {
     if let Err(unavailable) = broker_available(caveats) {
         return format!("{unavailable}. {PR_CREATE_RETRY}");
@@ -771,7 +1006,11 @@ pub(super) fn execute_governed_pr_create(
     let result = (|| {
         let held = crate::git_staging::HeldRoots::bind(&caveats.fs_read)?;
         let plan = plan_governed_pr_create(source, cwd, caveats, gate, &held)?;
-        run_staged_pr_create(&plan)
+        let outcome = run_staged_pr_create(&plan)?;
+        if let Some((session, task)) = task {
+            session.record_broker_create(&task, &plan.repo, &plan.head, &outcome);
+        }
+        Ok(outcome)
     })();
     if let (Some(slot), Ok(outcome)) = (observed, &result) {
         let _ = slot.set(outcome.clone());
@@ -789,12 +1028,7 @@ fn run_staged_pr_create(
 ) -> Result<crate::git_staging::Outcome, crate::git_staging::Refusal> {
     use crate::git_staging::{self, FailureCategory, Outcome};
 
-    let state_dir = crate::config::Config::user_config_dir()
-        .ok_or_else(|| "refused: no resolvable state directory for a staging repo".to_string())?
-        .join("staging");
-    let staging = git_staging::StagingRepo::create(&state_dir, plan.tools.ctx())?;
-    git_staging::import_credentials(&staging, &plan.tools)?;
-
+    let staging = publication_stage(&plan.tools)?;
     let repo = format!("github.com/{}", plan.repo);
     let output = plan
         .tools
@@ -830,7 +1064,19 @@ fn run_staged_pr_create(
     )
 }
 
-/// The exact `gh pr create` invocation [`execute_governed_pr_create`] will
+fn publication_stage(
+    tools: &crate::git_staging::TrustedTools,
+) -> Result<crate::git_staging::StagingRepo, crate::git_staging::Refusal> {
+    use crate::git_staging;
+    let state_dir = crate::config::Config::user_config_dir()
+        .ok_or_else(|| "refused: no resolvable state directory for a staging repo".to_string())?
+        .join("staging");
+    let staging = git_staging::StagingRepo::create(&state_dir, tools.ctx())?;
+    git_staging::import_credentials(&staging, tools)?;
+    Ok(staging)
+}
+
+/// The exact `gh pr create` invocation [`execute_session_pr_create`] will
 /// run, resolved and net-gated but not yet spawned — same split rationale as
 /// [`plan_governed_push`].
 #[derive(Debug)]
@@ -1019,14 +1265,7 @@ fn inspect_commands(
         if !command.program.as_deref().is_some_and(is_git) {
             continue;
         }
-        let Ok((raw_verb, args, _)) = invocation(&command.argv) else {
-            // Unknown CLI forms retain Git's own interpretation and the
-            // existing confined executor's authority checks.
-            continue;
-        };
-        let Some(verb) = literal(raw_verb) else {
-            continue;
-        };
+        let (verb, args) = super::git_words::policy_invocation(&command.argv)?;
         // #3145: work-destroying ops beyond a branch or stash delete are confirmed
         // the same way, and refused when newt cannot show what they run.
         if let Some(op) = other_data_loss_op(&verb, args) {
@@ -1255,6 +1494,182 @@ mod tests {
     };
     use super::*;
     use crate::agentic::{NoMcp, PromptDisposition};
+
+    #[test]
+    fn refused_timeout_descendants_cannot_acquire_commit_broker_authority() {
+        for prefix in [
+            "timeout -f 5",
+            "timeout -p 5",
+            "timeout 5 --",
+            "timeout 5 '-v'",
+            r"timeout 5 \-v",
+            "timeout 5 @(git)",
+            "timeout 5 {x}{git,}",
+            "timeout 5 a=(b c)",
+            r#"timeout 5 "$PROGRAM""#,
+        ] {
+            let source = format!("{prefix} git commit -m message");
+            assert!(inspect_shell(&source).is_err(), "{source}");
+            assert!(commit_in_an_uninspectable_source(&source), "{source}");
+            assert!(!needs_commit_broker(&source), "{source}");
+            assert!(GovernedCommand::parse(&source).is_err(), "{source}");
+        }
+    }
+
+    /// Policy words must not disappear when static classification refuses them.
+    #[test]
+    fn dynamic_policy_words_are_refused() {
+        let mut admitted = Vec::new();
+        for word in ["@(a|b)", "+(x)", "!(x)", "{a}{b,c}", "a=(b c)"] {
+            for source in [
+                format!("git {word}"),
+                format!("git -C {word} status"),
+                format!("git reset {word}"),
+                format!("git clean {word}"),
+                format!("git checkout {word}"),
+                format!("git switch {word}"),
+                format!("git branch {word}"),
+                format!("git stash {word}"),
+                format!("git reflog {word}"),
+                format!("git symbolic-ref {word}"),
+                format!("git worktree {word}"),
+                format!("git worktree list {word}"),
+                format!("git merge --abort {word}"),
+                format!("gh {word} list"),
+                format!("gh pr {word}"),
+                format!("echo $(git {word})"),
+                format!("timeout 5 git {word}"),
+            ] {
+                if preflight(&source, Path::new("."), &Caveats::top(), &mut None, false).is_ok() {
+                    admitted.push(source);
+                }
+            }
+        }
+        assert!(
+            admitted.is_empty(),
+            "dynamic policy words admitted: {admitted:?}"
+        );
+    }
+
+    #[test]
+    fn unresolved_policy_words_in_the_fallback_tripwire_are_refused() {
+        for source in [
+            "env git {a}{b,c}",
+            "env git clean {a}{b,c}",
+            "env git reset {a}{b,c}",
+            "env git worktree {a}{b,c}",
+            "env git -C {a}{b,c} status",
+            "env git -c {a}{b,c} status",
+        ] {
+            assert!(
+                preflight(source, Path::new("."), &Caveats::top(), &mut None, false).is_err(),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn static_policy_words_preserve_literal_data_and_brokered_messages() {
+        for source in [
+            "git status --short",
+            "git 'status'",
+            "git '-C' 'two words' status",
+            "git log --format=\"$(printf literal)\"",
+            "git diff -- '*.rs'",
+            "git checkout 'a=(b c)'",
+            "git worktree list",
+            "gh pr list",
+            "git commit -m \"$(cat <<'EOF'\nLiteral message\nEOF\n)\"",
+        ] {
+            assert_eq!(
+                preflight(source, Path::new("."), &Caveats::top(), &mut None, true),
+                Ok(()),
+                "{source}"
+            );
+        }
+    }
+
+    /// #3295: the hook's diagnostic must survive the actual result fold, even
+    /// when the broker adds its generic refusal after the failing line.
+    #[test]
+    fn pre_push_3295_refusal_tail_stays_visible() {
+        let diagnostic = ".githooks/pre-push: line 523: just: Permission denied";
+        for stream in ["stdout", "stderr"] {
+            let mut hook = serde_json::json!({"exit_code": 1});
+            hook[stream] = format!(
+                "checking format\nchecking clippy\nchecking tests\n{diagnostic}\n\
+                 native Git helper refused: original pre-push hook refused\n"
+            )
+            .into();
+            let (output, _) =
+                after_pre_push(Ok(hook), || panic!("refused hook staged")).unwrap_err();
+            assert!(output.contains(diagnostic), "model diagnostic: {output}");
+            for summary in [false, true] {
+                let mut display =
+                    crate::agentic::display::ToolDisplay::new(Vec::new(), false, 80, 3, summary);
+                display.result(&output);
+                let shown = String::from_utf8(display.into_inner()).unwrap();
+                assert!(shown.contains(diagnostic), "fold hid diagnostic: {shown}");
+                assert!(!shown.contains("lines hidden"), "{shown}");
+            }
+        }
+    }
+
+    #[test]
+    fn pre_push_3295_refusal_is_bounded_and_names_stage() {
+        for progress in ["old progress\n".repeat(1_000), "界".repeat(10_000)] {
+            let (output, _) = after_pre_push(
+                Ok(serde_json::json!({
+                    "exit_code": 1,
+                    "stdout": format!("{progress}\nlast check\n"),
+                    "stderr": "decisive failure\nhelper refused\n"
+                })),
+                || panic!("refused hook staged"),
+            )
+            .unwrap_err();
+            let first = output.lines().next().unwrap();
+            assert!(
+                first.starts_with("failed(refused_by_harness): pre-push hook refused"),
+                "{first}"
+            );
+            assert!(first.contains("local pre-push stage"), "{first}");
+            assert!(first.contains("remote not contacted"), "{first}");
+            assert!(first.contains("no push was staged"), "{first}");
+            assert!(output.ends_with("last check\ndecisive failure\nhelper refused"));
+            assert!(output.lines().count() <= 7, "hook tail must be bounded");
+            assert!(output.len() <= 2_200, "long lines must also be bounded");
+            assert!(!output.contains("old progress\nold progress\nold progress\nold progress"));
+        }
+    }
+
+    #[test]
+    fn pre_push_3258_refusal_never_stages_or_dials() {
+        for hook in [
+            Err(agent_bridle::ToolError::denied("kernel fence unavailable")),
+            Ok(
+                serde_json::json!({"exit_code": 1, "stdout": "format failed", "stderr": "hook diagnostic"}),
+            ),
+            Ok(serde_json::json!({"exit_code": 0, "timed_out": true})),
+            Ok(serde_json::json!({"exit_code": 0, "denied": true})),
+            Ok(serde_json::json!({})),
+        ] {
+            let result = after_pre_push(hook, || panic!("refused hook reached staging"));
+            assert!(result.is_err());
+        }
+        let (refused, _) = after_pre_push(
+            Ok(serde_json::json!({
+                "exit_code": 1, "stdout": "format failed", "stderr": "hook diagnostic"
+            })),
+            || (),
+        )
+        .unwrap_err();
+        assert!(refused.contains("format failed"), "{refused}");
+        assert!(refused.contains("hook diagnostic"), "{refused}");
+        assert_eq!(
+            after_pre_push(Ok(serde_json::json!({"exit_code": 0})), || "staged").unwrap(),
+            "staged"
+        );
+    }
 
     /// Answers the one-operation egress prompt and records what it was shown.
     #[derive(Default)]
@@ -2468,33 +2883,48 @@ mod governed_push_tests {
     use std::os::unix::fs::PermissionsExt;
     use std::sync::{Arc, Mutex};
 
+    fn execute_governed_push(
+        source: &str,
+        cwd: &Path,
+        caveats: &Caveats,
+        gate: &mut Option<&mut dyn PermissionGate>,
+        observed: Option<&std::sync::OnceLock<crate::git_staging::Outcome>>,
+    ) -> String {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(super::execute_governed_push(
+                source,
+                cwd,
+                caveats,
+                gate,
+                observed,
+                None,
+                std::time::Duration::from_secs(crate::RunCommandBudget::DEFAULT_SECS),
+            ))
+            .0
+    }
+
     /// A write root nothing in these fixtures lives under, so every trust
     /// check sees real (not model-writable) paths.
     const NO_WRITE_ROOT: &str = "/nonexistent/newt-2641-write-root";
     /// An unregistered, non-URL secret the fake helper prints on stderr.
     const CANARY: &str = "NEWT-2641-CANARY-4f9e1c";
 
-    /// Full authority except: net narrowed to github.com and fs_write
-    /// narrowed away from the fixtures (F1 refuses anything model-writable).
-    fn scoped_caveats() -> Caveats {
+    /// Fixture reads, a non-writable staging source, and the approved host.
+    fn read_only(roots: &[&Path]) -> Caveats {
         Caveats {
             fs_write: Scope::only([NO_WRITE_ROOT.to_string()]),
             net: Scope::only(["github.com".to_string()]),
-            ..Caveats::top()
+            ..super::super::git_fixture::read_caveats(roots)
         }
     }
 
-    fn with_net(net: Scope<String>) -> Caveats {
+    fn with_net(roots: &[&Path], net: Scope<String>) -> Caveats {
         Caveats {
             net,
-            ..scoped_caveats()
-        }
-    }
-
-    fn read_only(roots: &[&Path]) -> Caveats {
-        Caveats {
-            fs_read: Scope::only(roots.iter().map(|p| p.to_string_lossy().into_owned())),
-            ..scoped_caveats()
+            ..read_only(roots)
         }
     }
 
@@ -2613,6 +3043,7 @@ mod governed_push_tests {
         /// `git config --global …` in this HOME, 0600 afterwards.
         fn global(&self, args: &[&str]) {
             let out = std::process::Command::new("/usr/bin/git")
+                .current_dir(self.home.path())
                 .args(["config", "--global"])
                 .args(args)
                 .env_clear()
@@ -2973,7 +3404,7 @@ mod governed_push_tests {
             let plan = plan_push_test(
                 &source,
                 Path::new(cwd.as_deref().unwrap()),
-                &with_net(Scope::only([])),
+                &with_net(&[repo.path()], Scope::only([])),
                 &mut Some(&mut gate),
             )
             .unwrap();
@@ -2995,7 +3426,7 @@ mod governed_push_tests {
         let err = plan_push_test(
             "git push origin main:main",
             repo.path(),
-            &scoped_caveats(),
+            &read_only(&[repo.path()]),
             &mut None,
         )
         .unwrap_err();
@@ -3011,8 +3442,8 @@ mod governed_push_tests {
             "git push origin task:task --force-with-lease",
             "git push -f origin task:task",
         ] {
-            let err =
-                plan_push_test(source, repo.path(), &scoped_caveats(), &mut None).unwrap_err();
+            let err = plan_push_test(source, repo.path(), &read_only(&[repo.path()]), &mut None)
+                .unwrap_err();
             assert!(err.contains("no flags"), "{source}: {err}");
         }
     }
@@ -3026,7 +3457,7 @@ mod governed_push_tests {
             let err = plan_push_test(
                 "git push origin task:task",
                 repo.path(),
-                &scoped_caveats(),
+                &read_only(&[repo.path()]),
                 &mut None,
             )
             .unwrap_err();
@@ -3044,7 +3475,7 @@ mod governed_push_tests {
         let err = plan_push_test(
             "git push origin other:other",
             repo.path(),
-            &scoped_caveats(),
+            &read_only(&[repo.path()]),
             &mut None,
         )
         .unwrap_err();
@@ -3057,7 +3488,7 @@ mod governed_push_tests {
         let repo = repo_on_feature_branch();
         let no_exec = Caveats {
             exec: Scope::only([]),
-            ..scoped_caveats()
+            ..read_only(&[repo.path()])
         };
         let err = plan_push_test("git push", repo.path(), &no_exec, &mut None).unwrap_err();
         assert!(err.contains("exec authority"), "{err}");
@@ -3131,7 +3562,7 @@ mod governed_push_tests {
         );
         let caveats = Caveats {
             fs_write: Scope::only([planted.path().to_string_lossy().into_owned()]),
-            ..scoped_caveats()
+            ..read_only(&[repo.path()])
         };
         let err = plan_push_test("git push", repo.path(), &caveats, &mut None).unwrap_err();
         assert!(err.contains("model-writable"), "{err}");
@@ -3165,7 +3596,7 @@ mod governed_push_tests {
         let plan = plan_push_test(
             "git push origin task:task",
             repo.path(),
-            &with_net(Scope::only([])),
+            &with_net(&[repo.path()], Scope::only([])),
             &mut Some(&mut gate),
         )
         .unwrap();
@@ -3182,7 +3613,13 @@ mod governed_push_tests {
             gate.requests
         );
 
-        let bare = plan_push_test("git push", repo.path(), &scoped_caveats(), &mut None).unwrap();
+        let bare = plan_push_test(
+            "git push",
+            repo.path(),
+            &read_only(&[repo.path()]),
+            &mut None,
+        )
+        .unwrap();
         assert_eq!(bare, plan);
     }
 
@@ -3200,7 +3637,7 @@ mod governed_push_tests {
         let err = plan_push_test(
             "git push",
             repo.path(),
-            &with_net(Scope::only([])),
+            &with_net(&[repo.path()], Scope::only([])),
             &mut Some(&mut gate),
         )
         .unwrap_err();
@@ -3240,7 +3677,7 @@ mod governed_push_tests {
         let err = plan_push_test(
             "git push",
             repo.path(),
-            &with_net(Scope::only([])),
+            &with_net(&[repo.path()], Scope::only([])),
             &mut Some(&mut WrongHostGate),
         )
         .unwrap_err();
@@ -3265,10 +3702,16 @@ mod governed_push_tests {
         )
         .unwrap();
         // Plan phase now succeeds — type check moved to run phase (item 3).
-        let plan = plan_push_test("git push", repo.path(), &scoped_caveats(), &mut None).unwrap();
+        let plan = plan_push_test(
+            "git push",
+            repo.path(),
+            &read_only(&[repo.path()]),
+            &mut None,
+        )
+        .unwrap();
         assert_eq!(plan.oid, blob, "plan pins the blob oid");
         // Run phase refuses at verify_commit_in_staging.
-        let err = run_push_test(&plan, &scoped_caveats())
+        let err = run_push_test(&plan, &read_only(&[repo.path()]))
             .unwrap_err()
             .to_string();
         assert!(err.contains("not a commit"), "{err}");
@@ -3293,7 +3736,13 @@ mod governed_push_tests {
                 &format!("touch {}", sentinel.display()),
             ],
         );
-        let plan = plan_push_test("git push", repo.path(), &scoped_caveats(), &mut None).unwrap();
+        let plan = plan_push_test(
+            "git push",
+            repo.path(),
+            &read_only(&[repo.path()]),
+            &mut None,
+        )
+        .unwrap();
         assert_eq!(plan.url, "https://github.com/o/r.git");
         assert!(!sentinel.exists());
     }
@@ -3331,7 +3780,7 @@ mod governed_push_tests {
                 allow: true,
                 requests: vec![],
             };
-            let caveats = with_net(Scope::only([]));
+            let caveats = with_net(&[repo.path()], Scope::only([]));
             let mut plan = plan_push_test(&command, &wt, &caveats, &mut Some(&mut gate)).unwrap();
             assert_eq!(gate.requests.len(), 1);
             assert_eq!(plan.dry_run, dry_run);
@@ -3390,7 +3839,7 @@ mod governed_push_tests {
         );
         git(repo.path(), &["checkout", "-q", "task"]);
         let local_oid = commit(repo.path(), "local.txt", "new run\n");
-        let caveats = scoped_caveats();
+        let caveats = read_only(&[repo.path()]);
         let mut plan = plan_push_test(
             "git push origin",
             repo.path(),
@@ -3459,7 +3908,7 @@ mod governed_push_tests {
         let repo = repo_on_feature_branch();
         let (port, endpoint) = receive_pack_endpoint(false);
         let approved = git(repo.path(), &["rev-parse", "task"]);
-        let plan = plan_for_endpoint(repo.path(), &scoped_caveats(), port);
+        let plan = plan_for_endpoint(repo.path(), &read_only(&[repo.path()]), port);
 
         let moved = commit(repo.path(), "f.txt", "three\n");
         assert_ne!(moved, approved);
@@ -3474,7 +3923,7 @@ mod governed_push_tests {
             &format!("'url.{decoy}.pushinsteadof'='http://127.0.0.1:{port}/'"),
         );
 
-        let outcome = run_push_test(&plan, &scoped_caveats());
+        let outcome = run_push_test(&plan, &read_only(&[repo.path()]));
         let seen = stop(port, endpoint);
         assert_eq!(
             seen.update.as_deref(),
@@ -3711,9 +4160,10 @@ mod governed_push_tests {
             &key,
             &format!("!{} auth git-credential", env.gh().display()),
         ]);
-        let plan = plan_for_endpoint(repo.path(), &scoped_caveats(), port);
-        let ((outcome, log), fd2) =
-            capture_fd2(|| capture_log(|| fixed_form(run_push_test(&plan, &scoped_caveats()))));
+        let plan = plan_for_endpoint(repo.path(), &read_only(&[repo.path()]), port);
+        let ((outcome, log), fd2) = capture_fd2(|| {
+            capture_log(|| fixed_form(run_push_test(&plan, &read_only(&[repo.path()]))))
+        });
         let seen = stop(port, endpoint);
         assert!(
             seen.requests.iter().any(|r| r.ends_with("auth=true")),
@@ -3736,8 +4186,13 @@ mod governed_push_tests {
         let env = BrokerEnv::new();
         env.global(&["credential.helper", &format!("!echo {CANARY}")]);
         let repo = repo_on_feature_branch();
-        let result =
-            execute_governed_push("git push", repo.path(), &scoped_caveats(), &mut None, None);
+        let result = execute_governed_push(
+            "git push",
+            repo.path(),
+            &read_only(&[repo.path()]),
+            &mut None,
+            None,
+        );
         assert!(
             result.starts_with("failed(refused_by_harness):"),
             "{result}"
@@ -3886,7 +4341,7 @@ mod governed_push_tests {
         let repo = repo_on_feature_branch();
         let caveats = Caveats {
             exec: Scope::only(["git".to_string(), "head".to_string()]),
-            ..with_net(Scope::only([]))
+            ..with_net(&[repo.path()], Scope::only([]))
         };
         for allow in [true, false] {
             let (port, endpoint) = receive_pack_endpoint(false);
@@ -4143,7 +4598,7 @@ mod governed_push_tests {
         std::fs::write(refs_dir.join("locked.lock"), "independent writer").unwrap();
         let caveats = Caveats {
             fs_write: Scope::only([repo.path().to_string_lossy().into_owned()]),
-            ..with_net(Scope::only(["forge.example".to_string()]))
+            ..with_net(&[repo.path()], Scope::only(["forge.example".to_string()]))
         };
         let result = fetch::execute_with("git fetch", repo.path(), &caveats, &mut None, |_| {
             Some("forge.example".into())
@@ -4188,7 +4643,7 @@ mod governed_push_tests {
         );
         let caveats = Caveats {
             fs_write: Scope::only([repo.path().to_string_lossy().into_owned()]),
-            ..with_net(Scope::none())
+            ..with_net(&[repo.path()], Scope::none())
         };
         let verdict = |command: &str| {
             fetch::execute_with(command, repo.path(), &caveats, &mut None, |url| {
@@ -4254,7 +4709,7 @@ mod governed_push_tests {
         );
         let caveats = Caveats {
             fs_write: Scope::only([repo.path().to_string_lossy().into_owned()]),
-            ..with_net(Scope::only(["forge.example".to_string()]))
+            ..with_net(&[repo.path()], Scope::only(["forge.example".to_string()]))
         };
         let fetch = |command: &str| {
             fetch::execute_with(command, repo.path(), &caveats, &mut None, |_| {
@@ -4320,7 +4775,7 @@ mod governed_push_tests {
         let repo = repo_on_feature_branch();
         let caveats = Caveats {
             fs_write: Scope::only([repo.path().to_string_lossy().into_owned()]),
-            ..with_net(Scope::only(["lms.example.com".to_string()]))
+            ..with_net(&[repo.path()], Scope::only(["lms.example.com".to_string()]))
         };
         let before = refs(repo.path());
         let mut gate = Gate {
@@ -4369,7 +4824,7 @@ mod governed_push_tests {
             let (output, _) = dispatch_run_command_with_gate(
                 repo.path(),
                 &command,
-                &with_net(Scope::only([])),
+                &with_net(&[repo.path()], Scope::only([])),
                 Some(&mut gate),
             );
             assert_eq!(gate.requests.len(), 1, "{output}");
@@ -4401,7 +4856,7 @@ mod governed_push_tests {
             let output = execute_governed_push(
                 command,
                 repo.path(),
-                &with_net(Scope::only([])),
+                &with_net(&[repo.path()], Scope::only([])),
                 &mut Some(&mut gate),
                 None,
             );
@@ -4454,23 +4909,26 @@ mod governed_push_tests {
                 fs_write: Scope::only(
                     [repo.path(), dest.path()].map(|p| p.to_string_lossy().into_owned()),
                 ),
-                ..scoped_caveats()
+                ..read_only(&[repo.path()])
             }
         };
-        let error = plan_push_test(
-            "git push origin task:task",
-            repo.path(),
-            &caveats,
-            &mut None,
-        )
-        .unwrap_err();
-        assert!(error.contains("unsupported remote URL scheme"), "{error}");
-        let (result, _terminal) =
-            dispatch_run_command(repo.path(), "git push origin task:task", &caveats);
-        // No ref escaped the broker into either repository.
-        assert_eq!(refs(repo.path()), ws_before);
-        assert_eq!(refs(dest.path()), dest_before);
-        assert!(result.contains("failed(refused_by_harness)"), "{result}");
+        let view = super::super::git_fixture::read_caveats(&[repo.path(), dest.path()]).fs_read;
+        super::super::git_fixture::READ_VIEW.sync_scope(view, || {
+            let error = plan_push_test(
+                "git push origin task:task",
+                repo.path(),
+                &caveats,
+                &mut None,
+            )
+            .unwrap_err();
+            assert!(error.contains("unsupported remote URL scheme"), "{error}");
+            let (result, _terminal) =
+                dispatch_run_command(repo.path(), "git push origin task:task", &caveats);
+            // No ref escaped the broker into either repository.
+            assert_eq!(refs(repo.path()), ws_before);
+            assert_eq!(refs(dest.path()), dest_before);
+            assert!(result.contains("failed(refused_by_harness)"), "{result}");
+        });
     }
 
     /// F6 canary, PR side, through the REAL outer dispatch: gh prints an
@@ -4489,7 +4947,7 @@ mod governed_push_tests {
                 dispatch_run_command(
                     repo.path(),
                     "gh pr create --title t --body b",
-                    &scoped_caveats(),
+                    &read_only(&[repo.path()]),
                 )
             })
         });
@@ -4523,7 +4981,7 @@ mod governed_push_tests {
         let plan = plan_pr_create_test(
             "gh pr create --title 't' --body 'b'",
             repo.path(),
-            &with_net(Scope::only([])),
+            &with_net(&[repo.path()], Scope::only([])),
             &mut Some(&mut gate),
         )
         .unwrap();
@@ -4547,7 +5005,7 @@ mod governed_push_tests {
         let err = plan_pr_create_test(
             "gh pr create --title t --body b --repo other/repo",
             repo.path(),
-            &scoped_caveats(),
+            &read_only(&[repo.path()]),
             &mut None,
         )
         .unwrap_err();
@@ -4570,7 +5028,7 @@ mod governed_push_tests {
         let err = plan_pr_create_test(
             "gh pr create --title t --body b",
             repo.path(),
-            &scoped_caveats(),
+            &read_only(&[repo.path()]),
             &mut None,
         )
         .unwrap_err();
@@ -4593,7 +5051,7 @@ mod governed_push_tests {
         let plan = plan_pr_create_test(
             "gh pr create --title t --body b",
             repo.path(),
-            &scoped_caveats(),
+            &read_only(&[repo.path()]),
             &mut None,
         )
         .unwrap();
@@ -4606,7 +5064,7 @@ mod governed_push_tests {
         let repo = repo_on_feature_branch();
         let no_exec = Caveats {
             exec: Scope::only([]),
-            ..scoped_caveats()
+            ..read_only(&[repo.path()])
         };
         let err = plan_pr_create_test(
             "gh pr create --title t --body b",
@@ -4684,7 +5142,13 @@ mod governed_push_tests {
         )
         .unwrap();
         let (model, fd1) = capture_fd(1, || {
-            execute_governed_push("git push", repo.path(), &scoped_caveats(), &mut None, None)
+            execute_governed_push(
+                "git push",
+                repo.path(),
+                &read_only(&[repo.path()]),
+                &mut None,
+                None,
+            )
         });
         assert!(model.starts_with("failed(refused_by_harness):"), "{model}");
         assert!(!model.contains("sudoers"));
@@ -4699,46 +5163,54 @@ mod governed_push_tests {
     /// to observe the exact destination, commit and ref without publishing.
     #[test]
     fn scope_all_push_succeeds_at_the_approved_destination() {
-        push_succeeds_at_the_approved_destination(with_net(Scope::All));
+        push_succeeds_at_the_approved_destination(false);
     }
 
     /// #2720: exercise actual staging and receive-pack with ambient fs_write,
     /// rather than only an unrestricted network grant.
     #[test]
     fn full_access_push_succeeds_at_the_approved_destination() {
-        push_succeeds_at_the_approved_destination(Caveats::top());
+        push_succeeds_at_the_approved_destination(true);
     }
 
-    fn push_succeeds_at_the_approved_destination(caveats: Caveats) {
+    fn push_succeeds_at_the_approved_destination(full_access: bool) {
         if !fence() {
             return;
         }
         let _env = BrokerEnv::new();
         let repo = repo_on_feature_branch();
-        let approved = git(repo.path(), &["rev-parse", "task"]);
-        let mut plan = plan_push_test("git push", repo.path(), &caveats, &mut None).unwrap();
-        assert_eq!(plan.url, "https://github.com/o/r.git");
-        // Same transport substitution as plan_for_endpoint: only the dial URL
-        // changes; planning and the confined staging/push path are real.
-        let (port, endpoint) = receive_pack_endpoint(false);
-        plan.url = format!("http://127.0.0.1:{port}/o/r.git");
-        let outcome = run_push_test(&plan, &caveats);
-        let seen = stop(port, endpoint);
-        assert_eq!(
-            seen.update.as_deref(),
-            Some(format!("{} {approved} refs/heads/task", "0".repeat(40)).as_str()),
-            "{seen:?} / {outcome:?}"
-        );
-        assert!(
-            seen.requests
-                .iter()
-                .any(|r| r.starts_with("POST /o/r.git/git-receive-pack ")),
-            "{seen:?}"
-        );
-        assert_eq!(
-            outcome.unwrap().to_string(),
-            format!("pushed {approved} → github.com/o/r:task")
-        );
+        let caveats = if full_access {
+            Caveats::top()
+        } else {
+            with_net(&[repo.path()], Scope::All)
+        };
+        let view = super::super::git_fixture::read_caveats(&[repo.path()]).fs_read;
+        super::super::git_fixture::READ_VIEW.sync_scope(view, || {
+            let approved = git(repo.path(), &["rev-parse", "task"]);
+            let mut plan = plan_push_test("git push", repo.path(), &caveats, &mut None).unwrap();
+            assert_eq!(plan.url, "https://github.com/o/r.git");
+            // Same transport substitution as plan_for_endpoint: only the dial URL
+            // changes; planning and the confined staging/push path are real.
+            let (port, endpoint) = receive_pack_endpoint(false);
+            plan.url = format!("http://127.0.0.1:{port}/o/r.git");
+            let outcome = run_push_test(&plan, &caveats);
+            let seen = stop(port, endpoint);
+            assert_eq!(
+                seen.update.as_deref(),
+                Some(format!("{} {approved} refs/heads/task", "0".repeat(40)).as_str()),
+                "{seen:?} / {outcome:?}"
+            );
+            assert!(
+                seen.requests
+                    .iter()
+                    .any(|r| r.starts_with("POST /o/r.git/git-receive-pack ")),
+                "{seen:?}"
+            );
+            assert_eq!(
+                outcome.unwrap().to_string(),
+                format!("pushed {approved} → github.com/o/r:task")
+            );
+        });
     }
 
     /// Regression for #2700: All must permit a successful PR-create through
@@ -4764,7 +5236,7 @@ mod governed_push_tests {
         let (result, _) = dispatch_run_command(
             repo.path(),
             "gh pr create --title t --body b",
-            &with_net(Scope::All),
+            &with_net(&[repo.path()], Scope::All),
         );
         assert!(
             result.contains("pr_created https://github.com/o/r/pull/7"),
@@ -4782,7 +5254,7 @@ mod governed_push_tests {
     fn restricted_net_still_refuses_push_and_pr_create() {
         let _env = BrokerEnv::new();
         let repo = repo_on_feature_branch();
-        let caveats = with_net(Scope::only(["other.example".to_string()]));
+        let caveats = with_net(&[repo.path()], Scope::only(["other.example".to_string()]));
         let push = plan_push_test("git push", repo.path(), &caveats, &mut None).unwrap_err();
         let pr = plan_pr_create_test(
             "gh pr create --title t --body b",

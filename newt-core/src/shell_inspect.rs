@@ -3,9 +3,10 @@
 //! Copied unchanged from agent-bridle-tool-shell (`vendor/agent-bridle-tool-shell/src/shell_inspect.rs`)
 //! so newt-core can inspect shell syntax without a bridle crate (#3160, the `confine`
 //! feature). `shell_inspect_parity_tests` holds it equal to bridle's while bridle is a
-//! dependency.
+//! dependency. `known_delegated_programs` adds a best-effort diagnostic query
+//! without changing that strict projection.
 
-// The body below is bridle's, byte for byte, so it keeps bridle's formatting.
+// The inherited inspector keeps bridle's formatting.
 #![allow(clippy::semicolon_if_nothing_returned)]
 
 use brush_parser::ast::{
@@ -96,6 +97,10 @@ pub enum RedirectOperation {
 }
 
 /// A command that an admitted external program can spawn outside Brush's interceptor.
+///
+/// This inventory makes no guarantee about the child's lifetime. GNU `timeout`
+/// without `--foreground` puts the wrapped command in its own process group,
+/// so it can outlive the tool's own timeout or cancellation.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct DescendantExec {
     /// Statically resolved child program name.
@@ -178,6 +183,109 @@ impl std::error::Error for ShellInspectionError {}
 /// even an apparently simple target is outside this projection's safe subset.
 pub fn inspect_shell(cmd: &str) -> Result<ShellInspection, ShellInspectionError> {
     inspect_shell_at_depth(cmd, 0)
+}
+
+/// Known dispatchers and their children for early permission diagnostics, not a complete
+/// execution inventory or an authorization decision. Keep `inspect_shell`'s
+/// strict contract: xargs can turn input into runtime code or arguments.
+#[cfg(any(test, feature = "confine"))]
+pub(crate) fn known_delegated_programs(source: &str) -> Vec<String> {
+    fn collect(inspection: ShellInspection, programs: &mut Vec<String>) {
+        for command in inspection.commands {
+            if !command.descendant_execs.is_empty() {
+                programs.extend(command.program);
+                programs.extend(
+                    command
+                        .descendant_execs
+                        .into_iter()
+                        .map(|child| child.program),
+                );
+            }
+        }
+        for nested in inspection
+            .constructs
+            .into_iter()
+            .filter_map(|c| c.inspection)
+        {
+            collect(*nested, programs);
+        }
+    }
+    let mut programs = Vec::new();
+    if let Ok(inspection) = inspect_shell(source) {
+        collect(inspection, &mut programs);
+        return programs;
+    }
+    if source.len() > MAX_SOURCE_BYTES {
+        return programs;
+    }
+    // Reuse the AST and literal-word parser, never split shell source on pipes
+    // or search quoted text for command names. An opaque stage must not hide
+    // the inspectable descendants of another stage.
+    let options = ParserOptions::default();
+    let Ok(ast) = Parser::new(std::io::Cursor::new(source.as_bytes()), &options).parse_program()
+    else {
+        return programs;
+    };
+    let mut nodes = Vec::new();
+    if collect_inspection_nodes(&ast, &mut nodes, &mut Vec::new()).is_err() {
+        return programs;
+    }
+    for node in nodes {
+        let InspectNode::Simple(simple) = node else {
+            continue;
+        };
+        let Ok(stage) = simple_command_source(simple, source) else {
+            continue;
+        };
+        if let Ok(inspection) = inspect_shell(&stage) {
+            collect(inspection, &mut programs);
+            continue;
+        }
+        let Some(program) = simple
+            .word_or_name
+            .as_ref()
+            .and_then(|word| static_shell_word(word, &options).ok())
+        else {
+            continue;
+        };
+        if classification_basename(&program) != "xargs" {
+            continue;
+        }
+        let mut words = simple
+            .suffix
+            .iter()
+            .flat_map(|suffix| &suffix.0)
+            .filter_map(|item| match item {
+                CommandPrefixOrSuffixItem::Word(word)
+                | CommandPrefixOrSuffixItem::AssignmentWord(_, word) => Some(word),
+                _ => None,
+            });
+        while let Some(word) = words.next() {
+            let Ok(mut child) = static_shell_word(word, &options) else {
+                break;
+            };
+            // These switches do not replace the child name. Other option
+            // grammars (especially -I) stay opaque rather than guessing.
+            if matches!(child.as_str(), "-0" | "--null" | "-r" | "--no-run-if-empty") {
+                continue;
+            }
+            if child == "--" {
+                let Some(word) = words.next() else { break };
+                let Ok(literal) = static_shell_word(word, &options) else {
+                    break;
+                };
+                child = literal;
+            } else if child.starts_with('-') {
+                break;
+            }
+            if !child.is_empty() {
+                programs.push(program);
+                programs.push(child);
+            }
+            break;
+        }
+    }
+    programs
 }
 
 /// Resolve exactly one literal argument with the inspector's existing word
@@ -965,7 +1073,7 @@ pub(crate) fn static_shell_word(
 fn may_contain_brace_expansion(word: &str) -> bool {
     word.split_once('{').is_some_and(|(_, after_open)| {
         after_open
-            .split_once('}')
+            .rsplit_once('}')
             .is_some_and(|(inside, _)| inside.contains(',') || inside.contains(".."))
     })
 }
@@ -1009,7 +1117,7 @@ fn append_static_pieces(
 }
 
 fn has_pathname_expansion(text: &str) -> bool {
-    text.contains(['*', '?', '['])
+    text.contains(['*', '?', '[', '(', ')'])
 }
 
 /// Refuse Brush's assignment-producing `printf` mode. `assign_to_named_parameter`
@@ -1052,7 +1160,10 @@ fn is_timeout_program(program: &str) -> bool {
 }
 
 /// Project one literal timeout wrapper, retaining the original command. This
-/// is an inventory, not a promise that Brush intercepts its native children.
+/// recognizes a bounded subset of GNU coreutils timeout 9.4. Without
+/// `--foreground`, the native wrapper creates its own process group; its child
+/// can outlive the tool's timeout or cancellation. Projection promises neither
+/// interception nor a lifetime bound.
 fn inspect_timeout_descendants(
     words: &[&Word],
     source: &str,
@@ -1078,6 +1189,7 @@ fn inspect_timeout_descendants(
     };
     let signal =
         |value: &str| !value.is_empty() && value.bytes().all(|c| c.is_ascii_alphanumeric());
+    let mut foreground = false;
     let mut index = 1;
     loop {
         let option = literal(index)?;
@@ -1086,7 +1198,11 @@ fn inspect_timeout_descendants(
                 index += 1;
                 break;
             }
-            "--foreground" | "--preserve-status" | "--verbose" | "-f" | "-p" | "-v" => {
+            "--foreground" => {
+                foreground = true;
+                index += 1;
+            }
+            "--preserve-status" | "--verbose" | "-v" => {
                 index += 1;
             }
             "-s" | "--signal" | "-k" | "--kill-after" => {
@@ -1122,7 +1238,9 @@ fn inspect_timeout_descendants(
     }
     let child_index = index + 1;
     let program = literal(child_index)?;
-    if program.is_empty() {
+    // GNU stops option parsing at the duration. Refuse option-like command
+    // names as other implementations may instead treat them as more options.
+    if program.is_empty() || program.starts_with('-') {
         return Err(invalid());
     }
     // Do not hide a second dispatcher below the one represented here. Find's
@@ -1132,9 +1250,14 @@ fn inspect_timeout_descendants(
             "`timeout` descendant `{program}` cannot be projected statically: {reason}"
         )));
     }
-    let reason = format!(
+    let mut reason = format!(
         "external `timeout` spawns `{program}` itself; Brush cannot independently intercept that descendant process"
     );
+    if !foreground {
+        reason.push_str(
+            "; without `--foreground`, GNU `timeout` puts the wrapped command in its own process group, so it can outlive the tool's timeout or cancellation",
+        );
+    }
     warnings.push(reason.clone());
     let mut children = vec![DescendantExec {
         program: program.clone(),
@@ -1381,7 +1504,173 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn descendant_exec_3276_recognizes_literals_without_inventing_children() {
+        for (source, expected) in [
+            ("printf file | xargs wc -l", vec!["xargs", "wc"]),
+            (
+                "printf file | '/usr/bin/xargs' -0 -r -- 'wc' -l",
+                vec!["/usr/bin/xargs", "wc"],
+            ),
+            (
+                "find . -exec wc -l {} +; xargs wc -l",
+                vec!["find", "wc", "xargs", "wc"],
+            ),
+        ] {
+            assert_eq!(known_delegated_programs(source), expected, "{source}");
+        }
+        for source in [
+            "echo 'xargs wc -l'",
+            "cat <<'EOF'\nxargs wc -l\nEOF",
+            "python3 -c 'print(\"xargs wc\")'",
+            "xargs -I {} {}",
+            "xargs -n 1 wc -l",
+            "xargs \"$PROGRAM\"",
+        ] {
+            assert!(known_delegated_programs(source).is_empty(), "{source}");
+        }
+        assert!(inspect_shell("xargs wc -l").is_err());
+    }
+
     const COMPOUND_EXAMPLE: &str = r#"ls -1 $(find . -name "*.rs" -type f -exec wc -l {} + 2>/dev/null | sort -nr | head -10)"#;
+
+    #[test]
+    fn runtime_expanding_program_words_are_not_static() {
+        assert!(inspect_shell("env").is_err());
+        for word in [
+            "@(a|b)", "+(x)", "!(x)", "?(x)", "*(x)", "{a}{b,c}", "a=(b c)",
+        ] {
+            let program = inspect_shell(word);
+            assert!(
+                program.is_err()
+                    || program
+                        .unwrap()
+                        .commands
+                        .iter()
+                        .all(|cmd| cmd.program.is_none()),
+                "runtime-dependent program: {word}"
+            );
+            assert!(
+                inspect_shell(&format!("find . -exec {word} \\;")).is_err(),
+                "{word}"
+            );
+            assert!(
+                inspect_shell(&format!("printf {word} literal")).is_err(),
+                "{word}"
+            );
+        }
+    }
+
+    #[test]
+    fn timeout_refuses_option_like_descendant_programs() {
+        let mut accepted = Vec::new();
+        for program in [
+            "-",
+            "--",
+            "-v",
+            "--foreground",
+            "-k",
+            "--signal=TERM",
+            "--unknown",
+            "'-v'",
+            r"\-v",
+            r"\--",
+            "'--'",
+            r#""--""#,
+        ] {
+            let source = format!("timeout 5 {program} sh -c true");
+            if inspect_shell(&source).is_ok() {
+                accepted.push(source);
+            }
+        }
+        assert!(accepted.is_empty(), "incorrectly projected: {accepted:?}");
+        let inspected = inspect_shell("timeout -- 5 git status").unwrap();
+        assert_eq!(inspected.commands[0].descendant_execs[0].program, "git");
+    }
+
+    #[test]
+    fn timeout_refuses_options_outside_gnu_reference_subset() {
+        let mut accepted = Vec::new();
+        for options in [
+            "-f",
+            "-p",
+            "-fp",
+            "-sTERM",
+            "-k1",
+            "--sig=TERM",
+            "--help",
+            "--version",
+        ] {
+            let source = format!("timeout {options} 5 git status");
+            if inspect_shell(&source).is_ok() {
+                accepted.push(source);
+            }
+        }
+        assert!(accepted.is_empty(), "incorrectly projected: {accepted:?}");
+    }
+
+    #[test]
+    fn timeout_warns_when_its_process_group_can_outlive_tool_cancellation() {
+        for options in ["", "--preserve-status -v", "--signal=TERM --"] {
+            let inspected = inspect_shell(&format!("timeout {options} 5 git status")).unwrap();
+            let child = &inspected.commands[0].descendant_execs[0];
+            assert!(
+                child.reason.contains("own process group"),
+                "{}",
+                child.reason
+            );
+            assert!(child
+                .reason
+                .contains("outlive the tool's timeout or cancellation"));
+            assert!(inspected.warnings.contains(&child.reason));
+        }
+        let inspected = inspect_shell("timeout '--foreground' 5 git status").unwrap();
+        assert!(inspected
+            .warnings
+            .iter()
+            .all(|warning| !warning.contains("own process group")));
+        assert!(inspected.commands[0].descendant_execs[0]
+            .reason
+            .contains("cannot independently intercept"));
+    }
+
+    const DYNAMIC_DESCENDANT_WORDS: &[&str] = &[
+        "/usr/bin/@(env)",
+        "/usr/bin/@(timeout)",
+        "@(sh|env)",
+        "+(sh)",
+        "!(sh)",
+        "?(sh)",
+        "*(sh)",
+        "a@(b)",
+        "!()",
+        "{x}{printf,}",
+        "{}{1..2}",
+        "'{a}'{b,c}",
+        "x{a}{,}",
+        "{a}{b,c}{d}",
+        "a=(b c)",
+    ];
+
+    #[test]
+    fn timeout_refuses_runtime_expanding_descendants() {
+        let accepted: Vec<_> = DYNAMIC_DESCENDANT_WORDS
+            .iter()
+            .map(|program| format!("timeout 5 {program} sh -c true"))
+            .filter(|source| inspect_shell(source).is_ok())
+            .collect();
+        assert!(accepted.is_empty(), "incorrectly projected: {accepted:?}");
+    }
+
+    #[test]
+    fn find_refuses_runtime_expanding_descendants() {
+        let accepted: Vec<_> = DYNAMIC_DESCENDANT_WORDS
+            .iter()
+            .map(|program| format!(r"find . -exec {program} 5 sh -c true \;"))
+            .filter(|source| inspect_shell(source).is_ok())
+            .collect();
+        assert!(accepted.is_empty(), "incorrectly projected: {accepted:?}");
+    }
 
     #[test]
     fn timeout_projects_a_literal_descendant_without_rewriting_source() {
@@ -1401,6 +1690,45 @@ mod tests {
             assert!(child.source.contains(prefix));
             assert!(child.source.ends_with("'cargo' check --offline"));
             assert!(child.reason.contains("cannot independently intercept"));
+        }
+    }
+
+    #[test]
+    fn timeout_option_operands_and_duration_boundaries_are_checked() {
+        for options in [
+            "--foreground --preserve-status -v --signal TERM --kill-after 0.25s -- 0",
+            "-s 9 -k 0.1m 1d",
+            "--signal=KILL --kill-after=2h 1e2s",
+            "-- .5m",
+            "+1E-2s",
+            "1.d",
+        ] {
+            let source = format!("timeout {options} git status --short");
+            let inspected = inspect_shell(&source).unwrap();
+            assert_eq!(inspected.commands[0].descendant_execs[0].program, "git");
+        }
+        for options in [
+            "-s",
+            "-s '' 1 git",
+            "--signal= 1 git",
+            "--signal=TERM! 1 git",
+            "-k",
+            "--kill-after= 1 git",
+            "-k -1 1 git",
+            "--kill-after=inf 1 git",
+            "NaN git",
+            "inf git",
+            "1e999 git",
+            "-0.1 git",
+            "1ms git",
+            "1d2h git",
+            "0x1p0 git",
+            "1_0 git",
+            "'' git",
+            "2 ''",
+        ] {
+            let source = format!("timeout {options}");
+            assert!(inspect_shell(&source).is_err(), "{source}");
         }
     }
 

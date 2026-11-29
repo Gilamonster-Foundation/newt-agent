@@ -86,7 +86,7 @@ mod executor;
 #[cfg(not(feature = "confine"))]
 mod executor_off;
 #[cfg(feature = "confine")]
-mod sandbox_policy;
+pub(crate) mod sandbox_policy;
 
 #[cfg(feature = "confine")]
 pub use executor::{
@@ -141,7 +141,9 @@ pub enum NetGrant {
     ///
     /// * **Linux** — the child is wrapped in `newt-net-guard`, which installs
     ///   the seccomp `socket()`-family deny (TCP/UDP/DNS/raw) *in addition to*
-    ///   the inherited Landlock fs fence.
+    ///   the inherited Landlock fs fence. Deny-all build requests instead
+    ///   establish private loopback together with the filesystem fence before
+    ///   this helper runs, retaining both denials if namespace setup fails.
     /// * **macOS** — the child's `net` caveat is narrowed to deny-all. Seatbelt
     ///   must supply Bridle's kernel network witness for the audited pipe/null,
     ///   unprivileged launch shape. Missing backend or witness refuses before
@@ -176,6 +178,10 @@ pub struct ExecRequest {
     env: Vec<(String, String)>,
     /// The kernel network floor (see [`NetGrant`]).
     net_grant: NetGrant,
+    /// Only build_tool_request may select the private build-isolation mechanism.
+    private_build_isolation: bool,
+    toolchains_pending: bool,
+    toolchains: Vec<crate::toolchains::Admission>,
     /// Explicit path to the `newt-net-guard` wrapper (tests set this; production
     /// resolves it next to the running executable). Only consulted for
     /// [`NetGrant::DenyAll`].
@@ -189,6 +195,10 @@ pub struct ExecRequest {
     /// owner-only just before spawning, removed when the run ends, so building
     /// a request never touches the filesystem.
     scratch_dirs: Vec<PathBuf>,
+    /// Roots contributed ONLY by Build scratch, in fs_read/fs_write order.
+    /// Approval keeps these stable; spawn replaces them with acquired runs.
+    /// An independently granted input at the same root must never be removed.
+    build_scratch_grants: [Option<String>; 2],
     /// Read roots the caller holds as directory descriptors: the Landlock
     /// fence anchors on them instead of re-opening the root by path.
     held_read_roots: Vec<crate::sandbox_seam::HeldReadRoot>,
@@ -214,8 +224,12 @@ impl ExecRequest {
             env: Vec::new(),
             timeout: None,
             net_grant: NetGrant::Unrestricted,
+            private_build_isolation: false,
+            toolchains_pending: false,
+            toolchains: Vec::new(),
             net_guard_bin: None,
             scratch_dirs: Vec::new(),
+            build_scratch_grants: [None, None],
             held_read_roots: Vec::new(),
         }
     }
@@ -230,25 +244,157 @@ impl ExecRequest {
         mut self,
         roots: impl IntoIterator<Item = crate::sandbox_seam::HeldReadRoot>,
     ) -> Self {
-        self.held_read_roots.extend(roots);
+        for root in roots {
+            #[cfg(feature = "confine")]
+            self.retain_build_read_input(root.provenance());
+            self.held_read_roots.push(root);
+        }
         self
+    }
+
+    /// Admit the startup policy against ALL current model writes, in the host.
+    /// Neither the worker nor child environment participates in this decision.
+    pub fn with_operator_toolchains(
+        self,
+        model_writes: &Scope<String>,
+    ) -> Result<Self, ExecRefused> {
+        if !self.private_build_isolation {
+            return Err(ExecRefused::Authorize(
+                "toolchains require the build lane".into(),
+            ));
+        }
+        let writes = match (model_writes, &self.caveats.fs_write) {
+            (Scope::Only(session), Scope::Only(build)) => {
+                Scope::only(session.iter().chain(build).cloned())
+            }
+            _ => Scope::All,
+        };
+        let admitted = crate::toolchains::admit(&writes).map_err(|e| {
+            ExecRefused::Authorize(format!("toolchains refused before spawn: {e:#}"))
+        })?;
+        let (evidence, held) = admitted.into_iter().unzip();
+        self.install_toolchains(evidence, held)
+    }
+
+    pub(crate) fn install_toolchains(
+        mut self,
+        evidence: Vec<crate::toolchains::Admission>,
+        held: Vec<crate::sandbox_seam::HeldReadRoot>,
+    ) -> Result<Self, ExecRefused> {
+        if !evidence.is_empty() {
+            let old = self
+                .env
+                .iter()
+                .rev()
+                .find(|(key, _)| key == "PATH")
+                .map(|(_, value)| value.as_str())
+                .unwrap_or("");
+            let mut paths: Vec<PathBuf> = evidence
+                .iter()
+                .map(|entry| PathBuf::from(&entry.bin))
+                .collect();
+            for path in std::env::split_paths(old) {
+                if !paths.contains(&path) {
+                    paths.push(path);
+                }
+            }
+            let path =
+                std::env::join_paths(paths).map_err(|e| ExecRefused::Authorize(e.to_string()))?;
+            self.env.retain(|(key, _)| key != "PATH");
+            self.env
+                .push(("PATH".into(), path.to_string_lossy().into_owned()));
+            for entry in &evidence {
+                self.retain_build_read_input(&entry.root);
+            }
+            if let Scope::Only(reads) = &mut self.caveats.fs_read {
+                reads.extend(evidence.iter().map(|entry| entry.root.clone()));
+            }
+        }
+        self.held_read_roots.extend(held);
+        self.toolchains = evidence;
+        self.toolchains_pending = false;
+        Ok(self)
+    }
+
+    #[cfg(feature = "confine")]
+    pub(crate) fn require_toolchain_admission(&self) -> Result<(), ExecRefused> {
+        if self.toolchains_pending {
+            return Err(ExecRefused::Authorize(
+                "toolchains require host admission against session writes before spawn".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Immutable host evidence, never reconstructed from child output.
+    pub fn toolchains(&self) -> &[crate::toolchains::Admission] {
+        &self.toolchains
     }
 
     /// Add validated build metadata reads together with their held objects.
     /// Plain caveats alone cannot carry descriptor-bound authority.
     #[must_use]
-    pub fn with_build_git_reads(mut self, workspace: &Path) -> Self {
+    pub fn with_build_git_reads(self, workspace: &Path) -> Self {
         let (paths, held) = crate::git_hardening::build_reads::build_git_reads(workspace);
+        self.with_build_git_reads_from(paths, held)
+    }
+
+    fn with_build_git_reads_from(
+        mut self,
+        mut paths: Vec<String>,
+        held: Vec<crate::sandbox_seam::HeldReadRoot>,
+    ) -> Self {
+        // Compare against the original grant so external common/admin roots
+        // retain both descriptors, regardless of discovery order.
+        // Scratch approval is not an input read grant: metadata beneath it
+        // must survive the later narrowing, even if the stable parent covers it.
+        let mut inputs = self.caveats.fs_read.clone();
+        if let (Scope::Only(reads), Some(scratch)) = (&mut inputs, &self.build_scratch_grants[0]) {
+            reads.remove(scratch);
+        }
+        paths.retain(|path| !newt_policy::caveats::covers_path(&inputs, path));
+        for path in &paths {
+            self.retain_build_read_input(path);
+        }
         if let Scope::Only(reads) = &mut self.caveats.fs_read {
+            // Held roots require exact fs_read membership at spawn admission.
+            #[cfg(feature = "confine")]
+            self.held_read_roots.extend(
+                held.into_iter()
+                    .filter(|root| paths.iter().any(|path| path == root.provenance())),
+            );
+            #[cfg(not(feature = "confine"))]
+            let _ = held;
             reads.extend(paths);
-            self.held_read_roots.extend(held);
         }
         self
     }
 
     #[cfg(feature = "confine")]
     pub(crate) fn build_held_read_roots(&self) -> Vec<crate::sandbox_seam::HeldReadRoot> {
-        self.held_read_roots.clone()
+        let roots = self.held_read_roots.clone();
+        // Retain the host handles in the request, but Seatbelt can only bind
+        // paths. The admission report discloses that existing platform limit.
+        #[cfg(target_os = "macos")]
+        let roots = roots
+            .into_iter()
+            .filter(|root| {
+                !self
+                    .toolchains
+                    .iter()
+                    .any(|entry| entry.root == root.provenance())
+            })
+            .collect();
+        roots
+    }
+
+    #[cfg(feature = "confine")]
+    pub(crate) fn sandbox_policy(&self) -> agent_bridle::SandboxPolicy {
+        if self.private_build_isolation && self.net_grant == NetGrant::DenyAll {
+            sandbox_policy::build_sandbox_policy(&self.caveats.net)
+        } else {
+            runtime_sandbox_policy()
+        }
     }
 
     /// Give the run a private scratch `dir`: created just before spawning
@@ -310,10 +456,71 @@ impl ExecRequest {
         &self.env
     }
 
-    /// The exact prepared fence, for admission before this request is spawned.
+    /// The prepared approval authority, stable across runs of this Build.
+    /// The internal scratch partition is narrowed only at the spawn boundary.
     #[must_use]
     pub fn caveats(&self) -> &Caveats {
         &self.caveats
+    }
+
+    fn retain_build_read_input(&mut self, path: &str) {
+        if self.build_scratch_grants[0].as_deref() == Some(path) {
+            self.build_scratch_grants[0] = None;
+        }
+    }
+
+    /// Add the stable approval partition, recording which roots were added
+    /// solely for scratch rather than already present as independent inputs.
+    fn with_build_scratch_partition(mut self) -> Self {
+        let partition = self.scratch_dirs[0]
+            .parent()
+            .expect("a run has a partition")
+            .to_string_lossy()
+            .into_owned();
+        for (scope, scratch) in [&mut self.caveats.fs_read, &mut self.caveats.fs_write]
+            .into_iter()
+            .zip(&mut self.build_scratch_grants)
+        {
+            if let Scope::Only(paths) = scope {
+                if paths.insert(partition.clone()) {
+                    *scratch = Some(partition.clone());
+                }
+            }
+        }
+        self
+    }
+
+    /// Project approval into this spawn only, after acquiring its run leases.
+    /// Never expose this transient fence to approval caches or later requests.
+    #[cfg(any(test, feature = "confine"))]
+    pub(crate) fn spawn_caveats(&self, scratch: &[PathBuf]) -> Caveats {
+        let mut caveats = self.caveats.clone();
+        for (scope, partition) in [&mut caveats.fs_read, &mut caveats.fs_write]
+            .into_iter()
+            .zip(&self.build_scratch_grants)
+        {
+            if let (Scope::Only(paths), Some(partition)) = (scope, partition) {
+                paths.remove(partition);
+                paths.extend(
+                    scratch
+                        .iter()
+                        .filter(|run| run.parent() == Some(Path::new(partition)))
+                        .map(|run| run.to_string_lossy().into_owned()),
+                );
+            }
+        }
+        caveats
+    }
+
+    /// Only acquired build leases may identify empty private scratch. Never
+    /// derive this exemption from the child's environment or a path pattern.
+    #[cfg(feature = "confine")]
+    pub(crate) fn private_build_scratch(&self, scratch: &[ScratchDir]) -> Vec<PathBuf> {
+        if self.private_build_isolation {
+            scratch.iter().map(|lease| lease.path.clone()).collect()
+        } else {
+            Vec::new()
+        }
     }
 
     /// Acquire this request's private scratch only after admission. The guards
@@ -390,6 +597,8 @@ pub(crate) fn require_backend() -> Result<(), ExecRefused> {
 /// over-claimed; [`crate::sandbox_seam::SandboxKind::None`] means advisory only).
 #[derive(Debug)]
 pub struct ConfinedOutput {
+    /// Host-verified configured runtime closures, separate from child output.
+    pub toolchains: Vec<crate::toolchains::Admission>,
     /// True iff the child exited with a success status.
     pub success: bool,
     /// The exit code, if the process exited with one.
@@ -624,23 +833,30 @@ pub fn build_tool_request(
     args: impl IntoIterator<Item = impl Into<String>>,
     network: &Scope<String>,
 ) -> ExecRequest {
-    let mut caveats = build_tool_caveats(workspace);
-    caveats.net = newt_policy::caveats::spawn_net_scope(network);
-    let net_grant = if caveats.net == Scope::none() {
+    let net = newt_policy::caveats::spawn_net_scope(network);
+    let net_grant = if net == Scope::none() {
         NetGrant::DenyAll
     } else {
         NetGrant::Unrestricted
     };
-    toolchain_request(
+    let mut request = toolchain_request(
         ExecOrigin::AgentInfluenced,
         workspace,
         cwd,
         program,
         args,
-        caveats,
+        |_| {
+            let mut caveats = build_caveats_with_scratch_root(workspace, &[], None);
+            caveats.net = net;
+            caveats
+        },
     )
     .net_grant(net_grant)
     .env("CARGO_NET_OFFLINE", "true")
+    .with_build_scratch_partition();
+    request.private_build_isolation = true;
+    request.toolchains_pending = crate::toolchains::requires_admission();
+    request
 }
 
 /// A build's unique temporary directory under a private managed base outside
@@ -788,15 +1004,17 @@ pub fn dependency_fetch_request(
     let writes: Vec<String> = operator_tool_home("CARGO_HOME", ".cargo")
         .map(|home| cargo_home_fetch_write_roots(&home))
         .unwrap_or_default();
-    let mut caveats = build_tool_caveats_with_writes(workspace, &writes);
-    caveats.net = network.clone();
     toolchain_request(
         ExecOrigin::TrustedInfra,
         workspace,
         cwd,
         "cargo",
         ["fetch", "--locked"],
-        caveats,
+        |_| {
+            let mut caveats = build_tool_caveats_with_writes(workspace, &writes);
+            caveats.net = network.clone();
+            caveats
+        },
     )
 }
 
@@ -830,9 +1048,12 @@ fn toolchain_request(
     cwd: &Path,
     program: impl Into<String>,
     args: impl IntoIterator<Item = impl Into<String>>,
-    caveats: Caveats,
+    caveats: impl FnOnce(&Path) -> Caveats,
 ) -> ExecRequest {
     let scratch = build_scratch_dir(workspace);
+    // Let the Build caller grant this exact run without rediscovering or
+    // removing explicit workspace, toolchain and extra-write roots.
+    let caveats = caveats(&scratch);
     let mut request = ExecRequest::new(origin, program, args, cwd, caveats)
         .env("HOME", scratch.to_string_lossy())
         .env("TMPDIR", scratch.to_string_lossy())
@@ -913,6 +1134,17 @@ pub fn build_tool_caveats(workspace: &Path) -> Caveats {
     build_tool_caveats_with_writes(workspace, &[])
 }
 
+/// The build footprint for frame/ceiling checks, including signed declarations.
+/// This is not session authority: dispatch must still admit the live roots.
+#[must_use]
+pub fn configured_build_caveats(workspace: &Path) -> Caveats {
+    let mut caveats = build_tool_caveats(workspace);
+    if let Scope::Only(reads) = &mut caveats.fs_read {
+        reads.extend(crate::toolchains::configured_roots());
+    }
+    caveats
+}
+
 /// [`build_tool_caveats`] plus additional writable roots — for a build tool that
 /// legitimately writes OUTSIDE the workspace to an operator-configured location,
 /// e.g. crew's shared `CARGO_TARGET_DIR` (one incremental target across the
@@ -933,8 +1165,19 @@ fn build_caveats_with_scratch(
     extra_write_roots: &[String],
     scratch_base: Option<PathBuf>,
 ) -> Caveats {
-    let scratch = operator_build_scratch_root(workspace, scratch_base)
-        .map(|root| root.to_string_lossy().into_owned());
+    build_caveats_with_scratch_root(
+        workspace,
+        extra_write_roots,
+        operator_build_scratch_root(workspace, scratch_base),
+    )
+}
+
+fn build_caveats_with_scratch_root(
+    workspace: &Path,
+    extra_write_roots: &[String],
+    scratch: Option<PathBuf>,
+) -> Caveats {
+    let scratch = scratch.map(|root| root.to_string_lossy().into_owned());
     let mut write_roots = vec![workspace.to_string_lossy().into_owned()];
     write_roots.extend(extra_write_roots.iter().cloned());
     write_roots.extend(scratch.clone());
@@ -988,6 +1231,11 @@ pub fn toolchain_read_roots() -> Vec<String> {
     if let Some(home) = operator_tool_home("CARGO_HOME", ".cargo") {
         roots.extend(cargo_home_read_roots(&home));
     }
+    // Cargo's libgit2 opens the system config when loading cached Git repos.
+    // Denial is reported as a missing offline checkout (#3289). Grant just
+    // this file, as dispatch_caveats_for_git_shell already does.
+    #[cfg(unix)]
+    roots.push("/etc/gitconfig".to_owned());
     if let Some(path) = operator_tool_home("RUSTUP_HOME", ".rustup") {
         roots.push(path);
     }
@@ -1206,6 +1454,16 @@ mod tests {
         // The credential files are never covered — ancestor-or-equal check,
         // the same containment logic the fence itself enforces.
         let read_scope = Scope::only(roots.clone());
+        // #3289: Cargo opens this file while loading cached Git repositories.
+        // Require the exact file; unrelated system files stay excluded.
+        #[cfg(unix)]
+        {
+            assert!(roots.contains(&"/etc/gitconfig".to_owned()));
+            assert!(!newt_policy::caveats::permits_path(
+                &read_scope,
+                "/etc/shadow"
+            ));
+        }
         for secret in ["credentials.toml", "credentials"] {
             let forbidden = cargo_home.join(secret).to_string_lossy().into_owned();
             assert!(
@@ -1273,6 +1531,74 @@ mod tests {
         assert_eq!(request.args, baseline.args);
         let denied = dependency_fetch_request(ws, ws, &Scope::none());
         assert_eq!(denied.caveats.net, Scope::none());
+    }
+
+    #[test]
+    fn build_git_reads_skip_covered_roots() {
+        let workspace = Path::new("/ws");
+        for (reads, git_dirs, expected) in [
+            (
+                Scope::only(["/ws".into()]),
+                vec!["/ws/.git", "/ws/.git"],
+                vec!["/ws"],
+            ),
+            (
+                Scope::only(["/ws".into()]),
+                vec!["/repo/.git", "/repo/.git/worktrees/ws"],
+                vec!["/repo/.git", "/repo/.git/worktrees/ws", "/ws"],
+            ),
+            (
+                Scope::only(["/repo".into(), "/ws".into()]),
+                vec!["/repo/.git", "/repo/.git/worktrees/ws"],
+                vec!["/repo", "/ws"],
+            ),
+            (
+                Scope::only(["/ws".into()]),
+                vec!["/ws-other/.git"],
+                vec!["/ws", "/ws-other/.git"],
+            ),
+            (Scope::none(), vec!["/repo/.git"], vec!["/repo/.git"]),
+            #[cfg(target_os = "macos")]
+            (
+                Scope::only(["/var/ws".into()]),
+                vec!["/private/var/ws/.git"],
+                vec!["/var/ws"],
+            ),
+            #[cfg(windows)]
+            (
+                Scope::only([r"\\?\C:\ws".into()]),
+                vec!["C:/ws/.git"],
+                vec![r"\\?\C:\ws"],
+            ),
+        ] {
+            let mut caveats = workspace_confined_caveats(workspace);
+            caveats.fs_read = reads;
+            let request = ExecRequest::new(
+                ExecOrigin::AgentInfluenced,
+                "cargo",
+                ["check"],
+                workspace,
+                caveats.clone(),
+            )
+            .with_build_git_reads_from(
+                git_dirs.into_iter().map(str::to_owned).collect(),
+                Vec::new(),
+            );
+            caveats.fs_read = Scope::only(expected.into_iter().map(str::to_owned));
+            assert_eq!(
+                request.caveats, caveats,
+                "only uncovered Git reads are added"
+            );
+        }
+        let request = ExecRequest::new(
+            ExecOrigin::AgentInfluenced,
+            "cargo",
+            ["check"],
+            workspace,
+            Caveats::top(),
+        )
+        .with_build_git_reads_from(vec!["/ws/.git".into()], Vec::new());
+        assert_eq!(request.caveats, Caveats::top());
     }
 
     #[test]
@@ -1345,13 +1671,16 @@ mod tests {
         .contains(&name.as_str())));
         assert_eq!(request.net_grant, NetGrant::DenyAll);
         assert_eq!(request.caveats.exec, Scope::All);
-        // The proposed Build fence includes only this workspace's private
-        // scratch partition, not its shared temporary parent.
+        // Approval is reusable; only the spawn gets the unique run grant.
+        let scratch = &request.scratch_dirs[0];
         assert_eq!(
             request.caveats.fs_write,
             build_tool_caveats(Path::new("/ws")).fs_write
         );
-        let scratch = &request.scratch_dirs[0];
+        assert_eq!(
+            request.spawn_caveats(&request.scratch_dirs).fs_write,
+            Scope::only(["/ws".to_owned(), scratch.to_string_lossy().into_owned()])
+        );
         assert_eq!(request.scratch_dirs.len(), 1);
         assert_eq!(env.get("TMPDIR").map(Path::new), Some(scratch.as_path()));
         assert!(!scratch.starts_with("/ws"), "{scratch:?}");
@@ -1382,6 +1711,15 @@ mod tests {
                 "HOME must not pollute the repo"
             );
             assert_eq!(home, request.scratch_dirs[0]);
+            if request.private_build_isolation {
+                assert!(
+                    !newt_policy::caveats::permits_path(
+                        &request.spawn_caveats(&request.scratch_dirs).fs_write,
+                        &home.parent().unwrap().to_string_lossy()
+                    ),
+                    "execution grants the run, not its stable approval partition"
+                );
+            }
             assert_eq!(env["HOME"], env["TMPDIR"]);
             for (name, default) in [("CARGO_HOME", ".cargo"), ("RUSTUP_HOME", ".rustup")] {
                 assert_eq!(env.get(name).cloned(), operator_tool_home(name, default));
@@ -1403,6 +1741,124 @@ mod tests {
         assert_ne!(build_scratch_dir(ws), build_scratch_dir(ws));
     }
 
+    /// Pure approval/spawn projection; the real pre-push and Brush binaries
+    /// ground reuse across requests and the resulting kernel fence.
+    #[test]
+    fn stable_build_approval_projects_only_acquired_run_scratch() {
+        let request = |run: &str| {
+            ExecRequest::new(
+                ExecOrigin::AgentInfluenced,
+                "cargo",
+                ["test"],
+                "/workspace",
+                workspace_confined_caveats(Path::new("/workspace")),
+            )
+            .scratch_dir(run)
+            .with_build_scratch_partition()
+        };
+        let first = request("/tmp/partition/first");
+        let second = request("/tmp/partition/second");
+        let approved = first.caveats().clone();
+        assert_eq!(first.caveats(), second.caveats());
+        for request in [first, second] {
+            let owned = [
+                request.scratch_dirs[0].clone(),
+                PathBuf::from("/tmp/unapproved/run"),
+            ];
+            let spawn = request.spawn_caveats(&owned);
+            let expected = Scope::only([
+                "/workspace".to_owned(),
+                owned[0].to_string_lossy().into_owned(),
+            ]);
+            assert_eq!(spawn.fs_read, expected);
+            assert_eq!(spawn.fs_write, expected);
+            assert_eq!(
+                request.caveats(),
+                &approved,
+                "projection cannot mutate approval"
+            );
+            assert_eq!(spawn.exec, approved.exec);
+            assert_eq!(spawn.net, approved.net);
+            assert_eq!(spawn.max_calls, approved.max_calls);
+            assert_eq!(spawn.valid_for_generation, approved.valid_for_generation);
+            assert_eq!(
+                request.spawn_caveats(&[]).fs_write,
+                Scope::only(["/workspace".into()]),
+                "an unacquired run conveys no scratch write authority"
+            );
+        }
+    }
+
+    /// Scratch provenance must never swallow an independent input grant, even
+    /// at the same partition or when metadata is discovered after preparation.
+    #[test]
+    fn spawn_scratch_preserves_independent_and_late_input_grants() {
+        for input in [
+            "/tmp/partition",
+            "/tmp/partition/neighbor",
+            "/tmp/partition/run/input",
+        ] {
+            for read in [false, true] {
+                let mut caveats = workspace_confined_caveats(Path::new("/workspace"));
+                let scope = if read {
+                    &mut caveats.fs_read
+                } else {
+                    &mut caveats.fs_write
+                };
+                let Scope::Only(paths) = scope else {
+                    unreachable!()
+                };
+                paths.insert(input.into());
+                let request = ExecRequest::new(
+                    ExecOrigin::AgentInfluenced,
+                    "cargo",
+                    ["test"],
+                    "/workspace",
+                    caveats,
+                )
+                .scratch_dir("/tmp/partition/run")
+                .with_build_scratch_partition();
+                let spawn = request.spawn_caveats(&request.scratch_dirs);
+                let (inputs, scratch) = if read {
+                    (spawn.fs_read, spawn.fs_write)
+                } else {
+                    (spawn.fs_write, spawn.fs_read)
+                };
+                let mut expected = vec!["/workspace".to_owned(), input.to_owned()];
+                if input != "/tmp/partition" {
+                    expected.push("/tmp/partition/run".into());
+                }
+                assert_eq!(inputs, Scope::only(expected));
+                assert_eq!(
+                    scratch,
+                    Scope::only(["/workspace".into(), "/tmp/partition/run".into()])
+                );
+            }
+            let request = ExecRequest::new(
+                ExecOrigin::AgentInfluenced,
+                "cargo",
+                ["test"],
+                "/workspace",
+                workspace_confined_caveats(Path::new("/workspace")),
+            )
+            .scratch_dir("/tmp/partition/run")
+            .with_build_scratch_partition()
+            .with_build_git_reads_from(vec![input.into()], Vec::new());
+            let spawn = request.spawn_caveats(&request.scratch_dirs);
+            let Scope::Only(paths) = spawn.fs_read else {
+                unreachable!()
+            };
+            assert!(
+                paths.contains(input),
+                "late input must survive narrowing: {input}"
+            );
+            assert_eq!(
+                spawn.fs_write,
+                Scope::only(["/workspace".into(), "/tmp/partition/run".into()])
+            );
+        }
+    }
+
     #[test]
     fn build_network_authority_narrows_hosts_and_preserves_filesystem_fence() {
         let _env = crate::process_env::lock();
@@ -1418,6 +1874,13 @@ mod tests {
             assert_eq!(request.caveats.net, expected);
             assert_eq!(request.caveats.fs_read, baseline.fs_read);
             assert_eq!(request.caveats.fs_write, baseline.fs_write);
+            let later = build_tool_request(ws, ws, "cargo", ["test"], &network);
+            assert_ne!(request.scratch_dirs, later.scratch_dirs);
+            assert_eq!(
+                request.caveats(),
+                later.caveats(),
+                "approval must survive a new run"
+            );
             assert_eq!(request.caveats.exec, baseline.exec);
             assert_eq!(request.origin, ExecOrigin::AgentInfluenced);
             assert_eq!(

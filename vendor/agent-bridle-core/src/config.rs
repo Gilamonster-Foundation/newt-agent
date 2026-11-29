@@ -136,8 +136,9 @@ pub struct BackendToggles {
     pub disable: Vec<String>,
 }
 
-/// How a confined child's *direct* network-socket authority is enforced, beyond
-/// the caveat-driven Landlock TCP rule. A **mechanism** knob (it rides
+/// Child isolation beyond the caveat-driven Landlock rules. The historical
+/// network-policy container also carries the broader private Build mechanism.
+/// A **mechanism** knob (it rides
 /// [`SandboxPolicy`]), never authority (`Caveats`): the caller states the
 /// required floor and the backend owns the enforcement (ADR 0017).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -162,6 +163,16 @@ pub enum ChildNetworkPolicy {
     /// safe `seccompiler` install path); on other platforms it is inert, so a
     /// caller that *requires* it must fail closed via `backends.require_landlock`.
     DenyDirect,
+    /// Build-only isolation: private user/network/mount namespaces, loopback,
+    /// bounded private temporary filesystems, a private PTY instance, and a
+    /// private PID namespace with build-only procfs. Any setup failure retains
+    /// the existing DenyDirect floor without adding host
+    /// temporary write or terminal authority. Host terminals and non-AF_UNIX
+    /// sockets on stdio refuse exec in both private and fallback modes.
+    /// The legacy tag is readable; serialization names the broader mechanism
+    /// so its content-addressed fence identity cannot equal the network-only one.
+    #[serde(alias = "private-loopback")]
+    PrivateBuild,
 }
 
 /// Sandbox path lists + ABI floors (`sandbox.rs` constants).
@@ -804,6 +815,22 @@ mod tests {
     }
 
     #[test]
+    fn private_build_reads_the_legacy_tag_but_serializes_the_broader_mechanism() {
+        let policy: ChildNetworkPolicy = serde_json::from_str("\"private-loopback\"").unwrap();
+        assert_eq!(policy, ChildNetworkPolicy::PrivateBuild);
+        let sandbox = SandboxPolicy {
+            child_network: policy,
+            ..SandboxPolicy::default()
+        };
+        let json = serde_json::to_value(&sandbox).unwrap();
+        assert_eq!(json["child_network"], "private-build");
+        assert_eq!(
+            serde_json::from_value::<SandboxPolicy>(json).unwrap(),
+            sandbox
+        );
+    }
+
+    #[test]
     fn appcontainer_launcher_path_is_explicit_mechanism_config() {
         assert_eq!(SandboxPolicy::default().appcontainer_launcher_path, None);
         let policy = SandboxPolicy {
@@ -840,6 +867,23 @@ mod tests {
         assert_eq!(json["appcontainer_nul_device_ace"], true);
         let policy: SandboxPolicy = serde_json::from_value(json).unwrap();
         assert!(policy.appcontainer_nul_device_ace);
+    }
+
+    #[test]
+    fn legacy_pid_staging_switch_is_ignored() {
+        let policy = SandboxPolicy {
+            child_network: ChildNetworkPolicy::PrivateBuild,
+            ..SandboxPolicy::default()
+        };
+        let current = serde_json::to_value(&policy).unwrap();
+        assert!(current.get("private_pid_namespace").is_none());
+        for old in [true, false] {
+            let mut legacy = current.clone();
+            legacy["private_pid_namespace"] = old.into();
+            let parsed: SandboxPolicy = serde_json::from_value(legacy).unwrap();
+            assert_eq!(parsed, policy);
+            assert_eq!(serde_json::to_value(parsed).unwrap(), current);
+        }
     }
 
     #[test]

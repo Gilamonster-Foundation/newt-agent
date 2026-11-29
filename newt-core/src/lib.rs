@@ -41,6 +41,11 @@ pub mod ffi_surface;
 pub mod flight_recorder;
 #[cfg(feature = "confine")]
 mod native_git_broker;
+#[cfg(feature = "confine")]
+#[doc(hidden)]
+pub use native_git_broker::git_config_parameters;
+#[cfg(feature = "confine")]
+pub use native_git_broker::NativeGitBroker;
 pub mod owned_hosts;
 pub mod permission_journal;
 pub mod workspace_protection;
@@ -168,6 +173,8 @@ pub mod test_guard;
 /// Self-scheduled wake-up timers — see `timer` module docs.
 pub mod timer;
 pub mod tokens;
+pub mod tool_tree;
+pub mod toolchains;
 pub mod tooling;
 /// Terminal-line ownership: the process-wide arbiter every ephemeral writer
 /// (spinner, viewport, progress readout) leases the bottom line from, plus the
@@ -415,4 +422,12 @@ mod ignored_lane_listing_tests {
             assert_eq!(ignored_lane_listing(&run, "proof"), None, "{run:?}");
         }
     }
+}
+
+// Shared fixture source also included by downstream test targets. Keeping it
+// here under cfg(test) avoids enabling capability stubs via test-util.
+#[cfg(test)]
+mod test_chat_ctx {
+    use crate as newt_core;
+    include!("../tests/support/chat_ctx.rs");
 }

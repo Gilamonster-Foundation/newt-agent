@@ -1,4 +1,31 @@
 use super::*;
+
+/// #3377: an opened PR is not evidence of a merge, and a merge receipt
+/// cannot verify a claim about a different number or repository.
+#[test]
+fn pr_merge_claim_requires_its_own_receipt() {
+    let mut ledger = created();
+    let text = "Squash-merged PR #7.";
+    assert!(ledger
+        .annotate_pr_claim(text.into())
+        .contains("Unverified PR merge"));
+    let receipt = crate::git_staging::MergeReceipt::validate(
+        URL.into(),
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    )
+    .unwrap();
+    ledger.record_publication_outcome(&Outcome::PrMerged(receipt));
+    assert_eq!(ledger.annotate_pr_claim(text.into()), text);
+    for wrong in [
+        "Merged PR #8.",
+        "Merged PR https://github.com/other/repo/pull/7.",
+    ] {
+        assert!(ledger
+            .annotate_pr_claim(wrong.into())
+            .contains("Unverified PR merge"));
+    }
+}
 use crate::git_staging::Outcome;
 
 const URL: &str = "https://github.com/o/r/pull/7";

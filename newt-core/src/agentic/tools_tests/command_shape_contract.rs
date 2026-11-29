@@ -132,7 +132,10 @@ fn discovery_matches_unique_fixture_across_windows_path_forms() {
 
 async fn check(row: Row) {
     let _lock = env_lock().await;
-    let temp = tempfile::tempdir().unwrap();
+    let executable = std::env::current_exe().unwrap();
+    // Keep gh on the test image's filesystem: private build /tmp is a separate
+    // tmpfs, and copying this large image per row exhausts it (#3363).
+    let temp = tempfile::tempdir_in(executable.parent().unwrap()).unwrap();
     // macOS exposes /var through /private/var; grants must use the same
     // canonical spelling as destination admission.
     let temp_root = dunce::canonicalize(temp.path()).unwrap();
@@ -225,10 +228,7 @@ async fn check(row: Row) {
     // The test executable rejects gh's --base argument locally. It can never
     // create a PR; its error proves the plain route really spawned the child.
     let gh = bin.join(if cfg!(windows) { "gh.exe" } else { "gh" });
-    let executable = std::env::current_exe().unwrap();
-    if std::fs::hard_link(&executable, &gh).is_err() {
-        std::fs::copy(&executable, &gh).unwrap();
-    }
+    std::fs::hard_link(&executable, &gh).unwrap();
     let mut paths = vec![bin.clone()];
     // Keep dispatch on the same system Git used by hermetic setup, not a
     // runner's group-writable Homebrew prefix. The inert gh fixture stays first.
@@ -260,6 +260,10 @@ async fn check(row: Row) {
     let _engine = EnvVar::set("NEWT_SHELL_ENGINE", "brush");
     let _routing = EnvVar::set("NEWT_NO_ROUTE", "0");
     let mut caveats = Caveats {
+        // Windows discovery/file routing uses the verbatim canonical spelling;
+        // child commands use the plain spelling. Both name this fixture tree.
+        fs_read: git_fixture::read_caveats(&[&temp_root, &temp_root.canonicalize().unwrap()])
+            .fs_read,
         net: Scope::none(),
         fs_write: Scope::only([match row.setup {
             Setup::Fresh => temp_root.as_path(),
@@ -454,7 +458,7 @@ async fn check(row: Row) {
         row.command
     );
     assert_eq!(
-        session.task_root(&root),
+        session.task_root(&root).unwrap(),
         row.bound
             .then(|| if row.command.contains(".worktrees/task") {
                 root.join(".worktrees/task")
@@ -681,11 +685,13 @@ confined_build, Confined, Restricted, "cd ../task && cargo check 2>&1 | tail -5"
 plain_build, Plain, Restricted, "cd ../task && cargo check 2>&1 | tail -5", Some(Denied), Task, true, true, "", Some(DenialKind::Exec), "";
 #[cfg(unix)]
 #[cfg(feature = "confine")]
-broker_push, Confined, Restricted, "git push origin", None, Task, true, true, "failed(refused_by_harness)", None, "";
+broker_push, Confined, Restricted, "git push origin", Some(Denied), Task, true, true, "failed(refused_by_harness)", None, "";
 plain_push, Plain, Publish, "git push origin", Some(Passed), Task, true, false, "task", None, "";
 #[cfg(unix)]
 #[cfg(feature = "confine")]
 broker_pr, Confined, Restricted, "gh pr create --base main --head task --title contract --body contract", None, Task, true, true, "failed(refused_by_harness)", None, "";
+#[cfg(all(unix, feature = "confine"))]
+broker_merge_requires_exec, Confined, Restricted, "gh pr merge 7", Some(Denied), Task, true, true, "gh execution authority is required", None, "";
 plain_pr, Plain, Bound, "gh pr create --base main --head task --title contract --body contract", Some(Failed), Task, true, false, "Unrecognized option", None, "";
 missing_cwd, Plain, Bound, "cd missing && git status", Some(Unavailable), Neither, true, false, "does not exist", None, "";
 #[cfg(unix)]
@@ -750,7 +756,7 @@ confined_missing_b, Confined, Fresh, "git worktree add ../task absent", Some(Fai
 nested_plain, Plain, Fresh, "git worktree add -b task .worktrees/task", Some(Passed), Original, true, false, "", None, "";
 #[cfg(windows)]
 #[cfg(feature = "confine")]
-broker_push, Confined, Restricted, "git push origin", None, Task, true, true, "not available under Windows", None, "";
+broker_push, Confined, Restricted, "git push origin", Some(Unavailable), Task, true, true, "not available under Windows", None, "";
 #[cfg(windows)]
 #[cfg(feature = "confine")]
 broker_pr, Confined, Restricted, "gh pr create --base main --head task --title contract --body contract", None, Task, true, true, "not available under Windows", None, "";
