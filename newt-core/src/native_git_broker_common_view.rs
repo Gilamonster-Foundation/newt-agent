@@ -46,12 +46,61 @@ impl CommitView {
             "commit (amend)"
         };
         let entry = format!("{old} {new} {committer}\t{action}: {summary}\n");
-        crate::git_hardening::publish_detached_head(&self.admin, old, new, &entry)
+        crate::git_hardening::publish_detached_head(&self.admin, old, new, &entry)?;
+        // Plain `git commit` deletes AUTO_MERGE; the private view never held it,
+        // so drop the one a clean cherry-pick left in the real admin dir (#3388).
+        match crate::fs_cap::WorkspaceDir::from_granted_root(&self.admin)
+            .map_err(|e| e.to_string())?
+            .unlink(Path::new("AUTO_MERGE"))
+        {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        }
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     pub fn publish(&self, _old: &str, _new: &str, _verified_commit: &[u8]) -> Result<(), String> {
         Err("private commit views are unavailable on this platform".into())
     }
+}
+
+/// Real in-progress markers in the worktree admin directory, each with the
+/// Git commands that resolve it. `AUTO_MERGE` is deliberately absent: the `ort`
+/// backend leaves it behind after a clean cherry-pick, and plain `git commit`
+/// then deletes it (#3388), so it is not an operation in progress.
+const IN_PROGRESS: [(&str, &str); 6] = [
+    ("MERGE_HEAD", "git merge --abort"),
+    (
+        "CHERRY_PICK_HEAD",
+        "git cherry-pick --continue or git cherry-pick --abort",
+    ),
+    ("REVERT_HEAD", "git revert --continue or git revert --abort"),
+    (
+        "rebase-merge",
+        "git rebase --continue or git rebase --abort",
+    ),
+    (
+        "rebase-apply",
+        "git rebase --continue or git rebase --abort",
+    ),
+    (
+        "sequencer",
+        "git cherry-pick --continue, git revert --continue, or the matching --abort",
+    ),
+];
+
+/// The refusal for the first marker `present` reports, naming it and the
+/// command that resolves it.
+fn in_progress_refusal(
+    present: impl Fn(&str) -> std::io::Result<bool>,
+) -> std::io::Result<Option<String>> {
+    for (name, resolve) in IN_PROGRESS {
+        if present(name)? {
+            return Ok(Some(format!(
+                "a Git operation is in progress ({name} exists): finish it with {resolve}, then run standalone git commit"
+            )));
+        }
+    }
+    Ok(None)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -70,24 +119,15 @@ pub(super) fn create(
         .map_err(denied)?;
     // These workflows carry mutable per-worktree state. Do not silently lose
     // it while serving an ordinary detached append/amend in a private view.
-    for name in [
-        "AUTO_MERGE",
-        "MERGE_HEAD",
-        "CHERRY_PICK_HEAD",
-        "REVERT_HEAD",
-        "rebase-merge",
-        "rebase-apply",
-        "sequencer",
-    ] {
-        match std::fs::symlink_metadata(admin.join(name)) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(denied(error)),
-            Ok(_) => {
-                return Err(denied(
-                    "finish the in-progress Git operation before running standalone git commit",
-                ))
-            }
-        }
+    if let Some(refusal) =
+        in_progress_refusal(|name| match std::fs::symlink_metadata(admin.join(name)) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+            Ok(_) => Ok(true),
+        })
+        .map_err(denied)?
+    {
+        return Err(denied(refusal));
     }
     // The admin anchor must itself be outside replaceable child ancestors.
     // Otherwise even allocating the temporary directory could follow a swap.
@@ -195,6 +235,49 @@ fn seed(
             .map_err(denied)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod marker_tests {
+    use super::*;
+
+    /// #3388: a lingering `AUTO_MERGE` alone is not an operation in progress.
+    #[test]
+    fn auto_merge_alone_does_not_refuse() {
+        let refusal = in_progress_refusal(|name| Ok(name == "AUTO_MERGE"));
+        assert_eq!(refusal.unwrap(), None);
+    }
+
+    /// #3388: each real marker is refused by name with its resolving command.
+    #[test]
+    fn each_real_marker_names_itself_and_its_resolution() {
+        for (marker, resolve) in IN_PROGRESS {
+            let refusal = in_progress_refusal(|name| Ok(name == marker))
+                .unwrap()
+                .unwrap();
+            assert!(refusal.contains(&format!("({marker} exists)")), "{refusal}");
+            assert!(refusal.contains(resolve), "{refusal}");
+        }
+        let commands: Vec<_> = IN_PROGRESS.iter().map(|(_, c)| *c).collect();
+        for needle in [
+            "git merge --abort",
+            "git cherry-pick --continue",
+            "git cherry-pick --abort",
+            "git revert --continue",
+            "git revert --abort",
+            "git rebase --continue",
+            "git rebase --abort",
+        ] {
+            assert!(commands.iter().any(|c| c.contains(needle)), "{needle}");
+        }
+    }
+
+    /// An unreadable admin entry is an error, not a silent pass.
+    #[test]
+    fn probe_errors_propagate() {
+        let err = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert!(in_progress_refusal(|_| Err(std::io::Error::from(err.kind()))).is_err());
+    }
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]

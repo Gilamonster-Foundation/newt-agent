@@ -1,7 +1,7 @@
 //! #2813: the transcript command shapes through the real worker and hook image.
 //! Real resources ground the unit fixture (which substitutes safe-subset for Brush).
 use super::native::{
-    init_worktree, init_worktree_format, real_git, real_git_output, TrailerGitTool,
+    init_worktree, init_worktree_format, real_git, real_git_output, session_caveats, TrailerGitTool,
 };
 use newt_core::{Caveats, NoMcp, Scope};
 use std::path::Path;
@@ -24,6 +24,7 @@ pub fn run() {
             commit_cleanup_preserves_shared_refs(true, packed).await;
             commit_cleanup_preserves_shared_refs(false, packed).await;
         }
+        lingering_auto_merge_does_not_block_commit().await;
     });
     println!("REGRESSION_2813_CONFIRMED");
 }
@@ -239,8 +240,13 @@ async fn commit_cleanup_preserves_shared_refs(heredoc: bool, packed: bool) {
     }
     if packed && !heredoc {
         let before = real_git_output(&wt, &["rev-parse", "HEAD"]);
-        let tree = real_git_output(&wt, &["rev-parse", "HEAD^{tree}"]);
-        real_git(&wt, &["update-ref", "AUTO_MERGE", &tree]);
+        // #3388: AUTO_MERGE alone is no longer an unfinished operation; a
+        // real marker (MERGE_HEAD) still is.
+        std::fs::write(
+            main.join(".git/worktrees/wt/MERGE_HEAD"),
+            format!("{before}\n"),
+        )
+        .unwrap();
         let refused = dispatch(
             &wt,
             "git commit -q --allow-empty -m unfinished",
@@ -250,6 +256,7 @@ async fn commit_cleanup_preserves_shared_refs(heredoc: bool, packed: bool) {
         .await;
         assert!(refused.contains("standalone git commit"), "{refused}");
         assert_eq!(real_git_output(&wt, &["rev-parse", "HEAD"]), before);
+        std::fs::remove_file(main.join(".git/worktrees/wt/MERGE_HEAD")).unwrap();
     }
     let admin = main.join(".git/worktrees/wt");
     assert!(!std::fs::read_dir(admin).unwrap().any(|entry| entry
@@ -257,4 +264,41 @@ async fn commit_cleanup_preserves_shared_refs(heredoc: bool, packed: bool) {
         .file_name()
         .to_string_lossy()
         .starts_with(".newt-commit-view-")));
+}
+
+/// #3388: a clean `git cherry-pick` leaves only `AUTO_MERGE` behind (not an
+/// in-progress operation), and plain Git still commits. Grounds the broker's
+/// in-progress marker list against real Git.
+async fn lingering_auto_merge_does_not_block_commit() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let (main, wt) = init_worktree(&root);
+    real_git(&main, &["checkout", "-q", "-b", "side"]);
+    std::fs::write(main.join("picked"), "p").unwrap();
+    real_git(&main, &["add", "picked"]);
+    real_git(&main, &["commit", "-q", "-m", "picked"]);
+    real_git(&main, &["checkout", "-q", "-"]);
+    real_git(&wt, &["cherry-pick", "side"]);
+    let admin = main.join(".git/worktrees/wt");
+    assert!(admin.join("AUTO_MERGE").exists(), "fixture lost AUTO_MERGE");
+    assert!(!admin.join("CHERRY_PICK_HEAD").exists());
+    let caveats = session_caveats(&wt);
+    std::fs::write(wt.join("seed"), "after cherry-pick").unwrap();
+    let before = real_git_output(&wt, &["rev-parse", "HEAD"]);
+    let out = dispatch(
+        &wt,
+        "git commit -q -a -m 'after cherry-pick'",
+        &caveats,
+        false,
+    )
+    .await;
+    let after = real_git_output(&wt, &["rev-parse", "HEAD"]);
+    assert_ne!(
+        before, after,
+        "lingering AUTO_MERGE blocked the commit: {out}"
+    );
+    assert_eq!(
+        real_git_output(&wt, &["show", "HEAD:seed"]),
+        "after cherry-pick"
+    );
 }
