@@ -13,8 +13,8 @@ use std::sync::Arc;
 
 use newt_core::agentic::roster::Roster;
 use newt_core::agentic::shepherd::{
-    approved_checks, ledger_after, open_steps, persist, plan_from_steps, return_turn, run_members,
-    MemberHost, Roles, ShepherdRunner,
+    approved_checks, ledger_after, open_steps, persist, plan_from_steps, plan_source, return_turn,
+    run_members, MemberHost, Roles, ShepherdRunner,
 };
 use newt_core::agentic::{PlanRun, Presence, StepLedger};
 use newt_core::Caveats;
@@ -88,7 +88,8 @@ pub(crate) async fn drive(
         // The plan approval that queued this run is the human gesture.
         Presence::Prompt,
     )
-    .while_on(deps.still_on);
+    .while_on(deps.still_on)
+    .with_source(plan_source(&before));
     if deps.checks_approved {
         runner = runner.with_approved_checks(approved_checks(&steps));
     }
