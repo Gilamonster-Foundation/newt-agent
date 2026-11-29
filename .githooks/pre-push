@@ -27,6 +27,10 @@
 #     CI's spawn-inventory step; cheap enough to run unscoped every push)
 #   - `just docs-check` (~0.5s, whole tree -- matches the lint job's
 #     docs-check steps; cheap enough to run unscoped every push)
+#   - `python3 spec/lint-behavior-map.py` (~20s, pure Python, offline), when the
+#     push touches a Rust source file or spec/behavior-map.toml: the exact
+#     registry-reference check of behavior-registry.yml, so moving a registered
+#     function without updating its map entry fails here, not in CI (#3397)
 #   - a documentation-only push (or one that resolves to no crates) skips
 #     the cargo gates and runs `just docs-check` alone
 #
@@ -190,6 +194,9 @@
 #     builds newt-net-guard with ast, then explicitly runs the exact ignored
 #     newt-core::agentic::tools::move_from::tests::real_move_from_fixture_compiles_and_failed_check_restores
 #     test with ast. Real Cargo plus kernel confinement; no kernel skip.
+#   - the linter's own self-tests (`python3 spec/test-lint-behavior-map.py`),
+#     behavior-registry.yml: they test the linter, not the tree, so they only
+#     matter when the linter changes. The reference check above is scoped here.
 #   - `just cov-ci` (coverage floor, cargo-llvm-cov instrumented whole-workspace)
 #   - the `--no-default-features` lean build/test config (issue #416, #1409, #1828)
 #   - the confine-off newt-core gate (#3160), ci.yml lean job and again in its
@@ -330,9 +337,8 @@
 #     toolchain and says so in its own HOOK PARITY comment: newt-web.yml /
 #     newt-web-drive.yml (excluded newt-mesh crate + browser install),
 #     mesh-integration.yml (sibling agent-mesh checkout), formal.yml /
-#     behavior-formal.yml (Lean/JDK toolchain), behavior-registry.yml (its
-#     Rust-source trigger is cheap but still a separate workflow, not a
-#     hook-shaped pre-flight)
+#     behavior-formal.yml (Lean/JDK toolchain). behavior-registry.yml is no
+#     longer in this list: its reference check is scoped above (#3397)
 #
 # RETRIES: nextest runs with `--retries 2`. Several newt-core tests carry
 #   wall-clock budgets (driver pump, stream loops) that pass in well under a
@@ -341,8 +347,9 @@
 #   nextest's summary (visible, not hidden); one that fails every attempt still
 #   fails the hook. CI stays the authoritative full gate.
 #
-# PIPELINE PARITY: This hook mirrors .github/workflows/ci.yml and
-# .github/workflows/release.yml; see their HOOK PARITY comments. Editing either one
+# PIPELINE PARITY: This hook mirrors .github/workflows/ci.yml,
+# .github/workflows/release.yml and (reference check only)
+# .github/workflows/behavior-registry.yml; see their HOOK PARITY comments. Editing either one
 # triggers an audit of the other (CRAFT-14 rule 3, Push Hook Governance
 # rule 3).
 #
@@ -544,6 +551,13 @@ python3 scripts/spawn_inventory.py
 
 echo "[pre-push] running just docs-check..."
 just docs-check
+
+# Registry references (#3397): behavior-registry.yml's exact-reference linter.
+# Skipped in fixture workspaces that carry no registry.
+if [ -f spec/lint-behavior-map.py ] && printf '%s\n' "$_changed" | grep -Eq '\.rs$|^spec/behavior-map\.toml$'; then
+    echo "[pre-push] running python3 spec/lint-behavior-map.py..."
+    python3 spec/lint-behavior-map.py
+fi
 
 echo "[pre-push] running cargo fmt --all -- --check..."
 cargo fmt --all -- --check

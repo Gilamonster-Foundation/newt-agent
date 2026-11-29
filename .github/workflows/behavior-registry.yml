@@ -23,6 +23,10 @@ on:
     paths: ['spec/**', 'formal/**', '**/*.rs', '**/Cargo.toml', 'Cargo.lock',
             '.github/workflows/behavior-registry.yml']
 
+# HOOK PARITY: the exact reference check (`spec/lint-behavior-map.py`) is mirrored by
+# .githooks/pre-push, which runs it when a push touches a Rust file or the map. The
+# linter self-tests stay CI-only. When editing this file, update the hook to match.
+
 permissions:
   contents: read
 

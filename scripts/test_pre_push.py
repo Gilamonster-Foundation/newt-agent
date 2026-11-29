@@ -29,6 +29,7 @@ HOOK = REPO_ROOT / ".githooks" / "pre-push"
 CHANGED_SCOPE = REPO_ROOT / "scripts" / "changed-scope.sh"
 REVERSE_DEPS = REPO_ROOT / "scripts" / "reverse_deps.py"
 SPAWN_INVENTORY = REPO_ROOT / "scripts" / "spawn_inventory.py"
+REGISTRY_LINTER = REPO_ROOT / "spec" / "lint-behavior-map.py"
 ZERO = "0" * 40
 DOCS_GATE = ["docs-check"]
 CODE_GATE = ["docs-check", "fmt", "clippy", "nextest"]
@@ -365,6 +366,53 @@ class PrePushTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("network-leak scan failed", result.stdout)
         self.assertEqual(calls, [])
+
+    def registry_fixture(self):
+        """A one-entry registry whose production ref is src/a.rs::thing,
+        committed as the base the push starts from. The linter is COPIED, not
+        symlinked: it resolves its repo root through its real file path."""
+        (self.root / "spec").mkdir()
+        (self.root / "spec" / "lint-behavior-map.py").write_text(REGISTRY_LINTER.read_text())
+        (self.root / "spec" / "behavior-map.toml").write_text(
+            '[BHV-X-001]\ndescription = "x"\n[BHV-X-001.status]\n'
+            'lean = "none"\nrust = "none"\ntla = "none"\ntrace = "none"\n'
+            'conformance = "partial"\n[[BHV-X-001.refs.production]]\n'
+            'path = "src/a.rs"\nsymbol = "thing"\n'
+        )
+        (self.root / "src").mkdir()
+        (self.root / "src" / "a.rs").write_text("pub fn thing() {}\n")
+        self.git("add", "--", "spec", "src")
+        self.git("commit", "-qm", "Synthetic registry")
+        base = self.git("rev-parse", "HEAD")
+        self.git("update-ref", "refs/remotes/origin/main", base)
+        return base
+
+    def test_moving_a_registered_function_fails_before_the_cargo_gates(self):
+        """#3397: a pure move left spec/behavior-map.toml pointing at the old
+        file; the hook passed and only CI's reference linter noticed."""
+        base = self.registry_fixture()
+        self.git("mv", "src/a.rs", "src/b.rs")
+        self.git("commit", "-qm", "Synthetic move")
+        result, calls = self.hook(self.git("rev-parse", "HEAD"), base)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("production src/a.rs::thing does not resolve", result.stdout + result.stderr)
+        self.assertNotIn("fmt", calls)
+
+    def test_a_rust_change_that_keeps_registry_references_resolving_passes(self):
+        base = self.registry_fixture()
+        (self.root / "src" / "a.rs").write_text("pub fn thing() { let _ = 1; }\n")
+        self.git("commit", "-qam", "Synthetic edit")
+        result, calls = self.hook(self.git("rev-parse", "HEAD"), base)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("running python3 spec/lint-behavior-map.py", result.stdout)
+
+    def test_a_push_touching_no_rust_or_map_skips_the_registry_linter(self):
+        base = self.registry_fixture()
+        (self.root / "notes.json").write_text("{}\n")
+        self.git("add", "notes.json")
+        self.git("commit", "-qm", "Synthetic non-rust change")
+        result, _ = self.hook(self.git("rev-parse", "HEAD"), base)
+        self.assertNotIn("lint-behavior-map", result.stdout)
 
     def test_docs_only_update_keeps_fast_path(self):
         local = self.commit("feature.md", "Safe documentation.\n")
