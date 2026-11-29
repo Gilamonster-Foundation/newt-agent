@@ -46,16 +46,7 @@ impl CommitView {
             "commit (amend)"
         };
         let entry = format!("{old} {new} {committer}\t{action}: {summary}\n");
-        crate::git_hardening::publish_detached_head(&self.admin, old, new, &entry)?;
-        // Plain `git commit` deletes AUTO_MERGE; the private view never held it,
-        // so drop the one a clean cherry-pick left in the real admin dir (#3388).
-        match crate::fs_cap::WorkspaceDir::from_granted_root(&self.admin)
-            .map_err(|e| e.to_string())?
-            .unlink(Path::new("AUTO_MERGE"))
-        {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
-            _ => Ok(()),
-        }
+        crate::git_hardening::publish_detached_head(&self.admin, old, new, &entry)
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     pub fn publish(&self, _old: &str, _new: &str, _verified_commit: &[u8]) -> Result<(), String> {
@@ -67,6 +58,7 @@ impl CommitView {
 /// Git commands that resolve it. `AUTO_MERGE` is deliberately absent: the `ort`
 /// backend leaves it behind after a clean cherry-pick, and plain `git commit`
 /// then deletes it (#3388), so it is not an operation in progress.
+#[cfg(any(test, target_os = "linux", target_os = "macos"))]
 const IN_PROGRESS: [(&str, &str); 6] = [
     ("MERGE_HEAD", "git merge --abort"),
     (
@@ -90,6 +82,7 @@ const IN_PROGRESS: [(&str, &str); 6] = [
 
 /// The refusal for the first marker `present` reports, naming it and the
 /// command that resolves it.
+#[cfg(any(test, target_os = "linux", target_os = "macos"))]
 fn in_progress_refusal(
     present: impl Fn(&str) -> std::io::Result<bool>,
 ) -> std::io::Result<Option<String>> {
