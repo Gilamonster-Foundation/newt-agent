@@ -37,6 +37,48 @@ fn main() {
         .block_on(composed_commit_is_native_attributed_and_signed(&root));
 }
 
+/// Find the broker's hook-symlink directory for the command about to run (its
+/// links point back at this binary) and write it to `.git/helper-dir`, where the
+/// operator hook reads it. Grounds the claim that a repository hook cannot
+/// modify that directory, which the hook can no longer learn from its config.
+#[cfg(unix)]
+fn name_helper_dir(repo: &std::path::Path) -> std::thread::JoinHandle<()> {
+    let me = std::env::current_exe().unwrap().canonicalize().unwrap();
+    let parents = [
+        std::env::temp_dir(),
+        std::env::var_os("XDG_RUNTIME_DIR")
+            .map(Into::into)
+            .unwrap_or_default(),
+        std::env::var_os("HOME")
+            .map(|home| std::path::Path::new(&home).join(".cache"))
+            .unwrap_or_default(),
+    ];
+    let named = repo.join(".git/helper-dir");
+    let _ = std::fs::remove_file(&named);
+    std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        while std::time::Instant::now() < deadline {
+            let found = parents
+                .iter()
+                .filter_map(|parent| std::fs::read_dir(parent).ok())
+                .flatten()
+                .flatten()
+                .map(|entry| entry.path())
+                .find(|dir| {
+                    dir.file_name()
+                        .is_some_and(|name| name.to_string_lossy().starts_with("newt-native-git-"))
+                        && std::fs::read_link(dir.join("reference-transaction"))
+                            .is_ok_and(|target| target == me)
+                });
+            if let Some(dir) = found {
+                std::fs::write(&named, format!("{}\n", dir.display())).unwrap();
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    })
+}
+
 fn git(root: &std::path::Path, args: &[&str]) -> std::process::Output {
     let output = std::process::Command::new("git")
         .current_dir(root)
@@ -278,7 +320,13 @@ async fn composed_commit_is_native_attributed_and_signed(root: &std::path::Path)
         let hooks = repo.join(".git/operator-hooks");
         std::fs::create_dir(&hooks).unwrap();
         let hook = hooks.join("pre-commit");
-        std::fs::write(&hook, "#!/bin/sh\nset -eu\nif (printf leaked >&198) 2>/dev/null; then echo 'private broker fd leaked' >&2; exit 70; fi\nhooks=$(git config --get core.hooksPath)\nif rm \"$hooks/reference-transaction\" 2>/dev/null; then echo 'protected helper was writable' >&2; exit 71; fi\ntest -L \"$hooks/reference-transaction\"\nprintf 'protected; no delegated fd\\n' > .git/hook-audit\n").unwrap();
+        // #3389: the hook sees the caller's `-c core.hooksPath`, never the
+        // broker's helper directory, so it can no longer read that directory
+        // from the config. The broker makes one per command and the hook may
+        // not list its parent, so the host (which can) names it to the hook
+        // through `.git/helper-dir`, found by the link back to this binary.
+        let helper_checks = "i=0\nwhile [ ! -s .git/helper-dir ]; do i=$((i+1)); [ $i -lt 3000000 ] || { echo 'broker helper directory never named' >&2; exit 73; }; done\nread -r d < .git/helper-dir\nif rm \"$d/reference-transaction\" 2>/dev/null; then echo 'protected helper was writable' >&2; exit 71; fi\ntest -L \"$d/reference-transaction\"\n";
+        std::fs::write(&hook, format!("#!/bin/sh\nset -eu\nif (printf leaked >&198) 2>/dev/null; then echo 'private broker fd leaked' >&2; exit 70; fi\nhooks=$(git config --get core.hooksPath)\nif [ \"$hooks\" != .git/operator-hooks ]; then echo \"hooksPath is $hooks, not the caller's\" >&2; exit 72; fi\n{helper_checks}printf 'protected; no delegated fd\\n' > .git/hook-audit\n")).unwrap();
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o700)).unwrap();
         // Repository hooks are executable code too; this hook-preservation
         // fixture grants each hook, its interpreter, and its external commands.
@@ -292,7 +340,9 @@ async fn composed_commit_is_native_attributed_and_signed(root: &std::path::Path)
             ..authority.clone()
         };
         let command = "git -c core.hooksPath=.git/operator-hooks commit --allow-empty --author='Requested Author <requested@example.invalid>' -m 'hook and author preserved'";
+        let namer = name_helper_dir(&repo);
         let output = execute(&repo, &tool, &hook_authority, command).await;
+        namer.join().unwrap();
         assert_succeeded(&output);
         assert_eq!(
             std::fs::read_to_string(repo.join(".git/hook-audit")).unwrap_or_default(),
@@ -452,6 +502,7 @@ async fn composed_commit_is_native_attributed_and_signed(root: &std::path::Path)
         };
         std::fs::remove_file(repo.join(".git/hook-audit")).unwrap();
         std::fs::write(repo.join("README.md"), "changed by native commit -a\n").unwrap();
+        let namer = name_helper_dir(&repo);
         let output = execute(
             &subdir,
             &tool,
@@ -459,6 +510,7 @@ async fn composed_commit_is_native_attributed_and_signed(root: &std::path::Path)
             "git -c core.hooksPath=.git/operator-hooks commit -am 'relative hooks preserved'",
         )
         .await;
+        namer.join().unwrap();
         assert_succeeded(&output);
         if std::fs::read_to_string(repo.join(".git/hook-audit")).unwrap_or_default()
             != "protected; no delegated fd\n"

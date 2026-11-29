@@ -89,6 +89,8 @@ async fn commit_hook_descendants_keep_callers_config() {
         &["worktree", "remove", "--force", wt.to_str().unwrap()],
     );
     real_git(&main, &["checkout", "-qb", "feature"]);
+    // The caller's `-c core.hooksPath` is exported to nested Git, as under plain
+    // Git, so the scratch commit skips this very hook with `--no-verify`.
     // Shell hardening sets `core.hooksPath=/dev/null`; only an explicit caller
     // `-c core.hooksPath` chains an original hook, so the test supplies one.
     let hooks = main.join("caller-hooks");
@@ -100,7 +102,7 @@ async fn commit_hook_descendants_keep_callers_config() {
             "#!/bin/sh\nset -e\nroot=$PWD\nrm -rf scratch-3389\nmkdir scratch-3389\n",
             "printf '%s' \"${GIT_CONFIG_PARAMETERS-unset}\" > \"$root/hook-config-env\"\n",
             "cd scratch-3389\ngit init -q\nprintf x > f\ngit add f\n",
-            "git -c user.name=n -c user.email=n@example.com -c commit.gpgsign=false commit -q -m scratch\n",
+            "git -c user.name=n -c user.email=n@example.com -c commit.gpgsign=false commit -q --no-verify -m scratch\n",
             "(git config --show-origin --get core.hooksPath || echo none) > \"$root/hook-hookspath\"\n",
         ),
     )
@@ -116,7 +118,7 @@ async fn commit_hook_descendants_keep_callers_config() {
     };
     let head = real_git_output(&main, &["rev-parse", "HEAD"]);
     let command = format!(
-        "cd '{}' && git add seed && git -c core.hooksPath={} commit -q -m 'hook scratch'",
+        "cd '{}' && git add seed && git -c core.hooksPath={} -c user.nickname='a b'\\''c!d' commit -q -m 'hook scratch'",
         main.display(),
         hooks.display()
     );
@@ -126,18 +128,57 @@ async fn commit_hook_descendants_keep_callers_config() {
         head,
         "{out}"
     );
-    // The caller's own shell hardening (`core.hooksPath=/dev/null`, carried by
-    // `GIT_CONFIG_COUNT`) is kept; the broker's `-c` settings, which Git
-    // exports as `GIT_CONFIG_PARAMETERS`, are not.
+    // The hook sees what plain Git exports for the caller: its argv `-c`
+    // settings, in order (quoting included), and none of the broker's.
+    // Shell hardening's `core.hooksPath=/dev/null` travels by `GIT_CONFIG_COUNT`,
+    // which Git passes through untouched.
+    let env = std::fs::read_to_string(main.join("hook-config-env")).unwrap();
+    let caller = [
+        ("core.hooksPath", hooks.to_str().unwrap()),
+        ("user.nickname", "a b'c!d"),
+    ];
+    assert_eq!(env, newt_core::git_config_parameters(&caller));
     assert_eq!(
         std::fs::read_to_string(main.join("hook-hookspath"))
             .unwrap()
             .trim(),
-        "command line:\t/dev/null",
-        "injected hooks path leaked to the hook's descendants: {out}"
+        format!("command line:\t{}", hooks.display()),
+        "the broker's hooks path reached the hook's descendants: {out}"
     );
-    let env = std::fs::read_to_string(main.join("hook-config-env")).unwrap();
-    assert_eq!(env, "unset", "broker -c settings reached the hook");
+    config_rendering_matches_real_git(&main);
+}
+
+/// #3389: the broker strips exactly the text it predicts Git exports for its
+/// own settings, so that prediction must match a real Git byte for byte,
+/// including a space, a single quote and an exclamation mark.
+fn config_rendering_matches_real_git(repo: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let hooks = repo.join("render-hooks");
+    std::fs::create_dir(&hooks).unwrap();
+    let hook = hooks.join("pre-push");
+    std::fs::write(
+        &hook,
+        "#!/bin/sh\nprintf '%s' \"$GIT_CONFIG_PARAMETERS\" > config-render\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let settings = [
+        ("core.hooksPath", hooks.to_str().unwrap()),
+        ("user.nickname", "a b'c!d"),
+        ("gc.auto", "0"),
+        ("user.signingkey", "plain"),
+    ];
+    let args: Vec<String> = settings
+        .iter()
+        .flat_map(|(key, value)| ["-c".to_owned(), format!("{key}={value}")])
+        .chain(["hook", "run", "pre-push"].map(str::to_owned))
+        .collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    real_git(repo, &args);
+    assert_eq!(
+        std::fs::read_to_string(repo.join("config-render")).unwrap(),
+        newt_core::git_config_parameters(&settings)
+    );
 }
 
 /// #2813 reg3-A: native AUTO_MERGE cleanup must not try to lock shared refs

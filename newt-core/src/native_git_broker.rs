@@ -28,8 +28,10 @@ const BROKER_FD: i32 = 198;
 const FD_ENV: &str = "NEWT_NATIVE_GIT_BROKER_FD";
 const HOOKS_ENV: &str = "NEWT_NATIVE_GIT_ORIGINAL_HOOKS";
 const PUSH_INPUT_ENV: &str = "NEWT_NATIVE_GIT_PUSH_INPUT";
-/// The caller's `GIT_CONFIG_PARAMETERS` before the broker's own `-c` settings.
-/// Git exports every `-c` to hooks through that variable (#3389).
+/// The exact text Git appends to `GIT_CONFIG_PARAMETERS` for the broker's own
+/// `-c` settings. Git exports every `-c` to hooks through that variable, after
+/// the caller's environment value and argv `-c` settings; the helper strips this
+/// suffix so an original hook sees what plain Git would give it (#3389).
 const CONFIG_ENV: &str = "NEWT_NATIVE_GIT_ORIGINAL_CONFIG";
 const HOOK_NAMES: &[&str] = &[
     "pre-push",
@@ -608,9 +610,11 @@ impl CommandBroker for NativeGitBroker {
             let input = pre_push_input(branch, oid, remote_oid.as_deref()).map_err(denied)?;
             let hooks = original_hooks(command, position, &common, &probe, control, true)?;
             let mut args = command.args[..position].to_vec();
-            let mut hooks_path = OsString::from("core.hooksPath=");
-            hooks_path.push(self.helper_dir.path());
-            args.extend([OsString::from("-c"), hooks_path]);
+            let (config_args, injected) = injected_config([(
+                "core.hooksPath",
+                self.helper_dir.path().as_os_str().to_owned(),
+            )])?;
+            args.extend(config_args);
             args.extend_from_slice(&command.args[position..]);
             return Ok(Some(PreparedBrokerCommand {
                 args: Some(args),
@@ -618,7 +622,7 @@ impl CommandBroker for NativeGitBroker {
                     (FD_ENV.into(), BROKER_FD.to_string().into()),
                     (HOOKS_ENV.into(), hooks.into_os_string()),
                     (PUSH_INPUT_ENV.into(), input.into()),
-                    original_config(command),
+                    (CONFIG_ENV.into(), injected.into()),
                 ],
                 target_fd: BROKER_FD,
                 expected_process_image: (program != self.native_image)
@@ -667,7 +671,6 @@ impl CommandBroker for NativeGitBroker {
         let mut env = vec![
             (FD_ENV.into(), BROKER_FD.to_string().into()),
             (HOOKS_ENV.into(), original_hooks.into_os_string()),
-            original_config(command),
         ];
         if let Some(view) = &common_view {
             env.push((
@@ -696,7 +699,7 @@ impl CommandBroker for NativeGitBroker {
                 ));
             }
         }
-        for (key, value) in [
+        let (config_args, injected) = injected_config([
             // Commit-scoped views must not initiate repository-wide maintenance.
             ("gc.auto", "0".into()),
             ("maintenance.auto", "false".into()),
@@ -720,13 +723,9 @@ impl CommandBroker for NativeGitBroker {
                 }
                 .into(),
             ),
-        ] {
-            args.push("-c".into());
-            let mut assignment = OsString::from(key);
-            assignment.push("=");
-            assignment.push(value);
-            args.push(assignment);
-        }
+        ])?;
+        args.extend(config_args);
+        env.push((CONFIG_ENV.into(), injected.into()));
         args.extend(command.args[position..].iter().cloned());
         // Do not scan commit arguments for a pathspec delimiter: `-m --` is
         // a valid message. Config requests signing; an explicit no-sign option
@@ -1104,16 +1103,61 @@ fn forward_original_hook_input(mut stdin: impl std::io::Write, input: &[u8]) -> 
     Ok(())
 }
 
-/// What the helper restores as `GIT_CONFIG_PARAMETERS` for an original hook.
-/// Empty means the caller had none: Git reads an empty value as no settings.
-fn original_config(command: &BrokerCommand) -> (OsString, OsString) {
-    let value = command
-        .env
+/// Git's `sq_quote`: single quotes, with `'` and `!` escaped as `'\'` + char.
+fn sq_quote(text: &str) -> String {
+    let mut out = String::from("'");
+    for c in text.chars() {
+        if matches!(c, '\'' | '!') {
+            out.push_str(&format!("'\\{c}'"));
+        } else {
+            out.push(c);
+        }
+    }
+    out.push('\'');
+    out
+}
+
+/// The `-c key=value` arguments for the broker's own settings, and the exact
+/// text Git exports for them in `GIT_CONFIG_PARAMETERS`. One list builds both,
+/// so the argument and its rendering cannot drift apart.
+fn injected_config<const N: usize>(
+    settings: [(&str, OsString); N],
+) -> ToolResult<(Vec<OsString>, String)> {
+    let mut args = Vec::with_capacity(2 * N);
+    let mut rendered = Vec::with_capacity(N);
+    for (key, value) in settings {
+        let text = value
+            .to_str()
+            .ok_or_else(|| denied("non-UTF8 native Git configuration value"))?;
+        rendered.push(format!("{}={}", sq_quote(key), sq_quote(text)));
+        let mut assignment = OsString::from(format!("{key}="));
+        assignment.push(&value);
+        args.extend([OsString::from("-c"), assignment]);
+    }
+    Ok((args, rendered.join(" ")))
+}
+
+/// The same rendering for the real-resource tier, which compares it with the
+/// text a real Git exports.
+#[doc(hidden)]
+pub fn git_config_parameters(settings: &[(&str, &str)]) -> String {
+    settings
         .iter()
-        .find(|(key, _)| key == "GIT_CONFIG_PARAMETERS")
-        .map(|(_, value)| value.clone())
-        .unwrap_or_default();
-    (CONFIG_ENV.into(), value)
+        .map(|(key, value)| format!("{}={}", sq_quote(key), sq_quote(value)))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Strip the broker's own suffix from the `GIT_CONFIG_PARAMETERS` its Git
+/// exported, leaving the caller's environment value and argv `-c` settings in
+/// order. `None` when the suffix is not there: the caller refuses, never guesses.
+fn without_injected(exported: Option<&OsString>, injected: &str) -> Option<Option<OsString>> {
+    let exported = exported?.to_str()?;
+    if exported == injected {
+        return Some(None);
+    }
+    let rest = exported.strip_suffix(injected)?.strip_suffix(' ')?;
+    Some(Some(OsString::from(rest)))
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1182,12 +1226,22 @@ fn run_helper(
                     .env_remove(FD_ENV)
                     .env_remove(HOOKS_ENV)
                     .env_remove(PUSH_INPUT_ENV)
-                    // Git exported the broker's `-c` settings (hooksPath,
-                    // signing) to this process; the hook gets the caller's.
                     .env_remove(CONFIG_ENV);
-                match std::env::var_os(CONFIG_ENV).filter(|value| !value.is_empty()) {
-                    Some(value) => command.env("GIT_CONFIG_PARAMETERS", value),
-                    None => command.env_remove("GIT_CONFIG_PARAMETERS"),
+                // Git exported the broker's `-c` settings (hooksPath, signing)
+                // to this process after the caller's. The hook gets the caller's.
+                let injected = std::env::var(CONFIG_ENV)
+                    .map_err(|_| "native Git helper has no injected configuration record")?;
+                match without_injected(
+                    std::env::var_os("GIT_CONFIG_PARAMETERS").as_ref(),
+                    &injected,
+                ) {
+                    Some(Some(caller)) => command.env("GIT_CONFIG_PARAMETERS", caller),
+                    Some(None) => command.env_remove("GIT_CONFIG_PARAMETERS"),
+                    None => {
+                        return Err("native Git helper could not separate the caller's Git \
+                            configuration from its own; refusing to guess"
+                            .into())
+                    }
                 };
                 if reads_stdin {
                     command.stdin(std::process::Stdio::piped());
@@ -1239,9 +1293,40 @@ fn run_helper(
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
-    use super::forward_original_hook_input;
+    use super::{forward_original_hook_input, injected_config, sq_quote, without_injected};
+    use std::ffi::OsString;
     use std::io::Read;
     use std::process::{Command, Stdio};
+
+    /// #3389: the broker strips only its own suffix, in order, or refuses.
+    /// The rendering is grounded against a real Git in the real-resource tier.
+    #[test]
+    fn injected_config_is_stripped_as_an_exact_suffix_or_refused() {
+        assert_eq!(sq_quote("a b'c!d"), "'a b'\\''c'\\!'d'");
+        let (args, own) = injected_config([
+            ("core.hooksPath", OsString::from("/h")),
+            ("gc.auto", "0".into()),
+        ])
+        .unwrap();
+        assert_eq!(args, ["-c", "core.hooksPath=/h", "-c", "gc.auto=0"]);
+        assert_eq!(own, "'core.hooksPath'='/h' 'gc.auto'='0'");
+        let caller = OsString::from("'a.b'='c' 'x.y'='z'");
+        let joined = OsString::from(format!("{} {own}", caller.to_str().unwrap()));
+        assert_eq!(without_injected(Some(&joined), &own), Some(Some(caller)));
+        assert_eq!(
+            without_injected(Some(&OsString::from(&own)), &own),
+            Some(None)
+        );
+        // Not the broker's suffix, absent, or glued to a caller entry: refuse.
+        for exported in [
+            Some("'a.b'='c'"),
+            Some("x'core.hooksPath'='/h' 'gc.auto'='0'"),
+            None,
+        ] {
+            let exported = exported.map(OsString::from);
+            assert_eq!(without_injected(exported.as_ref(), &own), None);
+        }
+    }
 
     /// Model the host-resolved Xcode twin without reading a real toolchain.
     /// The native creation contract grounds this policy in Landlock/Seatbelt.
