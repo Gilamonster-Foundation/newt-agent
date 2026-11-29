@@ -1119,3 +1119,59 @@ async fn a_check_that_could_not_run_stops_the_step_instead_of_blaming_the_coder(
     assert_eq!(runner.trials().0.len(), 2);
     assert_eq!(host.roles_seen(), ["coder", "coder", "reviewer"]);
 }
+
+/// A coder sees one step's text and nothing else of the plan, and planners
+/// write steps as titles. So the harness adds what it already holds: the
+/// step's place, the plan's source file, and the other steps (marked as not
+/// its work). The control is a run that named no steps: its brief is the
+/// step alone, exactly as before.
+#[tokio::test]
+async fn a_coders_brief_carries_what_the_harness_knows_about_the_plan() {
+    let roster = roster();
+    let (runner, host) = runner(FakeHost::new(&roster), &roster);
+    let runner = runner.with_source(Some("src/big.rs".to_string()));
+    let mut plan = plan_from_steps(None, &steps(2, None));
+    roster.set_steps(
+        plan.subtasks
+            .iter()
+            .map(|step| (step.id.clone(), step.instruction.clone())),
+    );
+    run_plan(&mut plan, &Caveats::top(), &runner).await;
+    let briefs: Vec<String> = host
+        .state
+        .lock()
+        .unwrap()
+        .seats
+        .iter()
+        .filter(|(role, ..)| role == "coder")
+        .map(|(_, _, brief)| brief.clone())
+        .collect();
+    assert_eq!(briefs.len(), 2);
+    assert!(
+        briefs[0].starts_with(
+            "This is step 1 of 2 of an approved plan.\n\
+             The plan's source file: src/big.rs\n\
+             The plan's other steps, for context only. Do not do them:\n\
+             - 2. Extract module 2\n\nStep: Extract module 1\n"
+        ),
+        "{}",
+        briefs[0]
+    );
+    assert!(
+        briefs[1].contains("This is step 2 of 2") && briefs[1].contains("- 1. Extract module 1\n")
+    );
+
+    // Control: no steps named, no source: the brief starts at the step.
+    let roster = self::roster();
+    let (runner, host) = self::runner(FakeHost::new(&roster), &roster);
+    let mut plan = plan_from_steps(None, &steps(1, None));
+    run_plan(&mut plan, &Caveats::top(), &runner).await;
+    let brief = host.state.lock().unwrap().seats[0].2.clone();
+    assert!(brief.starts_with("Step: Extract module 1\n"), "{brief}");
+}
+
+/// The plan's source is told only while its pin still verifies.
+#[test]
+fn a_plans_source_is_its_pinned_path_and_nothing_when_unpinned() {
+    assert_eq!(plan_source(&PlanSnapshot::default()), None);
+}

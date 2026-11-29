@@ -117,6 +117,16 @@ pub fn approved_checks(steps: &[StepSpec]) -> std::collections::BTreeMap<String,
         .collect()
 }
 
+/// The file an approved ledger plan is about, when the plan pins one and the
+/// pin's content identity still holds.
+#[must_use]
+pub fn plan_source(plan: &PlanSnapshot) -> Option<String> {
+    plan.target
+        .as_ref()
+        .filter(|target| target.valid())
+        .map(|target| target.selection.path.clone())
+}
+
 /// The steps of an approved ledger plan that are still open, in order.
 #[must_use]
 pub fn open_steps(plan: &PlanSnapshot) -> Vec<StepSpec> {
@@ -753,6 +763,7 @@ pub struct ShepherdRunner {
     log: Mutex<TrialLog>,
     still_on: Option<Box<dyn Fn() -> bool + Send + Sync>>,
     approved_checks: std::collections::BTreeMap<String, String>,
+    source: Option<String>,
 }
 
 impl ShepherdRunner {
@@ -773,7 +784,17 @@ impl ShepherdRunner {
             log: Mutex::default(),
             still_on: None,
             approved_checks: std::collections::BTreeMap::new(),
+            source: None,
         }
+    }
+
+    /// The file the plan is about ([`plan_source`]), told to every coder. A
+    /// planner often writes a step as a title; the harness holds the file's
+    /// name either way, so the coder does not start by looking for it.
+    #[must_use]
+    pub fn with_source(mut self, source: Option<String>) -> Self {
+        self.source = source;
+        self
     }
 
     /// Acceptance commands the operator approved by name, keyed by step id
@@ -872,6 +893,9 @@ impl ShepherdRunner {
         let coder_caveats = seat_caveats(session, &self.roles.coder, false);
         let reviewer_caveats = seat_caveats(session, &self.roles.reviewer, true);
         let subject = &subject_of(step.task);
+        // Read before this round records anything about the step: a step
+        // the run never named has no place in a plan to report.
+        let context = self.context(step.id);
         let mut carry: Option<String> = None;
         let mut last = String::new();
         for attempt in 1..=self.attempts {
@@ -890,7 +914,10 @@ impl ShepherdRunner {
                     of: self.attempts,
                 },
             );
-            let brief = coder_brief(step, &commands, carry.as_deref());
+            let brief = format!(
+                "{context}{}",
+                coder_brief(step, &commands, carry.as_deref())
+            );
             let (coder, stopped) = self
                 .seat(
                     "coder",
@@ -1067,6 +1094,39 @@ impl ShepherdRunner {
         host.close(&workspace, true);
         self.stop_step(step.id, "out of attempts");
         Err(format!("{last}\nretry limit reached"))
+    }
+
+    /// What the harness itself knows about where step `id` sits: its place
+    /// in the plan, the plan's source file, and the other steps. A coder
+    /// sees one step's text and nothing else of the plan; live, planners
+    /// wrote steps as titles ("move the narration functions to a new file")
+    /// even when told to name files, and each coder spent its turn finding
+    /// out what the plan already said. Empty when the run named no steps.
+    fn context(&self, id: &str) -> String {
+        let steps = self.roster.steps();
+        let Some(at) = steps.iter().position(|step| step.id == id) else {
+            return String::new();
+        };
+        let mut text = format!(
+            "This is step {} of {} of an approved plan.\n",
+            at + 1,
+            steps.len()
+        );
+        if let Some(source) = &self.source {
+            text.push_str(&format!("The plan's source file: {source}\n"));
+        }
+        let others: Vec<String> = steps
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != at)
+            .map(|(index, step)| format!("- {}. {}\n", index + 1, step.title))
+            .collect();
+        if !others.is_empty() {
+            text.push_str("The plan's other steps, for context only. Do not do them:\n");
+            text.extend(others);
+        }
+        text.push('\n');
+        text
     }
 
     /// Record that step `id` stopped, on its row and as a committed line.

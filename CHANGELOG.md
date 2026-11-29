@@ -58,6 +58,10 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   while sub-agents run, so anything typed then is answered at once by the
   harness with where each step stands, and is held for `main` until the run
   ends. No model writes any of it.
+- A coder's brief carries what the harness already holds about the plan: the
+  step's place in it, the plan's selected source file, and the other steps,
+  marked as not its work. Planners write steps as titles even when told to
+  name files; the coder no longer starts by rediscovering the plan.
 - **Sub-agent list under the prompt** (#3334), on the rich surface: `main` and
   one row per sub-agent that is still working, with the model it runs on, a
   harness-written activity line, elapsed time and tokens. A sub-agent that has
