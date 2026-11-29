@@ -950,19 +950,24 @@ impl NativeCommitSession {
         if phase == "preparing" {
             return Ok(());
         }
-        // Git removes its temporary AUTO_MERGE tree reference after publishing
-        // a commit, even when it is absent (zero -> zero). This is native
-        // cleanup under the admitted gitdir write grant, never another commit.
+        // Git removes its temporary AUTO_MERGE tree reference around a commit,
+        // even when it is absent (zero -> zero). This is native cleanup under
+        // the admitted gitdir write grant, never another commit.
         let auxiliary: Vec<_> = updates.split_whitespace().collect();
-        if state.published
-            && auxiliary.len() == 3
+        let auto_merge_cleanup = auxiliary.len() == 3
             && auxiliary[2] == "AUTO_MERGE"
             && valid_oid(auxiliary[0])
             && valid_oid(auxiliary[1])
             && auxiliary[0].len() == auxiliary[1].len()
-            && old_ref_matches(self.auto_merge.as_deref(), auxiliary[0])
             && auxiliary[1].bytes().all(|byte| byte == b'0')
-            && matches!(phase, "prepared" | "committed" | "aborted")
+            && matches!(phase, "prepared" | "committed" | "aborted");
+        // After publication the event may name the real AUTO_MERGE it removes.
+        // A private commit view holds no AUTO_MERGE, so newer Git also reports
+        // the removal of an absent ref (zero -> zero) BEFORE publication (#3388).
+        // That deletes nothing and moves no ref, so it is accepted in any phase.
+        if auto_merge_cleanup
+            && ((state.published && old_ref_matches(self.auto_merge.as_deref(), auxiliary[0]))
+                || auxiliary[0].bytes().all(|byte| byte == b'0'))
         {
             return Ok(());
         }
@@ -973,12 +978,18 @@ impl NativeCommitSession {
                 return Err("malformed native Git reference event".into());
             }
             if fields[2] != self.reference && fields[2] != "HEAD" {
-                return Err("native commit attempted an unrelated reference update".into());
+                return Err(format!(
+                    "native commit attempted an unrelated reference update ({} in {phase} phase)",
+                    fields[2]
+                ));
             }
             if fields[0].len() != fields[1].len()
                 || !old_ref_matches(self.head.as_deref(), fields[0])
             {
-                return Err("native Git reference changed after invocation admission".into());
+                return Err(format!(
+                    "native Git reference changed after invocation admission ({} in {phase} phase)",
+                    fields[2]
+                ));
             }
             if let Some(existing) = &candidate {
                 if existing != fields[1] {
