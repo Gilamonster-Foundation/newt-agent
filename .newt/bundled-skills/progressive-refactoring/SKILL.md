@@ -100,8 +100,11 @@ changes. The unit of delivery is **one original source file per PR**.
    ```
 
 2. Select one or more cohesive clusters from that **same original file**.
-3. Move code and its co-located tests into new module files. Keep the first pass
-   as mechanical as possible.
+3. Move whole items (including their attributes, docs, and closing delimiters)
+   and co-located tests into new module files. Keep the move mechanical.
+   For top-level free functions, prefer `write_file {path, content: "", move_from: {path, items}}` over retyping them with `edit_file`.
+   It moves named function bodies verbatim to the new file, wires the module, parses both files, and rolls back both if `cargo check` fails.
+   For a struct with its `impl`, methods, or line ranges, move whole items manually and follow the recovery rule below.
 4. Rebalance imports and visibility:
    - make only the reached items `pub(crate)`,
    - keep module-private internals private,
@@ -115,6 +118,13 @@ changes. The unit of delivery is **one original source file per PR**.
    ```bash
    cargo build --workspace
    ```
+
+   Read the full compiler output for the first error and its location. Don't
+   pipe the build through `tail` or `grep`. If the same error survives
+   two edit cycles after an extraction, restore the source file from Git to
+   its last known-good version and undo the matching changes in the new module.
+   Redo the move in smaller steps. Preserve unrelated edits; if you can't
+   separate them safely, stop and ask before restoring.
 
 7. Before commit, run the local acceptance gate:
 
