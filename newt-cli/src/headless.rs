@@ -2650,16 +2650,23 @@ mod tests {
     /// blocks while the sender lives and is at its end once it is dropped.
     #[test]
     fn a_members_lifeline_is_cut_when_its_stream_ends_and_not_before() {
-        struct Held(std::sync::mpsc::Receiver<()>);
+        /// Says so each time the watcher comes to read.
+        struct Held(std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>);
         impl std::io::Read for Held {
             fn read(&mut self, sink: &mut [u8]) -> std::io::Result<usize> {
+                let _ = self.1.send(());
                 Ok(self.0.recv().map_or(0, |()| sink.len().min(1)))
             }
         }
         let (shepherd, member) = std::sync::mpsc::channel();
-        let (cut, watcher) = lifeline(Held(member));
-        // Bytes on the lifeline are not its end.
+        let (reading, reads) = std::sync::mpsc::channel();
+        let (cut, watcher) = lifeline(Held(member, reading));
+        // Bytes on the lifeline are not its end. The second read is the
+        // watcher back to wait after it took the byte: had the byte, or
+        // merely starting, cut the lifeline, the flag would be up by then.
         shepherd.send(()).unwrap();
+        reads.recv().unwrap();
+        reads.recv().unwrap();
         assert!(!cut.load(std::sync::atomic::Ordering::SeqCst));
 
         drop(shepherd);

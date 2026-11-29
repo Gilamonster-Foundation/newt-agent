@@ -859,20 +859,72 @@ fn a_snapshot_lands_as_its_own_tree_whatever_is_written_afterwards() {
 }
 
 /// A stage that fails is an error. It used to be ignored, and the diff of the
-/// index as it was before then read as "nothing changed since".
+/// index as it was before then read as "nothing changed since". Real git,
+/// because the fixture is something git itself refuses to stage: a nested
+/// repository with no commit. Only the stage fails, so a `snapshot` that
+/// ignored it would answer with the first change's tree and diff.
 #[test]
-fn a_snapshot_fails_when_staging_fails() {
+fn a_snapshot_fails_when_staging_fails_and_does_not_answer_from_the_old_index() {
     let repo = git_repo();
     let mut ws = WorktreeWorkspace::create(repo.path(), "pin2", "HEAD", "true".into()).unwrap();
-    let git_dir = git(ws.path(), &["rev-parse", "--absolute-git-dir"]).unwrap();
-    std::fs::write(std::path::Path::new(&git_dir).join("index.lock"), "").unwrap();
     ws.apply(&[Edit {
-        path: "unstaged.rs".into(),
-        new_content: "pub fn f() {}\n".into(),
+        path: "first.rs".into(),
+        new_content: "pub fn first() {}\n".into(),
     }]);
+    let (_, first) = ws.snapshot().unwrap();
+    assert!(first.contains("first.rs"), "{first}");
+
+    let nested = ws.path().join("vendored");
+    std::fs::create_dir(&nested).unwrap();
+    git(&nested, &["init", "-q"]).unwrap();
+    std::fs::write(nested.join("f.rs"), "pub fn f() {}\n").unwrap();
 
     assert!(ws.snapshot().is_err());
-    assert_eq!(ws.diff(), "", "and the old index is not shown in its place");
+    assert_eq!(ws.diff(), "", "not the first change's diff in its place");
+}
+
+/// The file `<worktree>/.git` is inside the worktree, where what a step
+/// builds may write. Rewritten to name the operator's own git directory, it
+/// used to send the host's staging and landing there: the landing moved the
+/// operator's `HEAD` to the step's branch and replaced their index. Real git:
+/// which repository a command acts on is git's own resolution, and the mocked
+/// round (`FakeHost` in newt-core's `shepherd_tests.rs`) assumes a landing
+/// touches nothing but its own branch.
+#[test]
+fn a_rewritten_worktree_pointer_does_not_send_a_landing_to_the_operators_checkout() {
+    let repo = git_repo();
+    let operator = |args: &[&str]| git(repo.path(), args).unwrap();
+    std::fs::write(repo.path().join("staged.txt"), "the operator's own work\n").unwrap();
+    operator(&["add", "staged.txt"]);
+    let (head, status) = (
+        operator(&["symbolic-ref", "HEAD"]),
+        operator(&["status", "--porcelain"]),
+    );
+    let base = operator(&["rev-parse", "HEAD"]);
+
+    let mut ws = WorktreeWorkspace::create(repo.path(), "pin3", "HEAD", "true".into()).unwrap();
+    ws.apply(&[Edit {
+        path: "step.rs".into(),
+        new_content: "pub fn step() {}\n".into(),
+    }]);
+    let git_dir = operator(&["rev-parse", "--absolute-git-dir"]);
+    std::fs::write(ws.path().join(".git"), format!("gitdir: {git_dir}\n")).unwrap();
+
+    let (tree, diff) = ws.snapshot().unwrap();
+    assert!(
+        diff.contains("step.rs") && !diff.contains("staged.txt"),
+        "{diff}"
+    );
+    let (branch, _) = ws
+        .commit_tree(&tree, "crew/pin3", "n", "n@b", "land the step")
+        .unwrap();
+
+    assert_eq!(operator(&["symbolic-ref", "HEAD"]), head, "their branch");
+    assert_eq!(operator(&["status", "--porcelain"]), status, "their index");
+    assert_eq!(operator(&["rev-parse", &format!("{branch}^")]), base);
+    let landed = operator(&["ls-tree", "-r", "--name-only", &branch]);
+    assert!(landed.lines().any(|l| l == "step.rs"), "{landed}");
+    assert!(!landed.lines().any(|l| l == "staged.txt"), "{landed}");
 }
 
 #[test]

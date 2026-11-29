@@ -3547,8 +3547,6 @@ fn session_body(
     // #3370: a shepherd run the approval hook queued, where a finished or
     // stopped run stands, and the roster its members are listed on.
     let mut pending_shepherd: Option<crate::shepherd_run::ShepherdStart> = None;
-    // A stopped run that waits on the planner to revise the plan.
-    let mut shepherd_stopped: Option<crate::shepherd_run::Stopped> = None;
     let roster = newt_core::agentic::roster::Roster::monotonic();
     surface.set_agents(roster.clone());
 
@@ -3757,7 +3755,12 @@ fn session_body(
                 color,
                 verbose,
             );
-            pending_shepherd = None;
+            // Approval took the stopped run this one was to continue. The
+            // run did not start, so that one is still what waits.
+            if let Some(tip) = pending_shepherd.take().and_then(|start| start.base) {
+                conversation_mode_states
+                    .set_stopped_run(Some(crate::shepherd_run::Stopped { tip: Some(tip) }));
+            }
         }
         if let (Some(start), Some(host), Some(Ok((roles, problems)))) =
             (pending_shepherd.take(), shepherd_host.as_ref(), seated)
@@ -3820,7 +3823,8 @@ fn session_body(
                 // A step stopped: the planner is handed one bounded turn and
                 // stays read-only until a revised plan is approved.
                 Some(text) => {
-                    shepherd_stopped = Some(crate::shepherd_run::Stopped { tip: end.tip });
+                    conversation_mode_states
+                        .set_stopped_run(Some(crate::shepherd_run::Stopped { tip: end.tip }));
                     pending_plan_turn = Some(PendingPlanTurn {
                         text,
                         parent: start.parent,
@@ -3833,7 +3837,7 @@ fn session_body(
                 // plan` gives way to dev.
                 None => {
                     use newt_core::agentic::PlanModeControl as _;
-                    shepherd_stopped = None;
+                    conversation_mode_states.set_stopped_run(None);
                     let _ = conversation_mode_states.plan.set_plan_mode(false);
                     if start.entry == newt_core::agentic::PlanEntry::OperatorSelected {
                         newt_core::operating_mode::set_session_operating_mode(OperatingMode::Dev);
@@ -10307,7 +10311,7 @@ fn session_body(
                                     let ledger_now = newt_core::StepLedger::snapshot(&step_ledger);
                                     let set_plan_this_turn = set_plan_this_turn
                                         || crate::shepherd_run::resubmitted_while_consulting(
-                                            shepherd_stopped.is_some(),
+                                            conversation_mode_states.stopped_run().is_some(),
                                             turn_tool_events
                                                 .iter()
                                                 .any(|e| e.tool == "update_plan" && e.ok),
@@ -10339,8 +10343,8 @@ fn session_body(
                                         // Members landed part of this plan on a
                                         // branch: what is left goes to members
                                         // too, however little it is.
-                                        let landed_part = shepherd_stopped
-                                            .as_ref()
+                                        let landed_part = conversation_mode_states
+                                            .stopped_run()
                                             .is_some_and(|stopped| stopped.tip.is_some());
                                         let setting = newt_core::config::shepherd_setting(&cfg);
                                         let mut shepherd_at = ShepherdAt {
@@ -10444,13 +10448,21 @@ fn session_body(
                                                         != OperatingMode::FullAuto,
                                                     // A run approved while one
                                                     // waits continues it.
-                                                    base: shepherd_stopped
-                                                        .take()
+                                                    base: conversation_mode_states
+                                                        .take_stopped_run()
                                                         .and_then(|stopped| stopped.tip),
                                                 });
-                                        } else if effects.queued.is_some() {
-                                            // An ordinary approval ends any consult.
-                                            shepherd_stopped = None;
+                                        } else if effects
+                                            .queued
+                                            .as_ref()
+                                            .is_some_and(|turn| turn.kind == PlanTurnKind::Approval)
+                                        {
+                                            // An ordinary approval ends any
+                                            // consult. An answer that only
+                                            // discusses the plan approves
+                                            // nothing, and the stopped run
+                                            // goes on waiting.
+                                            conversation_mode_states.set_stopped_run(None);
                                         }
                                         if effects.switch_to_dev {
                                             // Same two writes `/mode dev` performs: the process-global

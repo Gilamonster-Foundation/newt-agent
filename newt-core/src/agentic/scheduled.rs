@@ -572,6 +572,17 @@ pub(crate) fn execute_update_plan(
                     // the harness and an earlier call attached to it: a status
                     // tick must not erase a result or drop a command.
                     let kept = earlier.iter().find(|s| s.description == desc);
+                    // A step members landed stays done, whatever status the
+                    // model sends or leaves out: its change is in a commit.
+                    // Handed out again it starts on that commit, where the
+                    // work is already present, and every attempt ends with
+                    // nothing changed.
+                    let status = match kept {
+                        Some(step) if step.status == StepStatus::Done && step.result.is_some() => {
+                            StepStatus::Done
+                        }
+                        _ => status,
+                    };
                     Some(Step {
                         description: desc.to_string(),
                         status,
@@ -984,6 +995,32 @@ mod tests {
             Some("cargo check -p x"),
             "though the step keeps it"
         );
+        // A step members landed stays done when the plan is sent again: with
+        // no statuses, which reads as "start at the first step", and with a
+        // status that would reopen it. A done step with no result is the
+        // model's own and it may reopen that one.
+        for resent in [
+            serde_json::json!({"plan": ["Extract a.rs", "Extract b.rs"]}),
+            serde_json::json!({"plan": [
+                {"step": "Extract a.rs", "status": "pending"},
+                {"step": "Extract b.rs", "status": "in_progress"},
+            ]}),
+        ] {
+            execute_update_plan(&resent, &ledger, false, 10);
+            let steps = ledger.snapshot().steps;
+            assert_eq!(steps[0].status, StepStatus::Done, "{resent}");
+            assert_eq!(steps[1].status, StepStatus::Active, "{resent}");
+        }
+        let mut own = ledger.snapshot();
+        own.steps[0].result = None;
+        ledger.restore(&own);
+        execute_update_plan(
+            &serde_json::json!({"plan": ["Extract a.rs", "Extract b.rs"]}),
+            &ledger,
+            false,
+            10,
+        );
+        assert_eq!(ledger.snapshot().steps[0].status, StepStatus::Active);
         execute_update_plan(
             &serde_json::json!({"shepherd": false, "plan": ["one", "two"]}),
             &ledger,

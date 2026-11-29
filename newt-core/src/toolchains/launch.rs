@@ -86,6 +86,24 @@ pub fn build_read_roots() -> Vec<PathBuf> {
         .collect()
 }
 
+/// The directories a build searches for a program, in order: each signed
+/// toolchain root's `bin`, then `base`, the lane's own starting path. Not
+/// the operator's `PATH`: there an admitted program is still found where the
+/// operator's shell finds it, outside what a build may read, and would be
+/// offered for admission a second time. Pure.
+#[must_use]
+pub fn build_search_path(
+    signed_roots: impl IntoIterator<Item = impl AsRef<Path>>,
+    base: Vec<PathBuf>,
+) -> Vec<PathBuf> {
+    crate::confined_exec::bins_first(
+        signed_roots
+            .into_iter()
+            .map(|root| root.as_ref().join("bin")),
+        base,
+    )
+}
+
 /// Where `PATH` finds `name`, with symlinks resolved: the file a launch would
 /// actually open.
 #[must_use]
@@ -108,14 +126,8 @@ pub fn unlaunchable(repo_dir: &Path) -> Vec<Unlaunchable> {
     if !crate::confined_exec::kernel_fs_fence_available() {
         return Vec::new();
     }
-    // The lane's own search path, not the operator's. An admitted
-    // toolchain's `bin` comes first there, so a program that was admitted
-    // resolves to its admitted copy, and is not reported a second time from
-    // where the operator's shell finds it.
-    let path = std::env::join_paths(crate::confined_exec::bins_first(
-        super::configured_roots()
-            .into_iter()
-            .map(|root| Path::new(&root).join("bin")),
+    let path = std::env::join_paths(build_search_path(
+        super::configured_roots(),
         crate::confined_exec::build_base_path(),
     ))
     .ok();
@@ -161,10 +173,11 @@ mod tests {
         assert_eq!(launch_denial(None, &roots), Some(LaunchDenial::NotFound));
     }
 
-    /// A build searches its admitted toolchains first. Resolved the same way,
-    /// a program that was admitted is found at its admitted copy. Resolved on
-    /// the operator's own `PATH`, as it used to be, it is found where the
-    /// operator's shell finds it and is recommended for admission again.
+    /// A build searches its admitted toolchains first. Resolved on the path
+    /// `unlaunchable` composes, a program that was admitted is found at its
+    /// admitted copy. Resolved on the operator's own `PATH`, as it used to
+    /// be, it is found where the operator's shell finds it and is
+    /// recommended for admission again.
     #[test]
     fn an_admitted_program_is_found_where_a_build_finds_it_and_not_reported_again() {
         let executables = [
@@ -182,10 +195,7 @@ mod tests {
             .iter()
             .map(PathBuf::from)
             .collect();
-        let lane = crate::confined_exec::bins_first(
-            ["/home/op/toolchains/node-abc/bin".into(), "/usr/bin".into()],
-            operator.clone(),
-        );
+        let lane = build_search_path(["/home/op/toolchains/node-abc", "/usr"], operator.clone());
         assert_eq!(
             lane,
             [
@@ -193,7 +203,7 @@ mod tests {
                 "/usr/bin".into(),
                 "/home/op/.nvm/versions/node/v22/bin".into(),
             ],
-            "admitted first, in order, and nothing twice"
+            "each signed root's bin first, in order, and nothing twice"
         );
         let names = ["node".to_string()];
 

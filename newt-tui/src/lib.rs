@@ -1686,6 +1686,11 @@ struct ConversationModeStates {
     auto: AutoModeState,
     plan: PlanModeState,
     plan_draft: PlanDraftState,
+    /// #3370: a shepherd run that stopped and waits on the planner. It holds
+    /// the commit the next run of the same plan starts from, so it belongs
+    /// to the conversation whose plan that is and ends with it: kept past
+    /// `/new`, it would put the abandoned plan's commits under the next one.
+    stopped_run: std::sync::Mutex<Option<shepherd_run::Stopped>>,
 }
 
 impl ConversationModeStates {
@@ -1693,6 +1698,26 @@ impl ConversationModeStates {
         self.auto.clear();
         self.plan.clear();
         self.plan_draft.clear();
+        self.set_stopped_run(None);
+    }
+
+    fn stopped_run(&self) -> Option<shepherd_run::Stopped> {
+        self.stopped_run.lock().ok().and_then(|slot| slot.clone())
+    }
+
+    fn set_stopped_run(&self, stopped: Option<shepherd_run::Stopped>) {
+        if let Ok(mut slot) = self.stopped_run.lock() {
+            *slot = stopped;
+        }
+    }
+
+    /// The stopped run, for the run that continues it: it is no longer
+    /// waiting once that one starts.
+    fn take_stopped_run(&self) -> Option<shepherd_run::Stopped> {
+        self.stopped_run
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
     }
 }
 
@@ -6492,6 +6517,9 @@ fn handle_operating_mode_command(
                 // model-entered plan phase. `/mode plan` has its own
                 // read-only enforcement and does not need the legacy flag.
                 mode_states.plan.clear();
+                // It also ends a stopped shepherd run's wait: the clamp that
+                // run held the planner under is the one just lifted.
+                mode_states.set_stopped_run(None);
                 // A successful explicit human selection also supersedes any
                 // model-selected Auto style. Listing, status, and invalid
                 // commands leave both pieces of state untouched.

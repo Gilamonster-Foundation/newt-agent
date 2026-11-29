@@ -23,6 +23,14 @@ impl ConstrainedExecutor {
     pub async fn run_async(_req: ExecRequest) -> Result<ConfinedOutput, ExecRefused> {
         Err(off_refusal())
     }
+
+    /// The same refusal for the async callers that can be stopped.
+    pub async fn run_async_until(
+        _req: ExecRequest,
+        _stop: impl std::future::Future<Output = ()>,
+    ) -> Result<ConfinedOutput, ExecRefused> {
+        Err(off_refusal())
+    }
 }
 
 /// No executor is compiled to use a kernel fs fence, so none is available.

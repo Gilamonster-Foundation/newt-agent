@@ -30,20 +30,30 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   runs the acceptance commands and the reviewer on it, and commits that tree:
   nothing written to the worktree afterwards can reach the commit, and a
   change that differs once the commands or the reviewer have run stops the
-  step. The trial records the tree.
-- A reviewer approves only with a closing line that says `VERDICT: complete`
-  and nothing else. A verdict word elsewhere in its reply is not a verdict,
-  two different verdicts are none, and a reviewer that did not finish gave
-  none: each stops the step and hands the planner the reviewer's own words. A
-  coder that did not finish is replaced without its change being judged, and a
-  change that was sent back is not judged again until it changes.
+  step. The trial records the tree. The host's git commands name the
+  worktree's git directory themselves and do not follow the `.git` file
+  inside the worktree, which a step's own code can rewrite.
+- A reviewer approves only with a closing line that holds `VERDICT: complete`
+  and nothing else. A verdict inside a sentence, a fenced block, a block quote
+  or indented code is not read, a qualifier in any language or in digits is
+  something else said, and two different verdicts are none: each stops the
+  step and hands the planner what the reviewer wrote. A reviewer that did not
+  finish gave no verdict. `continue` and `blocked` commit nothing and are read
+  more freely, with the reason on the same line or at the end of a sentence.
+  A coder that did not finish is replaced without its change being judged,
+  and a change that was sent back is not judged again until it changes.
 - A run approved after one stopped continues it: its first step starts from
-  the last commit the stopped run landed, and what is left of a part-landed
-  plan goes to members even when it is one step. A run never switches the
-  checkout, so the checkout does not hold what members landed.
+  the last commit the stopped run landed, unless the checkout already holds
+  that commit, and what is left of a part-landed plan goes to members even
+  when it is one step. A run never switches the checkout, so by itself the
+  checkout does not hold what members landed. A step members landed stays
+  done when the planner sends the plan again. The stopped run is forgotten
+  with its conversation (`/new`, a tab switch, `/resume`) and on an explicit
+  `/mode` choice.
 - Stopping a run reaches whatever it is doing. An acceptance command has the
   member deadline and ends when the run is stopped; a stop during one starts
-  no reviewer and lands nothing. A member is asked to end before it is killed:
+  no reviewer and lands nothing, and no member starts once a run is halted. A
+  member is asked to end before it is killed:
   it cancels its turn, which ends the tool processes it started, and one still
   running ten seconds later is killed with its process group. On a plain
   terminal, Ctrl-C stops a `--shepherd` run through the same path, so its

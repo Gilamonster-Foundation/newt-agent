@@ -218,6 +218,10 @@ pub struct WorktreeWorkspace {
     base: PathBuf,
     /// The isolated worktree path.
     worktree: PathBuf,
+    /// The worktree's own git directory and the commit it was created at,
+    /// both read once, right after git created it. See [`Self::git`].
+    git_dir: String,
+    base_commit: String,
     /// The verification command (e.g. `just check`).
     test_cmd: String,
 }
@@ -248,11 +252,33 @@ impl WorktreeWorkspace {
                 base_ref,
             ],
         )?;
+        // Read now, while nothing but git has written here.
+        let git_dir = git(&worktree, &["rev-parse", "--absolute-git-dir"])?;
+        let base_commit = git(&worktree, &["rev-parse", "HEAD"])?;
         Ok(Self {
             base: base.to_path_buf(),
             worktree,
+            git_dir,
+            base_commit,
             test_cmd,
         })
+    }
+
+    /// Run `git <args>` on this worktree, against the git directory recorded
+    /// when it was created and not the one `<worktree>/.git` names now.
+    ///
+    /// That file sits inside the worktree, where the code being built, and a
+    /// member working there, may write. Followed, a rewritten pointer sends
+    /// the host's own `git add`, `checkout -b` and `commit` to whatever
+    /// repository it names: aimed at the operator's git directory, a landing
+    /// moved the operator's `HEAD` off their branch and replaced their index.
+    /// With the directory given, git reads no pointer at all.
+    fn git(&self, args: &[&str]) -> anyhow::Result<String> {
+        let git_dir = format!("--git-dir={}", self.git_dir);
+        let work_tree = format!("--work-tree={}", self.worktree.display());
+        let mut pinned = vec![git_dir.as_str(), work_tree.as_str()];
+        pinned.extend_from_slice(args);
+        git(&self.worktree, &pinned)
     }
 
     /// The isolated worktree path (e.g. to show touched files relative to it).
@@ -270,12 +296,18 @@ impl WorktreeWorkspace {
     /// When git cannot stage or read the worktree. A failed stage is an
     /// error and never the previous index's answer.
     pub fn snapshot(&self) -> anyhow::Result<(String, String)> {
-        git(&self.worktree, &["add", "-A"])?;
-        let tree = git(&self.worktree, &["write-tree"])?;
-        let diff = git(
-            &self.worktree,
-            &["diff", "--no-ext-diff", "--no-textconv", "--cached", "HEAD"],
-        )?;
+        self.git(&["add", "-A"])?;
+        let tree = self.git(&["write-tree"])?;
+        // Against the commit the worktree was created at, and with every
+        // submodule entry shown: the diff names all that the tree holds.
+        let diff = self.git(&[
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--ignore-submodules=none",
+            "--cached",
+            &self.base_commit,
+        ])?;
         Ok((tree, diff))
     }
 
@@ -339,43 +371,46 @@ impl WorktreeWorkspace {
         author_email: &str,
         message: &str,
     ) -> anyhow::Result<(String, String)> {
-        git(&self.worktree, &["checkout", "-q", "-b", branch])?;
-        git(&self.worktree, &["read-tree", tree])?;
+        // The commit's parent is the commit the tree was judged against.
+        let head = self.git(&["rev-parse", "HEAD"])?;
+        anyhow::ensure!(
+            head == self.base_commit,
+            "the worktree's HEAD moved from {} to {head} since it was created",
+            self.base_commit
+        );
+        self.git(&["checkout", "-q", "-b", branch])?;
+        self.git(&["read-tree", tree])?;
         // `diff --cached --quiet` exits 0 when the index matches HEAD (nothing to
         // land) → don't manufacture an empty commit.
-        if git(
-            &self.worktree,
-            &[
+        if self
+            .git(&[
                 "diff",
                 "--no-ext-diff",
                 "--no-textconv",
+                "--ignore-submodules=none",
                 "--cached",
                 "--quiet",
-            ],
-        )
-        .is_ok()
+            ])
+            .is_ok()
         {
             anyhow::bail!("no changes to land");
         }
-        git(
-            &self.worktree,
-            &[
-                "-c",
-                &format!("user.name={author_name}"),
-                "-c",
-                &format!("user.email={author_email}"),
-                "commit",
-                "-q",
-                "-m",
-                message,
-            ],
-        )?;
-        let landed = git(&self.worktree, &["rev-parse", "HEAD^{tree}"])?;
+        self.git(&[
+            "-c",
+            &format!("user.name={author_name}"),
+            "-c",
+            &format!("user.email={author_email}"),
+            "commit",
+            "-q",
+            "-m",
+            message,
+        ])?;
+        let landed = self.git(&["rev-parse", "HEAD^{tree}"])?;
         anyhow::ensure!(
             landed == tree,
             "the commit holds tree {landed}, not the tree that was asked for ({tree})"
         );
-        let sha = git(&self.worktree, &["rev-parse", "--short", "HEAD"])?;
+        let sha = self.git(&["rev-parse", "--short", "HEAD"])?;
         Ok((branch.to_string(), sha))
     }
 
@@ -395,22 +430,19 @@ impl WorktreeWorkspace {
         }
         let ws = Self::create(base, id, base_ref, "true".to_string())?;
         let branch = format!("crew/{id}");
-        git(&ws.worktree, &["checkout", "-q", "-b", &branch])?;
+        ws.git(&["checkout", "-q", "-b", &branch])?;
         for leaf in branches {
-            git(
-                &ws.worktree,
-                &[
-                    "-c",
-                    &format!("user.name={author_name}"),
-                    "-c",
-                    &format!("user.email={author_email}"),
-                    "merge",
-                    "--no-edit",
-                    leaf,
-                ],
-            )?;
+            ws.git(&[
+                "-c",
+                &format!("user.name={author_name}"),
+                "-c",
+                &format!("user.email={author_email}"),
+                "merge",
+                "--no-edit",
+                leaf,
+            ])?;
         }
-        let sha = git(&ws.worktree, &["rev-parse", "--short", "HEAD"])?;
+        let sha = ws.git(&["rev-parse", "--short", "HEAD"])?;
         Ok((branch, sha))
     }
 
@@ -437,7 +469,7 @@ impl Drop for WorktreeWorkspace {
 impl Workspace for WorktreeWorkspace {
     fn files(&self) -> Vec<String> {
         // Tracked files in the worktree (gitignore-respecting, no junk).
-        git(&self.worktree, &["ls-files"])
+        self.git(&["ls-files"])
             .map(|o| {
                 o.lines()
                     .map(str::to_string)
