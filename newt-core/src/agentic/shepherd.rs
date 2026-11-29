@@ -302,43 +302,79 @@ impl Verdict {
 
 /// Read a reviewer's verdict from its reply.
 ///
-/// The last line that says `verdict` followed by one of the three words wins.
-/// A reply that opens with one of the words is also accepted. Anything else is
-/// `blocked`: a reviewer that did not answer has not approved the step.
+/// A verdict line is a line whose first two words are `verdict` and one of the
+/// three verdict words. `complete` is the one verdict that commits a change,
+/// so it is held to more: each line that gives it says nothing else, and the
+/// last of them is the reply's closing line. Lines that disagree, and a reply
+/// with no verdict line, are `blocked`: a reviewer that did not clearly
+/// approve has not approved. A word elsewhere in the reply is never a
+/// verdict, so a reviewer that quotes the format, or refuses an instruction
+/// planted in the diff, is not read as approving. The same refusal rule as
+/// [`parse_adjudication_reply`](super::adjudicate::parse_adjudication_reply).
 #[must_use]
-pub fn parse_verdict(reply: &str) -> Verdict {
-    fn word(text: &str) -> Option<VerdictKind> {
-        let first: String = text
-            .trim_start_matches(|c: char| !c.is_ascii_alphabetic())
-            .chars()
-            .take_while(char::is_ascii_alphabetic)
-            .collect();
-        [
+fn parse_verdict(reply: &str) -> Verdict {
+    /// The line's verdict, and whether the line says nothing else.
+    fn said(line: &str) -> Option<(VerdictKind, bool)> {
+        let mut words = line
+            .split(|c: char| !c.is_ascii_alphabetic())
+            .filter(|word| !word.is_empty());
+        if !words.next()?.eq_ignore_ascii_case("verdict") {
+            return None;
+        }
+        let word = words.next()?;
+        let kind = [
             VerdictKind::Complete,
             VerdictKind::Continue,
             VerdictKind::Blocked,
         ]
         .into_iter()
-        .find(|kind| kind.as_str().eq_ignore_ascii_case(&first))
+        .find(|kind| kind.as_str().eq_ignore_ascii_case(word))?;
+        Some((kind, words.next().is_none()))
     }
     let lines: Vec<&str> = reply.lines().collect();
-    let found = lines.iter().enumerate().rev().find_map(|(index, line)| {
-        let lower = line.to_ascii_lowercase();
-        let at = lower.find("verdict")?;
-        word(&line[at + "verdict".len()..]).map(|kind| (index, kind))
-    });
-    match found.or_else(|| word(reply).map(|kind| (usize::MAX, kind))) {
-        Some((at, kind)) => {
-            let reasons: Vec<&str> = lines
-                .iter()
-                .enumerate()
-                .filter(|(index, line)| *index != at && !line.trim().is_empty())
-                .map(|(_, line)| line.trim())
-                .collect();
-            Verdict::new(kind, reasons.join("\n"))
-        }
-        None => Verdict::new(VerdictKind::Blocked, "the reviewer returned no verdict"),
+    let verdicts: Vec<(usize, VerdictKind, bool)> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(index, line)| said(line).map(|(kind, exact)| (index, kind, exact)))
+        .collect();
+    // Everything the reviewer wrote that is not a verdict line.
+    let rest = || -> String {
+        lines
+            .iter()
+            .enumerate()
+            .filter(|(index, line)| {
+                !line.trim().is_empty() && verdicts.iter().all(|(at, ..)| at != index)
+            })
+            .map(|(_, line)| line.trim())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    // The planner decides what happens to a blocked step, so it is handed
+    // what the reviewer wrote along with why that was not a verdict.
+    let unclear = |why: &str| {
+        Verdict::new(
+            VerdictKind::Blocked,
+            format!("{why}\n{}", reply.trim()).trim(),
+        )
+    };
+    let Some(&(_, kind, _)) = verdicts.first() else {
+        return unclear("the reviewer returned no verdict line");
+    };
+    if verdicts.iter().any(|(_, other, _)| *other != kind) {
+        return unclear("the reviewer gave more than one verdict");
     }
+    // A line of fence marks or punctuation after the verdict is not more said.
+    let closing = lines
+        .iter()
+        .rposition(|line| line.chars().any(char::is_alphanumeric));
+    let closes = verdicts.last().map(|(at, ..)| *at) == closing;
+    if kind == VerdictKind::Complete && !(closes && verdicts.iter().all(|(.., exact)| *exact)) {
+        return unclear(
+            "the reviewer's `VERDICT: complete` was not the last thing it wrote, or its line \
+             said more than that",
+        );
+    }
+    Verdict::new(kind, rest())
 }
 
 // ---------------------------------------------------------------------------
@@ -394,6 +430,19 @@ impl MemberEnd {
         line
     }
 
+    /// A reviewer's verdict. One that did not finish gave none, whatever its
+    /// reply holds: a host that ends a reviewer keeps what it had written.
+    #[must_use]
+    pub fn verdict(&self) -> Verdict {
+        match &self.error {
+            Some(error) => Verdict::new(
+                VerdictKind::Blocked,
+                format!("the reviewer did not finish: {error}"),
+            ),
+            None => parse_verdict(&self.reply),
+        }
+    }
+
     /// Read the member's end from its trace (JSON lines). `None` when the
     /// process wrote no end line, which means it did not finish.
     #[must_use]
@@ -415,6 +464,17 @@ pub struct CheckRun {
     pub output: String,
 }
 
+/// A workspace's change against its base, pinned. `tree` names exactly the
+/// files `diff` describes, so a landing that is handed the tree commits what
+/// was judged, whatever is written to the workspace afterwards. Two changes
+/// are equal only when their trees are: a diff's text cannot tell two
+/// versions of a binary file apart.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Change {
+    pub tree: String,
+    pub diff: String,
+}
+
 /// Everything a round needs from outside this process. The real host puts a
 /// member in a worktree behind a `TurnDriver`; the unit tier uses a fake.
 #[async_trait]
@@ -427,15 +487,29 @@ pub trait MemberHost: Send + Sync {
     async fn run(&self, seat: Seat<'_>, member: &mut Member) -> MemberEnd;
     /// The acceptance command for a step that names none.
     fn default_check(&self) -> Option<String>;
-    /// Run one acceptance command in `workspace`.
+    /// The commands that bring a workspace to the form it is committed in:
+    /// the repository's formatters. A round runs them through
+    /// [`check`](Self::check) after a coder and before the change is read,
+    /// so what is judged is what lands.
+    fn formatters(&self, _workspace: &str) -> Vec<String> {
+        Vec::new()
+    }
+    /// Run one command in `workspace`, bounded by the host's deadline.
+    /// Dropping the returned future ends the command: a round does that when
+    /// the operator stops the run.
     async fn check(&self, workspace: &str, command: &str) -> CheckRun;
-    /// The workspace's change against its base. The host computes it; it is
-    /// never a member's account of what it changed.
-    fn diff(&self, workspace: &str) -> String;
-    /// Commit the workspace to a branch. Returns `(branch, commit)`.
+    /// The workspace's change against its base, pinned. The host computes
+    /// it; it is never a member's account of what it changed.
+    ///
+    /// # Errors
+    /// When the workspace could not be read. A round then judges nothing.
+    fn change(&self, workspace: &str) -> Result<Change, String>;
+    /// Commit `tree`, a [`Change::tree`] of this workspace, to a branch.
+    /// Returns `(branch, commit)`.
     fn land(
         &self,
         workspace: &str,
+        tree: &str,
         subject: &str,
         models: &[String],
     ) -> Result<(String, String), String>;
@@ -496,6 +570,11 @@ pub struct Trial {
     pub base: String,
     pub brief: RawContentId,
     pub diff: RawContentId,
+    /// Git's id for the tree `diff` describes, as git prints it. A landed
+    /// trial's commit holds exactly this tree (`git rev-parse
+    /// <commit>^{tree}`). Absent from lines written before it was kept.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tree: String,
     pub files: Vec<String>,
     pub added: u32,
     pub removed: u32,
@@ -764,6 +843,7 @@ pub struct ShepherdRunner {
     still_on: Option<Box<dyn Fn() -> bool + Send + Sync>>,
     approved_checks: std::collections::BTreeMap<String, String>,
     source: Option<String>,
+    base: Option<String>,
 }
 
 impl ShepherdRunner {
@@ -785,7 +865,22 @@ impl ShepherdRunner {
             still_on: None,
             approved_checks: std::collections::BTreeMap::new(),
             source: None,
+            base: None,
         }
+    }
+
+    /// Where a step with no step before it starts, when that is not the
+    /// session's checkout: the last commit an earlier, stopped run of the
+    /// same plan landed. A run never switches the checkout, so the checkout
+    /// does not hold what members landed. A continuation that started there
+    /// would build on a tree without those steps, and the branch its
+    /// operator is told to switch to would not hold them either. Starting at
+    /// the earlier tip, every later step and the final branch descend from
+    /// it.
+    #[must_use]
+    pub fn with_base(mut self, base: Option<String>) -> Self {
+        self.base = base;
+        self
     }
 
     /// The file the plan is about ([`plan_source`]), told to every coder. A
@@ -867,7 +962,7 @@ impl ShepherdRunner {
             (Some(error), false) => member.finish(MemberState::Failed, error),
             // A reviewer ends with its verdict; a coder with why its turn ended.
             (None, false) if role == "reviewer" => {
-                member.finish(MemberState::Done, parse_verdict(&end.reply).kind.as_str());
+                member.finish(MemberState::Done, end.verdict().kind.as_str());
             }
             (None, false) => member.finish(MemberState::Done, &end_label(end.end)),
         }
@@ -876,12 +971,23 @@ impl ShepherdRunner {
 
     async fn round(&self, step: &Step<'_>, session: &Caveats) -> Result<String, String> {
         let host = &*self.host;
-        if self.still_on.as_ref().is_some_and(|on| !on()) {
-            self.stop_step(step.id, "shepherd mode was turned off before it started");
-            return Err(format!(
-                "step: {}\nshepherd mode was turned off before this step started",
-                clip(step.task.lines().next().unwrap_or_default().trim(), 160)
-            ));
+        let subject = &subject_of(step.task);
+        // Asked before a workspace is opened, so a step that never starts
+        // leaves nothing behind.
+        // `(what the step's row says, what the planner is told)`.
+        let refused = if self.roster.halted() {
+            Some(("stopped by the operator", "stopped by the operator"))
+        } else if self.still_on.as_ref().is_some_and(|on| !on()) {
+            Some((
+                "shepherd mode was turned off before it started",
+                "shepherd mode was turned off before this step started",
+            ))
+        } else {
+            None
+        };
+        if let Some((row, told)) = refused {
+            self.stop_step(step.id, row);
+            return Err(format!("step: {}\n{told}", clip(subject, 160)));
         }
         let workspace = host.open(step.base)?;
         let commands: Vec<String> = step
@@ -891,12 +997,12 @@ impl ShepherdRunner {
             .into_iter()
             .collect();
         let coder_caveats = seat_caveats(session, &self.roles.coder, false);
-        let reviewer_caveats = seat_caveats(session, &self.roles.reviewer, true);
-        let subject = &subject_of(step.task);
         // Read before this round records anything about the step: a step
         // the run never named has no place in a plan to report.
         let context = self.context(step.id);
         let mut carry: Option<String> = None;
+        // The tree of the last change that was judged and sent back, and why.
+        let mut sent_back: Option<(String, String)> = None;
         let mut last = String::new();
         for attempt in 1..=self.attempts {
             if self.roster.halted() {
@@ -929,85 +1035,36 @@ impl ShepherdRunner {
                 )
                 .await;
             let mut members = vec![member_run("coder", &coder, stopped)];
-            let diff = host.diff(&workspace);
             let mut checks = Vec::new();
-            let mut failed_output = String::new();
-            // A command that gave no exit code (it was refused, its runner
-            // failed, or it was killed) says nothing about the change.
-            let mut unjudged = None;
-            let verdict = if stopped {
-                Verdict::new(VerdictKind::Blocked, "the operator stopped the coder")
-            } else if diff.trim().is_empty() {
-                Verdict::new(
-                    VerdictKind::Continue,
-                    format!(
-                        "the coder changed nothing (it ended: {})",
-                        coder.error.clone().unwrap_or_else(|| end_label(coder.end))
-                    ),
+            let (change, verdict) = if stopped {
+                (
+                    host.change(&workspace).unwrap_or_default(),
+                    Verdict::new(VerdictKind::Blocked, "the operator stopped the coder"),
                 )
             } else {
-                for command in &commands {
-                    let run = host.check(&workspace, command).await;
-                    if run.exit.is_none() && unjudged.is_none() {
-                        unjudged = Some(format!(
-                            "`{command}` could not be run to an exit code, so the change was not judged: {}",
-                            tail(&run.output, CHECK_TAIL_CAP).trim()
-                        ));
-                    }
-                    if run.exit != Some(0) && failed_output.is_empty() {
-                        failed_output = format!(
-                            "`{command}` exited {}:\n{}",
-                            run.exit
-                                .map_or("without a code".to_string(), |c| c.to_string()),
-                            tail(&run.output, CHECK_TAIL_CAP)
-                        );
-                    }
-                    checks.push(Check {
-                        command: command.clone(),
-                        exit: run.exit,
-                        output: RawContentId::from_content(run.output.as_bytes()),
-                    });
-                }
-                if let Some(why) = unjudged {
-                    // Not the coder's failure, and nothing a coder can fix:
-                    // sending it back would spend every attempt on a lane
-                    // that cannot run. Stop and say so.
-                    Verdict::new(VerdictKind::Blocked, why)
-                } else if failed_output.is_empty() {
-                    let brief = reviewer_brief(step, &checks, &diff);
-                    let (reviewer, stopped) = self
-                        .seat(
-                            "reviewer",
-                            &self.roles.reviewer,
-                            &brief,
-                            &workspace,
-                            &reviewer_caveats,
-                            subject,
-                        )
-                        .await;
-                    members.push(member_run("reviewer", &reviewer, stopped));
-                    if stopped {
-                        Verdict::new(VerdictKind::Blocked, "the operator stopped the reviewer")
-                    } else if host.diff(&workspace) != diff {
-                        // The clamp should make this impossible. If it happens
-                        // anyway, the diff that was judged is not the diff
-                        // that would land.
-                        Verdict::new(VerdictKind::Blocked, "the reviewer changed the workspace")
-                    } else {
-                        parse_verdict(&reviewer.reply)
-                    }
-                } else {
-                    Verdict::new(VerdictKind::Continue, failed_output)
-                }
+                self.judge(
+                    Judging {
+                        step,
+                        workspace: &workspace,
+                        commands: &commands,
+                        coder: &coder,
+                        sent_back: sent_back.as_ref(),
+                        session,
+                    },
+                    &mut members,
+                    &mut checks,
+                )
+                .await
             };
-            let (files, added, removed) = diff_stat(&diff);
+            let (files, added, removed) = diff_stat(&change.diff);
             let mut trial = Trial {
                 schema: TRIAL_SCHEMA_V1.to_string(),
                 step: step.id.to_string(),
                 attempt,
                 base: step.base.to_string(),
                 brief: RawContentId::from_content(brief.as_bytes()),
-                diff: RawContentId::from_content(diff.as_bytes()),
+                diff: RawContentId::from_content(change.diff.as_bytes()),
+                tree: change.tree.clone(),
                 files,
                 added,
                 removed,
@@ -1025,7 +1082,7 @@ impl ShepherdRunner {
                     .filter(|m| m.role == "coder")
                     .map(|m| m.model.clone())
                     .collect();
-                match host.land(&workspace, &landing_text(step.task), &models) {
+                match host.land(&workspace, &change.tree, &landing_text(step.task), &models) {
                     Ok((branch, commit)) => trial.landed = Some(Landed { branch, commit }),
                     Err(error) => {
                         trial.verdict = Verdict::new(
@@ -1040,6 +1097,13 @@ impl ShepherdRunner {
             let kind = trial.verdict.kind;
             let landed = trial.landed.clone();
             let (added, removed) = (trial.added, trial.removed);
+            // A command that failed, or a reviewer that said continue, judged
+            // this tree. A coder that never finished did not get it judged.
+            if kind == VerdictKind::Continue
+                && (trial.members.len() > 1 || trial.checks.iter().any(|check| !check.passed()))
+            {
+                sent_back = Some((trial.tree.clone(), trial.verdict.reasons.clone()));
+            }
             carry = Some(trial.verdict.reasons.clone());
             self.log
                 .lock()
@@ -1094,6 +1158,180 @@ impl ShepherdRunner {
         host.close(&workspace, true);
         self.stop_step(step.id, "out of attempts");
         Err(format!("{last}\nretry limit reached"))
+    }
+
+    /// Run one host command, ended when the operator stops the run: dropping
+    /// the host's future is what ends the command.
+    async fn command(&self, workspace: &str, command: &str) -> CheckRun {
+        tokio::select! {
+            run = self.host.check(workspace, command) => run,
+            () = self.roster.halt() => CheckRun {
+                exit: None,
+                output: "stopped by the operator".to_string(),
+            },
+        }
+    }
+
+    /// Judge what a coder left in its workspace: format it, pin it, run the
+    /// acceptance commands on it, and ask a reviewer. Returns the change the
+    /// verdict is about. Every exit that is not a reviewer's own verdict is
+    /// the harness's, and none of them is `complete`.
+    async fn judge(
+        &self,
+        on: Judging<'_>,
+        members: &mut Vec<MemberRun>,
+        checks: &mut Vec<Check>,
+    ) -> (Change, Verdict) {
+        let host = &*self.host;
+        let (step, workspace) = (on.step, on.workspace);
+        let verdict = |kind, reasons: String| Verdict::new(kind, reasons);
+        let unread = |error: String| {
+            verdict(
+                VerdictKind::Blocked,
+                format!("the step's change could not be read: {error}"),
+            )
+        };
+        // What the coder left, before anything else touches the workspace.
+        let left = match host.change(workspace) {
+            Ok(left) => left,
+            Err(error) => return (Change::default(), unread(error)),
+        };
+        let again = |why: String| verdict(VerdictKind::Continue, why);
+        if let Some(error) = &on.coder.error {
+            // Its change may be half made, and nothing says otherwise.
+            return (left, again(format!("the coder did not finish: {error}")));
+        }
+        if left.diff.trim().is_empty() {
+            let ended = end_label(on.coder.end);
+            return (
+                left,
+                again(format!("the coder changed nothing (it ended: {ended})")),
+            );
+        }
+        if let Some((_, why)) = on.sent_back.filter(|(tree, _)| *tree == left.tree) {
+            // The same tree a command or a reviewer already turned down. A
+            // fresh reviewer would not know that, and could let it through.
+            return (
+                left,
+                again(format!(
+                    "the coder left the change as it was when it was sent back:\n{why}"
+                )),
+            );
+        }
+        // Formatted before it is judged, so what is judged is what lands.
+        for command in host.formatters(workspace) {
+            if self.command(workspace, &command).await.exit != Some(0) {
+                self.roster.announce(format!(
+                    "{}: the formatter `{command}` did not run cleanly; the change is judged \
+                     as it is",
+                    self.roster.place(step.id)
+                ));
+            }
+        }
+        let change = match host.change(workspace) {
+            Ok(change) => change,
+            Err(error) => return (left, unread(error)),
+        };
+        if change.diff.trim().is_empty() {
+            return (
+                change,
+                again("the coder's change was only layout, which the formatter undid".into()),
+            );
+        }
+        let unchanged = || host.change(workspace).is_ok_and(|now| now == change);
+        let (mut failed, mut unjudged) = (None, None);
+        for command in on.commands {
+            let run = self.command(workspace, command).await;
+            // A command that gave no exit code (it was refused, its runner
+            // failed, or it was ended) says nothing about the change.
+            if run.exit.is_none() && unjudged.is_none() {
+                unjudged = Some(format!(
+                    "`{command}` could not be run to an exit code, so the change was not judged: {}",
+                    tail(&run.output, CHECK_TAIL_CAP).trim()
+                ));
+            }
+            if run.exit != Some(0) && failed.is_none() {
+                failed = Some(format!(
+                    "`{command}` exited {}:\n{}",
+                    run.exit
+                        .map_or("without a code".to_string(), |c| c.to_string()),
+                    tail(&run.output, CHECK_TAIL_CAP)
+                ));
+            }
+            checks.push(Check {
+                command: command.clone(),
+                exit: run.exit,
+                output: RawContentId::from_content(run.output.as_bytes()),
+            });
+        }
+        let stopped = || {
+            verdict(
+                VerdictKind::Blocked,
+                "the operator stopped the run".to_string(),
+            )
+        };
+        if self.roster.halted() {
+            return (change, stopped());
+        }
+        if let Some(why) = unjudged {
+            // Not the coder's failure, and nothing a coder can fix: sending
+            // it back would spend every attempt on a lane that cannot run.
+            return (change, verdict(VerdictKind::Blocked, why));
+        }
+        if let Some(output) = failed {
+            return (change, again(output));
+        }
+        if !unchanged() {
+            return (
+                change,
+                verdict(
+                    VerdictKind::Blocked,
+                    "an acceptance command changed the workspace, so what it checked is not \
+                     what would land"
+                        .to_string(),
+                ),
+            );
+        }
+        let brief = reviewer_brief(step, checks, &change.diff);
+        let caveats = seat_caveats(on.session, &self.roles.reviewer, true);
+        let (reviewer, stopped_reviewer) = self
+            .seat(
+                "reviewer",
+                &self.roles.reviewer,
+                &brief,
+                workspace,
+                &caveats,
+                &subject_of(step.task),
+            )
+            .await;
+        members.push(member_run("reviewer", &reviewer, stopped_reviewer));
+        if stopped_reviewer {
+            return (
+                change,
+                verdict(
+                    VerdictKind::Blocked,
+                    "the operator stopped the reviewer".to_string(),
+                ),
+            );
+        }
+        if self.roster.halted() {
+            return (change, stopped());
+        }
+        if !unchanged() {
+            // The reviewer's clamp should make this impossible, and a process
+            // an ended coder left behind could do it too. Either way the
+            // change that was judged is not what is there now.
+            return (
+                change,
+                verdict(
+                    VerdictKind::Blocked,
+                    "the workspace changed while the reviewer ran, so what was reviewed is \
+                     not what would land"
+                        .to_string(),
+                ),
+            );
+        }
+        (change, reviewer.verdict())
     }
 
     /// What the harness itself knows about where step `id` sits: its place
@@ -1234,6 +1472,17 @@ pub async fn run_members(
     done
 }
 
+/// What one attempt's judgement is about.
+struct Judging<'a> {
+    step: &'a Step<'a>,
+    workspace: &'a str,
+    commands: &'a [String],
+    coder: &'a MemberEnd,
+    /// The tree of the last change that was judged and sent back, and why.
+    sent_back: Option<&'a (String, String)>,
+    session: &'a Caveats,
+}
+
 /// One `crew` dispatch, parsed.
 struct Step<'a> {
     id: &'a str,
@@ -1283,7 +1532,12 @@ impl CrewRunner for ShepherdRunner {
                 let step = Step {
                     id,
                     task,
-                    base: text("base_ref").unwrap_or("HEAD"),
+                    // The executor says `HEAD` for a step that follows no
+                    // other. For a continuation that is the earlier tip.
+                    base: text("base_ref")
+                        .filter(|base| *base != "HEAD")
+                        .or(self.base.as_deref())
+                        .unwrap_or("HEAD"),
                     // The executor forwards a step's command only when the
                     // session may exec it. One the operator approved by name
                     // stands in when it did not.
