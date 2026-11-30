@@ -409,10 +409,10 @@ per_wire!(a_budget_deferral_never_bypasses_the_operator_ceiling:
     anthropic_budget_deferral_never_bypasses_the_operator_ceiling);
 
 /// #2950 review 2 (P2): Plan's disposition filter removes write tools before
-/// exposure, so they never reach the deferred pool — yet discovery deliberately
-/// lists disposition-refused tools as not callable. The operator ceiling must
-/// hold there too: `write_file` is absent from fuzzy and exact-name search,
-/// while `edit_file` (operator-allowed, Plan-refused) is still listed.
+/// exposure, so they never reach the deferred pool. The operator ceiling must
+/// hold in discovery too: `write_file` is absent from fuzzy and exact-name
+/// search. Since #3384 `edit_file` (operator-allowed, Plan-refused) is absent
+/// as well: Plan searches only the set it may call.
 #[tokio::test]
 async fn plan_mode_discovery_never_names_an_operator_hidden_tool() {
     let wire = Wire::Ollama;
@@ -461,12 +461,13 @@ async fn plan_mode_discovery_never_names_an_operator_hidden_tool() {
                  operator-hidden tool: {result}"
             );
         }
+        // #3384: Plan discovery searches only what Plan may call, so a tool
+        // Plan refuses (`edit_file`) is not named whoever allowed it.
         let edit = wire.last_tool_result(&requests[3]);
-        assert_eq!(
-            lists(&edit, "edit_file"),
-            allow_list.is_some(),
-            "an operator-allowed tool Plan refuses is still listed; a read_only-hidden one \
-             is not: {edit}"
+        assert!(
+            !lists(&edit, "edit_file"),
+            "allow={allow_list:?} read_only={read_only}: Plan discovery named a tool Plan \
+             refuses: {edit}"
         );
     }
 }

@@ -337,6 +337,9 @@ pub struct PromptIntake {
     /// this to run one bounded, tool-less side call and show the operator the
     /// model's answer, then clears it — the batch stays pending underneath.
     pending_discussion: Option<String>,
+    /// Sub-agents will carry out a plan this turn submits (#3384). Read by the
+    /// model card only; never changes the disposition.
+    plan_handoff: bool,
     /// A classifier's read of an operator reply that carried no explicit
     /// ordinal, offered but not yet acted on (#2517 — "confirm-then-lock").
     ///
@@ -464,6 +467,7 @@ impl PromptIntake {
                 source: DispositionSource::Inferred,
                 last_rejection: None,
                 pending_discussion: None,
+                plan_handoff: false,
                 proposed_answer: None,
                 last_rejection_proposal: None,
             };
@@ -494,6 +498,7 @@ impl PromptIntake {
             source: DispositionSource::Inferred,
             last_rejection: None,
             pending_discussion: None,
+            plan_handoff: false,
             proposed_answer: None,
             last_rejection_proposal: None,
         };
@@ -528,6 +533,12 @@ impl PromptIntake {
             self.source = DispositionSource::SessionPolicy;
         }
         debug_assert!(self.validate().is_ok());
+    }
+
+    /// Tell a Plan card that sub-agents carry the submitted plan out (#3384).
+    /// Only the card changes; the disposition and every grant are untouched.
+    pub fn announce_plan_handoff(&mut self, sub_agents_will_implement: bool) {
+        self.plan_handoff = sub_agents_will_implement;
     }
 
     /// Re-attribute a Plan narrowing to a carried-over, unapproved plan clamp
@@ -1020,8 +1031,12 @@ impl PromptIntake {
         // disposition. The block carries the action line plus the provenance
         // and privacy clauses — without them a small model reads the action
         // line as an operator-imposed rule and reports its compliance.
-        let instruction =
-            super::DispositionVoices::default().card_block(self.disposition, self.source);
+        let voices = super::DispositionVoices::default();
+        let mut instruction = voices.card_block(self.disposition, self.source);
+        if self.plan_handoff && self.disposition == PromptDisposition::Plan {
+            instruction.push('\n');
+            instruction.push_str(&voices.plan_handoff);
+        }
         let prompt = self
             .manifest
             .atomic_asks
