@@ -30,7 +30,7 @@ struct FakeHost {
     exits: Vec<i32>,
     reviewer: Vec<&'static str>,
     reviewer_writes: bool,
-    /// How the coder's and the reviewer's process ended, per attempt.
+    /// How the coder's and the reviewer's process ended, per run of that role.
     coder_error: Vec<Option<&'static str>>,
     reviewer_error: Vec<Option<&'static str>>,
     /// The acceptance command is refused before it runs: no exit code.
@@ -69,6 +69,7 @@ struct FakeState {
     before: HashMap<String, Vec<String>>,
     changes_read: usize,
     attempts: HashMap<String, usize>,
+    reviews: HashMap<String, usize>,
     opened: u32,
     /// `(role, caveats, brief)` of every seat run.
     seats: Vec<(String, Caveats, String)>,
@@ -135,13 +136,13 @@ impl MemberHost for FakeHost {
                 seat.caveats.clone(),
                 seat.brief.to_string(),
             ));
-            let attempts = state
-                .attempts
-                .entry(seat.workspace.to_string())
-                .or_default();
-            if seat.role == "coder" {
-                *attempts += 1;
-            }
+            let runs = if seat.role == "coder" {
+                &mut state.attempts
+            } else {
+                &mut state.reviews
+            };
+            let attempts = runs.entry(seat.workspace.to_string()).or_default();
+            *attempts += 1;
             *attempts - 1
         };
         self.state
@@ -709,6 +710,118 @@ async fn an_unclear_or_unfinished_review_never_lands_its_step() {
             replay(&lines),
             [("step-1".to_string(), SubtaskStatus::Failed)]
         );
+    }
+}
+
+#[tokio::test]
+async fn a_missing_verdict_is_asked_again_once_without_another_coder() {
+    use crate::agentic::roster::RosterEvent;
+
+    for (second_reply, kind) in [
+        ("VERDICT: complete", VerdictKind::Complete),
+        ("No response requested.", VerdictKind::Blocked),
+    ] {
+        let roster = roster();
+        let mut host = FakeHost::new(&roster);
+        host.reviewer = vec!["No response requested.", second_reply];
+        let (runner, host) = runner(host, &roster);
+        let runner = runner.with_attempts(1);
+        let mut plan = plan_from_steps(None, &steps(1, Some("cargo check")));
+
+        let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+
+        assert_eq!(run.complete, kind == VerdictKind::Complete, "{run:?}");
+        assert_eq!(host.roles_seen(), ["coder", "reviewer", "reviewer"]);
+        let (trials, head) = runner.trials();
+        assert_eq!(verify_chain(&trials, head.as_deref()), vec![]);
+        assert_eq!(trials.len(), 1);
+        let trial = &trials[0].node.payload;
+        assert_eq!(trial.attempt, 1);
+        assert_eq!(trial.verdict.kind, kind);
+        assert_eq!(trial.landed.is_some(), kind == VerdictKind::Complete);
+        assert_eq!(
+            trial
+                .members
+                .iter()
+                .map(|m| m.role.as_str())
+                .collect::<Vec<_>>(),
+            ["coder", "reviewer", "reviewer"]
+        );
+        if kind == VerdictKind::Blocked {
+            assert!(run
+                .failed
+                .unwrap()
+                .contains("the reviewer returned no verdict line"));
+        }
+        let state = host.state.lock().unwrap();
+        assert_eq!(
+            state
+                .calls
+                .iter()
+                .filter(|call| *call == "check cargo check")
+                .count(),
+            1
+        );
+        let first = &state.seats[1].2;
+        let second = &state.seats[2].2;
+        let reminder = second.strip_prefix(first).expect("the same review brief");
+        assert!(!first.contains("no verdict line"));
+        assert!(reminder.contains("no verdict line"), "{reminder}");
+        for verdict in ["VERDICT: complete", "VERDICT: continue", "VERDICT: blocked"] {
+            assert!(reminder.contains(verdict), "{reminder}");
+        }
+        assert_eq!(state.seats[1].1, state.seats[2].1);
+        let events = roster.drain_events();
+        let starts: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                RosterEvent::Started(row) if row.role == "reviewer" => Some(row.id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(starts.len(), 2);
+        assert_ne!(starts[0], starts[1], "a fresh reviewer member");
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event,
+                    RosterEvent::Ended(row, _) if row.role == "reviewer"
+                ))
+                .count(),
+            2
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_verdict_line_is_never_asked_again() {
+    for reply in [
+        "VERDICT: complete",
+        "VERDICT: continue, the helper was copied",
+        "VERDICT: blocked, the module does not exist",
+        "The helper was copied. VERDICT: continue",
+        "VERDICT: complete if the tests pass",
+        "VERDICT: complete\nMore explanation.",
+        "VERDICT: complete\nVERDICT: blocked",
+        "VERDICT: incomplete",
+        "VERDICT: perhaps",
+    ] {
+        let roster = roster();
+        let mut host = FakeHost::new(&roster);
+        host.reviewer = vec![reply, "VERDICT: complete"];
+        let (runner, host) = runner(host, &roster);
+        let runner = runner.with_attempts(1);
+        let mut plan = plan_from_steps(None, &steps(1, None));
+
+        let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+
+        assert_eq!(
+            run.complete,
+            reply == "VERDICT: complete",
+            "{reply}: {run:?}"
+        );
+        assert_eq!(host.roles_seen(), ["coder", "reviewer"], "{reply}");
+        assert_eq!(runner.trials().0[0].node.payload.members.len(), 2);
     }
 }
 
