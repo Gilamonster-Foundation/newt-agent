@@ -73,6 +73,7 @@ struct FakeState {
     opened: u32,
     /// `(role, caveats, brief)` of every seat run.
     seats: Vec<(String, Caveats, String)>,
+    build_grants: Vec<Option<MemberBuildGrant>>,
     kept: Vec<(String, bool)>,
     /// What the host was asked to do, in order.
     calls: Vec<String>,
@@ -136,6 +137,7 @@ impl MemberHost for FakeHost {
                 seat.caveats.clone(),
                 seat.brief.to_string(),
             ));
+            state.build_grants.push(seat.build_grant.cloned());
             let runs = if seat.role == "coder" {
                 &mut state.attempts
             } else {
@@ -1503,6 +1505,9 @@ fn the_bundled_roles_parse_and_each_is_clamped_in_its_own_file() {
     ] {
         assert!(roles.coder.prompt.contains(rule), "missing {rule:?}");
     }
+    assert!(roles.coder.prompt.contains(
+        "Run each one exactly as the brief writes it, as the whole command, with no cd, pipe or redirection."
+    ));
     // Neither shipped role holds network, whatever the session holds: a
     // member works unattended, with no gate to ask at. It is each role
     // file's own line, so an operator who wants otherwise writes their own.
@@ -1861,10 +1866,17 @@ async fn an_approved_check_runs_where_the_sessions_exec_scope_would_withhold_it(
     let specs = steps(1, Some("cargo check -p x"));
 
     let roster = roster();
-    let (runner, _host) = runner(FakeHost::new(&roster), &roster);
+    let (runner, host) = runner(FakeHost::new(&roster), &roster);
     let mut plan = plan_from_steps(None, &specs);
     run_plan(&mut plan, &no_exec, &runner).await;
     assert!(runner.trials().0[0].node.payload.unverified(), "withheld");
+    assert!(host
+        .state
+        .lock()
+        .unwrap()
+        .build_grants
+        .iter()
+        .all(Option::is_none));
 
     let roster = self::roster();
     let (runner, host) = self::runner(FakeHost::new(&roster), &roster);
@@ -1874,10 +1886,31 @@ async fn an_approved_check_runs_where_the_sessions_exec_scope_would_withhold_it(
     let trial = &runner.trials().0[0].node.payload;
     assert_eq!(trial.checks[0].command, "cargo check -p x");
     assert_eq!(trial.checks[0].exit, Some(0));
-    // Approval of a check hands no member any exec authority.
-    for (_, caveats, _) in &host.state.lock().unwrap().seats {
+    let state = host.state.lock().unwrap();
+    assert!(
+        state.build_grants[0].is_some(),
+        "the coder can run the approved check"
+    );
+    assert!(
+        state.build_grants[1].is_none(),
+        "the reviewer has no Build grant"
+    );
+    // Approval of a check hands no member ordinary exec authority.
+    for (_, caveats, _) in &state.seats {
         assert!(!caveats.permits_exec("cargo check -p x"));
     }
+}
+
+#[tokio::test]
+async fn member_build_does_not_reuse_approval_for_a_changed_check() {
+    let roster = roster();
+    let (runner, host) = runner(FakeHost::new(&roster), &roster);
+    let runner = runner.with_approved_checks(approved_checks(&steps(1, Some("cargo check"))));
+    let mut plan = plan_from_steps(None, &steps(1, Some("cargo test")));
+    run_plan(&mut plan, &Caveats::top(), &runner).await;
+    let state = host.state.lock().unwrap();
+    assert!(!state.seats.is_empty());
+    assert!(state.build_grants.iter().all(Option::is_none));
 }
 
 /// A member's row, and the line a plain surface gets when it ends, say how it
