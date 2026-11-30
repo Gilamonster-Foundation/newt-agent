@@ -148,6 +148,7 @@ impl WorktreeHost {
                 Path::new(seat.workspace),
                 &files,
                 &launch,
+                seat.profile.tools.as_deref(),
             ))
             // The lifeline: held open and never written (`MemberProcess::release`).
             .stdin(Stdio::piped())
@@ -488,6 +489,7 @@ fn member_argv(
     workspace: &Path,
     files: &MemberFiles,
     launch: &Launch,
+    tools: Option<&[String]>,
 ) -> Vec<OsString> {
     let mut argv: Vec<OsString> = Vec::new();
     if let Some(config) = config {
@@ -513,6 +515,10 @@ fn member_argv(
         "--events".into(),
         (&files.trace).into(),
     ]);
+    // The role's tool list (#3384), when its file has one.
+    if let Some(tools) = tools {
+        argv.extend(["--member-tools".into(), tools.join(",").into()]);
+    }
     argv
 }
 
@@ -741,7 +747,13 @@ mod tests {
 
     fn argv_of(config: Option<&str>, launch: &Launch) -> Vec<String> {
         let files = files();
-        let argv = member_argv(config.map(Path::new), Path::new("/wt"), &files, launch);
+        let argv = member_argv(
+            config.map(Path::new),
+            Path::new("/wt"),
+            &files,
+            launch,
+            None,
+        );
         // The paths are fixtures; nothing was created, so nothing is removed.
         std::mem::forget(files);
         argv.into_iter()
@@ -759,6 +771,29 @@ mod tests {
         assert!(!argv.iter().any(|a| a == "--unsafe-host-exec"));
         let cwd = argv.iter().position(|a| a == "--cwd").unwrap();
         assert_eq!(argv[cwd + 1], "/wt");
+    }
+
+    /// #3384: a role's tool list rides to the member as `--member-tools`; a
+    /// role without one passes nothing, so its member sees the session's set.
+    #[test]
+    fn a_role_that_lists_tools_hands_them_to_its_member() {
+        let launch = Launch {
+            backend: None,
+            model: None,
+        };
+        let argv = |tools: Option<&[String]>| -> Vec<String> {
+            let files = files();
+            let argv = member_argv(None, Path::new("/wt"), &files, &launch, tools);
+            std::mem::forget(files);
+            argv.into_iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        };
+        let listed = ["read_file".to_string(), "grep".to_string()];
+        let with = argv(Some(&listed));
+        let at = with.iter().position(|a| a == "--member-tools").unwrap();
+        assert_eq!(with[at + 1], "read_file,grep");
+        assert!(!argv(None).iter().any(|a| a == "--member-tools"));
     }
 
     #[test]

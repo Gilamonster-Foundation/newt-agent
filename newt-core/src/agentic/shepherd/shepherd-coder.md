@@ -1,5 +1,12 @@
 +++
 role = "shepherd-coder"
+tools = [
+  "read_file", "list_dir", "find", "grep", "code_search", "where_is",
+  "goto_definition", "text_search", "find_references", "find_tests",
+  "find_callers", "find_callees", "find_implementations", "find_hierarchy",
+  "inspect_type", "impact", "memory_fetch", "tool_search",
+  "write_file", "edit_file", "delete_file", "run_command", "git",
+]
 
 [caveats]
 net = "none"
