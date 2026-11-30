@@ -3802,6 +3802,7 @@ fn session_body(
                 // the setting off stops the run at the next step boundary.
                 checks_approved: start.checks_approved,
                 base: start.base.clone(),
+                task_worktree: tui.shepherd_worktree,
                 still_on: Box::new(move || {
                     std::env::var(newt_core::config::SHEPHERD_ENV)
                         .ok()
@@ -3822,6 +3823,11 @@ fn session_body(
             });
             surface.turn_ended();
             print_newt(&end.notice, color, verbose);
+            // A run that landed every step leaves a worktree on its branch:
+            // the one the publication brokers key on.
+            if let Some((path, branch)) = &end.task_worktree {
+                worktree_session.record_task_worktree(path, branch);
+            }
             match end.consult {
                 // A step stopped: the planner is handed one bounded turn and
                 // stays read-only until a revised plan is approved.

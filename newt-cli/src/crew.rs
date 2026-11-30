@@ -282,6 +282,26 @@ impl WorktreeWorkspace {
         })
     }
 
+    /// A worktree that outlives this call, at `rev`: `branch` checked out
+    /// when given (it must not be checked out anywhere else), detached
+    /// otherwise. Made by [`create`](Self::create); nothing removes it but
+    /// the caller, so it is not a step's workspace. Returns its path.
+    pub fn create_kept(
+        base: &Path,
+        id: &str,
+        rev: &str,
+        branch: Option<&str>,
+    ) -> anyhow::Result<PathBuf> {
+        let ws = Self::create(base, id, rev, "true".to_string())?;
+        if let Some(branch) = branch {
+            // On failure `ws` drops, and its worktree goes with it.
+            ws.git(&["checkout", "-q", branch])?;
+        }
+        let path = ws.worktree.clone();
+        std::mem::forget(ws);
+        Ok(path)
+    }
+
     /// Run `git <args>` on this worktree, against the git directory recorded
     /// when it was created and not the one `<worktree>/.git` names now.
     ///

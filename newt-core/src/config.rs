@@ -666,6 +666,10 @@ pub struct TuiConfig {
     /// a step is judged by the reviewer alone and recorded as unverified.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shepherd_check: Option<String>,
+    /// Whether the harness makes the worktree for what a run landed, so the
+    /// session can publish from it (push, pull request, merge). Default on.
+    #[serde(default = "default_shepherd_worktree")]
+    pub shepherd_worktree: bool,
 
     /// Maximum "you narrated intent but called no tool" auto-continue nudges
     /// per turn — the narrate-then-stop rescue. Once spent, the next no-tool
@@ -852,6 +856,10 @@ fn default_workflow_grace_rounds() -> usize {
     5
 }
 
+fn default_shepherd_worktree() -> bool {
+    true
+}
+
 fn default_narration_nudge_cap() -> usize {
     1
 }
@@ -966,6 +974,7 @@ impl Default for TuiConfig {
             shepherd_reviewer: None,
             shepherd_attempts: None,
             shepherd_check: None,
+            shepherd_worktree: default_shepherd_worktree(),
             narration_nudge_cap: default_narration_nudge_cap(),
             narration_intent_line: default_narration_intent_line(),
             permissions: ToolPermissions::default(),

@@ -25,6 +25,11 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   attempt is recorded as a chained trial in `shepherd-trials.jsonl`. A member
   is a `newt headless` process on a new hidden member lane whose authority is
   met with the session's and the role's.
+- A shepherd run that lands every step now leaves a worktree on its branch
+  and records it as the session's task worktree, so the session can push the
+  branch, open one pull request, read its checks and merge from it. A run
+  that stops with steps landed leaves one at its tip for the planner to read
+  (not to publish from). `[tui] shepherd_worktree = false` turns it off.
 - What a shepherd step lands is what was judged. The repository's formatters
   run before the change is read. The round then pins the change as a git tree,
   runs the acceptance commands and the reviewer on it, and commits that tree:
