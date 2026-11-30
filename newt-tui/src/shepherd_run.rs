@@ -13,8 +13,8 @@ use std::sync::Arc;
 
 use newt_core::agentic::roster::Roster;
 use newt_core::agentic::shepherd::{
-    approved_checks, kept_earlier_note, ledger_after, open_steps, persist, plan_from_steps,
-    plan_source, return_turn, run_members, MemberHost, Roles, ShepherdRunner,
+    approved_checks, finished_turn, kept_earlier_note, ledger_after, open_steps, persist,
+    plan_from_steps, plan_source, return_turn, run_members, MemberHost, Roles, ShepherdRunner,
 };
 use newt_core::agentic::{PlanRun, Presence, StepLedger};
 use newt_core::plan::{Plan, SubtaskStatus};
@@ -50,10 +50,14 @@ pub(crate) struct Stopped {
 #[derive(Debug)]
 pub(crate) struct ShepherdEnd {
     /// `Some` when a step stopped: the planner's next input, bounded and
-    /// harness-written, never a transcript. `None` when every step landed.
-    /// The planner is then asked nothing; the ledger already shows it where
-    /// each step landed.
+    /// harness-written, never a transcript. `None` when every step landed:
+    /// the planner is then asked nothing (the ledger shows it where each step
+    /// landed) and `then` carries the main session's turn.
     pub consult: Option<String>,
+    /// `Some` when every step landed on a branch: the one turn the main
+    /// session is handed so it can do what the operator's request asked for
+    /// after the steps. Facts and one conditional; see `finished_turn`.
+    pub then: Option<String>,
     pub notice: String,
     /// The last commit this run's members landed, or the commit it started
     /// from when they landed nothing more. See [`Stopped::tip`].
@@ -196,8 +200,20 @@ pub(crate) async fn drive(
         Some(Ok((path, Some(branch), _))) => Some((PathBuf::from(path), branch.clone())),
         _ => None,
     };
+    let then = match (&consult, landed_branch(&run)) {
+        (None, Some(branch)) => Some(finished_turn(
+            landed_count(&plan),
+            branch,
+            task_worktree
+                .as_ref()
+                .map(|(path, _)| path.to_string_lossy())
+                .as_deref(),
+        )),
+        _ => None,
+    };
     ShepherdEnd {
         consult,
+        then,
         notice: notice(&plan, &run, base.is_some(), made.as_ref()),
         tip,
         task_worktree,
@@ -220,6 +236,14 @@ fn kept_sentence(kept: Option<&str>) -> String {
             chars.as_str()
         )
     })
+}
+
+/// Steps that landed, counted from the steps themselves.
+fn landed_count(plan: &Plan) -> usize {
+    plan.subtasks
+        .iter()
+        .filter(|step| step.status == SubtaskStatus::Done)
+        .count()
 }
 
 /// The branch a run that landed every step left its result on.
@@ -249,11 +273,7 @@ pub(crate) fn resubmitted_while_consulting(
 fn notice(plan: &Plan, run: &PlanRun, continued: bool, made: Option<&Made>) -> String {
     // Counted from the steps themselves: a run whose last act failed after
     // every step landed still landed every step.
-    let landed = plan
-        .subtasks
-        .iter()
-        .filter(|step| step.status == SubtaskStatus::Done)
-        .count();
+    let landed = landed_count(plan);
     let before = if continued {
         ", on top of the steps the stopped run landed. All of them are"
     } else {
@@ -265,8 +285,8 @@ fn notice(plan: &Plan, run: &PlanRun, continued: bool, made: Option<&Made>) -> S
         (None, Some(all)) => match (landed_branch(run), made) {
             (Some(branch), Some(Ok((path, _, kept)))) => format!(
                 "shepherd: {landed} step(s) landed{before} on `{branch}`, checked out at {path}. \
-                 Work there: push the branch, open one pull request, read its checks, and merge \
-                 when they pass.{}",
+                 That worktree is the place to push the branch and open a pull \
+                 request from.{}",
                 kept_sentence(kept.as_deref())
             ),
             (Some(branch), made) => format!(

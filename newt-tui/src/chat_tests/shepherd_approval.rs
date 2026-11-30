@@ -170,7 +170,7 @@ fn ask_offers_the_answer_and_only_that_answer_starts_members() {
     assert!(matches!(
         origin,
         ModelInputOrigin::HarnessPlanApproval {
-            shepherd_return: false,
+            turn: HarnessPlanTurn::Implement,
             ..
         }
     ));
@@ -253,7 +253,7 @@ fn a_shepherd_return_is_a_plan_turn_and_never_an_implementing_one() {
     assert!(matches!(
         origin,
         ModelInputOrigin::HarnessPlanApproval {
-            shepherd_return: true,
+            turn: HarnessPlanTurn::PlannerReturn,
             ..
         }
     ));
@@ -295,5 +295,75 @@ fn a_shepherd_return_is_a_plan_turn_and_never_an_implementing_one() {
     assert_eq!(
         plan_approval_intake(&text, &lexicon).disposition(),
         PromptDisposition::Act
+    );
+}
+
+/// #3370: a run that landed every step hands the main session one turn, after
+/// the clamp lifts, and it is an acting turn, not the planner's read-only one.
+#[test]
+fn a_finished_run_hands_the_main_session_one_acting_turn() {
+    let states = ConversationModeStates::default();
+    states.plan.set_plan_mode(true).unwrap();
+    let text = newt_core::agentic::shepherd::finished_turn(2, "shepherd/all", Some("/wt"));
+
+    let turn = finish_run(&states, Some(text.clone()), Box::new(objective()))
+        .expect("one turn is pending for the main session");
+    assert!(!states.plan.is_plan_mode(), "the clamp lifts first");
+    assert!(states.stopped_run().is_none());
+
+    let (input, origin) = turn.into_input();
+    let ReadOutcome::Line(line) = input else {
+        panic!("a line of input")
+    };
+    assert_eq!(line, text);
+    assert!(!origin.is_operator());
+    assert!(matches!(
+        origin,
+        ModelInputOrigin::HarnessPlanApproval {
+            turn: HarnessPlanTurn::RunFinished,
+            ..
+        }
+    ));
+    let intake = intake_for_accepted_prompt(
+        &origin,
+        &line,
+        None,
+        &RecordedDispositions::default(),
+        &newt_core::agentic::DispositionLexicon::default(),
+    );
+    assert_eq!(intake.disposition(), PromptDisposition::Act);
+    assert_eq!(intake.manifest().pending_decision_count(), 0);
+
+    // A run with nothing to say still lifts the clamp and queues nothing.
+    states.plan.set_plan_mode(true).unwrap();
+    assert!(finish_run(&states, None, Box::new(objective())).is_none());
+    assert!(!states.plan.is_plan_mode());
+}
+
+/// #3370: the operator approved the plan that just finished, not the next
+/// one. Only the approval-seeded implementing turn carries that decision, so a
+/// new multi-step plan recorded during the finished-run turn (a fix after a red
+/// check, say) is put to the operator like any other.
+#[test]
+fn only_the_approval_seeded_turn_is_an_implementing_approved_one() {
+    let turn = |kind| PendingPlanTurn {
+        text: "t".to_string(),
+        parent: Box::new(objective()),
+        kind,
+    };
+    let implementing = |kind| implements_approved_plan(&turn(kind).into_input().1);
+    assert!(implementing(PlanTurnKind::Approval), "control");
+    assert!(!implementing(PlanTurnKind::ShepherdReturn));
+    assert!(!implementing(PlanTurnKind::ShepherdFinished));
+
+    let states = ConversationModeStates::default();
+    let finished = finish_run(&states, Some("t".to_string()), Box::new(objective())).unwrap();
+    let (_, origin) = finished.into_input();
+    states
+        .plan
+        .set_implementing_approved(implements_approved_plan(&origin));
+    assert!(
+        !states.plan.implementing_approved_plan(),
+        "a plan recorded in the finished-run turn must still be asked about"
     );
 }
