@@ -61,26 +61,25 @@ pub(super) fn extract(source: &str, names: &[String], module: &str) -> Result<Ex
                     "{name}: expected one unambiguous top-level free function"
                 ));
             }
-            validate_node(node, source)?;
+            validate_node(node, source, name)?;
             for attribute in &pending {
-                validate_node(*attribute, source)?;
+                validate_node(*attribute, source, name)?;
             }
             let visibility = node
                 .named_children(&mut node.walk())
                 .find(|n| n.kind() == "visibility_modifier")
-                .map(|n| {
-                    source[n.byte_range()]
-                        .split_whitespace()
-                        .collect::<String>()
-                });
-            let import_visibility = match visibility.as_deref() {
+                .map(|n| &source[n.byte_range()]);
+            let normalized_visibility =
+                visibility.map(|text| text.split_whitespace().collect::<String>());
+            let import_visibility = match normalized_visibility.as_deref() {
                 None => "",
                 Some("pub") => "pub ",
                 Some("pub(crate)") => "pub(crate) ",
                 _ => {
-                    return Err(
-                        "relative/restricted visibility is not supported by move_from".into(),
-                    )
+                    return Err(format!(
+                        "{name}: visibility `{}` is not supported by move_from",
+                        visibility.unwrap()
+                    ))
                 }
             };
             let start = pending
@@ -122,10 +121,73 @@ pub(super) fn extract(source: &str, names: &[String], module: &str) -> Result<Ex
     })
 }
 
-fn validate_node(node: Node<'_>, source: &str) -> Result<(), String> {
+// These can change meaning while the before/after compiler checks still pass.
+const CONTEXT_SENSITIVE_MACROS: &[(&str, &str)] = &[
+    ("file", "the source filename changes"),
+    ("line", "the source line changes"),
+    ("column", "the source column can change"),
+    ("module_path", "the enclosing module changes"),
+    ("include", "input paths depend on the source file"),
+    ("include_str", "input paths depend on the source file"),
+    ("include_bytes", "input paths depend on the source file"),
+    ("macro_rules", "lexical expansion context may change"),
+];
+
+fn validate_macro(name: &str, item: &str) -> Result<(), String> {
+    let name = name.strip_prefix("r#").unwrap_or(name);
+    if let Some((_, reason)) = CONTEXT_SENSITIVE_MACROS
+        .iter()
+        .find(|(blocked, _)| *blocked == name)
+    {
+        return Err(format!("{item}: `{name}!` cannot be moved: {reason}"));
+    }
+    Ok(())
+}
+
+fn validate_node(node: Node<'_>, source: &str, item: &str) -> Result<(), String> {
     match node.kind() {
-        "macro_invocation" | "macro_definition" | "super" | "self" => {
-            return Err("context-sensitive macros and self/super paths cannot be moved".into())
+        "macro_invocation" => {
+            let callee = node.child_by_field_name("macro").unwrap();
+            let name = callee.child_by_field_name("name").unwrap_or(callee);
+            validate_macro(&source[name.byte_range()], item)?;
+        }
+        "macro_definition" => validate_macro("macro_rules", item)?,
+        "token_tree" => {
+            // Macro arguments are tokens, not Rust expressions. Inspect sibling
+            // tokens (also in nested trees), never string contents or comments.
+            let mut cursor = node.walk();
+            let mut tokens = node
+                .children(&mut cursor)
+                .filter(|n| !n.is_extra())
+                .peekable();
+            while let Some(token) = tokens.next() {
+                let spelling = &source[token.byte_range()];
+                if matches!(spelling, "self" | "super")
+                    && tokens.peek().is_some_and(|next| next.kind() == "::")
+                {
+                    tokens.next();
+                    let target = tokens.peek().map_or("", |next| &source[next.byte_range()]);
+                    return Err(format!(
+                        "{item}: relative path `{spelling}::{target}` cannot be moved"
+                    ));
+                }
+                if token.kind() == "identifier"
+                    && tokens.peek().is_some_and(|next| next.kind() == "!")
+                {
+                    validate_macro(spelling, item)?;
+                }
+            }
+        }
+        "super" | "self"
+            if node
+                .parent()
+                .is_none_or(|parent| parent.kind() != "token_tree") =>
+        {
+            let path = node.parent().unwrap_or(node);
+            return Err(format!(
+                "{item}: relative path `{}` cannot be moved",
+                &source[path.byte_range()]
+            ));
         }
         "attribute_item" => {
             let text = source[node.byte_range()]
@@ -147,14 +209,17 @@ fn validate_node(node: Node<'_>, source: &str) -> Result<(), String> {
                     | "forbid"
                     | "expect"
             ) {
-                return Err("cfg, procedural and unknown attributes cannot be moved".into());
+                return Err(format!(
+                    "{item}: attribute `{}` cannot be moved",
+                    &source[node.byte_range()]
+                ));
             }
         }
         _ => {}
     }
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        validate_node(child, source)?;
+        validate_node(child, source, item)?;
     }
     Ok(())
 }
@@ -162,6 +227,121 @@ fn validate_node(node: Node<'_>, source: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #3383: ordinary macros must reach the existing compiler/rollback gate.
+    #[test]
+    fn moves_format_macro() {
+        let source = "fn greeting() -> String { format!(\"hello {}\", 42) }";
+        let moved = extract(source, &["greeting".into()], "child")
+            .unwrap_or_else(|error| panic!("format! must be movable: {error}"));
+        assert!(moved.child.contains(source));
+        assert!(moved.source.contains("use child::greeting;"));
+    }
+
+    #[test]
+    fn moves_ordinary_qualified_and_nested_macros_verbatim() {
+        for body in [
+            "vec![1, 2, 3]",
+            "matches!(Some(1), Some(_))",
+            "tracing::debug!(\"message\")",
+            "assert!(matches!(vec![1].first(), Some(_)))",
+            "println!(\"x\")",
+            "write!(out, \"{}\", 1)",
+            "format!(\"super::x self::y include!()\")",
+            "format!(r#\"line!() self::x\"#)",
+            "vec![/* super::x file!() */ 1]",
+        ] {
+            let source = format!("/// Keep docs\n#[inline]\nfn example() {{ {body}; }}");
+            let moved = extract(&source, &["example".into()], "child")
+                .unwrap_or_else(|error| panic!("{body}: {error}"));
+            assert!(moved
+                .child
+                .contains(&source.replace("fn example", "pub(super) fn example")));
+        }
+    }
+
+    #[test]
+    fn names_location_and_include_macros_even_inside_tokens() {
+        for name in [
+            "file",
+            "line",
+            "column",
+            "module_path",
+            "include",
+            "include_str",
+            "include_bytes",
+        ] {
+            for call in [
+                format!("{name}!()"),
+                format!("std::{name}!()"),
+                format!("r#{name}!()"),
+                format!("outer!(inner!(std::{name} /* comment */ !()))"),
+                format!("outer!(r#{name}!())"),
+                format!("#[doc = {name}!()]"),
+            ] {
+                let source = if call.starts_with("#") {
+                    format!("{call} fn example() {{}}")
+                } else {
+                    format!("fn example() {{ {call}; }}")
+                };
+                let error = extract(&source, &["example".into()], "child")
+                    .err()
+                    .unwrap();
+                assert!(
+                    error.contains("example") && error.contains(&format!("{name}!")),
+                    "{call}: {error}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn names_relative_paths_in_code_and_macro_tokens() {
+        for root in ["super", "self"] {
+            for body in [
+                format!("{root}::helper()"),
+                format!("outer!({root}::helper())"),
+                format!("outer!(inner!({root} /* comment */ :: helper()))"),
+                format!("{root}::invoke!()"),
+            ] {
+                let source = format!("fn example() {{ {body}; }}");
+                let error = extract(&source, &["example".into()], "child")
+                    .err()
+                    .unwrap();
+                assert!(
+                    error.contains("example") && error.contains(&format!("{root}::")),
+                    "{body}: {error}"
+                );
+                assert!(
+                    error.contains("helper") || error.contains("invoke"),
+                    "{error}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn names_macro_definitions_and_unsupported_attributes() {
+        for (source, construct) in [
+            (
+                "fn example() { macro_rules! local { () => { 1 }; } }",
+                "macro_rules!",
+            ),
+            (
+                "fn example() { outer!(macro_rules! local { () => { 1 }; }); }",
+                "macro_rules!",
+            ),
+            ("#[cfg(test)] fn example() {}", "#[cfg(test)]"),
+            ("#[custom::attr] fn example() {}", "#[custom::attr]"),
+            ("pub(in crate) fn example() {}", "pub(in crate)"),
+        ] {
+            let error = extract(source, &["example".into()], "child").err().unwrap();
+            assert!(
+                error.contains("example") && error.contains(construct),
+                "{error}"
+            );
+        }
+    }
 
     /// #2724: copy the full item, docs and attributes without model retyping.
     #[test]
@@ -200,7 +380,7 @@ mod tests {
             "fn f() {} fn f() {}",
             "#[cfg(test)] fn f() {}",
             "#[custom] fn f() {}",
-            "fn f() { println!(\"x\"); }",
+            "fn f() { include!(\"other.rs\"); }",
             "fn f() { super::g(); }",
             "fn f() { self::g(); }",
             "mod m { fn f() {} }",
