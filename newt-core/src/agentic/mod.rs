@@ -4365,15 +4365,24 @@ impl WorkflowRuntimeState {
     ) -> NoProgress {
         self.round_action_progressed |= worktree_session
             .is_some_and(crate::worktree_adoption::WorktreeSession::take_adoption_progress);
-        if std::mem::take(&mut self.round_action_progressed) {
+        let acted = std::mem::take(&mut self.round_action_progressed);
+        if acted {
             self.rounds_without_action_progress = 0;
         } else {
             self.rounds_without_action_progress =
                 self.rounds_without_action_progress.saturating_add(1);
         }
         if std::mem::take(&mut self.round_progressed) {
-            self.rounds_without_change = 0;
-            self.no_progress_steered = false;
+            // A change or verified check ends the stall. A new fact only pays
+            // one idle round of it down: a turn that spends two rounds
+            // re-reading what it has for every new fact is still stalled, and
+            // a full reset let it run to the round cap (#3384).
+            self.rounds_without_change = if acted {
+                0
+            } else {
+                self.rounds_without_change.saturating_sub(1)
+            };
+            self.no_progress_steered &= self.rounds_without_change > 0;
         } else {
             self.rounds_without_change = self.rounds_without_change.saturating_add(1);
         }
@@ -4389,10 +4398,20 @@ impl WorkflowRuntimeState {
             return NoProgress::Steer(format!(
                 "No progress: {n} rounds produced no new evidence, workspace change, or newly \
                  verified check. Stop repeating the same observations. Stop varying \
-                 the command. Say what is done and what is not done, then stop."
+                 the command. Say what is done and what is not done, then stop.{}",
+                Self::way_forward(disposition)
             ));
         }
         NoProgress::Continue
+    }
+
+    /// The one exit a Plan turn has: it has no shell and no write tool.
+    fn way_forward(disposition: PromptDisposition) -> &'static str {
+        if disposition == PromptDisposition::Plan {
+            " To move forward, submit or revise the plan with `update_plan`, or say what blocks it."
+        } else {
+            ""
+        }
     }
 
     fn evidence_only_ceiling_reached(&self, disposition: PromptDisposition) -> bool {
@@ -4414,9 +4433,10 @@ impl WorkflowRuntimeState {
                 "new evidence, workspace change, or newly verified check",
             )
         };
+        let way_forward = Self::way_forward(disposition);
         format!(
             "Stopped: {rounds} consecutive rounds produced no {missing}. \
-             Work done so far is left in the workspace."
+             Work done so far is left in the workspace.{way_forward}"
         )
     }
 
@@ -14476,6 +14496,10 @@ pub(super) fn decode_chunk(carry: &mut Vec<u8>, chunk: &[u8]) -> String {
 #[cfg(test)]
 #[path = "mod_tests/repeat_call_guard_tests.rs"]
 mod repeat_call_guard_tests;
+
+#[cfg(test)]
+#[path = "mod_tests/plan_loop_brake_tests.rs"]
+mod plan_loop_brake_tests;
 
 #[cfg(test)]
 #[path = "mod_tests/cap_exit_unit_tests.rs"]
