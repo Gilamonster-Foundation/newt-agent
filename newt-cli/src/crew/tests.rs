@@ -1286,3 +1286,36 @@ fn unresolved_symbol_parses_rustc_errors() {
     );
     assert_eq!(unresolved_symbol("error: mismatched types"), None);
 }
+
+/// #3370: the worktree made for what a run landed outlives its creator, has
+/// the run's branch checked out (so a push from it names that branch), and
+/// is a linked worktree of the repository. Without a branch it is detached.
+#[test]
+fn a_kept_worktree_has_its_branch_checked_out_and_outlives_the_call() {
+    let repo = git_repo();
+    git(repo.path(), &["branch", "crew/landed"]).unwrap();
+
+    let path =
+        WorktreeWorkspace::create_kept(repo.path(), "kept1", "crew/landed", Some("crew/landed"))
+            .unwrap();
+    assert_eq!(
+        git(&path, &["branch", "--show-current"]).unwrap(),
+        "crew/landed"
+    );
+    assert!(path.join("hello.txt").is_file());
+    assert!(path.join(".git").is_file(), "a linked worktree");
+
+    let detached = WorktreeWorkspace::create_kept(repo.path(), "kept2", "HEAD", None).unwrap();
+    assert_eq!(git(&detached, &["branch", "--show-current"]).unwrap(), "");
+
+    // A branch is checked out in one place only: asking for it again fails
+    // rather than returning a worktree that is not on it.
+    assert!(WorktreeWorkspace::create_kept(
+        repo.path(),
+        "kept3",
+        "crew/landed",
+        Some("crew/landed")
+    )
+    .is_err());
+    assert!(!repo.path().join(".scratch/worktrees/kept3").exists());
+}

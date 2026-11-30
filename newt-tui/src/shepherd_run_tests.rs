@@ -25,6 +25,12 @@ struct Host {
     opened: Mutex<Vec<String>>,
     /// The commits the session's checkout already holds.
     checkout: Vec<&'static str>,
+    /// Each worktree asked for, as `(rev, branch)`; the last is the live one.
+    tasks: Mutex<Vec<(String, Option<String>)>>,
+    /// Why the host cannot make one.
+    task_error: Option<&'static str>,
+    /// An earlier worktree the host kept because it holds changes.
+    task_kept: Option<&'static str>,
 }
 
 #[async_trait]
@@ -89,6 +95,21 @@ impl MemberHost for Host {
     fn checkout_holds(&self, commit: &str) -> bool {
         self.checkout.contains(&commit)
     }
+    fn task_worktree(
+        &self,
+        rev: &str,
+        branch: Option<&str>,
+    ) -> Result<(String, Option<String>), String> {
+        if let Some(why) = self.task_error {
+            return Err(why.to_string());
+        }
+        let mut tasks = self.tasks.lock().unwrap();
+        tasks.push((rev.to_string(), branch.map(str::to_string)));
+        Ok((
+            format!("/ws/.scratch/worktrees/task{}", tasks.len()),
+            self.task_kept.map(str::to_string),
+        ))
+    }
     fn close(&self, _: &str, _: bool) {}
 }
 
@@ -116,6 +137,9 @@ fn deps<'a>(
             diffs: Mutex::default(),
             opened: Mutex::default(),
             checkout: Vec::new(),
+            tasks: Mutex::default(),
+            task_error: None,
+            task_kept: None,
         }),
         roles: Roles::bundled(),
         roster,
@@ -127,6 +151,7 @@ fn deps<'a>(
         checks_approved: false,
         retain: None,
         base: None,
+        task_worktree: false,
     }
 }
 
@@ -274,6 +299,9 @@ async fn a_run_that_continues_a_stopped_one_starts_from_what_that_one_landed() {
         diffs: Mutex::default(),
         opened: Mutex::default(),
         checkout: Vec::new(),
+        tasks: Mutex::default(),
+        task_error: None,
+        task_kept: None,
     });
     let on_host = |host: &Arc<Host>| {
         let mut deps = deps(false, &roster, &ledger, &cancel);
@@ -329,6 +357,9 @@ async fn a_continuation_starts_from_the_checkout_once_the_checkout_holds_the_tip
         diffs: Mutex::default(),
         opened: Mutex::default(),
         checkout: vec!["c0"],
+        tasks: Mutex::default(),
+        task_error: None,
+        task_kept: None,
     });
     let mut deps = deps(false, &roster, &ledger, &cancel);
     deps.host = Arc::clone(&host) as Arc<dyn MemberHost>;
@@ -492,4 +523,266 @@ async fn a_finished_members_log_is_kept_and_its_line_says_where() {
     // The run is over: no steps, and no member still working.
     assert_eq!(roster.headline(), None);
     assert!(roster.rows().iter().all(|row| !row.state.is_live()));
+}
+
+/// A host, its deps with the worktree setting `on`, and the ledger of `n`
+/// open steps, for the task-worktree tests.
+fn on_host<'a>(
+    host: &Arc<Host>,
+    on: bool,
+    roster: &'a Arc<Roster>,
+    ledger: &'a SessionStepLedger,
+    cancel: &'a AtomicBool,
+) -> ShepherdDeps<'a> {
+    let mut deps = deps(false, roster, ledger, cancel);
+    deps.host = Arc::clone(host) as Arc<dyn MemberHost>;
+    deps.task_worktree = on;
+    deps
+}
+
+fn new_host(task_error: Option<&'static str>) -> Arc<Host> {
+    Arc::new(Host {
+        hang: false,
+        diffs: Mutex::default(),
+        opened: Mutex::default(),
+        checkout: Vec::new(),
+        tasks: Mutex::default(),
+        task_error,
+        task_kept: None,
+    })
+}
+
+/// #3370: a run that lands every step leaves the session a worktree on the
+/// run's branch to publish from, recorded as the task worktree, and the
+/// notice says what is left to do instead of advising `git switch`.
+#[tokio::test(start_paused = true)]
+async fn a_finished_run_leaves_a_worktree_on_its_branch_to_publish_from() {
+    let roster = roster();
+    let ledger = ledger(&[
+        ("Extract a.rs", StepStatus::Active),
+        ("Extract b.rs", StepStatus::Todo),
+    ]);
+    let cancel = AtomicBool::new(false);
+    let host = new_host(None);
+
+    let end = drive(
+        on_host(&host, true, &roster, &ledger, &cancel),
+        &Caveats::top(),
+        &mut |_| {},
+    )
+    .await;
+
+    assert_eq!(
+        *host.tasks.lock().unwrap(),
+        [("shepherd/all".to_string(), Some("shepherd/all".to_string()))]
+    );
+    assert_eq!(
+        end.task_worktree,
+        Some((
+            PathBuf::from("/ws/.scratch/worktrees/task1"),
+            "shepherd/all".to_string()
+        ))
+    );
+    assert!(
+        end.notice.contains("/ws/.scratch/worktrees/task1"),
+        "{}",
+        end.notice
+    );
+    assert!(end.notice.contains("`shepherd/all`"), "{}", end.notice);
+    assert!(
+        end.notice
+            .contains("push the branch, open one pull request, read its checks, and merge"),
+        "{}",
+        end.notice
+    );
+    assert!(!end.notice.contains("git switch"), "{}", end.notice);
+}
+
+/// With the setting off nothing is added and the notice is today's.
+#[tokio::test(start_paused = true)]
+async fn with_the_setting_off_no_worktree_is_made_and_the_notice_is_unchanged() {
+    let roster = roster();
+    let ledger = ledger(&[("Extract a.rs", StepStatus::Active)]);
+    let cancel = AtomicBool::new(false);
+    let host = new_host(None);
+
+    let end = drive(
+        on_host(&host, false, &roster, &ledger, &cancel),
+        &Caveats::top(),
+        &mut |_| {},
+    )
+    .await;
+
+    assert!(host.tasks.lock().unwrap().is_empty());
+    assert_eq!(end.task_worktree, None);
+    assert_eq!(
+        end.notice,
+        "shepherd: 1 step(s) landed on `shepherd/all`. This checkout is unchanged and still \
+         shows the tree from before the run; `git switch shepherd/all` takes the result."
+    );
+}
+
+/// A worktree that cannot be added changes nothing about the run: the notice
+/// says why, in plain words, and still tells where the result is.
+#[tokio::test(start_paused = true)]
+async fn when_the_worktree_cannot_be_added_the_notice_says_why() {
+    let roster = roster();
+    let ledger = ledger(&[("Extract a.rs", StepStatus::Active)]);
+    let cancel = AtomicBool::new(false);
+    let host = new_host(Some("disk full"));
+
+    let end = drive(
+        on_host(&host, true, &roster, &ledger, &cancel),
+        &Caveats::top(),
+        &mut |_| {},
+    )
+    .await;
+
+    assert_eq!(end.task_worktree, None);
+    assert!(
+        end.notice
+            .starts_with("shepherd: 1 step(s) landed on `shepherd/all`."),
+        "{}",
+        end.notice
+    );
+    assert!(
+        end.notice
+            .contains("No worktree was made for it: disk full."),
+        "{}",
+        end.notice
+    );
+    assert!(
+        end.notice
+            .contains("`git switch shepherd/all` takes the result"),
+        "{}",
+        end.notice
+    );
+    assert!(ledger
+        .snapshot()
+        .steps
+        .iter()
+        .all(|step| step.status == StepStatus::Done));
+}
+
+fn stop_after_first(deps: &mut ShepherdDeps<'_>) {
+    let asked = Arc::new(AtomicU64::new(0));
+    deps.still_on = Box::new(move || asked.fetch_add(1, Ordering::Relaxed) == 0);
+}
+
+/// A run that stops with a step landed leaves one worktree, detached at the
+/// tip, and the planner is told where to read what landed (not the checkout).
+/// It is not recorded as the task worktree: nothing is to be published yet.
+/// A stopped run that landed nothing makes none.
+#[tokio::test(start_paused = true)]
+async fn a_stopped_run_leaves_a_worktree_at_its_tip_for_the_planner_to_read() {
+    let roster = roster();
+    let ledger = ledger(&[
+        ("Extract a.rs", StepStatus::Active),
+        ("Extract b.rs", StepStatus::Todo),
+    ]);
+    let cancel = AtomicBool::new(false);
+    let host = new_host(None);
+    let mut deps = on_host(&host, true, &roster, &ledger, &cancel);
+    stop_after_first(&mut deps);
+
+    let end = drive(deps, &Caveats::top(), &mut |_| {}).await;
+
+    assert_eq!(*host.tasks.lock().unwrap(), [("c0".to_string(), None)]);
+    assert_eq!(end.task_worktree, None, "nothing to publish from yet");
+    let consult = end.consult.expect("the planner is handed the stopped run");
+    assert!(
+        consult.contains("/ws/.scratch/worktrees/task1"),
+        "{consult}"
+    );
+    assert!(
+        consult.contains("not a place to publish from yet"),
+        "{consult}"
+    );
+    assert!(
+        end.notice.contains("/ws/.scratch/worktrees/task1"),
+        "{}",
+        end.notice
+    );
+
+    // Nothing landed: no worktree.
+    let nothing = new_host(None);
+    let idle = ledger_of_one();
+    let mut deps = on_host(&nothing, true, &roster, &idle, &cancel);
+    deps.still_on = Box::new(|| false);
+    let end = drive(deps, &Caveats::top(), &mut |_| {}).await;
+    assert!(nothing.tasks.lock().unwrap().is_empty());
+    assert!(!end.consult.unwrap().contains(".scratch"));
+}
+
+fn ledger_of_one() -> SessionStepLedger {
+    ledger(&[("Extract a.rs", StepStatus::Active)])
+}
+
+/// A run that continues a stopped one ends with one worktree, at the final
+/// tip: the host is asked again and replaces the earlier one.
+#[tokio::test(start_paused = true)]
+async fn a_continued_run_ends_with_one_worktree_at_the_final_tip() {
+    let roster = roster();
+    let ledger = ledger(&[
+        ("Extract a.rs", StepStatus::Active),
+        ("Extract b.rs", StepStatus::Todo),
+    ]);
+    let cancel = AtomicBool::new(false);
+    let host = new_host(None);
+    let mut first = on_host(&host, true, &roster, &ledger, &cancel);
+    stop_after_first(&mut first);
+    let stopped = drive(first, &Caveats::top(), &mut |_| {}).await;
+
+    let mut second = on_host(&host, true, &roster, &ledger, &cancel);
+    second.base = stopped.tip;
+    let ended = drive(second, &Caveats::top(), &mut |_| {}).await;
+
+    let tasks = host.tasks.lock().unwrap();
+    assert_eq!(
+        *tasks,
+        [
+            ("c0".to_string(), None),
+            ("shepherd/all".to_string(), Some("shepherd/all".to_string()))
+        ]
+    );
+    assert_eq!(
+        ended.task_worktree.map(|(_, branch)| branch).as_deref(),
+        Some("shepherd/all")
+    );
+}
+
+/// An earlier worktree with uncommitted changes is left where it is, and the
+/// notice for the new run (and the planner's turn, when stopped) says so.
+#[tokio::test(start_paused = true)]
+async fn an_earlier_worktree_that_was_kept_is_named_in_the_notice() {
+    let roster = roster();
+    let cancel = AtomicBool::new(false);
+    let kept = "/ws/.scratch/worktrees/old";
+    let wording =
+        format!("The earlier worktree at {kept} was kept because it has uncommitted changes.");
+
+    let ledger = ledger(&[("Extract a.rs", StepStatus::Active)]);
+    let host = new_host(None);
+    let host = Arc::new(Host {
+        task_kept: Some(kept),
+        ..Arc::try_unwrap(host).ok().unwrap()
+    });
+    let end = drive(
+        on_host(&host, true, &roster, &ledger, &cancel),
+        &Caveats::top(),
+        &mut |_| {},
+    )
+    .await;
+    assert!(end.notice.contains(&wording), "{}", end.notice);
+    assert!(end.task_worktree.is_some(), "the new one is still made");
+
+    let ledger = self::ledger(&[
+        ("Extract a.rs", StepStatus::Active),
+        ("Extract b.rs", StepStatus::Todo),
+    ]);
+    let mut deps = on_host(&host, true, &roster, &ledger, &cancel);
+    stop_after_first(&mut deps);
+    let end = drive(deps, &Caveats::top(), &mut |_| {}).await;
+    assert!(end.notice.contains(&wording), "{}", end.notice);
+    assert!(end.consult.unwrap().contains(&wording));
 }

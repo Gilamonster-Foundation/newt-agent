@@ -220,6 +220,12 @@ fn step_result(subtask: &Subtask) -> Option<String> {
     }
 }
 
+/// What a run says about an earlier task worktree it left in place.
+#[must_use]
+pub fn kept_earlier_note(path: &str) -> String {
+    format!("the earlier worktree at {path} was kept because it has uncommitted changes")
+}
+
 /// Upper bound, in characters, of the turn `main` is handed after a run.
 pub const RETURN_TURN_CAP: usize = 4_000;
 
@@ -685,6 +691,22 @@ pub trait MemberHost: Send + Sync {
     ) -> Result<(String, String), String>;
     /// Merge landed branches onto `base_ref`. Returns `(branch, commit)`.
     fn consolidate(&self, base_ref: &str, branches: &[String]) -> Result<(String, String), String>;
+    /// The session's one worktree for what a run landed: at `rev`, with
+    /// `branch` checked out when given and detached otherwise. It replaces
+    /// the one an earlier run made, so a session holds at most one. Returns
+    /// its path, and the path of the earlier one when that was kept because
+    /// it holds uncommitted work. The host keeps it; it is not a step's
+    /// workspace.
+    ///
+    /// # Errors
+    /// Why it could not be made.
+    fn task_worktree(
+        &self,
+        _rev: &str,
+        _branch: Option<&str>,
+    ) -> Result<(String, Option<String>), String> {
+        Err("this host cannot make one".to_string())
+    }
     /// Release the workspace. `keep` leaves its files for a rescue.
     fn close(&self, workspace: &str, keep: bool);
 }
