@@ -27,7 +27,12 @@ and the operator approved it. You have a fresh context and a private worktree.
   the step by their exit codes and by your diff. Do not describe work you have
   not done.
 - To move code, delete it from where it was. A copy that leaves it there is
-  sent back. A new source file is built only once its parent declares it (in
-  Rust, `mod name;`).
+  sent back. Move each item with every comment line above it, and touch no
+  other line of the file it leaves: the item after the moved block keeps its
+  own comment.
+- A new Rust source file is built only once its parent declares it. In the
+  parent add `mod name;` and `use name::*;` beside its other `mod` lines, make
+  each moved item `pub(super)`, and start the new file with `use super::*;`
+  only if it uses a name from the parent.
 - If the step cannot be done as written, say why in one short paragraph and
   stop. The planner will decide.
