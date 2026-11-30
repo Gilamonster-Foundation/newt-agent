@@ -148,3 +148,27 @@ async fn gh_merge_approved_mutation_has_a_fixed_shape_and_validated_receipt() {
         assert!(outcome.is_err());
     }
 }
+
+/// #3370: the harness makes the task worktree for what a shepherd run landed
+/// and records it with the same call a model-made worktree gets. Before it is
+/// recorded the brokers' predicate finds no task ("no mergeable PR receipt
+/// from this task"); after, it accepts the worktree and nothing else.
+#[test]
+fn a_harness_recorded_task_worktree_is_the_one_the_brokers_accept() {
+    use crate::worktree_adoption::tests::{fixture, link};
+    let (temp, policy, _) = fixture(false);
+    link(&policy);
+    let session = WorktreeSession::default();
+    let original = &temp.path().join("main").canonicalize().unwrap();
+    let task = &policy.worktree;
+    assert!(task_at(Some(&session), original, task).is_none());
+
+    session.record_task_worktree(task, "shepherd/all");
+
+    let (_, found) = task_at(Some(&session), original, task).expect("the recorded worktree");
+    assert_eq!(&found, task);
+    assert!(
+        task_at(Some(&session), original, original).is_none(),
+        "the original checkout is not the task"
+    );
+}

@@ -302,3 +302,19 @@ pub fn seat_model(
     .and_then(|model| model.check(cfg).map(|()| model));
     resolved.map_err(|error| format!("shepherd {}: {error}", seat.as_str()))
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::config::TuiConfig;
+
+    /// #3370: the harness makes the worktree for what a run landed unless the
+    /// operator turns it off; a config that says nothing leaves it on.
+    #[test]
+    fn the_task_worktree_is_on_unless_the_config_turns_it_off() {
+        let tui =
+            |text: &str| -> bool { toml::from_str::<TuiConfig>(text).unwrap().shepherd_worktree };
+        assert!(tui(""));
+        assert!(tui("shepherd_worktree = true"));
+        assert!(!tui("shepherd_worktree = false"));
+    }
+}

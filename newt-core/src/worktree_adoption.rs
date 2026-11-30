@@ -124,7 +124,7 @@ impl WorktreeSession {
             .cloned()
     }
 
-    pub(crate) fn record_task_worktree(&self, path: &Path, branch: &str) {
+    pub fn record_task_worktree(&self, path: &Path, branch: &str) {
         let mut task = self.task_worktree.lock().expect("worktree hint lock");
         if task.as_ref().is_none_or(|(prior, _)| prior != path) {
             self.adoption_progress_pending

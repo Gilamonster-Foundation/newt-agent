@@ -13,8 +13,8 @@ use std::sync::Arc;
 
 use newt_core::agentic::roster::Roster;
 use newt_core::agentic::shepherd::{
-    approved_checks, ledger_after, open_steps, persist, plan_from_steps, plan_source, return_turn,
-    run_members, MemberHost, Roles, ShepherdRunner,
+    approved_checks, kept_earlier_note, ledger_after, open_steps, persist, plan_from_steps,
+    plan_source, return_turn, run_members, MemberHost, Roles, ShepherdRunner,
 };
 use newt_core::agentic::{PlanRun, Presence, StepLedger};
 use newt_core::plan::{Plan, SubtaskStatus};
@@ -58,6 +58,9 @@ pub(crate) struct ShepherdEnd {
     /// The last commit this run's members landed, or the commit it started
     /// from when they landed nothing more. See [`Stopped::tip`].
     pub tip: Option<String>,
+    /// The worktree and branch to publish from, when the run landed every
+    /// step and the host made one: the session's task worktree.
+    pub task_worktree: Option<(PathBuf, String)>,
 }
 
 /// Everything a run needs from the session.
@@ -80,6 +83,8 @@ pub(crate) struct ShepherdDeps<'a> {
     pub retain: Option<KeepLog<'a>>,
     /// See [`ShepherdStart::base`].
     pub base: Option<String>,
+    /// Make the worktree for what the run landed (`[tui] shepherd_worktree`).
+    pub task_worktree: bool,
 }
 
 /// Keeps a finished member's log for later inspection and returns the words
@@ -98,6 +103,7 @@ pub(crate) async fn drive(
     let steps = open_steps(&before);
     let mut plan = plan_from_steps(None, &steps);
     deps.roster.reset();
+    let host = Arc::clone(&deps.host);
     let base = deps
         .base
         .clone()
@@ -157,10 +163,70 @@ pub(crate) async fn drive(
         .filter(|step| step.status == SubtaskStatus::Done)
         .find_map(|step| step.artifact_ref.as_ref()?.commit.clone())
         .or(deps.base);
+    let mut consult = return_turn(&plan, &run);
+    // What landed gets a worktree: on the run's branch when every step
+    // landed (to publish from), detached at the tip when the run stopped (to
+    // read: this checkout does not hold it). A replacement is the host's.
+    let made = match (landed_branch(&run), consult.is_some(), &tip) {
+        _ if !deps.task_worktree => None,
+        (Some(branch), false, _) => Some(
+            host.task_worktree(branch, Some(branch))
+                .map(|(path, kept)| (path, Some(branch.to_string()), kept)),
+        ),
+        (_, true, Some(tip)) => Some(
+            host.task_worktree(tip, None)
+                .map(|(path, kept)| (path, None, kept)),
+        ),
+        _ => None,
+    };
+    if let (Some(text), Some(made)) = (consult.as_mut(), &made) {
+        text.push_str(&match made {
+            Ok((path, _, kept)) => format!(
+                "\n\nWhat landed so far is checked out at {path}. Read it there: this checkout \
+                 does not hold it. It is not a place to publish from yet.{}",
+                kept_sentence(kept.as_deref())
+            ),
+            Err(why) => format!(
+                "\n\nNo worktree could be made for what landed ({why}); this checkout does not \
+                 hold it."
+            ),
+        });
+    }
+    let task_worktree = match &made {
+        Some(Ok((path, Some(branch), _))) => Some((PathBuf::from(path), branch.clone())),
+        _ => None,
+    };
     ShepherdEnd {
-        consult: return_turn(&plan, &run),
-        notice: notice(&plan, &run, base.is_some()),
+        consult,
+        notice: notice(&plan, &run, base.is_some(), made.as_ref()),
         tip,
+        task_worktree,
+    }
+}
+
+/// What the host did when asked for a worktree: `(path, branch to publish
+/// from, earlier worktree kept)`, or why none was made.
+type Made = Result<(String, Option<String>, Option<String>), String>;
+
+/// ` The earlier worktree at <path> was kept ...`, or nothing.
+fn kept_sentence(kept: Option<&str>) -> String {
+    kept.map_or_else(String::new, |path| {
+        let note = kept_earlier_note(path);
+        let mut chars = note.chars();
+        let first = chars.next().map(|c| c.to_ascii_uppercase());
+        format!(
+            " {}{}.",
+            first.into_iter().collect::<String>(),
+            chars.as_str()
+        )
+    })
+}
+
+/// The branch a run that landed every step left its result on.
+fn landed_branch(run: &PlanRun) -> Option<&str> {
+    match (&run.failed, &run.consolidated) {
+        (None, Some(all)) => all.split('`').nth(1),
+        _ => None,
     }
 }
 
@@ -178,7 +244,9 @@ pub(crate) fn resubmitted_while_consulting(
 }
 
 /// `continued`: the run started from what an earlier, stopped one landed.
-fn notice(plan: &Plan, run: &PlanRun, continued: bool) -> String {
+/// `made`: what the host did when asked for a worktree; `None` when it was
+/// not asked.
+fn notice(plan: &Plan, run: &PlanRun, continued: bool, made: Option<&Made>) -> String {
     // Counted from the steps themselves: a run whose last act failed after
     // every step landed still landed every step.
     let landed = plan
@@ -194,20 +262,39 @@ fn notice(plan: &Plan, run: &PlanRun, continued: bool) -> String {
     match (&run.failed, &run.consolidated) {
         // Where the work is, and that it is not where the operator is
         // looking: a run lands on a branch and never switches the checkout.
-        (None, Some(all)) => match all.split('`').nth(1) {
-            Some(branch) => format!(
-                "shepherd: {landed} step(s) landed{before} on `{branch}`. This checkout is \
-                 unchanged and still shows the tree from before the run; `git switch {branch}` \
-                 takes the result."
+        (None, Some(all)) => match (landed_branch(run), made) {
+            (Some(branch), Some(Ok((path, _, kept)))) => format!(
+                "shepherd: {landed} step(s) landed{before} on `{branch}`, checked out at {path}. \
+                 Work there: push the branch, open one pull request, read its checks, and merge \
+                 when they pass.{}",
+                kept_sentence(kept.as_deref())
             ),
-            None => format!("shepherd: {landed} step(s) landed. {all}"),
+            (Some(branch), made) => format!(
+                "shepherd: {landed} step(s) landed{before} on `{branch}`. {}This checkout is \
+                 unchanged and still shows the tree from before the run; `git switch {branch}` \
+                 takes the result.",
+                match made {
+                    Some(Err(why)) => format!("No worktree was made for it: {why}. "),
+                    _ => String::new(),
+                }
+            ),
+            (None, _) => format!("shepherd: {landed} step(s) landed. {all}"),
         },
         (None, None) => format!("shepherd: {landed} step(s) landed."),
         (Some(_), _) => format!(
-            "shepherd: stopped at {} after {landed} step(s) landed; handing it to the planner.",
+            "shepherd: stopped at {} after {landed} step(s) landed; handing it to the planner.{}",
             run.dispatched
                 .last()
-                .map_or("the first step", String::as_str)
+                .map_or("the first step", String::as_str),
+            match made {
+                Some(Ok((path, _, kept))) => format!(
+                    " What landed is checked out at {path}, to read; it is not a place to \
+                     publish from yet.{}",
+                    kept_sentence(kept.as_deref())
+                ),
+                Some(Err(why)) => format!(" No worktree was made for what landed: {why}."),
+                None => String::new(),
+            }
         ),
     }
 }

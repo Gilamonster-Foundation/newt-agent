@@ -64,6 +64,8 @@ pub struct WorktreeHost {
     deadline: Duration,
     default_check: Option<String>,
     open: Mutex<HashMap<String, WorktreeWorkspace>>,
+    /// The session's worktree for what a run landed, while it exists.
+    task: Mutex<Option<PathBuf>>,
 }
 
 impl WorktreeHost {
@@ -88,6 +90,7 @@ impl WorktreeHost {
             deadline: DEFAULT_DEADLINE,
             default_check: None,
             open: Mutex::default(),
+            task: Mutex::default(),
         })
     }
 
@@ -711,6 +714,42 @@ impl MemberHost for WorktreeHost {
         .map_err(|error| error.to_string())
     }
 
+    fn task_worktree(
+        &self,
+        rev: &str,
+        branch: Option<&str>,
+    ) -> Result<(String, Option<String>), String> {
+        let mut task = self.task.lock().unwrap_or_else(PoisonError::into_inner);
+        // One at a time, unless the earlier one holds work: it is where the
+        // session works after a run, so it is removed only if git agrees
+        // (no `--force`) and is otherwise left where it is.
+        let kept = task.take().and_then(|earlier| {
+            let _ = crate::crew::git(&self.dir, &["worktree", "prune"]);
+            let removed = !earlier.exists()
+                || crate::crew::git(
+                    &self.dir,
+                    &["worktree", "remove", &earlier.to_string_lossy()],
+                )
+                .is_ok();
+            (!removed).then(|| earlier.to_string_lossy().into_owned())
+        });
+        let made = WorktreeWorkspace::create_kept(&self.dir, &worktree_id(), rev, branch);
+        let path = match (made, &kept) {
+            (Ok(path), _) => path,
+            (Err(error), Some(earlier)) => {
+                // Keep tracking the one that is still there.
+                *task = Some(PathBuf::from(earlier));
+                return Err(format!(
+                    "{error}; {}",
+                    newt_core::agentic::shepherd::kept_earlier_note(earlier)
+                ));
+            }
+            (Err(error), None) => return Err(error.to_string()),
+        };
+        *task = Some(path.clone());
+        Ok((path.to_string_lossy().into_owned(), kept))
+    }
+
     fn close(&self, workspace: &str, keep: bool) {
         if let Some(workspace) = self.workspaces().remove(workspace) {
             if keep {
@@ -1138,5 +1177,49 @@ mod tests {
         assert_eq!(message.matches("Co-authored-by: model-a ").count(), 1);
         assert_eq!(message.matches("Co-authored-by: model-b ").count(), 1);
         assert_eq!(landing_message("subject", &[], &identity), "subject");
+    }
+
+    /// #3370, review: the earlier task worktree is where the session works
+    /// after a run, so a later run removes it only when git agrees. Real
+    /// repository, as the other `crew` git behaviour is tested.
+    #[test]
+    fn a_later_run_replaces_a_clean_worktree_but_keeps_one_with_changes() {
+        let repo = tempfile::tempdir().unwrap();
+        let dir = repo.path().canonicalize().unwrap();
+        for args in [
+            vec!["init", "-q"],
+            vec!["config", "user.email", "t@t"],
+            vec!["config", "user.name", "t"],
+            vec!["config", "core.autocrlf", "false"],
+        ] {
+            crate::crew::git(&dir, &args).unwrap();
+        }
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        crate::crew::git(&dir, &["add", "-A"]).unwrap();
+        crate::crew::git(&dir, &["commit", "-qm", "init"]).unwrap();
+        let host = WorktreeHost {
+            dir: dir.clone(),
+            newt: PathBuf::new(),
+            config: None,
+            deadline: DEFAULT_DEADLINE,
+            default_check: None,
+            open: Mutex::default(),
+            task: Mutex::default(),
+        };
+
+        let (first, kept) = host.task_worktree("HEAD", None).unwrap();
+        assert_eq!(kept, None);
+        // Clean: replaced, and gone.
+        let (second, kept) = host.task_worktree("HEAD", None).unwrap();
+        assert_eq!(kept, None);
+        assert!(!Path::new(&first).exists(), "a clean one is removed");
+
+        // Work in it: the next run leaves it where it is and says so.
+        std::fs::write(Path::new(&second).join("fix.txt"), "uncommitted\n").unwrap();
+        let (third, kept) = host.task_worktree("HEAD", None).unwrap();
+        assert_eq!(kept.as_deref(), Some(second.as_str()));
+        assert!(Path::new(&second).join("fix.txt").is_file());
+        assert!(Path::new(&third).is_dir());
+        assert_ne!(second, third);
     }
 }
