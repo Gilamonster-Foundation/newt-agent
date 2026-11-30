@@ -1827,7 +1827,9 @@ fn coder_brief(step: &Step<'_>, commands: &[String], carry: Option<&str>) -> Str
     if let Some(reasons) = carry.filter(|r| !r.trim().is_empty()) {
         brief.push_str(&format!(
             "\nThe previous attempt was not accepted. Its changes are still in this \
-             worktree; fix them and do not start over.\n{}\n",
+             worktree; fix them. If it removed or broke far more than the step asked \
+             for, put a file back with `git checkout HEAD -- <file>` (HEAD is the \
+             step's base) and redo the step in it.\n{}\n",
             clip(reasons.trim(), CARRY_CAP)
         ));
     }
