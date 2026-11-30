@@ -1,5 +1,3 @@
-use super::*;
-
 pub(super) fn ollama_non_content_fields(json: &serde_json::Value) -> Vec<&'static str> {
     let message = &json["message"];
     ["reasoning", "reasoning_content", "thinking"]
