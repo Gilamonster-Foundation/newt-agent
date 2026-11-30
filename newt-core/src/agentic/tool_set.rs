@@ -99,7 +99,7 @@ mod member_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agentic::tools::tool_allowed;
+    use crate::agentic::tools::{tool_allowed, SHOWN_THOUGH_REFUSED_IN_PLAN};
     use crate::agentic::{estimate_value_tokens, NoMcp};
 
     /// Every optional tool on, so the catalog is the richest one a session
@@ -166,15 +166,46 @@ mod tests {
             for name in &everything {
                 assert_eq!(
                     catalog.contains(name),
-                    tool_allowed(PromptDisposition::Plan, name),
+                    tool_allowed(PromptDisposition::Plan, name)
+                        || SHOWN_THOUGH_REFUSED_IN_PLAN.contains(&name.as_str()),
                     "{turn:?}: `{name}` in the plan-phase catalog must match the predicate"
                 );
             }
             for name in &catalog {
-                assert!(tool_allowed(PromptDisposition::Plan, name), "{name}");
+                assert!(
+                    tool_allowed(PromptDisposition::Plan, name)
+                        || SHOWN_THOUGH_REFUSED_IN_PLAN.contains(&name.as_str()),
+                    "{name}"
+                );
             }
             assert!(catalog.iter().any(|n| n == "update_plan"));
         }
+    }
+
+    /// #3384: the planner's first instinct is the shell. Shown, its call is
+    /// refused with a readable sentence that steers it; hidden, a 35B planner
+    /// looped 55 rounds. So `run_command` is on the plan catalog, and it is
+    /// the only tool the Plan predicate refuses that is.
+    #[test]
+    fn plan_catalog_shows_the_shell_and_no_other_refused_tool() {
+        let catalog = names(&derive(PromptDisposition::Act, true));
+        assert!(catalog.iter().any(|n| n == "run_command"), "{catalog:?}");
+        let everything = names(&derive(PromptDisposition::Act, false));
+        let shown_though_refused: Vec<&String> = everything
+            .iter()
+            .filter(|n| catalog.contains(n) && !tool_allowed(PromptDisposition::Plan, n))
+            .collect();
+        assert_eq!(shown_though_refused, ["run_command"]);
+    }
+
+    /// The one shown-though-refused entry is data, and it cannot grow by
+    /// accident: adding a second tool means editing this assertion and giving
+    /// the reason.
+    #[test]
+    fn the_shown_though_refused_list_is_exactly_the_shell() {
+        // `run_command`: the model's first instinct for inspecting a repo.
+        // Hidden, it never saw a refusal and looped to the round cap.
+        assert_eq!(SHOWN_THOUGH_REFUSED_IN_PLAN, ["run_command"]);
     }
 
     /// An Ask turn stays Ask under an active plan phase: the dispatcher's own

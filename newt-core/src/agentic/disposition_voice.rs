@@ -110,7 +110,7 @@ impl Default for DispositionVoices {
                 DispositionVoice {
                     disposition: PromptDisposition::Plan,
                     card_action: "harness_action: read evidence and maintain the harness plan ledger only; do not mutate the workspace, execute commands, or request capability grants. The operator is asked to approve a plan when you submit it with update_plan; if it is declined or they want to talk it through, call update_plan again with the revised plan to be asked again".to_string(),
-                    denied_guidance: "Reads, the harness-owned update_plan ledger, and exit from a model-entered plan phase are available here. Editing files and running commands are not done from here: record the steps with update_plan and the operator is asked to approve them.".to_string(),
+                    denied_guidance: "Reads, the harness-owned update_plan ledger, and exit from a model-entered plan phase are available here. Editing files and running commands are not done from here. Inspect with find (sort by lines), grep, read_file and read-only git, then record the steps with update_plan and the operator is asked to approve them.".to_string(),
                 },
             ],
             // Short, concrete, imperative. This is read by a 9b local model,
@@ -210,6 +210,25 @@ impl DispositionVoices {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #3384: the shell is shown to a planner and refused when called. The
+    /// refusal is the steer, so it names what does work there: the read tools
+    /// and `update_plan`.
+    #[test]
+    fn the_plan_refusal_of_the_shell_names_the_read_tools_and_update_plan() {
+        let block =
+            DispositionVoices::default().denied_block(PromptDisposition::Plan, "run_command");
+        for word in [
+            "`run_command`",
+            "find",
+            "grep",
+            "read_file",
+            "git",
+            "update_plan",
+        ] {
+            assert!(block.contains(word), "missing {word}: {block}");
+        }
+    }
 
     const EVERY_DISPOSITION: [PromptDisposition; 5] = [
         PromptDisposition::Ask,
