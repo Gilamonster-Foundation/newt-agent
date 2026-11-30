@@ -1378,6 +1378,18 @@ fn the_bundled_roles_parse_and_each_is_clamped_in_its_own_file() {
         "{}",
         roles.coder.prompt
     );
+    // #3370: how to wire a moved Rust item is the coder's to know, whatever
+    // the planner wrote. With these four rules in the step text a 35B coder
+    // landed both steps of a plan first try with no line lost; without them
+    // it failed on imports, re-exports and visibility, and lost doc comments.
+    for rule in [
+        "every comment line above it",
+        "`mod name;` and `use name::*;`",
+        "`pub(super)`",
+        "`use super::*;`\n  only if it uses a name from the parent",
+    ] {
+        assert!(roles.coder.prompt.contains(rule), "missing {rule:?}");
+    }
     // Neither shipped role holds network, whatever the session holds: a
     // member works unattended, with no gate to ask at. It is each role
     // file's own line, so an operator who wants otherwise writes their own.
