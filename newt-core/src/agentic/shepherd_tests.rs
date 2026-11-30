@@ -45,6 +45,8 @@ struct FakeHost {
     stop_all_at_change: Option<usize>,
     default_check: Option<String>,
     closing: String,
+    /// Where lines stand in the tree, as a search of it finds them.
+    found: Vec<(String, usize, String)>,
     state: Mutex<FakeState>,
 }
 
@@ -98,6 +100,7 @@ impl FakeHost {
             stop_all_at_change: None,
             default_check: None,
             closing: "done".to_string(),
+            found: Vec::new(),
             state: Mutex::default(),
         }
     }
@@ -273,6 +276,18 @@ impl MemberHost for FakeHost {
             diff,
         })
     }
+    fn find(
+        &self,
+        _workspace: &str,
+        _tree: &str,
+        lines: &[String],
+    ) -> Vec<(String, usize, String)> {
+        self.found
+            .iter()
+            .filter(|(_, _, text)| lines.iter().any(|line| line == text.trim()))
+            .cloned()
+            .collect()
+    }
     fn land(
         &self,
         workspace: &str,
@@ -409,6 +424,99 @@ async fn a_failed_acceptance_command_never_marks_the_step_done() {
     let state = host.state.lock().unwrap();
     assert!(state.seats[1].2.contains("cannot find function"));
     assert_eq!(state.kept, [("wt1@HEAD".to_string(), true)]);
+}
+
+/// What a coder copies in the copy tests: a function as `mod.rs` holds it.
+const COPIED: [&str; 6] = [
+    "/// Commit the narration of one tool round.",
+    "pub(super) fn commit_tool_round_narration(text: &str) {",
+    "let trimmed = text.trim_end_matches('\\n');",
+    "if trimmed.is_empty() || trimmed.len() > LIMIT {",
+    "let line = format!(\"{MARKER} {trimmed}\");",
+    "commit_line(&line, Role::Narration);",
+];
+
+/// A host whose coder writes [`COPIED`] into a new file while `mod.rs`
+/// still holds it.
+fn copying_host(roster: &Arc<Roster>) -> FakeHost {
+    let mut host = FakeHost::new(roster);
+    let written: String = COPIED.iter().map(|line| format!("+{line}\n")).collect();
+    host.coder = vec![Coder::Writes(Box::leak(written.into_boxed_str()))];
+    host.found = COPIED
+        .iter()
+        .enumerate()
+        .map(|(i, line)| {
+            (
+                "src/agentic/mod.rs".to_string(),
+                14_520 + i,
+                format!("    {line}"),
+            )
+        })
+        .collect();
+    host
+}
+
+/// #3370, live: coders asked to move code wrote it into a new file and left
+/// it where it was. The step's command passed, because a new file nothing
+/// declares is never built, and its reviewer approved. The harness reads the
+/// copy from the change, sends it back before any command runs, and tells
+/// the next coder where the code still stands.
+#[tokio::test]
+async fn a_move_that_copies_is_sent_back_before_its_commands_run() {
+    let roster = roster();
+    let (runner, host) = runner(copying_host(&roster), &roster);
+    let mut plan = plan_from_steps(None, &steps(1, Some("cargo check")));
+
+    let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+
+    assert!(!run.complete);
+    let consult = run
+        .failed
+        .expect("the planner is consulted at the retry limit");
+    assert!(consult.contains("copied, not moved"), "{consult}");
+    assert_eq!(
+        host.roles_seen(),
+        ["coder", "coder", "coder"],
+        "no reviewer"
+    );
+    let state = host.state.lock().unwrap();
+    assert!(
+        !state.calls.iter().any(|call| call.starts_with("check ")),
+        "no command ran: {:?}",
+        state.calls
+    );
+    let second = &state.seats[1].2;
+    assert!(second.contains("copied, not moved"), "{second}");
+    assert!(
+        second.contains("still in `src/agentic/mod.rs` (lines 14520–14525)"),
+        "{second}"
+    );
+    assert!(state.landed.is_empty());
+}
+
+/// A step that does not say it moves code is judged as before; its reviewer
+/// is shown what the change copied.
+#[tokio::test]
+async fn a_copy_in_a_step_that_moves_nothing_is_shown_to_its_reviewer() {
+    let roster = roster();
+    let (runner, host) = runner(copying_host(&roster), &roster);
+    let step = StepSpec {
+        description: "Add a narration helper".to_string(),
+        verify: Some("cargo check".to_string()),
+    };
+    let mut plan = plan_from_steps(None, &[step]);
+
+    let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+
+    assert!(run.complete, "{run:?}");
+    assert_eq!(host.roles_seen(), ["coder", "reviewer"]);
+    let state = host.state.lock().unwrap();
+    let review = &state.seats[1].2;
+    assert!(
+        review.contains("still stands, unchanged, elsewhere")
+            && review.contains("`src/agentic/mod.rs` (lines 14520–14525)"),
+        "{review}"
+    );
 }
 
 #[tokio::test]

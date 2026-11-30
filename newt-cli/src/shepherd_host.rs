@@ -661,6 +661,12 @@ impl MemberHost for WorktreeHost {
         Ok(Change { tree, diff })
     }
 
+    fn find(&self, workspace: &str, tree: &str, lines: &[String]) -> Vec<(String, usize, String)> {
+        self.workspaces()
+            .get(workspace)
+            .map_or_else(Vec::new, |workspace| workspace.find_lines(tree, lines))
+    }
+
     fn land(
         &self,
         workspace: &str,

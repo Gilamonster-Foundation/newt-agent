@@ -37,6 +37,8 @@ use crate::{Caveats, Scope, TurnEndReason};
 use newt_policy::preset::ScopeSpec;
 use newt_policy::CaveatsExt;
 
+mod copied;
+
 /// Schema tag of a [`Trial`].
 pub const TRIAL_SCHEMA_V1: &str = "newt.shepherd-trial/v1";
 /// Coder attempts per step before the step goes back to `main`.
@@ -659,6 +661,19 @@ pub trait MemberHost: Send + Sync {
     /// # Errors
     /// When the workspace could not be read. A round then judges nothing.
     fn change(&self, workspace: &str) -> Result<Change, String>;
+    /// Where each of `lines` stands in `tree`, a [`Change::tree`] of this
+    /// workspace, as `(path, line number, the line as it stands)`: a line
+    /// that holds one of them, whatever its indentation. It is how a round
+    /// tells code a change copied from code it moved. A host that cannot
+    /// search finds nothing, and copies then go unseen.
+    fn find(
+        &self,
+        _workspace: &str,
+        _tree: &str,
+        _lines: &[String],
+    ) -> Vec<(String, usize, String)> {
+        Vec::new()
+    }
     /// Commit `tree`, a [`Change::tree`] of this workspace, to a branch.
     /// Returns `(branch, commit)`.
     fn land(
@@ -1422,6 +1437,20 @@ impl ShepherdRunner {
         if let Some(verdict) = turned_down(&change) {
             return (change, verdict);
         }
+        // Code the change adds that still stands where it was. A step that
+        // moves code is sent back for it before any command runs: commands
+        // build only what is declared, and a new file nothing declares
+        // passed them, live, as a reviewer passed the copy. A step that does
+        // not say it moves code shows it to the reviewer instead.
+        let searched = copied::searched(&change.diff);
+        let copies = if searched.is_empty() {
+            Vec::new()
+        } else {
+            copied::copies(&change.diff, &host.find(workspace, &change.tree, &searched))
+        };
+        if !copies.is_empty() && copied::moves_code(step.task) {
+            return (change, again(copied::reason(&copies)));
+        }
         let unchanged = || host.change(workspace).is_ok_and(|now| now == change);
         let (mut failed, mut unjudged) = (None, None);
         for command in on.commands {
@@ -1479,7 +1508,7 @@ impl ShepherdRunner {
                 ),
             );
         }
-        let brief = reviewer_brief(step, checks, &change.diff);
+        let brief = reviewer_brief(step, checks, &change.diff, &copies);
         let caveats = seat_caveats(on.session, &self.roles.reviewer, true);
         let (reviewer, stopped_reviewer) = self
             .seat(
@@ -1805,7 +1834,12 @@ fn coder_brief(step: &Step<'_>, commands: &[String], carry: Option<&str>) -> Str
     brief
 }
 
-fn reviewer_brief(step: &Step<'_>, checks: &[Check], diff: &str) -> String {
+fn reviewer_brief(
+    step: &Step<'_>,
+    checks: &[Check],
+    diff: &str,
+    copies: &[copied::Copied],
+) -> String {
     let (files, added, removed) = diff_stat(diff);
     let mut brief = format!("Step: {}\n\n", step.task.trim());
     match checks {
@@ -1827,6 +1861,9 @@ fn reviewer_brief(step: &Step<'_>, checks: &[Check], diff: &str) -> String {
             ""
         }
     ));
+    if !copies.is_empty() {
+        brief.push_str(&copied::evidence(copies));
+    }
     brief
 }
 
