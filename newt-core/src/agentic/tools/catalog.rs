@@ -482,6 +482,21 @@ pub fn tool_allowed(disposition: PromptDisposition, name: &str) -> bool {
     }
 }
 
+/// The disposition a call or a catalog is judged under: an active
+/// model-entered plan phase makes every non-Ask turn a Plan turn. The
+/// dispatcher's refusal and the advertised catalog both go through here, so a
+/// tool is shown exactly when it would be allowed.
+pub fn effective_disposition(
+    disposition: PromptDisposition,
+    plan_phase_active: bool,
+) -> PromptDisposition {
+    if plan_phase_active && disposition != PromptDisposition::Ask {
+        PromptDisposition::Plan
+    } else {
+        disposition
+    }
+}
+
 pub(super) fn is_mcp_tool_name(name: &str) -> bool {
     name.split_once("__")
         .is_some_and(|(server, tool)| !server.is_empty() && !tool.is_empty())

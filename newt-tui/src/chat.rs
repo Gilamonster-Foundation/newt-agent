@@ -958,6 +958,16 @@ fn attribute_carried_plan_clamp(
     }
 }
 
+/// #3384: a planner whose approved plan members will carry out (or be offered)
+/// is told so on its card. Both seats must be able to start, the same test the
+/// approval question applies before it offers members.
+fn announce_plan_handoff(intake: &mut newt_core::agentic::PromptIntake, cfg: &newt_core::Config) {
+    intake.announce_plan_handoff(
+        newt_core::config::shepherd_setting(cfg).hands_plans_to_members()
+            && newt_core::agentic::shepherd::Roles::seated(cfg).is_ok(),
+    );
+}
+
 /// What a clarification-reply classifier read a non-explicit reply as
 /// selecting — offered, never applied. See [`classify_clarification_reply`].
 struct ClassifiedProposal {
@@ -5908,6 +5918,7 @@ fn session_body(
                                         active_operating_mode,
                                         plan_active,
                                     );
+                                    announce_plan_handoff(&mut intake, &cfg);
                                     let disposition = intake.disposition();
                                     let turn_components = cfg.prompt_components().unwrap_or_default();
                                     let ws_state =
@@ -8601,6 +8612,7 @@ fn session_body(
                         active_operating_mode,
                         conversation_mode_states.plan.is_active(),
                     );
+                    announce_plan_handoff(&mut prompt_intake, &cfg);
                     // Plan-before-act: the implementing turn an approval
                     // seeded carries the operator's decision, so the
                     // executor must not ask about the same plan again when

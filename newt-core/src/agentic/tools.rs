@@ -122,8 +122,8 @@ use catalog::{
     run_command_redirect, unknown_tool_message,
 };
 pub use catalog::{
-    filter_advertised_tools, filter_tools_for_disposition, persona_tool_allowed, tool_allowed,
-    tool_definitions,
+    effective_disposition, filter_advertised_tools, filter_tools_for_disposition,
+    persona_tool_allowed, tool_allowed, tool_definitions,
 };
 #[cfg(test)]
 use catalog::{
@@ -4017,13 +4017,10 @@ async fn execute_authorized_tool(
     // tool call in the same inference round. The outer TUI also resolves it
     // into Plan caveats on the next turn; this local clamp closes the
     // enter-then-write gap before that boundary is rebuilt.
-    let disposition = if plan_mode_control.is_some_and(super::PlanModeControl::is_plan_mode)
-        && disposition != PromptDisposition::Ask
-    {
-        PromptDisposition::Plan
-    } else {
-        disposition
-    };
+    let disposition = effective_disposition(
+        disposition,
+        plan_mode_control.is_some_and(super::PlanModeControl::is_plan_mode),
+    );
 
     let (raw_name, raw_args) = (name, args);
 

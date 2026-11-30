@@ -66,6 +66,13 @@ impl ShepherdSetting {
         }
     }
 
+    /// Will members carry out an approved plan of several steps, or offer to?
+    /// What the planner is told about who does the work (#3384).
+    #[must_use]
+    pub fn hands_plans_to_members(self) -> bool {
+        self.continuing() != AtApproval::Implement
+    }
+
     /// What approving the rest of a plan does once members have landed part
     /// of it: the same as for a plan of many steps, however few are left.
     /// The checkout does not hold what they landed, so one last step carried
