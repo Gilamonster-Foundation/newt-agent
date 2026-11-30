@@ -150,10 +150,9 @@ enum ModelInputOrigin {
     /// existing db, exactly the constraint `WebInjected` records below.
     HarnessPlanApproval {
         parent: Box<newt_core::TurnPromptContext>,
-        /// #3370: this turn hands the planner the outcome of a shepherd run.
-        /// It is the same provenance class as the approval seed, but it is
-        /// not an implementing turn: the planner stays read-only.
-        shepherd_return: bool,
+        /// #3370: which harness-authored turn this is. All share one
+        /// provenance class; only `Implement` carries an approval.
+        turn: HarnessPlanTurn,
     },
     /// A prompt injected from an ATTACH surface (newt-web, A3/W6): the operator
     /// typed it into a web/phone tab attached to this running session. Like
@@ -406,6 +405,19 @@ fn context_gauge_budget(
 #[path = "chat_tests/context_window_handoff.rs"]
 mod context_window_handoff_tests;
 
+/// #3370: the harness-authored turns that share `HarnessPlanApproval`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HarnessPlanTurn {
+    /// The implementing turn an approval seeded: the operator's decision
+    /// about its plan is already made.
+    Implement,
+    /// A stopped run's hand-back to the planner, who stays read-only.
+    PlannerReturn,
+    /// A finished run's hand-back to the main session: an ordinary acting
+    /// turn. The operator approved the plan that ran, not the next one.
+    RunFinished,
+}
+
 #[derive(Debug, Clone)]
 struct PendingRetry {
     text: String,
@@ -427,6 +439,9 @@ enum PlanTurnKind {
     /// #3370: members carried out the approved plan; this harness-authored
     /// turn hands the planner the bounded outcome. Read-only for the planner.
     ShepherdReturn,
+    /// #3370: every step landed; the main session is handed one acting turn
+    /// to do what the operator's request asked for after the steps.
+    ShepherdFinished,
 }
 
 /// #2424: a turn the plan-mode approval hook queued to run next instead of
@@ -725,6 +740,37 @@ fn run_plan_approval_with(
     effects
 }
 
+/// #3370: a run that landed every step ends. What approval owed is paid (the
+/// clamp lifts) and the main session is handed `then` as an ordinary acting
+/// turn that is neither a plan turn nor the approval's implementing one. Nothing
+/// is queued when the run left no branch to speak of.
+fn finish_run(
+    states: &ConversationModeStates,
+    then: Option<String>,
+    parent: Box<newt_core::TurnPromptContext>,
+) -> Option<PendingPlanTurn> {
+    use newt_core::agentic::PlanModeControl as _;
+    states.set_stopped_run(None);
+    let _ = states.plan.set_plan_mode(false);
+    then.map(|text| PendingPlanTurn {
+        text,
+        parent,
+        kind: PlanTurnKind::ShepherdFinished,
+    })
+}
+
+/// Plan-before-act: is this turn the implementing turn an approval seeded?
+/// Only that one carries the operator's decision about its plan.
+fn implements_approved_plan(origin: &ModelInputOrigin) -> bool {
+    matches!(
+        origin,
+        ModelInputOrigin::HarnessPlanApproval {
+            turn: HarnessPlanTurn::Implement,
+            ..
+        }
+    )
+}
+
 impl PendingPlanTurn {
     /// The loop-head consumption: the queued text becomes this turn's input
     /// under the origin its kind dictates — operator-authored discussion as
@@ -734,12 +780,16 @@ impl PendingPlanTurn {
             PlanTurnKind::Feedback => ModelInputOrigin::OperatorContinuation {
                 parent: self.parent,
             },
-            PlanTurnKind::Approval | PlanTurnKind::ShepherdReturn => {
-                ModelInputOrigin::HarnessPlanApproval {
-                    parent: self.parent,
-                    shepherd_return: self.kind == PlanTurnKind::ShepherdReturn,
-                }
-            }
+            PlanTurnKind::Approval
+            | PlanTurnKind::ShepherdReturn
+            | PlanTurnKind::ShepherdFinished => ModelInputOrigin::HarnessPlanApproval {
+                parent: self.parent,
+                turn: match self.kind {
+                    PlanTurnKind::ShepherdReturn => HarnessPlanTurn::PlannerReturn,
+                    PlanTurnKind::ShepherdFinished => HarnessPlanTurn::RunFinished,
+                    _ => HarnessPlanTurn::Implement,
+                },
+            },
         };
         (ReadOutcome::Line(self.text), origin)
     }
@@ -897,7 +947,7 @@ fn intake_for_accepted_prompt(
         // implementing one: Plan disposition, whatever the text resembles.
         (
             ModelInputOrigin::HarnessPlanApproval {
-                shepherd_return: true,
+                turn: HarnessPlanTurn::PlannerReturn,
                 ..
             },
             _,
@@ -3845,9 +3895,10 @@ fn session_body(
                 // approval owed is paid now: the clamp lifts, and `/mode
                 // plan` gives way to dev.
                 None => {
-                    use newt_core::agentic::PlanModeControl as _;
-                    conversation_mode_states.set_stopped_run(None);
-                    let _ = conversation_mode_states.plan.set_plan_mode(false);
+                    // The main session is then handed one acting turn, so the
+                    // rest of the operator's request is not left waiting.
+                    pending_plan_turn =
+                        finish_run(&conversation_mode_states, end.then, start.parent);
                     if start.entry == newt_core::agentic::PlanEntry::OperatorSelected {
                         newt_core::operating_mode::set_session_operating_mode(OperatingMode::Dev);
                         active_operating_mode = OperatingMode::Dev;
@@ -8626,13 +8677,7 @@ fn session_body(
                     // clears the flag.
                     conversation_mode_states
                         .plan
-                        .set_implementing_approved(matches!(
-                            model_input_origin,
-                            ModelInputOrigin::HarnessPlanApproval {
-                                shepherd_return: false,
-                                ..
-                            }
-                        ));
+                        .set_implementing_approved(implements_approved_plan(&model_input_origin));
 
                     // #1749: the deterministic detector says a decision MIGHT
                     // exist; one bounded, tool-less side call says whether the

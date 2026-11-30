@@ -590,11 +590,13 @@ async fn a_finished_run_leaves_a_worktree_on_its_branch_to_publish_from() {
     );
     assert!(end.notice.contains("`shepherd/all`"), "{}", end.notice);
     assert!(
-        end.notice
-            .contains("push the branch, open one pull request, read its checks, and merge"),
+        end.notice.contains(
+            "That worktree is the place to push the branch and open a pull request from."
+        ),
         "{}",
         end.notice
     );
+    assert!(!end.notice.contains("Work there"), "{}", end.notice);
     assert!(!end.notice.contains("git switch"), "{}", end.notice);
 }
 
@@ -785,4 +787,93 @@ async fn an_earlier_worktree_that_was_kept_is_named_in_the_notice() {
     let end = drive(deps, &Caveats::top(), &mut |_| {}).await;
     assert!(end.notice.contains(&wording), "{}", end.notice);
     assert!(end.consult.unwrap().contains(&wording));
+}
+
+/// #3370: a run that lands every step hands the main session exactly one
+/// turn, so the rest of the operator's request is not left waiting for a
+/// person to type. It states facts and one conditional, and never tells the
+/// model to publish: that comes from the operator's request.
+#[tokio::test(start_paused = true)]
+async fn a_finished_run_hands_the_main_session_one_conditional_turn() {
+    let roster = roster();
+    let ledger = ledger(&[
+        ("Extract a.rs", StepStatus::Active),
+        ("Extract b.rs", StepStatus::Todo),
+    ]);
+    let cancel = AtomicBool::new(false);
+    let host = new_host(None);
+
+    let end = drive(
+        on_host(&host, true, &roster, &ledger, &cancel),
+        &Caveats::top(),
+        &mut |_| {},
+    )
+    .await;
+
+    assert_eq!(end.consult, None, "the planner is still asked nothing");
+    let text = end.then.expect("one turn is pending for the main session");
+    assert!(text.starts_with(newt_core::agentic::PLAN_APPROVAL_PREFIX));
+    assert!(
+        text.contains("2 step(s) landed on `shepherd/all`"),
+        "{text}"
+    );
+    assert!(text.contains("/ws/.scratch/worktrees/task1"), "{text}");
+    assert!(
+        text.contains("asked for anything after these steps, do that now"),
+        "{text}"
+    );
+    assert!(text.contains("asked for nothing more"), "{text}");
+    assert!(text.contains("stop"), "{text}");
+    for word in ["push", "pull request", "merge"] {
+        assert!(
+            !text.to_lowercase().contains(word),
+            "the harness does not instruct `{word}`: {text}"
+        );
+    }
+}
+
+/// Without a task worktree the turn says this checkout does not hold the
+/// result, and names the branch that does.
+#[tokio::test(start_paused = true)]
+async fn a_finished_run_without_a_worktree_says_this_checkout_lacks_the_result() {
+    for (on, error) in [(false, None), (true, Some("disk full"))] {
+        let roster = roster();
+        let ledger = ledger(&[("Extract a.rs", StepStatus::Active)]);
+        let cancel = AtomicBool::new(false);
+        let host = new_host(error);
+
+        let end = drive(
+            on_host(&host, on, &roster, &ledger, &cancel),
+            &Caveats::top(),
+            &mut |_| {},
+        )
+        .await;
+
+        let text = end.then.expect("a turn");
+        assert!(
+            text.contains("1 step(s) landed on `shepherd/all`"),
+            "{text}"
+        );
+        assert!(text.contains("This checkout does not hold it"), "{text}");
+        assert!(!text.contains("checked out at"), "{text}");
+        assert!(text.contains("asked for nothing more"), "{text}");
+    }
+}
+
+/// A run that stopped hands the planner its turn and nothing else.
+#[tokio::test(start_paused = true)]
+async fn a_stopped_run_hands_back_to_the_planner_and_no_main_session_turn() {
+    let roster = roster();
+    let ledger = ledger(&[("Extract a.rs", StepStatus::Active)]);
+    let cancel = AtomicBool::new(true);
+
+    let end = drive(
+        deps(true, &roster, &ledger, &cancel),
+        &Caveats::top(),
+        &mut |_| {},
+    )
+    .await;
+
+    assert!(end.consult.is_some(), "the planner is handed a turn");
+    assert_eq!(end.then, None);
 }
