@@ -823,6 +823,34 @@ async fn a_trial_holds_no_credential_shaped_text_and_no_unbounded_reply() {
     assert!(!about_before.contains("hunter2"), "{about_before}");
 }
 
+/// #3370: a coder handed a damaged attempt may put a file back to the step's
+/// base (the worktree's HEAD, since a coder never commits) with the command a
+/// member can run, and redo the step. A first attempt is told none of this.
+#[tokio::test]
+async fn a_retry_may_restore_a_file_to_base_but_a_first_attempt_is_not_told() {
+    let roster = roster();
+    let mut host = FakeHost::new(&roster);
+    host.exits = vec![1];
+    let (runner, host) = runner(host, &roster);
+    let mut plan = plan_from_steps(None, &steps(1, Some("cargo check")));
+
+    run_plan(&mut plan, &Caveats::top(), &runner).await;
+
+    let seats = host.state.lock().unwrap().seats.clone();
+    assert!(
+        !seats[0].2.contains("git checkout HEAD -- <file>"),
+        "{}",
+        seats[0].2
+    );
+    assert!(!seats[0].2.contains("redo the step"), "{}", seats[0].2);
+    assert!(
+        seats[1].2.contains("git checkout HEAD -- <file>"),
+        "{}",
+        seats[1].2
+    );
+    assert!(seats[1].2.contains("fix them"), "{}", seats[1].2);
+}
+
 /// A failing command's verdict is at the end of its output, and the next
 /// coder is handed that end whole, whatever the command line's length.
 #[tokio::test]
@@ -1340,6 +1368,16 @@ fn approved_steps_lower_into_a_sequential_plan_at_session_authority() {
 fn the_bundled_roles_parse_and_each_is_clamped_in_its_own_file() {
     let roles = Roles::bundled();
     assert!(roles.coder.prompt.contains("Do not commit"));
+    // A step is not left for the harness to find its compile errors: the
+    // coder runs the acceptance commands itself before it stops (#3370).
+    assert!(
+        roles
+            .coder
+            .prompt
+            .contains("run each acceptance command from the brief"),
+        "{}",
+        roles.coder.prompt
+    );
     // Neither shipped role holds network, whatever the session holds: a
     // member works unattended, with no gate to ask at. It is each role
     // file's own line, so an operator who wants otherwise writes their own.
