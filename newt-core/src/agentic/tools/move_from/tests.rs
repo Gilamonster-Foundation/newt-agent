@@ -138,6 +138,8 @@ fn sibling_move_requires_existing_write_authority() {
 /// CI-only real-resource proof grounding the mocked AST/transaction/check seam:
 /// a tiny dependency-free library is checked before/after extraction, then an
 /// actual compiler error restores both files. No kernel skip counts as a pass.
+/// #3383: grounds the macro extraction/import assertions with a parent test
+/// module that still sees the moved helper through `use super::*` under --tests.
 /// Run the explicit --ignored command in docs/design/write-file-move-from.md.
 #[test]
 #[ignore = "CI-only: real confined cargo check; needs installed Rust and kernel build sandbox"]
@@ -153,7 +155,13 @@ fn real_move_from_fixture_compiles_and_failed_check_restores() {
     std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"move_fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[workspace]\n[lib]\npath = \"lib.rs\"\n").unwrap();
     let source = root.join("lib.rs");
     let child = root.join("helpers.rs");
-    let before = "const N: u8 = 7;\n/// Exact docs\n#[inline]\nfn helper() -> u8 { N }\npub fn result() -> u8 { helper() }\n";
+    let before = concat!(
+        "const N: u8 = 7;\n/// Exact docs\n#[inline]\n",
+        "fn helper() -> String { format!(\"{N}\") }\n",
+        "pub fn result() -> String { helper() }\n",
+        "#[cfg(test)] mod tests { use super::*;\n",
+        "#[test] fn parent_sees_helper() { assert_eq!(helper(), \"7\"); } }\n",
+    );
     std::fs::write(&source, before).unwrap();
     let files = DiskFiles::open(&root, &source, &child).unwrap();
     let moved = extract::extract(before, &["helper".into()], "helpers").unwrap();
@@ -219,6 +227,14 @@ fn real_move_from_fixture_compiles_and_failed_check_restores() {
 
     assert_eq!(std::fs::read_to_string(&source).unwrap(), moved.source);
     assert_eq!(std::fs::read_to_string(&child).unwrap(), moved.child);
+    let tests_request = build_tool_request(
+        &root,
+        &root,
+        "cargo",
+        ["check", "-p", "move_fixture", "--tests"],
+        &caveats.net,
+    );
+    check(&tests_request).expect("parent tests retain access to the moved helper");
     files
         .change(transaction::File::Source, Some(&moved.source), Some(before))
         .unwrap();
