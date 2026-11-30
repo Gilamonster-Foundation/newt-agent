@@ -94,6 +94,9 @@ pub fn exposed_tool_set(i: &ToolSetInputs<'_>) -> Value {
 }
 
 #[cfg(test)]
+mod member_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::agentic::tools::tool_allowed;

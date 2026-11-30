@@ -130,6 +130,9 @@ pub struct HeadlessArgs {
     /// `--member-caveats`: a caveat set this run's authority is met with
     /// (#3370). Meet-only: a member never holds more than its lane grants.
     pub member_caveats: Option<PathBuf>,
+    /// `--member-tools`: the tools this member's role lists (#3384). The model
+    /// is shown these and no others.
+    pub member_tools: Option<Vec<String>>,
     /// `--member`: this run is a shepherd member (#3370). It reports each tool
     /// call on stderr and ends its trace with one `member_end` record.
     pub member: bool,
@@ -699,6 +702,14 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
         let handed: Caveats = serde_json::from_str(&text)
             .with_context(|| format!("parsing --member-caveats {}", path.display()))?;
         dc.caveats = member_caveats(&dc.caveats, &handed, &resolve_headless_grant);
+    }
+    if args.member {
+        // #3384: a member is shown what its role lists, and no write tool
+        // when its authority denies every write.
+        dc.exposure = dc
+            .exposure
+            .clone()
+            .for_member(args.member_tools.as_deref(), &dc.caveats);
     }
     let launch = smart_launch(&args.launch, smart_enabled, args.hermetic_explicit);
     anyhow::ensure!(
