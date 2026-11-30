@@ -77,9 +77,6 @@ struct ToolRec<'a> {
     desc: &'a str,
     params: Vec<&'a str>,
     required: Vec<&'a str>,
-    /// `false` for a tool this session grants but this request's disposition
-    /// does not admit (#2332): it is found, named, and never offered a schema.
-    callable: bool,
     /// `false` for an authorized tool whose schema is off the wire this turn
     /// (#2331): described, marked, and loadable by an exact-name search.
     loaded: bool,
@@ -126,7 +123,6 @@ fn records(catalog: &serde_json::Value) -> Vec<ToolRec<'_>> {
             desc,
             params,
             required,
-            callable: true,
             loaded: true,
         });
     }
@@ -135,10 +131,6 @@ fn records(catalog: &serde_json::Value) -> Vec<ToolRec<'_>> {
 
 /// Format one match line: `- name — one-line description [requires: a, b]`.
 fn match_line(r: &ToolRec) -> String {
-    if !r.callable {
-        let hidden = &super::DispositionVoices::default().discovery_hidden;
-        return format!("- {} — {hidden}", r.name);
-    }
     let desc = one_line(r.desc, DESC_MAX_CHARS);
     let line = if r.required.is_empty() {
         format!("- {} — {desc}", r.name)
@@ -189,7 +181,7 @@ fn search(query: &str, tools: Vec<ToolRec<'_>>) -> String {
             return "No tools are available in the current turn.".to_string();
         }
         let body = tools.iter().map(match_line).collect::<Vec<_>>().join("\n");
-        return with_scope_note(format!("Available tools in this turn:\n{body}"), &tools);
+        return format!("Available tools in this turn:\n{body}");
     }
 
     // Score each tool over name (×3) + description (×1) + param names (×1).
@@ -217,12 +209,7 @@ fn search(query: &str, tools: Vec<ToolRec<'_>>) -> String {
 
     // No match: return the full NAME list so discovery still succeeds.
     if scored.is_empty() {
-        let names = tools
-            .iter()
-            .filter(|r| r.callable)
-            .map(|r| r.name)
-            .collect::<Vec<_>>()
-            .join(", ");
+        let names = tools.iter().map(|r| r.name).collect::<Vec<_>>().join(", ");
         if names.is_empty() {
             return format!(
                 "No tool matched \"{query}\" — no tools are available in the current turn."
@@ -234,31 +221,9 @@ fn search(query: &str, tools: Vec<ToolRec<'_>>) -> String {
         );
     }
 
-    // Rank: score desc, callable before not-callable at equal score, then name
-    // asc (stable, deterministic).
-    scored.sort_by(|a, b| {
-        b.0.cmp(&a.0)
-            .then_with(|| b.1.callable.cmp(&a.1.callable))
-            .then_with(|| a.1.name.cmp(b.1.name))
-    });
-
-    // Callable and not-callable entries are capped separately (#2332): a
-    // not-callable entry ranks among the callable ones but never takes a
-    // callable match's slot, so naming what is hidden cannot push out a tool
-    // the model may call.
-    let mut shown: Vec<&ToolRec> = Vec::new();
-    let (mut callable, mut hidden) = (0, 0);
-    for (_, r) in &scored {
-        let count = if r.callable {
-            &mut callable
-        } else {
-            &mut hidden
-        };
-        if *count < MAX_MATCHES {
-            *count += 1;
-            shown.push(r);
-        }
-    }
+    // Rank: score desc, then name asc (stable, deterministic).
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(b.1.name)));
+    let shown: Vec<&ToolRec> = scored.iter().take(MAX_MATCHES).map(|(_, r)| *r).collect();
     let mut out = format!("Tools matching \"{query}\":\n");
     for r in &shown {
         out.push_str(&match_line(r));
@@ -270,27 +235,13 @@ fn search(query: &str, tools: Vec<ToolRec<'_>>) -> String {
             scored.len() - shown.len()
         ));
     }
-    with_scope_note(out.trim_end().to_string(), shown)
-}
-
-/// Append the scope note when a listed tool is not callable, and only then, so
-/// it never guesses at a tool the session lacks. #2051: the note is
-/// disposition vocabulary, owned by `disposition_voice`.
-fn with_scope_note<'a>(out: String, shown: impl IntoIterator<Item = &'a ToolRec<'a>>) -> String {
-    if shown.into_iter().all(|r| r.callable) {
-        return out;
-    }
-    format!(
-        "{out}\n\n{}",
-        super::DispositionVoices::default().discovery_scope
-    )
+    out.trim_end().to_string()
 }
 
 /// Search `catalog` — the tools this session grants — for a request under
-/// `disposition` (#2332). Tools the disposition does not admit are ranked with
-/// the callable ones and rendered by name as not callable, never as absent and
-/// never with a schema; dispatch still refuses them. A tool the session does
-/// not grant is not in `catalog`, so it never appears.
+/// `disposition`. Only the tools the disposition admits are searched (#3384),
+/// the same set the request advertises; dispatch still refuses the rest. A tool
+/// the session does not grant is not in `catalog`, so it never appears.
 pub(crate) fn execute_tool_search_for_disposition(
     query: &str,
     catalog: &serde_json::Value,
@@ -317,21 +268,13 @@ pub(crate) fn execute_tool_search_for_disposition(
     // The callable half goes through the disposition filter so the read-only
     // `git` definition, not the full one, is what gets described.
     let visible = super::tools::filter_tools_for_disposition(catalog.clone(), disposition);
-    let mut tools: Vec<ToolRec<'_>> = records(&visible)
+    // Only the callable set is searched (#3384): naming a tool the request
+    // cannot call sends the model looking for a way to get it.
+    let tools: Vec<ToolRec<'_>> = records(&visible)
         .into_iter()
         .filter(offered)
         .map(|r| mark(r, hidden))
         .collect();
-    tools.extend(
-        records(catalog)
-            .into_iter()
-            .filter(offered)
-            .filter(|r| !super::tools::tool_allowed(disposition, r.name))
-            .map(|r| ToolRec {
-                callable: false,
-                ..r
-            }),
-    );
     search(query, tools)
 }
 
@@ -443,38 +386,40 @@ mod tests {
         assert!(!out.contains("this session"), "got: {out}");
     }
 
-    /// #2332: discovery is not fenced. `run_command` is authorized in this
-    /// session but not callable for an Explain request; the search used to run
-    /// over the already-filtered catalog and so reported it absent. It is now
-    /// named as present-but-not-callable, with the handoff, and is never listed
-    /// as a callable match. Explicit Plan narrows the catalog; inferred
-    /// response style preserves the session's tool surface.
+    /// #3384: a Plan request searches only the set it advertises. A tool it
+    /// cannot call is not named at all, so the planner has nothing to look for
+    /// a way around. (This replaces #2332, which named such tools as present
+    /// but not callable; the planner took the name as a lead.) Whole catalog:
+    /// no name is hand-listed.
     #[test]
-    fn explicit_plan_search_reports_a_hidden_tool_as_present_not_absent() {
-        let out = execute_tool_search_for_disposition(
-            "run_command",
-            &full_catalog(),
-            super::super::PromptDisposition::Plan,
-            None,
-        );
-        let voices = super::super::DispositionVoices::default();
-        assert!(
-            out.contains(&format!("- run_command — {}", voices.discovery_hidden)),
-            "an authorized tool must be reported hidden, not absent: {out}"
-        );
-        assert!(out.contains(&voices.discovery_scope), "got: {out}");
-        assert!(
-            !out.contains("Run a shell command"),
-            "a hidden tool must not be offered with its description: {out}"
-        );
-        // #2051: the note never names the disposition, and never tells the
-        // model it has no move.
-        assert!(!out.contains("Explain"), "got: {out}");
-        assert!(!out.contains("explain"), "got: {out}");
-        assert!(
-            !out.contains("cannot widen an already accepted turn"),
-            "got: {out}"
-        );
+    fn plan_search_cannot_return_a_tool_the_plan_predicate_refuses() {
+        use super::super::PromptDisposition::Plan;
+        let catalog = full_catalog();
+        let names: Vec<String> = records(&catalog)
+            .iter()
+            .map(|r| r.name.to_string())
+            .collect();
+        let refused: Vec<&String> = names
+            .iter()
+            .filter(|n| !super::super::tools::tool_allowed(Plan, n))
+            .collect();
+        assert!(refused.len() > 10, "the corpus must hold refused tools");
+        let mut queries: Vec<&str> = vec!["", "zzzznotarealtoolname"];
+        queries.extend(names.iter().map(String::as_str));
+        for query in queries {
+            let out = execute_tool_search_for_disposition(query, &catalog, Plan, None);
+            for name in &refused {
+                // Whole-word match on the listing's own `- name` bullets.
+                assert!(
+                    !out.lines()
+                        .any(|l| l.trim_start_matches("- ").split_whitespace().next()
+                            == Some(name.as_str())),
+                    "query {query:?} listed refused `{name}`: {out}"
+                );
+            }
+        }
+        let out = execute_tool_search_for_disposition("run_command", &catalog, Plan, None);
+        assert!(!out.contains("- run_command"), "{out}");
     }
 
     /// A tool absent from the actual session catalog must not be invented.
@@ -494,8 +439,8 @@ mod tests {
         assert!(!out.contains("- run_command"), "got: {out}");
     }
 
-    /// A read search under Explain still leads with the callable reader;
-    /// listing hidden tools must not push it down or strip its schema.
+    /// A read search under Explain still leads with the reader and keeps its
+    /// schema.
     #[test]
     fn explain_read_search_leads_with_the_callable_reader() {
         let out = execute_tool_search_for_disposition(
@@ -507,51 +452,6 @@ mod tests {
         let first = out.lines().nth(1).unwrap_or_default();
         assert!(first.starts_with("- read_file — Read a file"), "got: {out}");
         assert!(first.contains("[requires: path]"), "got: {out}");
-    }
-
-    /// Listing hidden tools must never push out a callable match that the
-    /// disposition-filtered search returns on its own. Under one shared cap,
-    /// "read a file" lost `where_is`, `experience_recall` and `list_dir` to the
-    /// higher-scoring `write_file`/`edit_file`/`delete_file` entries even with
-    /// [`STOP_TERMS`]; the separate caps in `search` are what hold this.
-    #[test]
-    fn hidden_entries_never_displace_a_callable_match() {
-        let explain = super::super::PromptDisposition::Explain;
-        let catalog = full_catalog();
-        let filtered = crate::agentic::filter_tools_for_disposition(catalog.clone(), explain);
-        let voices = super::super::DispositionVoices::default();
-        let matches = |out: &str| -> Vec<String> {
-            out.lines()
-                .filter_map(|line| line.strip_prefix("- "))
-                .filter(|line| !line.contains(voices.discovery_hidden.as_str()))
-                .filter_map(|line| line.split(" — ").next())
-                .map(str::to_string)
-                .collect()
-        };
-        let mut checked = 0;
-        for query in [
-            "read a file",
-            "search the code",
-            "list files",
-            "git log",
-            "fetch a url",
-            "notes",
-        ] {
-            let callable = matches(&execute_tool_search(query, &filtered));
-            checked += callable.len();
-            let mixed = execute_tool_search_for_disposition(query, &catalog, explain, None);
-            let shown = matches(&mixed);
-            let lost: Vec<&String> = callable.iter().filter(|t| !shown.contains(t)).collect();
-            assert!(
-                lost.is_empty(),
-                "{query:?}: hidden entries displaced {lost:?}: {mixed}"
-            );
-        }
-        // A parser that read nothing would pass the loop vacuously.
-        assert!(
-            checked > 12,
-            "only {checked} callable matches were compared"
-        );
     }
 
     /// Filler terms do not score: "read a file" ranks exactly like "read

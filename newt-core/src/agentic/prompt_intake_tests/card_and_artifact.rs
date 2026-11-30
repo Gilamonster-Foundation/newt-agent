@@ -140,3 +140,45 @@ fn read_only_attenuation_keeps_model_card_and_artifact_in_sync() {
         "the mode-selected read-only disposition must remain consistent"
     );
 }
+
+/// #3384: a planner whose plan sub-agents will carry out is told so. The
+/// hand-off sentences ride only a Plan card, and only when announced; the
+/// notice after a declined or discussed approval (the Plan card, whatever its
+/// provenance) names `update_plan` as the way to be asked again.
+#[test]
+fn the_plan_card_names_the_handoff_only_when_sub_agents_implement() {
+    let planned = |announce: bool, source_pending: bool| {
+        let mut intake = PromptIntake::analyze("Implement the requested parser change.");
+        intake.enforce_read_only(PromptDisposition::Plan);
+        if source_pending {
+            intake.attribute_narrowing_to_pending_plan();
+        }
+        intake.announce_plan_handoff(announce);
+        intake.model_card()
+    };
+    let with = planned(true, false);
+    for sentence in [
+        "you do not edit or run anything here",
+        "Submit the plan with update_plan",
+        "sub-agents carry it out when the operator approves it",
+        "call update_plan again",
+    ] {
+        assert!(with.contains(sentence), "missing {sentence:?}: {with}");
+    }
+    assert!(!planned(false, false).contains("harness_handoff"));
+
+    // Announced on a turn that is not Plan: nothing is added.
+    let mut act = PromptIntake::analyze("Implement the requested parser change.");
+    act.announce_plan_handoff(true);
+    assert!(!act.model_card().contains("harness_handoff"));
+
+    // Declined or discussed: the card for the next turn, however the clamp
+    // was reached, says re-submitting is how the operator is asked again.
+    for (announce, pending) in [(false, false), (false, true), (true, true)] {
+        let card = planned(announce, pending);
+        assert!(
+            card.contains("declined") && card.contains("call update_plan again"),
+            "{card}"
+        );
+    }
+}
