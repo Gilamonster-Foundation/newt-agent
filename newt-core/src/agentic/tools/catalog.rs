@@ -482,6 +482,16 @@ pub fn tool_allowed(disposition: PromptDisposition, name: &str) -> bool {
     }
 }
 
+/// Tools a Plan catalog shows although [`tool_allowed`] refuses them (#3384).
+///
+/// Dispatch still refuses them: this list changes what is advertised, never
+/// what runs. Today it is the shell. A planner's first instinct for
+/// inspecting a repository is `run_command`; hidden, it never received a
+/// refusal and looped to the round cap, while shown and refused it read the
+/// refusal and moved on to the read tools. Every other refused tool stays
+/// hidden. Adding an entry is an exception to review, not a convenience.
+pub(crate) const SHOWN_THOUGH_REFUSED_IN_PLAN: &[&str] = &["run_command"];
+
 /// The disposition a call or a catalog is judged under: an active
 /// model-entered plan phase makes every non-Ask turn a Plan turn. The
 /// dispatcher's refusal and the advertised catalog both go through here, so a
@@ -576,7 +586,13 @@ pub fn filter_tools_for_disposition(
     };
     serde_json::Value::Array(
         arr.into_iter()
-            .filter(|def| tool_def_name(def).is_some_and(|name| tool_allowed(disposition, name)))
+            .filter(|def| {
+                tool_def_name(def).is_some_and(|name| {
+                    tool_allowed(disposition, name)
+                        || (disposition == PromptDisposition::Plan
+                            && SHOWN_THOUGH_REFUSED_IN_PLAN.contains(&name))
+                })
+            })
             .map(|def| {
                 if tool_def_name(&def) == Some("git") {
                     super::super::git_tool::read_only_definition()

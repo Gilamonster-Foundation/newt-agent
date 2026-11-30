@@ -236,10 +236,16 @@ fn explicit_plan_filters_catalog_without_treating_response_style_as_authority() 
         names(&plan),
         vec![
             "read_file",
+            // #3384: shown though refused; see `SHOWN_THOUGH_REFUSED_IN_PLAN`.
+            "run_command",
             "update_plan",
             "exit_plan_mode",
             "select_operating_mode"
         ]
+    );
+    assert!(
+        !tool_allowed(PromptDisposition::Plan, "run_command"),
+        "showing the shell to a planner must not make it callable"
     );
     assert!(tool_allowed(PromptDisposition::Explain, "read_file"));
     assert!(tool_allowed(PromptDisposition::Plan, "update_plan"));

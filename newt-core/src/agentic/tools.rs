@@ -113,6 +113,8 @@ pub(crate) use shell::{ABSENT_BINARY_MARKER, NOT_ON_HOST_MARKER};
 
 #[cfg(test)]
 use catalog::lifecycle_tool_definition;
+#[cfg(test)]
+pub(crate) use catalog::SHOWN_THOUGH_REFUSED_IN_PLAN;
 pub(crate) use catalog::{
     classify_gated_off_reach, classify_phantom_reach, is_context_remaining_call, is_hallucination,
     known_builtin_tool_name, merged_tool_definitions, resolve_tool_alias, AliasOutcome,

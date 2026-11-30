@@ -401,7 +401,10 @@ mod tests {
             .collect();
         let refused: Vec<&String> = names
             .iter()
-            .filter(|n| !super::super::tools::tool_allowed(Plan, n))
+            .filter(|n| {
+                !super::super::tools::tool_allowed(Plan, n)
+                    && !super::super::tools::SHOWN_THOUGH_REFUSED_IN_PLAN.contains(&n.as_str())
+            })
             .collect();
         assert!(refused.len() > 10, "the corpus must hold refused tools");
         let mut queries: Vec<&str> = vec!["", "zzzznotarealtoolname"];
@@ -418,8 +421,15 @@ mod tests {
                 );
             }
         }
-        let out = execute_tool_search_for_disposition("run_command", &catalog, Plan, None);
-        assert!(!out.contains("- run_command"), "{out}");
+    }
+
+    /// #3384: the shell is the one refused tool the planner may find, so a
+    /// search for it returns it instead of leaving the planner to look on.
+    #[test]
+    fn plan_search_finds_the_shell() {
+        use super::super::PromptDisposition::Plan;
+        let out = execute_tool_search_for_disposition("run_command", &full_catalog(), Plan, None);
+        assert!(out.contains("- run_command"), "{out}");
     }
 
     /// A tool absent from the actual session catalog must not be invented.
