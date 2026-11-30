@@ -276,6 +276,31 @@ pub fn return_turn(plan: &Plan, run: &super::PlanRun) -> Option<String> {
     Some(clip(&text, RETURN_TURN_CAP))
 }
 
+/// What `main` is handed when a run landed every step: facts, then one
+/// conditional. Whether anything is done after the steps comes from the
+/// operator's request, so nothing here tells the model to publish. `worktree`
+/// is where the branch is checked out, when the host made one.
+#[must_use]
+pub fn finished_turn(landed: usize, branch: &str, worktree: Option<&str>) -> String {
+    let (where_, place) = match worktree {
+        Some(path) => (
+            format!("It is checked out at {path}."),
+            "working in that worktree",
+        ),
+        None => (
+            "This checkout does not hold it.".to_string(),
+            "starting from that branch",
+        ),
+    };
+    format!(
+        "{} Your plan was approved, and separate coder and reviewer agents carried out every \
+         step. {landed} step(s) landed on `{branch}`. {where_} If the operator's request asked \
+         for anything after these steps, do that now, {place}. If it asked for nothing more, \
+         say what landed and stop.",
+        super::PLAN_APPROVAL_PREFIX,
+    )
+}
+
 // ---------------------------------------------------------------------------
 // Verdict
 // ---------------------------------------------------------------------------
