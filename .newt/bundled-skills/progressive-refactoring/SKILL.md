@@ -2,7 +2,7 @@
 name: progressive-refactoring
 description: Repeatable large-file reduction workflow for repositories with god modules. Use when asked to scan the top refactoring candidates, set a maximum file-size threshold, extract cohesive modules by pure code motion, open one-file-per-PR refactor branches, then repeat after each merge until every tracked source file is below the threshold.
 when_to_use: When the user asks for progressive refactoring, top-10 largest-file cleanup, god-module reduction, repeated <name>/refactor PR passes, or a threshold-driven plan such as "get every file below 10,000 lines".
-version: 1.1.0
+version: 1.2.0
 license: Apache-2.0
 caveats:
   exec: { only: ["git", "gh", "cargo", "just", "rg", "sed", "wc", "sort", "head", "xargs"] }
@@ -40,6 +40,50 @@ changes. The unit of delivery is **one original source file per PR**.
 - Preserve public APIs with re-exports or wrappers when needed.
 - Keep test coverage the same or higher. If the user asks to increase coverage,
   add focused tests for moved seams or edge cases before opening the PR.
+
+## When Sub-Agents Carry Out The Plan
+
+**If sub-agents will carry out your plan (shepherd mode), this section
+replaces Round Setup, Implementing One PR and PR Discipline as the source of
+your plan's steps. Read it first and plan from it.**
+
+This session plans, and separate coder and reviewer agents carry out each
+step, each in a worktree the harness makes. A sub-agent is given one step's
+text and nothing else, so the plan is the product.
+
+- Skip Round Setup. The harness makes the worktrees and the branch. Do not
+  plan setup, inventory, check-running, push, pull-request or merge steps: a
+  step that changes no file can never pass, and a sub-agent has no network.
+- If no shell is available while planning, inventory with `find` (sort by
+  lines) and `grep` instead of the shell commands above.
+- Plan two or three steps for the one file. One step moves ONE cohesive,
+  contiguous group of top-level functions into ONE new file. Size test: the
+  last line number of the group minus its first line number is 200 or less.
+  State both line numbers in the step. Prefer functions that are not `pub`.
+- Take every function name from a search of the file (`grep -n "fn "`), never
+  from memory. A name that is not in the file makes the step impossible.
+- Write each step so it can be done alone. Its text names the source file,
+  every function it moves and the new file, and carries these rules in these
+  words, with the new module's name in place of NAME:
+  - Move each function with every comment line above it, and touch no other
+    line of the source file: the function after the moved block keeps its own
+    comment.
+  - The new file starts with `use super::*;` only if it uses a name from the
+    parent module.
+  - In the parent module add the lines `mod NAME;` and `use NAME::*;` beside
+    the other `mod` lines.
+  - Make every moved function `pub(super)`.
+- Give every step a verify command that compiles what it moves, tests
+  included: `cargo check -p <crate> --tests`. Nothing checks a step that has
+  none.
+- When the operator asks for a change to the plan, call `update_plan` again
+  with every step's full text and its verify command. Copy the text; do not
+  shorten it.
+- When the sub-agents have finished, the harness names the worktree that
+  holds the result. Work there: run the repository's lint for the crate
+  (`cargo clippy -p <crate> --all-targets -- -D warnings`), fix what it
+  reports and commit; then do what the operator asked for next (usually: push
+  the branch, open one pull request, read its checks, merge when they pass).
 
 ## Round Setup
 
@@ -137,45 +181,6 @@ changes. The unit of delivery is **one original source file per PR**.
 
    If coverage changed, report the before and after percentages. Coverage must
    not go down.
-
-## When Sub-Agents Carry Out The Plan
-
-In shepherd mode this session plans, and separate coder and reviewer agents
-carry out each step, each in a worktree the harness makes. A sub-agent is
-given one step's text and nothing else, so the plan is the product.
-
-- Skip Round Setup. The harness makes the worktrees and the branch. Do not
-  plan setup, inventory, check-running, push, pull-request or merge steps: a
-  step that changes no file can never pass, and a sub-agent has no network.
-- If no shell is available while planning, inventory with `find` (sort by
-  lines) and `grep` instead of the shell commands above.
-- Plan two or three steps for the one file. One step moves ONE cohesive,
-  contiguous group of top-level functions, about 200 lines at most, into ONE
-  new file. Prefer functions that are not `pub`.
-- Take every function name from a search of the file (`grep -n "fn "`), never
-  from memory. A name that is not in the file makes the step impossible.
-- Write each step so it can be done alone. Its text names the source file,
-  every function it moves and the new file, and carries these rules in these
-  words, with the new module's name in place of NAME:
-  - Move each function with every comment line above it, and touch no other
-    line of the source file: the function after the moved block keeps its own
-    comment.
-  - The new file starts with `use super::*;` only if it uses a name from the
-    parent module.
-  - In the parent module add the lines `mod NAME;` and `use NAME::*;` beside
-    the other `mod` lines.
-  - Make every moved function `pub(super)`.
-- Give every step a verify command that compiles what it moves, tests
-  included: `cargo check -p <crate> --tests`. Nothing checks a step that has
-  none.
-- When the operator asks for a change to the plan, call `update_plan` again
-  with every step's full text and its verify command. Copy the text; do not
-  shorten it.
-- When the sub-agents have finished, the harness names the worktree that
-  holds the result. Work there: run the repository's lint for the crate
-  (`cargo clippy -p <crate> --all-targets -- -D warnings`), fix what it
-  reports and commit; then do what the operator asked for next (usually: push
-  the branch, open one pull request, read its checks, merge when they pass).
 
 ## PR Discipline
 
