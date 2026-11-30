@@ -717,6 +717,11 @@ pub struct HeadlessPromptArgs {
     /// caveats in FILE (JSON). Meet-only, so it can narrow and never widen.
     #[arg(long, value_name = "FILE", hide = true)]
     member_caveats: Option<PathBuf>,
+    /// Shepherd member lane (#3384): show the model only these tools (comma
+    /// separated), through the operator's tool-exposure filter. Narrows the
+    /// operator's own `allow_list`, never widens it.
+    #[arg(long, value_name = "TOOLS", value_delimiter = ',', hide = true)]
+    member_tools: Option<Vec<String>>,
     /// Shepherd member lane (#3370): report each tool call on stderr as it
     /// starts, and end the trace with one `member_end` record.
     #[arg(long, hide = true)]
@@ -2097,6 +2102,7 @@ pub async fn dispatch(mut cli: Cli) -> anyhow::Result<()> {
                 system_prompt_file: prompt.system_prompt_file,
                 prompt_preset: prompt.prompt_preset,
                 member_caveats: prompt.member_caveats,
+                member_tools: prompt.member_tools,
                 member: prompt.member,
                 launch,
             })
