@@ -263,13 +263,20 @@ fn cached_identity(workspace: &Path) -> Option<CachedGitIdentity> {
 /// this workspace yet. Never replace an existing identity (including a cached
 /// refusal), since scoped siblings rely on it to detect rewritten Git pointers.
 pub(crate) fn ambient_gitdir_write_grant(workspace: &Path) -> Vec<String> {
+    bind_identity_once(workspace);
+    own_gitdir_shell_write_grant(workspace)
+}
+
+/// The bind-once half of [`ambient_gitdir_write_grant`]: a worktree the session
+/// will work in needs its identity cached, or a build-lane request for it
+/// carries no Git metadata reads (#3370).
+pub(crate) fn bind_identity_once(workspace: &Path) {
     let resolved = git_dirs(workspace);
     identity_cache()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .entry(workspace.to_path_buf())
         .or_insert_with(|| resolved.and_then(CachedGitIdentity::acquire));
-    own_gitdir_shell_write_grant(workspace)
 }
 
 /// #2720: ambient session authority is not the commit child's write grant.
