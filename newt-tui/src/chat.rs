@@ -531,6 +531,40 @@ struct ShepherdAt {
     requested: bool,
 }
 
+/// The acceptance notice and the planner's guidance about the same open steps.
+fn plan_check_notices(
+    plan: &newt_core::PlanSnapshot,
+    default_check: Option<&str>,
+) -> (Vec<String>, Option<String>) {
+    let steps: std::collections::BTreeMap<_, _> = plan
+        .steps
+        .iter()
+        .enumerate()
+        .filter(|(_, step)| step.status != newt_core::StepStatus::Done)
+        .map(|(index, step)| (format!("step-{}", index + 1), step.verify.as_deref()))
+        .collect();
+    let mut notice = Vec::new();
+    let mut unchecked = Vec::new();
+    for (step, command) in steps {
+        if let Some(command) = command {
+            if notice.is_empty() {
+                notice.push("If members carry out this plan, the harness runs these acceptance commands, on the build lane and without network:".to_string());
+            }
+            notice.push(format!("  {step}: {command:?}"));
+        } else if default_check.is_none() {
+            unchecked.push(step);
+        }
+    }
+    let guidance = (!unchecked.is_empty()).then(|| {
+        let steps = unchecked.join(", ");
+        notice.push(format!(
+            "No acceptance command for {steps}; only the reviewer will check these steps."
+        ));
+        format!("Steps {steps} have no verify command and no default check; use update_plan with a verify command per step to fix this.")
+    });
+    (notice, guidance)
+}
+
 #[cfg(test)]
 impl ShepherdAt {
     /// Shepherd mode off, or nothing to hand out: approval is what it was.
@@ -9379,9 +9413,24 @@ fn session_body(
                     // Step 26.6b (#586): inject the compiled <plan> checklist at the
                     // turn head as labelled advisory data, not system policy.
                     let scheduled_on = turn_features.scheduled;
-                    let plan = scheduled_on
+                    let mut plan = scheduled_on
                         .then(|| newt_core::plan_block(&step_ledger))
                         .flatten();
+                    if let (Some(plan), Some(host)) = (&mut plan, &shepherd_host) {
+                        if newt_core::config::shepherd_setting(&cfg).hands_plans_to_members()
+                            && newt_core::agentic::shepherd::Roles::seated(&cfg).is_ok()
+                        {
+                            if let Some(guidance) = plan_check_notices(
+                                &newt_core::StepLedger::snapshot(&step_ledger),
+                                host.default_check().as_deref(),
+                            )
+                            .1
+                            {
+                                plan.push('\n');
+                                plan.push_str(&guidance);
+                            }
+                        }
+                    }
                     // #2938: the operator's file is the whole system message;
                     // nothing the session assembled rides along.
                     let turn_system = crate::system_prompt_edit::turn_system_text(
@@ -10441,24 +10490,19 @@ fn session_body(
                                         // The operator is about to approve these
                                         // commands as well as the steps, so they
                                         // are shown, quoted, whatever else was.
-                                        let checks = newt_core::agentic::shepherd::approved_checks(
-                                            &newt_core::agentic::shepherd::open_steps(&ledger_now),
-                                        );
                                         if shepherd_at.at
                                             != newt_core::config::AtApproval::Implement
-                                            && !checks.is_empty()
                                         {
-                                            print_newt(
-                                                "If members carry out this plan, the harness runs these acceptance commands, on the build lane and without network:",
-                                                color,
-                                                verbose,
-                                            );
-                                            for (step, command) in &checks {
-                                                print_newt(
-                                                    &format!("  {step}: {command:?}"),
-                                                    color,
-                                                    verbose,
-                                                );
+                                            let default_check = shepherd_host
+                                                .as_ref()
+                                                .and_then(|host| host.default_check());
+                                            for line in plan_check_notices(
+                                                &ledger_now,
+                                                default_check.as_deref(),
+                                            )
+                                            .0
+                                            {
+                                                print_newt(&line, color, verbose);
                                             }
                                         }
                                         let mut effects = run_plan_approval_with(

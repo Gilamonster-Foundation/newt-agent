@@ -79,6 +79,95 @@ fn at(at: AtApproval, requested: bool) -> ShepherdAt {
     ShepherdAt { at, requested }
 }
 
+fn check_plan(steps: &[(newt_core::StepStatus, Option<&str>)]) -> newt_core::PlanSnapshot {
+    newt_core::PlanSnapshot {
+        steps: steps
+            .iter()
+            .map(|(status, verify)| newt_core::Step {
+                verify: verify.map(str::to_string),
+                ..newt_core::Step::new("a step", *status)
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn check_notice_all_checked_keeps_the_existing_text() {
+    use newt_core::StepStatus::{Active, Todo};
+    let plan = check_plan(&[(Active, Some("cargo check")), (Todo, Some("cargo test"))]);
+    let (notice, guidance) = plan_check_notices(&plan, None);
+    assert_eq!(notice, [
+        "If members carry out this plan, the harness runs these acceptance commands, on the build lane and without network:",
+        "  step-1: \"cargo check\"",
+        "  step-2: \"cargo test\"",
+    ]);
+    assert_eq!(guidance, None);
+}
+
+#[test]
+fn check_notice_some_unchecked_names_them_to_operator_and_planner() {
+    use newt_core::StepStatus::{Active, Todo};
+    let plan = check_plan(&[(Active, Some("cargo check")), (Todo, None)]);
+    let (notice, guidance) = plan_check_notices(&plan, None);
+    assert_eq!(notice[1], "  step-1: \"cargo check\"");
+    assert_eq!(
+        notice.last().unwrap(),
+        "No acceptance command for step-2; only the reviewer will check these steps."
+    );
+    assert_eq!(guidance.as_deref(), Some(
+        "Steps step-2 have no verify command and no default check; use update_plan with a verify command per step to fix this."
+    ));
+}
+
+#[test]
+fn check_notice_none_checked_still_warns() {
+    use newt_core::StepStatus::{Active, Todo};
+    let plan = check_plan(&[(Active, None), (Todo, None)]);
+    let (notice, guidance) = plan_check_notices(&plan, None);
+    assert_eq!(
+        notice,
+        ["No acceptance command for step-1, step-2; only the reviewer will check these steps."]
+    );
+    assert!(guidance
+        .unwrap()
+        .contains("Steps step-1, step-2 have no verify command"));
+}
+
+#[test]
+fn check_notice_default_check_covers_missing_commands() {
+    use newt_core::StepStatus::{Active, Todo};
+    let plan = check_plan(&[(Active, Some("cargo check")), (Todo, None)]);
+    let (notice, guidance) = plan_check_notices(&plan, Some("cargo test"));
+    assert_eq!(notice.len(), 2, "only the existing explicit command notice");
+    assert_eq!(guidance, None);
+    let plan = check_plan(&[(Active, None), (Todo, None)]);
+    assert_eq!(
+        plan_check_notices(&plan, Some("cargo test")),
+        (vec![], None)
+    );
+}
+
+#[test]
+fn check_notice_labels_match_plan_numbers_even_after_done_steps() {
+    use newt_core::StepStatus::{Active, Done, Todo};
+    let plan = check_plan(&[(Done, None), (Active, Some("cargo check")), (Todo, None)]);
+    let (notice, guidance) = plan_check_notices(&plan, None);
+    assert_eq!(notice[1], "  step-2: \"cargo check\"");
+    assert_eq!(
+        notice.last().unwrap(),
+        "No acceptance command for step-3; only the reviewer will check these steps."
+    );
+    assert!(guidance
+        .unwrap()
+        .contains("Steps step-3 have no verify command"));
+    assert_eq!(
+        plan_check_notices(&check_plan(&[(Done, None)]), None),
+        (vec![], None)
+    );
+    assert_eq!(plan_check_notices(&check_plan(&[]), None), (vec![], None));
+}
+
 /// `on`: a yes hands the steps to members. The planner's clamp is KEPT and
 /// no implementing turn is queued, so the planner cannot start coding.
 #[test]
