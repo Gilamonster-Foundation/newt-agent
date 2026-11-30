@@ -348,7 +348,17 @@ impl Verdict {
     }
 }
 
-/// Read a reviewer's verdict from its reply.
+/// Read a reviewer's verdict, blocking when it gave no verdict line.
+fn parse_verdict(reply: &str) -> Verdict {
+    parse_verdict_line(reply).unwrap_or_else(|| {
+        Verdict::new(
+            VerdictKind::Blocked,
+            format!("the reviewer returned no verdict line\n{}", reply.trim()).trim(),
+        )
+    })
+}
+
+/// Read a reviewer's verdict from its reply, or `None` if no line gives one.
 ///
 /// A verdict line is a line whose first two words are `verdict` and one of
 /// the three verdict words, a list number before them aside. Lines the reply
@@ -358,8 +368,8 @@ impl Verdict {
 ///
 /// `complete` is the one verdict that commits a change, so it is held to
 /// more. Each line that gives it holds only the two words and markdown's own
-/// marks, and the last such line closes the reply. Lines that disagree, and a
-/// reply with no verdict line, are `blocked`: a reviewer that did not clearly
+/// marks, and the last such line closes the reply. Lines that disagree or
+/// name an unknown verdict are `blocked`: a reviewer that did not clearly
 /// approve has not approved. The same refusal rule as
 /// [`parse_adjudication_reply`](super::adjudicate::parse_adjudication_reply).
 /// `continue` and `blocked` commit nothing, so they are also read from a line
@@ -368,7 +378,7 @@ impl Verdict {
 /// This reads text and has the limit of that: a reply whose closing line is
 /// a bare `VERDICT: complete` approves, whatever the line before it meant.
 #[must_use]
-fn parse_verdict(reply: &str) -> Verdict {
+fn parse_verdict_line(reply: &str) -> Option<Verdict> {
     /// What a line may hold beside the two words and still say only its
     /// verdict: markdown's emphasis, list and heading marks, a full stop, a
     /// tick.
@@ -389,7 +399,7 @@ fn parse_verdict(reply: &str) -> Verdict {
         .find(|kind| kind.as_str().eq_ignore_ascii_case(word))
     }
     /// The line's verdict, and whether the line says nothing else.
-    fn said(line: &str) -> Option<(VerdictKind, bool)> {
+    fn said(line: &str) -> Option<(Option<VerdictKind>, bool)> {
         let mut words = words(line).peekable();
         if words
             .peek()
@@ -400,7 +410,9 @@ fn parse_verdict(reply: &str) -> Verdict {
         if !words.next()?.eq_ignore_ascii_case("verdict") {
             return None;
         }
-        let kind = kind_of(words.next()?)?;
+        let Some(kind) = words.next().and_then(kind_of) else {
+            return Some((None, false));
+        };
         // A space between the two words: `Verdict::Complete` is quoted code.
         let lower = line.to_lowercase();
         let after = &lower[lower.find("verdict")? + "verdict".len()..];
@@ -409,11 +421,11 @@ fn parse_verdict(reply: &str) -> Verdict {
             && line
                 .chars()
                 .all(|c| c.is_alphanumeric() || c.is_whitespace() || MARKS.contains(c));
-        Some((kind, spaced && alone))
+        Some((Some(kind), spaced && alone))
     }
     let lines: Vec<&str> = reply.lines().collect();
     let mut fenced = false;
-    let mut verdicts: Vec<(usize, VerdictKind, bool)> = Vec::new();
+    let mut verdicts = Vec::new();
     for (index, line) in lines.iter().enumerate() {
         let text = line.trim_start();
         if text.starts_with("```") || text.starts_with("~~~") {
@@ -434,12 +446,15 @@ fn parse_verdict(reply: &str) -> Verdict {
     // The planner decides what happens to a blocked step, so it is handed
     // what the reviewer wrote along with why that was not a verdict.
     let unclear = |why: &str| {
-        Verdict::new(
+        Some(Verdict::new(
             VerdictKind::Blocked,
             format!("{why}\n{}", reply.trim()).trim(),
-        )
+        ))
     };
-    let Some(&(_, kind, _)) = verdicts.first() else {
+    let Some(&(_, Some(kind), _)) = verdicts.first() else {
+        if !verdicts.is_empty() {
+            return unclear("the reviewer returned an unrecognized verdict line");
+        }
         // "The helper was copied. VERDICT: continue": read for the two
         // verdicts that commit nothing, and never for the one that does.
         let closes_with = closing.and_then(|at| {
@@ -448,12 +463,9 @@ fn parse_verdict(reply: &str) -> Verdict {
             (words.pop()?.eq_ignore_ascii_case("verdict") && kind != VerdictKind::Complete)
                 .then_some(kind)
         });
-        return match closes_with {
-            Some(kind) => Verdict::new(kind, reply.trim()),
-            None => unclear("the reviewer returned no verdict line"),
-        };
+        return closes_with.map(|kind| Verdict::new(kind, reply.trim()));
     };
-    if verdicts.iter().any(|(_, other, _)| *other != kind) {
+    if verdicts.iter().any(|(_, other, _)| *other != Some(kind)) {
         return unclear("the reviewer gave more than one verdict");
     }
     let closes = verdicts.last().map(|(at, ..)| *at) == closing;
@@ -473,7 +485,7 @@ fn parse_verdict(reply: &str) -> Verdict {
         })
         .map(|(_, line)| line.trim())
         .collect();
-    Verdict::new(kind, reasons.join("\n"))
+    Some(Verdict::new(kind, reasons.join("\n")))
 }
 
 // ---------------------------------------------------------------------------
@@ -1555,46 +1567,59 @@ impl ShepherdRunner {
                 ),
             );
         }
-        let brief = reviewer_brief(step, checks, &change.diff, &copies);
+        let mut brief = reviewer_brief(step, checks, &change.diff, &copies);
         let caveats = seat_caveats(on.session, &self.roles.reviewer, true);
-        let (reviewer, stopped_reviewer) = self
-            .seat(
-                "reviewer",
-                &self.roles.reviewer,
-                &brief,
-                workspace,
-                &caveats,
-                &subject_of(step.task),
-            )
-            .await;
-        members.push(member_run("reviewer", &reviewer, stopped_reviewer));
-        if stopped_reviewer {
-            return (
-                change,
-                verdict(
-                    VerdictKind::Blocked,
-                    "the operator stopped the reviewer".to_string(),
-                ),
+        let mut asked_again = false;
+        loop {
+            let (reviewer, stopped_reviewer) = self
+                .seat(
+                    "reviewer",
+                    &self.roles.reviewer,
+                    &brief,
+                    workspace,
+                    &caveats,
+                    &subject_of(step.task),
+                )
+                .await;
+            members.push(member_run("reviewer", &reviewer, stopped_reviewer));
+            if stopped_reviewer {
+                return (
+                    change,
+                    verdict(
+                        VerdictKind::Blocked,
+                        "the operator stopped the reviewer".to_string(),
+                    ),
+                );
+            }
+            if self.roster.halted() {
+                return (change, stopped());
+            }
+            if !unchanged() {
+                // The reviewer's clamp should make this impossible, and a process
+                // an ended coder left behind could do it too. Either way the
+                // change that was judged is not what is there now.
+                return (
+                    change,
+                    verdict(
+                        VerdictKind::Blocked,
+                        "the workspace changed while the reviewer ran, so what was reviewed is \
+                         not what would land"
+                            .to_string(),
+                    ),
+                );
+            }
+            if asked_again
+                || reviewer.error.is_some()
+                || parse_verdict_line(&reviewer.reply).is_some()
+            {
+                return (change, reviewer.verdict());
+            }
+            asked_again = true;
+            brief.push_str(
+                "\nThe previous reply had no verdict line; finish with a line such as \
+                 `VERDICT: complete`, `VERDICT: continue`, or `VERDICT: blocked`.",
             );
         }
-        if self.roster.halted() {
-            return (change, stopped());
-        }
-        if !unchanged() {
-            // The reviewer's clamp should make this impossible, and a process
-            // an ended coder left behind could do it too. Either way the
-            // change that was judged is not what is there now.
-            return (
-                change,
-                verdict(
-                    VerdictKind::Blocked,
-                    "the workspace changed while the reviewer ran, so what was reviewed is \
-                     not what would land"
-                        .to_string(),
-                ),
-            );
-        }
-        (change, reviewer.verdict())
     }
 
     /// What the harness itself knows about where step `id` sits: its place
