@@ -28,6 +28,7 @@ struct FakeHost {
     coder: Vec<Coder>,
     /// Exit code of the acceptance command, per attempt.
     exits: Vec<i32>,
+    check_output: Option<String>,
     reviewer: Vec<&'static str>,
     reviewer_writes: bool,
     /// How the coder's and the reviewer's process ended, per attempt.
@@ -90,6 +91,7 @@ impl FakeHost {
             roster: Arc::clone(roster),
             coder: vec![Coder::Writes("+one line\n")],
             exits: vec![0],
+            check_output: None,
             reviewer: vec!["Looks right.\nVERDICT: complete"],
             reviewer_writes: false,
             coder_error: vec![None],
@@ -260,7 +262,10 @@ impl MemberHost for FakeHost {
         let exit = scripted(&self.exits, attempt);
         CheckRun {
             exit: Some(exit),
-            output: format!("ran {command}\nerror[E0425]: cannot find function\n"),
+            output: self
+                .check_output
+                .clone()
+                .unwrap_or_else(|| format!("ran {command}\nerror[E0425]: cannot find function\n")),
         }
     }
     fn change(&self, workspace: &str) -> Result<Change, String> {
@@ -873,6 +878,131 @@ async fn the_next_coder_is_handed_the_end_of_a_failed_commands_output() {
         about_before.contains("cannot find function"),
         "{about_before}"
     );
+}
+
+/// #3370: cargo's closing verdict names the count, while its first diagnostic
+/// names the cause. A retry needs both within the existing output budget.
+#[tokio::test]
+async fn the_next_coder_is_handed_the_first_error_and_final_verdict() {
+    let first_error = "error[E0425]: cannot find function `missing` in this scope\n\
+                       --> newt-core/src/agentic/shepherd.rs:42:5\n\
+                       |\n42 | missing();\n   | ^^^^^^^ not found in this scope\n";
+    let verdict = "error: could not compile `newt-core` (lib test) due to 2 previous errors";
+    let output = format!(
+        "{first_error}{}\n\
+         error: could not compile `newt-core` (lib) due to 1 previous error\n\
+         warning: build failed, waiting for other jobs to finish...\n\
+         Some errors have detailed explanations: E0425, E0433.\n\
+         For more information about an error, try `rustc --explain E0425`.\n\
+         {verdict}",
+        "warning: intervening diagnostic noise\n".repeat(100)
+    );
+    let roster = roster();
+    let mut host = FakeHost::new(&roster);
+    host.exits = vec![101];
+    host.check_output = Some(output.clone());
+    let (runner, host) = runner(host, &roster);
+    let mut plan = plan_from_steps(None, &steps(1, Some("cargo check -p newt-core --tests")));
+
+    let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+
+    let carried = host.state.lock().unwrap().seats[1].2.clone();
+    assert!(
+        carried.contains("newt-core/src/agentic/shepherd.rs:42:5"),
+        "the retry lost the first error's file and line: {carried}"
+    );
+    assert!(carried.contains(first_error), "{carried}");
+    assert!(carried.contains(verdict), "{carried}");
+    assert!(carried.contains("[… output omitted …]"), "{carried}");
+    let (trials, _) = runner.trials();
+    let trial = &trials[0].node.payload;
+    assert!(carried.contains(&trial.verdict.reasons));
+    assert!(trial.verdict.reasons.chars().count() <= CARRY_CAP);
+    let excerpt = trial.verdict.reasons.split_once(":\n").unwrap().1;
+    assert!(excerpt.chars().count() <= CHECK_OUTPUT_CAP);
+    assert_eq!(
+        trial.checks[0].output,
+        RawContentId::from_content(output.as_bytes())
+    );
+    assert!(return_turn(&plan, &run).unwrap().contains(first_error));
+    assert!(host.roles_seen().iter().all(|role| role == "coder"));
+}
+
+#[test]
+fn check_output_within_the_cap_is_unchanged() {
+    for text in [
+        String::new(),
+        "  error: échec\r\n\n".into(),
+        "Checking crate\n  error: échec\r\n".into(),
+        "é".repeat(CHECK_OUTPUT_CAP),
+    ] {
+        assert_eq!(check_excerpt(&text), text);
+    }
+}
+
+/// #3370: a cold build's status lines must not crowd the first diagnostic
+/// out of the retry brief. Both generic error forms may have leading space.
+#[tokio::test]
+async fn the_next_coder_is_handed_the_first_error_after_a_cold_build() {
+    let preamble: String = (0..300)
+        .map(|n| format!("   Compiling crate-{n} v0.1.0\n"))
+        .collect();
+    let verdict = "error: could not compile `newt-core` (lib test) due to 2 previous errors";
+    for error in [
+        "error[E0603]: function `hidden` is private",
+        " \terror: function `hidden` is private",
+    ] {
+        let first_error = format!("{error}\n --> newt-core/src/agentic/shepherd.rs:42:5\n");
+        let output = format!(
+            "{preamble}{first_error}{}\n\
+             error: could not compile `newt-core` (lib) due to 1 previous error\n\
+             warning: build failed, waiting for other jobs to finish...\n\
+             Some errors have detailed explanations: E0425, E0433.\n\
+             For more information about an error, try `rustc --explain E0425`.\n\
+             {verdict}",
+            "warning: intervening diagnostic noise\n".repeat(100)
+        );
+        let roster = roster();
+        let mut host = FakeHost::new(&roster);
+        host.exits = vec![101];
+        host.check_output = Some(output);
+        let (runner, host) = runner(host, &roster);
+        let mut plan = plan_from_steps(None, &steps(1, Some("cargo check -p newt-core --tests")));
+
+        run_plan(&mut plan, &Caveats::top(), &runner).await;
+
+        let carried = host.state.lock().unwrap().seats[1].2.clone();
+        assert!(
+            carried.contains(&first_error),
+            "the cold-build retry lost the first error and its file and line: {carried}"
+        );
+        assert!(carried.contains(verdict), "{carried}");
+        assert!(carried.contains("[… output omitted …]"), "{carried}");
+        assert!(!carried.contains("Compiling crate-"), "{carried}");
+        let (trials, _) = runner.trials();
+        let reasons = &trials[0].node.payload.verdict.reasons;
+        assert!(carried.contains(reasons));
+        assert!(reasons.chars().count() <= CARRY_CAP);
+        assert!(reasons.split_once(":\n").unwrap().1.chars().count() <= CHECK_OUTPUT_CAP);
+    }
+}
+
+#[test]
+fn check_output_excerpt_counts_unicode_and_redacts_before_cutting() {
+    // The tail cut falls after the credential key; only the full input can
+    // tell the redactor that the surviving value is a secret.
+    let text = format!(
+        "{}\npassword=hunter2hunter2\n{}\nfinal verdict",
+        "é".repeat(CHECK_OUTPUT_CAP),
+        "界".repeat(710)
+    );
+    let excerpt = check_excerpt(&text);
+    assert_eq!(excerpt.chars().count(), CHECK_OUTPUT_CAP);
+    assert!(excerpt.starts_with('é'));
+    assert!(excerpt.ends_with("final verdict"));
+    assert!(excerpt.contains("[… output omitted …]"));
+    assert!(excerpt.contains("[REDACTED]"));
+    assert!(!excerpt.contains("hunter2"), "{excerpt}");
 }
 
 /// The tree that was sent back is the formatted one. A coder whose only

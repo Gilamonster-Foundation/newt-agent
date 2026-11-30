@@ -48,13 +48,13 @@ pub const RETURN_CAP: usize = 1_200;
 /// Upper bound, in characters, of the diff a reviewer is handed.
 pub const REVIEW_DIFF_CAP: usize = 24_000;
 /// Upper bound, in characters, of failed-check output carried to the next coder.
-const CHECK_TAIL_CAP: usize = 1_500;
+const CHECK_OUTPUT_CAP: usize = 1_500;
 /// Upper bound, in characters, of a command as a verdict's reasons quote it.
 const COMMAND_CAP: usize = 200;
 /// Upper bound, in characters, of what the next coder is handed about the
-/// attempt before it: a failed command's whole kept tail, with the line
+/// attempt before it: a failed command's whole kept excerpt, with the line
 /// that names the command.
-const CARRY_CAP: usize = CHECK_TAIL_CAP + COMMAND_CAP + 100;
+const CARRY_CAP: usize = CHECK_OUTPUT_CAP + COMMAND_CAP + 100;
 /// Upper bound, in characters, of the reasons a verdict keeps. More than a
 /// coder or `main` is ever handed, and a bound on what one reviewer's reply
 /// can add to a durable record.
@@ -1508,7 +1508,7 @@ impl ShepherdRunner {
                 unjudged = Some(format!(
                     "`{}` could not be run to an exit code, so the change was not judged: {}",
                     quoted(command),
-                    tail(&run.output, CHECK_TAIL_CAP).trim()
+                    check_excerpt(&run.output).trim()
                 ));
             }
             if run.exit != Some(0) && failed.is_none() {
@@ -1517,7 +1517,7 @@ impl ShepherdRunner {
                     quoted(command),
                     run.exit
                         .map_or("without a code".to_string(), |c| c.to_string()),
-                    tail(&run.output, CHECK_TAIL_CAP)
+                    check_excerpt(&run.output)
                 ));
             }
             checks.push(Check {
@@ -1971,13 +1971,31 @@ fn clip(text: &str, cap: usize) -> String {
     out
 }
 
-/// The last `cap` characters of `text`: a failing command's verdict is at the
-/// end. Redacted before it is cut, so a credential the cut would split does
-/// not survive as a tail without the prefix that marks it.
-fn tail(text: &str, cap: usize) -> String {
+/// Keep a failed check's early cause and closing verdict within the output
+/// cap, including the omission marker. Start at the first error line when
+/// present. Redact before cutting so neither boundary can leave a credential
+/// without the prefix that marks it.
+fn check_excerpt(text: &str) -> String {
     let text = crate::redact::redact_secrets(text);
     let count = text.chars().count();
-    text.chars().skip(count.saturating_sub(cap)).collect()
+    if count <= CHECK_OUTPUT_CAP {
+        return text;
+    }
+    let marker = "\n[… output omitted …]\n";
+    let kept = CHECK_OUTPUT_CAP - marker.chars().count();
+    let start: usize = text
+        .split_inclusive('\n')
+        .take_while(|line| !line.trim_start().starts_with("error"))
+        .map(str::len)
+        .sum();
+    let head = if start == text.len() {
+        &text
+    } else {
+        &text[start..]
+    };
+    let head: String = head.chars().take(kept / 2).collect();
+    let tail: String = text.chars().skip(count - (kept - kept / 2)).collect();
+    format!("{head}{marker}{tail}")
 }
 
 #[cfg(test)]
