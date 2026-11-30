@@ -100,6 +100,18 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   step's place in it, the plan's selected source file, and the other steps,
   marked as not its work. Planners write steps as titles even when told to
   name files; the coder no longer starts by rediscovering the plan.
+- **A move that only copies is sent back** (#3370). Asked to move code out
+  of a large file, coders wrote it into a new file and left it where it was
+  (`+52 −0`, `+142 −0`). The step's check passed, because a new file nothing
+  declares is never built, and the reviewer approved. The harness now reads
+  it from the change: code the change adds that still stands, unchanged, in
+  another file of the tree it would land, found by a search of that tree. A
+  step that says it moves code (`move`, `extract`, `split`, `relocate`) is
+  sent back before its commands run, and the next coder is told which file
+  still holds the code and at which lines. For any other step the reviewer
+  is shown it. The coder's and reviewer's roles now say a move deletes the
+  code where it was, and that a new file is built only once its parent
+  declares it.
 - **A working sub-agent shows that it is working** (#3370, #3334). A member
   reports to its shepherd as it goes: a request waiting on the model, the
   model's reasoning, reply or tool call arriving, a command's output. Its row's `○` is

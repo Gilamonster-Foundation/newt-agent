@@ -645,6 +645,68 @@ fn git_failure_retains_the_process_exit_status() {
     );
 }
 
+/// #3370: a search of a tree is read back to the file and line, a path with
+/// a colon or a space included, and output from another tree is not.
+#[test]
+fn a_search_of_a_tree_is_read_back_to_its_files_and_lines() {
+    let tree = "1748db3c25825bf654e572df0616ad2c12d5c820";
+    let out = format!(
+        "{tree}:a:b/odd name.rs\u{0}1\u{0}    let total = compute_the_total(x);\n\
+         {tree}:src.rs\u{0}2\u{0}    let total = compute_the_total(x);\n\
+         0000:other.rs\u{0}3\u{0}not this tree\n\
+         {tree}:broken.rs\u{0}not a number\u{0}text"
+    );
+    assert_eq!(
+        grep_found(tree, &out),
+        [
+            (
+                "a:b/odd name.rs".to_string(),
+                1,
+                "    let total = compute_the_total(x);".to_string()
+            ),
+            (
+                "src.rs".to_string(),
+                2,
+                "    let total = compute_the_total(x);".to_string()
+            ),
+        ]
+    );
+}
+
+/// Real-git tier: grounds `a_search_of_a_tree_is_read_back_…` and the
+/// shepherd's mocked copy tests, which assume what `git grep` prints for a
+/// staged tree. A copy is found where it still stands, and a line nothing
+/// holds is not found.
+#[test]
+#[ignore = "real-git tier: run with --include-ignored"]
+fn a_copy_left_where_it_was_is_found_in_the_staged_tree() {
+    let repo = git_repo();
+    std::fs::write(
+        repo.path().join("big.rs"),
+        "fn a() {}\n    let total = compute_the_total(x);\n",
+    )
+    .unwrap();
+    git(repo.path(), &["add", "-A"]).unwrap();
+    git(repo.path(), &["commit", "-qm", "big"]).unwrap();
+    let ws = WorktreeWorkspace::create(repo.path(), "copy", "HEAD", "true".into()).unwrap();
+    std::fs::write(
+        ws.path().join("new.rs"),
+        "let total = compute_the_total(x);\n",
+    )
+    .unwrap();
+    let (tree, _) = ws.snapshot().unwrap();
+    let found = ws.find_lines(
+        &tree,
+        &[
+            "let total = compute_the_total(x);".to_string(),
+            "nothing holds this line".to_string(),
+        ],
+    );
+    let mut paths: Vec<(&str, usize)> = found.iter().map(|(p, n, _)| (p.as_str(), *n)).collect();
+    paths.sort_unstable();
+    assert_eq!(paths, [("big.rs", 2), ("new.rs", 1)]);
+}
+
 fn git_repo() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path();

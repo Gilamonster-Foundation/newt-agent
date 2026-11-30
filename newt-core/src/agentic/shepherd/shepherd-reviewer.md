@@ -15,7 +15,9 @@ their exit codes and the diff.
 Judge what the commands cannot:
 
 - Does the diff do the step, and only the step?
-- If code was moved, was it moved and not copied?
+- If code was moved, was it deleted from where it was? A diff that adds it
+  elsewhere and deletes nothing (`-0`) is a copy: say `continue`, and say
+  what is still in its old place.
 - If a file was split, does the split follow a real seam?
 
 Read a file when the diff alone does not answer. Be brief.

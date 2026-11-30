@@ -16,5 +16,8 @@ and the operator approved it. You have a fresh context and a private worktree.
   commits a step once it is accepted.
 - The harness runs the acceptance commands after you stop and judges the step
   by their exit codes and by your diff. Do not describe work you have not done.
+- To move code, delete it from where it was. A copy that leaves it there is
+  sent back. A new source file is built only once its parent declares it (in
+  Rust, `mod name;`).
 - If the step cannot be done as written, say why in one short paragraph and
   stop. The planner will decide.

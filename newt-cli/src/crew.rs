@@ -160,6 +160,24 @@ pub(crate) fn run_confined_build(
     }
 }
 
+/// Most lines [`WorktreeWorkspace::find_lines`] reads from one search.
+const FOUND_CAP: usize = 20_000;
+
+/// `git grep -z -n` output over `tree`, read as `(path, line number, line)`.
+/// With `-z` a path is printed as it is, so one holding a colon reads true.
+fn grep_found(tree: &str, out: &str) -> Vec<(String, usize, String)> {
+    let prefix = format!("{tree}:");
+    out.lines()
+        .filter_map(|line| {
+            let mut fields = line.splitn(3, '\0');
+            let path = fields.next()?.strip_prefix(&prefix)?;
+            let number = fields.next()?.parse().ok()?;
+            Some((path.to_string(), number, fields.next()?.to_string()))
+        })
+        .take(FOUND_CAP)
+        .collect()
+}
+
 /// Run `git <args>` in `dir`, returning trimmed stdout on success.
 ///
 /// Confused-deputy-safe (step-7.4): a crew worktree can hold hostile repo
@@ -309,6 +327,26 @@ impl WorktreeWorkspace {
             &self.base_commit,
         ])?;
         Ok((tree, diff))
+    }
+
+    /// Where each of `lines` stands in `tree`, a tree this worktree's
+    /// [`snapshot`](Self::snapshot) named: `(path, line number, the line)`
+    /// for each line that holds one of them as written. Nothing when none
+    /// does, or when git cannot search.
+    pub fn find_lines(&self, tree: &str, lines: &[String]) -> Vec<(String, usize, String)> {
+        if lines.is_empty() {
+            return Vec::new();
+        }
+        let mut args = vec!["grep", "-z", "-n", "-F", "-I", "--no-color"];
+        for line in lines {
+            args.extend(["-e", line.as_str()]);
+        }
+        args.push(tree);
+        // A search that matches nothing exits 1, which `git` reports as an
+        // error: either way there is nothing found.
+        self.git(&args)
+            .map(|out| grep_found(tree, &out))
+            .unwrap_or_default()
     }
 
     /// The crew's changes as a unified diff, for the overseer to review.
