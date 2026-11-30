@@ -105,6 +105,7 @@ changes. The unit of delivery is **one original source file per PR**.
    For top-level free functions, prefer `write_file {path, content: "", move_from: {path, items}}` over retyping them with `edit_file`.
    It moves named function bodies verbatim to the new file, wires the module, parses both files, and rolls back both if `cargo check` fails.
    For a struct with its `impl`, methods, or line ranges, move whole items manually and follow the recovery rule below.
+   After moving an item, search non-source files (registries, manifests, docs) for its name and old file path and update them, then run the repository's own reference or docs linter if it has one: such an entry passes build and tests and fails CI.
 4. Rebalance imports and visibility:
    - make only the reached items `pub(crate)`,
    - keep module-private internals private,
