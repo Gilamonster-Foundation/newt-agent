@@ -168,7 +168,14 @@ fn main_session_step(step: &super::Step) -> bool {
     ];
     if let Some(verify) = step.verify.as_deref().filter(|v| !v.trim().is_empty()) {
         let Ok(inspection) = crate::shell_inspect::inspect_shell(verify) else {
-            return false;
+            // A planner writes placeholders such as `gh pr checks <n>`, which
+            // the shell inspector rejects (`<n>` reads as a redirection with
+            // no target). Fall back to the command's leading words.
+            let mut words = verify.split_whitespace();
+            return matches!(
+                (words.next(), words.next()),
+                (Some("gh"), _) | (Some("git"), Some("push"))
+            );
         };
         let matches = |command: &crate::shell_inspect::InspectedCommand, prefixes: &[&[&str]]| {
             prefixes.iter().any(|prefix| {

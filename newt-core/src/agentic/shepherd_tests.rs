@@ -2688,3 +2688,35 @@ async fn a_coders_brief_carries_what_the_harness_knows_about_the_plan() {
 fn a_plans_source_is_its_pinned_path_and_nothing_when_unpinned() {
     assert_eq!(plan_source(&PlanSnapshot::default()), None);
 }
+
+/// #3370: a planner's verify command often carries a placeholder
+/// (`gh pr checks <n>`). The shell inspector rejects it, and the step used to
+/// fall through to a coder member, where it can never pass. In a live run
+/// "Read PR checks, merge when all pass" with that verify was listed among
+/// the members' acceptance commands.
+#[test]
+fn a_publication_verify_with_a_placeholder_is_still_the_main_sessions() {
+    let step = |description: &str, verify: &str| crate::agentic::Step {
+        verify: Some(verify.into()),
+        ..crate::agentic::Step::new(description, StepStatus::Todo)
+    };
+    for verify in [
+        "gh pr checks <n>",
+        "gh pr checks <n> && gh pr merge <n>",
+        "git push origin <branch>",
+    ] {
+        assert!(
+            crate::shell_inspect::inspect_shell(verify).is_err(),
+            "{verify}: the fixture must be one the inspector rejects"
+        );
+        assert!(
+            main_session_step(&step("Read PR checks, merge when all pass", verify)),
+            "{verify}"
+        );
+    }
+    // A build command the inspector rejects for the same reason stays with members.
+    assert!(!main_session_step(&step(
+        "Move the helpers",
+        "cargo check -p <crate> --tests"
+    )));
+}
