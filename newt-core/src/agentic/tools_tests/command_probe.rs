@@ -19,6 +19,9 @@ pub(crate) struct Probe {
     pub(super) output: String,
     #[cfg(feature = "confine")]
     pub(super) exit_code: i32,
+    #[cfg(feature = "confine")]
+    pub(super) reads:
+        std::sync::Mutex<std::collections::VecDeque<(String, i32, std::time::Duration)>>,
 }
 
 impl Default for Probe {
@@ -37,6 +40,8 @@ impl Default for Probe {
             output: "issue 1".into(),
             #[cfg(feature = "confine")]
             exit_code: 0,
+            #[cfg(feature = "confine")]
+            reads: Default::default(),
         }
     }
 }

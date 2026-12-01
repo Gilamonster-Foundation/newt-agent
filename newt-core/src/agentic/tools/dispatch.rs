@@ -33,6 +33,11 @@ pub(crate) struct ToolCollaborators<'a, 'gate> {
     #[cfg(test)]
     pub(crate) command_probe: Option<&'a super::command_probe::Probe>,
     pub(crate) command_budget: crate::RunCommandBudget,
+    /// Broker-owned read evidence; Some(None) is an unchanged bounded wait.
+    pub(crate) read_progress:
+        Option<&'a std::sync::OnceLock<Option<content_addressable::RawContentId>>>,
+    /// Latest completed read, retained if dispatch is interrupted mid-wait.
+    pub(crate) interrupted_output: Option<std::sync::Arc<std::sync::Mutex<Option<String>>>>,
     /// Empty in legacy fixtures: use the default POSIX guidance.
     pub(crate) shell_dialect: &'static str,
     /// Turn-local pages observed after successful read authorization.
@@ -455,7 +460,10 @@ pub(super) async fn execute_tool_with_display_cancellable<W: std::io::Write + Se
     let execution = collab
         .execution
         .or_else(|| invocation.map(|call| call.execution_slot()));
+    let interrupted_output = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let read_progress = collab.read_progress;
     let mut collab = ToolCollaborators {
+        interrupted_output: Some(interrupted_output.clone()),
         execution,
         ..collab
     };
@@ -502,7 +510,14 @@ pub(super) async fn execute_tool_with_display_cancellable<W: std::io::Write + Se
         tokio::pin!(execution);
         tokio::select! {
             biased;
-            _ = wait_for_tool_cancellation(cancel) => None,
+            _ = wait_for_tool_cancellation(cancel) => {
+                interrupted_output.lock().unwrap_or_else(|e| e.into_inner()).take().map(|last| {
+                    if let Some(slot) = read_progress {
+                        let _ = slot.set(None);
+                    }
+                    format!("{last}\nWait interrupted; showing the last observed checks.")
+                })
+            },
             result = &mut execution => Some(result),
         }
     };

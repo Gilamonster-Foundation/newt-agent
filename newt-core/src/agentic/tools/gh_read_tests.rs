@@ -4,7 +4,7 @@ use super::*;
 use std::sync::atomic::Ordering;
 
 impl Probe {
-    pub(in crate::agentic::tools) fn run(
+    pub(in crate::agentic::tools) async fn run(
         &self,
         host: &str,
         argv: &[String],
@@ -14,6 +14,14 @@ impl Probe {
             .lock()
             .unwrap()
             .push((host.into(), argv.to_vec()));
+        let next = self.reads.lock().unwrap().pop_front();
+        if let Some((stdout, code, delay)) = next {
+            tokio::time::sleep(delay).await;
+            return Ok(native_git::gh_read::ReadOutcome {
+                stdout,
+                code: Some(code),
+            });
+        }
         Ok(native_git::gh_read::ReadOutcome {
             stdout: self.output.clone(),
             code: Some(self.exit_code),
@@ -314,7 +322,7 @@ async fn gh_read_refuses_unsafe_flags_and_shell_topology_without_a_spawn() {
     for command in [
         "gh issue view 1 --web",
         "gh pr view 1 -w",
-        "gh pr checks 1 --watch",
+        "gh pr checks 1 --watch --interval 1",
         "gh issue view 1 --template '{{exec}}'",
         "gh issue list --jq .",
         "gh pr diff 1 --color always",
@@ -582,5 +590,285 @@ async fn dynamic_policy_words_never_reach_shell() {
             assert_eq!(probe.host.load(Ordering::SeqCst), 0, "{command}");
             assert_eq!(probe.confined.load(Ordering::SeqCst), 0, "{command}");
         }
+    }
+}
+
+/// #3398: the familiar checks watch command must reach the governed reader.
+#[tokio::test(start_paused = true)]
+async fn gh_checks_watch_is_admitted() {
+    let probe = Probe {
+        output: "build\tpass\t1m\thttps://github.com/o/r/actions/runs/1\n".into(),
+        ..Default::default()
+    };
+    let out = dispatch(
+        "gh pr checks 7 --watch",
+        &granted(),
+        &probe,
+        &mut Gate::default(),
+    )
+    .await;
+    assert!(!out.contains("refused"), "{out}");
+    assert_eq!(probe.host.load(Ordering::SeqCst), 1);
+    assert!(out.contains("build\tpass"), "{out}");
+    assert!(out.contains("Waited 0s"), "{out}");
+}
+
+const PENDING_CHECKS: &str = "build\tpending\t0\thttps://github.com/o/r/actions/runs/1\n";
+const PASSED_CHECKS: &str = "build\tpass\t2m\thttps://github.com/o/r/actions/runs/1\n";
+const FAILED_CHECKS: &str = "build\tfail\t2m\thttps://github.com/o/r/actions/runs/1\n";
+
+fn check_sequence(sequence: &[(&str, i32)]) -> Probe {
+    Probe {
+        reads: std::sync::Mutex::new(
+            sequence
+                .iter()
+                .map(|(text, code)| (text.to_string(), *code, std::time::Duration::ZERO))
+                .collect(),
+        ),
+        output: PENDING_CHECKS.into(),
+        exit_code: 8,
+        ..Default::default()
+    }
+}
+
+async fn watch_with_evidence(probe: &Probe) -> (String, Option<content_addressable::RawContentId>) {
+    let _env = crate::process_env::lock();
+    let progress = std::sync::OnceLock::new();
+    let mut display = ToolDisplay::new(Vec::<u8>::new(), false, 80, 20, false);
+    let out = execute_tool_inner(
+        &mut display,
+        "run_command",
+        &serde_json::json!({"command":"gh pr checks 7 --watch"}),
+        "/virtual-workspace",
+        false,
+        20,
+        &granted(),
+        &mut crate::agentic::NoMcp,
+        ToolCollaborators {
+            command_probe: Some(probe),
+            read_progress: Some(&progress),
+            ..Default::default()
+        },
+        false,
+        PromptDisposition::Act,
+    )
+    .await;
+    (
+        out,
+        *progress
+            .get()
+            .expect("watch must report whether it produced fresh evidence"),
+    )
+}
+
+/// #3398: one tool call waits through queued/pending checks, returning only
+/// the final table. Tokio's injected clock and the existing Probe replace all I/O.
+#[tokio::test(start_paused = true)]
+async fn gh_checks_watch_pending_pending_pass_returns_only_final_table() {
+    let probe = check_sequence(&[(PENDING_CHECKS, 8), (PENDING_CHECKS, 8), (PASSED_CHECKS, 0)]);
+    let (out, evidence) = watch_with_evidence(&probe).await;
+    assert_eq!(out, format!("{}\nWaited 60s.", PASSED_CHECKS.trim_end()));
+    assert_eq!(
+        evidence,
+        Some(content_addressable::RawContentId::from_content(
+            PASSED_CHECKS.as_bytes()
+        ))
+    );
+    assert_eq!(probe.host.load(Ordering::SeqCst), 3);
+    assert_eq!(probe.confined.load(Ordering::SeqCst), 0);
+    for (host, argv) in probe.calls.lock().unwrap().iter() {
+        assert_eq!(host, "github.com");
+        assert_eq!(
+            argv,
+            &["pr", "checks", "7", "--repo", "github.com/owner/repo"]
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn gh_checks_watch_failure_stops_even_with_other_checks_pending() {
+    let failed = format!("{FAILED_CHECKS}{PENDING_CHECKS}");
+    let probe = check_sequence(&[(PENDING_CHECKS, 8), (&failed, 1)]);
+    let (out, evidence) = watch_with_evidence(&probe).await;
+    assert_eq!(out, format!("{}\n(exit 1)\nWaited 30s.", failed.trim_end()));
+    assert!(evidence.is_some(), "a failed check is new evidence too");
+    assert_eq!(probe.host.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn gh_checks_watch_bound_preserves_pending_without_inventing_progress() {
+    let probe = check_sequence(&[]);
+    let start = tokio::time::Instant::now();
+    let (out, evidence) = watch_with_evidence(&probe).await;
+    assert_eq!(start.elapsed(), std::time::Duration::from_secs(2400));
+    assert_eq!(out, format!("{}\n(exit 8)\nWaited 2400s; some checks are still pending. Run the same command again to keep waiting.", PENDING_CHECKS.trim_end()));
+    assert_eq!(evidence, None, "elapsed time alone is not new evidence");
+    assert_eq!(probe.host.load(Ordering::SeqCst), 80);
+}
+
+#[tokio::test(start_paused = true)]
+async fn gh_checks_watch_changed_pending_results_count_as_evidence() {
+    let probe = check_sequence(&[("build\tpending\t0\t\nlint\tpending\t0\t\n", 8)]);
+    let (out, evidence) = watch_with_evidence(&probe).await;
+    assert!(out.contains("still pending"), "{out}");
+    assert_eq!(
+        evidence,
+        Some(content_addressable::RawContentId::from_content(
+            PENDING_CHECKS.as_bytes()
+        ))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn gh_checks_watch_deadline_also_bounds_an_inflight_read() {
+    let probe = check_sequence(&[(PENDING_CHECKS, 8), (PASSED_CHECKS, 0)]);
+    probe.reads.lock().unwrap()[1].2 = std::time::Duration::from_secs(3600);
+    let start = tokio::time::Instant::now();
+    let (out, evidence) = watch_with_evidence(&probe).await;
+    assert_eq!(start.elapsed(), std::time::Duration::from_secs(2400));
+    assert!(out.contains(PENDING_CHECKS.trim_end()), "{out}");
+    assert!(out.contains("still pending"), "{out}");
+    assert!(!out.contains("pass"), "{out}");
+    assert_eq!(evidence, None);
+    assert_eq!(probe.host.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn gh_checks_watch_interrupt_returns_last_read_during_sleep_or_read() {
+    use std::sync::atomic::AtomicBool;
+    use std::time::Duration;
+    let _env = crate::process_env::lock();
+    for interrupt_after in [12, 42] {
+        let probe = check_sequence(&[(PENDING_CHECKS, 8), (PASSED_CHECKS, 0)]);
+        probe.reads.lock().unwrap()[1].2 = Duration::from_secs(3600);
+        let progress = std::sync::OnceLock::new();
+        let cancel = AtomicBool::new(false);
+        let mut display = ToolDisplay::new(Vec::<u8>::new(), false, 80, 20, false);
+        let args = serde_json::json!({"command":"gh pr checks 7 --watch"});
+        let caveats = granted();
+        let mut mcp = crate::agentic::NoMcp;
+        let start = tokio::time::Instant::now();
+        let run = dispatch::execute_tool_with_display_cancellable(
+            &mut display,
+            "run_command",
+            &args,
+            "/virtual-workspace",
+            false,
+            20,
+            &caveats,
+            &mut mcp,
+            ToolCollaborators {
+                command_probe: Some(&probe),
+                read_progress: Some(&progress),
+                ..Default::default()
+            },
+            false,
+            PromptDisposition::Act,
+            Some(&cancel),
+        );
+        let interrupt = async {
+            tokio::time::sleep(Duration::from_secs(interrupt_after)).await;
+            cancel.store(true, Ordering::Relaxed);
+        };
+        let (out, ()) = tokio::join!(run, interrupt);
+        let out = out
+            .unwrap()
+            .expect("interrupt preserves the last completed read");
+        assert_eq!(
+            out,
+            format!(
+                "{}\n(exit 8)\nWait interrupted; showing the last observed checks.",
+                PENDING_CHECKS.trim_end()
+            )
+        );
+        assert!(
+            start.elapsed() <= Duration::from_secs(interrupt_after) + Duration::from_millis(15)
+        );
+        assert_eq!(progress.get(), Some(&None));
+        assert_eq!(
+            probe.host.load(Ordering::SeqCst),
+            if interrupt_after < 30 { 1 } else { 2 }
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn gh_checks_watch_reuses_the_same_approval_and_repository() {
+    let probe = check_sequence(&[(PENDING_CHECKS, 8), (PASSED_CHECKS, 0)]);
+    let mut caveats = granted();
+    caveats.net = crate::Scope::none();
+    let mut gate = AllowGate {
+        net: crate::Scope::All,
+        requests: vec![],
+    };
+    let out = dispatch(
+        "gh pr checks 7 --watch --required -R tenant.ghe.com/o/r",
+        &caveats,
+        &probe,
+        &mut gate,
+    )
+    .await;
+    assert!(out.contains("pass"), "{out}");
+    assert_eq!(gate.requests, ["tenant.ghe.com", "api.tenant.ghe.com"]);
+    for (host, argv) in probe.calls.lock().unwrap().iter() {
+        assert_eq!(host, "tenant.ghe.com");
+        assert_eq!(
+            argv,
+            &[
+                "pr",
+                "checks",
+                "7",
+                "--required",
+                "--repo",
+                "tenant.ghe.com/o/r"
+            ]
+        );
+    }
+    let probe = check_sequence(&[]);
+    let out = dispatch(
+        "gh pr checks 7 --watch",
+        &caveats,
+        &probe,
+        &mut Gate::default(),
+    )
+    .await;
+    assert!(out.contains("refused"), "{out}");
+    assert_eq!(probe.host.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn gh_checks_plain_output_is_byte_for_byte_unchanged_and_flags_stay_refused() {
+    for (text, code) in [(PASSED_CHECKS, 0), (PENDING_CHECKS, 8), (FAILED_CHECKS, 1)] {
+        let probe = check_sequence(&[(text, code)]);
+        let out = dispatch("gh pr checks 7", &granted(), &probe, &mut Gate::default()).await;
+        let suffix = if code == 0 {
+            String::new()
+        } else {
+            format!("\n(exit {code})")
+        };
+        assert_eq!(out, format!("{}{suffix}", text.trim_end()));
+        assert_eq!(probe.host.load(Ordering::SeqCst), 1);
+    }
+    for cmd in [
+        "gh pr checks 7 --watch=true",
+        "gh pr checks 7 --watch --watch",
+        "gh pr checks 7 --interval 1",
+        "gh pr checks 7 --fail-fast",
+        "gh pr checks 7 --watch --json name",
+        "gh pr view 7 --watch",
+        "gh run watch 7",
+    ] {
+        let probe = Probe::default();
+        let out = dispatch(cmd, &granted(), &probe, &mut Gate::default()).await;
+        assert_eq!(
+            out,
+            if cmd == "gh run watch 7" {
+                native_git::gh_read::UNAVAILABLE
+            } else {
+                "refused: unsupported gh read argument"
+            }
+        );
+        assert_eq!(probe.host.load(Ordering::SeqCst), 0);
+        assert_eq!(probe.confined.load(Ordering::SeqCst), 0);
     }
 }
