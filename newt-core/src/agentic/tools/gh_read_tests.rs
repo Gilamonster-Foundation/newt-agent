@@ -613,6 +613,27 @@ async fn gh_checks_watch_is_admitted() {
     assert!(out.contains("Waited 0s"), "{out}");
 }
 
+/// #3370: a plain checks read that finds pending checks says how to wait.
+/// In a live run the session polled `gh pr checks <n>` twelve times, got the
+/// same pending table each time, and was stopped for making no progress; it
+/// never learned that `--watch` exists.
+#[tokio::test(start_paused = true)]
+async fn a_pending_checks_read_points_to_watch() {
+    let pending = check_sequence(&[]);
+    let out = dispatch("gh pr checks 7", &granted(), &pending, &mut Gate::default()).await;
+    assert!(out.contains("build\tpending"), "{out}");
+    assert!(out.contains(native_git::gh_read::PENDING_HINT), "{out}");
+    assert!(out.ends_with("(exit 8)"), "{out}");
+
+    let done = Probe {
+        output: PASSED_CHECKS.into(),
+        ..Default::default()
+    };
+    let out = dispatch("gh pr checks 7", &granted(), &done, &mut Gate::default()).await;
+    assert!(out.contains("build\tpass"), "{out}");
+    assert!(!out.contains("--watch"), "{out}");
+}
+
 const PENDING_CHECKS: &str = "build\tpending\t0\thttps://github.com/o/r/actions/runs/1\n";
 const PASSED_CHECKS: &str = "build\tpass\t2m\thttps://github.com/o/r/actions/runs/1\n";
 const FAILED_CHECKS: &str = "build\tfail\t2m\thttps://github.com/o/r/actions/runs/1\n";
@@ -841,10 +862,12 @@ async fn gh_checks_plain_output_is_byte_for_byte_unchanged_and_flags_stay_refuse
     for (text, code) in [(PASSED_CHECKS, 0), (PENDING_CHECKS, 8), (FAILED_CHECKS, 1)] {
         let probe = check_sequence(&[(text, code)]);
         let out = dispatch("gh pr checks 7", &granted(), &probe, &mut Gate::default()).await;
-        let suffix = if code == 0 {
-            String::new()
-        } else {
-            format!("\n(exit {code})")
+        // Passed and failed tables are unchanged; a pending one gains the
+        // one line that says how to wait.
+        let suffix = match code {
+            0 => String::new(),
+            8 => format!("\n{}\n(exit 8)", native_git::gh_read::PENDING_HINT),
+            _ => format!("\n(exit {code})"),
         };
         assert_eq!(out, format!("{}{suffix}", text.trim_end()));
         assert_eq!(probe.host.load(Ordering::SeqCst), 1);
