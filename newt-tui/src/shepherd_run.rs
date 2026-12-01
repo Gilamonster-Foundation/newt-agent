@@ -284,6 +284,27 @@ pub(crate) fn resubmitted_while_consulting(
             .any(|s| s.status != newt_core::StepStatus::Done)
 }
 
+/// While a plan waits for the operator's answer (the plan clamp is still on),
+/// did the planner change it this turn and leave steps to do? Then the
+/// operator is asked again. `fresh_multi_step_plan` alone does not ask about
+/// an amendment that keeps any step's text, so a planner told "keep steps 2
+/// and 4, replace step 3" submitted exactly that, no question opened, and the
+/// session sat idle with the planner reporting that approval was pending.
+pub(crate) fn revised_while_awaiting_approval(
+    awaiting: bool,
+    submitted_a_plan: bool,
+    before: &newt_core::PlanSnapshot,
+    after: &newt_core::PlanSnapshot,
+) -> bool {
+    awaiting
+        && submitted_a_plan
+        && before != after
+        && after
+            .steps
+            .iter()
+            .any(|s| s.status != newt_core::StepStatus::Done)
+}
+
 /// `continued`: the run started from what an earlier, stopped one landed.
 /// `made`: what the host did when asked for a worktree; `None` when it was
 /// not asked.

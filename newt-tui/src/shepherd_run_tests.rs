@@ -463,6 +463,55 @@ fn a_plan_submitted_while_consulting_asks_again_when_steps_remain() {
     );
 }
 
+/// #3370: a plan amended while it waits for the operator's answer asks again,
+/// even when the amendment keeps a step. In a live run the planner was told
+/// to replace one step and move another to the main session; it re-submitted
+/// exactly that with `update_plan`, the kept steps made the plan "not fresh",
+/// no question opened, and the session sat idle with the planner reporting
+/// that approval was pending.
+#[test]
+fn an_amended_plan_asks_again_while_it_awaits_approval() {
+    let plan = |steps: &[(&str, StepStatus)]| PlanSnapshot {
+        steps: steps
+            .iter()
+            .map(|(description, status)| Step::new(*description, *status))
+            .collect(),
+        ..PlanSnapshot::default()
+    };
+    let before = plan(&[
+        ("keep me", StepStatus::Active),
+        ("too big", StepStatus::Todo),
+        ("gate", StepStatus::Todo),
+    ]);
+    let amended = plan(&[
+        ("keep me", StepStatus::Active),
+        ("smaller", StepStatus::Todo),
+        ("gate", StepStatus::Todo),
+    ]);
+    // The existing rule does not ask: a step is shared.
+    assert!(!newt_core::fresh_multi_step_plan(&before, &amended));
+    assert!(revised_while_awaiting_approval(
+        true, true, &before, &amended
+    ));
+    assert!(
+        !revised_while_awaiting_approval(false, true, &before, &amended),
+        "no plan is waiting for an answer"
+    );
+    assert!(
+        !revised_while_awaiting_approval(true, false, &before, &amended),
+        "a turn that only talked submits nothing"
+    );
+    assert!(
+        !revised_while_awaiting_approval(true, true, &before, &before),
+        "the same plan re-read is not a revision"
+    );
+    let done = plan(&[("keep me", StepStatus::Done), ("smaller", StepStatus::Done)]);
+    assert!(
+        !revised_while_awaiting_approval(true, true, &before, &done),
+        "nothing left to approve"
+    );
+}
+
 /// The planner takes no turn while members run. An operator who types then
 /// (the surface calls `Roster::ask`) is answered by the run itself: where
 /// each step stands, written by the harness, and that their words are held.
