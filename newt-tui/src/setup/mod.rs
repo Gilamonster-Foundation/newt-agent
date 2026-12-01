@@ -34,6 +34,7 @@ mod commit;
 pub(crate) mod credentials;
 mod operator;
 mod tool_trust;
+mod toolchain_offer;
 
 use commit::*;
 
@@ -718,6 +719,7 @@ async fn run_with_flow(
         .and_then(|e| reqwest::Url::parse(e).ok())
         .and_then(|u| u.host_str().map(str::to_string));
     offer_caveat_pack(op, config_path, backend_host.as_deref());
+    toolchain_offer::offer(op);
     Ok(())
 }
 

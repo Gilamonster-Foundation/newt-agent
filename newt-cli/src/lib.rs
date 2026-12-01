@@ -28,13 +28,16 @@ pub mod help_suite;
 mod identity_cmd;
 mod mcp_cmd;
 mod mcp_probe_cmd;
+mod member_report;
 mod migration_notices;
 mod models_cmd;
 mod new_project;
 mod ocap_cmd;
 mod providers_cmd;
 mod providers_import;
+pub mod shepherd_host;
 mod skills;
+mod toolchain_cmd;
 // W0 (#1511): the pure emitter-side declaration of the observability
 // contract (`contract_version: "1"`) `newt headless` appends to `--events`.
 mod headless_contract;
@@ -710,6 +713,22 @@ pub struct HeadlessPromptArgs {
     /// `headless` is the bare `Workspace root:` message, kept for evals (#2933).
     #[arg(long, value_name = "NAME")]
     prompt_preset: Option<String>,
+    /// Shepherd member lane (#3370): meet this run's authority with the
+    /// caveats in FILE (JSON). Meet-only, so it can narrow and never widen.
+    #[arg(long, value_name = "FILE", hide = true)]
+    member_caveats: Option<PathBuf>,
+    /// Workspace-bound approval of the step's exact acceptance command.
+    #[arg(long, value_name = "FILE", hide = true, requires = "member")]
+    member_build_grant: Option<PathBuf>,
+    /// Shepherd member lane (#3384): show the model only these tools (comma
+    /// separated), through the operator's tool-exposure filter. Narrows the
+    /// operator's own `allow_list`, never widens it.
+    #[arg(long, value_name = "TOOLS", value_delimiter = ',', hide = true)]
+    member_tools: Option<Vec<String>>,
+    /// Shepherd member lane (#3370): report each tool call on stderr as it
+    /// starts, and end the trace with one `member_end` record.
+    #[arg(long, hide = true)]
+    member: bool,
 }
 
 #[derive(Subcommand, Debug)]
@@ -856,6 +875,12 @@ pub enum Command {
         /// with `--one-shot`.
         #[arg(long = "locked-verify")]
         locked_verify: Option<String>,
+        /// Give each leaf of a plan FILE to a coder and a reviewer member
+        /// (shepherd mode, #3370) in place of a crew. Each member is a fresh
+        /// `newt headless` process in the leaf's own worktree; one line is
+        /// printed when a member starts and one when it ends.
+        #[arg(long, default_value_t = false, conflicts_with_all = ["goal", "locked_verify"])]
+        shepherd: bool,
     },
     /// Health-check local backends + provider plugins.
     Doctor {
@@ -892,6 +917,14 @@ pub enum Command {
     Caps {
         #[command(subcommand)]
         cmd: caps_cmd::CapsCmd,
+    },
+    /// Build toolchains the confined build lane may launch. `check` lists the
+    /// programs this repository's build needs that the lane cannot launch;
+    /// `admit` curates one, pins it and signs the operator policy on this
+    /// terminal.
+    Toolchain {
+        #[command(subcommand)]
+        cmd: toolchain_cmd::ToolchainCmd,
     },
     /// Manage approved docks for newt-web mesh docking (requirement 5). Approve
     /// a peer agent (SAS-confirmed, root-key-signed) so a hub cockpit will
@@ -1826,6 +1859,27 @@ pub async fn dispatch(mut cli: Cli) -> anyhow::Result<()> {
             } else {
                 None
             };
+            // #3370: what runs a shepherd member, built here for the same
+            // reason as the crew runner. It is always offered: the `shepherd`
+            // setting and the operator's plan approval decide whether a plan
+            // is ever handed to it. A host that cannot be built means only
+            // that plans are implemented the old way.
+            let shepherd_host: Option<newt_tui::ShepherdHost> = {
+                let dir = path
+                    .as_deref()
+                    .map(|p| p.to_path_buf())
+                    .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+                let check = session_cfg
+                    .as_ref()
+                    .and_then(|c| c.tui.as_ref())
+                    .and_then(|t| t.shepherd_check.clone());
+                crate::shepherd_host::WorktreeHost::new(dir, cli.config.clone())
+                    .ok()
+                    .map(|host| {
+                        std::sync::Arc::new(host.with_default_check(check))
+                            as newt_tui::ShepherdHost
+                    })
+            };
             // Best-effort: if the DGX node has drifted from [dgx] config, print a
             // one-line notice (→ `newt dgx adopt`) before the session. Never
             // blocks startup; silent when dgx is unconfigured or unreachable.
@@ -1851,6 +1905,7 @@ pub async fn dispatch(mut cli: Cli) -> anyhow::Result<()> {
                 team_runner
                     .as_ref()
                     .map(|r| r as &dyn newt_core::agentic::CrewRunner),
+                shepherd_host,
                 setup,
             )
         }
@@ -1919,6 +1974,7 @@ pub async fn dispatch(mut cli: Cli) -> anyhow::Result<()> {
             one_shot,
             max_leaves,
             locked_verify,
+            shepherd,
         } => {
             let code = if let Some(goal) = goal {
                 if one_shot {
@@ -1938,6 +1994,7 @@ pub async fn dispatch(mut cli: Cli) -> anyhow::Result<()> {
                     execute: execute || one_shot,
                     one_shot,
                     max_leaves,
+                    shepherd,
                 })
                 .await?
             } else {
@@ -1975,6 +2032,7 @@ pub async fn dispatch(mut cli: Cli) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Caps { cmd } => caps_cmd::run(&cmd),
+        Command::Toolchain { cmd } => toolchain_cmd::run(&cmd),
         Command::Dock { cmd } => {
             let code = dock_cmd::run(cmd, cli.config.as_deref())?;
             if code != 0 {
@@ -2046,6 +2104,10 @@ pub async fn dispatch(mut cli: Cli) -> anyhow::Result<()> {
                 dump_request: prompt.dump_request,
                 system_prompt_file: prompt.system_prompt_file,
                 prompt_preset: prompt.prompt_preset,
+                member_caveats: prompt.member_caveats,
+                member_build_grant: prompt.member_build_grant,
+                member_tools: prompt.member_tools,
+                member: prompt.member,
                 launch,
             })
             .await?;
@@ -2401,6 +2463,55 @@ mod tests {
         assert!(!newt_core::agentic::builtin_tool_names()
             .iter()
             .any(|name| name.contains("sign_toolchains") || name.contains("sign-toolchains")));
+    }
+
+    /// #3370: `--shepherd` selects members for a plan FILE. It has nothing to
+    /// author and no crew gate to lock, so it refuses both.
+    #[test]
+    fn plan_shepherd_applies_to_a_plan_file_only() {
+        let cli = Cli::try_parse_from(["newt", "plan", "p.toml", "--execute", "--shepherd"])
+            .expect("a plan file may be shepherded");
+        assert!(matches!(
+            cli.command,
+            Some(Command::Plan { shepherd: true, .. })
+        ));
+        for refused in [
+            &["newt", "plan", "--goal", "g", "--shepherd"][..],
+            &[
+                "newt",
+                "plan",
+                "p.toml",
+                "--shepherd",
+                "--locked-verify",
+                "true",
+            ][..],
+        ] {
+            assert!(Cli::try_parse_from(refused).is_err(), "{refused:?}");
+        }
+    }
+
+    /// #3371: admission is an operator command with no unattended form, and
+    /// no model tool can reach it.
+    #[test]
+    fn toolchain_admission_is_an_operator_command_with_no_unattended_form() {
+        Cli::try_parse_from(["newt", "toolchain", "check"]).expect("check parses");
+        Cli::try_parse_from(["newt", "toolchain", "admit", "node", "--into", "/curated"])
+            .expect("admit parses");
+        Cli::try_parse_from(["newt", "toolchain", "admit"])
+            .expect("with no name it admits what the build needs");
+        assert!(
+            Cli::try_parse_from(["newt", "toolchain", "admit", "--replace", "/old"]).is_err(),
+            "a replacement names the toolchain that replaces"
+        );
+        for unattended in ["--yes", "-y", "--force", "--sign"] {
+            assert!(
+                Cli::try_parse_from(["newt", "toolchain", "admit", "node", unattended]).is_err(),
+                "{unattended} must not exist"
+            );
+        }
+        assert!(!newt_core::agentic::builtin_tool_names()
+            .iter()
+            .any(|name| name.contains("toolchain")));
     }
 
     #[test]

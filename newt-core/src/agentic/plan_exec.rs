@@ -131,7 +131,9 @@ pub async fn run_plan_with_reground(
             break;
         }
         plan.mark(&id, SubtaskStatus::Running, None);
-        let mut args = json!({ "task": task.goal });
+        // `step` is the plan's own id for the leaf: a runner that keeps a record
+        // per step keys it on this, since two leaves may share a goal.
+        let mut args = json!({ "task": task.goal, "step": id });
         // The executor owns dependency order, so it supplies placement
         // explicitly. A runner must never keep a mutable process-local cursor:
         // two runners can start from the same HEAD and both legitimately land.
@@ -139,13 +141,26 @@ pub async fn run_plan_with_reground(
             .subtask(&id)
             .map(|subtask| subtask.deps.clone())
             .unwrap_or_default();
-        let dep_artifacts: Vec<(String, String)> = deps
-            .iter()
-            .filter_map(|dep| {
-                let artifact = plan.subtask(dep)?.artifact_ref.as_ref()?;
-                Some((artifact.branch.clone()?, artifact.commit.clone()?))
-            })
-            .collect();
+        // A completed check-only dependency has no artifact. Follow its
+        // parents so a later step still starts from the work it checked.
+        let mut pending: Vec<_> = deps.into_iter().rev().collect();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut dep_artifacts = Vec::new();
+        while let Some(dep) = pending.pop() {
+            if !seen.insert(dep.clone()) {
+                continue;
+            }
+            let Some(subtask) = plan.subtask(&dep) else {
+                continue;
+            };
+            if let Some(artifact) = &subtask.artifact_ref {
+                if let (Some(branch), Some(commit)) = (&artifact.branch, &artifact.commit) {
+                    dep_artifacts.push((branch.clone(), commit.clone()));
+                }
+            } else if subtask.status == SubtaskStatus::Done {
+                pending.extend(subtask.deps.iter().rev().cloned());
+            }
+        }
         let base_ref = match dep_artifacts.as_slice() {
             [] => "HEAD".to_string(),
             [(_, commit)] => commit.clone(),

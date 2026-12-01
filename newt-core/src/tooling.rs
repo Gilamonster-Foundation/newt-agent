@@ -139,6 +139,11 @@ pub struct ToolingPack {
     /// The toolchain's default command per lifecycle phase (`[phases]`).
     #[serde(default)]
     pub phases: PhaseCommands,
+    /// Programs a build of this kind of repository runs that no phase command
+    /// names (#3371): `npm` runs `node`. Read by [`needed_programs`] to tell
+    /// the operator which toolchains the build lane must be able to launch.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub programs: Vec<String>,
 }
 
 impl ToolingPack {
@@ -159,12 +164,48 @@ impl ToolingPack {
         }
     }
 
-    /// Does this pack's detection match a repo at `repo_dir`, against the
-    /// REAL filesystem?
-    #[must_use]
-    fn matches(&self, repo_dir: &Path) -> bool {
-        self.matches_with(repo_dir, &|p| p.exists())
+    /// Every program this pack's builds launch: the first word of each
+    /// command in each phase, then [`ToolingPack::programs`].
+    fn launched(&self) -> Vec<String> {
+        Phase::ALL
+            .iter()
+            .filter_map(|phase| self.phases.get(*phase))
+            .flat_map(|command| command.split(['&', ';', '|']))
+            .filter_map(|segment| segment.split_whitespace().next())
+            .map(str::to_string)
+            .chain(self.programs.iter().cloned())
+            .collect()
     }
+}
+
+/// The programs a build of `repo_dir` launches, in first-seen order: what the
+/// matching packs' commands start with, plus what the packs declare (#3371).
+/// Pure: `exists` is the marker-file check.
+#[must_use]
+pub fn needed_programs_from_packs(
+    repo_dir: &Path,
+    packs: &[ToolingPack],
+    exists: &impl Fn(&Path) -> bool,
+) -> Vec<String> {
+    let mut programs: Vec<String> = Vec::new();
+    // After supersession, so a Rust repo with a `pyproject.toml` is not told
+    // it needs `pytest`.
+    for program in matching_packs_with(repo_dir, packs, exists)
+        .into_iter()
+        .flat_map(ToolingPack::launched)
+    {
+        if !programs.contains(&program) {
+            programs.push(program);
+        }
+    }
+    programs
+}
+
+/// [`needed_programs_from_packs`] over the merged packs and the real
+/// filesystem.
+#[must_use]
+pub fn needed_programs(repo_dir: &Path) -> Vec<String> {
+    needed_programs_from_packs(repo_dir, &merged_packs(), &|path| path.exists())
 }
 
 /// The built-in tooling packs — worked examples a contributor copies into a
@@ -176,6 +217,7 @@ pub fn builtin_tooling_packs() -> Vec<ToolingPack> {
         detect: vec![marker.into()],
         require_all: false,
         phases,
+        programs: Vec::new(),
     };
     let some = |s: &str| Some(s.to_string());
     vec![
@@ -206,6 +248,7 @@ pub fn builtin_tooling_packs() -> Vec<ToolingPack> {
                 ),
                 clean: some("cargo clean"),
             },
+            programs: Vec::new(),
         },
         pack(
             "rust",
@@ -242,6 +285,13 @@ pub fn builtin_tooling_packs() -> Vec<ToolingPack> {
                 ..PhaseCommands::default()
             },
         ),
+        // Node declares no phase commands on purpose: a `package.json` beside
+        // a `Cargo.toml` must not add `npm test` to a Rust repo's verify. It
+        // only names what such a repo's build launches (#3371).
+        ToolingPack {
+            programs: vec!["node".into(), "npm".into()],
+            ..pack("node", "package.json", PhaseCommands::default())
+        },
     ]
 }
 
@@ -312,7 +362,19 @@ pub fn phase_commands_from_packs(
 /// strict subset of its own — so a Rust+PyO3 repo runs the `pyo3` pack, not
 /// `rust` + `python` stacked underneath it.
 fn matching_packs<'a>(repo_dir: &Path, packs: &'a [ToolingPack]) -> Vec<&'a ToolingPack> {
-    let matched: Vec<&ToolingPack> = packs.iter().filter(|p| p.matches(repo_dir)).collect();
+    matching_packs_with(repo_dir, packs, &|path| path.exists())
+}
+
+/// [`matching_packs`] with the marker-file check injected.
+fn matching_packs_with<'a>(
+    repo_dir: &Path,
+    packs: &'a [ToolingPack],
+    exists: &impl Fn(&Path) -> bool,
+) -> Vec<&'a ToolingPack> {
+    let matched: Vec<&ToolingPack> = packs
+        .iter()
+        .filter(|p| p.matches_with(repo_dir, exists))
+        .collect();
     let supersets: Vec<&[String]> = matched
         .iter()
         .filter(|p| p.require_all)
@@ -582,6 +644,45 @@ mod tests {
         assert_eq!(by("go").phases.check.as_deref(), Some("go test ./..."));
     }
 
+    /// #3371: what a repo's build launches is read off the packs that select
+    /// it: each command's first word, then what a pack declares.
+    #[test]
+    fn needed_programs_come_from_the_selected_packs_commands_and_declarations() {
+        let packs = builtin_tooling_packs();
+        let has = |markers: &'static [&'static str]| {
+            move |path: &Path| {
+                markers
+                    .iter()
+                    .any(|m| path.file_name().is_some_and(|name| name == *m))
+            }
+        };
+        let needed =
+            |markers| needed_programs_from_packs(Path::new("/repo"), &packs, &has(markers));
+        assert_eq!(needed(&["Cargo.toml"]), ["cargo"]);
+        assert_eq!(needed(&["package.json"]), ["node", "npm"]);
+        assert_eq!(
+            needed(&["Cargo.toml", "package.json"]),
+            ["cargo", "node", "npm"]
+        );
+        assert_eq!(needed(&["go.mod"]), ["gofmt", "go"]);
+        // The compound pack supersedes `python`, so no `pytest` or `ruff`.
+        assert_eq!(needed(&["Cargo.toml", "pyproject.toml"]), ["cargo"]);
+        assert!(needed(&[]).is_empty());
+    }
+
+    /// The node pack only names programs. A `package.json` beside a
+    /// `Cargo.toml` must not add a command to any phase.
+    #[test]
+    fn the_node_pack_adds_no_phase_command() {
+        let node = builtin_tooling_packs()
+            .into_iter()
+            .find(|p| p.name == "node")
+            .unwrap();
+        assert!(Phase::ALL
+            .iter()
+            .all(|phase| node.phases.get(*phase).is_none()));
+    }
+
     #[test]
     fn none_matching_yields_no_commands() {
         let dir = tempfile::tempdir().unwrap();
@@ -643,6 +744,7 @@ mod tests {
     fn a_dropin_overrides_by_name_and_adds_new_toolchains() {
         let dropins = vec![
             ToolingPack {
+                programs: Vec::new(),
                 name: "rust".into(),
                 detect: vec!["Cargo.toml".into()],
                 require_all: false,
@@ -652,6 +754,7 @@ mod tests {
                 },
             },
             ToolingPack {
+                programs: Vec::new(),
                 name: "zig".into(),
                 detect: vec!["build.zig".into()],
                 require_all: false,

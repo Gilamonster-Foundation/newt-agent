@@ -258,18 +258,18 @@ async fn write_reply(stream: &mut tokio::net::UnixStream, reply: Reply) -> Resul
 
 /// Run a child under the per-call approved-host socket. Only the read broker
 /// adopts this today; PR-create can use the same boundary in a later change.
-pub(super) fn with_approved_http<T>(
+pub(super) async fn with_approved_http<T>(
     dir: &Path,
     approved: &[String],
-    child: impl FnOnce() -> Result<T, String>,
+    child: impl Future<Output = Result<T, String>>,
 ) -> Result<T, String> {
-    with_upstream(dir, approved, child, send)
+    with_upstream(dir, approved, child, send).await
 }
 
-fn with_upstream<T, F: Future<Output = Result<Response, String>>>(
+async fn with_upstream<T, F: Future<Output = Result<Response, String>>>(
     dir: &Path,
     approved: &[String],
-    child: impl FnOnce() -> Result<T, String>,
+    child: impl Future<Output = Result<T, String>>,
     upstream: impl Fn(Request, Policy) -> F + Send,
 ) -> Result<T, String> {
     use std::io::Write;
@@ -302,64 +302,47 @@ fn with_upstream<T, F: Future<Output = Result<Response, String>>>(
     config
         .write_all(yaml.as_bytes())
         .map_err(|_| "cannot write private gh config")?;
-    std::thread::scope(|scope| {
-        let (stop, mut stopped) = tokio::sync::oneshot::channel::<()>();
-        let (ready, started) = std::sync::mpsc::channel();
-        let worker = scope.spawn(move || -> Result<Option<String>, String> {
-            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()
-                .map_err(|_| "cannot start gh HTTP boundary")?;
-            runtime.block_on(async {
-                let listener = tokio::net::UnixListener::from_std(listener)
-                    .map_err(|_| "cannot start gh HTTP listener")?;
-                let _ = ready.send(());
-                let mut refused = None;
-                loop {
-                    let (mut stream, _) = tokio::select! {
-                        _ = &mut stopped => return Ok(refused),
-                        accepted = listener.accept() => accepted.map_err(|_| "gh socket accept failed")?,
-                    };
-                    let exchange = async {
-                        let reply = match read_request(&mut stream).await {
-                            Ok(request) => forward(approved, &mut refused, request, &upstream).await,
-                            Err(reason) => Err(reason),
-                        };
-                        match reply {
-                            Ok(reply) => write_reply(&mut stream, reply).await,
-                            Err(reason) => {
-                                let _ = write_reply(&mut stream, (502, HeaderMap::new(), b"gh request refused".to_vec())).await;
-                                Err(reason)
-                            }
-                        }
-                    };
-                    let completed = tokio::select! {
-                        _ = &mut stopped => None,
-                        result = tokio::time::timeout(TIMEOUT, exchange) => Some(result),
-                    };
-                    match completed {
-                        None => return Ok(refused),
-                        Some(result) => if let Err(reason) = result
-                            .map_err(|_| "gh HTTP request timed out".to_string()).and_then(|r| r) {
-                            return if refused.is_some() { Ok(refused) } else { Err(reason) };
-                        },
+    let listener = tokio::net::UnixListener::from_std(listener)
+        .map_err(|_| "cannot start gh HTTP listener")?;
+    let mut refused = None;
+    let serve = async {
+        loop {
+            let (mut stream, _) = listener
+                .accept()
+                .await
+                .map_err(|_| "gh socket accept failed")?;
+            let exchange = async {
+                let reply = match read_request(&mut stream).await {
+                    Ok(request) => forward(approved, &mut refused, request, &upstream).await,
+                    Err(reason) => Err(reason),
+                };
+                match reply {
+                    Ok(reply) => write_reply(&mut stream, reply).await,
+                    Err(reason) => {
+                        let _ = write_reply(
+                            &mut stream,
+                            (502, HeaderMap::new(), b"gh request refused".to_vec()),
+                        )
+                        .await;
+                        Err(reason)
                     }
                 }
-            })
-        });
-        started
-            .recv()
-            .map_err(|_| "gh HTTP boundary did not start")?;
-        let result = child();
-        let _ = stop.send(());
-        let refused = worker
-            .join()
-            .map_err(|_| "gh HTTP boundary stopped unexpectedly")??;
-        if let Some(host) = refused {
-            return Err(format!(
-                "gh was redirected to '{host}', which is not granted"
-            ));
+            };
+            tokio::time::timeout(TIMEOUT, exchange)
+                .await
+                .map_err(|_| "gh HTTP request timed out".to_string())??;
         }
-        result
-    })
+    };
+    let result = tokio::select! {
+        result = child => result,
+        result = serve => result,
+    };
+    if let Some(host) = refused {
+        return Err(format!(
+            "gh was redirected to '{host}', which is not granted"
+        ));
+    }
+    result
 }
 
 #[cfg(test)]

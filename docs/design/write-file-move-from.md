@@ -25,9 +25,16 @@ private functions gain only `pub(super)`. Public visibility stays unchanged.
 The source must be reachable through unconditional, ordinary out-of-line
 library module declarations; disconnected, binary-only, attributed and
 ambiguous module paths are refused. The parent gets a module declaration and matching reexports; the child gets
-`use super::*`. Relative visibility, self/super paths, selected macros,
-cfg/procedural/unknown attributes, missing/duplicate names and invalid syntax
-are refused. This is intentionally a small extraction subset, not general
+`use super::*`. Ordinary macros (including qualified and nested invocations)
+travel verbatim. Location macros (`file!`, `line!`, `column!`, `module_path!`),
+the include family and `macro_rules!` definitions are refused because moving
+them can change meaning without a compiler error. Token-tree inspection also
+refuses these constructs and `self::`/`super::` paths inside macro arguments,
+ignoring comments and string contents. Refusals identify the function and construct.
+Relative visibility, self/super paths, cfg/procedural/unknown attributes,
+missing/duplicate names and invalid syntax are refused. Opaque macro expansion
+and implicit location metadata are not checked for equivalence.
+This is intentionally a small extraction subset, not general
 Rust name resolution or a semantic equivalence proof.
 
 Both files must be readable and their parent directories writable under the

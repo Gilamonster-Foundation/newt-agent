@@ -33,6 +33,31 @@ pub enum StepStatus {
 pub struct Step {
     pub description: String,
     pub status: StepStatus,
+    /// The command whose exit code shows this step is done (#3370). The same
+    /// field, by the same name, as [`crate::plan::Subtask::verify`]: a plan
+    /// handed to members is lowered into subtasks, and this is what it carries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify: Option<String>,
+    /// What carrying out this step left behind, written by the harness when a
+    /// member did the work (#3370): the branch and commit it landed on, or
+    /// why it stopped. The same field as [`crate::plan::Subtask::result`]. It
+    /// is how the planner receives a member's return without being asked
+    /// anything: the `<plan>` block at the head of its next turn shows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
+}
+
+impl Step {
+    /// A step with no acceptance command and no result yet.
+    #[must_use]
+    pub fn new(description: impl Into<String>, status: StepStatus) -> Self {
+        Self {
+            description: description.into(),
+            status,
+            verify: None,
+            result: None,
+        }
+    }
 }
 
 /// A serializable full-state snapshot of the plan ledger (#715). Persisted onto
@@ -59,6 +84,11 @@ pub struct PlanSnapshot {
     /// historically-true empty backfill (`{}`) on an older db parses cleanly.
     #[serde(default)]
     pub steps: Vec<Step>,
+    /// The plan asks to be handed to coder and reviewer members (#3370). A
+    /// request only: the operator's `shepherd` setting and their approval
+    /// decide whether it happens.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shepherd: bool,
 }
 
 impl PlanSnapshot {
@@ -125,10 +155,7 @@ impl StepLedger for SessionStepLedger {
             .map(|s| s.trim())
             .filter(|s| !s.is_empty())
             .take(MAX_STEPS)
-            .map(|s| Step {
-                description: s.to_string(),
-                status: StepStatus::Todo,
-            })
+            .map(|s| Step::new(s, StepStatus::Todo))
             .collect();
         if let Some(first) = built.first_mut() {
             first.status = StepStatus::Active;
@@ -215,6 +242,25 @@ pub(crate) fn build_plan_block(ledger: &dyn StepLedger, total_cap: usize) -> Opt
             i + 1,
             truncate(&step.description, STEP_DESC_CAP)
         );
+        // A step's acceptance command and what a member left behind ride
+        // under it. A plan with neither renders exactly as it always did.
+        let mut piece = piece;
+        if let Some(verify) = step
+            .verify
+            .as_deref()
+            .filter(|_| step.status != StepStatus::Done)
+        {
+            piece.push_str(&format!(
+                "     verify: {}\n",
+                truncate(verify, STEP_DESC_CAP)
+            ));
+        }
+        if let Some(result) = &step.result {
+            piece.push_str(&format!(
+                "     result: {}\n",
+                truncate(result, STEP_DESC_CAP)
+            ));
+        }
         if body.chars().count() + piece.chars().count() + "</plan>".len() > total_cap {
             body.push_str("[… plan truncated to fit the budget …]\n");
             break;
@@ -325,7 +371,10 @@ fn same_plan(a: &PlanSnapshot, b: &PlanSnapshot) -> bool {
 /// `plan_reseat_pointer`'s multi-step threshold.)
 #[must_use]
 pub fn fresh_multi_step_plan(before: &PlanSnapshot, after: &PlanSnapshot) -> bool {
-    if after.len() < 2 {
+    // A plan nobody touched this turn was not set this turn. Without this, a
+    // finished plan read as "the previous one had finished" against itself
+    // and asked for approval again on every later planning turn (#3370).
+    if after.len() < 2 || before == after {
         return false;
     }
     if before.len() < 2 {
@@ -385,11 +434,19 @@ pub fn update_plan_tool_definition() -> serde_json::Value {
                                     "enum": ["pending", "in_progress", "completed"],
                                     "description": "The step's progress; exactly one step \
                                                     should be in_progress."
+                                },
+                                "verify": {
+                                    "type": "string",
+                                    "description": "Optional: one shell command that exits 0 when this step is done."
                                 }
                             },
                             "required": ["step"]
                         },
                         "description": "The ordered steps, each with its status."
+                    },
+                    "shepherd": {
+                        "type": "boolean",
+                        "description": "Optional: ask for each step to be done by a separate coder with a fresh context while you stay the planner. The operator is shown the request and decides."
                     }
                 },
                 "required": ["plan"]
@@ -490,6 +547,7 @@ pub(crate) fn execute_update_plan(
         None => "error: update_plan requires a `plan` array of {\"step\",\"status\"} objects"
             .to_string(),
         Some(items) => {
+            let earlier = ledger.snapshot().steps;
             let mut steps: Vec<Step> = items
                 .iter()
                 .filter_map(|it| {
@@ -504,9 +562,32 @@ pub(crate) fn execute_update_plan(
                         .get("status")
                         .and_then(|v| v.as_str())
                         .map_or(StepStatus::Todo, parse_step_status);
+                    let verify = it
+                        .get("verify")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                        .map(str::to_string);
+                    // A step the model re-sends by the same words keeps what
+                    // the harness and an earlier call attached to it: a status
+                    // tick must not erase a result or drop a command.
+                    let kept = earlier.iter().find(|s| s.description == desc);
+                    // A step members landed stays done, whatever status the
+                    // model sends or leaves out: its change is in a commit.
+                    // Handed out again it starts on that commit, where the
+                    // work is already present, and every attempt ends with
+                    // nothing changed.
+                    let status = match kept {
+                        Some(step) if step.status == StepStatus::Done && step.result.is_some() => {
+                            StepStatus::Done
+                        }
+                        _ => status,
+                    };
                     Some(Step {
                         description: desc.to_string(),
                         status,
+                        verify: verify.or_else(|| kept.and_then(|s| s.verify.clone())),
+                        result: kept.and_then(|s| s.result.clone()),
                     })
                 })
                 .take(MAX_STEPS)
@@ -523,7 +604,17 @@ pub(crate) fn execute_update_plan(
                     },
                     None => previous,
                 };
-                ledger.restore(&PlanSnapshot { steps, target });
+                // Omitted keeps the earlier request, like `target`: a status
+                // tick must not silently withdraw it.
+                let shepherd = args
+                    .get("shepherd")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or_else(|| ledger.snapshot().shepherd);
+                ledger.restore(&PlanSnapshot {
+                    steps,
+                    target,
+                    shepherd,
+                });
                 plan_block(ledger).unwrap_or_else(|| "plan updated".to_string())
             }
         }
@@ -736,10 +827,13 @@ mod tests {
 
     fn snapshot(steps: &[(&str, StepStatus)]) -> PlanSnapshot {
         PlanSnapshot {
+            shepherd: false,
             target: None,
             steps: steps
                 .iter()
                 .map(|(d, status)| Step {
+                    result: None,
+                    verify: None,
                     description: (*d).to_string(),
                     status: *status,
                 })
@@ -809,6 +903,11 @@ mod tests {
             "after completion, the next plan asks"
         );
         assert!(
+            !fresh_multi_step_plan(&finished, &finished),
+            "a finished plan nobody touched does not ask again"
+        );
+        assert!(!fresh_multi_step_plan(&two, &two), "nor does an open one");
+        assert!(
             fresh_multi_step_plan(&ticked, &next_task),
             "an unrelated plan mid-flight asks"
         );
@@ -820,6 +919,120 @@ mod tests {
         assert!(
             !fresh_multi_step_plan(&ticked, &reworded),
             "a rewrite keeping a step is an amendment"
+        );
+    }
+
+    /// #3370: a step may carry its acceptance command and the plan may ask
+    /// for members. Both are optional, and a later status tick keeps the ask.
+    #[test]
+    fn update_plan_carries_a_steps_verify_and_the_plans_shepherd_request() {
+        let ledger = SessionStepLedger::default();
+        let out = execute_update_plan(
+            &serde_json::json!({
+                "shepherd": true,
+                "plan": [
+                    {"step": "Extract a.rs", "verify": " cargo check -p x "},
+                    {"step": "Extract b.rs", "verify": ""},
+                    "Extract c.rs",
+                ],
+            }),
+            &ledger,
+            false,
+            10,
+        );
+        assert!(!out.starts_with("error"), "{out}");
+        let plan = ledger.snapshot();
+        assert!(plan.shepherd);
+        assert_eq!(plan.steps[0].verify.as_deref(), Some("cargo check -p x"));
+        assert_eq!(plan.steps[1].verify, None, "a blank command is no command");
+        assert_eq!(plan.steps[2].verify, None);
+        let block = plan_block(&ledger).unwrap();
+        assert!(block.contains("     verify: cargo check -p x\n"), "{block}");
+
+        execute_update_plan(
+            &serde_json::json!({"plan": [
+                {"step": "Extract a.rs", "status": "completed"},
+                {"step": "Extract b.rs"},
+            ]}),
+            &ledger,
+            false,
+            10,
+        );
+        assert!(
+            ledger.snapshot().shepherd,
+            "a tick does not withdraw the ask"
+        );
+        assert_eq!(
+            ledger.snapshot().steps[1].verify,
+            None,
+            "a step that never had a command still has none"
+        );
+        // A result the harness attached survives the model's next tick, and
+        // the planner sees it under the step.
+        let mut with_result = ledger.snapshot();
+        with_result.steps[0].result = Some("landed on `shepherd/1` @ abc123".to_string());
+        ledger.restore(&with_result);
+        execute_update_plan(
+            &serde_json::json!({"plan": [
+                {"step": "Extract a.rs", "status": "completed"},
+                {"step": "Extract b.rs", "status": "in_progress"},
+            ]}),
+            &ledger,
+            false,
+            10,
+        );
+        let block = plan_block(&ledger).unwrap();
+        assert!(
+            block.contains("✓ 1. Extract a.rs\n     result: landed on `shepherd/1` @ abc123\n"),
+            "{block}"
+        );
+        assert!(
+            !block.contains("verify: cargo check"),
+            "a done step's command is not repeated"
+        );
+        assert_eq!(
+            ledger.snapshot().steps[0].verify.as_deref(),
+            Some("cargo check -p x"),
+            "though the step keeps it"
+        );
+        // A step members landed stays done when the plan is sent again: with
+        // no statuses, which reads as "start at the first step", and with a
+        // status that would reopen it. A done step with no result is the
+        // model's own and it may reopen that one.
+        for resent in [
+            serde_json::json!({"plan": ["Extract a.rs", "Extract b.rs"]}),
+            serde_json::json!({"plan": [
+                {"step": "Extract a.rs", "status": "pending"},
+                {"step": "Extract b.rs", "status": "in_progress"},
+            ]}),
+        ] {
+            execute_update_plan(&resent, &ledger, false, 10);
+            let steps = ledger.snapshot().steps;
+            assert_eq!(steps[0].status, StepStatus::Done, "{resent}");
+            assert_eq!(steps[1].status, StepStatus::Active, "{resent}");
+        }
+        let mut own = ledger.snapshot();
+        own.steps[0].result = None;
+        ledger.restore(&own);
+        execute_update_plan(
+            &serde_json::json!({"plan": ["Extract a.rs", "Extract b.rs"]}),
+            &ledger,
+            false,
+            10,
+        );
+        assert_eq!(ledger.snapshot().steps[0].status, StepStatus::Active);
+        execute_update_plan(
+            &serde_json::json!({"shepherd": false, "plan": ["one", "two"]}),
+            &ledger,
+            false,
+            10,
+        );
+        assert!(!ledger.snapshot().shepherd);
+        // A plan with neither serializes exactly as it did before the fields existed.
+        let plain = serde_json::to_string(&ledger.snapshot()).unwrap();
+        assert!(
+            !plain.contains("verify") && !plain.contains("shepherd"),
+            "{plain}"
         );
     }
 

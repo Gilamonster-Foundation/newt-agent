@@ -12,6 +12,11 @@ Cargo.lock.bak
 # Coverage output (Step 0.1 — justfile cov / cov-ci targets)
 /lcov.info
 /llvm-cov-*.profraw
+# A test that spawns a child from a crate directory writes its raw profile
+# there, not at the root. One was committed by `git add -A` during a
+# coverage run; no directory should be able to do that again.
+*.profraw
+*.profdata
 
 # Python / maturin
 __pycache__/

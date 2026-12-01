@@ -7,7 +7,9 @@
 //! The types here are deliberately renderer-neutral: the loop holds only
 //! `&dyn` sinks (`LiveToolOutput`, `CompletedSpillRenderer`) and the Rich TUI
 //! supplies the implementations. Headless and Lean TUI callers pass `None`
-//! and retain completion-only output exactly.
+//! and retain completion-only output exactly, except a shepherd member, which
+//! supplies a `LiveToolOutput` that reports a command's output to its host
+//! (#3370).
 
 use crate::agentic::FileChangePresentation;
 
@@ -47,7 +49,8 @@ pub enum ToolOutputStream {
 /// Renderer-neutral, turn-scoped consumer for live tool output.
 ///
 /// The interactive TUI supplies this only when both stdio handles are TTYs.
-/// Headless callers pass `None` and retain completion-only output exactly.
+/// Headless callers pass `None` and retain completion-only output exactly,
+/// except a shepherd member, which reports the output to its host (#3370).
 /// Newt delivers accepted chunks serially on a bounded presentation worker;
 /// slow rendering cannot backpressure a child process or its timeout. Live-only
 /// chunks may be dropped when that queue is full. The independently captured

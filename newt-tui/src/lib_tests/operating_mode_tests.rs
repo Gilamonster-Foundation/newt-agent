@@ -460,6 +460,43 @@ fn explicit_mode_selection_clears_legacy_plan_phase_but_show_does_not() {
     );
 }
 
+/// #3370: a stopped shepherd run holds the commit its continuation starts
+/// from. It ends with its conversation and with an explicit mode choice;
+/// kept past either, the next plan handed to members would be built on the
+/// abandoned plan's commits.
+#[test]
+fn a_stopped_shepherd_run_ends_with_its_conversation_or_an_explicit_mode() {
+    let stopped = || {
+        Some(shepherd_run::Stopped {
+            tip: Some("5ca1ab1e".to_string()),
+        })
+    };
+    let mode_states = ConversationModeStates::default();
+    mode_states.set_stopped_run(stopped());
+    assert_eq!(mode_states.stopped_run(), stopped(), "read, not taken");
+    assert_eq!(mode_states.take_stopped_run(), stopped());
+    assert_eq!(
+        mode_states.stopped_run(),
+        None,
+        "the run that continues it took it"
+    );
+
+    mode_states.set_stopped_run(stopped());
+    mode_states.clear();
+    assert_eq!(mode_states.stopped_run(), None, "a conversation boundary");
+
+    mode_states.set_stopped_run(stopped());
+    let mut active = OperatingMode::Plan;
+    handle_operating_mode_command("show", &mut active, &mode_states, false, false);
+    assert_eq!(
+        mode_states.stopped_run(),
+        stopped(),
+        "looking changes nothing"
+    );
+    handle_operating_mode_command("dev", &mut active, &mode_states, false, false);
+    assert_eq!(mode_states.stopped_run(), None, "an explicit mode choice");
+}
+
 #[test]
 fn conversation_boundary_clears_plan_and_auto_state_without_resurrection() {
     let mode_states = ConversationModeStates::default();

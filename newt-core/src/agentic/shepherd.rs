@@ -1,0 +1,2189 @@
+//! Shepherd mode (#3370): `main` stays the planner, and each step of an
+//! approved plan goes to a fresh coder and a fresh reviewer.
+//!
+//! [`ShepherdRunner`] is a [`CrewRunner`], so the existing
+//! [`run_plan`](super::run_plan) drives it leaf by leaf. It adds no second
+//! orchestrator: the plan executor owns order and placement, and this module
+//! owns one **round**:
+//!
+//! 1. build the coder's brief from the step;
+//! 2. run a fresh coder in the step's own workspace;
+//! 3. run the acceptance commands (exit codes are the evidence);
+//! 4. run a fresh, read-only reviewer on the diff and the results;
+//! 5. record the [`Trial`] on a chained log;
+//! 6. return a bounded summary, never a transcript.
+//!
+//! Everything the round touches outside this process goes through
+//! [`MemberHost`], so the unit tier drives it with a fake. The loop shape and
+//! the trial-as-data record follow `hartsock/shea`'s inner and outer loops;
+//! the rules a round enforces are the ones `hartsock/shepherds-pi` states as
+//! instructions to a shepherd model.
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use async_trait::async_trait;
+use content_addressable::{ContentError, RawContentId};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::crew_attest::{crew_authz, crew_step_up_policy, CrewAuthz, Presence};
+use super::crew_tool::CrewRunner;
+use super::roster::{Member, MemberState, Roster, StepState};
+use super::scheduled::{PlanSnapshot, StepStatus};
+use crate::event_journal::{Journal, JournalLine};
+use crate::plan::{CaveatPolicy, Plan, Subtask, SubtaskStatus};
+use crate::role_profile::RoleProfile;
+use crate::{Caveats, Scope, TurnEndReason};
+use newt_policy::preset::ScopeSpec;
+use newt_policy::CaveatsExt;
+
+pub mod build_grant;
+mod copied;
+pub use build_grant::MemberBuildGrant;
+
+/// Schema tag of a [`Trial`].
+pub const TRIAL_SCHEMA_V1: &str = "newt.shepherd-trial/v1";
+/// Coder attempts per step before the step goes back to `main`.
+pub const DEFAULT_ATTEMPTS: u32 = 3;
+/// Upper bound, in characters, of what one round returns to `main`.
+pub const RETURN_CAP: usize = 1_200;
+/// Upper bound, in characters, of the diff a reviewer is handed.
+pub const REVIEW_DIFF_CAP: usize = 24_000;
+/// Upper bound, in characters, of failed-check output carried to the next coder.
+const CHECK_OUTPUT_CAP: usize = 1_500;
+/// Upper bound, in characters, of a command as a verdict's reasons quote it.
+const COMMAND_CAP: usize = 200;
+/// Upper bound, in characters, of what the next coder is handed about the
+/// attempt before it: a failed command's whole kept excerpt, with the line
+/// that names the command.
+const CARRY_CAP: usize = CHECK_OUTPUT_CAP + COMMAND_CAP + 100;
+/// Upper bound, in characters, of the reasons a verdict keeps. More than a
+/// coder or `main` is ever handed, and a bound on what one reviewer's reply
+/// can add to a durable record.
+pub const REASONS_CAP: usize = 4_000;
+
+pub use crate::config::{AtApproval, ShepherdSetting};
+
+// ---------------------------------------------------------------------------
+// The plan a shepherd runs
+// ---------------------------------------------------------------------------
+
+/// One approved step: what to do, and the command that shows it is done.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepSpec {
+    pub description: String,
+    pub verify: Option<String>,
+}
+
+/// Lower approved steps into the canonical [`Plan`] the executor drives: one
+/// leaf per step, each depending on the one before it.
+///
+/// Every axis of a leaf's [`CaveatPolicy`] is `all`. The operator approved
+/// this plan inside this session, so a leaf asks for what the session holds;
+/// the executor still meets it with the session's caveats and the role's
+/// clamp, so the request cannot widen anything.
+#[must_use]
+pub fn plan_from_steps(goal: Option<&str>, steps: &[StepSpec]) -> Plan {
+    let inherit = CaveatPolicy {
+        fs_read: ScopeSpec::default(),
+        fs_write: ScopeSpec::default(),
+        exec: ScopeSpec::default(),
+        net: ScopeSpec::default(),
+        max_calls: None,
+    };
+    let subtasks = steps
+        .iter()
+        .enumerate()
+        .map(|(index, step)| Subtask {
+            deps: index
+                .checked_sub(1)
+                .map(|prev| vec![step_id(prev)])
+                .unwrap_or_default(),
+            verify: step.verify.clone(),
+            caveat_policy: inherit.clone(),
+            ..Subtask::node(
+                step_id(index),
+                step.description.clone(),
+                crate::plan::NodeKind::Task,
+                None,
+            )
+        })
+        .collect();
+    Plan {
+        goal: goal.map(str::to_string),
+        subtasks,
+        ..Plan::default()
+    }
+}
+
+fn step_id(index: usize) -> String {
+    format!("step-{}", index + 1)
+}
+
+/// The acceptance commands of `steps`, keyed by the id [`plan_from_steps`]
+/// gives each step: what an operator who was shown them approved.
+#[must_use]
+pub fn approved_checks(steps: &[StepSpec]) -> std::collections::BTreeMap<String, String> {
+    steps
+        .iter()
+        .enumerate()
+        .filter_map(|(index, step)| Some((step_id(index), step.verify.clone()?)))
+        .collect()
+}
+
+/// The file an approved ledger plan is about, when the plan pins one and the
+/// pin's content identity still holds.
+#[must_use]
+pub fn plan_source(plan: &PlanSnapshot) -> Option<String> {
+    plan.target
+        .as_ref()
+        .filter(|target| target.valid())
+        .map(|target| target.selection.path.clone())
+}
+
+/// Publication routing, not authority: commands still use the governed brokers.
+/// A verify command wins over prose; prose is only a narrow, leading action.
+fn main_session_step(step: &super::Step) -> bool {
+    const PUBLICATION: &[&[&str]] = &[&["gh"], &["git", "push"]];
+    const COMMIT_CHECKS: &[&[&str]] = &[&["git", "log"], &["git", "status"]];
+    const ACTIONS: &[&str] = &[
+        "push",
+        "merge",
+        "open pr",
+        "open a pr",
+        "open one pr",
+        "open the pr",
+        "open pull request",
+        "open a pull request",
+        "open one pull request",
+        "open the pull request",
+        "create pr",
+        "create a pr",
+        "create one pr",
+        "create the pr",
+        "create pull request",
+        "create a pull request",
+        "create one pull request",
+        "create the pull request",
+    ];
+    if let Some(verify) = step.verify.as_deref().filter(|v| !v.trim().is_empty()) {
+        let Ok(inspection) = crate::shell_inspect::inspect_shell(verify) else {
+            // A planner writes placeholders such as `gh pr checks <n>`, which
+            // the shell inspector rejects (`<n>` reads as a redirection with
+            // no target). Fall back to the command's leading words.
+            let mut words = verify.split_whitespace();
+            return matches!(
+                (words.next(), words.next()),
+                (Some("gh"), _) | (Some("git"), Some("push"))
+            );
+        };
+        let matches = |command: &crate::shell_inspect::InspectedCommand, prefixes: &[&[&str]]| {
+            prefixes.iter().any(|prefix| {
+                command.argv.len() >= prefix.len()
+                    && prefix.iter().zip(&command.argv).all(|(word, arg)| {
+                        crate::shell_inspect::literal_shell_word(arg)
+                            .ok()
+                            .as_deref()
+                            == Some(*word)
+                    })
+            })
+        };
+        if inspection.commands.iter().any(|c| matches(c, PUBLICATION)) {
+            return true;
+        }
+        let mut checks = inspection
+            .commands
+            .iter()
+            .filter(|c| c.program.as_deref() != Some("cd"))
+            .peekable();
+        return inspection.constructs.is_empty()
+            && checks.peek().is_some()
+            && checks.all(|c| matches(c, COMMIT_CHECKS));
+    }
+    let text = step.description.trim_start().to_ascii_lowercase();
+    ACTIONS.iter().any(|action| {
+        text.strip_prefix(action)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(|c: char| !c.is_alphanumeric()))
+    })
+}
+
+/// Split open steps once at handoff: member specs and the original, zero-based
+/// ledger indices the main session keeps. Carry the indices through settlement;
+/// filtering must not shift member results onto a publication step.
+#[must_use]
+pub fn split_open_steps(plan: &PlanSnapshot) -> (Vec<StepSpec>, Vec<usize>) {
+    let mut members = Vec::new();
+    let mut main = Vec::new();
+    for (index, step) in plan
+        .steps
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.status != StepStatus::Done)
+    {
+        if main_session_step(step) {
+            main.push(index);
+        } else {
+            members.push(StepSpec {
+                description: step.description.clone(),
+                verify: step.verify.clone(),
+            });
+        }
+    }
+    (members, main)
+}
+
+/// Upper bound, in characters, of the result a step carries in the ledger.
+pub const STEP_RESULT_CAP: usize = 160;
+
+/// The ledger after a run: each completed subtask records its landing or
+/// passing check, a step that stopped carries why, and the
+/// first step still open becomes the active one. `run` is the plan
+/// [`plan_from_steps`] built from [`split_open_steps`] of this same ledger;
+/// `main_steps` is that split's retained index list.
+///
+/// This is how the planner receives each member's return. The `<plan>` block
+/// at the head of its next turn shows a step's result under it, so nothing
+/// has to be said to the planner, and nothing is asked of it, when a step
+/// simply lands.
+#[must_use]
+pub fn ledger_after(ledger: &PlanSnapshot, run: &Plan, main_steps: &[usize]) -> PlanSnapshot {
+    let mut subtasks = run.subtasks.iter();
+    let mut after = ledger.clone();
+    for (index, step) in after.steps.iter_mut().enumerate() {
+        if step.status == StepStatus::Done || main_steps.contains(&index) {
+            continue;
+        }
+        let subtask = subtasks.next();
+        step.status = match subtask.map(|s| s.status) {
+            Some(SubtaskStatus::Done) => StepStatus::Done,
+            _ => StepStatus::Todo,
+        };
+        step.result = subtask.and_then(step_result);
+    }
+    if let Some(next) = after
+        .steps
+        .iter_mut()
+        .find(|s| s.status != StepStatus::Done)
+    {
+        next.status = StepStatus::Active;
+    }
+    after
+}
+
+/// One line for the ledger: where a landed step is, or why a stopped one stopped.
+fn step_result(subtask: &Subtask) -> Option<String> {
+    let text = subtask.result.as_deref()?;
+    match (subtask.status, subtask.artifact_ref.as_ref()) {
+        // The planner reads this at the head of its next turn, and it reads
+        // the session's checkout, which a run never switches. Live, a
+        // planner that was told only where a step landed looked at the
+        // checkout, saw the old tree, and planned the same step again.
+        (SubtaskStatus::Done, Some(landed)) => Some(format!(
+            "landed on `{}` @ {} (on that branch, not in this checkout)",
+            landed.branch.as_deref().unwrap_or("?"),
+            landed.commit.as_deref().unwrap_or("?")
+        )),
+        (SubtaskStatus::Done, None) => Some(clip(text.lines().next()?, STEP_RESULT_CAP)),
+        (SubtaskStatus::Failed, _) => {
+            let verdict = text
+                .lines()
+                .find_map(|line| line.split_once("verdict: ").map(|(_, v)| v.trim()));
+            let why = text
+                .lines()
+                .find_map(|line| line.strip_prefix("reasons: "))
+                .or_else(|| text.lines().last())
+                .unwrap_or_default();
+            Some(clip(
+                &format!("stopped ({}): {why}", verdict.unwrap_or("not accepted")),
+                STEP_RESULT_CAP,
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// What a run says about an earlier task worktree it left in place.
+#[must_use]
+pub fn kept_earlier_note(path: &str) -> String {
+    format!("the earlier worktree at {path} was kept because it has uncommitted changes")
+}
+
+/// Upper bound, in characters, of the turn `main` is handed after a run.
+pub const RETURN_TURN_CAP: usize = 4_000;
+
+/// What `main` is handed when a run stops at a step: one line per landed
+/// step, the full bounded summary of the step that stopped, and what to do
+/// next. `None` for a run that finished: the planner is consulted when a
+/// step is blocked or out of attempts, and not otherwise. It opens with the
+/// plan-approval prefix because it is that approval's outcome, so compaction
+/// treats it as the harness-owned message it is.
+#[must_use]
+pub fn return_turn(plan: &Plan, run: &super::PlanRun) -> Option<String> {
+    if run.complete {
+        return None;
+    }
+    let mut text = format!(
+        "{} Your plan was approved, and separate coder and reviewer agents carried it out \
+         until one step stopped. Do not change files. Read what you need, then do one of two \
+         things: revise the remaining steps with update_plan, or tell the operator what has \
+         to be decided.\n",
+        super::PLAN_APPROVAL_PREFIX,
+    );
+    for subtask in plan
+        .subtasks
+        .iter()
+        .filter(|s| s.status == SubtaskStatus::Done)
+    {
+        let landed = subtask
+            .result
+            .as_deref()
+            .and_then(|r| r.lines().next())
+            .unwrap_or_default();
+        text.push_str(&format!(
+            "\n{}: {} {}",
+            subtask.id,
+            clip(subtask.instruction.lines().next().unwrap_or_default(), 100),
+            clip(landed, 120)
+        ));
+    }
+    if let Some(all) = &run.consolidated {
+        text.push_str(&format!("\n\nall steps: {}", clip(all, 200)));
+    }
+    if let Some(stopped) = &run.failed {
+        text.push_str(&format!("\n\nstopped:\n{stopped}"));
+    }
+    if !run.remaining.is_empty() {
+        text.push_str(&format!("\n\nnot started: {}", run.remaining.join(", ")));
+    }
+    Some(clip(&text, RETURN_TURN_CAP))
+}
+
+/// What `main` is handed when every member step completed: the remaining
+/// approved steps, or one conditional when there are none. Whether anything is
+/// done after the steps comes from the operator's request, so nothing here
+/// tells the model to publish. `worktree` is where the branch is checked out,
+/// when the host made one.
+#[must_use]
+pub fn finished_turn(
+    landed: usize,
+    branch: &str,
+    worktree: Option<&str>,
+    remaining: &PlanSnapshot,
+) -> String {
+    if landed == 0 {
+        let open: Vec<_> = remaining
+            .steps
+            .iter()
+            .enumerate()
+            .filter(|(_, step)| step.status != StepStatus::Done)
+            .map(|(index, step)| format!("{}. {}", index + 1, step.description))
+            .collect();
+        if open.is_empty() {
+            return format!(
+                "{} Your plan was approved and every step passed; nothing changed. \
+                 If the operator's request asked for anything after these steps, do that now. \
+                 If it asked for nothing more, say that the checks passed and stop.",
+                super::PLAN_APPROVAL_PREFIX,
+            );
+        }
+        return format!(
+            "{} Your plan was approved and every member step passed; nothing changed. The \
+             remaining steps of that approved plan are the main session's to do now:\n\n{}\n\n\
+             Mark each step done with update_plan when it is complete. These steps are already \
+             approved; a new multi-step plan still needs approval.",
+            super::PLAN_APPROVAL_PREFIX,
+            open.join("\n"),
+        );
+    }
+    let (where_, place) = match worktree {
+        Some(path) => (
+            format!("It is checked out at {path}."),
+            "working in that worktree",
+        ),
+        None => (
+            "This checkout does not hold it.".to_string(),
+            "starting from that branch",
+        ),
+    };
+    let open: Vec<_> = remaining
+        .steps
+        .iter()
+        .enumerate()
+        .filter(|(_, step)| step.status != StepStatus::Done)
+        .map(|(index, step)| format!("{}. {}", index + 1, step.description))
+        .collect();
+    if !open.is_empty() {
+        return format!(
+            "{} Your plan was approved, and separate agents carried out every \
+             member step. {landed} step(s) landed on `{branch}`. {where_} The remaining steps of \
+             that approved plan are the main session's to do now, {place}:\n\n{}\n\n\
+             Mark each step done with update_plan when it is complete. These steps are already \
+             approved; a new multi-step plan still needs approval.",
+            super::PLAN_APPROVAL_PREFIX,
+            open.join("\n"),
+        );
+    }
+    format!(
+        "{} Your plan was approved, and separate agents carried out every \
+         step. {landed} step(s) landed on `{branch}`. {where_} If the operator's request asked \
+         for anything after these steps, do that now, {place}. If it asked for nothing more, \
+         say what landed and stop.",
+        super::PLAN_APPROVAL_PREFIX,
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Verdict
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VerdictKind {
+    /// Another coder attempt is worth making.
+    Continue,
+    /// The step is done.
+    Complete,
+    /// The planner has to decide something first.
+    Blocked,
+}
+
+impl VerdictKind {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Continue => "continue",
+            Self::Complete => "complete",
+            Self::Blocked => "blocked",
+        }
+    }
+}
+
+/// How a round judged the step, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Verdict {
+    pub kind: VerdictKind,
+    pub reasons: String,
+}
+
+impl Verdict {
+    /// The one place a verdict's words are set. They are a command's output, a
+    /// model's reply, a dying member's last lines or a git error, and they go
+    /// to a durable record, to the next coder and to `main`: so credential
+    /// shapes are replaced here, by the pass every other store uses, and the
+    /// text is bounded.
+    fn new(kind: VerdictKind, reasons: impl Into<String>) -> Self {
+        Self {
+            kind,
+            reasons: clip(&crate::redact::redact_secrets(&reasons.into()), REASONS_CAP),
+        }
+    }
+}
+
+/// Read a reviewer's verdict, blocking when it gave no verdict line.
+fn parse_verdict(reply: &str) -> Verdict {
+    parse_verdict_line(reply).unwrap_or_else(|| {
+        Verdict::new(
+            VerdictKind::Blocked,
+            format!("the reviewer returned no verdict line\n{}", reply.trim()).trim(),
+        )
+    })
+}
+
+/// Read a reviewer's verdict from its reply, or `None` if no line gives one.
+///
+/// A verdict line is a line whose first two words are `verdict` and one of
+/// the three verdict words, a list number before them aside. Lines the reply
+/// quotes are not read: fenced blocks, block quotes and indented code. A word
+/// is a run of letters or digits of any script, so a qualifier in another
+/// language, or in numbers, is a word like any other.
+///
+/// `complete` is the one verdict that commits a change, so it is held to
+/// more. Each line that gives it holds only the two words and markdown's own
+/// marks, and the last such line closes the reply. Lines that disagree or
+/// name an unknown verdict are `blocked`: a reviewer that did not clearly
+/// approve has not approved. The same refusal rule as
+/// [`parse_adjudication_reply`](super::adjudicate::parse_adjudication_reply).
+/// `continue` and `blocked` commit nothing, so they are also read from a line
+/// that goes on to give its reason, and from the end of the closing line.
+///
+/// This reads text and has the limit of that: a reply whose closing line is
+/// a bare `VERDICT: complete` approves, whatever the line before it meant.
+#[must_use]
+fn parse_verdict_line(reply: &str) -> Option<Verdict> {
+    /// What a line may hold beside the two words and still say only its
+    /// verdict: markdown's emphasis, list and heading marks, a full stop, a
+    /// tick.
+    const MARKS: &str = ":*_`-.#✅✓✔";
+    /// What a line may consist of and still say nothing: a rule or a fence.
+    const RULE: &str = "`~-*_=";
+    fn words(line: &str) -> impl Iterator<Item = &str> {
+        line.split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+    }
+    fn kind_of(word: &str) -> Option<VerdictKind> {
+        [
+            VerdictKind::Complete,
+            VerdictKind::Continue,
+            VerdictKind::Blocked,
+        ]
+        .into_iter()
+        .find(|kind| kind.as_str().eq_ignore_ascii_case(word))
+    }
+    /// The line's verdict, and whether the line says nothing else.
+    fn said(line: &str) -> Option<(Option<VerdictKind>, bool)> {
+        let mut words = words(line).peekable();
+        if words
+            .peek()
+            .is_some_and(|word| word.bytes().all(|byte| byte.is_ascii_digit()))
+        {
+            words.next();
+        }
+        if !words.next()?.eq_ignore_ascii_case("verdict") {
+            return None;
+        }
+        let Some(kind) = words.next().and_then(kind_of) else {
+            return Some((None, false));
+        };
+        // A space between the two words: `Verdict::Complete` is quoted code.
+        let lower = line.to_lowercase();
+        let after = &lower[lower.find("verdict")? + "verdict".len()..];
+        let spaced = after[..after.find(kind.as_str())?].contains(char::is_whitespace);
+        let alone = words.next().is_none()
+            && line
+                .chars()
+                .all(|c| c.is_alphanumeric() || c.is_whitespace() || MARKS.contains(c));
+        Some((Some(kind), spaced && alone))
+    }
+    let lines: Vec<&str> = reply.lines().collect();
+    let mut fenced = false;
+    let mut verdicts = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        let text = line.trim_start();
+        if text.starts_with("```") || text.starts_with("~~~") {
+            fenced = !fenced;
+        } else if !(fenced
+            || text.starts_with('>')
+            || line.starts_with("    ")
+            || line.starts_with('\t'))
+        {
+            verdicts.extend(said(line).map(|(kind, exact)| (index, kind, exact)));
+        }
+    }
+    // The last line that says anything. A rule or a fence mark says nothing.
+    let closing = lines.iter().rposition(|line| {
+        line.chars()
+            .any(|c| !(c.is_whitespace() || RULE.contains(c)))
+    });
+    // The planner decides what happens to a blocked step, so it is handed
+    // what the reviewer wrote along with why that was not a verdict.
+    let unclear = |why: &str| {
+        Some(Verdict::new(
+            VerdictKind::Blocked,
+            format!("{why}\n{}", reply.trim()).trim(),
+        ))
+    };
+    let Some(&(_, Some(kind), _)) = verdicts.first() else {
+        if !verdicts.is_empty() {
+            return unclear("the reviewer returned an unrecognized verdict line");
+        }
+        // "The helper was copied. VERDICT: continue": read for the two
+        // verdicts that commit nothing, and never for the one that does.
+        let closes_with = closing.and_then(|at| {
+            let mut words: Vec<&str> = words(lines[at]).collect();
+            let kind = kind_of(words.pop()?)?;
+            (words.pop()?.eq_ignore_ascii_case("verdict") && kind != VerdictKind::Complete)
+                .then_some(kind)
+        });
+        return closes_with.map(|kind| Verdict::new(kind, reply.trim()));
+    };
+    if verdicts.iter().any(|(_, other, _)| *other != Some(kind)) {
+        return unclear("the reviewer gave more than one verdict");
+    }
+    let closes = verdicts.last().map(|(at, ..)| *at) == closing;
+    if kind == VerdictKind::Complete && !(closes && verdicts.iter().all(|(.., exact)| *exact)) {
+        return unclear(
+            "the reviewer's `VERDICT: complete` was not the last thing it wrote, or its line \
+             said more than that",
+        );
+    }
+    // Everything the reviewer wrote but its bare verdict lines. A verdict
+    // line that goes on to give its reason is kept: it is the reason.
+    let reasons: Vec<&str> = lines
+        .iter()
+        .enumerate()
+        .filter(|(index, line)| {
+            !line.trim().is_empty() && !verdicts.iter().any(|(at, _, exact)| at == index && *exact)
+        })
+        .map(|(_, line)| line.trim())
+        .collect();
+    Some(Verdict::new(kind, reasons.join("\n")))
+}
+
+// ---------------------------------------------------------------------------
+// The host seam
+// ---------------------------------------------------------------------------
+
+/// One member to run: which seat, as whom, on what, with what authority.
+#[derive(Debug, Clone, Copy)]
+pub struct Seat<'a> {
+    /// `coder` or `reviewer`: the seat, whatever profile fills it.
+    pub role: &'a str,
+    pub profile: &'a RoleProfile,
+    pub brief: &'a str,
+    pub workspace: &'a str,
+    /// Already met with the session's caveats and the seat's clamp.
+    pub caveats: &'a Caveats,
+    /// Separate operation approval; never joined into ordinary caveats.
+    pub build_grant: Option<&'a MemberBuildGrant>,
+}
+
+/// The `kind` of the trace line a member process ends with.
+pub const MEMBER_END_KIND: &str = "member_end";
+/// Prefix of the stderr line a member process writes as each tool call starts.
+pub const MEMBER_ACTIVITY_PREFIX: &str = "newt-activity: ";
+/// Prefix of the stderr line a member process writes, a few times a second
+/// at most, while it works between tool calls: a [`MemberProgress`] as JSON,
+/// so no character the model writes can split the line.
+pub const MEMBER_PROGRESS_PREFIX: &str = "newt-progress: ";
+
+/// What a member is doing between the start of one tool call and the next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemberPhase {
+    /// A request went to the model and nothing of its reply has arrived.
+    Waiting,
+    /// The model's reasoning is arriving.
+    Thinking,
+    /// The model's reply is arriving.
+    Writing,
+    /// The model is writing a tool call.
+    Calling,
+    /// A command the member started is writing output.
+    Output,
+}
+
+impl MemberPhase {
+    /// What the member's row says in this phase. `None` leaves the row as it
+    /// is: a command's output belongs to the tool call that started it.
+    #[must_use]
+    pub fn activity(self) -> Option<&'static str> {
+        match self {
+            Self::Waiting => Some("waiting for the model"),
+            Self::Thinking => Some("the model is thinking"),
+            Self::Writing => Some("the model is writing"),
+            Self::Calling => Some("the model is writing a tool call"),
+            Self::Output => None,
+        }
+    }
+
+    /// The heading over what is arriving, in the member's view. It says
+    /// whose words they are: a member's view is otherwise what the harness
+    /// wrote.
+    #[must_use]
+    pub fn crawl_label(self) -> &'static str {
+        match self {
+            Self::Waiting => "",
+            Self::Thinking => "the model's reasoning, as it arrives",
+            Self::Writing => "the model's reply, as it arrives",
+            Self::Calling => "the tool call, as the model writes it",
+            Self::Output => "the command's output, as it arrives",
+        }
+    }
+}
+
+/// A member's report on itself between tool calls. Written by the member
+/// process; its host shows it and decides nothing on it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberProgress {
+    pub phase: MemberPhase,
+    /// Characters the model has sent in this member's turn so far: its
+    /// reasoning, its reply and the tool calls it wrote.
+    pub chars: u64,
+    /// The last of what is arriving now: the model's words or a command's
+    /// output. Untrusted text, shown and never read for meaning.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub crawl: String,
+}
+
+impl MemberProgress {
+    /// The stderr line that carries this report.
+    #[must_use]
+    pub fn line(&self) -> String {
+        format!(
+            "{MEMBER_PROGRESS_PREFIX}{}",
+            serde_json::to_string(self).unwrap_or_default()
+        )
+    }
+
+    /// The report a stderr line carries, if it is one.
+    #[must_use]
+    pub fn parse(line: &str) -> Option<Self> {
+        serde_json::from_str(line.strip_prefix(MEMBER_PROGRESS_PREFIX)?).ok()
+    }
+}
+
+/// How a member's run ended, as its host observed it. Also the record a
+/// member process writes as its last trace line, so both ends share one type.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberEnd {
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<TurnEndReason>,
+    pub tokens_in: u64,
+    pub tokens_out: u64,
+    /// Tool calls the member made, and how many of them wrote the workspace.
+    /// A member that made many calls and no write is the stall this mode
+    /// exists to bound, so both are kept on the trial.
+    #[serde(default)]
+    pub tool_calls: u32,
+    #[serde(default)]
+    pub write_calls: u32,
+    /// The member's closing message. Read for a reviewer's verdict; never
+    /// treated as evidence that work was done.
+    pub reply: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl MemberEnd {
+    /// The trace line a member process writes: this record tagged with its kind.
+    #[must_use]
+    pub fn trace_line(&self) -> Value {
+        let mut line = serde_json::to_value(self).unwrap_or_default();
+        line["kind"] = Value::String(MEMBER_END_KIND.to_string());
+        line
+    }
+
+    /// A reviewer's verdict. One that did not finish gave none, whatever its
+    /// reply holds: a host that ends a reviewer keeps what it had written.
+    #[must_use]
+    pub fn verdict(&self) -> Verdict {
+        match &self.error {
+            Some(error) => Verdict::new(
+                VerdictKind::Blocked,
+                format!("the reviewer did not finish: {error}"),
+            ),
+            None => parse_verdict(&self.reply),
+        }
+    }
+
+    /// Read the member's end from its trace (JSON lines). `None` when the
+    /// process wrote no end line, which means it did not finish.
+    #[must_use]
+    pub fn from_trace(trace: &str) -> Option<Self> {
+        trace
+            .lines()
+            .rev()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find(|line| line["kind"] == MEMBER_END_KIND)
+            .and_then(|line| serde_json::from_value(line).ok())
+    }
+}
+
+/// One acceptance command's result, as its host observed it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckRun {
+    /// `None` when the command could not be run or was killed by a signal.
+    pub exit: Option<i32>,
+    pub output: String,
+}
+
+/// A workspace's change against its base, pinned. `tree` names exactly the
+/// files `diff` describes, so a landing that is handed the tree commits what
+/// was judged, whatever is written to the workspace afterwards. Two changes
+/// are equal only when their trees are: a diff's text cannot tell two
+/// versions of a binary file apart.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Change {
+    pub tree: String,
+    pub diff: String,
+}
+
+/// Everything a round needs from outside this process. The real host puts a
+/// member in a worktree behind a `TurnDriver`; the unit tier uses a fake.
+#[async_trait]
+pub trait MemberHost: Send + Sync {
+    /// The workspace root the session must be allowed to write.
+    fn root(&self) -> String;
+    /// A fresh workspace at `base_ref`. Returns its handle.
+    fn open(&self, base_ref: &str) -> Result<String, String>;
+    /// Run one member to its end, reporting through `member`.
+    async fn run(&self, seat: Seat<'_>, member: &mut Member) -> MemberEnd;
+    /// The acceptance command for a step that names none.
+    fn default_check(&self) -> Option<String>;
+    /// The commands that bring a workspace to the form it is committed in:
+    /// the repository's formatters. A round runs them through
+    /// [`check`](Self::check) after a coder and before the change is read,
+    /// so what is judged is what lands.
+    fn formatters(&self, _workspace: &str) -> Vec<String> {
+        Vec::new()
+    }
+    /// Run one command in `workspace`, bounded by the host's deadline and
+    /// ended when `run` is halted ([`Roster::halt`]). It returns once the
+    /// command has ended, however it ended: a stop that returned sooner
+    /// could leave the command running after the run reported itself
+    /// stopped.
+    async fn check(&self, workspace: &str, command: &str, run: &Roster) -> CheckRun;
+    /// Whether the session's checkout already holds `commit`. A run that
+    /// continues a stopped one starts from that run's last landed commit
+    /// only while this is false: an operator who has taken the landed
+    /// branch, and worked on from it, is continued from where they are.
+    fn checkout_holds(&self, _commit: &str) -> bool {
+        false
+    }
+    /// The workspace's change against its base, pinned. The host computes
+    /// it; it is never a member's account of what it changed.
+    ///
+    /// # Errors
+    /// When the workspace could not be read. A round then judges nothing.
+    fn change(&self, workspace: &str) -> Result<Change, String>;
+    /// Where each of `lines` stands in `tree`, a [`Change::tree`] of this
+    /// workspace, as `(path, line number, the line as it stands)`: a line
+    /// that holds one of them, whatever its indentation. It is how a round
+    /// tells code a change copied from code it moved. A host that cannot
+    /// search finds nothing, and copies then go unseen.
+    fn find(
+        &self,
+        _workspace: &str,
+        _tree: &str,
+        _lines: &[String],
+    ) -> Vec<(String, usize, String)> {
+        Vec::new()
+    }
+    /// Commit `tree`, a [`Change::tree`] of this workspace, to a branch.
+    /// Returns `(branch, commit)`.
+    fn land(
+        &self,
+        workspace: &str,
+        tree: &str,
+        subject: &str,
+        models: &[String],
+    ) -> Result<(String, String), String>;
+    /// Merge landed branches onto `base_ref`. Returns `(branch, commit)`.
+    fn consolidate(&self, base_ref: &str, branches: &[String]) -> Result<(String, String), String>;
+    /// The session's one worktree for what a run landed: at `rev`, with
+    /// `branch` checked out when given and detached otherwise. It replaces
+    /// the one an earlier run made, so a session holds at most one. Returns
+    /// its path, and the path of the earlier one when that was kept because
+    /// it holds uncommitted work. The host keeps it; it is not a step's
+    /// workspace.
+    ///
+    /// # Errors
+    /// Why it could not be made.
+    fn task_worktree(
+        &self,
+        _rev: &str,
+        _branch: Option<&str>,
+    ) -> Result<(String, Option<String>), String> {
+        Err("this host cannot make one".to_string())
+    }
+    /// Release the workspace. `keep` leaves its files for a rescue.
+    fn close(&self, workspace: &str, keep: bool);
+}
+
+// ---------------------------------------------------------------------------
+// The trial record
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Check {
+    pub command: String,
+    pub exit: Option<i32>,
+    /// Identity of what the host kept of the command's output (its tail, when
+    /// the host bounds it); the text is not kept on the record.
+    pub output: RawContentId,
+}
+
+impl Check {
+    #[must_use]
+    pub fn passed(&self) -> bool {
+        self.exit == Some(0)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberRun {
+    pub role: String,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<TurnEndReason>,
+    pub stopped: bool,
+    pub tokens_in: u64,
+    pub tokens_out: u64,
+    #[serde(default)]
+    pub tool_calls: u32,
+    #[serde(default)]
+    pub write_calls: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Landed {
+    pub branch: String,
+    pub commit: String,
+}
+
+/// One attempt at one step, as data. Appended to a chained log, so a plan's
+/// history can be verified and replayed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Trial {
+    pub schema: String,
+    /// The plan's id for the step, or the step text when the plan sent none.
+    pub step: String,
+    pub attempt: u32,
+    pub base: String,
+    pub brief: RawContentId,
+    pub diff: RawContentId,
+    /// Git's id for the tree `diff` describes, as git prints it. A landed
+    /// trial's commit holds exactly this tree (`git rev-parse
+    /// <commit>^{tree}`). Absent from lines written before it was kept.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tree: String,
+    pub files: Vec<String>,
+    pub added: u32,
+    pub removed: u32,
+    pub checks: Vec<Check>,
+    pub members: Vec<MemberRun>,
+    pub verdict: Verdict,
+    /// A complete trial with no landing passed its checks on the unchanged tree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landed: Option<Landed>,
+}
+
+impl Trial {
+    /// No acceptance command ran, so `complete` rests on the reviewer alone.
+    #[must_use]
+    pub fn unverified(&self) -> bool {
+        self.checks.is_empty()
+    }
+
+    /// What `main` receives: the round's facts in at most `cap` characters.
+    /// Reasons are cut first, because every other line is already short.
+    #[must_use]
+    pub fn summary(&self, subject: &str, attempts: u32, cap: usize) -> String {
+        let mut head = format!(
+            "step: {}\nattempt {} of {attempts}, verdict: {}\n",
+            clip(subject, 160),
+            self.attempt,
+            self.verdict.kind.as_str()
+        );
+        head.push_str(&format!(
+            "diff: {} file(s), +{} -{}{}\n",
+            self.files.len(),
+            self.added,
+            self.removed,
+            match self.files.as_slice() {
+                [] => String::new(),
+                files => format!(
+                    " ({})",
+                    clip(
+                        &files.iter().take(6).cloned().collect::<Vec<_>>().join(", "),
+                        200
+                    )
+                ),
+            }
+        ));
+        head.push_str(&match self.checks.as_slice() {
+            [] => "checks: none ran; the step is unverified\n".to_string(),
+            checks => format!(
+                "checks: {}\n",
+                checks
+                    .iter()
+                    .map(|c| format!(
+                        "`{}` exit {}",
+                        clip(&c.command, 80),
+                        c.exit.map_or("none".to_string(), |code| code.to_string())
+                    ))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ),
+        });
+        for run in &self.members {
+            head.push_str(&format!(
+                "{}: {}, {} tokens, {} tool call(s), {} write(s)\n",
+                run.role,
+                if run.stopped {
+                    "stopped".to_string()
+                } else {
+                    end_label(run.end)
+                },
+                run.tokens_in + run.tokens_out,
+                run.tool_calls,
+                run.write_calls
+            ));
+        }
+        if let Some(landed) = &self.landed {
+            head.push_str(&format!(
+                "landed: branch `{}` @ {}\n",
+                landed.branch, landed.commit
+            ));
+        }
+        let head = clip(&head, cap);
+        let room = cap.saturating_sub(head.chars().count() + "reasons: ".len());
+        if self.verdict.reasons.trim().is_empty() || room < 16 {
+            return head;
+        }
+        format!("{head}reasons: {}", clip(self.verdict.reasons.trim(), room))
+    }
+}
+
+/// The snake-case name of an end reason, or `unknown`.
+#[must_use]
+pub fn end_label(end: Option<TurnEndReason>) -> String {
+    end.and_then(|reason| serde_json::to_value(reason).ok())
+        .and_then(|value| value.as_str().map(str::to_string))
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+/// The chained log of a run's trials.
+#[derive(Debug, Default)]
+pub struct TrialLog {
+    journal: Journal,
+    lines: Vec<JournalLine<Trial>>,
+}
+
+/// Override for where trials are kept. Empty turns the file off, the same
+/// switch the event journal has, so a unit test never appends to a real one.
+pub const TRIALS_PATH_ENV: &str = "NEWT_SHEPHERD_TRIALS";
+
+/// Where trials are kept: `$NEWT_SHEPHERD_TRIALS`, else `shepherd-trials.jsonl`
+/// beside `settings.toml`. `None` means do not write.
+#[must_use]
+pub fn trials_path() -> Option<std::path::PathBuf> {
+    match std::env::var_os(TRIALS_PATH_ENV) {
+        Some(explicit) if explicit.is_empty() => None,
+        Some(explicit) => Some(explicit.into()),
+        None => crate::settings::settings_path().map(|p| p.with_file_name("shepherd-trials.jsonl")),
+    }
+}
+
+/// Append a run's trials to the durable chain at `path`, extending whatever
+/// is already there, and advance its stored head. The file is one per
+/// operator and every session writes to it, so the batch is appended under
+/// the file's lock ([`extend`](crate::event_journal::extend)).
+///
+/// # Errors
+/// The lock could not be taken, or a trial could not be appended; earlier
+/// ones stay written.
+pub fn persist(lines: &[JournalLine<Trial>], path: &std::path::Path) -> anyhow::Result<()> {
+    crate::event_journal::extend(path, lines.iter().map(|line| line.node.payload.clone()))
+}
+
+impl TrialLog {
+    /// Link `trial` onto the chain.
+    ///
+    /// # Errors
+    /// Propagates a canonical-encoding failure; the log is then unchanged.
+    pub fn record(&mut self, trial: Trial) -> Result<(), ContentError> {
+        let line = self.journal.append(trial)?;
+        self.lines.push(line);
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn lines(&self) -> &[JournalLine<Trial>] {
+        &self.lines
+    }
+
+    /// The chain head: the one reference to store apart from the lines.
+    #[must_use]
+    pub fn head(&self) -> Option<String> {
+        self.lines.last().map(|line| line.id.clone())
+    }
+}
+
+/// Fold recorded trials back into each step's final status, in first-seen
+/// order. A complete trial either landed a change or passed without one.
+#[must_use]
+pub fn replay(lines: &[JournalLine<Trial>]) -> Vec<(String, SubtaskStatus)> {
+    let mut steps: Vec<(String, SubtaskStatus)> = Vec::new();
+    for trial in lines.iter().map(|line| &line.node.payload) {
+        let status = if trial.verdict.kind == VerdictKind::Complete {
+            SubtaskStatus::Done
+        } else {
+            SubtaskStatus::Failed
+        };
+        match steps.iter_mut().find(|(step, _)| *step == trial.step) {
+            Some(entry) => entry.1 = status,
+            None => steps.push((trial.step.clone(), status)),
+        }
+    }
+    steps
+}
+
+// ---------------------------------------------------------------------------
+// The runner
+// ---------------------------------------------------------------------------
+
+/// The two seats of a round. Each is a [`RoleProfile`], so a role is a file:
+/// its prompt, its authority clamp and, optionally, its own model.
+#[derive(Debug, Clone)]
+pub struct Roles {
+    pub coder: RoleProfile,
+    pub reviewer: RoleProfile,
+}
+
+impl Roles {
+    /// The profiles shipped with this crate, beside this module. Inside the
+    /// crate, because the crate is packaged and built without its workspace.
+    ///
+    /// # Panics
+    /// Never in a released build: the bundled files are parsed by a test.
+    #[must_use]
+    pub fn bundled() -> Self {
+        let parse = |text| RoleProfile::parse(text).expect("bundled shepherd role parses");
+        Self {
+            coder: parse(include_str!("shepherd/shepherd-coder.md")),
+            reviewer: parse(include_str!("shepherd/shepherd-reviewer.md")),
+        }
+    }
+
+    /// The operator's roles: [`Roles::load`] over their personas directory,
+    /// or the bundled roles when there is no config directory.
+    #[must_use]
+    pub fn of_operator() -> (Self, Vec<String>) {
+        match crate::Config::user_config_dir() {
+            Some(dir) => Self::load(&dir.join("personas"), &mut |_| {}),
+            None => (Self::bundled(), Vec::new()),
+        }
+    }
+
+    /// The operator's roles with each seat's backend and model settled for
+    /// this session (`[tui] shepherd_coder` / `shepherd_reviewer`, and their
+    /// `/settings` overrides, over the role file's own front-matter).
+    ///
+    /// # Errors
+    /// A seat naming a backend the config does not define. The caller must
+    /// not start members: a seat is never quietly run on another model.
+    pub fn seated(cfg: &crate::Config) -> Result<(Self, Vec<String>), String> {
+        use crate::config::{seat_model, SeatModel, ShepherdSeat};
+        let (mut roles, problems) = Self::of_operator();
+        for (seat, profile) in [
+            (ShepherdSeat::Coder, &mut roles.coder),
+            (ShepherdSeat::Reviewer, &mut roles.reviewer),
+        ] {
+            let own = SeatModel::new(profile.backend.as_deref(), profile.model.as_deref());
+            let settled = seat_model(cfg, seat, &own)?;
+            profile.backend = settled.backend;
+            profile.model = settled.model;
+        }
+        Ok((roles, problems))
+    }
+
+    /// The bundled roles, each replaced by `<dir>/shepherd-<role>.md` when the
+    /// operator has written one. A file that does not load is reported and
+    /// the bundled role is used, so a typo cannot leave a seat empty.
+    #[must_use]
+    pub fn load(
+        dir: &std::path::Path,
+        report: &mut dyn FnMut(crate::tty::Notice<'static>),
+    ) -> (Self, Vec<String>) {
+        let mut problems = Vec::new();
+        let mut seat = |name: &str, bundled: RoleProfile| {
+            if !dir.join(format!("{name}.md")).is_file() {
+                return bundled;
+            }
+            RoleProfile::load_from_dir(name, dir, report).unwrap_or_else(|error| {
+                problems.push(format!("{name}: {error}; using the bundled role"));
+                bundled
+            })
+        };
+        let bundled = Self::bundled();
+        let roles = Self {
+            coder: seat("shepherd-coder", bundled.coder),
+            reviewer: seat("shepherd-reviewer", bundled.reviewer),
+        };
+        (roles, problems)
+    }
+}
+
+/// Runs one shepherd round per `crew` dispatch.
+pub struct ShepherdRunner {
+    host: Arc<dyn MemberHost>,
+    roles: Roles,
+    attempts: u32,
+    established: Presence,
+    roster: Arc<Roster>,
+    log: Mutex<TrialLog>,
+    still_on: Option<Box<dyn Fn() -> bool + Send + Sync>>,
+    approved_checks: std::collections::BTreeMap<String, String>,
+    source: Option<String>,
+    base: Option<String>,
+}
+
+impl ShepherdRunner {
+    /// `established` is the human gesture this run rides: plan approval.
+    #[must_use]
+    pub fn new(
+        host: Arc<dyn MemberHost>,
+        roles: Roles,
+        roster: Arc<Roster>,
+        established: Presence,
+    ) -> Self {
+        Self {
+            host,
+            roles,
+            attempts: DEFAULT_ATTEMPTS,
+            established,
+            roster,
+            log: Mutex::default(),
+            still_on: None,
+            approved_checks: std::collections::BTreeMap::new(),
+            source: None,
+            base: None,
+        }
+    }
+
+    /// Where a step with no step before it starts, when that is not the
+    /// session's checkout: the last commit an earlier, stopped run of the
+    /// same plan landed. A run never switches the checkout, so the checkout
+    /// does not hold what members landed. A continuation that started there
+    /// would build on a tree without those steps, and the branch its
+    /// operator is told to switch to would not hold them either. Starting at
+    /// the earlier tip, every later step and the final branch descend from
+    /// it.
+    #[must_use]
+    pub fn with_base(mut self, base: Option<String>) -> Self {
+        self.base = base;
+        self
+    }
+
+    /// The file the plan is about ([`plan_source`]), told to every coder. A
+    /// planner often writes a step as a title; the harness holds the file's
+    /// name either way, so the coder does not start by looking for it.
+    #[must_use]
+    pub fn with_source(mut self, source: Option<String>) -> Self {
+        self.source = source;
+        self
+    }
+
+    /// Acceptance commands the operator approved by name, keyed by step id
+    /// (see [`approved_checks`]). A step's command normally runs only when
+    /// the session's exec scope already permits that exact string. These run
+    /// without that, because a person was shown each one and said yes. They
+    /// are run by the harness through the host's confined check. A coder may
+    /// also run that exact command under a separate workspace-bound Build
+    /// grant; its ordinary caveats are unchanged.
+    #[must_use]
+    pub fn with_approved_checks(
+        mut self,
+        checks: std::collections::BTreeMap<String, String>,
+    ) -> Self {
+        self.approved_checks = checks;
+        self
+    }
+
+    #[must_use]
+    pub fn with_attempts(mut self, attempts: u32) -> Self {
+        self.attempts = attempts.max(1);
+        self
+    }
+
+    /// Ask `still_on` before each step. When it says no, that step and the
+    /// ones after it are not started: turning shepherd mode off takes effect
+    /// at the next step boundary, never in the middle of a member.
+    #[must_use]
+    pub fn while_on(mut self, still_on: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        self.still_on = Some(Box::new(still_on));
+        self
+    }
+
+    /// The run's trial lines so far, with the chain head.
+    #[must_use]
+    pub fn trials(&self) -> (Vec<JournalLine<Trial>>, Option<String>) {
+        let log = self.log.lock().unwrap_or_else(PoisonError::into_inner);
+        (log.lines().to_vec(), log.head())
+    }
+
+    async fn seat(&self, seat: Seat<'_>, subject: &str) -> (MemberEnd, bool) {
+        let Seat {
+            role,
+            profile,
+            brief,
+            ..
+        } = seat;
+        let mut member = self.roster.start(role, profile.model.as_deref(), subject);
+        // What the operator reads when they open this member: what it was
+        // asked, each tool call as it starts, and what it said at the end.
+        member.record(&format!("── brief to the {role} ──"));
+        brief.lines().for_each(|line| member.record(line));
+        member.record("── tool calls ──");
+        // Started while the run is halted, it is already stopped: no process
+        // is started for it.
+        let end = if member.stop_requested() {
+            MemberEnd::default()
+        } else {
+            self.host.run(seat, &mut member).await
+        };
+        let stopped = member.stop_requested();
+        member.set_model(&end.model);
+        member.set_tokens(end.tokens_in + end.tokens_out);
+        member.record(&format!("── the {role}'s closing message ──"));
+        end.reply.lines().for_each(|line| member.record(line));
+        match (&end.error, stopped) {
+            (_, true) => member.finish(MemberState::Stopped, "stopped"),
+            (Some(error), false) => member.finish(MemberState::Failed, error),
+            // A reviewer ends with its verdict; a coder with why its turn ended.
+            (None, false) if role == "reviewer" => {
+                member.finish(MemberState::Done, end.verdict().kind.as_str());
+            }
+            (None, false) => member.finish(MemberState::Done, &end_label(end.end)),
+        }
+        (end, stopped)
+    }
+
+    async fn round(&self, step: &Step<'_>, session: &Caveats) -> Result<String, String> {
+        let host = &*self.host;
+        let subject = &subject_of(step.task);
+        // Asked before a workspace is opened, so a step that never starts
+        // leaves nothing behind.
+        // `(what the step's row says, what the planner is told)`.
+        let refused = if self.roster.halted() {
+            Some(("stopped by the operator", "stopped by the operator"))
+        } else if self.still_on.as_ref().is_some_and(|on| !on()) {
+            Some((
+                "shepherd mode was turned off before it started",
+                "shepherd mode was turned off before this step started",
+            ))
+        } else {
+            None
+        };
+        if let Some((row, told)) = refused {
+            self.stop_step(step.id, row);
+            return Err(format!("step: {}\n{told}", clip(subject, 160)));
+        }
+        let workspace = host.open(step.base)?;
+        let commands: Vec<String> = step
+            .verify
+            .map(str::to_string)
+            .or_else(|| host.default_check())
+            .into_iter()
+            .collect();
+        let coder_caveats = seat_caveats(session, &self.roles.coder, false);
+        let build_grant = MemberBuildGrant::for_seat(
+            &workspace,
+            &self.roles.coder,
+            false,
+            self.approved_checks
+                .get(step.id)
+                .filter(|command| commands.contains(command))
+                .map(String::as_str),
+        );
+        // Read before this round records anything about the step: a step
+        // the run never named has no place in a plan to report.
+        let context = self.context(step.id);
+        let mut carry: Option<String> = None;
+        // Every tree this round judged and sent back, with why, and the most
+        // recent of those reasons: the objection that still stands.
+        let mut sent_back: std::collections::BTreeMap<String, String> =
+            std::collections::BTreeMap::new();
+        let mut standing: Option<String> = None;
+        let mut last = String::new();
+        for attempt in 1..=self.attempts {
+            if self.roster.halted() {
+                host.close(&workspace, true);
+                self.stop_step(step.id, "stopped by the operator");
+                return Err(format!(
+                    "step: {}\nstopped by the operator",
+                    clip(subject, 160)
+                ));
+            }
+            self.roster.step(
+                step.id,
+                StepState::Running {
+                    attempt,
+                    of: self.attempts,
+                },
+            );
+            let brief = format!(
+                "{context}{}",
+                coder_brief(step, &commands, carry.as_deref())
+            );
+            let (coder, stopped) = self
+                .seat(
+                    Seat {
+                        role: "coder",
+                        profile: &self.roles.coder,
+                        brief: &brief,
+                        workspace: &workspace,
+                        caveats: &coder_caveats,
+                        build_grant: build_grant.as_ref(),
+                    },
+                    subject,
+                )
+                .await;
+            let mut members = vec![member_run("coder", &coder, stopped)];
+            let mut checks = Vec::new();
+            let (change, verdict) = if stopped {
+                (
+                    host.change(&workspace).unwrap_or_default(),
+                    Verdict::new(VerdictKind::Blocked, "the operator stopped the coder"),
+                )
+            } else {
+                self.judge(
+                    Judging {
+                        step,
+                        workspace: &workspace,
+                        commands: &commands,
+                        coder: &coder,
+                        sent_back: &sent_back,
+                        standing: standing.as_deref(),
+                        session,
+                    },
+                    &mut members,
+                    &mut checks,
+                )
+                .await
+            };
+            let (files, added, removed) = diff_stat(&change.diff);
+            let mut trial = Trial {
+                schema: TRIAL_SCHEMA_V1.to_string(),
+                step: step.id.to_string(),
+                attempt,
+                base: step.base.to_string(),
+                brief: RawContentId::from_content(brief.as_bytes()),
+                diff: RawContentId::from_content(change.diff.as_bytes()),
+                tree: change.tree.clone(),
+                files,
+                added,
+                removed,
+                checks,
+                members,
+                verdict,
+                landed: None,
+            };
+            let mut land_error = None;
+            if trial.verdict.kind == VerdictKind::Complete && !change.diff.trim().is_empty() {
+                // Credit who wrote the change. The reviewer judged it.
+                let models: Vec<String> = trial
+                    .members
+                    .iter()
+                    .filter(|m| m.role == "coder")
+                    .map(|m| m.model.clone())
+                    .collect();
+                match host.land(&workspace, &change.tree, &landing_text(step.task), &models) {
+                    Ok((branch, commit)) => trial.landed = Some(Landed { branch, commit }),
+                    Err(error) => {
+                        trial.verdict = Verdict::new(
+                            VerdictKind::Blocked,
+                            format!("the step was accepted but could not be committed: {error}"),
+                        );
+                        land_error = Some(error);
+                    }
+                }
+            }
+            last = trial.summary(subject, self.attempts, RETURN_CAP);
+            let kind = trial.verdict.kind;
+            let landed = trial.landed.clone();
+            let (added, removed) = (trial.added, trial.removed);
+            // A command that failed, or a reviewer that said continue, judged
+            // this tree. A coder that never finished did not get it judged.
+            if kind == VerdictKind::Continue
+                && (trial.members.len() > 1 || trial.checks.iter().any(|check| !check.passed()))
+            {
+                sent_back.insert(trial.tree.clone(), trial.verdict.reasons.clone());
+                standing = Some(trial.verdict.reasons.clone());
+            }
+            carry = Some(trial.verdict.reasons.clone());
+            self.log
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .record(trial)
+                .map_err(|error| format!("{last}\ntrial could not be recorded: {error}"))?;
+            // What came of the attempt, in one line, for whoever is watching.
+            let why = clip(
+                carry
+                    .as_deref()
+                    .unwrap_or_default()
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .trim(),
+                160,
+            );
+            let place = self.roster.place(step.id);
+            match (kind, landed) {
+                (VerdictKind::Complete, Some(landed)) => {
+                    host.close(&workspace, false);
+                    self.roster.announce(format!(
+                        "✓ {place} landed on `{}` @ {} (+{added} −{removed})",
+                        landed.branch, landed.commit
+                    ));
+                    self.roster.step(
+                        step.id,
+                        StepState::Landed {
+                            branch: landed.branch.clone(),
+                            commit: landed.commit.clone(),
+                        },
+                    );
+                    // The executor reads this marker to place the next step.
+                    return Ok(format!(
+                        "✓ LANDED on branch `{}` @ {}\n{last}",
+                        landed.branch, landed.commit
+                    ));
+                }
+                (VerdictKind::Complete, None) => {
+                    host.close(&workspace, false);
+                    self.roster
+                        .announce(format!("✓ {place}: nothing to change; its check passes"));
+                    self.roster.step(step.id, StepState::Passed);
+                    return Ok(format!("nothing to change; its check passes\n{last}"));
+                }
+                (VerdictKind::Continue, _) if land_error.is_none() => {
+                    self.roster.announce(format!(
+                        "{place}: attempt {attempt} of {} not accepted: {why}",
+                        self.attempts
+                    ));
+                }
+                _ => {
+                    host.close(&workspace, true);
+                    self.stop_step(step.id, &why);
+                    return Err(last);
+                }
+            }
+        }
+        host.close(&workspace, true);
+        self.stop_step(step.id, "out of attempts");
+        Err(format!("{last}\nretry limit reached"))
+    }
+
+    /// Run one host command. The host ends it when the operator stops the
+    /// run, and returns once it has ended.
+    async fn command(&self, workspace: &str, command: &str) -> CheckRun {
+        self.host.check(workspace, command, &self.roster).await
+    }
+
+    /// Judge what a coder left in its workspace: format it, pin it, run the
+    /// acceptance commands on it, and ask a reviewer. Returns the change the
+    /// verdict is about. An unchanged tree is complete when its commands
+    /// pass; a changed tree also needs the reviewer's approval.
+    async fn judge(
+        &self,
+        on: Judging<'_>,
+        members: &mut Vec<MemberRun>,
+        checks: &mut Vec<Check>,
+    ) -> (Change, Verdict) {
+        let host = &*self.host;
+        let (step, workspace) = (on.step, on.workspace);
+        let verdict = |kind, reasons: String| Verdict::new(kind, reasons);
+        let unread = |error: String| {
+            verdict(
+                VerdictKind::Blocked,
+                format!("the step's change could not be read: {error}"),
+            )
+        };
+        // What the coder left, before anything else touches the workspace.
+        let left = match host.change(workspace) {
+            Ok(left) => left,
+            Err(error) => return (Change::default(), unread(error)),
+        };
+        let again = |why: String| verdict(VerdictKind::Continue, why);
+        // An attempt that judged nothing leaves the earlier objection
+        // standing, so the next coder is told both.
+        let unjudged_attempt = |why: String| {
+            again(match on.standing {
+                Some(objection) => format!(
+                    "{why}\nWhat an earlier attempt was sent back for still stands:\n{objection}"
+                ),
+                None => why,
+            })
+        };
+        // A tree a command or a reviewer already turned down stays turned
+        // down. A fresh reviewer would not know of it and could let it
+        // through.
+        let turned_down = |change: &Change| {
+            on.sent_back.get(&change.tree).map(|why| {
+                again(format!(
+                    "the coder left the change as it was when it was sent back:\n{why}"
+                ))
+            })
+        };
+        if let Some(error) = &on.coder.error {
+            // Its change may be half made, and nothing says otherwise.
+            return (
+                left,
+                unjudged_attempt(format!("the coder did not finish: {error}")),
+            );
+        }
+        if left.diff.trim().is_empty() && on.commands.is_empty() {
+            let ended = end_label(on.coder.end);
+            return (
+                left,
+                unjudged_attempt(format!("the coder changed nothing (it ended: {ended})")),
+            );
+        }
+        if !left.diff.trim().is_empty() {
+            if let Some(verdict) = turned_down(&left) {
+                return (left, verdict);
+            }
+            // Formatted before it is judged, so what is judged is what lands.
+            for command in host.formatters(workspace) {
+                if self.command(workspace, &command).await.exit != Some(0) {
+                    self.roster.announce(format!(
+                        "{}: the formatter `{command}` did not run cleanly; the change is judged \
+                         as it is",
+                        self.roster.place(step.id)
+                    ));
+                }
+            }
+        }
+        let change = match host.change(workspace) {
+            Ok(change) => change,
+            Err(error) => return (left, unread(error)),
+        };
+        if change.diff.trim().is_empty() && on.commands.is_empty() {
+            return (
+                change,
+                unjudged_attempt(
+                    "the coder's change was only layout, which the formatter undid".into(),
+                ),
+            );
+        }
+        // Asked again of the formatted tree: an edit the formatter undoes
+        // leaves the tree that was sent back.
+        if !change.diff.trim().is_empty() {
+            if let Some(verdict) = turned_down(&change) {
+                return (change, verdict);
+            }
+        }
+        // Code the change adds that still stands where it was. A step that
+        // moves code is sent back for it before any command runs: commands
+        // build only what is declared, and a new file nothing declares
+        // passed them, live, as a reviewer passed the copy. A step that does
+        // not say it moves code shows it to the reviewer instead.
+        let searched = copied::searched(&change.diff);
+        let copies = if searched.is_empty() {
+            Vec::new()
+        } else {
+            copied::copies(&change.diff, &host.find(workspace, &change.tree, &searched))
+        };
+        if !copies.is_empty() && copied::moves_code(step.task) {
+            return (change, again(copied::reason(&copies)));
+        }
+        let unchanged = || host.change(workspace).is_ok_and(|now| now == change);
+        let (mut failed, mut unjudged) = (None, None);
+        for command in on.commands {
+            let run = self.command(workspace, command).await;
+            // A command that gave no exit code (it was refused, its runner
+            // failed, or it was ended) says nothing about the change.
+            if run.exit.is_none() && unjudged.is_none() {
+                unjudged = Some(format!(
+                    "`{}` could not be run to an exit code, so the change was not judged: {}",
+                    quoted(command),
+                    check_excerpt(&run.output).trim()
+                ));
+            }
+            if run.exit != Some(0) && failed.is_none() {
+                failed = Some(format!(
+                    "`{}` exited {}:\n{}",
+                    quoted(command),
+                    run.exit
+                        .map_or("without a code".to_string(), |c| c.to_string()),
+                    check_excerpt(&run.output)
+                ));
+            }
+            checks.push(Check {
+                // As `DenialRecord` keeps a command: what ran, redacted.
+                command: crate::redact::redact_secrets(command),
+                exit: run.exit,
+                output: RawContentId::from_content(run.output.as_bytes()),
+            });
+        }
+        let stopped = || {
+            verdict(
+                VerdictKind::Blocked,
+                "the operator stopped the run".to_string(),
+            )
+        };
+        if self.roster.halted() {
+            return (change, stopped());
+        }
+        if let Some(why) = unjudged {
+            // Not the coder's failure, and nothing a coder can fix: sending
+            // it back would spend every attempt on a lane that cannot run.
+            return (change, verdict(VerdictKind::Blocked, why));
+        }
+        if let Some(output) = failed {
+            return (change, again(output));
+        }
+        if !unchanged() {
+            return (
+                change,
+                verdict(
+                    VerdictKind::Blocked,
+                    "an acceptance command changed the workspace, so what it checked is not \
+                     what would land"
+                        .to_string(),
+                ),
+            );
+        }
+        if change.diff.trim().is_empty() {
+            if self.roster.halted() {
+                return (change, stopped());
+            }
+            return (
+                change,
+                Verdict::new(VerdictKind::Complete, "nothing to change; its check passes"),
+            );
+        }
+        let mut brief = reviewer_brief(step, checks, &change.diff, &copies);
+        let caveats = seat_caveats(on.session, &self.roles.reviewer, true);
+        let mut asked_again = false;
+        loop {
+            let (reviewer, stopped_reviewer) = self
+                .seat(
+                    Seat {
+                        role: "reviewer",
+                        profile: &self.roles.reviewer,
+                        brief: &brief,
+                        workspace,
+                        caveats: &caveats,
+                        build_grant: None,
+                    },
+                    &subject_of(step.task),
+                )
+                .await;
+            members.push(member_run("reviewer", &reviewer, stopped_reviewer));
+            if stopped_reviewer {
+                return (
+                    change,
+                    verdict(
+                        VerdictKind::Blocked,
+                        "the operator stopped the reviewer".to_string(),
+                    ),
+                );
+            }
+            if self.roster.halted() {
+                return (change, stopped());
+            }
+            if !unchanged() {
+                // The reviewer's clamp should make this impossible, and a process
+                // an ended coder left behind could do it too. Either way the
+                // change that was judged is not what is there now.
+                return (
+                    change,
+                    verdict(
+                        VerdictKind::Blocked,
+                        "the workspace changed while the reviewer ran, so what was reviewed is \
+                         not what would land"
+                            .to_string(),
+                    ),
+                );
+            }
+            if asked_again
+                || reviewer.error.is_some()
+                || parse_verdict_line(&reviewer.reply).is_some()
+            {
+                return (change, reviewer.verdict());
+            }
+            asked_again = true;
+            brief.push_str(
+                "\nThe previous reply had no verdict line; finish with a line such as \
+                 `VERDICT: complete`, `VERDICT: continue`, or `VERDICT: blocked`.",
+            );
+        }
+    }
+
+    /// What the harness itself knows about where step `id` sits: its place
+    /// in the plan, the plan's source file, and the other steps. A coder
+    /// sees one step's text and nothing else of the plan; live, planners
+    /// wrote steps as titles ("move the narration functions to a new file")
+    /// even when told to name files, and each coder spent its turn finding
+    /// out what the plan already said. Empty when the run named no steps.
+    fn context(&self, id: &str) -> String {
+        let steps = self.roster.steps();
+        let Some(at) = steps.iter().position(|step| step.id == id) else {
+            return String::new();
+        };
+        let mut text = format!(
+            "This is step {} of {} of an approved plan.\n",
+            at + 1,
+            steps.len()
+        );
+        if let Some(source) = &self.source {
+            text.push_str(&format!("The plan's source file: {source}\n"));
+        }
+        let others: Vec<String> = steps
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != at)
+            .map(|(index, step)| format!("- {}. {}\n", index + 1, step.title))
+            .collect();
+        if !others.is_empty() {
+            text.push_str("The plan's other steps, for context only. Do not do them:\n");
+            text.extend(others);
+        }
+        text.push('\n');
+        text
+    }
+
+    /// Record that step `id` stopped, on its row and as a committed line.
+    fn stop_step(&self, id: &str, reason: &str) {
+        self.roster
+            .announce(format!("✗ {} stopped: {reason}", self.roster.place(id)));
+        self.roster.step(
+            id,
+            StepState::Stopped {
+                reason: reason.to_string(),
+            },
+        );
+    }
+}
+
+/// How often a run checks for the operator's interrupt and for member starts
+/// and ends to report. A display cadence; nothing waits on it for correctness.
+const TICK: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// One committed line of a run. When it reports a member's end, `log` is
+/// that member's harness-written record (its brief, each tool call, its
+/// closing message). A surface with somewhere to keep it does, and names
+/// where on the line: the list shows only members that are still working,
+/// so the scrollback is where a finished one is found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Said {
+    pub line: String,
+    pub log: Vec<String>,
+}
+
+impl Said {
+    fn line(line: String) -> Self {
+        Self {
+            line,
+            log: Vec::new(),
+        }
+    }
+}
+
+/// What an operator who typed during a run is told after its status: their
+/// words were not lost, and what would end the wait.
+pub const HELD_FOR_PLANNER: &str =
+    "What you typed is held for the planner until the run ends or a step stops. Esc stops the run.";
+
+/// Drive `plan` through `runner` to its end, writing one line per member
+/// start and end, and one per step outcome, through `say`. The operator's
+/// interrupt becomes a stop of every member, so the run ends through its own
+/// path and each stopped step keeps its worktree; the future is never dropped
+/// mid-member.
+///
+/// The planner takes no turn while members run, so a question typed at the
+/// prompt would otherwise meet silence until the run ended. A surface that
+/// holds such input calls [`Roster::ask`]; the run answers at its next tick
+/// with [`Roster::status`], which no model writes.
+pub async fn run_members(
+    plan: &mut Plan,
+    caveats: &Caveats,
+    runner: &dyn CrewRunner,
+    roster: &Arc<Roster>,
+    cancel: &std::sync::atomic::AtomicBool,
+    say: &mut dyn FnMut(Said),
+) -> super::PlanRun {
+    let report = |say: &mut dyn FnMut(Said)| {
+        for event in roster.drain_events() {
+            let log = match &event {
+                super::roster::RosterEvent::Ended(_, log) => log.clone(),
+                _ => Vec::new(),
+            };
+            say(Said {
+                line: event.line(roster.now()),
+                log,
+            });
+        }
+        if roster.take_ask() {
+            for line in roster.status() {
+                say(Said::line(line));
+            }
+            say(Said::line(HELD_FOR_PLANNER.to_string()));
+        }
+    };
+    roster.set_steps(
+        plan.subtasks
+            .iter()
+            .map(|step| (step.id.clone(), subject_of(&step.instruction))),
+    );
+    let mut relayed = false;
+    let run = super::run_plan(plan, caveats, runner);
+    tokio::pin!(run);
+    let done = loop {
+        tokio::select! {
+            done = &mut run => break done,
+            () = tokio::time::sleep(TICK) => {
+                if !relayed && cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                    relayed = true;
+                    roster.stop_all();
+                }
+                report(say);
+            }
+        }
+    };
+    report(say);
+    // The run is over: `main` is no longer waiting on anything, and a list
+    // with nothing live in it goes away.
+    roster.set_steps(std::iter::empty());
+    done
+}
+
+/// What one attempt's judgement is about.
+struct Judging<'a> {
+    step: &'a Step<'a>,
+    workspace: &'a str,
+    commands: &'a [String],
+    coder: &'a MemberEnd,
+    /// Every tree this round judged and sent back, with why.
+    sent_back: &'a std::collections::BTreeMap<String, String>,
+    /// The most recent of those reasons.
+    standing: Option<&'a str>,
+    session: &'a Caveats,
+}
+
+/// One `crew` dispatch, parsed.
+struct Step<'a> {
+    id: &'a str,
+    task: &'a str,
+    base: &'a str,
+    verify: Option<&'a str>,
+    scope: Vec<&'a str>,
+}
+
+#[async_trait]
+impl CrewRunner for ShepherdRunner {
+    async fn dispatch(&self, op: &str, args: &Value, caveats: &Caveats) -> Result<String, String> {
+        if !caveats.permits_fs_write(&self.host.root()) {
+            return Err(format!(
+                "denied: shepherd {op} needs workspace-write authority"
+            ));
+        }
+        let text = |key: &str| args.get(key).and_then(Value::as_str);
+        let list = |key: &str| -> Vec<&str> {
+            args.get(key)
+                .and_then(Value::as_array)
+                .map(|items| items.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default()
+        };
+        match op {
+            "crew" => {
+                let task = text("task").ok_or("crew requires 'task'")?;
+                // Starting a member hands it authority, so it rides a human
+                // gesture: the plan approval this runner was built from.
+                if let CrewAuthz::NeedsAttest(required) =
+                    crew_authz(&crew_step_up_policy(), op, task, self.established)
+                {
+                    return Err(format!(
+                        "denied: starting a member needs a human gesture (presence: {required:?})"
+                    ));
+                }
+                let verify = text("verify");
+                if let Some(command) = verify {
+                    if !caveats.permits_exec(command) {
+                        return Err(format!(
+                            "denied: the step's acceptance command {command:?} needs exec authority \
+                             this session lacks"
+                        ));
+                    }
+                }
+                let id = text("step").unwrap_or(task);
+                let step = Step {
+                    id,
+                    task,
+                    // The executor says `HEAD` for a step that follows no
+                    // other. For a continuation that is the earlier tip.
+                    base: text("base_ref")
+                        .filter(|base| *base != "HEAD")
+                        .or(self.base.as_deref())
+                        .unwrap_or("HEAD"),
+                    // The executor forwards a step's command only when the
+                    // session may exec it. One the operator approved by name
+                    // stands in when it did not.
+                    verify: verify.or_else(|| self.approved_checks.get(id).map(String::as_str)),
+                    scope: list("scope"),
+                };
+                self.round(&step, caveats).await
+            }
+            "consolidate" => {
+                let base = text("base_ref").ok_or("consolidate requires 'base_ref'")?;
+                let branches: Vec<String> =
+                    list("branches").into_iter().map(str::to_string).collect();
+                let (branch, commit) = self.host.consolidate(base, &branches)?;
+                Ok(format!(
+                    "✓ LANDED on branch `{branch}` @ {commit} — consolidated {} step branch(es)",
+                    branches.len()
+                ))
+            }
+            other => Err(format!("unknown shepherd op: {other}")),
+        }
+    }
+}
+
+/// A seat's authority: the session's, met with the profile's clamp. The review
+/// seat is also met with a no-write clamp whatever its profile says, so "the
+/// reviewer cannot write" does not depend on a file an operator can edit.
+#[must_use]
+pub fn seat_caveats(session: &Caveats, profile: &RoleProfile, review: bool) -> Caveats {
+    let mut caveats = match &profile.caveats {
+        Some(clamp) => session.meet(&clamp.to_caveats()),
+        None => session.clone(),
+    };
+    if review {
+        caveats = caveats.meet(&Caveats {
+            fs_write: Scope::none(),
+            ..Caveats::top()
+        });
+    }
+    caveats
+}
+
+fn member_run(role: &str, end: &MemberEnd, stopped: bool) -> MemberRun {
+    MemberRun {
+        role: role.to_string(),
+        model: end.model.clone(),
+        end: end.end,
+        stopped,
+        tokens_in: end.tokens_in,
+        tokens_out: end.tokens_out,
+        tool_calls: end.tool_calls,
+        write_calls: end.write_calls,
+    }
+}
+
+fn coder_brief(step: &Step<'_>, commands: &[String], carry: Option<&str>) -> String {
+    let mut brief = format!("Step: {}\n\nBase: {}\n", step.task.trim(), step.base);
+    if !step.scope.is_empty() {
+        brief.push_str(&format!("Change only: {}\n", step.scope.join(", ")));
+    }
+    match commands {
+        [] => brief.push_str("Acceptance commands: none. A reviewer will read your diff.\n"),
+        commands => {
+            brief.push_str("Acceptance commands, run by the harness when you stop:\n");
+            for command in commands {
+                brief.push_str(&format!("- `{command}`\n"));
+            }
+        }
+    }
+    if let Some(reasons) = carry.filter(|r| !r.trim().is_empty()) {
+        brief.push_str(&format!(
+            "\nThe previous attempt was not accepted. Its changes are still in this \
+             worktree; fix them. If it removed or broke far more than the step asked \
+             for, put a file back with `git checkout HEAD -- <file>` (HEAD is the \
+             step's base) and redo the step in it.\n{}\n",
+            clip(reasons.trim(), CARRY_CAP)
+        ));
+    }
+    brief
+}
+
+fn reviewer_brief(
+    step: &Step<'_>,
+    checks: &[Check],
+    diff: &str,
+    copies: &[copied::Copied],
+) -> String {
+    let (files, added, removed) = diff_stat(diff);
+    let mut brief = format!("Step: {}\n\n", step.task.trim());
+    match checks {
+        [] => brief.push_str("Acceptance commands: none were set, so nothing has been run.\n"),
+        checks => {
+            brief.push_str("Acceptance commands, run by the harness:\n");
+            for check in checks {
+                brief.push_str(&format!("- `{}` exited 0\n", check.command));
+            }
+        }
+    }
+    let shown = clip(diff, REVIEW_DIFF_CAP);
+    brief.push_str(&format!(
+        "\nDiff: {} file(s), +{added} -{removed}{}\n```diff\n{shown}\n```\n",
+        files.len(),
+        if shown.len() < diff.len() {
+            " (cut short; read the files for the rest)"
+        } else {
+            ""
+        }
+    ));
+    if !copies.is_empty() {
+        brief.push_str(&copied::evidence(copies));
+    }
+    brief
+}
+
+/// Files touched and lines added and removed, read from a unified diff.
+#[must_use]
+pub fn diff_stat(diff: &str) -> (Vec<String>, u32, u32) {
+    let (mut files, mut added, mut removed) = (Vec::new(), 0, 0);
+    for line in diff.lines() {
+        if let Some(rest) = line.strip_prefix("diff --git ") {
+            if let Some((_, path)) = rest.rsplit_once(" b/") {
+                files.push(path.to_string());
+            }
+        } else if line.starts_with('+') && !line.starts_with("+++") {
+            added += 1;
+        } else if line.starts_with('-') && !line.starts_with("---") {
+            removed += 1;
+        }
+    }
+    (files, added, removed)
+}
+
+/// A commit subject's length, and so a member row's and a start line's.
+const SUBJECT_CAP: usize = 72;
+
+/// A step's one-line name: the first line of its task, bounded. A plan file's
+/// instruction is often one long paragraph, and it was once a whole commit
+/// subject and a whole start line.
+fn subject_of(task: &str) -> String {
+    clip(task.lines().next().unwrap_or_default().trim(), SUBJECT_CAP)
+}
+
+/// What an accepted step is committed under: its subject, then the whole task
+/// as the body whenever the subject does not already say all of it.
+fn landing_text(task: &str) -> String {
+    let (subject, task) = (subject_of(task), task.trim());
+    if subject == task {
+        subject
+    } else {
+        format!("{subject}\n\n{task}")
+    }
+}
+
+/// A command as a verdict's reasons quote it: redacted, then bounded. In
+/// that order, so a credential the cut would split is gone before the cut.
+fn quoted(command: &str) -> String {
+    clip(&crate::redact::redact_secrets(command), COMMAND_CAP)
+}
+
+/// At most `cap` characters of `text`, ending in `…` when cut.
+fn clip(text: &str, cap: usize) -> String {
+    if text.chars().count() <= cap {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(cap.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+/// Keep a failed check's early cause and closing verdict within the output
+/// cap, including the omission marker. Start at the first error line when
+/// present. Redact before cutting so neither boundary can leave a credential
+/// without the prefix that marks it.
+fn check_excerpt(text: &str) -> String {
+    let text = crate::redact::redact_secrets(text);
+    let count = text.chars().count();
+    if count <= CHECK_OUTPUT_CAP {
+        return text;
+    }
+    let marker = "\n[… output omitted …]\n";
+    let kept = CHECK_OUTPUT_CAP - marker.chars().count();
+    let start: usize = text
+        .split_inclusive('\n')
+        .take_while(|line| !line.trim_start().starts_with("error"))
+        .map(str::len)
+        .sum();
+    let head = if start == text.len() {
+        &text
+    } else {
+        &text[start..]
+    };
+    let head: String = head.chars().take(kept / 2).collect();
+    let tail: String = text.chars().skip(count - (kept - kept / 2)).collect();
+    format!("{head}{marker}{tail}")
+}
+
+#[cfg(test)]
+#[path = "shepherd_tests.rs"]
+mod tests;

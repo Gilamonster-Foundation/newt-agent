@@ -13,6 +13,8 @@
 #   resize  — resize mode: ↑/↓ one row, Enter or Esc to finish (a panel)
 #   redraw  — clear and repaint
 #   help    — show these bindings
+#   agents       — move the keys to the sub-agent list under the prompt, or back
+#   stop-agents  — stop every sub-agent
 
 [bindings]
 z = "zoom"
@@ -23,3 +25,7 @@ l = "redraw"
 # is only a meta key right after the prefix, so a panel's own `/` filter is
 # untouched.
 "/" = "help"
+# The sub-agent list (#3334). `k` as in kill: the chord that stops them all
+# works from the prompt, without moving to the list first.
+a = "agents"
+k = "stop-agents"

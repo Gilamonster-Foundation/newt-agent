@@ -237,6 +237,10 @@ async fn fire_solve(
         dump_request: None,
         system_prompt_file: None,
         prompt_preset: None,
+        member_caveats: None,
+        member_build_grant: None,
+        member_tools: None,
+        member: false,
     };
     crate::headless::run(args).await
 }

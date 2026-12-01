@@ -6,6 +6,17 @@ use super::{
     PermissionGate, ShellInspection,
 };
 use crate::git_staging as staging;
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+use tokio::time::Instant;
+
+// Thirty seconds keeps a CI wait from hammering the same forge metadata.
+const WATCH_INTERVAL: Duration = Duration::from_secs(30);
+// Full CI takes 20–30 minutes; forty allows queue headroom while bounding the call.
+/// Appended to a plain checks read that found pending checks.
+pub(crate) const PENDING_HINT: &str =
+    "Some checks are still pending. Add --watch to this command to wait for them in one call; do not poll.";
+const WATCH_LIMIT: Duration = Duration::from_secs(40 * 60);
 
 pub(in crate::agentic::tools) const UNAVAILABLE: &str = "refused: this gh verb is not available to this session; use standalone `gh pr create` with the task worktree as cwd, `gh pr checks <n>` and `gh pr view <n>` to inspect a PR, or `gh pr merge <n>` to request a governed squash merge of this session's PR.";
 
@@ -89,14 +100,14 @@ fn repository(spec: &str) -> Result<(String, String), &'static str> {
 }
 
 /// Rebuild a small allowlist of data-only flags. No browser, pager, template,
-/// jq, watch loop, URL selector, file input/output, extension or alias surface.
-fn arguments(argv: &[String]) -> Result<(Vec<String>, Option<String>), &'static str> {
+/// jq, child watch loop, URL selector, file input/output, extension or alias surface.
+fn arguments(argv: &[String]) -> Result<(Vec<String>, Option<String>, bool), &'static str> {
     if argv.len() < 3 || !is_gh(&argv[0]) || !read_verb(&argv[1], &argv[2]) {
         return Err("unsupported gh read command");
     }
     let (kind, verb) = (argv[1].as_str(), argv[2].as_str());
     let mut result = vec![kind.into(), verb.into()];
-    let (mut repo, mut number) = (None, false);
+    let (mut repo, mut number, mut watch) = (None, false, false);
     let mut i = 3;
     while i < argv.len() {
         let word = &argv[i];
@@ -112,6 +123,19 @@ fn arguments(argv: &[String]) -> Result<(Vec<String>, Option<String>), &'static 
             ("diff", "--name-only") => "--name-only",
             ("diff", "--patch") => "--patch",
             ("checks", "--required") => "--required",
+            ("checks", "--watch") if inline.is_none() && !watch => {
+                watch = true;
+                i += 1;
+                continue;
+            }
+            // gh's own companion to `--watch`. The harness watch already
+            // returns at the first failed check, so the flag is accepted and
+            // dropped: refusing it made a model conclude that watching
+            // itself was unsupported.
+            ("checks", "--fail-fast") if inline.is_none() => {
+                i += 1;
+                continue;
+            }
             ("status", "--conflict-status" | "-c") if kind == "pr" => "--conflict-status",
             _ if !word.starts_with('-')
                 && inline.is_none()
@@ -179,7 +203,11 @@ fn arguments(argv: &[String]) -> Result<(Vec<String>, Option<String>), &'static 
     if matches!(verb, "view" | "diff" | "checks") && !number {
         return Err("a positive issue or pull request number is required");
     }
-    Ok((result, repo))
+    // gh JSON output has no pending exit status; keep watch on the table path.
+    if watch && result.iter().any(|arg| arg == "--json") {
+        return Err("unsupported gh read argument");
+    }
+    Ok((result, repo, watch))
 }
 
 fn origin_repository(cwd: &Path, caveats: &Caveats) -> Result<String, staging::Refusal> {
@@ -191,19 +219,22 @@ fn origin_repository(cwd: &Path, caveats: &Caveats) -> Result<String, staging::R
     Ok(format!("{host}/{owner}/{name}"))
 }
 
-pub(in crate::agentic::tools) fn execute(
+pub(in crate::agentic::tools) async fn execute(
     source: &str,
     cwd: &Path,
     caveats: &Caveats,
     gate: &mut Option<&mut dyn PermissionGate>,
+    read_progress: Option<&OnceLock<Option<content_addressable::RawContentId>>>,
+    interrupted_output: Option<&Mutex<Option<String>>>,
     #[cfg(test)] probe: Option<&super::super::command_probe::Probe>,
 ) -> String {
     let command = match GovernedCommand::parse(source) {
         Ok(command) => command,
         Err(reason) => return format!("refused: {reason}"),
     };
-    let mut run = || -> Result<ReadOutcome, String> {
-        let (mut argv, repo) = arguments(&command.argv).map_err(str::to_owned)?;
+    let mut note = None;
+    let run = async {
+        let (mut argv, repo, watch) = arguments(&command.argv).map_err(str::to_owned)?;
         if !caveats.permits_exec("gh")
             || !newt_policy::caveats::permits_path(&caveats.fs_read, &cwd.to_string_lossy())
         {
@@ -226,30 +257,87 @@ pub(in crate::agentic::tools) fn execute(
         }
         argv.extend(["--repo".into(), repo]);
         // FIRST executable discovery/spawn is after every network decision.
-        #[cfg(test)]
-        if let Some(probe) = probe {
-            return probe.run(&host, &argv);
+        let read = || async {
+            #[cfg(test)]
+            if let Some(probe) = probe {
+                return probe.run(&host, &argv).await;
+            }
+            run_staged_read(&argv, &host, &approved, caveats).await
+        };
+        if !watch {
+            let mut outcome = read().await;
+            // A model polls by instinct, and identical pending tables are no
+            // progress: say what waits instead.
+            if let Ok(read) = &mut outcome {
+                if read.code == Some(8)
+                    && !read.stdout.trim().is_empty()
+                    && argv.iter().any(|word| word == "checks")
+                {
+                    read.stdout = format!("{}\n{PENDING_HINT}\n", read.stdout.trim_end());
+                }
+            }
+            return outcome;
         }
-        run_staged_read(&argv, &host, &approved, caveats)
-    };
-    match run() {
-        Ok(outcome) => {
-            let stdout = if outcome.stdout.is_empty() && outcome.code != Some(0) {
-                "refused: gh read returned no output".into()
-            } else {
-                outcome.stdout
+        let start = Instant::now();
+        let deadline = start + WATCH_LIMIT;
+        let mut first = None;
+        let mut last = None;
+        let mut completed = false;
+        while Instant::now() < deadline {
+            let Ok(outcome) = tokio::time::timeout_at(deadline, read()).await else {
+                break;
             };
-            let mut rendered = super::super::output_budget::cap_model_output(
-                &command.render_status(
-                    stdout.trim_end_matches('\n').into(),
-                    outcome.code.unwrap_or(1),
-                ),
-                4064,
-            );
-            match outcome.code {
-                Some(0) => {}
-                Some(code) => rendered.push_str(&format!("\n(exit {code})")),
-                None => rendered.push_str("\n(terminated without an exit code)"),
+            let outcome = outcome?;
+            first.get_or_insert_with(|| (outcome.stdout.clone(), outcome.code));
+            if let Some(slot) = interrupted_output {
+                *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(render(&command, &outcome));
+            }
+            // gh returns 8 for pending/queued checks, 1 for a failed check
+            // (even alongside pending checks), and 0 when all are done.
+            completed = outcome.code != Some(8);
+            last = Some(outcome);
+            if completed {
+                break;
+            }
+            tokio::time::sleep_until((Instant::now() + WATCH_INTERVAL).min(deadline)).await;
+        }
+        if let Some(slot) = read_progress {
+            let evidence = last
+                .as_ref()
+                .filter(|last| {
+                    !last.stdout.is_empty()
+                        && (completed
+                            || first.as_ref().is_some_and(|(text, code)| {
+                                text != &last.stdout || code != &last.code
+                            }))
+                })
+                .map(|last| {
+                    content_addressable::RawContentId::from_content(last.stdout.as_bytes())
+                });
+            let _ = slot.set(evidence);
+        }
+        note = Some(format!(
+            "Waited {}s{}",
+            start.elapsed().as_secs(),
+            if completed {
+                "."
+            } else if last.is_some() {
+                "; some checks are still pending. Run the same command again to keep waiting."
+            } else {
+                "; no check results received. Run the same command again to keep waiting."
+            }
+        ));
+        Ok(last.unwrap_or(ReadOutcome {
+            stdout: String::new(),
+            code: Some(8),
+        }))
+    };
+    match run.await {
+        Ok(outcome) => {
+            let mut rendered = render(&command, &outcome);
+            if let Some(note) = note {
+                rendered.push('\n');
+                rendered.push_str(&note);
             }
             rendered
         }
@@ -266,6 +354,27 @@ pub(in crate::agentic::tools) fn execute(
     }
 }
 
+fn render(command: &GovernedCommand, outcome: &ReadOutcome) -> String {
+    let stdout = if outcome.stdout.is_empty() && outcome.code != Some(0) {
+        "refused: gh read returned no output".into()
+    } else {
+        outcome.stdout.clone()
+    };
+    let mut rendered = super::super::output_budget::cap_model_output(
+        &command.render_status(
+            stdout.trim_end_matches('\n').into(),
+            outcome.code.unwrap_or(1),
+        ),
+        4064,
+    );
+    match outcome.code {
+        Some(0) => {}
+        Some(code) => rendered.push_str(&format!("\n(exit {code})")),
+        None => rendered.push_str("\n(terminated without an exit code)"),
+    }
+    rendered
+}
+
 /// Name the failed preparation step; the cause stays out of model-visible
 /// text (it can quote a path or operator configuration).
 #[cfg(unix)]
@@ -274,7 +383,7 @@ fn step<T, E>(name: &str, result: Result<T, E>) -> Result<T, String> {
 }
 
 #[cfg(unix)]
-fn run_staged_read(
+async fn run_staged_read(
     argv: &[String],
     host: &str,
     approved: &[String],
@@ -321,16 +430,19 @@ fn run_staged_read(
         }
         Ok((short, staging, child))
     };
-    let (_short, staging, mut child) = prepare()?;
-    super::gh_http::with_approved_http(staging.path(), approved, || {
-        let output = child
+    let (_short, staging, child) = prepare()?;
+    super::gh_http::with_approved_http(staging.path(), approved, async {
+        let output = tokio::process::Command::from(child)
+            .kill_on_drop(true)
             .output()
+            .await
             .map_err(|_| "could not start host gh read".to_string())?;
         Ok(ReadOutcome {
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
             code: output.status.code(),
         })
     })
+    .await
 }
 
 /// The selected host's token from gh's `hosts.yml`, read under HOST authority:
@@ -364,7 +476,7 @@ fn host_token(tools: &staging::TrustedTools, host: &str) -> Result<Option<String
 }
 
 #[cfg(not(unix))]
-fn run_staged_read(
+async fn run_staged_read(
     _: &[String],
     _: &str,
     _: &[String],

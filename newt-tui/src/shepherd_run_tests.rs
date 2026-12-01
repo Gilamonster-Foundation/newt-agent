@@ -1,0 +1,1055 @@
+use super::*;
+use async_trait::async_trait;
+use newt_core::agentic::roster::Member;
+use newt_core::agentic::shepherd::{Change, CheckRun, MemberEnd, Seat};
+use newt_core::agentic::{SessionStepLedger, Step, StepStatus};
+use newt_core::PlanSnapshot;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::time::Duration;
+
+fn roster() -> Arc<Roster> {
+    let ticks = Arc::new(AtomicU64::new(0));
+    Roster::new(Arc::new(move || {
+        Duration::from_secs(ticks.fetch_add(1, Ordering::Relaxed))
+    }))
+}
+
+/// A host whose coder writes one line and whose reviewer accepts it. With
+/// `hang`, the coder instead waits for a stop, which is how a test holds a
+/// member running without a clock.
+struct Host {
+    hang: bool,
+    no_change: Vec<usize>,
+    diffs: Mutex<Vec<String>>,
+    /// The base each workspace was opened at, in order.
+    opened: Mutex<Vec<String>>,
+    /// The commits the session's checkout already holds.
+    checkout: Vec<&'static str>,
+    /// Each worktree asked for, as `(rev, branch)`; the last is the live one.
+    tasks: Mutex<Vec<(String, Option<String>)>>,
+    /// Why the host cannot make one.
+    task_error: Option<&'static str>,
+    /// An earlier worktree the host kept because it holds changes.
+    task_kept: Option<&'static str>,
+}
+
+#[async_trait]
+impl MemberHost for Host {
+    fn root(&self) -> String {
+        "/ws".to_string()
+    }
+    fn open(&self, base_ref: &str) -> Result<String, String> {
+        self.opened.lock().unwrap().push(base_ref.to_string());
+        let mut diffs = self.diffs.lock().unwrap();
+        diffs.push(String::new());
+        Ok((diffs.len() - 1).to_string())
+    }
+    async fn run(&self, seat: Seat<'_>, member: &mut Member) -> MemberEnd {
+        if seat.role == "coder" {
+            if self.hang {
+                member.stopped().await;
+            } else {
+                let index: usize = seat.workspace.parse().unwrap();
+                if !self.no_change.contains(&index) {
+                    self.diffs.lock().unwrap()[index] = "diff --git a/f b/f\n+x\n".to_string();
+                }
+            }
+        }
+        MemberEnd {
+            model: "m".to_string(),
+            end: Some(newt_core::TurnEndReason::Completed),
+            tokens_in: 1_200,
+            tokens_out: 300,
+            tool_calls: 3,
+            write_calls: 1,
+            reply: "VERDICT: complete".to_string(),
+            error: None,
+        }
+    }
+    fn default_check(&self) -> Option<String> {
+        None
+    }
+    async fn check(&self, _workspace: &str, _command: &str, _run: &Roster) -> CheckRun {
+        CheckRun {
+            exit: Some(0),
+            output: String::new(),
+        }
+    }
+    fn change(&self, workspace: &str) -> Result<Change, String> {
+        let diff = self.diffs.lock().unwrap()[workspace.parse::<usize>().unwrap()].clone();
+        Ok(Change {
+            tree: format!("tree:{diff}"),
+            diff,
+        })
+    }
+    fn land(
+        &self,
+        workspace: &str,
+        _tree: &str,
+        _: &str,
+        _: &[String],
+    ) -> Result<(String, String), String> {
+        Ok((format!("shepherd/{workspace}"), format!("c{workspace}")))
+    }
+    fn consolidate(&self, _: &str, branches: &[String]) -> Result<(String, String), String> {
+        Ok(("shepherd/all".to_string(), format!("m{}", branches.len())))
+    }
+    fn checkout_holds(&self, commit: &str) -> bool {
+        self.checkout.contains(&commit)
+    }
+    fn task_worktree(
+        &self,
+        rev: &str,
+        branch: Option<&str>,
+    ) -> Result<(String, Option<String>), String> {
+        if let Some(why) = self.task_error {
+            return Err(why.to_string());
+        }
+        let mut tasks = self.tasks.lock().unwrap();
+        tasks.push((rev.to_string(), branch.map(str::to_string)));
+        Ok((
+            format!("/ws/.scratch/worktrees/task{}", tasks.len()),
+            self.task_kept.map(str::to_string),
+        ))
+    }
+    fn close(&self, _: &str, _: bool) {}
+}
+
+fn ledger(steps: &[(&str, StepStatus)]) -> SessionStepLedger {
+    let ledger = SessionStepLedger::default();
+    ledger.restore(&PlanSnapshot {
+        steps: steps
+            .iter()
+            .map(|(description, status)| Step::new(*description, *status))
+            .collect(),
+        ..PlanSnapshot::default()
+    });
+    ledger
+}
+
+fn deps<'a>(
+    hang: bool,
+    roster: &'a Arc<Roster>,
+    ledger: &'a SessionStepLedger,
+    cancel: &'a AtomicBool,
+) -> ShepherdDeps<'a> {
+    ShepherdDeps {
+        host: Arc::new(Host {
+            hang,
+            no_change: Vec::new(),
+            diffs: Mutex::default(),
+            opened: Mutex::default(),
+            checkout: Vec::new(),
+            tasks: Mutex::default(),
+            task_error: None,
+            task_kept: None,
+        }),
+        roles: Roles::bundled(),
+        roster,
+        ledger,
+        attempts: Some(1),
+        cancel,
+        trials: None,
+        still_on: Box::new(|| true),
+        checks_approved: false,
+        retain: None,
+        base: None,
+        task_worktree: false,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn publication_steps_are_left_for_the_main_session() {
+    let roster = roster();
+    let ledger = ledger(&[
+        ("Read the module", StepStatus::Done),
+        ("Extract a.rs", StepStatus::Active),
+        ("Extract b.rs", StepStatus::Todo),
+        ("Add regression coverage", StepStatus::Todo),
+        ("Update documentation", StepStatus::Todo),
+        ("Commit on the worktree branch", StepStatus::Todo),
+        ("Push branch, open PR against base", StepStatus::Todo),
+        ("Read PR checks, merge when green", StepStatus::Todo),
+    ]);
+    let mut before = ledger.snapshot();
+    for (step, verify) in before.steps.iter_mut().skip(5).zip([
+        "git log --oneline -1",
+        "gh pr list",
+        "gh pr checks 42",
+    ]) {
+        step.verify = Some(verify.to_string());
+    }
+    ledger.restore(&before);
+    let cancel = AtomicBool::new(false);
+    let host = new_host(None);
+    let end = drive(
+        on_host(&host, true, &roster, &ledger, &cancel),
+        &Caveats::top(),
+        &mut |_| {},
+    )
+    .await;
+
+    let after = ledger.snapshot();
+    assert_eq!(
+        after.steps[6].status,
+        StepStatus::Todo,
+        "Push branch, open PR was handed to a coder instead of staying open"
+    );
+    assert_eq!(host.opened.lock().unwrap().len(), 4);
+    assert!(after.steps[..5]
+        .iter()
+        .all(|s| s.status == StepStatus::Done));
+    assert_eq!(after.steps[5].status, StepStatus::Active);
+    assert_eq!(after.steps[7].status, StepStatus::Todo);
+    assert!(after.steps[5..].iter().all(|s| s.result.is_none()));
+    assert!(end.consult.is_none());
+    let text = end
+        .then
+        .expect("the main session receives its remaining steps");
+    for (index, step) in before.steps.iter().enumerate().skip(5) {
+        assert!(
+            text.contains(&format!("{}. {}", index + 1, step.description)),
+            "{text}"
+        );
+    }
+    assert!(text.contains("/ws/.scratch/worktrees/task1"), "{text}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_run_completes_the_ledger_and_hands_the_planner_one_bounded_turn() {
+    let roster = roster();
+    let ledger = ledger(&[
+        ("Read the module", StepStatus::Done),
+        ("Extract a.rs", StepStatus::Active),
+        ("Extract b.rs", StepStatus::Todo),
+    ]);
+    let cancel = AtomicBool::new(false);
+    let mut said = Vec::new();
+
+    let end = drive(
+        deps(false, &roster, &ledger, &cancel),
+        &Caveats::top(),
+        &mut |line| said.push(line),
+    )
+    .await;
+
+    assert_eq!(
+        end.consult, None,
+        "the planner is asked nothing when every step lands"
+    );
+    // The notice says where the work is and that the operator is not
+    // looking at it: a run never switches the checkout.
+    assert_eq!(
+        end.notice,
+        "shepherd: 2 step(s) landed on `shepherd/all`. This checkout is unchanged and still \
+         shows the tree from before the run; `git switch shepherd/all` takes the result."
+    );
+    // It receives the returns through the ledger it sees at its next turn.
+    let block = newt_core::plan_block(&ledger).unwrap();
+    assert!(
+        block.contains(
+            "✓ 2. Extract a.rs\n     result: landed on `shepherd/0` @ c0 (on that branch, not in this checkout)\n"
+        ),
+        "{block}"
+    );
+    assert!(ledger
+        .snapshot()
+        .steps
+        .iter()
+        .all(|step| step.status == StepStatus::Done));
+    // Each member is announced once when it starts and once when it ends:
+    // all a plain or piped surface ever shows of it.
+    let starts = said.iter().filter(|l| l.contains(" started: ")).count();
+    let ends = said.iter().filter(|l| l.contains(" ended: ")).count();
+    assert_eq!((starts, ends), (4, 4), "{said:#?}");
+    assert!(said.iter().any(|l| l == "coder started: Extract a.rs"));
+    assert!(
+        said.iter()
+            .any(|l| l.starts_with("✓ reviewer ended: complete")
+                || l.starts_with("✓ reviewer ended: completed")),
+        "{said:#?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_operators_interrupt_stops_every_member_and_the_run_ends_itself() {
+    let roster = roster();
+    let ledger = ledger(&[
+        ("Extract a.rs", StepStatus::Active),
+        ("Extract b.rs", StepStatus::Todo),
+    ]);
+    // Tripped before the run: the first tick relays it.
+    let cancel = AtomicBool::new(true);
+    let mut said = Vec::new();
+
+    let end = drive(
+        deps(true, &roster, &ledger, &cancel),
+        &Caveats::top(),
+        &mut |line| said.push(line),
+    )
+    .await;
+
+    let consult = end
+        .consult
+        .expect("a stopped run hands the planner one turn");
+    assert!(roster.halted());
+    assert!(
+        consult.contains("the operator stopped the coder"),
+        "{consult}"
+    );
+    assert!(consult.contains("not started: step-2"));
+    assert!(consult.starts_with(newt_core::agentic::PLAN_APPROVAL_PREFIX));
+    assert!(
+        said.iter().any(|l| l.starts_with("■ coder stopped:")),
+        "{said:#?}"
+    );
+    // Nothing landed, so the plan is as open as it was, and the stopped step
+    // says why.
+    let after = ledger.snapshot();
+    assert_eq!(after.steps[0].status, StepStatus::Active);
+    assert_eq!(after.steps[1].status, StepStatus::Todo);
+    assert!(after.steps[0]
+        .result
+        .as_deref()
+        .unwrap()
+        .starts_with("stopped (blocked): the operator stopped the coder"));
+}
+
+/// Turned off before the second step: the first lands, the second never
+/// starts, and the planner is told why.
+#[tokio::test(start_paused = true)]
+async fn turning_the_setting_off_stops_the_run_at_the_next_step() {
+    let roster = roster();
+    let ledger = ledger(&[
+        ("Extract a.rs", StepStatus::Active),
+        ("Extract b.rs", StepStatus::Todo),
+    ]);
+    let cancel = AtomicBool::new(false);
+    let asked = Arc::new(AtomicU64::new(0));
+    let count = Arc::clone(&asked);
+    let mut deps = deps(false, &roster, &ledger, &cancel);
+    deps.still_on = Box::new(move || count.fetch_add(1, Ordering::Relaxed) == 0);
+
+    let end = drive(deps, &Caveats::top(), &mut |_| {}).await;
+
+    let consult = end.consult.expect("the planner hears the run stopped");
+    assert!(
+        consult.contains("turned off before this step started"),
+        "{consult}"
+    );
+    let after = ledger.snapshot();
+    assert_eq!(after.steps[0].status, StepStatus::Done);
+    assert_eq!(after.steps[1].status, StepStatus::Active);
+}
+
+/// A run never switches the checkout, so the checkout does not hold what
+/// members landed. A run approved after one stopped therefore starts from
+/// the stopped run's last landed commit, and what it lands descends from it.
+#[tokio::test(start_paused = true)]
+async fn a_run_that_continues_a_stopped_one_starts_from_what_that_one_landed() {
+    let roster = roster();
+    let ledger = ledger(&[
+        ("Extract a.rs", StepStatus::Active),
+        ("Extract b.rs", StepStatus::Todo),
+        ("Extract c.rs", StepStatus::Todo),
+    ]);
+    let cancel = AtomicBool::new(false);
+    let host = Arc::new(Host {
+        hang: false,
+        no_change: Vec::new(),
+        diffs: Mutex::default(),
+        opened: Mutex::default(),
+        checkout: Vec::new(),
+        tasks: Mutex::default(),
+        task_error: None,
+        task_kept: None,
+    });
+    let on_host = |host: &Arc<Host>| {
+        let mut deps = deps(false, &roster, &ledger, &cancel);
+        deps.host = Arc::clone(host) as Arc<dyn MemberHost>;
+        deps
+    };
+
+    // Step a lands; shepherd mode is turned off before b starts.
+    let asked = Arc::new(AtomicU64::new(0));
+    let count = Arc::clone(&asked);
+    let mut first = on_host(&host);
+    first.still_on = Box::new(move || count.fetch_add(1, Ordering::Relaxed) == 0);
+    let stopped = drive(first, &Caveats::top(), &mut |_| {}).await;
+    assert!(stopped.consult.is_some());
+    assert_eq!(stopped.tip.as_deref(), Some("c0"));
+
+    // A continuation that lands nothing keeps the tip for the next one.
+    let mut idle = on_host(&host);
+    idle.base = stopped.tip.clone();
+    idle.still_on = Box::new(|| false);
+    let still = drive(idle, &Caveats::top(), &mut |_| {}).await;
+    assert_eq!(still.tip.as_deref(), Some("c0"));
+
+    let mut second = on_host(&host);
+    second.base = still.tip;
+    let ended = drive(second, &Caveats::top(), &mut |_| {}).await;
+
+    assert_eq!(ended.consult, None);
+    assert_eq!(*host.opened.lock().unwrap(), ["HEAD", "c0", "c1"]);
+    assert!(
+        ended
+            .notice
+            .contains("on top of the steps the stopped run landed"),
+        "{}",
+        ended.notice
+    );
+    let after = ledger.snapshot();
+    assert!(after.steps.iter().all(|s| s.status == StepStatus::Done));
+    let first = after.steps[0].result.as_deref().unwrap();
+    assert!(first.contains("shepherd/0"), "{first}");
+}
+
+/// An operator who took the landed branch, and worked on from it, is
+/// continued from where they are: the tip is the base only while the
+/// checkout lacks it.
+#[tokio::test(start_paused = true)]
+async fn a_continuation_starts_from_the_checkout_once_the_checkout_holds_the_tip() {
+    let roster = roster();
+    let ledger = ledger(&[("Extract b.rs", StepStatus::Active)]);
+    let cancel = AtomicBool::new(false);
+    let host = Arc::new(Host {
+        hang: false,
+        no_change: Vec::new(),
+        diffs: Mutex::default(),
+        opened: Mutex::default(),
+        checkout: vec!["c0"],
+        tasks: Mutex::default(),
+        task_error: None,
+        task_kept: None,
+    });
+    let mut deps = deps(false, &roster, &ledger, &cancel);
+    deps.host = Arc::clone(&host) as Arc<dyn MemberHost>;
+    deps.base = Some("c0".to_string());
+
+    let ended = drive(deps, &Caveats::top(), &mut |_| {}).await;
+
+    assert_eq!(*host.opened.lock().unwrap(), ["HEAD"]);
+    assert!(!ended.notice.contains("on top of"), "{}", ended.notice);
+}
+
+#[test]
+fn a_plan_submitted_while_consulting_asks_again_when_steps_remain() {
+    let plan = |steps: &[(&str, StepStatus)]| PlanSnapshot {
+        steps: steps
+            .iter()
+            .map(|(description, status)| Step::new(*description, *status))
+            .collect(),
+        ..PlanSnapshot::default()
+    };
+    let open = plan(&[("a", StepStatus::Done), ("b", StepStatus::Active)]);
+    let finished = plan(&[("a", StepStatus::Done), ("b", StepStatus::Done)]);
+
+    // The same steps re-submitted still ask: that is how a stopped plan is
+    // run again.
+    assert!(resubmitted_while_consulting(true, true, &open));
+    assert!(
+        !resubmitted_while_consulting(true, false, &open),
+        "a turn that only talked submits nothing"
+    );
+    assert!(
+        !resubmitted_while_consulting(true, true, &finished),
+        "nothing left to hand out"
+    );
+    assert!(
+        !resubmitted_while_consulting(false, true, &open),
+        "no run is waiting"
+    );
+}
+
+/// #3370: a plan that waits for the operator's answer keeps its question
+/// after every planner turn. Two live dead ends: (1) the planner amended the
+/// plan and kept a step, so it was "not fresh" and no question opened;
+/// (2) the planner replied "Plan submitted and awaiting operator approval"
+/// without calling `update_plan`, the plan was unchanged, no question
+/// opened, and nothing else lets the operator approve.
+#[test]
+fn a_pending_plan_keeps_its_question_changed_or_not() {
+    let plan = |steps: &[(&str, StepStatus)]| PlanSnapshot {
+        steps: steps
+            .iter()
+            .map(|(description, status)| Step::new(*description, *status))
+            .collect(),
+        ..PlanSnapshot::default()
+    };
+    let before = plan(&[
+        ("keep me", StepStatus::Active),
+        ("too big", StepStatus::Todo),
+    ]);
+    let amended = plan(&[
+        ("keep me", StepStatus::Active),
+        ("smaller", StepStatus::Todo),
+    ]);
+    // The older rule asks in neither case.
+    assert!(!newt_core::fresh_multi_step_plan(&before, &amended));
+    assert!(!newt_core::fresh_multi_step_plan(&before, &before));
+    assert!(pending_plan_awaits_answer(true, false, &amended));
+    assert!(
+        pending_plan_awaits_answer(true, false, &before),
+        "a turn that submitted nothing still leaves the plan unanswered"
+    );
+    assert!(
+        !pending_plan_awaits_answer(false, false, &before),
+        "an approved plan being carried out is not asked about"
+    );
+    assert!(
+        !pending_plan_awaits_answer(true, true, &before),
+        "a stopped run's planner turn keeps its own rule"
+    );
+    let done = plan(&[("a", StepStatus::Done), ("b", StepStatus::Done)]);
+    assert!(
+        !pending_plan_awaits_answer(true, false, &done),
+        "nothing left to approve"
+    );
+    assert!(
+        !pending_plan_awaits_answer(true, false, &plan(&[("only", StepStatus::Active)])),
+        "one step is not a plan to approve"
+    );
+}
+
+/// The planner takes no turn while members run. An operator who types then
+/// (the surface calls `Roster::ask`) is answered by the run itself: where
+/// each step stands, written by the harness, and that their words are held.
+/// The control is the same run with nobody asking: it says none of this.
+#[tokio::test(start_paused = true)]
+async fn a_question_during_a_run_is_answered_by_the_harness_with_its_status() {
+    for asks in [true, false] {
+        let roster = roster();
+        let ledger = ledger(&[
+            ("Extract a.rs", StepStatus::Active),
+            ("Extract b.rs", StepStatus::Todo),
+        ]);
+        let cancel = AtomicBool::new(false);
+        let said = Mutex::new(Vec::<String>::new());
+        let run = async {
+            drive(
+                deps(true, &roster, &ledger, &cancel),
+                &Caveats::top(),
+                &mut |line| said.lock().unwrap().push(line),
+            )
+            .await
+        };
+        let operator = async {
+            // Wait for the coder to be running, ask, give the run a tick to
+            // answer, then stop it so the test ends.
+            while roster.rows().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            if asks {
+                roster.ask();
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        };
+        let (_end, ()) = tokio::join!(run, operator);
+
+        let said = said.into_inner().unwrap();
+        let status: Vec<&String> = said
+            .iter()
+            .filter(|line| line.starts_with("shepherd: ") || line.starts_with("  → "))
+            .collect();
+        let held = said
+            .iter()
+            .any(|line| line == newt_core::agentic::shepherd::HELD_FOR_PLANNER);
+        if asks {
+            assert_eq!(
+                status[0], "shepherd: 0 of 2 landed · step 1: attempt 1 of 1.",
+                "{said:?}"
+            );
+            assert!(
+                status[1].starts_with("  → 1. Extract a.rs — coder: "),
+                "{said:?}"
+            );
+            assert!(
+                said.iter().any(|line| line == "  ☐ 2. Extract b.rs"),
+                "{said:?}"
+            );
+            assert!(held, "{said:?}");
+        } else {
+            assert!(status.is_empty() && !held, "nobody asked: {said:?}");
+        }
+        // Either way the stop is a committed line about the step.
+        assert!(
+            said.iter()
+                .any(|line| line.starts_with("✗ step 1 of 2 stopped: ")),
+            "{said:?}"
+        );
+    }
+}
+
+/// A finished member leaves the list, so the line that says it ended is where
+/// its record is found: the surface keeps the log and the line names how to
+/// open it. Lines that are not a member's end carry no log and are untouched,
+/// and when the run is over nothing is left on the roster for a list to show.
+#[tokio::test(start_paused = true)]
+async fn a_finished_members_log_is_kept_and_its_line_says_where() {
+    let roster = roster();
+    let ledger = ledger(&[
+        ("Extract a.rs", StepStatus::Active),
+        ("Extract b.rs", StepStatus::Todo),
+    ]);
+    let cancel = AtomicBool::new(false);
+    let kept = Mutex::new(Vec::<String>::new());
+    let keep = |log: &str| {
+        let mut kept = kept.lock().unwrap();
+        kept.push(log.to_string());
+        Some(format!("/spill open [k{}]", kept.len()))
+    };
+    let mut said = Vec::new();
+    let mut deps = deps(false, &roster, &ledger, &cancel);
+    deps.retain = Some(&keep);
+    drive(deps, &Caveats::top(), &mut |line| said.push(line)).await;
+
+    let ended: Vec<&String> = said
+        .iter()
+        .filter(|line| line.contains(" ended: "))
+        .collect();
+    assert_eq!(ended.len(), 4, "a coder and a reviewer per step: {said:?}");
+    for (index, line) in ended.iter().enumerate() {
+        assert!(
+            line.ends_with(&format!(" · log: /spill open [k{}]", index + 1)),
+            "{line}"
+        );
+    }
+    let kept = kept.into_inner().unwrap();
+    assert_eq!(kept.len(), 4);
+    assert!(
+        kept[0].contains("brief to the coder") || kept[0].contains("closing message"),
+        "the kept text is the member's own record: {}",
+        kept[0]
+    );
+    // Start lines and step lines carry no log, so nothing is appended.
+    for line in said.iter().filter(|line| !line.contains(" ended: ")) {
+        assert!(!line.contains("/spill open"), "{line}");
+    }
+    assert!(
+        said.iter()
+            .any(|line| line.starts_with("✓ step 1 of 2 landed on `")),
+        "{said:?}"
+    );
+    // The run is over: no steps, and no member still working.
+    assert_eq!(roster.headline(), None);
+    assert!(roster.rows().iter().all(|row| !row.state.is_live()));
+}
+
+/// A host, its deps with the worktree setting `on`, and the ledger of `n`
+/// open steps, for the task-worktree tests.
+fn on_host<'a>(
+    host: &Arc<Host>,
+    on: bool,
+    roster: &'a Arc<Roster>,
+    ledger: &'a SessionStepLedger,
+    cancel: &'a AtomicBool,
+) -> ShepherdDeps<'a> {
+    let mut deps = deps(false, roster, ledger, cancel);
+    deps.host = Arc::clone(host) as Arc<dyn MemberHost>;
+    deps.task_worktree = on;
+    deps
+}
+
+fn new_host(task_error: Option<&'static str>) -> Arc<Host> {
+    Arc::new(Host {
+        hang: false,
+        no_change: Vec::new(),
+        diffs: Mutex::default(),
+        opened: Mutex::default(),
+        checkout: Vec::new(),
+        tasks: Mutex::default(),
+        task_error,
+        task_kept: None,
+    })
+}
+
+/// #3370: a run that lands every step leaves the session a worktree on the
+/// run's branch to publish from, recorded as the task worktree, and the
+/// notice says what is left to do instead of advising `git switch`.
+#[tokio::test(start_paused = true)]
+async fn a_finished_run_leaves_a_worktree_on_its_branch_to_publish_from() {
+    let roster = roster();
+    let ledger = ledger(&[
+        ("Extract a.rs", StepStatus::Active),
+        ("Extract b.rs", StepStatus::Todo),
+    ]);
+    let cancel = AtomicBool::new(false);
+    let host = new_host(None);
+
+    let end = drive(
+        on_host(&host, true, &roster, &ledger, &cancel),
+        &Caveats::top(),
+        &mut |_| {},
+    )
+    .await;
+
+    assert_eq!(
+        *host.tasks.lock().unwrap(),
+        [("shepherd/all".to_string(), Some("shepherd/all".to_string()))]
+    );
+    assert_eq!(
+        end.task_worktree,
+        Some((
+            PathBuf::from("/ws/.scratch/worktrees/task1"),
+            "shepherd/all".to_string()
+        ))
+    );
+    assert!(
+        end.notice.contains("/ws/.scratch/worktrees/task1"),
+        "{}",
+        end.notice
+    );
+    assert!(end.notice.contains("`shepherd/all`"), "{}", end.notice);
+    assert!(
+        end.notice.contains(
+            "That worktree is the place to push the branch and open a pull request from."
+        ),
+        "{}",
+        end.notice
+    );
+    assert!(!end.notice.contains("Work there"), "{}", end.notice);
+    assert!(!end.notice.contains("git switch"), "{}", end.notice);
+}
+
+/// With the setting off nothing is added and the notice is today's.
+#[tokio::test(start_paused = true)]
+async fn with_the_setting_off_no_worktree_is_made_and_the_notice_is_unchanged() {
+    let roster = roster();
+    let ledger = ledger(&[("Extract a.rs", StepStatus::Active)]);
+    let cancel = AtomicBool::new(false);
+    let host = new_host(None);
+
+    let end = drive(
+        on_host(&host, false, &roster, &ledger, &cancel),
+        &Caveats::top(),
+        &mut |_| {},
+    )
+    .await;
+
+    assert!(host.tasks.lock().unwrap().is_empty());
+    assert_eq!(end.task_worktree, None);
+    assert_eq!(
+        end.notice,
+        "shepherd: 1 step(s) landed on `shepherd/all`. This checkout is unchanged and still \
+         shows the tree from before the run; `git switch shepherd/all` takes the result."
+    );
+}
+
+/// A worktree that cannot be added changes nothing about the run: the notice
+/// says why, in plain words, and still tells where the result is.
+#[tokio::test(start_paused = true)]
+async fn when_the_worktree_cannot_be_added_the_notice_says_why() {
+    let roster = roster();
+    let ledger = ledger(&[("Extract a.rs", StepStatus::Active)]);
+    let cancel = AtomicBool::new(false);
+    let host = new_host(Some("disk full"));
+
+    let end = drive(
+        on_host(&host, true, &roster, &ledger, &cancel),
+        &Caveats::top(),
+        &mut |_| {},
+    )
+    .await;
+
+    assert_eq!(end.task_worktree, None);
+    assert!(
+        end.notice
+            .starts_with("shepherd: 1 step(s) landed on `shepherd/all`."),
+        "{}",
+        end.notice
+    );
+    assert!(
+        end.notice
+            .contains("No worktree was made for it: disk full."),
+        "{}",
+        end.notice
+    );
+    assert!(
+        end.notice
+            .contains("`git switch shepherd/all` takes the result"),
+        "{}",
+        end.notice
+    );
+    assert!(ledger
+        .snapshot()
+        .steps
+        .iter()
+        .all(|step| step.status == StepStatus::Done));
+}
+
+fn stop_after_first(deps: &mut ShepherdDeps<'_>) {
+    let asked = Arc::new(AtomicU64::new(0));
+    deps.still_on = Box::new(move || asked.fetch_add(1, Ordering::Relaxed) == 0);
+}
+
+/// A run that stops with a step landed leaves one worktree, detached at the
+/// tip, and the planner is told where to read what landed (not the checkout).
+/// It is not recorded as the task worktree: nothing is to be published yet.
+/// A stopped run that landed nothing makes none.
+#[tokio::test(start_paused = true)]
+async fn a_stopped_run_leaves_a_worktree_at_its_tip_for_the_planner_to_read() {
+    let roster = roster();
+    let ledger = ledger(&[
+        ("Extract a.rs", StepStatus::Active),
+        ("Extract b.rs", StepStatus::Todo),
+    ]);
+    let cancel = AtomicBool::new(false);
+    let host = new_host(None);
+    let mut deps = on_host(&host, true, &roster, &ledger, &cancel);
+    stop_after_first(&mut deps);
+
+    let end = drive(deps, &Caveats::top(), &mut |_| {}).await;
+
+    assert_eq!(*host.tasks.lock().unwrap(), [("c0".to_string(), None)]);
+    assert_eq!(end.task_worktree, None, "nothing to publish from yet");
+    let consult = end.consult.expect("the planner is handed the stopped run");
+    assert!(
+        consult.contains("/ws/.scratch/worktrees/task1"),
+        "{consult}"
+    );
+    assert!(
+        consult.contains("not a place to publish from yet"),
+        "{consult}"
+    );
+    assert!(
+        end.notice.contains("/ws/.scratch/worktrees/task1"),
+        "{}",
+        end.notice
+    );
+
+    // Nothing landed: no worktree.
+    let nothing = new_host(None);
+    let idle = ledger_of_one();
+    let mut deps = on_host(&nothing, true, &roster, &idle, &cancel);
+    deps.still_on = Box::new(|| false);
+    let end = drive(deps, &Caveats::top(), &mut |_| {}).await;
+    assert!(nothing.tasks.lock().unwrap().is_empty());
+    assert!(!end.consult.unwrap().contains(".scratch"));
+}
+
+fn ledger_of_one() -> SessionStepLedger {
+    ledger(&[("Extract a.rs", StepStatus::Active)])
+}
+
+/// A run that continues a stopped one ends with one worktree, at the final
+/// tip: the host is asked again and replaces the earlier one.
+#[tokio::test(start_paused = true)]
+async fn a_continued_run_ends_with_one_worktree_at_the_final_tip() {
+    let roster = roster();
+    let ledger = ledger(&[
+        ("Extract a.rs", StepStatus::Active),
+        ("Extract b.rs", StepStatus::Todo),
+    ]);
+    let cancel = AtomicBool::new(false);
+    let host = new_host(None);
+    let mut first = on_host(&host, true, &roster, &ledger, &cancel);
+    stop_after_first(&mut first);
+    let stopped = drive(first, &Caveats::top(), &mut |_| {}).await;
+
+    let mut second = on_host(&host, true, &roster, &ledger, &cancel);
+    second.base = stopped.tip;
+    let ended = drive(second, &Caveats::top(), &mut |_| {}).await;
+
+    let tasks = host.tasks.lock().unwrap();
+    assert_eq!(
+        *tasks,
+        [
+            ("c0".to_string(), None),
+            ("shepherd/all".to_string(), Some("shepherd/all".to_string()))
+        ]
+    );
+    assert_eq!(
+        ended.task_worktree.map(|(_, branch)| branch).as_deref(),
+        Some("shepherd/all")
+    );
+}
+
+/// An earlier worktree with uncommitted changes is left where it is, and the
+/// notice for the new run (and the planner's turn, when stopped) says so.
+#[tokio::test(start_paused = true)]
+async fn an_earlier_worktree_that_was_kept_is_named_in_the_notice() {
+    let roster = roster();
+    let cancel = AtomicBool::new(false);
+    let kept = "/ws/.scratch/worktrees/old";
+    let wording =
+        format!("The earlier worktree at {kept} was kept because it has uncommitted changes.");
+
+    let ledger = ledger(&[("Extract a.rs", StepStatus::Active)]);
+    let host = new_host(None);
+    let host = Arc::new(Host {
+        task_kept: Some(kept),
+        ..Arc::try_unwrap(host).ok().unwrap()
+    });
+    let end = drive(
+        on_host(&host, true, &roster, &ledger, &cancel),
+        &Caveats::top(),
+        &mut |_| {},
+    )
+    .await;
+    assert!(end.notice.contains(&wording), "{}", end.notice);
+    assert!(end.task_worktree.is_some(), "the new one is still made");
+
+    let ledger = self::ledger(&[
+        ("Extract a.rs", StepStatus::Active),
+        ("Extract b.rs", StepStatus::Todo),
+    ]);
+    let mut deps = on_host(&host, true, &roster, &ledger, &cancel);
+    stop_after_first(&mut deps);
+    let end = drive(deps, &Caveats::top(), &mut |_| {}).await;
+    assert!(end.notice.contains(&wording), "{}", end.notice);
+    assert!(end.consult.unwrap().contains(&wording));
+}
+
+/// #3370: a run that lands every step hands the main session exactly one
+/// turn, so the rest of the operator's request is not left waiting for a
+/// person to type. It states facts and one conditional, and never tells the
+/// model to publish: that comes from the operator's request.
+#[tokio::test(start_paused = true)]
+async fn a_finished_run_hands_the_main_session_one_conditional_turn() {
+    let roster = roster();
+    let ledger = ledger(&[
+        ("Extract a.rs", StepStatus::Active),
+        ("Extract b.rs", StepStatus::Todo),
+    ]);
+    let cancel = AtomicBool::new(false);
+    let host = new_host(None);
+
+    let end = drive(
+        on_host(&host, true, &roster, &ledger, &cancel),
+        &Caveats::top(),
+        &mut |_| {},
+    )
+    .await;
+
+    assert_eq!(end.consult, None, "the planner is still asked nothing");
+    let text = end.then.expect("one turn is pending for the main session");
+    assert!(text.starts_with(newt_core::agentic::PLAN_APPROVAL_PREFIX));
+    assert!(
+        text.contains("2 step(s) landed on `shepherd/all`"),
+        "{text}"
+    );
+    assert!(text.contains("/ws/.scratch/worktrees/task1"), "{text}");
+    assert!(
+        text.contains("asked for anything after these steps, do that now"),
+        "{text}"
+    );
+    assert!(text.contains("asked for nothing more"), "{text}");
+    assert!(text.contains("stop"), "{text}");
+    for word in ["push", "pull request", "merge"] {
+        assert!(
+            !text.to_lowercase().contains(word),
+            "the harness does not instruct `{word}`: {text}"
+        );
+    }
+}
+
+/// Without a task worktree the turn says this checkout does not hold the
+/// result, and names the branch that does.
+#[tokio::test(start_paused = true)]
+async fn a_finished_run_without_a_worktree_says_this_checkout_lacks_the_result() {
+    for (on, error) in [(false, None), (true, Some("disk full"))] {
+        let roster = roster();
+        let ledger = ledger(&[("Extract a.rs", StepStatus::Active)]);
+        let cancel = AtomicBool::new(false);
+        let host = new_host(error);
+
+        let end = drive(
+            on_host(&host, on, &roster, &ledger, &cancel),
+            &Caveats::top(),
+            &mut |_| {},
+        )
+        .await;
+
+        let text = end.then.expect("a turn");
+        assert!(
+            text.contains("1 step(s) landed on `shepherd/all`"),
+            "{text}"
+        );
+        assert!(text.contains("This checkout does not hold it"), "{text}");
+        assert!(!text.contains("checked out at"), "{text}");
+        assert!(text.contains("asked for nothing more"), "{text}");
+    }
+}
+
+/// A run that stopped hands the planner its turn and nothing else.
+#[tokio::test(start_paused = true)]
+async fn a_stopped_run_hands_back_to_the_planner_and_no_main_session_turn() {
+    let roster = roster();
+    let ledger = ledger(&[("Extract a.rs", StepStatus::Active)]);
+    let cancel = AtomicBool::new(true);
+
+    let end = drive(
+        deps(true, &roster, &ledger, &cancel),
+        &Caveats::top(),
+        &mut |_| {},
+    )
+    .await;
+
+    assert!(end.consult.is_some(), "the planner is handed a turn");
+    assert_eq!(end.then, None);
+}
+
+/// Both mixed and entirely check-only plans finish the ledger and hand the
+/// main session its turn. Only actual landings create a task worktree.
+#[tokio::test(start_paused = true)]
+async fn no_change_steps_finish_with_honest_counts_and_a_main_session_turn() {
+    for no_change in [vec![1], vec![0, 1]] {
+        let roster = roster();
+        let ledger = ledger(&[("First", StepStatus::Active), ("Second", StepStatus::Todo)]);
+        let mut snapshot = ledger.snapshot();
+        for step in &mut snapshot.steps {
+            step.verify = Some("cargo check".into());
+        }
+        ledger.restore(&snapshot);
+        let cancel = AtomicBool::new(false);
+        let passed = no_change.len();
+        let host = Arc::new(Host {
+            no_change,
+            ..Arc::try_unwrap(new_host(None)).ok().unwrap()
+        });
+        let mut said = Vec::new();
+        let end = drive(
+            on_host(&host, true, &roster, &ledger, &cancel),
+            &Caveats::top(),
+            &mut |line| said.push(line),
+        )
+        .await;
+
+        assert_eq!(end.consult, None);
+        let then = end.then.expect("every finished plan hands back a turn");
+        let counts = format!("{passed} step(s) passed with no change");
+        assert!(end.notice.contains(&counts), "{}", end.notice);
+        assert!(then.contains(&counts), "{then}");
+        assert!(then.contains("asked for nothing more"), "{then}");
+        assert!(said
+            .iter()
+            .any(|line| line.contains("step 2 of 2: nothing to change; its check passes")));
+        let after = ledger.snapshot();
+        assert!(after
+            .steps
+            .iter()
+            .all(|step| step.status == StepStatus::Done));
+        assert_eq!(
+            after.steps[1].result.as_deref(),
+            Some("nothing to change; its check passes")
+        );
+        if passed == 2 {
+            assert!(end.notice.contains("nothing changed"));
+            assert!(then.contains("nothing changed"));
+            assert!(host.tasks.lock().unwrap().is_empty());
+            assert_eq!(end.task_worktree, None);
+            assert_eq!(end.tip, None);
+            assert_eq!(*host.opened.lock().unwrap(), ["HEAD", "HEAD"]);
+        } else {
+            assert!(end.notice.contains("1 step(s) landed"));
+            assert!(then.contains("1 step(s) landed on `shepherd/all`"));
+            assert_eq!(end.task_worktree.unwrap().1, "shepherd/all");
+            assert_eq!(host.tasks.lock().unwrap().len(), 1);
+            assert_eq!(end.tip.as_deref(), Some("c0"));
+            assert_eq!(*host.opened.lock().unwrap(), ["HEAD", "c0"]);
+        }
+    }
+}

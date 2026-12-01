@@ -1008,7 +1008,7 @@ impl ThinkingFold {
 }
 
 /// `41s`, `2m 5s`, `1h 3m` — the register the operator reads elapsed in.
-fn fmt_duration(elapsed: std::time::Duration) -> String {
+pub fn fmt_duration(elapsed: std::time::Duration) -> String {
     let secs = elapsed.as_secs();
     match (secs / 3600, (secs % 3600) / 60, secs % 60) {
         (0, 0, s) => format!("{s}s"),

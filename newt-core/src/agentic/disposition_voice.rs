@@ -2,20 +2,19 @@
 //!
 //! # Ownership boundary
 //!
-//! This module owns the four channels through which the harness speaks to the
+//! This module owns the three channels through which the harness speaks to the
 //! model *about* the turn's disposition, and nothing else:
 //!
 //! 1. the `[NEWT PROMPT COMPREHENSION]` card block ([`super::PromptIntake::model_card`]),
 //! 2. the dispatcher's refusal when a call falls outside the disposition
 //!    (`tools/catalog.rs`),
-//! 3. the `tool_search` scope note on a filtered catalog (`tool_search.rs`),
-//! 4. the next-turn scope sentence in the `select_operating_mode` tool
+//! 3. the next-turn scope sentence in the `select_operating_mode` tool
 //!    description (`operating_mode.rs`).
 //!
 //! It does **not** own the base identity (`memory::DEFAULT_SOUL`), which names
 //! every disposition and advertises tools by name on every turn. That is
 //! identity text with its own owner and its own issue; the ratchet at the
-//! bottom of this file checks every owned output against the four sites
+//! bottom of this file checks every owned output against the sites
 //! above, no more and no less.
 //!
 //! Before this module the same vocabulary was hand-written at those four
@@ -76,14 +75,12 @@ pub(crate) struct DispositionVoices {
     /// Appended to every refusal: what may not be quoted, and what must
     /// still be said.
     pub(crate) denied_privacy: String,
-    /// How `tool_search` lists a tool the session grants but this request does
-    /// not admit, in place of its description and schema (#2332).
-    pub(crate) discovery_hidden: String,
-    /// The `tool_search` note appended when such a tool is listed.
-    pub(crate) discovery_scope: String,
     /// The `select_operating_mode` description's sentence about what a
     /// selection does to the turn in flight.
     pub(crate) next_turn_scope: String,
+    /// Added to a Plan card when sub-agents will carry the plan out (#3384):
+    /// what the planner does, and what starts the work.
+    pub(crate) plan_handoff: String,
 }
 
 impl Default for DispositionVoices {
@@ -112,8 +109,8 @@ impl Default for DispositionVoices {
                 },
                 DispositionVoice {
                     disposition: PromptDisposition::Plan,
-                    card_action: "harness_action: read evidence and maintain the harness plan ledger only; do not mutate the workspace, execute commands, or request capability grants".to_string(),
-                    denied_guidance: "Reads, the harness-owned update_plan ledger, and exit from a model-entered plan phase are available here. Workspace mutations, execution, capability grants, and generic MCP calls need an explicit action request from the operator.".to_string(),
+                    card_action: "harness_action: read evidence and maintain the harness plan ledger only; do not mutate the workspace, execute commands, or request capability grants. The operator is asked to approve a plan when you submit it with update_plan; if it is declined or they want to talk it through, call update_plan again with the revised plan to be asked again".to_string(),
+                    denied_guidance: "Reads, the harness-owned update_plan ledger, and exit from a model-entered plan phase are available here. Editing files and running commands are not done from here. Inspect with find (sort by lines), grep, read_file and read-only git, then record the steps with update_plan and the operator is asked to approve them.".to_string(),
                 },
             ],
             // Short, concrete, imperative. This is read by a 9b local model,
@@ -142,14 +139,10 @@ impl Default for DispositionVoices {
                  cannot be finished with the tools available here, say plainly what remains \
                  undone; never claim it was done."
                     .to_string(),
-            discovery_hidden: "not callable for this request".to_string(),
-            // #2332: a request does not widen once accepted, so the one way
-            // forward is a new request from the operator.
-            discovery_scope:
-                "Catalog scope: a tool listed as not callable exists in this session. Do not \
-                 call it and do not report it as missing. If the work needs it, say which tool \
-                 and why, and ask the operator to send the work as a direct action request; \
-                 do not narrate the filtering itself."
+            plan_handoff:
+                "harness_handoff: you do not edit or run anything here. Submit the plan with \
+                 update_plan; sub-agents carry it out when the operator approves it. To change \
+                 the plan, call update_plan again."
                     .to_string(),
             next_turn_scope:
                 "It grants no permissions and changes nothing about what this turn may do."
@@ -217,6 +210,25 @@ impl DispositionVoices {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #3384: the shell is shown to a planner and refused when called. The
+    /// refusal is the steer, so it names what does work there: the read tools
+    /// and `update_plan`.
+    #[test]
+    fn the_plan_refusal_of_the_shell_names_the_read_tools_and_update_plan() {
+        let block =
+            DispositionVoices::default().denied_block(PromptDisposition::Plan, "run_command");
+        for word in [
+            "`run_command`",
+            "find",
+            "grep",
+            "read_file",
+            "git",
+            "update_plan",
+        ] {
+            assert!(block.contains(word), "missing {word}: {block}");
+        }
+    }
 
     const EVERY_DISPOSITION: [PromptDisposition; 5] = [
         PromptDisposition::Ask,
@@ -614,8 +626,6 @@ mod tests {
         ));
         owned.push(("privacy clause".into(), voices.privacy.clone()));
         owned.push(("refusal clause".into(), voices.denied_privacy.clone()));
-        owned.push(("discovery entry".into(), voices.discovery_hidden.clone()));
-        owned.push(("discovery scope".into(), voices.discovery_scope.clone()));
         owned.push(("next-turn scope".into(), voices.next_turn_scope.clone()));
         for (name, source) in scanned_sites() {
             for (what, text) in &owned {

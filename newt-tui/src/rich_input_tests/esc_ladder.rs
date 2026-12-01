@@ -33,6 +33,32 @@ fn every_ladder_claimant_is_reachable_from_the_editors_own_state() {
             ],
         ),
     ];
+    // #3334: the sub-agent list is the one claimant a fresh mount cannot
+    // reach by keys. It needs a sub-agent to list first; then the prefix
+    // action, or ↓ from the prompt, gives the list the keys.
+    {
+        let mut mounted = MountedEditor::new(Edit::Vi, Some(1), Vec::new(), "");
+        assert!(
+            !mounted.toggle_agent_focus(),
+            "an empty list cannot take the keys"
+        );
+        assert!(!mounted.claim_set().is_live("agent-list"));
+        let roster = newt_core::agentic::roster::Roster::monotonic();
+        let _member = roster.start("coder", None, "step");
+        mounted.set_agents(crate::agent_list::AgentList {
+            members: roster.rows(),
+            now: roster.now(),
+            headline: None,
+        });
+        assert!(mounted.toggle_agent_focus());
+        assert!(mounted.claim_set().is_live("agent-list"));
+        // Esc is the list's while it has the keys, and gives them back.
+        let mut sink = RecordingSink::default();
+        mounted
+            .on_event(Event::Key(special(KeyCode::Esc)), &mut sink)
+            .unwrap();
+        assert!(!mounted.claim_set().is_live("agent-list"));
+    }
     for (claimant, keys) in reach {
         let mut mounted = MountedEditor::new(Edit::Vi, Some(1), Vec::new(), "");
         let mut sink = RecordingSink::default();
@@ -52,6 +78,7 @@ fn every_ladder_claimant_is_reachable_from_the_editors_own_state() {
     // without an accessor (or an accessor without a rung) is a red PR
     // rather than a dead row nobody notices.
     let mut reachable: Vec<&str> = reach.iter().map(|(name, _)| *name).collect();
+    reachable.push("agent-list");
     reachable.sort_unstable();
     let mut table: Vec<&str> = crate::esc_ladder::ESC_LADDER.claimants().collect();
     table.sort_unstable();

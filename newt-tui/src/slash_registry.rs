@@ -586,6 +586,32 @@ pub(crate) const COMMANDS: &[SlashCommand] = &[
         Surface::Native,
     ),
     cmd_on(
+        // #3370: `[tui] shepherd` — a `/settings` field row, not a verb.
+        "shepherd",
+        &[],
+        Family::Session,
+        Disposition::Absorb,
+        Receipt::Journal,
+        Surface::Native,
+    ),
+    // #3370: the backend and model each shepherd seat runs on. Field rows.
+    cmd_on(
+        "shepherd-coder",
+        &[],
+        Family::Session,
+        Disposition::Absorb,
+        Receipt::Journal,
+        Surface::Native,
+    ),
+    cmd_on(
+        "shepherd-reviewer",
+        &[],
+        Family::Session,
+        Disposition::Absorb,
+        Receipt::Journal,
+        Surface::Native,
+    ),
+    cmd_on(
         // Retired into `/resume` (#2009 PR6b). Its READS still read and
         // its MUTATORS redirect, so the row stays a permanent pointer
         // while the receipt debt it owes stays counted: the ops are

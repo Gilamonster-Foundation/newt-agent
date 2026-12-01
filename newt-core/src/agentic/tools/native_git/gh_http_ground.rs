@@ -5,9 +5,9 @@ use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener};
 use std::os::unix::fs::PermissionsExt;
 
-#[test]
+#[tokio::test]
 #[ignore = "real HTTP, Unix socket and optional real gh; weekly/release serial lane"]
-fn gh_http_real_redirect_never_reaches_ungranted_listener() {
+async fn gh_http_real_redirect_never_reaches_ungranted_listener() {
     let _env = crate::process_env::lock();
     let real_gh = std::env::var_os("PATH").and_then(|path| {
         std::env::split_paths(&path)
@@ -70,7 +70,7 @@ fn gh_http_real_redirect_never_reaches_ungranted_listener() {
         let result = with_upstream(
             dir.path(),
             &["forge.example".into()],
-            || {
+            async {
                 for file in ["http.sock", "config.yml"] {
                     assert_eq!(
                         std::fs::metadata(dir.path().join(file))
@@ -86,7 +86,7 @@ fn gh_http_real_redirect_never_reaches_ungranted_listener() {
                     0o700
                 );
                 if let Some(gh) = gh {
-                    let output = std::process::Command::new(gh)
+                    let output = tokio::process::Command::new(gh)
                         .args([
                             "issue",
                             "view",
@@ -107,29 +107,25 @@ fn gh_http_real_redirect_never_reaches_ungranted_listener() {
                         .env("GH_TELEMETRY", "0")
                         .env("DO_NOT_TRACK", "1")
                         .current_dir(dir.path())
+                        .kill_on_drop(true)
                         .output()
+                        .await
                         .unwrap();
                     assert!(!output.status.success());
                     println!("real gh followed the stand-in redirect through the Unix socket");
                 } else {
-                    tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
+                    let client = reqwest::Client::builder()
+                        .no_proxy()
+                        .timeout(Duration::from_secs(10))
+                        .unix_socket(dir.path().join("http.sock"))
                         .build()
-                        .unwrap()
-                        .block_on(async {
-                            let client = reqwest::Client::builder()
-                                .no_proxy()
-                                .timeout(Duration::from_secs(10))
-                                .unix_socket(dir.path().join("http.sock"))
-                                .build()
-                                .unwrap();
-                            let reply = client
-                                .get("http://forge.example/read")
-                                .send()
-                                .await
-                                .unwrap();
-                            assert_eq!(reply.status(), 403);
-                        });
+                        .unwrap();
+                    let reply = client
+                        .get("http://forge.example/read")
+                        .send()
+                        .await
+                        .unwrap();
+                    assert_eq!(reply.status(), 403);
                     println!(
                         "real HTTP client followed the stand-in redirect through the Unix socket"
                     );
@@ -149,7 +145,8 @@ fn gh_http_real_redirect_never_reaches_ungranted_listener() {
                 *request.url_mut() = format!("http://{address}{path}").parse().unwrap();
                 send(request, policy)
             },
-        );
+        )
+        .await;
         upstream.join().unwrap();
         assert_eq!(
             result.unwrap_err(),

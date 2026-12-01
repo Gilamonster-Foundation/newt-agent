@@ -314,3 +314,81 @@ fn explicit_signing_preserves_the_ordered_body_and_never_makes_unsigned_input_au
     invalid.roots.push(body.roots[0].clone());
     assert!(signed_toml(&invalid, &|_| panic!("invalid scope reached signing key")).is_err());
 }
+
+/// #3371: a guided admission proposes the existing policy plus one pinned
+/// root. The proposal keeps every approved root in its PATH position, carries
+/// no signature, and so is never authority until the operator signs it.
+#[test]
+fn a_proposal_adds_one_root_in_order_and_is_never_authority_unsigned() {
+    let (existing, verifier) = signed(&body());
+    let pin = ContentId::from_canonical_bytes(&canonical::to_canonical_dagcbor(&"node").unwrap());
+    let added = Root {
+        path: if cfg!(windows) {
+            r"C:\opt\node"
+        } else {
+            "/opt/node"
+        }
+        .into(),
+        expected_tree: Some(pin),
+    };
+
+    let proposed = with_root(Some(&existing), added.clone(), None).unwrap();
+    let (proposal, sig) = parse(&proposed).unwrap();
+    assert_eq!(sig, None, "the old signature does not cover the new body");
+    assert!(verify(&proposed, &verifier).is_err());
+    let paths: Vec<&str> = proposal.roots.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(
+        paths[..2],
+        body()
+            .roots
+            .iter()
+            .map(|r| r.path.as_str())
+            .collect::<Vec<_>>()[..]
+    );
+    assert_eq!(paths[2], added.path);
+    assert_eq!(proposal.roots[2].expected_tree, Some(pin));
+
+    // A first policy is the schema and the one root.
+    let first = parse(&with_root(None, added.clone(), None).unwrap())
+        .unwrap()
+        .0;
+    assert_eq!(first.schema, SCHEMA_V1);
+    assert_eq!(first.roots.len(), 1);
+}
+
+/// Replacing a toolchain is a new root in the old one's PATH position, and
+/// the same path can never be proposed twice: new contents mean a new
+/// directory and a new tree id.
+#[test]
+fn a_replacement_takes_the_old_roots_position_and_a_repeated_path_is_refused() {
+    let existing = toml::to_string(&body()).unwrap();
+    let old = body().roots[0].path.clone();
+    let new = Root {
+        path: if cfg!(windows) {
+            r"C:\opt\curated-2"
+        } else {
+            "/opt/curated-2"
+        }
+        .into(),
+        expected_tree: None,
+    };
+    let replaced = parse(&with_root(Some(&existing), new.clone(), Some(&old)).unwrap())
+        .unwrap()
+        .0;
+    assert_eq!(replaced.roots.len(), 2);
+    assert_eq!(replaced.roots[0].path, new.path);
+    assert_eq!(replaced.roots[1].path, body().roots[1].path);
+
+    let again = Root {
+        path: old.clone(),
+        expected_tree: None,
+    };
+    assert!(with_root(Some(&existing), again, None)
+        .unwrap_err()
+        .to_string()
+        .contains("already in the policy"));
+    assert!(with_root(Some(&existing), new, Some("/not/a/root"))
+        .unwrap_err()
+        .to_string()
+        .contains("no such toolchain root"));
+}

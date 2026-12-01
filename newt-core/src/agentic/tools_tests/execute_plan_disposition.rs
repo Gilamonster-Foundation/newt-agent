@@ -602,6 +602,105 @@ async fn an_approved_plans_implementing_turn_is_not_asked_again() {
     assert!(!control.exit_requested());
 }
 
+/// #3370: after a run finished, the main session may record a NEW multi-step
+/// plan (a fix after a red check). The finished-run turn is not an
+/// implementing-approved one, so that plan is put to the operator, even though
+/// the plan that just ran sits fully completed in the ledger.
+#[tokio::test]
+async fn a_new_plan_after_a_finished_one_is_asked_about() {
+    use crate::agentic::PlanModeControl as _;
+    let _initiative =
+        crate::initiative::scoped_effective_initiative(crate::initiative::Initiative::Measured);
+    let ws = tempfile::TempDir::new().unwrap();
+    let ledger = crate::agentic::scheduled::SessionStepLedger::default();
+    let control = ApprovalControl::default();
+    crate::agentic::scheduled::StepLedger::restore(
+        &ledger,
+        &crate::PlanSnapshot {
+            steps: vec![
+                crate::agentic::Step::new("inspect", crate::agentic::StepStatus::Done),
+                crate::agentic::Step::new("repair", crate::agentic::StepStatus::Done),
+            ],
+            ..crate::PlanSnapshot::default()
+        },
+    );
+
+    let plan = serde_json::json!({ "plan": [
+        { "step": "fix the red check", "status": "in_progress" },
+        { "step": "rerun it", "status": "pending" }
+    ] });
+    let out = run_scheduled_tool("update_plan", &plan, &ws, &ledger, &control).await;
+    assert!(out.contains("awaiting operator approval"), "{out}");
+    assert!(control.is_plan_mode());
+    assert!(control.exit_requested());
+}
+
+/// #3370: the finished-run turn is Act without implementing-approved authority.
+/// Its existing publication steps can be ticked through the real dispatcher in
+/// memory; an unrelated multi-step plan still requests approval.
+#[tokio::test]
+async fn publication_steps_do_not_reask_but_a_new_plan_does() {
+    use crate::agentic::{PlanModeControl as _, StepLedger as _};
+    let _initiative =
+        crate::initiative::scoped_effective_initiative(crate::initiative::Initiative::Measured);
+    let ledger = crate::agentic::SessionStepLedger::default();
+    let control = ApprovalControl::default();
+    ledger.restore(&crate::PlanSnapshot {
+        steps: vec![
+            crate::Step::new("Implement the fix", crate::StepStatus::Done),
+            crate::Step::new("Push branch, open PR", crate::StepStatus::Active),
+            crate::Step::new("Read PR checks, merge when green", crate::StepStatus::Todo),
+        ],
+        ..Default::default()
+    });
+    assert!(!control.implementing_approved_plan());
+    for (plan, asks) in [
+        (
+            serde_json::json!({ "plan": [
+            { "step": "Implement the fix", "status": "completed" },
+            { "step": "Push branch, open PR", "status": "completed" },
+            { "step": "Read PR checks, merge when green", "status": "in_progress" }
+        ] }),
+            false,
+        ),
+        (
+            serde_json::json!({ "plan": [
+            { "step": "fix the red check", "status": "in_progress" },
+            { "step": "rerun it", "status": "pending" }
+        ] }),
+            true,
+        ),
+    ] {
+        let out = execute_authorized_tool(
+            &mut crate::agentic::display::ToolDisplay::new(Vec::new(), false, 80, 20, false),
+            "update_plan",
+            &plan,
+            "/mock-workspace",
+            false,
+            20,
+            &crate::Caveats::top(),
+            &mut NoMcp,
+            ToolCollaborators {
+                step_ledger: Some(&ledger),
+                plan_mode_control: Some(&control),
+                ..Default::default()
+            },
+            false,
+            PromptDisposition::Act,
+            None,
+        )
+        .await;
+        assert_eq!(out.contains("awaiting operator approval"), asks, "{out}");
+        assert_eq!(control.is_plan_mode(), asks);
+        assert_eq!(control.exit_requested(), asks);
+        if !asks {
+            let steps = ledger.steps();
+            assert_eq!(steps[1].status, crate::StepStatus::Done);
+            assert_eq!(steps[2].status, crate::StepStatus::Active);
+        }
+    }
+}
+
 /// An evidence turn may plan its reading without being halted at a question
 /// whose "yes" would seed an implementing turn nobody asked for.
 #[tokio::test]

@@ -67,6 +67,7 @@ mod display;
 mod generation_bounds;
 mod generation_policy;
 mod generation_repetition;
+pub mod live_progress;
 mod output_budget;
 mod output_limit_recovery;
 mod output_stream;
@@ -191,6 +192,8 @@ mod note_sink;
 mod observation;
 mod operating_mode;
 mod plan_mode;
+pub mod roster;
+pub mod shepherd;
 pub mod smart_harness;
 // PR5: deterministic prompt-comprehension intake owns the turn disposition,
 // bounded clarification manifest, and content-free model projection.
@@ -268,14 +271,14 @@ pub use crew_attest::{crew_authz, crew_step_up_policy, CrewAuthz, Presence};
 pub use crew_tool::{compose_roster_tool_definition, crew_tool_definition, CrewRunner};
 pub use cw_overflow::{parse_context_window_error, recover_context_window_400};
 pub use display::{
-    fmt_token_gauge, fmt_tokens_compact, gauge_level, interactive_recovery, newt_line,
-    print_harness_notice, print_list_item, print_newt, reply_cols, set_mouse_recovery,
+    fmt_duration, fmt_token_gauge, fmt_tokens_compact, gauge_level, interactive_recovery,
+    newt_line, print_harness_notice, print_list_item, print_newt, reply_cols, set_mouse_recovery,
     set_spill_lines, set_spill_summary, set_time_marker_secs, spill_summary, Fold, GaugeLevel,
     Hidden, Recovery, ThinkingFold, NEWT_ORANGE_CT, REPLY_MARKER,
 };
 pub use driver::{
-    HeadlessCodeSearch, InstantiatedFeatures, TurnDriver, TurnDriverConfig, TurnDriverError,
-    TurnOutcome, TurnStatus,
+    HeadlessCodeSearch, InstantiatedFeatures, LiveHooks, TurnDriver, TurnDriverConfig,
+    TurnDriverError, TurnOutcome, TurnStatus,
 };
 pub use experiential::{
     experience_block, ExperienceStore, SessionExperienceStore, EXPERIENCE_TOP_K,
@@ -359,22 +362,22 @@ pub use note_sink::{save_note_tool_definition, NoteNudge, NoteSink};
 pub use observation::{ShellObservation, SHELL_OBSERVATION_PREFIX};
 pub use operating_mode::{select_operating_mode_tool_definition, OperatingModeControl};
 pub use plan_mode::{
-    plan_verdict, PlanDraft, PlanDraftSink, PlanEntry, PlanModeControl, PlanVerdict, PresentedPlan,
-    PLAN_APPROVAL_CHOICES,
+    plan_approval_choices_offering_shepherd, plan_verdict, PlanDraft, PlanDraftSink, PlanEntry,
+    PlanModeControl, PlanVerdict, PresentedPlan, PLAN_APPROVAL_CHOICES, SHEPHERD_CHOICE,
 };
 pub use recall::{recall_tool_definition, RecallSource, StoreRecallSource};
 pub use resume::resume_context_tool_definition;
 pub use send_budget::{initial_context_input_budget, is_truncation_suspect};
 pub use steering::{ReplaceRejected, Rev, SessionSteeringInbox, SteeringInbox};
 pub use tools::{
-    ambient_interpreter_description, builtin_tool_names, execute_tool, execute_tool_quiet,
-    execute_tool_with_offload, execute_tool_with_offload_and_prompt_and_artifacts,
-    exit_plan_mode_result, filter_advertised_tools, filter_tools_for_disposition,
-    full_access_requested, ocap_disabled, persona_tool_allowed, plan_phase_clamp,
-    preserve_mcp_resource_url_affinity, read_only_clamp, read_only_hidden_tool,
-    run_command_dialect_sentence, set_max_output_tokens, set_output_cap_chars_per_token,
-    set_output_head_tokens, shell_dialect_sentence, tool_allowed, tool_definitions,
-    venv_cmd_prefix, ExposureSettings, CHILD_STRIPPED_AUTHORITY_ENV,
+    ambient_interpreter_description, build_check_argv, builtin_tool_names, execute_tool,
+    execute_tool_quiet, execute_tool_with_offload,
+    execute_tool_with_offload_and_prompt_and_artifacts, exit_plan_mode_result,
+    filter_advertised_tools, filter_tools_for_disposition, full_access_requested, ocap_disabled,
+    persona_tool_allowed, plan_phase_clamp, preserve_mcp_resource_url_affinity, read_only_clamp,
+    read_only_hidden_tool, run_command_dialect_sentence, set_max_output_tokens,
+    set_output_cap_chars_per_token, set_output_head_tokens, shell_dialect_sentence, tool_allowed,
+    tool_definitions, venv_cmd_prefix, ExposureSettings, CHILD_STRIPPED_AUTHORITY_ENV,
     MCP_RESOURCE_URL_PREFIXES_META_KEY,
 };
 pub use transcript::{
@@ -856,9 +859,10 @@ pub struct ChatCtx<'a> {
     /// ([`attempt_capture::send`]). `None` (every existing caller today) is
     /// bit-for-bit unchanged behavior: no reservation, no refusal.
     pub run_allowance: Option<&'a run_allowance::RunAllowance>,
-    /// Optional TTY-owned live tool-output sink (#1235). Owned in an `Arc`
-    /// because shell stdout/stderr drains may publish from worker threads.
-    /// `None` is the mandatory headless/non-TTY path.
+    /// Optional live tool-output sink (#1235). Owned in an `Arc` because
+    /// shell stdout/stderr drains may publish from worker threads. `None` on
+    /// every headless or non-TTY path but one: a shepherd member's, whose
+    /// host shows the output while the member works (#3370).
     pub live_tool_output: Option<std::sync::Arc<dyn LiveToolOutput>>,
     /// Optional TTY-owned COMPLETED spill renderer for Rich TUI (#1640).
     /// Only the Rich TUI (feature `rich-tui` + `live-spill`) implements this;
@@ -2433,6 +2437,41 @@ pub async fn chat_complete_with_prompt_and_artifacts(
         }
 
         if !has_tools {
+            if let Some(nudge) = nudge_classifier
+                .empty_reply_nudge(&probe_content)
+                .filter(|_| {
+                    !task.trim().is_empty()
+                        || mem_messages
+                            .iter()
+                            .any(|message| message.role == crate::Role::User)
+                })
+            {
+                if workflow_runtime.has_next_round(
+                    round,
+                    current_tool_round_limit,
+                    workflow_grace_rounds,
+                ) && retry_empty_reply(&mut messages, &mut suspicious_empty_retries, nudge)
+                {
+                    continue;
+                }
+                if let Some(slot) = &mut end_reason {
+                    **slot = Some(crate::TurnEndReason::Empty);
+                }
+                observability::observe_harness_reply(&mut solve_obs);
+                let out = finalize_final_text(
+                    FinalReply::harness(NO_USABLE_ANSWER.to_owned()),
+                    workspace,
+                    &caveats.fs_read,
+                    &capability_evidence,
+                    disclosure,
+                    &turn_claims,
+                    &verification,
+                );
+                if let Some(harness) = smart_harness {
+                    harness.outcome(crate::TurnEndReason::Empty, &out)?;
+                }
+                return Ok((out, false, accumulated_usage, hallucination_count));
+            }
             if let Some(mut nudge) = capability_evidence.correction(
                 &probe_content,
                 &tools,
@@ -2805,12 +2844,9 @@ pub async fn chat_complete_with_prompt_and_artifacts(
                             hook(RoundObservation::ThinkingOnly);
                         }
                     }
-                    messages.push(serde_json::json!({
-                        "role": "user",
-                        "content": suspicious_empty_retry_nudge(suspicious_empty_retries, &json)
-                    }));
+                    let nudge = suspicious_empty_retry_nudge(suspicious_empty_retries, &json);
+                    retry_empty_reply(&mut messages, &mut suspicious_empty_retries, &nudge);
                     accumulated_usage = merged;
-                    suspicious_empty_retries += 1;
                     continue 'round_loop;
                 }
 
@@ -3236,6 +3272,7 @@ pub async fn chat_complete_with_prompt_and_artifacts(
             let execution = std::sync::OnceLock::new();
             let retry_authorized = std::sync::OnceLock::new();
             let routed_to = std::sync::OnceLock::new();
+            let read_progress = std::sync::OnceLock::new();
             let governed_pr = std::sync::OnceLock::new();
             let governed_publication = std::sync::OnceLock::new();
             let report_capture = std::sync::Mutex::new(observed_report::Capture::default());
@@ -3343,6 +3380,8 @@ pub async fn chat_complete_with_prompt_and_artifacts(
                         execution: Some(&execution),
                         workspace_change: Some(&workspace_change),
                         retry_authorized: Some(&retry_authorized),
+                        read_progress: Some(&read_progress),
+                        interrupted_output: None,
                         governed_pr: Some(&governed_pr),
                         governed_publication: Some(&governed_publication),
                         report_capture: Some(&report_capture),
@@ -3377,14 +3416,21 @@ pub async fn chat_complete_with_prompt_and_artifacts(
             let (before_change, after_change) = workspace_change.get().copied().unzip();
             let changed = workflow_runtime.record_workspace_change(before_change, after_change);
             round_modified_workspace |= ok && changed;
-            round_progress |= workflow_runtime.record_observation(
-                name,
-                &args,
-                &result,
-                ok,
-                execution.get().copied(),
-                routed_to.get(),
-            );
+            round_progress |= read_progress
+                .get()
+                .map(|evidence| {
+                    evidence.is_some_and(|id| workflow_runtime.observed_results.insert(id))
+                })
+                .unwrap_or_else(|| {
+                    workflow_runtime.record_observation(
+                        name,
+                        &args,
+                        &result,
+                        ok,
+                        execution.get().copied(),
+                        routed_to.get(),
+                    )
+                });
             repeat_calls.record(
                 name,
                 &args,
@@ -4316,15 +4362,24 @@ impl WorkflowRuntimeState {
     ) -> NoProgress {
         self.round_action_progressed |= worktree_session
             .is_some_and(crate::worktree_adoption::WorktreeSession::take_adoption_progress);
-        if std::mem::take(&mut self.round_action_progressed) {
+        let acted = std::mem::take(&mut self.round_action_progressed);
+        if acted {
             self.rounds_without_action_progress = 0;
         } else {
             self.rounds_without_action_progress =
                 self.rounds_without_action_progress.saturating_add(1);
         }
         if std::mem::take(&mut self.round_progressed) {
-            self.rounds_without_change = 0;
-            self.no_progress_steered = false;
+            // A change or verified check ends the stall. A new fact only pays
+            // one idle round of it down: a turn that spends two rounds
+            // re-reading what it has for every new fact is still stalled, and
+            // a full reset let it run to the round cap (#3384).
+            self.rounds_without_change = if acted {
+                0
+            } else {
+                self.rounds_without_change.saturating_sub(1)
+            };
+            self.no_progress_steered &= self.rounds_without_change > 0;
         } else {
             self.rounds_without_change = self.rounds_without_change.saturating_add(1);
         }
@@ -4340,10 +4395,20 @@ impl WorkflowRuntimeState {
             return NoProgress::Steer(format!(
                 "No progress: {n} rounds produced no new evidence, workspace change, or newly \
                  verified check. Stop repeating the same observations. Stop varying \
-                 the command. Say what is done and what is not done, then stop."
+                 the command. Say what is done and what is not done, then stop.{}",
+                Self::way_forward(disposition)
             ));
         }
         NoProgress::Continue
+    }
+
+    /// The one exit a Plan turn has: it has no shell and no write tool.
+    fn way_forward(disposition: PromptDisposition) -> &'static str {
+        if disposition == PromptDisposition::Plan {
+            " To move forward, submit or revise the plan with `update_plan`, or say what blocks it."
+        } else {
+            ""
+        }
     }
 
     fn evidence_only_ceiling_reached(&self, disposition: PromptDisposition) -> bool {
@@ -4365,9 +4430,10 @@ impl WorkflowRuntimeState {
                 "new evidence, workspace change, or newly verified check",
             )
         };
+        let way_forward = Self::way_forward(disposition);
         format!(
             "Stopped: {rounds} consecutive rounds produced no {missing}. \
-             Work done so far is left in the workspace."
+             Work done so far is left in the workspace.{way_forward}"
         )
     }
 
@@ -4713,11 +4779,6 @@ pub(super) fn is_read_only_shell_probe(command: &str) -> bool {
 /// Max "you ended while a plan still has open steps" nudges per turn. This is
 /// state-driven from the plan ledger, not prose-matched.
 const PENDING_PLAN_NUDGE_CAP: usize = 1;
-/// Max "generated hidden thinking but no visible content/tool call" retries per
-/// turn. The first retry is generic; the second is explicit that hidden
-/// thinking is not an action. Bounded so a broken backend still exits with the
-/// diagnostic.
-const SUSPICIOUS_EMPTY_RETRY_CAP: u32 = 2;
 /// Max "you claimed file context changed under you without verifying" nudges
 /// per turn. Kept separate from narration nudges: this is a blocker-specific
 /// ground-truth check, not generic intent-to-act recovery.
@@ -6405,6 +6466,7 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
     let mut pending_rerun: Option<tools::PendingRerun> = None;
     let mut capability_evidence = capability_check::Evidence::default();
     let mut probe_correction_used = false;
+    let mut suspicious_empty_retries = 0;
     let nudge_classifier = crate::NudgeClassifier::load_default();
     // #1152/#1162: same intent gate as the primary loop — see the comment there.
     let action_turn = action_nudges && crate::classifiers::user_turn_invites_action(active_task);
@@ -7501,6 +7563,38 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
         }
 
         if !has_tools {
+            if let Some(nudge) = nudge_classifier.empty_reply_nudge(&oa_content).filter(|_| {
+                !task.trim().is_empty()
+                    || mem_messages
+                        .iter()
+                        .any(|message| message.role == crate::Role::User)
+            }) {
+                if workflow_runtime.has_next_round(
+                    round,
+                    current_tool_round_limit,
+                    workflow_grace_rounds,
+                ) && retry_empty_reply(&mut messages, &mut suspicious_empty_retries, nudge)
+                {
+                    continue;
+                }
+                if let Some(slot) = &mut end_reason {
+                    **slot = Some(crate::TurnEndReason::Empty);
+                }
+                observability::observe_harness_reply(&mut solve_obs);
+                let out = finalize_final_text(
+                    FinalReply::harness(NO_USABLE_ANSWER.to_owned()),
+                    workspace,
+                    &caveats.fs_read,
+                    &capability_evidence,
+                    disclosure,
+                    &turn_claims,
+                    &verification,
+                );
+                if let Some(harness) = smart_harness {
+                    harness.outcome(crate::TurnEndReason::Empty, &out)?;
+                }
+                return Ok((out, false, accumulated_usage, hallucination_count));
+            }
             if let Some(mut nudge) = capability_evidence.correction(
                 &oa_content,
                 &tools,
@@ -8172,6 +8266,7 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
             let execution = std::sync::OnceLock::new();
             let retry_authorized = std::sync::OnceLock::new();
             let routed_to = std::sync::OnceLock::new();
+            let read_progress = std::sync::OnceLock::new();
             let governed_pr = std::sync::OnceLock::new();
             let governed_publication = std::sync::OnceLock::new();
             let report_capture = std::sync::Mutex::new(observed_report::Capture::default());
@@ -8267,6 +8362,8 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                         execution: Some(&execution),
                         workspace_change: Some(&workspace_change),
                         retry_authorized: Some(&retry_authorized),
+                        read_progress: Some(&read_progress),
+                        interrupted_output: None,
                         governed_pr: Some(&governed_pr),
                         governed_publication: Some(&governed_publication),
                         report_capture: Some(&report_capture),
@@ -8309,14 +8406,21 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
             let (before_change, after_change) = workspace_change.get().copied().unzip();
             let changed = workflow_runtime.record_workspace_change(before_change, after_change);
             round_modified_workspace |= ok && changed;
-            round_progress |= workflow_runtime.record_observation(
-                name,
-                &args,
-                &result,
-                ok,
-                execution.get().copied(),
-                routed_to.get(),
-            );
+            round_progress |= read_progress
+                .get()
+                .map(|evidence| {
+                    evidence.is_some_and(|id| workflow_runtime.observed_results.insert(id))
+                })
+                .unwrap_or_else(|| {
+                    workflow_runtime.record_observation(
+                        name,
+                        &args,
+                        &result,
+                        ok,
+                        execution.get().copied(),
+                        routed_to.get(),
+                    )
+                });
             repeat_calls.record(
                 name,
                 &args,
@@ -8754,9 +8858,16 @@ async fn anthropic_dispatch_round(
                     // Two rolling buffers: `decode_chunk` carries half a
                     // CHARACTER to the next chunk, and the accumulator carries
                     // half a `data:` LINE, since both straddle chunk boundaries.
-                    for action in acc.feed(&decode_chunk(&mut carry, &chunk)) {
+                    let actions = acc.feed(&decode_chunk(&mut carry, &chunk));
+                    if actions.is_empty() {
+                        // Half of a line, or an event with nothing to show:
+                        // the model at work.
+                        live_progress::heard();
+                    }
+                    for action in actions {
                         match action {
                             anthropic_wire::StreamAction::TextDelta(t) => {
+                                live_progress::received(live_progress::Part::Reply, &t);
                                 if d.defer_answer {
                                     if let Some(sp) = spinner.take() {
                                         anth_reason.close(
@@ -8800,9 +8911,13 @@ async fn anthropic_dispatch_round(
                                 }
                             }
                             anthropic_wire::StreamAction::ThinkingDelta(t) => {
+                                live_progress::received(live_progress::Part::Reasoning, &t);
                                 if let Some(sp) = spinner.as_ref() {
                                     anth_reason.feed(sp, &t, anth_budget);
                                 }
+                            }
+                            anthropic_wire::StreamAction::CallDelta(t) => {
+                                live_progress::received(live_progress::Part::Call, &t);
                             }
                         }
                     }
@@ -9334,6 +9449,7 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
     let mut pending_rerun: Option<tools::PendingRerun> = None;
     let mut capability_evidence = capability_check::Evidence::default();
     let mut probe_correction_used = false;
+    let mut suspicious_empty_retries = 0;
     let nudge_classifier = crate::NudgeClassifier::load_default();
     // #1152/#1162: same intent gate as the primary loop.
     let action_turn = action_nudges && crate::classifiers::user_turn_invites_action(active_task);
@@ -10390,6 +10506,38 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
         }
 
         if !has_tools {
+            if let Some(nudge) = nudge_classifier.empty_reply_nudge(&oa_content).filter(|_| {
+                !task.trim().is_empty()
+                    || mem_messages
+                        .iter()
+                        .any(|message| message.role == crate::Role::User)
+            }) {
+                if workflow_runtime.has_next_round(
+                    round,
+                    current_tool_round_limit,
+                    workflow_grace_rounds,
+                ) && retry_empty_reply(&mut messages, &mut suspicious_empty_retries, nudge)
+                {
+                    continue;
+                }
+                if let Some(slot) = &mut end_reason {
+                    **slot = Some(crate::TurnEndReason::Empty);
+                }
+                observability::observe_harness_reply(&mut solve_obs);
+                let out = finalize_final_text(
+                    FinalReply::harness(NO_USABLE_ANSWER.to_owned()),
+                    workspace,
+                    &caveats.fs_read,
+                    &capability_evidence,
+                    disclosure,
+                    &turn_claims,
+                    &verification,
+                );
+                if let Some(harness) = smart_harness {
+                    harness.outcome(crate::TurnEndReason::Empty, &out)?;
+                }
+                return Ok((out, false, accumulated_usage, hallucination_count));
+            }
             if let Some(mut nudge) = capability_evidence.correction(
                 &oa_content,
                 &tools,
@@ -11018,6 +11166,7 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
             let execution = std::sync::OnceLock::new();
             let retry_authorized = std::sync::OnceLock::new();
             let routed_to = std::sync::OnceLock::new();
+            let read_progress = std::sync::OnceLock::new();
             let governed_pr = std::sync::OnceLock::new();
             let governed_publication = std::sync::OnceLock::new();
             let report_capture = std::sync::Mutex::new(observed_report::Capture::default());
@@ -11107,6 +11256,8 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                         execution: Some(&execution),
                         workspace_change: Some(&workspace_change),
                         retry_authorized: Some(&retry_authorized),
+                        read_progress: Some(&read_progress),
+                        interrupted_output: None,
                         governed_pr: Some(&governed_pr),
                         governed_publication: Some(&governed_publication),
                         report_capture: Some(&report_capture),
@@ -11146,14 +11297,21 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
             let (before_change, after_change) = workspace_change.get().copied().unzip();
             let changed = workflow_runtime.record_workspace_change(before_change, after_change);
             round_modified_workspace |= ok && changed;
-            round_progress |= workflow_runtime.record_observation(
-                name,
-                &args,
-                &result,
-                ok,
-                execution.get().copied(),
-                routed_to.get(),
-            );
+            round_progress |= read_progress
+                .get()
+                .map(|evidence| {
+                    evidence.is_some_and(|id| workflow_runtime.observed_results.insert(id))
+                })
+                .unwrap_or_else(|| {
+                    workflow_runtime.record_observation(
+                        name,
+                        &args,
+                        &result,
+                        ok,
+                        execution.get().copied(),
+                        routed_to.get(),
+                    )
+                });
             repeat_calls.record(
                 name,
                 &args,
@@ -12008,6 +12166,7 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
     let mut capability_evidence = capability_check::Evidence::default();
     let mut probe_correction_used = false;
     let mut readonly_completion_retried = false;
+    let mut suspicious_empty_retries = 0;
     let nudge_classifier = crate::NudgeClassifier::load_default();
     // Keep the same cap-exit evidence ledger as the three chat-shaped wires.
     // It must record before result offload/compaction removes the source text.
@@ -12662,6 +12821,38 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
         }
 
         if calls.is_empty() {
+            if let Some(nudge) = nudge_classifier.empty_reply_nudge(&text).filter(|_| {
+                !task.trim().is_empty()
+                    || mem_messages
+                        .iter()
+                        .any(|message| message.role == crate::Role::User)
+            }) {
+                if workflow_runtime.has_next_round(
+                    round,
+                    current_tool_round_limit,
+                    workflow_grace_rounds,
+                ) && retry_empty_reply(&mut input, &mut suspicious_empty_retries, nudge)
+                {
+                    continue;
+                }
+                if let Some(slot) = &mut end_reason {
+                    **slot = Some(crate::TurnEndReason::Empty);
+                }
+                observability::observe_harness_reply(&mut solve_obs);
+                let out = finalize_final_text(
+                    FinalReply::harness(NO_USABLE_ANSWER.to_owned()),
+                    workspace,
+                    &caveats.fs_read,
+                    &capability_evidence,
+                    disclosure,
+                    &turn_claims,
+                    &verification,
+                );
+                if let Some(harness) = smart_harness {
+                    harness.outcome(crate::TurnEndReason::Empty, &out)?;
+                }
+                return Ok((out, false, accumulated_usage, hallucination_count));
+            }
             if let Some(mut nudge) = capability_evidence.correction(
                 &text,
                 &tools_chat,
@@ -13016,6 +13207,7 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
             let execution = std::sync::OnceLock::new();
             let retry_authorized = std::sync::OnceLock::new();
             let routed_to = std::sync::OnceLock::new();
+            let read_progress = std::sync::OnceLock::new();
             let governed_pr = std::sync::OnceLock::new();
             let governed_publication = std::sync::OnceLock::new();
             let report_capture = std::sync::Mutex::new(observed_report::Capture::default());
@@ -13125,6 +13317,8 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
                         execution: Some(&execution),
                         workspace_change: Some(&workspace_change),
                         retry_authorized: Some(&retry_authorized),
+                        read_progress: Some(&read_progress),
+                        interrupted_output: None,
                         governed_pr: Some(&governed_pr),
                         governed_publication: Some(&governed_publication),
                         report_capture: Some(&report_capture),
@@ -13162,14 +13356,21 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
             let (before_change, after_change) = workspace_change.get().copied().unzip();
             let changed = workflow_runtime.record_workspace_change(before_change, after_change);
             round_modified_workspace |= ok && changed;
-            round_progress |= workflow_runtime.record_observation(
-                name,
-                &args,
-                &result,
-                ok,
-                execution.get().copied(),
-                routed_to.get(),
-            );
+            round_progress |= read_progress
+                .get()
+                .map(|evidence| {
+                    evidence.is_some_and(|id| workflow_runtime.observed_results.insert(id))
+                })
+                .unwrap_or_else(|| {
+                    workflow_runtime.record_observation(
+                        name,
+                        &args,
+                        &result,
+                        ok,
+                        execution.get().copied(),
+                        routed_to.get(),
+                    )
+                });
             attribution_epoch.finish(&args, ok);
             run_command_denial_observed |= run_command_result_is_denial(name, ok, &result);
             capability_evidence.record(name, ok, execution.get().copied());
@@ -13893,7 +14094,7 @@ impl ReasoningTrickle {
 /// Genuinely invalid bytes are consumed lossily and the loop continues, so a
 /// server emitting garbage cannot grow `carry` without bound or stall the
 /// stream waiting for a continuation that will never come.
-fn decode_chunk(carry: &mut Vec<u8>, chunk: &[u8]) -> String {
+pub(super) fn decode_chunk(carry: &mut Vec<u8>, chunk: &[u8]) -> String {
     carry.extend_from_slice(chunk);
     let mut out = String::new();
     loop {
@@ -13926,6 +14127,10 @@ fn decode_chunk(carry: &mut Vec<u8>, chunk: &[u8]) -> String {
 #[cfg(test)]
 #[path = "mod_tests/repeat_call_guard_tests.rs"]
 mod repeat_call_guard_tests;
+
+#[cfg(test)]
+#[path = "mod_tests/plan_loop_brake_tests.rs"]
+mod plan_loop_brake_tests;
 
 #[cfg(test)]
 #[path = "mod_tests/cap_exit_unit_tests.rs"]

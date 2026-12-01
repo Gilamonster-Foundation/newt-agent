@@ -1089,6 +1089,49 @@ struct Turn {
     cancel: Arc<AtomicBool>,
 }
 
+/// One read of what the session has printed, waiting up to `wait_ms` for
+/// it: `None` when nothing came, `Some(0)` once nothing more can come (the
+/// pty hung up or is in error).
+fn read_ready(capture: &PtyCapture, buf: &mut [u8], wait_ms: i32) -> io::Result<Option<usize>> {
+    let mut pfd = libc::pollfd {
+        fd: capture.master_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: poll on one descriptor we own.
+    let ready = unsafe { libc::poll(&mut pfd, 1, wait_ms) };
+    if ready <= 0 {
+        return Ok(None);
+    }
+    if pfd.revents & libc::POLLIN == 0 {
+        return Ok(Some(0));
+    }
+    capture.read_available(buf).map(Some)
+}
+
+/// Most bytes [`hold_until`] keeps while a view is open. Past it the session
+/// waits for the view to close, as it did before anything was held.
+const HELD_MAX: usize = 4 * 1024 * 1024;
+
+/// What the session prints while a view owns the terminal, read into a hold
+/// until `stop` is set, and then whatever is ready. It waits for output a
+/// moment at a time, so the stop is seen.
+fn hold_until(capture: &PtyCapture, stop: &AtomicBool) -> Vec<u8> {
+    let wait_ms = i32::try_from(IDLE_POLL.as_millis()).unwrap_or(20);
+    let mut held = Vec::new();
+    let mut buf = [0u8; 8192];
+    while held.len() < HELD_MAX {
+        let stopped = stop.load(Ordering::Acquire);
+        match read_ready(capture, &mut buf, if stopped { 0 } else { wait_ms }) {
+            Ok(Some(0)) | Err(_) => break,
+            Ok(Some(n)) => held.extend_from_slice(&buf[..n]),
+            Ok(None) if stopped => break,
+            Ok(None) => {}
+        }
+    }
+    held
+}
+
 /// The cockpit's owner of the terminal, the keyboard and the editor.
 pub(crate) struct Presenter {
     surface: RichSurface,
@@ -1117,6 +1160,11 @@ pub(crate) struct Presenter {
     /// True only while a blocking window owns the keyboard. The editor draft
     /// stays mounted in memory and is hidden until the window closes.
     chat_inactive: bool,
+    /// #3334: a sub-agent whose log the operator asked to see. Opened by
+    /// `poll_keys` once it has released stdin, never from inside the key
+    /// dispatch that asked: the view reads keys itself, and reading them
+    /// while the dispatcher still owns stdin deadlocks.
+    pending_agent_view: Option<u64>,
     dirty: bool,
     last_draw: Instant,
     /// The meta prefix at the prompt (`ctrl+space` then a key), fed before the
@@ -1306,6 +1354,7 @@ impl Presenter {
             was_suspended: false,
             serving_command: false,
             chat_inactive: false,
+            pending_agent_view: None,
             dirty: true,
             meta: crate::prefix::Sequencer::new(crate::prefix::current()),
             last_draw: Instant::now(),
@@ -1463,6 +1512,10 @@ impl Presenter {
             }
             SurfaceRequest::SetBackgroundJobs(jobs) => {
                 self.surface.set_background_jobs(jobs);
+                self.dirty = true;
+            }
+            SurfaceRequest::SetAgents(roster) => {
+                self.surface.set_agents(roster);
                 self.dirty = true;
             }
             SurfaceRequest::SetToolPolicy(label) => {
@@ -1694,37 +1747,33 @@ impl Presenter {
     fn drain_pty(&mut self) -> io::Result<bool> {
         let mut any = false;
         let mut buf = [0u8; 8192];
-        loop {
-            let mut pfd = libc::pollfd {
-                fd: self.capture.master_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            // SAFETY: poll on one descriptor we own, zero timeout.
-            let ready = unsafe { libc::poll(&mut pfd, 1, 0) };
-            if ready <= 0 || pfd.revents & libc::POLLIN == 0 {
-                break;
-            }
-            let n = self.capture.read_available(&mut buf)?;
+        while let Some(n) = read_ready(&self.capture, &mut buf, 0)? {
             if n == 0 {
                 break;
             }
             any = true;
-            let drained = self.stream.feed(&buf[..n]);
-            if !drained.lines.is_empty() {
-                self.screen.insert_rows(drained.lines)?;
-                self.dirty = true;
-            }
-            if !drained.passthrough.is_empty() {
-                self.screen.tty.write_all(&drained.passthrough)?;
-                self.screen.tty.flush()?;
-            }
-            if drained.partial_changed {
-                self.screen.status = self.stream.partial().to_vec();
-                self.dirty = true;
-            }
+            self.show(&buf[..n])?;
         }
         Ok(any)
+    }
+
+    /// Show what the session printed: finished lines into the transcript,
+    /// passthrough bytes to the terminal, the in-progress row as the status.
+    fn show(&mut self, bytes: &[u8]) -> io::Result<()> {
+        let drained = self.stream.feed(bytes);
+        if !drained.lines.is_empty() {
+            self.screen.insert_rows(drained.lines)?;
+            self.dirty = true;
+        }
+        if !drained.passthrough.is_empty() {
+            self.screen.tty.write_all(&drained.passthrough)?;
+            self.screen.tty.flush()?;
+        }
+        if drained.partial_changed {
+            self.screen.status = self.stream.partial().to_vec();
+            self.dirty = true;
+        }
+        Ok(())
     }
 
     /// One bounded wait for a key, under the arbiter's stdin token. A modal
@@ -1775,6 +1824,12 @@ impl Presenter {
                 continue;
             }
             self.on_event(evt)?;
+        }
+        // #3334: a view the keys above asked for opens only now, with the
+        // watcher token released, for the reason F4 releases it above.
+        drop(_stdin);
+        if let Some(id) = self.pending_agent_view.take() {
+            self.view_agent(id)?;
         }
         Ok(())
     }
@@ -1856,11 +1911,14 @@ impl Presenter {
                 if let Some(spills) = &self.spills {
                     self.editor.set_spill_choices(spills.choices());
                 }
-                let outcome = self.editor.on_event(other, &mut self.screen)?;
-                if let Some(outcome) = outcome {
-                    self.on_outcome(outcome);
+                match self.editor.on_event(other, &mut self.screen)? {
+                    Some(EditorOutcome::Agent(action)) => self.agent_action(action),
+                    Some(outcome) => {
+                        self.on_outcome(outcome);
+                        Ok(())
+                    }
+                    None => Ok(()),
                 }
-                Ok(())
             }
         }
     }
@@ -1887,6 +1945,19 @@ impl Presenter {
                 self.screen.term.clear()?;
                 self.draw()?;
                 return Ok(true);
+            }
+            // #3334: the sub-agent list. Its keys never reach a sub-agent.
+            Step::Act(MetaAction::Agents) => {
+                if self.editor.toggle_agent_focus() {
+                    return Ok(true);
+                }
+                "there are no sub-agents in this session".to_string()
+            }
+            Step::Act(MetaAction::StopAgents) => {
+                match self.surface.roster().map(|roster| roster.stop_all()) {
+                    Some(n) if n > 0 => format!("asked {n} sub-agent(s) to stop"),
+                    _ => "there is no running sub-agent to stop".to_string(),
+                }
             }
             Step::Act(MetaAction::Help) => format!(
                 "{}: {}  (zoom and resize act on an open panel)",
@@ -2098,8 +2169,86 @@ impl Presenter {
         newt_core::tty::note_interrupt_press();
     }
 
+    /// #3334: what the sub-agent list asked for. A stop is a request to the
+    /// roster; a view is the member's log and what is arriving from it,
+    /// read-only on the alternate screen. Nothing here sends a member input.
+    fn agent_action(&mut self, action: crate::agent_list::ListAction) -> io::Result<()> {
+        use crate::agent_list::ListAction;
+        let Some(roster) = self.surface.roster().cloned() else {
+            return Ok(());
+        };
+        match action {
+            ListAction::Stop(id) => {
+                roster.stop(id);
+            }
+            ListAction::StopAll => {
+                roster.stop_all();
+            }
+            // Only noted here. `poll_keys` opens it after it lets go of stdin.
+            ListAction::View(id) => self.pending_agent_view = Some(id),
+            ListAction::None | ListAction::Leave => {}
+        }
+        Ok(())
+    }
+
+    /// Show a sub-agent's log and what is arriving from it, read-only, on
+    /// the alternate screen, kept current at the clock's pace while it is
+    /// open; then repaint. The caller must not own stdin: the view reads its
+    /// own keys.
+    fn view_agent(&mut self, id: u64) -> io::Result<()> {
+        let Some(roster) = self.surface.roster().cloned() else {
+            return Ok(());
+        };
+        let Some(row) = roster.rows().into_iter().find(|row| row.id == id) else {
+            return Ok(());
+        };
+        let output = self.screen.tty.try_clone()?;
+        let window = Self::suspend_terminal(self.screen.tty.try_clone()?);
+        // The session goes on printing while the view is open: a run's line
+        // as each member starts and ends. Nothing else reads its pty then,
+        // and once the pty is full the session blocks, and with it the run
+        // the view is showing. So a thread holds what it prints for as long
+        // as the view is open, shown once the view closes.
+        let stop = AtomicBool::new(false);
+        let capture = &self.capture;
+        let (result, held) = std::thread::scope(|scope| {
+            let hold = std::thread::Builder::new()
+                .name("newt-view-hold".to_string())
+                .spawn_scoped(scope, || hold_until(capture, &stop))
+                .ok();
+            let result = {
+                // Set on every way out, a panic's included: the scope waits
+                // for the hold, which waits for this.
+                let _stop = crate::RestoreOnDrop {
+                    restore: || stop.store(true, Ordering::Release),
+                };
+                crate::transcript_pager::run_lines_view(
+                    &row.role,
+                    CLOCK_TICK,
+                    |width| crate::agent_list::view(&roster, id, width),
+                    output,
+                )
+            };
+            let held = hold.and_then(|hold| hold.join().ok()).unwrap_or_default();
+            (result, held)
+        });
+        drop(window);
+        let cleanup = self.finish_modal(None);
+        // In the pieces the pty is drained in: the screen takes at most so
+        // many rows at once.
+        for piece in held.chunks(8192) {
+            self.show(piece)?;
+        }
+        self.screen.term.clear()?;
+        self.draw()?;
+        cleanup?;
+        result
+    }
+
     fn on_outcome(&mut self, outcome: EditorOutcome) {
         match outcome {
+            // Routed to `agent_action` by `on_event`; it needs the terminal.
+            EditorOutcome::Agent(_) => {}
             EditorOutcome::Line(body) => self.submit(body),
             EditorOutcome::LineThenQuit(body) => {
                 self.surface.arm_end_quit();
@@ -2145,6 +2294,14 @@ impl Presenter {
         } else {
             self.queued.push_back(body);
             self.screen.queued = self.queued.len();
+            // #3370: while sub-agents run, `main` takes no turn, so what was
+            // just typed would meet silence until the run ends. Ask the run
+            // for its status; it answers at its next tick, without a model.
+            if let Some(roster) = self.surface.roster() {
+                if roster.rows().iter().any(|row| row.state.is_live()) {
+                    roster.ask();
+                }
+            }
         }
     }
 
@@ -2191,6 +2348,9 @@ impl Presenter {
     }
 
     fn draw(&mut self) -> io::Result<()> {
+        // #3334: the list shows the roster as of this frame. The clock tick
+        // already redraws, so a running sub-agent's row moves by itself.
+        self.editor.set_agents(self.surface.agent_list());
         let status_rows = self.status_rows();
         let editor_rows =
             self.editor
@@ -3677,10 +3837,10 @@ pub(crate) use terminal_acceptance::cockpit_pager_case;
 pub(crate) use terminal_acceptance::cockpit_psyche_case;
 #[cfg(test)]
 pub(crate) use terminal_acceptance::{
-    cockpit_acceptance_case, cockpit_bang_case, cockpit_buffered_input_case,
-    cockpit_clarification_input_case, cockpit_panel_gap_case, cockpit_panel_loop_case,
-    cockpit_panel_reopen_case, cockpit_resize_anchor_case, panel_live_resize_case,
-    panel_resize_case,
+    cockpit_acceptance_case, cockpit_agent_list_case, cockpit_bang_case,
+    cockpit_buffered_input_case, cockpit_clarification_input_case, cockpit_panel_gap_case,
+    cockpit_panel_loop_case, cockpit_panel_reopen_case, cockpit_resize_anchor_case,
+    panel_live_resize_case, panel_resize_case,
 };
 
 #[cfg(feature = "live-spill")]

@@ -1876,6 +1876,20 @@ async fn raw_anthropic_round(
     bool,
     Vec<crate::attempts::AttemptRecord>,
 ) {
+    raw_anthropic_round_deferring(parts, interrupt, false).await
+}
+
+/// [`raw_anthropic_round`], deferring the answer as production does when
+/// `defer_answer` is set.
+async fn raw_anthropic_round_deferring(
+    parts: &[&[u8]],
+    interrupt: bool,
+    defer_answer: bool,
+) -> (
+    anthropic_wire::AnthropicRound,
+    bool,
+    Vec<crate::attempts::AttemptRecord>,
+) {
     let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (url, server) =
         super::http_loop_tests::serve_stream_parts(parts, interrupt.then(|| flag.clone())).await;
@@ -1888,7 +1902,7 @@ async fn raw_anthropic_round(
         jitter: false,
     };
     let dispatch = AnthropicDispatch {
-        defer_answer: false,
+        defer_answer,
         smart_harness: None,
         client: &client,
         stream_client: &client,
@@ -1930,6 +1944,41 @@ async fn raw_anthropic_round(
 
 fn anthropic_sse_body(frames: &[serde_json::Value]) -> String {
     frames.iter().map(|f| format!("data: {f}\n\n")).collect()
+}
+
+/// #3370: a shepherd member hears its Anthropic reply as it streams, on the
+/// dispatch production uses, which defers the answer: its words, then the
+/// tool call it writes, each as its own part.
+#[tokio::test]
+async fn a_member_hears_a_deferred_anthropic_reply_and_its_tool_call_as_they_stream() {
+    let mut frames = anthropic_stream_head(6);
+    frames.extend([
+        serde_json::json!({"type": "content_block_delta", "index": 0,
+            "delta": {"type": "text_delta", "text": "I will read it"}}),
+        serde_json::json!({"type": "content_block_stop", "index": 0}),
+        serde_json::json!({"type": "content_block_start", "index": 1,
+            "content_block": {"type": "tool_use", "id": "toolu_1", "name": "read_file"}}),
+        serde_json::json!({"type": "content_block_delta", "index": 1,
+            "delta": {"type": "input_json_delta", "partial_json": "{\"path\": \"a.rs\"}"}}),
+        serde_json::json!({"type": "content_block_stop", "index": 1}),
+        serde_json::json!({"type": "message_delta",
+            "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 9}}),
+        serde_json::json!({"type": "message_stop"}),
+    ]);
+    let body = anthropic_sse_body(&frames);
+    let heard = Arc::new(live_progress::Heard::default());
+    let _live = live_progress::scoped(Some(heard.clone()), false);
+    let (round, _, _) = raw_anthropic_round_deferring(&[body.as_bytes()], false, true).await;
+    assert_eq!(round.tool_uses.len(), 1);
+    assert_eq!(
+        heard.said(),
+        [
+            "requested",
+            "reply:I will read it",
+            "call:read_file ",
+            "call:{\"path\": \"a.rs\"}"
+        ]
+    );
 }
 
 /// Review round 2, item 4, and #2313 (c): an Esc inside the stream's read loop,

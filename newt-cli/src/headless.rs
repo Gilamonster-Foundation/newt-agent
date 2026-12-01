@@ -127,6 +127,17 @@ pub struct HeadlessArgs {
     /// `Workspace root:` message (an eval baseline). Absent, the config's preset
     /// (else `default`) builds the same prompt the TUI sends (#2933).
     pub prompt_preset: Option<String>,
+    /// `--member-caveats`: a caveat set this run's authority is met with
+    /// (#3370). Meet-only: a member never holds more than its lane grants.
+    pub member_caveats: Option<PathBuf>,
+    /// `--member-build-grant`: separate approval of one acceptance command.
+    pub member_build_grant: Option<PathBuf>,
+    /// `--member-tools`: the tools this member's role lists (#3384). The model
+    /// is shown these and no others.
+    pub member_tools: Option<Vec<String>>,
+    /// `--member`: this run is a shepherd member (#3370). It reports each tool
+    /// call on stderr and ends its trace with one `member_end` record.
+    pub member: bool,
 }
 
 /// The one name that is not a `[prompt] preset`: the bare `Workspace root:` message.
@@ -591,6 +602,18 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
         },
     );
 
+    // #3370: a member reports to its shepherd as it works: each tool call as
+    // it starts, and between tool calls the model's progress and a command's
+    // output. The turn only records; one thread writes the lines.
+    let member_report = args.member.then(crate::member_report::Report::start);
+    let _member_activity = member_report.clone().map(|report| {
+        newt_core::lifecycle::subscribe(move |envelope| {
+            if let newt_core::lifecycle::LifecycleEvent::ToolActivity { tool } = &envelope.event {
+                report.tool_started(tool);
+            }
+        })
+    });
+
     // 5. Drive one full turn (== a complete multi-round agentic turn).
     let mut dc = TurnDriverConfig::new(&url, &model, kind, &workspace);
     apply_context_config(&mut dc, cfg.context.as_ref());
@@ -598,6 +621,9 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
     // four-tool run is the configured surface and not the full catalog.
     dc.exposure = newt_core::ExposureSettings::from(cfg.tool_exposure());
     dc.output_allowance = output_allowance;
+    dc.live = member_report
+        .as_ref()
+        .map(crate::member_report::Report::hooks);
     dc.overflow_retry = cfg
         .find_model_tuning(&model)
         .and_then(|t| t.overflow_retry)
@@ -669,6 +695,39 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
         // explicit CLI grants) is in place, so a durable grant widens the
         // final fence rather than one a later step immediately re-narrows.
         ocap_admitted_grants = fold_ocap_grants(&mut dc.caveats, &ocap_store);
+    }
+    // #3370: a shepherd member runs at `lane ⊓ what its shepherd handed it`.
+    // The meet comes last, after every grant above, so nothing re-widens it.
+    if let Some(path) = &args.member_caveats {
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("reading --member-caveats {}", path.display()))?;
+        let handed: Caveats = serde_json::from_str(&text)
+            .with_context(|| format!("parsing --member-caveats {}", path.display()))?;
+        dc.caveats = member_caveats(&dc.caveats, &handed, &resolve_headless_grant);
+    }
+    if args.member {
+        // #3384: a member is shown what its role lists, and no write tool
+        // when its authority denies every write.
+        dc.exposure = dc
+            .exposure
+            .clone()
+            .for_member(args.member_tools.as_deref(), &dc.caveats);
+    }
+    if let Some(path) = &args.member_build_grant {
+        use content_addressable::ContentAddressable as _;
+        use newt_core::agentic::shepherd::MemberBuildGrant;
+        anyhow::ensure!(
+            args.member && lane == HeadlessLane::Confined,
+            "--member-build-grant requires a confined member"
+        );
+        let bytes = std::fs::read(path).context("reading --member-build-grant")?;
+        let grant = MemberBuildGrant::from_canonical_form(&bytes)
+            .context("parsing --member-build-grant")?;
+        anyhow::ensure!(
+            grant.is_for_workspace(&workspace),
+            "--member-build-grant does not name this member's workspace"
+        );
+        dc.member_build_grant = Some(grant);
     }
     let launch = smart_launch(&args.launch, smart_enabled, args.hermetic_explicit);
     anyhow::ensure!(
@@ -874,11 +933,24 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
     // pane shows Working for the duration of the driver loop.
     newt_core::lifecycle::emit(newt_core::lifecycle::LifecycleEvent::TurnStarted);
 
+    // A member's stdin is its lifeline (#3370). Its shepherd holds the other
+    // end open and writes nothing, so the end of the stream means "end now",
+    // or that the shepherd is gone.
+    let cut = args.member.then(|| lifeline(std::io::stdin()).0);
     let outcome = loop {
         match driver.poll() {
             TurnStatus::Completed(o) => break Ok(o),
             TurnStatus::Failed(e) => break Err(e),
             TurnStatus::Idle | TurnStatus::Running => {
+                if cut
+                    .as_ref()
+                    .is_some_and(|cut| cut.load(std::sync::atomic::Ordering::SeqCst))
+                {
+                    // Dropping the turn is what ends the tool processes it
+                    // started; killing this process would leave them running.
+                    driver.cancel();
+                    break Err("ended by its shepherd".to_string());
+                }
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             }
         }
@@ -1190,6 +1262,25 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
             required: &args.require_feature,
         },
     ));
+    // #3370: the one record a shepherd reads. Typed, so neither end parses prose.
+    if args.member {
+        let totals = o_opt.and_then(|o| o.attempts);
+        trace_lines.push(
+            newt_core::agentic::shepherd::MemberEnd {
+                model: effective_model.clone(),
+                end: o_opt.and_then(|o| o.end_reason),
+                tokens_in: totals.map_or(0, |t| t.in_tokens),
+                tokens_out: totals.map_or(0, |t| t.out_tokens),
+                tool_calls: tool_calls as u32,
+                write_calls: write_calls as u32,
+                reply: o_opt
+                    .map(|o| newt_core::agentic::model_reply_for_history(&o.reply))
+                    .unwrap_or_default(),
+                error: error.clone(),
+            }
+            .trace_line(),
+        );
+    }
     // #2372: the Chat and Ollama loops return their answer unprinted, so show it
     // here, before anything that can fail — the model's final claim is what a
     // transcript tail must carry. `▸` marks a model claim only; harness-written
@@ -1332,7 +1423,7 @@ fn calibrate_headless_filesystem(baseline: &mut Caveats, build: &Caveats, smart:
         (&mut baseline.fs_read, &build.fs_read),
         (&mut baseline.fs_write, &build.fs_write),
     ] {
-        let covered = headless_fs_intersection(scope, requested);
+        let covered = headless_fs_intersection(scope, requested, &resolve_headless_grant);
         if smart {
             *scope = covered;
         } else if let (Scope::Only(roots), Scope::Only(covered)) = (scope, covered) {
@@ -1341,7 +1432,58 @@ fn calibrate_headless_filesystem(baseline: &mut Caveats, build: &Caveats, smart:
     }
 }
 
-fn headless_fs_intersection(left: &Scope<String>, right: &Scope<String>) -> Scope<String> {
+/// Watch `stream` on its own thread and raise the returned flag when it
+/// ends. A read error ends it too: a member that cannot tell whether its
+/// shepherd is there does not keep working. Returns the watcher as well, so
+/// a test can wait for it.
+fn lifeline(
+    mut stream: impl std::io::Read + Send + 'static,
+) -> (
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+    std::thread::JoinHandle<()>,
+) {
+    let cut = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = std::sync::Arc::clone(&cut);
+    let watcher = std::thread::spawn(move || {
+        let mut sink = [0u8; 64];
+        loop {
+            match stream.read(&mut sink) {
+                Ok(read) if read > 0 => {}
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                _ => break,
+            }
+        }
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+    (cut, watcher)
+}
+
+/// A shepherd member's authority (#3370): what this lane grants, narrowed to
+/// what its shepherd handed it. Never wider than either.
+///
+/// The filesystem axes are intersected by coverage, not by spelling. A
+/// session fenced to `/repo` and a member whose lane is fenced to
+/// `/repo/.scratch/worktrees/w` name different strings for nested places;
+/// the lattice's exact-set meet of those is empty, which would leave every
+/// member of a fenced session unable to write its own worktree.
+fn member_caveats(lane: &Caveats, handed: &Caveats, resolve: ResolveGrant<'_>) -> Caveats {
+    Caveats {
+        fs_read: headless_fs_intersection(&lane.fs_read, &handed.fs_read, resolve),
+        fs_write: headless_fs_intersection(&lane.fs_write, &handed.fs_write, resolve),
+        ..lane.meet(handed)
+    }
+}
+
+/// A grant's physical path, or `None` when it names nothing that can be
+/// granted. Production passes [`resolve_headless_grant`], which asks the
+/// filesystem; a unit test passes a function of the text alone.
+type ResolveGrant<'a> = &'a dyn Fn(&str) -> Option<String>;
+
+fn headless_fs_intersection(
+    left: &Scope<String>,
+    right: &Scope<String>,
+    resolve: ResolveGrant<'_>,
+) -> Scope<String> {
     use newt_policy::caveats::permits_path;
     let (Scope::Only(left), Scope::Only(right)) = (left, right) else {
         return if matches!(left, Scope::All) {
@@ -1352,17 +1494,11 @@ fn headless_fs_intersection(left: &Scope<String>, right: &Scope<String>) -> Scop
     };
     let mut covered = std::collections::BTreeSet::new();
     for (candidates, allowed) in [(left, right), (right, left)] {
-        let physical = Scope::only(
-            allowed
-                .iter()
-                .filter_map(|path| resolve_headless_grant(path)),
-        );
+        let physical = Scope::only(allowed.iter().filter_map(|path| resolve(path)));
         covered.extend(
             candidates
                 .iter()
-                .filter(|path| {
-                    resolve_headless_grant(path).is_some_and(|path| permits_path(&physical, &path))
-                })
+                .filter(|path| resolve(path).is_some_and(|path| permits_path(&physical, &path)))
                 .cloned(),
         );
     }
@@ -2538,6 +2674,99 @@ mod tests {
                 "{root} outside default"
             );
         }
+    }
+
+    /// #3370: a member ends when its lifeline does, and not while its
+    /// shepherd still holds it. A channel stands in for the pipe: a read
+    /// blocks while the sender lives and is at its end once it is dropped.
+    #[test]
+    fn a_members_lifeline_is_cut_when_its_stream_ends_and_not_before() {
+        /// Says so each time the watcher comes to read.
+        struct Held(std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>);
+        impl std::io::Read for Held {
+            fn read(&mut self, sink: &mut [u8]) -> std::io::Result<usize> {
+                let _ = self.1.send(());
+                Ok(self.0.recv().map_or(0, |()| sink.len().min(1)))
+            }
+        }
+        let (shepherd, member) = std::sync::mpsc::channel();
+        let (reading, reads) = std::sync::mpsc::channel();
+        let (cut, watcher) = lifeline(Held(member, reading));
+        // Bytes on the lifeline are not its end. The second read is the
+        // watcher back to wait after it took the byte: had the byte, or
+        // merely starting, cut the lifeline, the flag would be up by then.
+        shepherd.send(()).unwrap();
+        reads.recv().unwrap();
+        reads.recv().unwrap();
+        assert!(!cut.load(std::sync::atomic::Ordering::SeqCst));
+
+        drop(shepherd);
+        watcher.join().unwrap();
+        assert!(cut.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    /// #3370: a member writes its own worktree when the session is fenced to
+    /// the repository around it, writes nothing the session could not, and a
+    /// reviewer handed no writes gets none, whatever its lane would grant.
+    #[test]
+    fn a_member_holds_its_lane_narrowed_to_what_its_shepherd_handed_it() {
+        use newt_policy::caveats::permits_path;
+        // Absolute on the platform running the test: a grant that is not
+        // absolute covers nothing, and `/repo` is not absolute on Windows.
+        let at = |tail: &str| -> String {
+            let root = if cfg!(windows) { "C:\\" } else { "/" };
+            std::path::Path::new(root)
+                .join(tail.replace('/', std::path::MAIN_SEPARATOR_STR))
+                .to_string_lossy()
+                .into_owned()
+        };
+        let (repo, scratch) = (at("repo-3370"), at("scratch-3370"));
+        let worktree = at("repo-3370/.scratch/worktrees/w1");
+        let lane = Caveats {
+            fs_read: Scope::All,
+            fs_write: Scope::only([worktree.clone(), scratch]),
+            exec: Scope::All,
+            net: Scope::All,
+            ..Caveats::top()
+        };
+        let fenced_session = Caveats {
+            fs_read: Scope::only([repo.clone()]),
+            fs_write: Scope::only([repo]),
+            exec: Scope::only(["cargo".to_string()]),
+            net: Scope::none(),
+            ..Caveats::top()
+        };
+
+        // Each grant is its own physical path: the meet is what is under
+        // test, and the real resolver would ask this machine's filesystem.
+        let as_written = |path: &str| Some(path.to_string());
+        let coder = member_caveats(&lane, &fenced_session, &as_written);
+        assert!(permits_path(
+            &coder.fs_write,
+            &at("repo-3370/.scratch/worktrees/w1/src/lib.rs")
+        ));
+        assert!(
+            !permits_path(&coder.fs_write, &at("scratch-3370/x")),
+            "the lane's scratch is outside what the session holds"
+        );
+        assert!(!permits_path(&coder.fs_write, &at("repo-3370/src/lib.rs")));
+        assert!(permits_path(&coder.fs_read, &at("repo-3370/src/lib.rs")));
+        assert!(!permits_path(&coder.fs_read, &at("etc/hosts")));
+        assert_eq!(coder.exec, Scope::only(["cargo".to_string()]));
+        assert_eq!(coder.net, Scope::none());
+
+        let reviewer = member_caveats(
+            &lane,
+            &Caveats {
+                fs_write: Scope::none(),
+                ..fenced_session.clone()
+            },
+            &as_written,
+        );
+        assert_eq!(reviewer.fs_write, Scope::none());
+
+        // An unfenced session hands the lane through unchanged.
+        assert_eq!(member_caveats(&lane, &Caveats::top(), &as_written), lane);
     }
 
     #[test]

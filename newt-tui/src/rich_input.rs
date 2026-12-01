@@ -397,14 +397,24 @@ impl Editor {
     /// reads a line only between turns, so mid-turn Ctrl-D exits nothing —
     /// it is answered with a note instead (see [`MountedEditor::on_event`]).
     /// The hint used to promise `^D exit` during a turn too.
-    fn mode_hint(&self, turn_running: bool) -> String {
-        let head = match self.edit {
-            Edit::Vi => match self.vi.mode {
+    ///
+    /// While the session has sub-agents (#3334) the hint leads with the key
+    /// that reaches their list, in place of the editor-switch commands: the
+    /// list is the thing on screen the operator cannot otherwise discover.
+    fn mode_hint(&self, turn_running: bool, agents: bool) -> String {
+        let head = match (self.edit, agents) {
+            (Edit::Vi, false) => match self.vi.mode {
                 Mode::Insert => "vi INSERT — Esc: NORMAL · :help · /nano /emacs",
                 Mode::Normal => "vi NORMAL — i: insert · :cmd · /nano /emacs",
             },
-            Edit::Emacs => "emacs — Enter sends · Ctrl-h help · /vi /nano",
-            Edit::Nano => "nano — Enter sends · ^G help · /vi /emacs",
+            (Edit::Vi, true) => match self.vi.mode {
+                Mode::Insert => "vi INSERT — ↓ agents · Esc: NORMAL · :help",
+                Mode::Normal => "vi NORMAL — ↓ agents · i: insert · :cmd",
+            },
+            (Edit::Emacs, false) => "emacs — Enter sends · Ctrl-h help · /vi /nano",
+            (Edit::Emacs, true) => "emacs — ↓ agents · Enter sends · Ctrl-h help",
+            (Edit::Nano, false) => "nano — Enter sends · ^G help · /vi /emacs",
+            (Edit::Nano, true) => "nano — ↓ agents · Enter sends · ^G help",
         };
         let keys = if turn_running {
             "^C interrupt"
@@ -755,6 +765,18 @@ fn ex_bottom_line(editor: &Editor, textarea: &TextArea) -> Option<String> {
         .map(str::to_string)
 }
 
+/// The colour of a working member's mark (#3334): the two lit colours take
+/// turns as reports arrive, so a member streaming its reply strobes, and a
+/// warm mark is between lit and the row's own dim.
+fn pulse_role(pulse: crate::agent_list::Pulse) -> crate::theme::Role {
+    use crate::agent_list::Pulse;
+    match pulse {
+        Pulse::Flash(true) => crate::theme::Role::Emphasis,
+        Pulse::Flash(false) => crate::theme::Role::Text,
+        Pulse::Warm => crate::theme::Role::Muted,
+    }
+}
+
 /// One surface-owned row for every currently live harness task. The shared
 /// spinner alphabet is advanced by the rich input loop's existing 250 ms
 /// repaint; no worker thread writes terminal bytes.
@@ -821,6 +843,9 @@ struct RichStatus<'a> {
     /// #1669 PR-B: the open tabs. Fewer than two → **no bar row at all**, so a
     /// single-conversation session is byte-identical to the pre-bar surface.
     tabs: &'a [crate::tab_bar::TabCell],
+    /// #3334: the sub-agent list's lines, already fitted to this width. Empty
+    /// → no rows at all, so a session without sub-agents is byte-identical.
+    agents: &'a [crate::agent_list::ListLine],
     /// A blocking modal owns the keyboard while the mounted chat editor stays
     /// visible underneath it. Only the marker recedes; the draft remains.
     chat_inactive: bool,
@@ -876,16 +901,50 @@ fn draw(
     // makes the whole block readable from one fixed place.
     let header_rows = header_height(status.session, status.headline, area.width);
     let modal_rows = modal_height(status.modal, area.width);
+    // #3334: the sub-agent list is directly under the prompt, above a modal.
+    // The prompt keeps its place; the list grows downward like the modal does.
+    let agent_rows = status.agents.len() as u16;
     let rows = [
         Constraint::Length(u16::from(activity.is_some())),
         Constraint::Length(header_rows),
         Constraint::Min(1),
+        Constraint::Length(agent_rows),
         Constraint::Length(modal_rows),
         Constraint::Length(1),
         Constraint::Length(tab_rows),
     ];
-    let [activity_area, header_area, body_area, modal_area, footer_area, tab_area] =
+    let [activity_area, header_area, body_area, agent_area, modal_area, footer_area, tab_area] =
         Layout::vertical(rows).areas(area);
+    if agent_rows > 0 {
+        let lines: Vec<Line<'static>> = status
+            .agents
+            .iter()
+            .map(|line| {
+                let style = crate::theme::style(if line.text.starts_with('❯') {
+                    crate::theme::Role::Accent
+                } else {
+                    crate::theme::Role::Dim
+                });
+                // A working member's mark takes the colour of its pulse.
+                let mark = line.pulse.and_then(|pulse| {
+                    let (at, glyph) = line.text.char_indices().nth(2)?;
+                    Some((pulse, at, at + glyph.len_utf8()))
+                });
+                match mark {
+                    Some((pulse, at, end)) => Line::from(vec![
+                        Span::styled(line.text[..at].to_string(), style),
+                        Span::styled(
+                            line.text[at..end].to_string(),
+                            crate::theme::style(pulse_role(pulse)),
+                        ),
+                        Span::styled(line.text[end..].to_string(), style),
+                    ]),
+                    None => Line::from(Span::styled(line.text.clone(), style)),
+                }
+            })
+            .collect();
+        f.render_widget(Paragraph::new(lines), agent_area);
+    }
     // **A modal appears in ONE place, every time.** Beneath the prompt, above
     // the clock — it never floats, never centres, never follows the cursor.
     // A dialog that moves is one the operator has to FIND, and having to hunt
@@ -1029,7 +1088,7 @@ fn draw(
         return;
     }
     let prompt = prompt_line_with_focus(editor, true, input_focused);
-    let hint = empty.then(|| editor.mode_hint(status.turn_running));
+    let hint = empty.then(|| editor.mode_hint(status.turn_running, !status.agents.is_empty()));
     if g >= GUTTER_W {
         // Wide gutter (opt-in): prompt in a fixed left column, input to its
         // right — continuation lines align under the input at column `g`.
@@ -1259,6 +1318,9 @@ pub(crate) struct RichSurface {
     gauge: Option<(u32, Option<u32>)>,
     /// Harness tasks rendered by this surface while their shared state is live.
     background_jobs: Vec<BackgroundJob>,
+    /// #3334: the session's sub-agents. Read each frame; written only to ask
+    /// a member to stop.
+    agents: Option<std::sync::Arc<newt_core::agentic::roster::Roster>>,
     /// #2932: the tool-profile label for the footer; empty under the open
     /// default so the bracket is omitted entirely.
     tools: String,
@@ -1368,6 +1430,7 @@ impl RichSurface {
             endpoint: String::new(),
             gauge: None,
             background_jobs: Vec::new(),
+            agents: None,
             tools: String::new(),
             tabs: Vec::new(),
             session: String::new(),
@@ -1385,6 +1448,33 @@ impl RichSurface {
     fn read_turn(&self) -> io::Result<ReadOutcome> {
         let _guard = RawPasteGuard::enter()?;
         self.event_loop()
+    }
+
+    /// #3334: the sub-agents right now, for the list under the prompt.
+    #[cfg(unix)]
+    pub(crate) fn agent_list(&self) -> crate::agent_list::AgentList {
+        self.agents
+            .as_ref()
+            // Only members still working are listed. One that has ended is a
+            // committed line in the scrollback, with its log; rows that
+            // nothing ever cleared were held here until the next run.
+            .map(|roster| crate::agent_list::AgentList {
+                members: roster
+                    .rows()
+                    .into_iter()
+                    .filter(|row| row.state.is_live())
+                    .collect(),
+                now: roster.now(),
+                headline: roster.headline(),
+            })
+            .unwrap_or_default()
+    }
+
+    /// #3334: the roster behind the list, for the one write a surface may
+    /// make to it (a stop) and for a member's log.
+    #[cfg(unix)]
+    pub(crate) fn roster(&self) -> Option<&std::sync::Arc<newt_core::agentic::roster::Roster>> {
+        self.agents.as_ref()
     }
 
     /// The chrome the four regions draw from — everything the surface knows
@@ -1519,6 +1609,9 @@ impl RichSurface {
                 Some(EditorOutcome::EndAndQuit) => break ReadOutcome::EndAndQuit,
                 Some(EditorOutcome::Tab(action)) => break ReadOutcome::Tab(action),
                 Some(EditorOutcome::Eof) => break ReadOutcome::Eof,
+                // The per-read driver never gives the list the keys, so it
+                // never asks.
+                Some(EditorOutcome::Agent(_)) => {}
             }
         };
         // Park the vi state for the next read (#2006). The arms above `break`
@@ -1694,6 +1787,10 @@ impl InputSurface for RichSurface {
 
     fn set_background_jobs(&mut self, jobs: Vec<BackgroundJob>) {
         self.background_jobs = jobs;
+    }
+
+    fn set_agents(&mut self, roster: std::sync::Arc<newt_core::agentic::roster::Roster>) {
+        self.agents = Some(roster);
     }
 
     fn set_tool_policy(&mut self, label: Option<String>) {

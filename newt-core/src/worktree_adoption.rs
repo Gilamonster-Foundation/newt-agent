@@ -124,7 +124,13 @@ impl WorktreeSession {
             .cloned()
     }
 
-    pub(crate) fn record_task_worktree(&self, path: &Path, branch: &str) {
+    pub fn record_task_worktree(&self, path: &Path, branch: &str) {
+        // A linked worktree the harness made (#3370) gets what a model-made
+        // one gets: its Git identity bound, so the build lane (the pre-push
+        // hook) can read its admin directory. Reads only; never replaces one.
+        if path.join(".git").is_file() {
+            crate::git_hardening::bind_identity_once(path);
+        }
         let mut task = self.task_worktree.lock().expect("worktree hint lock");
         if task.as_ref().is_none_or(|(prior, _)| prior != path) {
             self.adoption_progress_pending

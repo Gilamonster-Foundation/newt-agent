@@ -48,6 +48,15 @@ fallthrough = ["esc"]
 action = "interrupt"
 reserved = ["ctrl-c"]
 
+# The sub-agent list (#3334), while it has the keys: Esc gives them back to
+# the prompt. Above the palette because the two are never open together (the
+# list swallows the `/` that would open it), and above every vi rung because
+# the editor is not receiving keys at all while the list has them.
+[[rung]]
+claimant = "agent-list"
+triggers = ["esc"]
+action = "leave agent list"
+
 # 2 — the slash-command palette swallows Esc to close.
 [[rung]]
 claimant = "palette"

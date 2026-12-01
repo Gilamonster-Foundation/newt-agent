@@ -86,6 +86,87 @@ fn the_head_ref_lands_in_its_own_file() {
     );
 }
 
+/// Grounds the in-memory `a_batch_is_resumed_and_appended_with_the_lock_held`
+/// in `event_journal`: the lock `extend` takes is the journal's real `.lock`
+/// sidecar, it is held while the batch is produced and written, it is gone
+/// afterwards, and a second batch links onto the first.
+#[test]
+#[serial]
+fn a_batch_is_written_under_the_journals_lock_and_extends_what_is_there() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("events.jsonl");
+    let lock = newt_core::atomic_fs::stable_lock_path_for(&path).expect("lock path");
+
+    event_journal::extend(&path, [event("first")]).expect("extend");
+    assert!(!lock.exists(), "released once the batch is written");
+    event_journal::extend(
+        &path,
+        ["second", "third"].into_iter().map(|subject| {
+            assert!(lock.exists(), "held while the batch is written");
+            event(subject)
+        }),
+    )
+    .expect("extend");
+
+    let lines: Vec<JournalLine> = read_jsonl(&body(&path));
+    assert_eq!(lines.len(), 3, "one file, one chain");
+    let head = event_journal::read_head(&path).expect("head");
+    assert_eq!(verify_chain(&lines, Some(&head)), vec![]);
+}
+
+/// A shepherd run's trials are written through that lock. Several writers at
+/// once is what it is for: each batch links onto the line the batch before
+/// it left. Without the lock two of them resume the same head, and the chain
+/// they leave has a link that does not follow the line above it.
+#[test]
+#[serial]
+fn trials_persisted_by_several_writers_at_once_make_one_unbroken_chain() {
+    use content_addressable::RawContentId;
+    use newt_core::agentic::shepherd::{
+        persist, Trial, TrialLog, Verdict, VerdictKind, TRIAL_SCHEMA_V1,
+    };
+    let trial = |step: String| Trial {
+        schema: TRIAL_SCHEMA_V1.to_string(),
+        step,
+        attempt: 1,
+        base: "HEAD".to_string(),
+        brief: RawContentId::from_content(b"brief"),
+        diff: RawContentId::from_content(b"diff"),
+        tree: String::new(),
+        files: Vec::new(),
+        added: 0,
+        removed: 0,
+        checks: Vec::new(),
+        members: Vec::new(),
+        verdict: Verdict {
+            kind: VerdictKind::Continue,
+            reasons: "not yet".to_string(),
+        },
+        landed: None,
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("shepherd-trials.jsonl");
+
+    std::thread::scope(|runs| {
+        for run in 0..3 {
+            let (path, trial) = (&path, &trial);
+            runs.spawn(move || {
+                let mut log = TrialLog::default();
+                for step in 0..2 {
+                    log.record(trial(format!("run-{run}-step-{step}")))
+                        .expect("record");
+                }
+                persist(log.lines(), path).expect("persist");
+            });
+        }
+    });
+
+    let lines: Vec<JournalLine<Trial>> = read_jsonl(&body(&path));
+    assert_eq!(lines.len(), 6);
+    let head = event_journal::read_head(&path).expect("head");
+    assert_eq!(verify_chain(&lines, Some(&head)), vec![]);
+}
+
 /// Resuming reads the head off disk and extends the existing chain, rather
 /// than starting a second one beside it.
 #[test]

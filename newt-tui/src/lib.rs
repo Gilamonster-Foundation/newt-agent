@@ -308,8 +308,10 @@ mod models_panel;
 // #1669: the channel seam that lets a session's turn stop owning the keyboard.
 mod session_worker;
 // #1669 PR-B: the tab projection that crosses the surface protocol.
+mod agent_list;
 mod setup;
 mod setup_tui;
+mod shepherd_run;
 mod tab_bar;
 mod wizard;
 
@@ -672,6 +674,10 @@ mod slash_ask_seam_tests;
 // Public entry points
 // ---------------------------------------------------------------------------
 
+/// What runs a shepherd member (#3370). Shared, because the session runs on
+/// its own thread.
+pub type ShepherdHost = std::sync::Arc<dyn newt_core::agentic::shepherd::MemberHost>;
+
 pub fn run_code(
     path: Option<&std::path::Path>,
     no_splash: bool,
@@ -686,6 +692,9 @@ pub fn run_code(
     // newt-scheduler + the worktree) and injected down — newt-tui stays
     // scheduler-free. `None` ⇒ the `/team` tools are never advertised.
     crew_runner: Option<&dyn newt_core::agentic::CrewRunner>,
+    // #3370: what runs a shepherd member, built by the binary for the same
+    // reason. `None` ⇒ an approved plan is never handed to members.
+    shepherd_host: Option<ShepherdHost>,
     // First-run provisioning (#985): when the binary needs to fetch the on-host
     // summarizer model, the splash covers that work with a spinner. `None` ⇒ no
     // setup step. The download runs on a background thread; see `SetupHandle`.
@@ -768,7 +777,15 @@ pub fn run_code(
         }
         wizard::maybe_run(color)?;
         print_inline_header(&workspace, color);
-        return run_chat(&workspace, color, persona, altitude, crew_runner, prewarm);
+        return run_chat(
+            &workspace,
+            color,
+            persona,
+            altitude,
+            crew_runner,
+            shepherd_host,
+            prewarm,
+        );
     }
 
     // No splash owns the terminal on this branch. Deliver before the wizard
@@ -782,11 +799,27 @@ pub fn run_code(
         // covers the provisioning before chat starts.
         print_inline_header(&workspace, color);
         run_setup_inline(&setup);
-        return run_chat(&workspace, color, persona, altitude, crew_runner, None);
+        return run_chat(
+            &workspace,
+            color,
+            persona,
+            altitude,
+            crew_runner,
+            shepherd_host,
+            None,
+        );
     }
 
     print_inline_header(&workspace, color);
-    run_chat(&workspace, color, persona, altitude, crew_runner, None)
+    run_chat(
+        &workspace,
+        color,
+        persona,
+        altitude,
+        crew_runner,
+        shepherd_host,
+        None,
+    )
 }
 
 /// A backend probe started at splash entry so a configured box's session
@@ -1653,6 +1686,11 @@ struct ConversationModeStates {
     auto: AutoModeState,
     plan: PlanModeState,
     plan_draft: PlanDraftState,
+    /// #3370: a shepherd run that stopped and waits on the planner. It holds
+    /// the commit the next run of the same plan starts from, so it belongs
+    /// to the conversation whose plan that is and ends with it: kept past
+    /// `/new`, it would put the abandoned plan's commits under the next one.
+    stopped_run: std::sync::Mutex<Option<shepherd_run::Stopped>>,
 }
 
 impl ConversationModeStates {
@@ -1660,6 +1698,26 @@ impl ConversationModeStates {
         self.auto.clear();
         self.plan.clear();
         self.plan_draft.clear();
+        self.set_stopped_run(None);
+    }
+
+    fn stopped_run(&self) -> Option<shepherd_run::Stopped> {
+        self.stopped_run.lock().ok().and_then(|slot| slot.clone())
+    }
+
+    fn set_stopped_run(&self, stopped: Option<shepherd_run::Stopped>) {
+        if let Ok(mut slot) = self.stopped_run.lock() {
+            *slot = stopped;
+        }
+    }
+
+    /// The stopped run, for the run that continues it: it is no longer
+    /// waiting once that one starts.
+    fn take_stopped_run(&self) -> Option<shepherd_run::Stopped> {
+        self.stopped_run
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
     }
 }
 
@@ -6459,6 +6517,9 @@ fn handle_operating_mode_command(
                 // model-entered plan phase. `/mode plan` has its own
                 // read-only enforcement and does not need the legacy flag.
                 mode_states.plan.clear();
+                // It also ends a stopped shepherd run's wait: the clamp that
+                // run held the planner under is the one just lifted.
+                mode_states.set_stopped_run(None);
                 // A successful explicit human selection also supersedes any
                 // model-selected Auto style. Listing, status, and invalid
                 // commands leave both pieces of state untouched.

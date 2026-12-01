@@ -35,29 +35,60 @@ pub(crate) struct OutputView {
 }
 
 #[cfg(feature = "rich-tui")]
+fn escaped(lines: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<String> {
+    lines
+        .into_iter()
+        .map(|line| {
+            line.as_ref()
+                .chars()
+                .flat_map(|c| {
+                    if c.is_control() {
+                        c.escape_default().collect::<Vec<_>>()
+                    } else {
+                        vec![c]
+                    }
+                })
+                .collect()
+        })
+        .collect()
+}
+
+#[cfg(feature = "rich-tui")]
 impl OutputView {
     pub(crate) fn new(lines: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
         Self {
-            lines: lines
-                .into_iter()
-                .map(|line| {
-                    line.as_ref()
-                        .chars()
-                        .flat_map(|c| {
-                            if c.is_control() {
-                                c.escape_default().collect::<Vec<_>>()
-                            } else {
-                                vec![c]
-                            }
-                        })
-                        .collect()
-                })
-                .collect(),
+            lines: escaped(lines),
             scroll: 0,
             horizontal: 0,
             query: None,
             search: String::new(),
             search_match: None,
+        }
+    }
+
+    /// The view opened at its last line rather than its first.
+    #[cfg(unix)]
+    pub(crate) fn at_end(mut self) -> Self {
+        self.scroll = usize::MAX;
+        self
+    }
+
+    /// Show `lines` in place of what the view held, for a view of something
+    /// still changing. A reader at the last line stays at the last line, so
+    /// new lines come into view; one who has scrolled up keeps their line
+    /// number, which is the same line unless the source drops lines from its
+    /// top (a member's log is bounded).
+    #[cfg(unix)]
+    pub(crate) fn replace(
+        &mut self,
+        lines: impl IntoIterator<Item = impl AsRef<str>>,
+        rows: usize,
+    ) {
+        let rows = rows.max(1);
+        let following = self.scroll >= self.lines.len().saturating_sub(rows);
+        self.lines = escaped(lines);
+        if following {
+            self.scroll = self.lines.len().saturating_sub(rows);
         }
     }
 
@@ -447,6 +478,8 @@ impl TurnRows {
 // never legitimately enter — `plain_scroller_tui.md`: the lean path has no
 // scroll regions, ever.
 // ---------------------------------------------------------------------------
+#[cfg(all(unix, feature = "rich-tui"))]
+pub(crate) use terminal::run_lines_view;
 #[cfg(all(feature = "rich-tui", feature = "live-spill"))]
 pub(crate) use terminal::run_output_pager;
 #[cfg(feature = "rich-tui")]
@@ -713,6 +746,70 @@ mod terminal {
         }
     }
 
+    /// Show what `read` returns, a subtitle and lines, read-only on the
+    /// alternate screen, and read it again every `refresh` while open (#3334:
+    /// a sub-agent's log and what is arriving from it). `read` is given the
+    /// view's width. It opens at the last line and follows new lines while
+    /// the reader is there. `read` returning `None` keeps what was last
+    /// shown. Called by the presenter itself: no RemoteSurface round trip or
+    /// second stdin owner, and the alternate-screen guard restores its saved
+    /// real tty. No key here reaches the sub-agent or the model.
+    #[cfg(unix)]
+    pub(crate) fn run_lines_view(
+        title: &str,
+        refresh: std::time::Duration,
+        mut read: impl FnMut(usize) -> Option<(String, Vec<String>)>,
+        output: std::fs::File,
+    ) -> io::Result<()> {
+        // The body's width: the screen less the frame's two borders.
+        let mut page_cols = usize::from(crossterm::terminal::size().map_or(80, |(cols, _)| cols))
+            .saturating_sub(2)
+            .max(1);
+        let Some((mut subtitle, lines)) = read(page_cols) else {
+            return Ok(());
+        };
+        let mut guard = AltScreenGuard::enter_on(PanelOut::Tty(output), None)?;
+        let mut terminal = ratatui::Terminal::new(CrosstermBackend::new(&mut guard.out))?;
+        terminal.clear()?;
+        let mut view = super::OutputView::new(lines).at_end();
+        let mut page_rows = 1usize;
+        let mut due = std::time::Instant::now() + refresh;
+        loop {
+            terminal.draw(|f| {
+                // The view's own legend is the only one: the frame's would
+                // be a second, saying the same keys differently.
+                let body = crate::modal::frame(
+                    f,
+                    f.area(),
+                    &crate::modal::Chrome {
+                        title,
+                        subtitle: Some(subtitle.clone()),
+                        hint: None,
+                    },
+                );
+                page_rows = usize::from(body.height.saturating_sub(1)).max(1);
+                page_cols = usize::from(body.width).max(1);
+                view.draw(f, body);
+            })?;
+            if event::poll(due.saturating_duration_since(std::time::Instant::now()))? {
+                if let Event::Key(key) = event::read()? {
+                    if key.kind == KeyEventKind::Press && view.key(key, page_rows) {
+                        return Ok(());
+                    }
+                }
+            }
+            // On time whatever the reader does: a held key or a stream of
+            // resizes does not hold the view back.
+            if std::time::Instant::now() >= due {
+                if let Some((now, lines)) = read(page_cols) {
+                    subtitle = now;
+                    view.replace(lines, page_rows);
+                }
+                due = std::time::Instant::now() + refresh;
+            }
+        }
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -763,6 +860,34 @@ mod tests {
         assert!(!view.key(key(KeyCode::Right), 1));
         assert!(view.horizontal > 0);
         assert!(view.key(key(KeyCode::Esc), 1));
+    }
+
+    /// A view of something still changing: a reader at the last line is
+    /// carried to the new last line; one who has scrolled up is left there.
+    #[cfg(all(unix, feature = "rich-tui"))]
+    #[test]
+    fn a_reader_at_the_end_follows_new_lines_and_one_scrolled_up_stays() {
+        let lines = |n: usize| (0..n).map(|i| format!("line {i}")).collect::<Vec<_>>();
+        let rows = 3;
+        let mut view = OutputView::new(lines(5)).at_end();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, rows as u16 + 1))
+                .unwrap();
+        terminal
+            .draw(|frame| view.draw(frame, frame.area()))
+            .unwrap();
+        assert_eq!(view.scroll, 2, "it opens at the last page");
+        view.replace(lines(8), rows);
+        assert_eq!(view.scroll, 5, "and follows");
+
+        view.scroll = 1;
+        view.replace(lines(12), rows);
+        assert_eq!(view.scroll, 1, "a reader who scrolled up stays put");
+        view.replace(["\x1b[2Jonly"], rows);
+        assert!(
+            !view.lines[0].contains('\x1b'),
+            "replaced lines are escaped too"
+        );
     }
 
     #[cfg(feature = "rich-tui")]

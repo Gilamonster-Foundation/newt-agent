@@ -5826,3 +5826,94 @@ fn build_admission_requires_stable_approved_roots() {
         ));
     }
 }
+
+/// #3409: an approved coder must be able to run its acceptance command while
+/// its ordinary authority remains the checkout fence. All roots are synthetic.
+#[tokio::test]
+async fn member_build_approved_coder_admits_acceptance_command() {
+    use crate::agentic::shepherd::{build_grant, MemberBuildGrant};
+    let root = std::path::Path::new("/workspace/step");
+    let session = Caveats {
+        fs_read: Scope::only(["/workspace".into()]),
+        fs_write: Scope::only(["/workspace".into()]),
+        net: Scope::none(),
+        ..Caveats::top()
+    };
+    let roles = crate::agentic::shepherd::Roles::bundled();
+    let member = crate::agentic::shepherd::seat_caveats(&session, &roles.coder, false);
+    let build = Caveats {
+        fs_read: Scope::only([
+            "/workspace/step".into(),
+            "/toolchain".into(),
+            "/build/step".into(),
+        ]),
+        fs_write: Scope::only(["/workspace/step".into(), "/build/step".into()]),
+        net: Scope::none(),
+        ..Caveats::top()
+    };
+    let grant =
+        MemberBuildGrant::for_seat("/workspace/step", &roles.coder, false, Some("cargo check"))
+            .unwrap();
+    let call = serde_json::json!({"command": "cargo check"});
+    assert!(!build_authorized(
+        root,
+        "cargo check",
+        &build,
+        &member,
+        &mut None,
+        None
+    ));
+    grant
+        .scope_with_fence(
+            build.clone(),
+            build_grant::scope_call("run_command", &call, "/workspace/step", &member, async {
+                assert!(build_authorized(
+                    root,
+                    "cargo check",
+                    &build,
+                    &member,
+                    &mut None,
+                    None
+                ));
+                let mut wider = build.clone();
+                wider.net = Scope::All;
+                assert!(!build_authorized(
+                    root,
+                    "cargo check",
+                    &wider,
+                    &member,
+                    &mut None,
+                    None
+                ));
+                wider = build.clone();
+                wider.fs_write = Scope::All;
+                assert!(!build_authorized(
+                    root,
+                    "cargo check",
+                    &wider,
+                    &member,
+                    &mut None,
+                    None
+                ));
+                assert!(!build_authorized(
+                    std::path::Path::new("/other"),
+                    "cargo check",
+                    &build,
+                    &member,
+                    &mut None,
+                    None
+                ));
+            }),
+        )
+        .await;
+    assert!(!build_authorized(
+        root,
+        "cargo check",
+        &build,
+        &member,
+        &mut None,
+        None
+    ));
+    assert_eq!(member.fs_read, session.fs_read);
+    assert_eq!(member.fs_write, session.fs_write);
+}

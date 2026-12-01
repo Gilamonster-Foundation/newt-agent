@@ -17,6 +17,10 @@ pub(crate) enum MetaAction {
     Resize,
     Redraw,
     Help,
+    /// #3334: give the keys to the sub-agent list, or take them back.
+    Agents,
+    /// #3334: stop every sub-agent.
+    StopAgents,
 }
 
 impl MetaAction {
@@ -26,6 +30,8 @@ impl MetaAction {
             "resize" => Some(Self::Resize),
             "redraw" => Some(Self::Redraw),
             "help" => Some(Self::Help),
+            "agents" => Some(Self::Agents),
+            "stop-agents" => Some(Self::StopAgents),
             _ => None,
         }
     }
@@ -36,6 +42,8 @@ impl MetaAction {
             Self::Resize => "resize",
             Self::Redraw => "redraw",
             Self::Help => "help",
+            Self::Agents => "agents",
+            Self::StopAgents => "stop-agents",
         }
     }
 }

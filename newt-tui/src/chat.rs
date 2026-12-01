@@ -137,6 +137,12 @@ enum ModelInputOrigin {
     OperatorContinuation {
         parent: Box<newt_core::TurnPromptContext>,
     },
+    /// An operator's answer to plan approval's "What should change?", or
+    /// non-yes/no approval feedback. It refines the same objective, but is
+    /// addressed to the planner, never to the clarification-answer parser.
+    OperatorPlanFeedback {
+        parent: Box<newt_core::TurnPromptContext>,
+    },
     HarnessRetry {
         parent: Box<newt_core::TurnPromptContext>,
     },
@@ -150,6 +156,9 @@ enum ModelInputOrigin {
     /// existing db, exactly the constraint `WebInjected` records below.
     HarnessPlanApproval {
         parent: Box<newt_core::TurnPromptContext>,
+        /// #3370: which harness-authored turn this is. All share one
+        /// provenance class; only `Implement` carries an approval.
+        turn: HarnessPlanTurn,
     },
     /// A prompt injected from an ATTACH surface (newt-web, A3/W6): the operator
     /// typed it into a web/phone tab attached to this running session. Like
@@ -173,7 +182,10 @@ enum ModelInputOrigin {
 
 impl ModelInputOrigin {
     fn is_operator(&self) -> bool {
-        matches!(self, Self::Operator | Self::OperatorContinuation { .. })
+        matches!(
+            self,
+            Self::Operator | Self::OperatorContinuation { .. } | Self::OperatorPlanFeedback { .. }
+        )
     }
 }
 
@@ -402,6 +414,19 @@ fn context_gauge_budget(
 #[path = "chat_tests/context_window_handoff.rs"]
 mod context_window_handoff_tests;
 
+/// #3370: the harness-authored turns that share `HarnessPlanApproval`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HarnessPlanTurn {
+    /// The implementing turn an approval seeded: the operator's decision
+    /// about its plan is already made.
+    Implement,
+    /// A stopped run's hand-back to the planner, who stays read-only.
+    PlannerReturn,
+    /// A finished run's hand-back to the main session: an ordinary acting
+    /// turn. The operator approved the plan that ran, not the next one.
+    RunFinished,
+}
+
 #[derive(Debug, Clone)]
 struct PendingRetry {
     text: String,
@@ -414,12 +439,18 @@ struct PendingRetry {
 enum PlanTurnKind {
     /// The operator answered "discuss" (or anything but an unambiguous
     /// yes/no): their own words run as the next turn, so the operator does
-    /// not retype them. Genuinely operator text → `OperatorContinuation`.
+    /// not retype them. Genuinely operator text → `OperatorPlanFeedback`.
     Feedback,
     /// The operator approved: a harness-authored "implement it now" turn
     /// carrying the approved draft and the initiative exit guidance →
     /// `HarnessPlanApproval`, never an operator origin.
     Approval,
+    /// #3370: members carried out the approved plan; this harness-authored
+    /// turn hands the planner the bounded outcome. Read-only for the planner.
+    ShepherdReturn,
+    /// #3370: every step landed; the main session is handed one acting turn
+    /// to do what the operator's request asked for after the steps.
+    ShepherdFinished,
 }
 
 /// #2424: a turn the plan-mode approval hook queued to run next instead of
@@ -495,6 +526,103 @@ struct PlanApprovalEffects {
     /// `/mode plan` was the operator's standing choice; approval leaves it.
     switch_to_dev: bool,
     notice: String,
+    /// #3370: the plan was approved for members. Carries the prompt the run's
+    /// return turn descends from. The clamp stays, and nothing is queued: the
+    /// loop runs the members first.
+    shepherd: Option<Box<newt_core::TurnPromptContext>>,
+}
+
+/// #3370: what the `shepherd` setting adds to one approval question.
+#[derive(Debug, Clone, Copy)]
+struct ShepherdAt {
+    at: newt_core::config::AtApproval,
+    /// The plan itself asked for members (`update_plan`'s `shepherd`).
+    requested: bool,
+}
+
+impl ShepherdAt {
+    fn for_plan(
+        setting: newt_core::config::ShepherdSetting,
+        plan: &newt_core::PlanSnapshot,
+        continuing: bool,
+    ) -> Self {
+        let (members, main) = newt_core::agentic::shepherd::split_open_steps(plan);
+        Self {
+            at: if members.is_empty() {
+                newt_core::config::AtApproval::Implement
+            } else if continuing {
+                setting.continuing()
+            } else {
+                setting.at_approval(members.len() + main.len())
+            },
+            requested: plan.shepherd,
+        }
+    }
+}
+
+/// The acceptance notice and the planner's guidance about the same open steps.
+fn plan_check_notices(
+    plan: &newt_core::PlanSnapshot,
+    default_check: Option<&str>,
+    coder: Option<&newt_core::role_profile::RoleProfile>,
+    human: bool,
+) -> (Vec<String>, Option<String>) {
+    use newt_core::agentic::shepherd::{approved_checks, build_grant};
+    let (member_steps, main_steps) = newt_core::agentic::shepherd::split_open_steps(plan);
+    let steps: std::collections::BTreeMap<_, _> = plan
+        .steps
+        .iter()
+        .enumerate()
+        .filter(|(index, step)| {
+            step.status != newt_core::StepStatus::Done && !main_steps.contains(index)
+        })
+        .map(|(index, step)| (format!("step-{}", index + 1), step.verify.as_deref()))
+        .collect();
+    let mut notice = Vec::new();
+    let mut unchecked = Vec::new();
+    for (step, command) in steps {
+        if let Some(command) = command {
+            if notice.is_empty() {
+                notice.push("If members carry out this plan, the harness runs these acceptance commands, on the build lane and without network:".to_string());
+            }
+            notice.push(format!("  {step}: {command:?}"));
+        } else if default_check.is_none() {
+            unchecked.push(step);
+        }
+    }
+    let guidance = (!unchecked.is_empty()).then(|| {
+        let steps = unchecked.join(", ");
+        notice.push(format!(
+            "No acceptance command for {steps}; only the reviewer will check these steps."
+        ));
+        format!("Steps {steps} have no verify command and no default check; use update_plan with a verify command per step to fix this.")
+    });
+    if let Some(coder) = coder {
+        // Use the runner's approved-command map, not notice text or the host's
+        // default check. Blank commands cannot mint a MemberBuildGrant either.
+        let has_checks = approved_checks(&member_steps)
+            .values()
+            .any(|command| !command.trim().is_empty());
+        if let Some(line) = build_grant::approval_notice(coder, human, has_checks) {
+            notice.push(line.to_owned());
+        }
+    }
+    if !main_steps.is_empty() {
+        notice.push(format!(
+            "If members carry out this plan, the main session will do {} itself after the sub-agents finish.",
+            main_steps.iter().map(|&index| format!("step-{} ({})", index + 1, plan.steps[index].description)).collect::<Vec<_>>().join("; ")
+        ));
+    }
+    (notice, guidance)
+}
+
+#[cfg(test)]
+impl ShepherdAt {
+    /// Shepherd mode off, or nothing to hand out: approval is what it was.
+    const OFF: Self = Self {
+        at: newt_core::config::AtApproval::Implement,
+        requested: false,
+    };
 }
 
 /// #2424: ask the human and turn the verdict into effects. Approval lifts the
@@ -504,7 +632,35 @@ struct PlanApprovalEffects {
 /// cancel, no gate, no operator, closed input — leaves the clamp in place and
 /// queues nothing. No gate outcome other than a submitted answer can widen
 /// what the model may do.
+#[cfg(test)]
 fn run_plan_approval(
+    gate: Option<&mut dyn newt_policy::permissions::PermissionGate>,
+    entry: newt_core::agentic::PlanEntry,
+    plan_state: &PlanModeState,
+    plan_draft: &PlanDraftState,
+    parent: Option<&newt_core::TurnPromptContext>,
+    seed: PlanApprovalSeed<'_>,
+    auto_approve: bool,
+) -> PlanApprovalEffects {
+    run_plan_approval_with(
+        gate,
+        entry,
+        plan_state,
+        plan_draft,
+        parent,
+        seed,
+        auto_approve,
+        ShepherdAt::OFF,
+    )
+}
+
+/// [`run_plan_approval`] under the session's `shepherd` setting (#3370).
+/// With [`ShepherdAt::OFF`] it is exactly the function above. Otherwise an
+/// approval may hand the plan's steps to members: the clamp then STAYS (the
+/// planner does not implement), nothing is queued, and
+/// [`PlanApprovalEffects::shepherd`] tells the loop to run them.
+#[allow(clippy::too_many_arguments)]
+fn run_plan_approval_with(
     gate: Option<&mut dyn newt_policy::permissions::PermissionGate>,
     entry: newt_core::agentic::PlanEntry,
     plan_state: &PlanModeState,
@@ -514,21 +670,38 @@ fn run_plan_approval(
     // `/mode full-auto` is the operator's standing "do not ask": the plan is
     // still shown, the question is answered for them, and the seed runs.
     auto_approve: bool,
+    shepherd: ShepherdAt,
 ) -> PlanApprovalEffects {
     let PlanApprovalSeed {
         exit_guidance,
         ledger_plan,
     } = seed;
     use newt_core::agentic::{plan_verdict, PlanEntry, PlanModeControl as _, PlanVerdict};
+    use newt_core::config::AtApproval;
     use newt_policy::permissions::HumanQuestionOutcome;
     // `/mode plan` is the operator's own standing choice, so leaving it is
     // their explicit act too: the question says so, and approval switches
     // the mode (design row 3).
-    let question = match entry {
-        PlanEntry::OperatorSelected => "Approve this plan and switch to /mode dev? [Y/n/discuss] ",
-        PlanEntry::ModelDuringAct | PlanEntry::IntakeInferred => {
+    let question = match (shepherd.at, entry) {
+        (AtApproval::Shepherd, _) => {
+            "Approve this plan and hand its steps to members? [Y/n/discuss] "
+        }
+        (_, PlanEntry::OperatorSelected) => {
+            "Approve this plan and switch to /mode dev? [Y/n/discuss] "
+        }
+        (_, PlanEntry::ModelDuringAct | PlanEntry::IntakeInferred) => {
             "Approve this plan? [Y/n/discuss] "
         }
+    };
+    // `on` hands every approval to members. `ask` does so only on the
+    // operator's own answer, so an automatic approval never escalates it.
+    let mut to_members = shepherd.at == AtApproval::Shepherd;
+    let offered;
+    let choices = if shepherd.at == AtApproval::Offer {
+        offered = newt_core::agentic::plan_approval_choices_offering_shepherd(shepherd.requested);
+        &offered[..]
+    } else {
+        newt_core::agentic::PLAN_APPROVAL_CHOICES
     };
     let verdict = if auto_approve {
         PlanVerdict::Approved
@@ -538,7 +711,13 @@ fn run_plan_approval(
             // permission prompt uses, with `discuss` opening the one
             // free-text follow-up whose words go back to the model.
             Some(gate) => {
-                match gate.ask_choice(question, newt_core::agentic::PLAN_APPROVAL_CHOICES) {
+                match gate.ask_choice(question, choices) {
+                    HumanQuestionOutcome::Answer(answer)
+                        if answer == newt_core::agentic::SHEPHERD_CHOICE =>
+                    {
+                        to_members = true;
+                        PlanVerdict::Approved
+                    }
                     HumanQuestionOutcome::Answer(answer) if answer == "discuss" => {
                         // The decision is already Discussion. Its free text is
                         // feedback, never a second approval/rejection answer.
@@ -559,6 +738,22 @@ fn run_plan_approval(
     };
     let mut effects = PlanApprovalEffects::default();
     match verdict {
+        // Members implement, so the planner's clamp is kept, not lifted. With
+        // no prompt to descend the return turn from, fall through to the
+        // ordinary approval below.
+        PlanVerdict::Approved if to_members && parent.is_some() => {
+            if let Err(error) = plan_state.set_plan_mode(true) {
+                effects.notice = format!("plan approval: {error}");
+                return effects;
+            }
+            effects.shepherd = parent.map(|parent| Box::new(parent.clone()));
+            effects.notice = if auto_approve {
+                "plan auto-approved under /mode full-auto — handing its steps to members."
+            } else {
+                "plan approved — handing its steps to members."
+            }
+            .to_string();
+        }
         PlanVerdict::Approved => {
             if let Err(error) = plan_state.set_plan_mode(false) {
                 effects.notice = format!("plan approval: {error}");
@@ -612,8 +807,8 @@ fn run_plan_approval(
         } => {
             // Genuine operator text (approval-question feedback or the
             // discussion follow-up) runs as the next turn's input — queued like a
-            // harness retry, but tagged OperatorContinuation since it is
-            // honestly operator-authored.
+            // harness retry, but tagged OperatorPlanFeedback so intake keeps
+            // it addressed to the planner and honestly operator-authored.
             effects.notice = format!("staying in plan mode — you said: {feedback}");
             if let Some(parent) = parent {
                 effects.queued = Some(PendingPlanTurn {
@@ -630,17 +825,55 @@ fn run_plan_approval(
     effects
 }
 
+/// #3370: a run that landed every member step ends. What approval owed is paid (the
+/// clamp lifts) and the main session is handed `then` as an ordinary acting
+/// turn that is neither a plan turn nor the approval's implementing one. Nothing
+/// is queued when the run left no branch to speak of.
+fn finish_run(
+    states: &ConversationModeStates,
+    then: Option<String>,
+    parent: Box<newt_core::TurnPromptContext>,
+) -> Option<PendingPlanTurn> {
+    use newt_core::agentic::PlanModeControl as _;
+    states.set_stopped_run(None);
+    let _ = states.plan.set_plan_mode(false);
+    then.map(|text| PendingPlanTurn {
+        text,
+        parent,
+        kind: PlanTurnKind::ShepherdFinished,
+    })
+}
+
+/// Plan-before-act: is this turn the implementing turn an approval seeded?
+/// Only that one carries the operator's decision about its plan.
+fn implements_approved_plan(origin: &ModelInputOrigin) -> bool {
+    matches!(
+        origin,
+        ModelInputOrigin::HarnessPlanApproval {
+            turn: HarnessPlanTurn::Implement,
+            ..
+        }
+    )
+}
+
 impl PendingPlanTurn {
     /// The loop-head consumption: the queued text becomes this turn's input
     /// under the origin its kind dictates — operator-authored discussion as
-    /// `OperatorContinuation`, the harness seed as `HarnessPlanApproval`.
+    /// `OperatorPlanFeedback`, the harness seed as `HarnessPlanApproval`.
     fn into_input(self) -> (ReadOutcome, ModelInputOrigin) {
         let origin = match self.kind {
-            PlanTurnKind::Feedback => ModelInputOrigin::OperatorContinuation {
+            PlanTurnKind::Feedback => ModelInputOrigin::OperatorPlanFeedback {
                 parent: self.parent,
             },
-            PlanTurnKind::Approval => ModelInputOrigin::HarnessPlanApproval {
+            PlanTurnKind::Approval
+            | PlanTurnKind::ShepherdReturn
+            | PlanTurnKind::ShepherdFinished => ModelInputOrigin::HarnessPlanApproval {
                 parent: self.parent,
+                turn: match self.kind {
+                    PlanTurnKind::ShepherdReturn => HarnessPlanTurn::PlannerReturn,
+                    PlanTurnKind::ShepherdFinished => HarnessPlanTurn::RunFinished,
+                    _ => HarnessPlanTurn::Implement,
+                },
             },
         };
         (ReadOutcome::Line(self.text), origin)
@@ -781,6 +1014,9 @@ fn intake_for_accepted_prompt(
 ) -> newt_core::agentic::PromptIntake {
     use newt_core::agentic::PromptIntake;
     match (origin, pending) {
+        (ModelInputOrigin::OperatorPlanFeedback { .. }, _) => {
+            PromptIntake::plan_feedback_with(task, lexicon)
+        }
         (ModelInputOrigin::OperatorContinuation { .. }, Some(pending)) => {
             pending.intake.resolve_with_operator_answer(task)
         }
@@ -795,6 +1031,26 @@ fn intake_for_accepted_prompt(
         }
         // #2424: the approved-plan implementation turn is Act by the
         // operator's own decision; see `plan_approval_intake`.
+        // #3370: a shepherd return is the planner's turn, never an
+        // implementing one: Plan disposition, whatever the text resembles.
+        (
+            ModelInputOrigin::HarnessPlanApproval {
+                turn: HarnessPlanTurn::PlannerReturn,
+                ..
+            },
+            _,
+        ) => {
+            // The text is the harness's own account of a run. It is not the
+            // operator's ask, so it is not read for decisions to lock: its
+            // "revise the plan or tell the operator" was once shown to the
+            // operator as a clarification question. A bare continuation of
+            // the approved objective is what this turn is.
+            PromptIntake::resume_with(
+                "continue",
+                newt_core::agentic::PromptDisposition::Plan,
+                lexicon,
+            )
+        }
         (ModelInputOrigin::HarnessPlanApproval { .. }, _) => plan_approval_intake(task, lexicon),
         _ => PromptIntake::analyze_with(task, lexicon),
     }
@@ -838,6 +1094,16 @@ fn attribute_carried_plan_clamp(
     if plan_mode_active && configured != OperatingMode::Plan {
         intake.attribute_narrowing_to_pending_plan();
     }
+}
+
+/// #3384: a planner whose approved plan members will carry out (or be offered)
+/// is told so on its card. Both seats must be able to start, the same test the
+/// approval question applies before it offers members.
+fn announce_plan_handoff(intake: &mut newt_core::agentic::PromptIntake, cfg: &newt_core::Config) {
+    intake.announce_plan_handoff(
+        newt_core::config::shepherd_setting(cfg).hands_plans_to_members()
+            && newt_core::agentic::shepherd::Roles::seated(cfg).is_ok(),
+    );
 }
 
 /// What a clarification-reply classifier read a non-explicit reply as
@@ -1069,7 +1335,11 @@ fn begin_model_prompt(
             persona,
             newt_core::NewPrompt::operator(raw.to_vec(), model.to_vec()),
         ),
-        (Some(store), ModelInputOrigin::OperatorContinuation { parent }) => store.begin_prompt(
+        (
+            Some(store),
+            ModelInputOrigin::OperatorContinuation { parent }
+            | ModelInputOrigin::OperatorPlanFeedback { parent },
+        ) => store.begin_prompt(
             conversation_id,
             title,
             persona,
@@ -1093,16 +1363,18 @@ fn begin_model_prompt(
             conversation_id,
             newt_core::NewPrompt::operator(raw.to_vec(), model.to_vec()),
         ),
-        (None, ModelInputOrigin::OperatorContinuation { parent }) => {
-            ingress.ephemeral.begin_prompt(
-                conversation_id,
-                newt_core::NewPrompt::operator_continuation(
-                    raw.to_vec(),
-                    model.to_vec(),
-                    parent.submitted_prompt().id(),
-                ),
-            )
-        }
+        (
+            None,
+            ModelInputOrigin::OperatorContinuation { parent }
+            | ModelInputOrigin::OperatorPlanFeedback { parent },
+        ) => ingress.ephemeral.begin_prompt(
+            conversation_id,
+            newt_core::NewPrompt::operator_continuation(
+                raw.to_vec(),
+                model.to_vec(),
+                parent.submitted_prompt().id(),
+            ),
+        ),
         (None, ModelInputOrigin::HarnessRetry { parent }) => ingress.ephemeral.begin_prompt(
             conversation_id,
             newt_core::NewPrompt::harness_retry(
@@ -1117,7 +1389,7 @@ fn begin_model_prompt(
         // never the active operator prompt), and a first-class new origin
         // would trip the prompt_receipts CHECK on every existing db, the
         // same constraint the web-injected arms below record.
-        (Some(store), ModelInputOrigin::HarnessPlanApproval { parent }) => store.begin_prompt(
+        (Some(store), ModelInputOrigin::HarnessPlanApproval { parent, .. }) => store.begin_prompt(
             conversation_id,
             title,
             persona,
@@ -1127,14 +1399,16 @@ fn begin_model_prompt(
                 parent.submitted_prompt().id(),
             ),
         ),
-        (None, ModelInputOrigin::HarnessPlanApproval { parent }) => ingress.ephemeral.begin_prompt(
-            conversation_id,
-            newt_core::NewPrompt::harness_retry(
-                raw.to_vec(),
-                model.to_vec(),
-                parent.submitted_prompt().id(),
-            ),
-        ),
+        (None, ModelInputOrigin::HarnessPlanApproval { parent, .. }) => {
+            ingress.ephemeral.begin_prompt(
+                conversation_id,
+                newt_core::NewPrompt::harness_retry(
+                    raw.to_vec(),
+                    model.to_vec(),
+                    parent.submitted_prompt().id(),
+                ),
+            )
+        }
         // A3/W6: a web-injected turn is minted by the RUNNING session (D2). The
         // durable receipt is written as `operator` on purpose — a first-class
         // `origin='web_injected'` would trip the prompt_receipts CHECK on every
@@ -1241,6 +1515,10 @@ mod turn_tuning_ratchet_tests;
 #[cfg(test)]
 #[path = "chat_tests/plan_approval.rs"]
 mod plan_approval_tests;
+
+#[cfg(test)]
+#[path = "chat_tests/shepherd_approval.rs"]
+mod shepherd_approval_tests;
 
 /// #2524 item 7: the shared trait default `read_line`/`present_clarification`
 /// reproduces today's byte-for-byte, tested against a fake `InputSurface`
@@ -1518,6 +1796,10 @@ pub(crate) trait InputSurface {
     /// Replace the harness-owned jobs whose live state the input surface may
     /// render. Default no-op keeps lean/headless output free of ephemeral UI.
     fn set_background_jobs(&mut self, _jobs: Vec<BackgroundJob>) {}
+    /// #3334: the roster whose members the rich surface lists under the
+    /// prompt. Default no-op: a plain or piped surface shows a member only as
+    /// the committed lines the session writes when it starts and ends.
+    fn set_agents(&mut self, _roster: std::sync::Arc<newt_core::agentic::roster::Roster>) {}
     /// #2932: the operator's tool-profile label for the footer (`pi`,
     /// `read-only`, `3 tools`), or `None` when the model sees every tool and
     /// there is nothing to show. Sent at each loop head beside
@@ -1812,6 +2094,7 @@ pub(crate) fn run_chat(
     // FR-5 (#999): the session `--altitude` override, applied to `active_persona`.
     altitude: Option<newt_core::Altitude>,
     crew_runner: Option<&dyn newt_core::agentic::CrewRunner>,
+    shepherd_host: Option<crate::ShepherdHost>,
     // Backend probe started at splash entry (splash-first startup): consumed
     // by adopt_backend_choice when the resolved choice still matches its URL.
     prewarm: Option<crate::Prewarm>,
@@ -1945,6 +2228,7 @@ pub(crate) fn run_chat(
                     persona,
                     altitude,
                     crew_runner,
+                    shepherd_host,
                     prewarm,
                     rt,
                     surface_is_rich,
@@ -1987,6 +2271,9 @@ fn session_body(
     persona: Option<&str>,
     altitude: Option<newt_core::Altitude>,
     crew_runner: Option<&dyn newt_core::agentic::CrewRunner>,
+    // #3370: what runs a shepherd member, built by the binary like the crew
+    // runner. `None` ⇒ approval never hands a plan to members.
+    shepherd_host: Option<crate::ShepherdHost>,
     prewarm: Option<crate::Prewarm>,
     rt: tokio::runtime::Handle,
     surface_is_rich: bool,
@@ -3411,6 +3698,11 @@ fn session_body(
     let mut pending_retry: Option<PendingRetry> = None;
     let mut retry_budget: u32 = 0;
     let mut pending_plan_turn: Option<PendingPlanTurn> = None;
+    // #3370: a shepherd run the approval hook queued, where a finished or
+    // stopped run stands, and the roster its members are listed on.
+    let mut pending_shepherd: Option<crate::shepherd_run::ShepherdStart> = None;
+    let roster = newt_core::agentic::roster::Roster::monotonic();
+    surface.set_agents(roster.clone());
 
     // PR4 (#461): the embedded `git` tool. Built once per session and injected
     // into every turn's ChatCtx. It is now ALWAYS advertised — previously it was
@@ -3603,6 +3895,119 @@ fn session_body(
         // Catching the panic (Layer 3 / PR #184) remains as a last resort, but
         // this check fires first and gives a cleaner message when the fd table
         // is already full before reading even starts.
+        // #3370: run the members of an approved plan here, in place of reading
+        // input. The run leaves the planner exactly one bounded turn.
+        // A seat that cannot start (it names a backend the config does not
+        // define) starts no members at all. Approval checks the same thing
+        // before offering, so this is the setting having changed since.
+        let seated = pending_shepherd
+            .as_ref()
+            .map(|_| newt_core::agentic::shepherd::Roles::seated(&cfg));
+        if let Some(Err(problem)) = &seated {
+            print_newt(
+                &format!("{problem} — the plan was not handed to members; fix the setting and approve the plan again."),
+                color,
+                verbose,
+            );
+            // Approval took the stopped run this one was to continue. The
+            // run did not start, so that one is still what waits.
+            if let Some(tip) = pending_shepherd.take().and_then(|start| start.base) {
+                conversation_mode_states
+                    .set_stopped_run(Some(crate::shepherd_run::Stopped { tip: Some(tip) }));
+            }
+        }
+        if let (Some(start), Some(host), Some(Ok((roles, problems)))) =
+            (pending_shepherd.take(), shepherd_host.as_ref(), seated)
+        {
+            let run_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            // The surface treats the run as a turn: Esc and Ctrl-C trip
+            // `run_cancel`, which the run relays to every member as a stop.
+            surface.turn_started(run_cancel.clone());
+            for problem in problems {
+                print_newt(&format!("shepherd role {problem}"), color, verbose);
+            }
+            let tui = cfg.tui.clone().unwrap_or_default();
+            let configured = newt_core::config::shepherd_setting(&cfg);
+            // A finished member's log goes where every retained output of
+            // this session goes, and its line says how to open it.
+            #[cfg(feature = "live-spill")]
+            let keep_log = |log: &str| {
+                use newt_core::agentic::CompletedSpillRenderer as _;
+                completed_spills
+                    .retain(log)
+                    .map(|id| completed_spills.recovery_hint(&id))
+            };
+            // Without the retained-output feature there is nowhere to keep it.
+            #[cfg(not(feature = "live-spill"))]
+            let keep_log = |_: &str| None::<String>;
+            let deps = crate::shepherd_run::ShepherdDeps {
+                retain: Some(&keep_log),
+                host: std::sync::Arc::clone(host),
+                roles,
+                roster: &roster,
+                ledger: &step_ledger,
+                attempts: tui.shepherd_attempts,
+                cancel: &run_cancel,
+                trials: newt_core::agentic::shepherd::trials_path(),
+                // Re-read the session override before each step, so turning
+                // the setting off stops the run at the next step boundary.
+                checks_approved: start.checks_approved,
+                base: start.base.clone(),
+                task_worktree: tui.shepherd_worktree,
+                still_on: Box::new(move || {
+                    std::env::var(newt_core::config::SHEPHERD_ENV)
+                        .ok()
+                        .as_deref()
+                        .and_then(newt_core::config::ShepherdSetting::parse)
+                        .unwrap_or(configured)
+                        != newt_core::config::ShepherdSetting::Off
+                }),
+            };
+            let end = tokio::task::block_in_place(|| {
+                rt.block_on(crate::shepherd_run::drive(
+                    deps,
+                    &start.caveats,
+                    &mut |line| {
+                        print_newt(&line, color, verbose);
+                    },
+                ))
+            });
+            surface.turn_ended();
+            print_newt(&end.notice, color, verbose);
+            // A run that landed every step leaves a worktree on its branch:
+            // the one the publication brokers key on.
+            if let Some((path, branch)) = &end.task_worktree {
+                worktree_session.record_task_worktree(path, branch);
+            }
+            match end.consult {
+                // A step stopped: the planner is handed one bounded turn and
+                // stays read-only until a revised plan is approved.
+                Some(text) => {
+                    conversation_mode_states
+                        .set_stopped_run(Some(crate::shepherd_run::Stopped { tip: end.tip }));
+                    pending_plan_turn = Some(PendingPlanTurn {
+                        text,
+                        parent: start.parent,
+                        kind: PlanTurnKind::ShepherdReturn,
+                    });
+                }
+                // Every step landed. The planner is asked nothing: the ledger
+                // it sees at its next turn shows where each step landed. What
+                // approval owed is paid now: the clamp lifts, and `/mode
+                // plan` gives way to dev.
+                None => {
+                    // The main session is then handed one acting turn, so the
+                    // rest of the operator's request is not left waiting.
+                    pending_plan_turn =
+                        finish_run(&conversation_mode_states, end.then, start.parent);
+                    if start.entry == newt_core::agentic::PlanEntry::OperatorSelected {
+                        newt_core::operating_mode::set_session_operating_mode(OperatingMode::Dev);
+                        active_operating_mode = OperatingMode::Dev;
+                        print_newt("switched to /mode dev.", color, verbose);
+                    }
+                }
+            }
+        }
         let (outcome, mut model_input_origin) = if let Some(retry) = pending_retry.take() {
             // retry technique (2b): run the queued corrective re-prompt as this
             // turn's input instead of reading from the user. The budget was already
@@ -5671,6 +6076,7 @@ fn session_body(
                                         active_operating_mode,
                                         plan_active,
                                     );
+                                    announce_plan_handoff(&mut intake, &cfg);
                                     let disposition = intake.disposition();
                                     let turn_components = cfg.prompt_components().unwrap_or_default();
                                     let ws_state =
@@ -8364,6 +8770,7 @@ fn session_body(
                         active_operating_mode,
                         conversation_mode_states.plan.is_active(),
                     );
+                    announce_plan_handoff(&mut prompt_intake, &cfg);
                     // Plan-before-act: the implementing turn an approval
                     // seeded carries the operator's decision, so the
                     // executor must not ask about the same plan again when
@@ -8371,10 +8778,7 @@ fn session_body(
                     // clears the flag.
                     conversation_mode_states
                         .plan
-                        .set_implementing_approved(matches!(
-                            model_input_origin,
-                            ModelInputOrigin::HarnessPlanApproval { .. }
-                        ));
+                        .set_implementing_approved(implements_approved_plan(&model_input_origin));
 
                     // #1749: the deterministic detector says a decision MIGHT
                     // exist; one bounded, tool-less side call says whether the
@@ -9076,9 +9480,26 @@ fn session_body(
                     // Step 26.6b (#586): inject the compiled <plan> checklist at the
                     // turn head as labelled advisory data, not system policy.
                     let scheduled_on = turn_features.scheduled;
-                    let plan = scheduled_on
+                    let mut plan = scheduled_on
                         .then(|| newt_core::plan_block(&step_ledger))
                         .flatten();
+                    if let (Some(plan), Some(host)) = (&mut plan, &shepherd_host) {
+                        if newt_core::config::shepherd_setting(&cfg).hands_plans_to_members()
+                            && newt_core::agentic::shepherd::Roles::seated(&cfg).is_ok()
+                        {
+                            if let Some(guidance) = plan_check_notices(
+                                &newt_core::StepLedger::snapshot(&step_ledger),
+                                host.default_check().as_deref(),
+                                None,
+                                false,
+                            )
+                            .1
+                            {
+                                plan.push('\n');
+                                plan.push_str(&guidance);
+                            }
+                        }
+                    }
                     // #2938: the operator's file is the whole system message;
                     // nothing the session assembled rides along.
                     let turn_system = crate::system_prompt_edit::turn_system_text(
@@ -10058,6 +10479,26 @@ fn session_body(
                                         &plan_before,
                                         &newt_core::StepLedger::snapshot(&step_ledger),
                                     );
+                                    // #3370: while a stopped shepherd run waits on the
+                                    // planner, any revision of the open steps is a plan
+                                    // the operator has not approved yet.
+                                    let ledger_now = newt_core::StepLedger::snapshot(&step_ledger);
+                                    let submitted_a_plan = turn_tool_events
+                                        .iter()
+                                        .any(|e| e.tool == "update_plan" && e.ok);
+                                    let set_plan_this_turn = set_plan_this_turn
+                                        || crate::shepherd_run::resubmitted_while_consulting(
+                                            conversation_mode_states.stopped_run().is_some(),
+                                            submitted_a_plan,
+                                            &ledger_now,
+                                        )
+                                        // A plan the operator has not answered
+                                        // keeps its question, changed or not.
+                                        || crate::shepherd_run::pending_plan_awaits_answer(
+                                            plan_state.is_plan_mode(),
+                                            conversation_mode_states.stopped_run().is_some(),
+                                            &ledger_now,
+                                        );
                                     let ledger_plan = newt_core::plan_block(&step_ledger);
                                     let approval_due = plan_approval_due(
                                         turn_disposition,
@@ -10071,6 +10512,14 @@ fn session_body(
                                     // was presented, the ledger's own block is
                                     // shown once here.
                                     if approval_due && !presented_draft {
+                                        // A planner may say it re-submitted when
+                                        // it did not: say what is being asked about.
+                                        if plan_before == ledger_now {
+                                            print!("{}", newt_core::agentic::REPLY_MARKER);
+                                            println!(
+                                                "the plan was not re-submitted this turn; it is unchanged."
+                                            );
+                                        }
                                         if let Some(block) = ledger_plan.as_deref() {
                                             print!("{}", newt_core::agentic::REPLY_MARKER);
                                             println!("{block}");
@@ -10081,7 +10530,63 @@ fn session_body(
                                             turn_disposition,
                                             active_operating_mode,
                                         );
-                                        let effects = run_plan_approval(
+                                        // Members landed part of this plan on a
+                                        // branch: what is left goes to members
+                                        // too, however little it is.
+                                        let landed_part = conversation_mode_states
+                                            .stopped_run()
+                                            .is_some_and(|stopped| stopped.tip.is_some());
+                                        let setting = newt_core::config::shepherd_setting(&cfg);
+                                        let mut shepherd_at =
+                                            ShepherdAt::for_plan(setting, &ledger_now, landed_part);
+                                        if shepherd_host.is_none() {
+                                            shepherd_at.at =
+                                                newt_core::config::AtApproval::Implement;
+                                        }
+                                        // Members are offered only when both
+                                        // seats can start. The operator is
+                                        // told why they are not, before the
+                                        // question, and the plain approval
+                                        // stays available.
+                                        let member_roles = (shepherd_at.at
+                                            != newt_core::config::AtApproval::Implement)
+                                            .then(|| {
+                                                newt_core::agentic::shepherd::Roles::seated(&cfg)
+                                            });
+                                        if let Some(Err(problem)) = &member_roles {
+                                            print_newt(
+                                                    &format!("{problem} — members are not offered for this plan."),
+                                                    color,
+                                                    verbose,
+                                                );
+                                            shepherd_at.at =
+                                                newt_core::config::AtApproval::Implement;
+                                        }
+                                        // The operator is about to approve these
+                                        // commands as well as the steps, so they
+                                        // are shown, quoted, whatever else was.
+                                        if shepherd_at.at
+                                            != newt_core::config::AtApproval::Implement
+                                        {
+                                            let default_check = shepherd_host
+                                                .as_ref()
+                                                .and_then(|host| host.default_check());
+                                            let coder = member_roles
+                                                .as_ref()
+                                                .and_then(|roles| roles.as_ref().ok())
+                                                .map(|(roles, _)| &roles.coder);
+                                            for line in plan_check_notices(
+                                                &ledger_now,
+                                                default_check.as_deref(),
+                                                coder,
+                                                active_operating_mode != OperatingMode::FullAuto,
+                                            )
+                                            .0
+                                            {
+                                                print_newt(&line, color, verbose);
+                                            }
+                                        }
+                                        let mut effects = run_plan_approval_with(
                                             permission_gate.as_mut().map(|g| {
                                                 g as &mut dyn newt_policy::permissions::PermissionGate
                                             }),
@@ -10101,7 +10606,45 @@ fn session_body(
                                                 ledger_plan: ledger_plan.as_deref(),
                                             },
                                             active_operating_mode == OperatingMode::FullAuto,
+                                            shepherd_at,
                                         );
+                                        if let Some(parent) = effects.shepherd.take() {
+                                            // The members act with the session's own
+                                            // authority for acting, not this plan
+                                            // turn's read-only clamp.
+                                            pending_shepherd =
+                                                Some(crate::shepherd_run::ShepherdStart {
+                                                    parent,
+                                                    caveats: meet_persona_caveats(
+                                                        effective_caveats(
+                                                            &recalled_caveats,
+                                                            turn_posture.as_ref(),
+                                                        ),
+                                                        active_persona.as_ref(),
+                                                    ),
+                                                    entry,
+                                                    // Only a person's own answer
+                                                    // approves the commands shown.
+                                                    checks_approved: active_operating_mode
+                                                        != OperatingMode::FullAuto,
+                                                    // A run approved while one
+                                                    // waits continues it.
+                                                    base: conversation_mode_states
+                                                        .take_stopped_run()
+                                                        .and_then(|stopped| stopped.tip),
+                                                });
+                                        } else if effects
+                                            .queued
+                                            .as_ref()
+                                            .is_some_and(|turn| turn.kind == PlanTurnKind::Approval)
+                                        {
+                                            // An ordinary approval ends any
+                                            // consult. An answer that only
+                                            // discusses the plan approves
+                                            // nothing, and the stopped run
+                                            // goes on waiting.
+                                            conversation_mode_states.set_stopped_run(None);
+                                        }
                                         if effects.switch_to_dev {
                                             // Same two writes `/mode dev` performs: the process-global
                                             // session mode the next turn's caveats derive from, and the

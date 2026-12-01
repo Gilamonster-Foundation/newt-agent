@@ -113,6 +113,8 @@ pub(crate) use shell::{ABSENT_BINARY_MARKER, NOT_ON_HOST_MARKER};
 
 #[cfg(test)]
 use catalog::lifecycle_tool_definition;
+#[cfg(test)]
+pub(crate) use catalog::SHOWN_THOUGH_REFUSED_IN_PLAN;
 pub(crate) use catalog::{
     classify_gated_off_reach, classify_phantom_reach, is_context_remaining_call, is_hallucination,
     known_builtin_tool_name, merged_tool_definitions, resolve_tool_alias, AliasOutcome,
@@ -122,8 +124,8 @@ use catalog::{
     run_command_redirect, unknown_tool_message,
 };
 pub use catalog::{
-    filter_advertised_tools, filter_tools_for_disposition, persona_tool_allowed, tool_allowed,
-    tool_definitions,
+    effective_disposition, filter_advertised_tools, filter_tools_for_disposition,
+    persona_tool_allowed, tool_allowed, tool_definitions,
 };
 #[cfg(test)]
 use catalog::{
@@ -1393,7 +1395,7 @@ fn build_authorized(
             reads.remove(&root);
         }
     }
-    baseline.leq(caveats) || gate.as_deref_mut().is_some_and(|gate| {
+    baseline.leq(caveats) || super::shepherd::build_grant::permits(root, &baseline) || gate.as_deref_mut().is_some_and(|gate| {
         let permission = lifecycle_build_request(&root.to_string_lossy(), display, build, escalation_note);
         matches!(gate.ask_with_caveats(build, &[permission]), PermissionDecision::Allow(allowed) if build.leq(&allowed))
     })
@@ -1552,7 +1554,10 @@ async fn run_confined_build_lane(
         escalation_note,
     ) {
         return (
-            "capability denied: lifecycle action=build requires explicit confined build authority; no command ran".into(),
+            super::shepherd::build_grant::refusal(
+                &root,
+                "capability denied: lifecycle action=build requires explicit confined build authority; no command ran",
+            ),
             crate::ExecOutcome::Denied,
         );
     }
@@ -1677,14 +1682,19 @@ fn render_confined_build_result(
     (text, outcome)
 }
 
-/// The interpreter + argv for the configured build-check string, per platform.
+/// The interpreter + argv for a repository-configured command string, per
+/// platform: the build check here, and a crew's or a shepherd's verify.
 #[cfg(windows)]
-fn build_check_argv(cmd: &str) -> (&'static str, Vec<String>) {
+#[must_use]
+pub fn build_check_argv(cmd: &str) -> (&'static str, Vec<String>) {
     ("cmd", vec!["/C".to_string(), cmd.to_string()])
 }
 
+/// The interpreter + argv for a repository-configured command string, per
+/// platform: the build check here, and a crew's or a shepherd's verify.
 #[cfg(not(windows))]
-fn build_check_argv(cmd: &str) -> (&'static str, Vec<String>) {
+#[must_use]
+pub fn build_check_argv(cmd: &str) -> (&'static str, Vec<String>) {
     ("sh", vec!["-c".to_string(), cmd.to_string()])
 }
 
@@ -3926,6 +3936,8 @@ async fn execute_authorized_tool(
     // One unpack; the dispatch body below binds the same names it always has.
     let ToolCollaborators {
         command_budget,
+        read_progress: _read_progress,
+        interrupted_output: _interrupted_output,
         #[cfg(test)]
         command_probe,
         shell_dialect,
@@ -4012,13 +4024,10 @@ async fn execute_authorized_tool(
     // tool call in the same inference round. The outer TUI also resolves it
     // into Plan caveats on the next turn; this local clamp closes the
     // enter-then-write gap before that boundary is rebuilt.
-    let disposition = if plan_mode_control.is_some_and(super::PlanModeControl::is_plan_mode)
-        && disposition != PromptDisposition::Ask
-    {
-        PromptDisposition::Plan
-    } else {
-        disposition
-    };
+    let disposition = effective_disposition(
+        disposition,
+        plan_mode_control.is_some_and(super::PlanModeControl::is_plan_mode),
+    );
 
     let (raw_name, raw_args) = (name, args);
 
@@ -4142,35 +4151,37 @@ async fn execute_authorized_tool(
     // L3 boundary (the confined shell below, the fs fence) STAYS. It is a switch
     // DISTINCT from `--disable-ocap` (§7-F5): the routing escape never disables
     // confinement.
-    let routed: Option<(&'static str, serde_json::Value)> =
-        if name == "run_command" && !routing_disabled() {
-            let command = args.get("command").and_then(|v| v.as_str()).unwrap_or("");
-            let decision = super::routing::RouteTable::builtin().classify_call(
-                args,
-                std::path::Path::new(workspace),
-                &caveats.fs_read,
-            );
-            let decision = build_shell::route_for_ocap(decision, ocap_disabled());
-            let decision = match decision {
-                super::routing::RouteDecision::Route { tool: "find", .. }
-                    if smart_harness.is_some() =>
-                {
-                    super::routing::RouteDecision::Exec
-                }
-                decision => decision,
-            };
-            // §4.4: log every silent rewrite (the original command + the
-            // governed built-in it routed to). `None` ⇒ nothing was rewritten.
-            if let Some(line) = super::routing::audit_line(command, &decision) {
-                tracing::debug!(target: "newt::routing", "{line}");
+    let routed: Option<(&'static str, serde_json::Value)> = if name == "run_command"
+        && !routing_disabled()
+        && !super::shepherd::build_grant::active()
+    {
+        let command = args.get("command").and_then(|v| v.as_str()).unwrap_or("");
+        let decision = super::routing::RouteTable::builtin().classify_call(
+            args,
+            std::path::Path::new(workspace),
+            &caveats.fs_read,
+        );
+        let decision = build_shell::route_for_ocap(decision, ocap_disabled());
+        let decision = match decision {
+            super::routing::RouteDecision::Route { tool: "find", .. }
+                if smart_harness.is_some() =>
+            {
+                super::routing::RouteDecision::Exec
             }
-            match decision {
-                super::routing::RouteDecision::Route { tool, args } => Some((tool, args)),
-                super::routing::RouteDecision::Exec => None,
-            }
-        } else {
-            None
+            decision => decision,
         };
+        // §4.4: log every silent rewrite (the original command + the
+        // governed built-in it routed to). `None` ⇒ nothing was rewritten.
+        if let Some(line) = super::routing::audit_line(command, &decision) {
+            tracing::debug!(target: "newt::routing", "{line}");
+        }
+        match decision {
+            super::routing::RouteDecision::Route { tool, args } => Some((tool, args)),
+            super::routing::RouteDecision::Exec => None,
+        }
+    } else {
+        None
+    };
     // #2551 round 2: record the decision dispatch is ABOUT to act on —
     // never re-derived later (`is_progress_verification`'s should-fix).
     if let (Some(slot), Some((tool, routed_args))) = (routed_to_slot, &routed) {
@@ -4962,9 +4973,11 @@ async fn execute_authorized_tool(
                     std::path::Path::new(&run_cwd),
                     caveats,
                     &mut permission_gate,
+                    _read_progress,
+                    _interrupted_output.as_deref(),
                     #[cfg(test)]
                     command_probe,
-                ));
+                ).await);
             }
             #[cfg(feature = "confine")]
             if governed_git {
@@ -5038,7 +5051,9 @@ async fn execute_authorized_tool(
                 }
             }
             #[cfg(feature = "confine")]
-            if let Some(program) = build_shell::confined_build_program(cmd, ocap_disabled()) {
+            if let Some(program) = build_shell::confined_build_program(cmd, ocap_disabled()).or_else(|| {
+                super::shepherd::build_grant::active().then(|| build_check_argv(cmd).0.to_string())
+            }) {
                 // #2636 (round1 finding 3): a build denial is NEVER eligible
                 // for #2628 replay. `build_shell::execute` enforces the
                 // calibrated build fence and explicitly forbids re-running

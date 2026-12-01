@@ -212,6 +212,27 @@ impl ExposureSettings {
         listed && !(self.read_only && WRITE_TOOL_NAMES.contains(&name))
     }
 
+    /// The session's exposure as a shepherd member sees it (#3384): narrowed to
+    /// the role's `tools`, and with the write tools hidden when the member's
+    /// authority denies every write. It only narrows: the role's list is
+    /// intersected with the operator's own `allow_list`, and a name the session
+    /// lacks selects nothing. With no list nothing is narrowed by name.
+    #[must_use]
+    pub fn for_member(
+        mut self,
+        tools: Option<&[String]>,
+        caveats: &newt_policy::caveats::Caveats,
+    ) -> Self {
+        if let Some(tools) = tools {
+            self.allow_list = Some(match self.allow_list.take() {
+                Some(operator) => operator.into_iter().filter(|n| tools.contains(n)).collect(),
+                None => tools.to_vec(),
+            });
+        }
+        self.read_only |= caveats.fs_write == newt_policy::caveats::Scope::none();
+        self
+    }
+
     /// Whether any operator policy is in force (absent = identity).
     fn has_operator_filter(&self) -> bool {
         self.allow_list.is_some() || self.read_only

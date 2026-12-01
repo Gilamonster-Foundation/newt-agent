@@ -300,3 +300,19 @@ cargo --version
         assert!(lines.next().unwrap().starts_with("cargo "));
     }
 }
+
+/// #3370: the harness records the worktree it made as the task hint only. A
+/// build-lane request for that worktree (the pre-push hook's) must still read
+/// its Git metadata, as it does for a worktree the model made and adopted;
+/// before, no identity was bound for it and Git said "not a git repository".
+#[test]
+fn a_recorded_task_worktree_keeps_its_git_metadata_readable_in_the_build_fence() {
+    let (_fixture, _repo, linked) = fixture();
+    newt_core::worktree_adoption::WorktreeSession::default().record_task_worktree(&linked, "task");
+    let output = confined(&linked, "git", &["rev-parse", "HEAD"]);
+    assert!(
+        output.success,
+        "task worktree hid its Git metadata: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

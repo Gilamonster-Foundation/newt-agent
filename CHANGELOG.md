@@ -9,8 +9,165 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 
 ## [Unreleased]
 
+### Added
+
+- **Shepherd mode** (#3370). `/settings shepherd off|ask|on` (default `ask`,
+  `[tui] shepherd`) decides who implements an approved plan. Under `ask` the
+  approval question for a plan of more than one step gains a `shepherd` answer;
+  a blank answer is still the plain yes. Under `on`, or the
+  operator's `shepherd` answer under `ask`, the planner keeps its read-only
+  clamp and the harness hands each open plan step to a fresh **coder** in its
+  own worktree, runs the step's acceptance command, and hands the diff and the
+  exit codes to a fresh read-only **reviewer**. A step that lands writes where
+  it landed under that step in the plan the planner sees; the planner is handed
+  a bounded, harness-written turn only when a step is blocked or out of
+  attempts. Turning the setting off stops a run at the next step boundary. Each
+  attempt is recorded as a chained trial in `shepherd-trials.jsonl`. A member
+  is a `newt headless` process on a new hidden member lane whose authority is
+  met with the session's and the role's.
+- A shepherd run that lands every step now leaves a worktree on its branch
+  and records it as the session's task worktree, so the session can push the
+  branch, open one pull request, read its checks and merge from it. A run
+  that stops with steps landed leaves one at its tip for the planner to read
+  (not to publish from). `[tui] shepherd_worktree = false` turns it off.
+- What a shepherd step lands is what was judged. The repository's formatters
+  run before the change is read. The round then pins the change as a git tree,
+  runs the acceptance commands and the reviewer on it, and commits that tree:
+  nothing written to the worktree afterwards can reach the commit, and a
+  change that differs once the commands or the reviewer have run stops the
+  step. The trial records the tree. The host's git commands name the
+  worktree's git directory themselves and do not follow the `.git` file
+  inside the worktree, which a step's own code can rewrite.
+- A reviewer approves only with a closing line that holds `VERDICT: complete`
+  and nothing else. A verdict inside a sentence, a fenced block, a block quote
+  or indented code is not read, a qualifier in any language or in digits is
+  something else said, and two different verdicts are none: each stops the
+  step and hands the planner what the reviewer wrote. A reviewer that did not
+  finish gave no verdict. `continue` and `blocked` commit nothing and are read
+  more freely, with the reason on the same line or at the end of a sentence.
+  A coder that did not finish is replaced without its change being judged,
+  and a change that was sent back is not judged again until it changes.
+- A run approved after one stopped continues it: its first step starts from
+  the last commit the stopped run landed, unless the checkout already holds
+  that commit, and what is left of a part-landed plan goes to members even
+  when it is one step. A run never switches the checkout, so by itself the
+  checkout does not hold what members landed. A step members landed stays
+  done when the planner sends the plan again. The stopped run is forgotten
+  with its conversation (`/new`, a tab switch, `/resume`) and on an explicit
+  `/mode` choice.
+- Stopping a run reaches whatever it is doing. An acceptance command has the
+  member deadline and ends when the run is stopped; a stop during one starts
+  no reviewer and lands nothing, and no member starts once a run is halted. A
+  member is asked to end before it is killed:
+  it cancels its turn, which ends the tool processes it started, and one still
+  running ten seconds later is killed with its process group. On a plain
+  terminal, Ctrl-C stops a `--shepherd` run through the same path, so its
+  trials are still written.
+- `newt plan <file> --execute --shepherd` runs a plan file the same way from a
+  plain terminal: a coder and a reviewer member per leaf in place of a crew.
+- `update_plan` accepts an optional `verify` command per step and an optional
+  `shepherd` request for the whole plan. Under `ask` the request is shown on
+  the `shepherd` answer and changes nothing else. The plan block shows a step's
+  command under it, and a step keeps its command and its result when the model
+  re-sends the plan.
+- When members will carry out a plan, the approval question is preceded by the
+  steps' acceptance commands, quoted. A person's yes approves those commands
+  by name: the harness runs them on the build lane the session's own builds
+  use (the operator's admitted toolchains, the step's worktree as the only
+  place they may write), without network, even when the session's exec scope
+  does not name them. They are never run by a member and add nothing to a
+  member's authority. An automatic approval
+  (`/mode full-auto`) approves no command; a step's command then runs only if
+  the session's exec scope permits it.
+- Shepherd roles are role profiles, `shepherd-coder.md` and
+  `shepherd-reviewer.md`, shipped inside `newt-core` and each replaceable by a
+  file of the same name in the operator's personas directory, with its own
+  `model` or `backend`. Neither shipped role holds network, whatever the
+  session holds: a member works unattended. It is one line of each role file
+  (`[caveats] net = "none"`), so a role file of your own decides otherwise.
+- **A backend and model per shepherd seat** (#3370).
+  `/settings shepherd-coder` and `/settings shepherd-reviewer` take
+  `backend=<name>`, `model=<id>` or both (`reset` releases the seat), and
+  `[tui] shepherd_coder` / `shepherd_reviewer` hold the durable form. A seat
+  that names nothing runs on the session's backend and model. A seat on its
+  own backend uses that backend's model unless it names one. A backend the
+  config does not define is refused when set, and members are not offered
+  while a seat names one. Each trial already records the model every member
+  ran on, so pairings can be compared on your own work.
+- **A shepherd run reports itself** (#3370). Each step outcome is a committed
+  line (`✓ step 2 of 3 landed on … @ sha`, `step 2 of 3: attempt 1 of 3 not
+  accepted: why`, `✗ step 2 of 3 stopped: why`). The `main` row says what the
+  run is doing (`1 of 3 landed · step 2: attempt 1 of 3`). `main` takes no turn
+  while sub-agents run, so anything typed then is answered at once by the
+  harness with where each step stands, and is held for `main` until the run
+  ends. No model writes any of it.
+- A coder's brief carries what the harness already holds about the plan: the
+  step's place in it, the plan's selected source file, and the other steps,
+  marked as not its work. Planners write steps as titles even when told to
+  name files; the coder no longer starts by rediscovering the plan.
+- **A move that only copies is sent back** (#3370). Asked to move code out
+  of a large file, coders wrote it into a new file and left it where it was
+  (`+52 −0`, `+142 −0`). The step's check passed, because a new file nothing
+  declares is never built, and the reviewer approved. The harness now reads
+  it from the change: code the change adds that still stands, unchanged, in
+  another file of the tree it would land, found by a search of that tree. A
+  step that says it moves code (`move`, `extract`, `split`, `relocate`) is
+  sent back before its commands run, and the next coder is told which file
+  still holds the code and at which lines. For any other step the reviewer
+  is shown it. The coder's and reviewer's roles now say a move deletes the
+  code where it was, and that a new file is built only once its parent
+  declares it.
+- **A working sub-agent shows that it is working** (#3370, #3334). A member
+  reports to its shepherd as it goes: a request waiting on the model, the
+  model's reasoning, reply or tool call arriving, a command's output. Its row's `○` is
+  lit each time a report arrives, in two colours that take turns, and fades
+  when they stop, so a member streaming its reply strobes and a stalled one
+  goes still; nothing animates on a clock. The row says what the member is
+  doing (`waiting for the model`, `the model is thinking`, `the model is
+  writing`, `the model is writing a tool call`, or the tool it is running),
+  how much the model has sent (`3.4k chars`: reasoning, reply and tool
+  calls; the token count is known only at the end, and `↓ 0` no longer
+  stands in for it), and `quiet
+  45s` once nothing has arrived for fifteen seconds. Enter on a member opens
+  a view that is kept current while it is open: its log, then what is
+  arriving now under a heading that says whose words they are, following
+  the end unless the reader scrolls up. The model's words arrive as it
+  writes them on the chat-completions and Anthropic wires. An Ollama or
+  Responses reply arrives whole, so there the row says `waiting for the
+  model` until the reply has been written. An error reply, such as a backend
+  still loading its model, is not counted as the model at work. A backend
+  that declares a leading reasoning block (`emits_leading_reasoning`) has
+  that block shown as reasoning as it arrives, as the loop reads it.
+- **Sub-agent list under the prompt** (#3334), on the rich surface: `main` and
+  one row per sub-agent that is still working, with the model it runs on, a
+  harness-written activity line, elapsed time and tokens. A sub-agent that has
+  ended leaves the list; the line that says it ended names where its log was
+  kept (`F4 inspect · /spill open [id]`). The list keeps one height for the
+  whole run and is gone when the run ends. Down from the prompt's last row, or
+  `prefix a`, gives the list the keys (Enter shows what a sub-agent was
+  asked, its tool calls and its closing message, read-only; `x` stops it, `X`
+  stops all, Up from `main` or Esc returns), and `prefix k` stops all
+  from the prompt. While sub-agents exist the prompt's hint names the key. The list is absent with no sub-agents and is one line on a
+  short terminal. A plain or piped surface gets one committed line when a
+  sub-agent starts and one when it ends.
+- **Guided toolchain admission** (#3371). `newt toolchain check` lists the
+  programs a repository's build launches that the confined build lane cannot,
+  found the way a build finds them: admitted toolchains first.
+  `newt toolchain admit [program|dir]` (with no name: each program the
+  repository's build needs that the lane cannot launch) copies the toolchain into a curated
+  directory, pins it by its `newt caps digest` tree id, adds it to
+  `ocap/toolchains.toml` (after the approved roots, or in `--replace <root>`'s
+  place) and hands off to the existing signing step. The policy is written
+  once, already signed. `newt doctor` names the command when a build program
+  is outside the lane's read set. Setup offers the admission for each such
+  program and runs it on an explicit yes; before the operator key exists it
+  names the command to run after the first session. Tooling packs may
+  declare `programs`; a built-in `node` pack names `node` and `npm` and adds no
+  phase command.
+
 ### Changed
 
+- The workspace version is 0.9.0.
 - A spill excerpt still on the screen unfolds where it sits, into a scrolling
   window with a scrollbar, and folds back to the same rows. F4 unfolds and
   focuses the newest one: ↑↓ and PgUp/PgDn scroll it, Tab and Shift+Tab move to
@@ -85,6 +242,36 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 
 ### Fixed
 
+- An acceptance command that gave no exit code (refused before it ran, its
+  runner failed, or it was killed) was treated as a failed check, so the coder
+  was sent back to fix something no coder could, to the retry limit. The step
+  now stops after that one run and says the command could not be run.
+- Shepherd members were offered, and `newt plan --execute --shepherd` started,
+  on a host with no kernel fence (Windows today), where every acceptance
+  command is refused. Members are not offered there and the command says why.
+  `newt toolchain check`, `newt toolchain admit` and `newt doctor` no longer
+  call every build program missing on such a host: they say it has no
+  confined build lane.
+- The end-of-run notice and each landed step's result in the plan now say the
+  work is on a branch and not in the checkout, which a run never switches.
+  Live, a planner told only where a step had landed read the unchanged
+  checkout and planned the same step again.
+- A 2.7 MB coverage profile committed by accident is removed, and
+  `*.profraw` / `*.profdata` are ignored in every directory.
+- A shepherd member ran the backend's configured model instead of the model
+  the session had switched to with `/model`: a member is a fresh headless
+  process, which does not read that choice. The session's model is now passed
+  to it. Found in a live run where the planner and its coder were two models
+  by accident.
+- The confined crew build lane could not compile anything on macOS: its
+  shared target directory was granted for writing only, and was created by the
+  fenced child through a sibling the fence does not cover, so `cargo` exited
+  101 with `Operation not permitted`. The lane now creates the directory first
+  and may read it. Build temp files go inside it instead of into the step's
+  worktree, where they entered the step's diff.
+- A shepherded step's landing commit has a subject of at most 72 characters,
+  with the full task as the body; a member's start line is bounded the same
+  way.
 - Cargo no longer rebuilds `newt-core`, and every workspace crate that depends on
   it, on each invocation when nothing changed. Its build script watched a file that
   exists only in a packaged crate, and Cargo treats a missing watched path as

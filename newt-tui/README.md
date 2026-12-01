@@ -54,6 +54,60 @@ Permissions, Audit, Backends, Themes, MCP, Inference, and Workspaces. Commands
 such as `/model`, `/backends`, and `/permissions` remain available as direct
 shortcuts.
 
+### Shepherd mode and the sub-agent list
+
+`/settings shepherd off|ask|on` decides who implements an approved plan. With
+`on`, approving a plan of more than one step hands each step to a coder and a
+reviewer sub-agent while the planner stays read-only; with `ask`, the default,
+the approval question offers that as an answer and a blank answer is still the
+plain yes. A step may carry a `verify` command; the
+commands are shown before the question, and your yes lets the harness run them
+on the build lane your own builds use, without network. A step that lands
+writes where it landed under that step in the plan; the planner is given a turn
+only when a step is blocked, and a plan it submits then asks for approval
+again. A run you approve after one stopped continues it from the last commit
+that run landed.
+
+A step lands the exact tree that was judged: the repository's formatters run
+first, the acceptance commands and the reviewer see the result, and that tree
+is what is committed. A reviewer approves only with a closing line that holds
+`VERDICT: complete` and nothing else; anything less clear stops the step and
+goes to the planner with what the reviewer wrote. That is strict on purpose,
+and it means an approval that adds a reason on its line stops the step too. Neither shipped role holds
+network. To give a seat network, or any other clamp, put your own
+`shepherd-coder.md` or `shepherd-reviewer.md` in your personas directory.
+
+Each seat runs on the session's backend and model unless you name its own:
+`/settings shepherd-reviewer model=<id>` puts the reviewer on another model of
+the same backend, and `backend=<name>` (with or without `model=`) on another
+backend; `/settings shepherd-coder` does the same for the coder, and `reset`
+returns a seat to its configured value. The durable form is
+`[tui] shepherd_reviewer = { backend = "…", model = "…" }`. A seat on its own
+backend uses that backend's model unless it names one. A backend the config
+does not define is refused when you set it, and members are not offered while a
+seat names one.
+
+While a run is in progress the rich surface lists, under the prompt, `main` and
+each sub-agent that is still working, with the model it runs on once that is
+known, and the prompt's hint names the key. A sub-agent's `○` is lit each time
+it reports something (a request to the model, part of the reply, a command's
+output) and fades when the reports stop, so a working sub-agent strobes and a
+stuck one goes still. Its row says what it is doing, how much its model has
+sent, and `quiet 45s` once nothing has arrived for a while. The `main` row says what the run is
+doing (`1 of 3 landed · step 2: attempt 1 of 3`), every step outcome is a
+committed line, and a sub-agent that has ended leaves the list: the line that
+says it ended names where its log was kept. `main` takes no turn during a run,
+so anything you type then is answered at once by the harness with the run's
+status and held for `main` until the run ends. When the last step lands the
+notice names the branch the work is on; the checkout is never switched. Down from the prompt's last row moves the keys to the list (so does the
+prefix chord then `a`): Up and Down select, Enter shows what the selected
+sub-agent was asked, its tool calls, and then what is arriving from it now,
+kept current while the view is open and following the end unless you scroll
+up, read-only; `x`
+asks it to stop, `X` asks all to stop, and Up from `main` or Esc returns to the
+prompt. The prefix chord then `k` stops all from the prompt. No key in the list
+sends a sub-agent input.
+
 Open `/settings` → **MCP**, or `/mcp`, to manage discovered servers. The list
 shows configuration sources, namespace conflicts, connection status, and tool
 counts. Enter opens a server, then its tools and each tool's description and

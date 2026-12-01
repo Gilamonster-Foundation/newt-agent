@@ -683,13 +683,18 @@ fn read_only_action_nudge_mentions_active_plan_when_present() {
 
     let ledger = SessionStepLedger::default();
     ledger.restore(&PlanSnapshot {
+        shepherd: false,
         target: None,
         steps: vec![
             Step {
+                result: None,
+                verify: None,
                 description: "inspect".to_string(),
                 status: StepStatus::Done,
             },
             Step {
+                result: None,
+                verify: None,
                 description: "edit".to_string(),
                 status: StepStatus::Active,
             },
@@ -747,13 +752,18 @@ fn pending_plan_completion_nudge_is_state_driven() {
 
     let ledger = SessionStepLedger::default();
     ledger.restore(&PlanSnapshot {
+        shepherd: false,
         target: None,
         steps: vec![
             Step {
+                result: None,
+                verify: None,
                 description: "already done".to_string(),
                 status: StepStatus::Done,
             },
             Step {
+                result: None,
+                verify: None,
                 description: "keep working".to_string(),
                 status: StepStatus::Active,
             },
@@ -805,8 +815,11 @@ fn pending_plan_completion_nudge_is_state_driven() {
     );
 
     ledger.restore(&PlanSnapshot {
+        shepherd: false,
         target: None,
         steps: vec![Step {
+            result: None,
+            verify: None,
             description: "complete".to_string(),
             status: StepStatus::Done,
         }],

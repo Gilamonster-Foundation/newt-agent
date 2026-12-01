@@ -80,6 +80,11 @@ mod redact;
 mod self_edit;
 mod semantic;
 mod shell;
+mod shepherd;
+pub use shepherd::{
+    seat_model, shepherd_setting, AtApproval, SeatModel, ShepherdSeat, ShepherdSetting,
+    SHEPHERD_ENV,
+};
 mod skills;
 mod smart_harness;
 mod summarizer;
@@ -639,6 +644,33 @@ pub struct TuiConfig {
     #[serde(default = "default_workflow_grace_rounds")]
     pub workflow_grace_rounds: usize,
 
+    /// Who implements an approved plan (#3370): `off` (the planner's own
+    /// context), `ask` (approval offers shepherding) or `on` (every plan of
+    /// more than one step goes to coder and reviewer members). Default `ask`.
+    #[serde(default)]
+    pub shepherd: ShepherdSetting,
+    /// The backend and model the coder seat runs on, e.g.
+    /// `shepherd_coder = { backend = "dgx", model = "qwen3-coder_30b" }`.
+    /// Omitted ⇒ the session's own backend and model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shepherd_coder: Option<SeatModel>,
+    /// The same for the reviewer seat. Naming a different model, or a
+    /// different backend, here is how a second model reviews the first's work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shepherd_reviewer: Option<SeatModel>,
+    /// Coder attempts per step before the step goes back to the planner.
+    /// Omitted ⇒ the built-in default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shepherd_attempts: Option<u32>,
+    /// The acceptance command for a plan step that names none. Omitted ⇒ such
+    /// a step is judged by the reviewer alone and recorded as unverified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shepherd_check: Option<String>,
+    /// Whether the harness makes the worktree for what a run landed, so the
+    /// session can publish from it (push, pull request, merge). Default on.
+    #[serde(default = "default_shepherd_worktree")]
+    pub shepherd_worktree: bool,
+
     /// Maximum "you narrated intent but called no tool" auto-continue nudges
     /// per turn — the narrate-then-stop rescue. Once spent, the next no-tool
     /// narration is accepted as the turn's final answer and the turn ends.
@@ -824,6 +856,10 @@ fn default_workflow_grace_rounds() -> usize {
     5
 }
 
+fn default_shepherd_worktree() -> bool {
+    true
+}
+
 fn default_narration_nudge_cap() -> usize {
     1
 }
@@ -933,6 +969,12 @@ impl Default for TuiConfig {
             time_marker_secs: default_time_marker_secs(),
             max_tool_rounds: default_max_tool_rounds(),
             workflow_grace_rounds: default_workflow_grace_rounds(),
+            shepherd: ShepherdSetting::default(),
+            shepherd_coder: None,
+            shepherd_reviewer: None,
+            shepherd_attempts: None,
+            shepherd_check: None,
+            shepherd_worktree: default_shepherd_worktree(),
             narration_nudge_cap: default_narration_nudge_cap(),
             narration_intent_line: default_narration_intent_line(),
             permissions: ToolPermissions::default(),

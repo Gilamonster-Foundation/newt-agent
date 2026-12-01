@@ -266,5 +266,125 @@ pub async fn run() {
         f.unchanged(&f.original);
         println!("SIGN_REFUSED: {action}; no policy replacement or key generation");
     }
+    admission().await;
     println!("TOOLCHAIN_SIGNING_ACCEPTANCE_OK");
+}
+
+/// One `newt toolchain admit <source> --into <curated>` on a real terminal,
+/// answered with `answer` at the signing prompt.
+async fn admit(f: &Fixture, answer: &str) -> (bool, String) {
+    let pty = tests_pty::Pty::open_with_cursor_reply(1, 1);
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_newt"));
+    common::isolate(&mut cmd, &f.home);
+    cmd.current_dir(f.home.join("workspace"))
+        .arg("--config-dir")
+        .arg(&f.config)
+        .args(["toolchain", "admit"])
+        .arg(f.home.join("source"))
+        .arg("--into")
+        .arg(f.home.join("curated"))
+        .env("TERM", "xterm-256color")
+        .kill_on_drop(true)
+        .stdin(pty.slave_stdio())
+        .stdout(pty.slave_stdio())
+        .stderr(pty.slave_stdio());
+    let child = cmd.spawn().unwrap();
+    drop(cmd);
+    assert!(
+        pty.wait_for_screen("Approve this toolchain policy?", Duration::from_secs(45)),
+        "{}",
+        pty.screen()
+    );
+    pty.type_in(answer);
+    let output = tokio::time::timeout(Duration::from_secs(45), child.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    (output.status.success(), pty.screen_to_eof())
+}
+
+/// #3371: guided admission over the same disposable fixture. Grounds the
+/// mocked plan in `toolchain_cmd.rs` (what a curated copy contains) and
+/// `toolchains::with_root` (what is proposed): on a real filesystem the
+/// curated tree must pass the loader's own admission, and the policy must be
+/// written once, signed, or not at all.
+async fn admission() {
+    let f = Fixture::new();
+    // A toolchain as a version manager leaves it: a group-writable binary and
+    // a launcher that is a link into `lib/`.
+    let source = f.home.join("source");
+    for dir in ["bin", "lib"] {
+        std::fs::create_dir_all(source.join(dir)).unwrap();
+    }
+    for (path, text) in [
+        ("bin/tool", "#!/bin/sh\nprintf admitted\n"),
+        ("lib/impl.sh", "#!/bin/sh\nprintf linked\n"),
+    ] {
+        std::fs::write(source.join(path), text).unwrap();
+        private(&source.join(path), 0o775);
+    }
+    std::os::unix::fs::symlink("../lib/impl.sh", source.join("bin/run")).unwrap();
+    let curated = f.home.join("curated");
+    let copies = || -> Vec<PathBuf> {
+        std::fs::read_dir(&curated)
+            .map(|entries| entries.map(|e| e.unwrap().path()).collect())
+            .unwrap_or_default()
+    };
+
+    // Declined: the policy is byte-identical, nothing is backed up, and the
+    // copy made for the review is gone.
+    for (action, answer) in [("decline", "n\n"), ("blank", "\n")] {
+        let (ok, text) = admit(&f, answer).await;
+        assert!(!ok, "{action}: {text}");
+        f.unchanged(&f.original);
+        assert!(
+            copies().is_empty(),
+            "{action} left a curated copy: {:?}",
+            copies()
+        );
+        println!("ADMIT_REFUSED: {action}; policy unchanged, no backup, no curated copy left");
+    }
+
+    let (ok, text) = admit(&f, "y\n").await;
+    assert!(ok, "{text}");
+    let installed = std::fs::read_to_string(&f.policy).unwrap();
+    let verified = newt_core::toolchains::verify(
+        &installed,
+        &Ed25519ApproveVerifier {
+            verifying_key: f.key.public().as_bytes(),
+        },
+    )
+    .unwrap();
+    // The approved roots keep their PATH order; the new one follows them.
+    let paths: Vec<&str> = verified.roots.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(
+        paths[..2],
+        [&f.body.roots[0].path[..], &f.body.roots[1].path[..]]
+    );
+    assert_eq!(verified.roots.len(), 3);
+    let admitted = Path::new(paths[2]);
+    assert_eq!(copies(), [admitted.to_path_buf()]);
+    assert_eq!(
+        verified.roots[2].expected_tree,
+        Some(newt_core::tool_tree::digest(admitted).unwrap().cid),
+        "the pin is the curated tree's own identity"
+    );
+    // The copy is plain files with no group or other write bit, and the link
+    // became a script that still reaches its target.
+    for member in ["bin/tool", "bin/run", "lib/impl.sh"] {
+        let meta = std::fs::symlink_metadata(admitted.join(member)).unwrap();
+        assert!(meta.is_file(), "{member} is a regular file");
+        assert_eq!(meta.permissions().mode() & 0o022, 0, "{member}");
+    }
+    let ran = std::process::Command::new(admitted.join("bin/run"))
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&ran.stdout), "linked");
+    // The unsigned policy it replaced, comment included, is the one backup.
+    let backups = f.backups();
+    assert_eq!(backups.len(), 1);
+    assert_eq!(std::fs::read_to_string(&backups[0]).unwrap(), f.original);
+    println!(
+        "ADMIT_APPROVED: curated copy admitted and pinned after the approved roots; signed once; prior policy backed up"
+    );
 }

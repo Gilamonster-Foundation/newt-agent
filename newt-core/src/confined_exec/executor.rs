@@ -118,6 +118,20 @@ impl ConstrainedExecutor {
     /// signals the existing wait loop to kill/reap the confined process group;
     /// dropping a bare spawn_blocking handle alone would leave it running.
     pub async fn run_async(req: ExecRequest) -> Result<ConfinedOutput, ExecRefused> {
+        Self::run_async_until(req, std::future::pending()).await
+    }
+
+    /// [`run_async`](Self::run_async), ended early when `stop` resolves.
+    /// Dropping the future also ends the child, but only asks: the kill
+    /// happens on the wait loop's own thread, some time after the drop. This
+    /// returns once the child has been killed and reaped, with what it had
+    /// printed, so a caller that reports "stopped" and then exits is not
+    /// leaving the child running. A `stop` that has already resolved starts
+    /// nothing.
+    pub async fn run_async_until(
+        req: ExecRequest,
+        stop: impl std::future::Future<Output = ()>,
+    ) -> Result<ConfinedOutput, ExecRefused> {
         use std::sync::{
             atomic::{AtomicBool, Ordering},
             Arc,
@@ -144,13 +158,28 @@ impl ConstrainedExecutor {
             done_rx,
             req.sandbox_policy().child_network == agent_bridle::ChildNetworkPolicy::PrivateBuild,
         );
+        tokio::pin!(stop);
+        // Asked before anything is started, so the answer does not depend on
+        // which thread runs first.
+        let stopped_already = tokio::select! {
+            biased;
+            () = &mut stop => true,
+            () = std::future::ready(()) => false,
+        };
+        cancel.0.store(stopped_already, Ordering::Release);
         let flag = Arc::clone(&cancel.0);
-        let result = tokio::task::spawn_blocking(move || {
+        let mut run = tokio::task::spawn_blocking(move || {
             let _done = done_tx;
             Self::run_until_cancelled(&req, Some(&flag))
-        })
-        .await
-        .map_err(|error| ExecRefused::Spawn(std::io::Error::other(error)))?;
+        });
+        let joined = tokio::select! {
+            joined = &mut run => joined,
+            () = &mut stop, if !stopped_already => {
+                cancel.0.store(true, Ordering::Release);
+                run.await
+            }
+        };
+        let result = joined.map_err(|error| ExecRefused::Spawn(std::io::Error::other(error)))?;
         drop(cancel);
         result
     }
@@ -238,8 +267,9 @@ impl ConstrainedExecutor {
         // buffer cannot deadlock the wait (matches `wait_with_output`).
         let out_pipe = child.child.stdout.take();
         let err_pipe = child.child.stderr.take();
-        let out_thread = std::thread::spawn(move || drain_pipe(out_pipe));
-        let err_thread = std::thread::spawn(move || drain_pipe(err_pipe));
+        let keep = req.output_tail;
+        let out_thread = std::thread::spawn(move || drain_pipe(out_pipe, keep));
+        let err_thread = std::thread::spawn(move || drain_pipe(err_pipe, keep));
 
         // Bounded wait: poll for exit until the optional deadline. At the
         // deadline (leader still alive → pgid valid, no pid-reuse race) SIGKILL
@@ -634,12 +664,34 @@ impl Drop for CgroupHandle {
 }
 
 /// Read a captured pipe to EOF (best-effort). Runs on its own thread so the
-/// wait loop cannot deadlock behind a full pipe buffer.
-fn drain_pipe(pipe: Option<impl Read>) -> Vec<u8> {
+/// wait loop cannot deadlock behind a full pipe buffer. With `keep`, only the
+/// last `keep` bytes are held ([`ExecRequest::keep_output_tail`]): the pipe is
+/// still read to its end, and older bytes are dropped as it goes.
+fn drain_pipe(pipe: Option<impl Read>, keep: Option<usize>) -> Vec<u8> {
     let mut buf = Vec::new();
-    if let Some(mut p) = pipe {
-        let _ = p.read_to_end(&mut buf);
+    let Some(mut pipe) = pipe else {
+        return buf;
+    };
+    let Some(keep) = keep else {
+        let _ = pipe.read_to_end(&mut buf);
+        return buf;
+    };
+    let mut chunk = [0u8; 8192];
+    loop {
+        match pipe.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => {
+                buf.extend_from_slice(&chunk[..read]);
+                // Cut in bulk, so the copy is paid once per `keep` bytes read.
+                if buf.len() > keep.saturating_mul(2) {
+                    buf.drain(..buf.len() - keep);
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
     }
+    buf.drain(..buf.len().saturating_sub(keep));
     buf
 }
 
@@ -684,6 +736,41 @@ mod tests {
         assert!(
             matches!(ConstrainedExecutor::run_until_cancelled(&request, Some(&cancel)), Err(ExecRefused::Spawn(error)) if error.kind() == std::io::ErrorKind::Interrupted)
         );
+    }
+
+    /// A stop that has already happened starts nothing: the same refusal a
+    /// pre-set cancel flag gets, whatever this host can or cannot confine.
+    #[tokio::test]
+    async fn a_run_stopped_before_it_starts_never_attempts_spawn() {
+        let request = ExecRequest::new(
+            ExecOrigin::AgentInfluenced,
+            "missing-program",
+            ["unused"],
+            "/missing",
+            workspace_confined_caveats(Path::new("/missing")),
+        );
+        let refused = ConstrainedExecutor::run_async_until(request, std::future::ready(())).await;
+        assert!(
+            matches!(&refused, Err(ExecRefused::Spawn(error)) if error.kind() == std::io::ErrorKind::Interrupted),
+            "{refused:?}"
+        );
+    }
+
+    /// What `keep_output_tail` bounds. An in-memory reader stands in for the
+    /// pipe: the function is pure over `impl Read`.
+    #[test]
+    fn a_capped_drain_reads_to_the_end_and_holds_only_the_tail() {
+        let printed: Vec<u8> = (0..50_000u32)
+            .flat_map(|n| format!("{n}\n").into_bytes())
+            .collect();
+        assert_eq!(drain_pipe(Some(printed.as_slice()), None), printed);
+        assert_eq!(
+            drain_pipe(Some(printed.as_slice()), Some(64)),
+            printed[printed.len() - 64..]
+        );
+        assert_eq!(drain_pipe(Some(&b"short"[..]), Some(64)), b"short");
+        assert!(drain_pipe(Some(printed.as_slice()), Some(0)).is_empty());
+        assert!(drain_pipe(None::<&[u8]>, Some(64)).is_empty());
     }
 
     /// End to end: the child's TMPDIR is the scratch dir, and it is gone once

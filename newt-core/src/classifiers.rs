@@ -65,7 +65,8 @@ pub struct NudgeClassifierConfig {
     #[serde(default = "default_min_margin")]
     pub min_margin: f32,
     /// Class definitions keyed by canonical class names:
-    /// `pending_action`, `deferred_answer`, `plan_update`, `final_answer`.
+    /// `pending_action`, `deferred_answer`, `plan_update`, `final_answer`,
+    /// and the exact-match-only `empty_reply`.
     #[serde(default)]
     pub classes: BTreeMap<String, NudgeClassConfig>,
 }
@@ -209,6 +210,18 @@ impl NudgeClassifier {
                 }
             }
         }
+    }
+
+    /// Match only a whole non-answer; never apply narration similarity here.
+    pub(crate) fn empty_reply_nudge(&self, text: &str) -> Option<&str> {
+        static PUNCTUATION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"\p{P}+$").expect("valid trailing punctuation regex")
+        });
+        let normalize = |s: &str| PUNCTUATION.replace(s.trim(), "").trim_end().to_lowercase();
+        let text = normalize(text);
+        let class = self.cfg.classes.get("empty_reply")?;
+        (!text.is_empty() && class.matchers.iter().any(|p| normalize(p) == text))
+            .then_some(class.nudge.as_str())
     }
 
     pub fn classify(&self, text: &str) -> NudgeClassification {
@@ -703,6 +716,41 @@ The build is currently broken due to the duplicate definitions — that's the bl
         let final_summary =
             classifier.classify("Here is a summary of what I found across the tool calls.");
         assert_eq!(final_summary.class, NudgeClass::FinalAnswer);
+    }
+
+    #[test]
+    fn degenerate_reply_matching_is_exact_and_configurable() {
+        let classifier = NudgeClassifier::builtin();
+        for text in [
+            "No response requested.",
+            "  NO RESPONSE REQUESTED!?  ",
+            "No response requested…",
+            "no response requested",
+        ] {
+            assert!(classifier.empty_reply_nudge(text).is_some(), "{text}");
+        }
+        for text in [
+            "",
+            "...",
+            "The log says No response requested.",
+            "No response requested. Here is the answer.",
+            "No response was requested.",
+            "No response requested +",
+        ] {
+            assert!(classifier.empty_reply_nudge(text).is_none(), "{text}");
+        }
+        let mut config = NudgeClassifierConfig::default();
+        let entry = config.classes.get_mut("empty_reply").unwrap();
+        entry.matchers.push("Nothing to answer".into());
+        entry.nudge = "Answer the request.".into();
+        let classifier = NudgeClassifier::from_config(config);
+        assert_eq!(
+            classifier.empty_reply_nudge("Nothing to answer!"),
+            Some("Answer the request.")
+        );
+        assert!(classifier
+            .empty_reply_nudge("There is nothing to answer!")
+            .is_none());
     }
 
     #[test]

@@ -1,0 +1,1265 @@
+//! `WorktreeHost` — the real [`MemberHost`] behind shepherd mode (#3370).
+//!
+//! One step gets one detached git worktree. One member is one `newt headless`
+//! process in that worktree: a fresh context and its own backend resolution.
+//! The host owns the deadline of a member and of an acceptance command,
+//! computes the change itself, runs the commands on the build lane the
+//! session's own builds use, and lands an accepted step as a commit of the
+//! exact tree that was judged. This is the worker shape of `hartsock/shea`, on
+//! newt's own headless entry point.
+//!
+//! A stop is a request before it is a kill. The host closes the member's
+//! stdin, which a member reads as "end now" and answers by cancelling its
+//! turn; that is what ends the tool processes the member started, each of
+//! which leads a process group no kill of the member would reach. A member
+//! that has not exited within [`GRACE`] is killed with its process group.
+//!
+//! A member's authority is `headless lane ⊓ seat.caveats`: the seat's caveats
+//! travel in a file the member lane meets itself with, so nothing here can
+//! hand a member more than its shepherd holds.
+
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use content_addressable::ContentAddressable as _;
+use newt_core::agentic::roster::{Member, Roster};
+use newt_core::agentic::shepherd::{
+    Change, CheckRun, MemberEnd, MemberHost, MemberProgress, Seat, MEMBER_ACTIVITY_PREFIX,
+};
+use newt_core::attribution::{Attribution, CommitAttribution};
+use newt_core::config::SeatModel;
+use newt_core::confined_exec::{build_tool_request, ConstrainedExecutor, ExecRefused, ExecRequest};
+use newt_core::Scope;
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader};
+
+use crate::crew::{crew_normalize_commands, worktree_id, WorktreeWorkspace};
+
+/// How long one member, or one acceptance command, may run before the host
+/// ends it.
+pub const DEFAULT_DEADLINE: Duration = Duration::from_secs(45 * 60);
+/// How long a member that was asked to end has to exit before it is killed.
+const GRACE: Duration = Duration::from_secs(10);
+/// How long the host reads on for a member's last lines once it has exited.
+/// They are all there at once unless something the member started still
+/// holds the pipe open, and that is not waited for.
+const LAST_WORDS: Duration = Duration::from_millis(250);
+/// Non-activity stderr lines kept to explain a member that died.
+const STDERR_TAIL: usize = 8;
+/// How much of each of a command's output streams is kept: far more than the
+/// tail a round reads, and a bound on what a command that prints without end
+/// can cost this process.
+const OUTPUT_KEPT: usize = 64 * 1024;
+
+pub struct WorktreeHost {
+    /// The repository the plan runs against.
+    dir: PathBuf,
+    /// The binary a member runs: this one.
+    newt: PathBuf,
+    /// The session's `--config`, so a member resolves the same backends.
+    config: Option<PathBuf>,
+    deadline: Duration,
+    default_check: Option<String>,
+    open: Mutex<HashMap<String, WorktreeWorkspace>>,
+    /// The session's worktree for what a run landed, while it exists.
+    task: Mutex<Option<PathBuf>>,
+}
+
+impl WorktreeHost {
+    /// # Errors
+    /// When this host cannot confine a member or run an acceptance command
+    /// (no kernel fence: Landlock on Linux, Seatbelt on macOS), or the
+    /// running binary's own path cannot be resolved. A session with no host
+    /// is never offered members, so the first is a refusal up front and not
+    /// a run that spends every attempt on a lane that refuses each command.
+    pub fn new(dir: PathBuf, config: Option<PathBuf>) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            newt_core::confined_exec::kernel_fs_fence_available(),
+            "shepherd members need the confined lane, which this host cannot run \
+             (it needs Landlock on Linux or Seatbelt on macOS)"
+        );
+        Ok(Self {
+            // The build lane admits toolchains against absolute paths with no
+            // `..` in them, and every worktree path is built on this one.
+            dir: dir.canonicalize()?,
+            newt: std::env::current_exe()?,
+            config,
+            deadline: DEFAULT_DEADLINE,
+            default_check: None,
+            open: Mutex::default(),
+            task: Mutex::default(),
+        })
+    }
+
+    /// The acceptance command for a step that names none. Unset by default: a
+    /// repository's whole gate is too slow to run per step, so a step without
+    /// a command is judged by the reviewer and recorded as unverified.
+    #[must_use]
+    pub fn with_default_check(mut self, command: Option<String>) -> Self {
+        self.default_check = command;
+        self
+    }
+
+    #[must_use]
+    pub fn with_deadline(mut self, deadline: Duration) -> Self {
+        self.deadline = deadline;
+        self
+    }
+
+    fn past_deadline(&self) -> String {
+        format!(
+            "ended by the host at its deadline of {} minute(s)",
+            self.deadline.as_secs() / 60
+        )
+    }
+
+    fn workspaces(&self) -> MutexGuard<'_, HashMap<String, WorktreeWorkspace>> {
+        self.open.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    async fn run_member(&self, seat: Seat<'_>, member: &mut Member) -> anyhow::Result<MemberEnd> {
+        let files = MemberFiles::create(&self.dir, member.id())?;
+        std::fs::write(
+            &files.brief,
+            format!("{}\n\n{}", seat.profile.prompt.trim(), seat.brief),
+        )?;
+        std::fs::write(&files.caveats, serde_json::to_vec(seat.caveats)?)?;
+        if let Some(grant) = seat.build_grant {
+            std::fs::write(&files.build_grant, grant.canonical_form()?)?;
+            member.record(&format!("Build approval: {}", grant.content_id()?));
+        }
+
+        // What the session is running right now: `/backends` and `/model`
+        // publish their choice through these two variables.
+        let session = SeatModel::new(
+            std::env::var("NEWT_PROVIDER").ok().as_deref(),
+            std::env::var("NEWT_DGX_MODEL").ok().as_deref(),
+        );
+        let launch = Launch::of(
+            &SeatModel::new(
+                seat.profile.backend.as_deref(),
+                seat.profile.model.as_deref(),
+            ),
+            &session,
+        );
+        if let Some(model) = &launch.model {
+            member.set_model(model);
+        }
+        let mut command = tokio::process::Command::new(&self.newt);
+        command
+            .args(member_argv(
+                self.config.as_deref(),
+                Path::new(seat.workspace),
+                &files,
+                &launch,
+                seat.profile.tools.as_deref(),
+                seat.build_grant.is_some(),
+            ))
+            // The lifeline: held open and never written (`MemberProcess::release`).
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        // Its own process group, so a kill reaches what it started in that
+        // group, and a terminal's interrupt goes to the host, which stops its
+        // members in order, and not to both at once.
+        #[cfg(unix)]
+        command.process_group(0);
+        // The flags decide. The variables are kept in step with them so no
+        // reader inside the member sees the session's model beside another
+        // seat's backend.
+        if let Some(backend) = &launch.backend {
+            command.env("NEWT_PROVIDER", backend);
+        }
+        match &launch.model {
+            Some(model) => command.env("NEWT_DGX_MODEL", model),
+            None => command.env_remove("NEWT_DGX_MODEL"),
+        };
+        let mut child = command.spawn()?;
+        let stderr = BufReader::new(child.stderr.take().expect("stderr is piped"));
+        let mut process = Spawned {
+            lifeline: child.stdin.take(),
+            child,
+            status: None,
+        };
+        let (ended_early, tail) = supervise(stderr, &mut process, member, self.deadline).await;
+        let trace = std::fs::read_to_string(&files.trace).unwrap_or_default();
+        let status = process
+            .status
+            .map_or("no exit status".to_string(), |status| status.to_string());
+        Ok(member_end(
+            MemberEnd::from_trace(&trace),
+            ended_early,
+            &status,
+            &tail,
+        ))
+    }
+}
+
+/// A member process as its host handles it. A seam, so the unit tier drives
+/// [`supervise`] without spawning anything.
+trait MemberProcess: Send {
+    /// Resolves once the process has exited. It may be dropped and asked again.
+    fn exited(&mut self) -> impl std::future::Future<Output = ()> + Send;
+    /// Ask the process to end, by closing its lifeline.
+    fn release(&mut self);
+    /// Kill the process and its process group. Called only before
+    /// [`exited`](Self::exited) has resolved, so the group's id is still the
+    /// process's own and cannot have been given to anything else.
+    fn kill(&mut self);
+}
+
+struct Spawned {
+    child: tokio::process::Child,
+    lifeline: Option<tokio::process::ChildStdin>,
+    status: Option<std::process::ExitStatus>,
+}
+
+impl MemberProcess for Spawned {
+    async fn exited(&mut self) {
+        if self.status.is_none() {
+            self.status = self.child.wait().await.ok();
+        }
+    }
+
+    fn release(&mut self) {
+        self.lifeline = None;
+    }
+
+    fn kill(&mut self) {
+        #[cfg(unix)]
+        if let Some(group) = self.child.id() {
+            newt_core::confined_exec::kill_process_group(group);
+        }
+        let _ = self.child.start_kill();
+    }
+}
+
+/// What a member's stderr said: each tool call goes to its row as it starts,
+/// what the member reports between tool calls moves its row, and the last
+/// few other lines are kept to explain a member that died. Every line is
+/// the member heard from.
+#[derive(Default)]
+struct Heard {
+    calls: u32,
+    tail: Vec<String>,
+}
+
+impl Heard {
+    fn take(&mut self, line: String, member: &Member) {
+        if let Some(tool) = line.strip_prefix(MEMBER_ACTIVITY_PREFIX) {
+            self.calls += 1;
+            member.note(&format!("{tool} (call {})", self.calls));
+        } else if let Some(progress) = MemberProgress::parse(&line) {
+            member.progress(
+                progress.phase.activity(),
+                progress.chars,
+                progress.phase.crawl_label(),
+                &progress.crawl,
+            );
+        } else {
+            member.heard();
+            if self.tail.len() == STDERR_TAIL {
+                self.tail.remove(0);
+            }
+            self.tail.push(line);
+        }
+    }
+}
+
+/// Watch one member process until it has exited. Returns why the host ended
+/// it, or `None` when it exited by itself, with its last stderr lines.
+///
+/// The stop and the deadline stay armed until the process has exited, not
+/// until its stderr closes: a member whose stderr closes early is still
+/// bounded, and one that exits while something it started holds the pipe is
+/// not held to the deadline. Ending is two steps on one wall: the lifeline is
+/// closed, and a member still running [`GRACE`] later is killed.
+async fn supervise(
+    stderr: impl AsyncBufRead + Unpin + Send,
+    process: &mut impl MemberProcess,
+    member: &mut Member,
+    deadline: Duration,
+) -> (Option<&'static str>, Vec<String>) {
+    let mut lines = stderr.lines();
+    let mut heard = Heard::default();
+    let mut open = true;
+    let mut ending = None;
+    let wall = tokio::time::sleep(deadline);
+    tokio::pin!(wall);
+    loop {
+        let asked = tokio::select! {
+            line = next_line(&mut lines), if open => {
+                match line {
+                    Some(line) => heard.take(line, member),
+                    None => open = false,
+                }
+                continue;
+            }
+            () = process.exited() => break,
+            () = member.stopped(), if ending.is_none() => "stopped by the operator",
+            () = &mut wall => "ended by the host at its deadline",
+        };
+        if ending.is_some() {
+            // Asked, and still here a grace later.
+            process.kill();
+            process.exited().await;
+            break;
+        }
+        ending = Some(asked);
+        process.release();
+        wall.as_mut().reset(tokio::time::Instant::now() + GRACE);
+    }
+    if open {
+        let last_words = async {
+            while let Some(line) = next_line(&mut lines).await {
+                heard.take(line, member);
+            }
+        };
+        let _ = tokio::time::timeout(LAST_WORDS, last_words).await;
+    }
+    (ending, heard.tail)
+}
+
+/// The next line of a member's stderr, or `None` once it is closed. A line
+/// that is not UTF-8 is skipped: it is still a line, and not the member
+/// exiting.
+async fn next_line(lines: &mut tokio::io::Lines<impl AsyncBufRead + Unpin>) -> Option<String> {
+    loop {
+        match lines.next_line().await {
+            Ok(line) => return line,
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {}
+            Err(_) => return None,
+        }
+    }
+}
+
+/// Keep the build lane's own directory out of a step's change. The lane sets
+/// `CARGO_TARGET_DIR` to `<worktree>/target` for every command, whatever the
+/// project's own target directory is, so in a repository with no ignore rule
+/// for a root `target/` an acceptance command that built anything would
+/// itself change the tree it had just been asked about. The directory gets
+/// the same self-ignore the harness's scratch directory has. A `target` the
+/// repository already has there is the repository's own and is left alone.
+fn ignore_build_target(worktree: &Path) -> std::io::Result<()> {
+    let target = worktree.join("target");
+    if target.symlink_metadata().is_ok() {
+        return Ok(());
+    }
+    std::fs::create_dir(&target)?;
+    std::fs::write(target.join(".gitignore"), "*\n")
+}
+
+/// One acceptance or format command as a request on the build lane the
+/// session's own builds use: private build isolation where the platform has
+/// it, the run's own scratch for HOME and TMPDIR, the operator's admitted
+/// toolchains on PATH, the worktree as the only place it may write, and no
+/// network. `worktree` must be absolute.
+fn check_request(worktree: &Path, command: &str) -> Result<ExecRequest, ExecRefused> {
+    let (program, args) = newt_core::agentic::build_check_argv(command);
+    build_tool_request(worktree, worktree, program, args, &Scope::none())
+        .with_operator_toolchains(&Scope::only([worktree.to_string_lossy().into_owned()]))
+        .map(|request| request.keep_output_tail(OUTPUT_KEPT))
+}
+
+/// Run `plan` through shepherd members from a plain terminal: what
+/// `newt plan <file> --execute --shepherd` does. Each member start and end
+/// is one printed line; the run's trials are appended to the operator's
+/// trial file.
+pub async fn run_plan_shepherded(
+    plan: &mut newt_core::plan::Plan,
+    caveats: &newt_core::Caveats,
+    cfg: &newt_core::Config,
+    dir: PathBuf,
+) -> anyhow::Result<newt_core::agentic::PlanRun> {
+    use newt_core::agentic::roster::Roster;
+    use newt_core::agentic::shepherd::{persist, run_members, trials_path, Roles, ShepherdRunner};
+    let tui = cfg.tui.clone().unwrap_or_default();
+    let host = WorktreeHost::new(dir, None)?.with_default_check(tui.shepherd_check);
+    let roster = Roster::monotonic();
+    let (roles, problems) = Roles::seated(cfg).map_err(anyhow::Error::msg)?;
+    for problem in problems {
+        eprintln!("shepherd role {problem}");
+    }
+    let build_notice =
+        newt_core::agentic::shepherd::build_grant::approval_notice(&roles.coder, true, true);
+    let mut runner = ShepherdRunner::new(
+        std::sync::Arc::new(host),
+        roles,
+        std::sync::Arc::clone(&roster),
+        // `--execute` is the operator's gesture, as it is for a crew.
+        newt_core::agentic::Presence::Prompt,
+    );
+    if let Some(attempts) = tui.shepherd_attempts {
+        runner = runner.with_attempts(attempts);
+    }
+    // The operator handed this command a plan file and asked for it to be
+    // executed: the acceptance commands written in that file are theirs to
+    // have run, as `--locked-verify` is. They are shown before anything runs.
+    let checks: std::collections::BTreeMap<String, String> = plan
+        .subtasks
+        .iter()
+        .filter_map(|subtask| Some((subtask.id.clone(), subtask.verify.clone()?)))
+        .collect();
+    if !checks.is_empty() {
+        println!("acceptance commands this run executes, on the build lane and without network:");
+        for (step, command) in &checks {
+            println!("  {step}: {command:?}");
+        }
+        if let Some(notice) = build_notice {
+            println!("{notice}");
+        }
+        runner = runner.with_approved_checks(checks);
+    }
+    // The terminal's interrupt becomes the run's own stop, so members and a
+    // running acceptance command end through the host and the trials below
+    // are still written. A second interrupt ends this process outright.
+    let interrupted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = std::sync::Arc::clone(&interrupted);
+    let listen = tokio::spawn(async move {
+        while tokio::signal::ctrl_c().await.is_ok() {
+            if flag.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                std::process::exit(130);
+            }
+        }
+    });
+    let run = run_members(plan, caveats, &runner, &roster, &interrupted, &mut |said| {
+        println!("  {}", said.line);
+    })
+    .await;
+    listen.abort();
+    if let Some(path) = trials_path() {
+        if let Err(error) = persist(&runner.trials().0, &path) {
+            eprintln!("shepherd: the run's trials were not saved: {error}");
+        }
+    }
+    Ok(run)
+}
+
+/// The files one member run exchanges with its host. They live in the
+/// repository's self-ignored scratch, outside every worktree, so they never
+/// appear in a step's diff. Removed when the run is over.
+struct MemberFiles {
+    brief: PathBuf,
+    caveats: PathBuf,
+    build_grant: PathBuf,
+    trace: PathBuf,
+}
+
+impl MemberFiles {
+    fn create(repo: &Path, member: u64) -> std::io::Result<Self> {
+        let dir = newt_core::scratch::ensure_scratch(repo)?.join("shepherd");
+        std::fs::create_dir_all(&dir)?;
+        let stem = format!("{}-m{member}", worktree_id());
+        Ok(Self {
+            brief: dir.join(format!("{stem}.brief.md")),
+            caveats: dir.join(format!("{stem}.caveats.json")),
+            build_grant: dir.join(format!("{stem}.build.cbor")),
+            trace: dir.join(format!("{stem}.trace.jsonl")),
+        })
+    }
+}
+
+impl Drop for MemberFiles {
+    fn drop(&mut self) {
+        for path in [&self.brief, &self.caveats, &self.build_grant, &self.trace] {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// The backend and model a member process is told to use.
+///
+/// A member is a fresh `newt headless`, which takes its model from the
+/// selected backend's own entry and does not read the session's `/model`
+/// choice. So "the same model as the session" has to be said, not assumed:
+/// live, a member of a session running one model asked the endpoint for the
+/// backend's configured other one.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Launch {
+    /// `--backend-name`, only when the seat names a backend of its own. The
+    /// session's backend reaches the member through `NEWT_PROVIDER`.
+    backend: Option<String>,
+    /// `--backend-model`: the seat's model, else the session's when the seat
+    /// is on the session's backend.
+    model: Option<String>,
+}
+
+impl Launch {
+    fn of(seat: &SeatModel, session: &SeatModel) -> Self {
+        Self {
+            backend: seat.backend.clone(),
+            model: seat.over(session).model,
+        }
+    }
+}
+
+/// The argv of one member process. `--confined` is not optional: a member is
+/// never the unconfined lane, whatever the session is.
+fn member_argv(
+    config: Option<&Path>,
+    workspace: &Path,
+    files: &MemberFiles,
+    launch: &Launch,
+    tools: Option<&[String]>,
+    build_grant: bool,
+) -> Vec<OsString> {
+    let mut argv: Vec<OsString> = Vec::new();
+    if let Some(config) = config {
+        argv.extend(["--config".into(), config.into()]);
+    }
+    // An unknown name is a hard error in the member: it never falls back.
+    if let Some(backend) = &launch.backend {
+        argv.extend(["--backend-name".into(), backend.into()]);
+    }
+    if let Some(model) = &launch.model {
+        argv.extend(["--backend-model".into(), model.into()]);
+    }
+    argv.extend([
+        "headless".into(),
+        "--confined".into(),
+        "--member".into(),
+        "--cwd".into(),
+        workspace.into(),
+        "--instruction-file".into(),
+        (&files.brief).into(),
+        "--member-caveats".into(),
+        (&files.caveats).into(),
+        "--events".into(),
+        (&files.trace).into(),
+    ]);
+    // The role's tool list (#3384), when its file has one.
+    if build_grant {
+        argv.extend(["--member-build-grant".into(), (&files.build_grant).into()]);
+    }
+    if let Some(tools) = tools {
+        argv.extend(["--member-tools".into(), tools.join(",").into()]);
+    }
+    argv
+}
+
+/// Decide a member's end from what its process left behind. A member the host
+/// ended, or one that wrote no end record, did not finish: its end carries an
+/// error naming why, never a guessed success.
+fn member_end(
+    recorded: Option<MemberEnd>,
+    ended_early: Option<&str>,
+    status: &str,
+    stderr_tail: &[String],
+) -> MemberEnd {
+    match (recorded, ended_early) {
+        (Some(end), None) => end,
+        (recorded, Some(why)) => MemberEnd {
+            error: Some(why.to_string()),
+            ..recorded.unwrap_or_default()
+        },
+        (None, None) => MemberEnd {
+            error: Some(format!(
+                "the member process ended without a result ({status}): {}",
+                stderr_tail.join(" | ")
+            )),
+            ..MemberEnd::default()
+        },
+    }
+}
+
+/// The commit message of an accepted step: the step's subject, attributed to
+/// the models that wrote it by the same finalizer every newt commit uses.
+fn landing_message(
+    subject: &str,
+    models: &[String],
+    identity: &newt_core::AgentIdentity,
+) -> String {
+    let Some((first, rest)) = models.split_first() else {
+        return subject.to_string();
+    };
+    let others: Vec<Attribution> = rest
+        .iter()
+        .map(|model| {
+            Attribution::new(
+                model.clone(),
+                newt_core::build_info::harness_name(),
+                newt_core::build_info::PACKAGE_VERSION,
+                identity.email.clone(),
+            )
+            .with_build(newt_core::build_info::SOURCE_ID)
+        })
+        .collect();
+    CommitAttribution::from_identity(first.clone(), identity)
+        .finalize_message_with(subject, &others)
+}
+
+#[async_trait]
+impl MemberHost for WorktreeHost {
+    fn root(&self) -> String {
+        self.dir.to_string_lossy().into_owned()
+    }
+
+    fn open(&self, base_ref: &str) -> Result<String, String> {
+        let workspace =
+            WorktreeWorkspace::create(&self.dir, &worktree_id(), base_ref, "true".to_string())
+                .map_err(|error| error.to_string())?;
+        ignore_build_target(workspace.path()).map_err(|error| error.to_string())?;
+        let handle = workspace.path().to_string_lossy().into_owned();
+        self.workspaces().insert(handle.clone(), workspace);
+        Ok(handle)
+    }
+
+    async fn run(&self, seat: Seat<'_>, member: &mut Member) -> MemberEnd {
+        self.run_member(seat, member)
+            .await
+            .unwrap_or_else(|error| MemberEnd {
+                error: Some(format!("the member could not be started: {error}")),
+                ..MemberEnd::default()
+            })
+    }
+
+    fn default_check(&self) -> Option<String> {
+        self.default_check.clone()
+    }
+
+    fn formatters(&self, workspace: &str) -> Vec<String> {
+        crew_normalize_commands(Path::new(workspace))
+    }
+
+    async fn check(&self, workspace: &str, command: &str, run: &Roster) -> CheckRun {
+        let request = match check_request(Path::new(workspace), command) {
+            Ok(request) => request.timeout(self.deadline),
+            Err(refusal) => {
+                return CheckRun {
+                    exit: None,
+                    output: format!("the command was refused before it ran: {refusal}"),
+                }
+            }
+        };
+        let ended = |why: String| CheckRun {
+            exit: None,
+            output: why,
+        };
+        // The executor kills the command at the deadline, and on a halt, and
+        // then returns. It first reads the command's output to its end, and
+        // something the command started that left its process group can
+        // hold that open: the two walls below are for that case alone, so
+        // that neither a stop nor the deadline waits on it.
+        let stopped = async {
+            run.halt().await;
+            tokio::time::sleep(GRACE).await;
+        };
+        tokio::select! {
+            out = ConstrainedExecutor::run_async_until(request, run.halt()) => match out {
+                Ok(out) => {
+                    let output = format!(
+                        "{}{}",
+                        String::from_utf8_lossy(&out.stdout),
+                        String::from_utf8_lossy(&out.stderr)
+                    );
+                    if out.timed_out {
+                        ended(format!("{output}\n{}", self.past_deadline()))
+                    } else {
+                        CheckRun {
+                            exit: out.code,
+                            output,
+                        }
+                    }
+                }
+                Err(refusal) => ended(format!("the command could not be run: {refusal}")),
+            },
+            () = stopped => ended("stopped by the operator".to_string()),
+            () = tokio::time::sleep(self.deadline + GRACE) => ended(self.past_deadline()),
+        }
+    }
+
+    fn checkout_holds(&self, commit: &str) -> bool {
+        // Exit 0 when `commit` is an ancestor of the checkout's HEAD.
+        crate::crew::git(&self.dir, &["merge-base", "--is-ancestor", commit, "HEAD"]).is_ok()
+    }
+
+    fn change(&self, workspace: &str) -> Result<Change, String> {
+        let workspaces = self.workspaces();
+        let workspace = workspaces
+            .get(workspace)
+            .ok_or("the step's worktree is gone")?;
+        let (tree, diff) = workspace.snapshot().map_err(|error| error.to_string())?;
+        Ok(Change { tree, diff })
+    }
+
+    fn find(&self, workspace: &str, tree: &str, lines: &[String]) -> Vec<(String, usize, String)> {
+        self.workspaces()
+            .get(workspace)
+            .map_or_else(Vec::new, |workspace| workspace.find_lines(tree, lines))
+    }
+
+    fn land(
+        &self,
+        workspace: &str,
+        tree: &str,
+        subject: &str,
+        models: &[String],
+    ) -> Result<(String, String), String> {
+        let workspaces = self.workspaces();
+        let workspace = workspaces
+            .get(workspace)
+            .ok_or("the step's worktree is gone")?;
+        let identity = newt_core::AgentIdentity::resolve().unwrap_or_default();
+        let (name, email) = identity.git_author();
+        workspace
+            .commit_tree(
+                tree,
+                &format!("shepherd/{}", worktree_id()),
+                &name,
+                &email,
+                &landing_message(subject, models, &identity),
+            )
+            .map_err(|error| error.to_string())
+    }
+
+    fn consolidate(&self, base_ref: &str, branches: &[String]) -> Result<(String, String), String> {
+        let identity = newt_core::AgentIdentity::resolve().unwrap_or_default();
+        let (name, email) = identity.git_author();
+        WorktreeWorkspace::consolidate_branches(
+            &self.dir,
+            &format!("shepherd-{}", worktree_id()),
+            base_ref,
+            branches,
+            &name,
+            &email,
+        )
+        .map_err(|error| error.to_string())
+    }
+
+    fn task_worktree(
+        &self,
+        rev: &str,
+        branch: Option<&str>,
+    ) -> Result<(String, Option<String>), String> {
+        let mut task = self.task.lock().unwrap_or_else(PoisonError::into_inner);
+        // One at a time, unless the earlier one holds work: it is where the
+        // session works after a run, so it is removed only if git agrees
+        // (no `--force`) and is otherwise left where it is.
+        let kept = task.take().and_then(|earlier| {
+            let _ = crate::crew::git(&self.dir, &["worktree", "prune"]);
+            let removed = !earlier.exists()
+                || crate::crew::git(
+                    &self.dir,
+                    &["worktree", "remove", &earlier.to_string_lossy()],
+                )
+                .is_ok();
+            (!removed).then(|| earlier.to_string_lossy().into_owned())
+        });
+        let made = WorktreeWorkspace::create_kept(&self.dir, &worktree_id(), rev, branch);
+        let path = match (made, &kept) {
+            (Ok(path), _) => path,
+            (Err(error), Some(earlier)) => {
+                // Keep tracking the one that is still there.
+                *task = Some(PathBuf::from(earlier));
+                return Err(format!(
+                    "{error}; {}",
+                    newt_core::agentic::shepherd::kept_earlier_note(earlier)
+                ));
+            }
+            (Err(error), None) => return Err(error.to_string()),
+        };
+        *task = Some(path.clone());
+        Ok((path.to_string_lossy().into_owned(), kept))
+    }
+
+    fn close(&self, workspace: &str, keep: bool) {
+        if let Some(workspace) = self.workspaces().remove(workspace) {
+            if keep {
+                // A step that did not land keeps its worktree, so its partial
+                // work can be rescued. Skipping `Drop` is what keeps it.
+                std::mem::forget(workspace);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use newt_core::TurnEndReason;
+
+    fn files() -> MemberFiles {
+        MemberFiles {
+            brief: "/s/b.md".into(),
+            caveats: "/s/c.json".into(),
+            build_grant: "/s/build.cbor".into(),
+            trace: "/s/t.jsonl".into(),
+        }
+    }
+
+    fn argv(config: Option<&str>, model: Option<&str>) -> Vec<String> {
+        argv_of(
+            config,
+            &Launch {
+                backend: None,
+                model: model.map(str::to_string),
+            },
+        )
+    }
+
+    fn argv_of(config: Option<&str>, launch: &Launch) -> Vec<String> {
+        let files = files();
+        let argv = member_argv(
+            config.map(Path::new),
+            Path::new("/wt"),
+            &files,
+            launch,
+            None,
+            false,
+        );
+        // The paths are fixtures; nothing was created, so nothing is removed.
+        std::mem::forget(files);
+        argv.into_iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn a_member_is_always_the_confined_lane_with_its_caveats_met() {
+        let argv = argv(None, None);
+        assert_eq!(argv[0], "headless");
+        for flag in ["--confined", "--member", "--member-caveats", "--events"] {
+            assert!(argv.iter().any(|a| a == flag), "{flag} in {argv:?}");
+        }
+        assert!(!argv.iter().any(|a| a == "--unsafe-host-exec"));
+        let cwd = argv.iter().position(|a| a == "--cwd").unwrap();
+        assert_eq!(argv[cwd + 1], "/wt");
+        assert!(!argv.iter().any(|a| a == "--member-build-grant"));
+    }
+
+    #[test]
+    fn member_build_grant_travels_beside_caveats_only_when_present() {
+        let files = files();
+        let argv = member_argv(
+            None,
+            Path::new("/wt"),
+            &files,
+            &Launch::default(),
+            None,
+            true,
+        );
+        std::mem::forget(files);
+        let at = argv
+            .iter()
+            .position(|arg| arg == "--member-build-grant")
+            .unwrap();
+        assert_eq!(argv[at + 1], OsString::from("/s/build.cbor"));
+        assert!(argv.iter().any(|arg| arg == "--member-caveats"));
+    }
+
+    /// #3384: a role's tool list rides to the member as `--member-tools`; a
+    /// role without one passes nothing, so its member sees the session's set.
+    #[test]
+    fn a_role_that_lists_tools_hands_them_to_its_member() {
+        let launch = Launch {
+            backend: None,
+            model: None,
+        };
+        let argv = |tools: Option<&[String]>| -> Vec<String> {
+            let files = files();
+            let argv = member_argv(None, Path::new("/wt"), &files, &launch, tools, false);
+            std::mem::forget(files);
+            argv.into_iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        };
+        let listed = ["read_file".to_string(), "grep".to_string()];
+        let with = argv(Some(&listed));
+        let at = with.iter().position(|a| a == "--member-tools").unwrap();
+        assert_eq!(with[at + 1], "read_file,grep");
+        assert!(!argv(None).iter().any(|a| a == "--member-tools"));
+    }
+
+    #[test]
+    fn global_flags_precede_the_subcommand() {
+        let argv = argv(Some("/cfg.toml"), Some("small-model"));
+        let headless = argv.iter().position(|a| a == "headless").unwrap();
+        assert_eq!(
+            argv[..headless],
+            ["--config", "/cfg.toml", "--backend-model", "small-model"]
+        );
+    }
+
+    /// What a member is launched with, for every combination of what its seat
+    /// names and what the session is running. The row to watch is a seat on
+    /// its own backend with no model: it must not inherit the session's.
+    #[test]
+    fn a_seat_runs_on_its_own_backend_and_model_and_otherwise_on_the_sessions() {
+        let seat = |backend, model| SeatModel::new(backend, model);
+        let session = seat(Some("dgx"), Some("nemotron"));
+        let launch = |own: SeatModel| Launch::of(&own, &session);
+        let told = |backend: Option<&str>, model: Option<&str>| Launch {
+            backend: backend.map(str::to_string),
+            model: model.map(str::to_string),
+        };
+        // Nothing of its own: the session's backend (inherited) and model (said).
+        assert_eq!(launch(seat(None, None)), told(None, Some("nemotron")));
+        // Its own model on the session's backend.
+        assert_eq!(launch(seat(None, Some("qwen"))), told(None, Some("qwen")));
+        // Its own backend: that backend's default model, never the session's.
+        assert_eq!(
+            launch(seat(Some("hosted"), None)),
+            told(Some("hosted"), None)
+        );
+        assert_eq!(
+            launch(seat(Some("hosted"), Some("big"))),
+            told(Some("hosted"), Some("big"))
+        );
+        // A session with no model override says nothing about the model.
+        assert_eq!(
+            Launch::of(&seat(None, None), &seat(Some("dgx"), None)),
+            told(None, None)
+        );
+
+        let argv = argv_of(None, &told(Some("hosted"), Some("big")));
+        let headless = argv.iter().position(|a| a == "headless").unwrap();
+        assert_eq!(
+            argv[..headless],
+            ["--backend-name", "hosted", "--backend-model", "big"]
+        );
+    }
+
+    /// A member process that exits when its lifeline closes, when it is
+    /// killed, or never.
+    #[derive(Default)]
+    struct FakeProcess {
+        /// It has already exited by itself.
+        gone: bool,
+        /// It exits when its lifeline closes.
+        obeys: bool,
+        released: bool,
+        killed: bool,
+    }
+
+    impl MemberProcess for FakeProcess {
+        async fn exited(&mut self) {
+            if !(self.gone || self.killed || (self.released && self.obeys)) {
+                std::future::pending::<()>().await;
+            }
+        }
+        fn release(&mut self) {
+            self.released = true;
+        }
+        fn kill(&mut self) {
+            assert!(
+                self.released,
+                "a member is asked to end before it is killed"
+            );
+            self.killed = true;
+        }
+    }
+
+    fn a_member() -> (std::sync::Arc<newt_core::agentic::roster::Roster>, Member) {
+        let roster =
+            newt_core::agentic::roster::Roster::new(std::sync::Arc::new(|| Duration::ZERO));
+        let member = roster.start("coder", None, "a step");
+        (roster, member)
+    }
+
+    const DEADLINE: Duration = Duration::from_secs(60);
+
+    /// The deadline holds a member whose stderr has already closed, and
+    /// ending one is a request before it is a kill.
+    #[tokio::test(start_paused = true)]
+    async fn a_member_past_its_deadline_is_asked_to_end_and_killed_only_if_it_stays() {
+        for obeys in [true, false] {
+            let (_roster, mut member) = a_member();
+            let mut process = FakeProcess {
+                obeys,
+                ..FakeProcess::default()
+            };
+            let started = tokio::time::Instant::now();
+
+            let (why, _) = supervise(tokio::io::empty(), &mut process, &mut member, DEADLINE).await;
+
+            assert_eq!(why, Some("ended by the host at its deadline"));
+            assert!(process.released);
+            assert_eq!(process.killed, !obeys);
+            let grace = if obeys { Duration::ZERO } else { GRACE };
+            assert_eq!(started.elapsed(), DEADLINE + grace);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_ends_a_member_the_same_way_and_at_once() {
+        let (roster, mut member) = a_member();
+        let mut process = FakeProcess {
+            obeys: true,
+            ..FakeProcess::default()
+        };
+        roster.stop(member.id());
+        let started = tokio::time::Instant::now();
+
+        let (why, _) = supervise(tokio::io::empty(), &mut process, &mut member, DEADLINE).await;
+
+        assert_eq!(why, Some("stopped by the operator"));
+        assert!(process.released && !process.killed);
+        assert_eq!(started.elapsed(), Duration::ZERO);
+    }
+
+    /// A member that has exited is done, even while something it started
+    /// still holds its stderr open, and what it wrote before is still read.
+    #[tokio::test(start_paused = true)]
+    async fn a_member_that_exited_is_not_held_by_whatever_still_holds_its_stderr() {
+        use tokio::io::AsyncWriteExt;
+        let (roster, mut member) = a_member();
+        let (mut held_open, stderr) = tokio::io::duplex(1024);
+        held_open
+            .write_all(
+                b"\xff\xfe not utf-8\nnewt-activity: read_file src/lib.rs\nerror: backend refused\n",
+            )
+            .await
+            .unwrap();
+        let mut process = FakeProcess {
+            gone: true,
+            ..FakeProcess::default()
+        };
+        let started = tokio::time::Instant::now();
+
+        let (why, tail) =
+            supervise(BufReader::new(stderr), &mut process, &mut member, DEADLINE).await;
+
+        assert_eq!(why, None);
+        assert!(
+            started.elapsed() <= LAST_WORDS,
+            "not the deadline: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(tail, ["error: backend refused"]);
+        assert_eq!(roster.rows()[0].activity, "read_file src/lib.rs (call 1)");
+        assert!(!process.released && !process.killed);
+        drop(held_open);
+    }
+
+    /// Between tool calls a member reports what it is doing. The report moves
+    /// its row and what the view shows arriving; it is neither a tool call
+    /// nor one of the lines kept to explain a member that died. Every line
+    /// counts as the member heard from.
+    #[tokio::test(start_paused = true)]
+    async fn what_a_member_reports_between_tool_calls_moves_its_row_and_nothing_else() {
+        use newt_core::agentic::shepherd::MemberPhase;
+        use tokio::io::AsyncWriteExt;
+        let (roster, mut member) = a_member();
+        let report = |phase, crawl: &str| {
+            MemberProgress {
+                phase,
+                chars: 42,
+                crawl: crawl.to_string(),
+            }
+            .line()
+        };
+        let (mut stderr, read) = tokio::io::duplex(4096);
+        let written = format!(
+            "newt-activity: run_command\n{}\nwarning: a line of its own\n{}\n",
+            report(MemberPhase::Output, "Compiling newt-core"),
+            report(MemberPhase::Writing, "I will now move"),
+        );
+        stderr.write_all(written.as_bytes()).await.unwrap();
+        drop(stderr);
+        let mut process = FakeProcess {
+            gone: true,
+            ..FakeProcess::default()
+        };
+
+        let (_, tail) = supervise(BufReader::new(read), &mut process, &mut member, DEADLINE).await;
+
+        assert_eq!(tail, ["warning: a line of its own"]);
+        let row = &roster.rows()[0];
+        assert_eq!(row.activity, "the model is writing");
+        assert_eq!(row.chars, 42);
+        assert_eq!(row.beats(), 4);
+        assert_eq!(roster.log(member.id()), ["run_command (call 1)"]);
+        assert_eq!(
+            roster.crawl(member.id()),
+            Some((
+                "the model's reply, as it arrives".to_string(),
+                vec!["I will now move".to_string()]
+            ))
+        );
+    }
+
+    /// The acceptance command's request is the build lane's: one that takes
+    /// the operator's toolchains (only that lane's requests do), writes
+    /// nothing outside the worktree it runs in, and has no network.
+    #[test]
+    fn an_acceptance_command_runs_on_the_build_lane_and_writes_only_its_worktree() {
+        let worktree = std::env::temp_dir().join("newt-shepherd-check-request");
+        let request = check_request(&worktree, "cargo test").unwrap();
+        let caveats = request.caveats();
+        assert_eq!(caveats.net, Scope::none());
+        let Scope::Only(writes) = &caveats.fs_write else {
+            panic!("a bounded write scope");
+        };
+        // Where the lane itself looks: the variable, else `~/.cargo`.
+        let cargo_home = std::env::var_os("CARGO_HOME")
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".cargo")))
+            .or_else(|| {
+                std::env::var_os("USERPROFILE").map(|home| Path::new(&home).join(".cargo"))
+            });
+        assert!(cargo_home.is_some(), "a Cargo home to check against");
+        for root in writes {
+            let root = Path::new(root);
+            assert!(
+                !cargo_home
+                    .as_deref()
+                    .is_some_and(|home| home.starts_with(root)),
+                "the Cargo home is not a write root: {root:?}"
+            );
+            assert!(
+                !Path::new(env!("CARGO_MANIFEST_DIR")).starts_with(root),
+                "nor is anything above this checkout: {root:?}"
+            );
+        }
+        assert!(
+            writes.iter().any(|root| Path::new(root) == worktree),
+            "{writes:?}"
+        );
+    }
+
+    /// Real git and a real directory: whether a file reaches a change is
+    /// git's ignore resolution. It grounds what the mocked round takes for
+    /// granted, that a command which only builds leaves the change as it was.
+    #[test]
+    fn what_a_command_builds_into_the_lanes_target_is_not_part_of_the_change() {
+        let repo = tempfile::tempdir().unwrap();
+        let git = |dir: &Path, args: &[&str]| crate::crew::git(dir, args).unwrap();
+        for args in [
+            vec!["init", "-q"],
+            vec!["config", "user.email", "t@t"],
+            vec!["config", "user.name", "t"],
+        ] {
+            git(repo.path(), &args);
+        }
+        // No ignore rule for `target/` anywhere in this repository.
+        std::fs::write(repo.path().join("lib.rs"), "pub fn f() {}\n").unwrap();
+        git(repo.path(), &["add", "-A"]);
+        git(repo.path(), &["commit", "-qm", "init"]);
+        let step = WorktreeWorkspace::create(repo.path(), "t1", "HEAD", "true".into()).unwrap();
+        ignore_build_target(step.path()).unwrap();
+        std::fs::write(step.path().join("lib.rs"), "pub fn g() {}\n").unwrap();
+        let (before, _) = step.snapshot().unwrap();
+
+        let built = step.path().join("target/debug");
+        std::fs::create_dir_all(&built).unwrap();
+        std::fs::write(built.join("libdemo.rlib"), "an artifact").unwrap();
+
+        let (after, diff) = step.snapshot().unwrap();
+        assert_eq!(after, before);
+        assert!(!diff.contains("target"), "{diff}");
+        // Asked again, it leaves what is there as it is.
+        ignore_build_target(step.path()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(step.path().join("target/.gitignore")).unwrap(),
+            "*\n"
+        );
+    }
+
+    #[test]
+    fn a_finished_member_is_reported_as_it_recorded_itself() {
+        let recorded = MemberEnd {
+            model: "m".into(),
+            end: Some(TurnEndReason::Completed),
+            reply: "VERDICT: complete".into(),
+            ..MemberEnd::default()
+        };
+        let end = member_end(Some(recorded.clone()), None, "exit status: 0", &[]);
+        assert_eq!(end, recorded);
+    }
+
+    #[test]
+    fn a_member_the_host_ended_is_never_reported_as_finished() {
+        for why in [
+            "stopped by the operator",
+            "ended by the host at its deadline",
+        ] {
+            let end = member_end(None, Some(why), "signal: 9", &[]);
+            assert_eq!(end.error.as_deref(), Some(why));
+            assert_eq!(end.end, None);
+        }
+        // Even if it wrote an end record in the same instant.
+        let raced = MemberEnd {
+            end: Some(TurnEndReason::Completed),
+            ..MemberEnd::default()
+        };
+        let end = member_end(
+            Some(raced),
+            Some("stopped by the operator"),
+            "signal: 9",
+            &[],
+        );
+        assert!(end.error.is_some());
+    }
+
+    #[test]
+    fn a_member_that_died_names_its_status_and_last_words() {
+        let tail = ["error: backend refused".to_string()];
+        let end = member_end(None, None, "exit status: 1", &tail);
+        let error = end.error.unwrap();
+        assert!(error.contains("exit status: 1"), "{error}");
+        assert!(error.contains("backend refused"), "{error}");
+    }
+
+    #[test]
+    fn a_landed_step_credits_each_model_once_through_the_shared_finalizer() {
+        let identity = newt_core::AgentIdentity::default();
+        let message = landing_message(
+            "Extract cap_exit.rs",
+            &["model-a".to_string(), "model-b".to_string()],
+            &identity,
+        );
+        assert!(message.starts_with("Extract cap_exit.rs\n"));
+        assert_eq!(message.matches("Co-authored-by: model-a ").count(), 1);
+        assert_eq!(message.matches("Co-authored-by: model-b ").count(), 1);
+        assert_eq!(landing_message("subject", &[], &identity), "subject");
+    }
+
+    /// #3370, review: the earlier task worktree is where the session works
+    /// after a run, so a later run removes it only when git agrees. Real
+    /// repository, as the other `crew` git behaviour is tested.
+    #[test]
+    fn a_later_run_replaces_a_clean_worktree_but_keeps_one_with_changes() {
+        let repo = tempfile::tempdir().unwrap();
+        let dir = repo.path().canonicalize().unwrap();
+        for args in [
+            vec!["init", "-q"],
+            vec!["config", "user.email", "t@t"],
+            vec!["config", "user.name", "t"],
+            vec!["config", "core.autocrlf", "false"],
+        ] {
+            crate::crew::git(&dir, &args).unwrap();
+        }
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        crate::crew::git(&dir, &["add", "-A"]).unwrap();
+        crate::crew::git(&dir, &["commit", "-qm", "init"]).unwrap();
+        let host = WorktreeHost {
+            dir: dir.clone(),
+            newt: PathBuf::new(),
+            config: None,
+            deadline: DEFAULT_DEADLINE,
+            default_check: None,
+            open: Mutex::default(),
+            task: Mutex::default(),
+        };
+
+        let (first, kept) = host.task_worktree("HEAD", None).unwrap();
+        assert_eq!(kept, None);
+        // Clean: replaced, and gone.
+        let (second, kept) = host.task_worktree("HEAD", None).unwrap();
+        assert_eq!(kept, None);
+        assert!(!Path::new(&first).exists(), "a clean one is removed");
+
+        // Work in it: the next run leaves it where it is and says so.
+        std::fs::write(Path::new(&second).join("fix.txt"), "uncommitted\n").unwrap();
+        let (third, kept) = host.task_worktree("HEAD", None).unwrap();
+        assert_eq!(kept.as_deref(), Some(second.as_str()));
+        assert!(Path::new(&second).join("fix.txt").is_file());
+        assert!(Path::new(&third).is_dir());
+        assert_ne!(second, third);
+    }
+}

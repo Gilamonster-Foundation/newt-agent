@@ -1,0 +1,367 @@
+//! The session side of shepherd mode (#3370): run an approved plan through
+//! members, keep the operator informed, and hand the planner one bounded turn.
+//!
+//! The round itself is `newt_core::agentic::shepherd`. This module owns only
+//! what a session adds: relaying the operator's interrupt as a stop, writing
+//! one committed line when a member starts and one when it ends (all a plain
+//! or piped surface ever shows of a member, #3334), updating the plan ledger,
+//! and persisting the run's trials.
+
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+
+use newt_core::agentic::roster::Roster;
+use newt_core::agentic::shepherd::{
+    approved_checks, finished_turn, kept_earlier_note, ledger_after, persist, plan_from_steps,
+    plan_source, return_turn, run_members, split_open_steps, MemberHost, Roles, ShepherdRunner,
+};
+use newt_core::agentic::{PlanRun, Presence, StepLedger};
+use newt_core::plan::{Plan, SubtaskStatus};
+use newt_core::Caveats;
+
+/// A shepherd run the approval hook queued for the loop head.
+#[derive(Debug, Clone)]
+pub(crate) struct ShepherdStart {
+    /// The prompt the plan was approved under; the return turn descends from it.
+    pub parent: Box<newt_core::TurnPromptContext>,
+    /// The session's authority for acting, before any plan clamp.
+    pub caveats: Caveats,
+    /// How the plan clamp was reached, for what approval owes when the run ends.
+    pub entry: newt_core::agentic::PlanEntry,
+    /// A person answered the approval question with the steps' acceptance
+    /// commands in front of them, so the harness may run those commands.
+    /// False under an automatic approval: nobody looked.
+    pub checks_approved: bool,
+    /// See [`Stopped::tip`]: where this run starts, when it continues one.
+    pub base: Option<String>,
+}
+
+/// A run that stopped at a step and is waiting on the planner.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Stopped {
+    /// The last commit its members landed, when they landed any. A run the
+    /// operator approves from here starts there and not at the checkout,
+    /// which no run switches and which therefore does not hold those steps.
+    pub tip: Option<String>,
+}
+
+/// What a finished run hands back to the loop.
+#[derive(Debug)]
+pub(crate) struct ShepherdEnd {
+    /// `Some` when a step stopped: the planner's next input, bounded and
+    /// harness-written, never a transcript. `None` when every member step
+    /// completed: the planner is then asked nothing (the ledger shows it where
+    /// each step landed) and `then` carries the main session's turn.
+    pub consult: Option<String>,
+    /// `Some` when every member step completed: the one turn the main
+    /// session is handed so it can do what the operator's request asked for
+    /// after the members, including remaining approved steps; see `finished_turn`.
+    pub then: Option<String>,
+    pub notice: String,
+    /// The last commit this run's members landed, or the commit it started
+    /// from when they landed nothing more. See [`Stopped::tip`].
+    pub tip: Option<String>,
+    /// The worktree and branch to publish from, when the run landed every
+    /// changed step and the host made one: the session's task worktree.
+    pub task_worktree: Option<(PathBuf, String)>,
+}
+
+/// Everything a run needs from the session.
+pub(crate) struct ShepherdDeps<'a> {
+    pub host: Arc<dyn MemberHost>,
+    pub roles: Roles,
+    pub roster: &'a Arc<Roster>,
+    pub ledger: &'a dyn StepLedger,
+    pub attempts: Option<u32>,
+    /// The operator's interrupt for this run (Esc / Ctrl-C).
+    pub cancel: &'a AtomicBool,
+    /// Where the run's trials are appended; `None` keeps them in memory only.
+    pub trials: Option<PathBuf>,
+    /// Asked before each step: is shepherd mode still on? Turning it off
+    /// takes effect at the next step boundary.
+    pub still_on: Box<dyn Fn() -> bool + Send + Sync>,
+    /// See [`ShepherdStart::checks_approved`].
+    pub checks_approved: bool,
+    /// See [`KeepLog`]. `None`: a surface with nowhere to keep a log.
+    pub retain: Option<KeepLog<'a>>,
+    /// See [`ShepherdStart::base`].
+    pub base: Option<String>,
+    /// Make the worktree for what the run landed (`[tui] shepherd_worktree`).
+    pub task_worktree: bool,
+}
+
+/// Keeps a finished member's log for later inspection and returns the words
+/// that open it (`F4 inspect · /spill open [id]`), or `None` if it could not
+/// be kept.
+pub(crate) type KeepLog<'a> = &'a dyn Fn(&str) -> Option<String>;
+
+/// Run the ledger's open member steps and settle the session's side
+/// of it: the ledger, the trial file, the notice and the planner's next turn.
+pub(crate) async fn drive(
+    deps: ShepherdDeps<'_>,
+    caveats: &Caveats,
+    say: &mut dyn FnMut(String),
+) -> ShepherdEnd {
+    let before = deps.ledger.snapshot();
+    let (steps, main_steps) = split_open_steps(&before);
+    let mut plan = plan_from_steps(None, &steps);
+    deps.roster.reset();
+    let host = Arc::clone(&deps.host);
+    let base = deps
+        .base
+        .clone()
+        .filter(|tip| !deps.host.checkout_holds(tip));
+    let mut runner = ShepherdRunner::new(
+        deps.host,
+        deps.roles,
+        Arc::clone(deps.roster),
+        // The plan approval that queued this run is the human gesture.
+        Presence::Prompt,
+    )
+    .while_on(deps.still_on)
+    .with_source(plan_source(&before))
+    // Only while the checkout lacks it: an operator who has taken the landed
+    // branch and worked on from it is continued from where they are.
+    .with_base(base.clone());
+    if deps.checks_approved {
+        runner = runner.with_approved_checks(approved_checks(&steps));
+    }
+    if let Some(attempts) = deps.attempts {
+        runner = runner.with_attempts(attempts);
+    }
+    let retain = deps.retain;
+    let run = run_members(
+        &mut plan,
+        caveats,
+        &runner,
+        deps.roster,
+        deps.cancel,
+        &mut |said| {
+            // A finished member's row leaves the list; its record stays
+            // reachable from the line that says it ended.
+            let kept = (!said.log.is_empty())
+                .then(|| retain.and_then(|keep| keep(&said.log.join("\n"))))
+                .flatten();
+            say(match kept {
+                Some(open) => format!("{} · log: {open}", said.line),
+                None => said.line,
+            });
+        },
+    )
+    .await;
+    let after = ledger_after(&before, &plan, &main_steps);
+    deps.ledger.restore(&after);
+    let (trials, _) = runner.trials();
+    if let Some(path) = &deps.trials {
+        if let Err(error) = persist(&trials, path) {
+            say(format!(
+                "shepherd: the run's trials were not saved: {error}"
+            ));
+        }
+    }
+    // Steps are a chain, so the last one that landed holds all before it.
+    let tip = plan
+        .subtasks
+        .iter()
+        .rev()
+        .filter(|step| step.status == SubtaskStatus::Done)
+        .find_map(|step| step.artifact_ref.as_ref()?.commit.clone())
+        .or(deps.base);
+    let mut consult = return_turn(&plan, &run);
+    // What landed gets a worktree: on the run's branch when every step
+    // landed (to publish from), detached at the tip when the run stopped (to
+    // read: this checkout does not hold it). A replacement is the host's.
+    let made = match (landed_branch(&run), consult.is_some(), &tip) {
+        _ if !deps.task_worktree => None,
+        (Some(branch), false, _) => Some(
+            host.task_worktree(branch, Some(branch))
+                .map(|(path, kept)| (path, Some(branch.to_string()), kept)),
+        ),
+        (_, true, Some(tip)) => Some(
+            host.task_worktree(tip, None)
+                .map(|(path, kept)| (path, None, kept)),
+        ),
+        _ => None,
+    };
+    if let (Some(text), Some(made)) = (consult.as_mut(), &made) {
+        text.push_str(&match made {
+            Ok((path, _, kept)) => format!(
+                "\n\nWhat landed so far is checked out at {path}. Read it there: this checkout \
+                 does not hold it. It is not a place to publish from yet.{}",
+                kept_sentence(kept.as_deref())
+            ),
+            Err(why) => format!(
+                "\n\nNo worktree could be made for what landed ({why}); this checkout does not \
+                 hold it."
+            ),
+        });
+    }
+    let task_worktree = match &made {
+        Some(Ok((path, Some(branch), _))) => Some((PathBuf::from(path), branch.clone())),
+        _ => None,
+    };
+    let then = run.complete.then(|| {
+        let (landed, passed) = step_counts(&plan);
+        let mut text = finished_turn(
+            landed,
+            landed_branch(&run).unwrap_or("HEAD"),
+            task_worktree
+                .as_ref()
+                .map(|(path, _)| path.to_string_lossy())
+                .as_deref(),
+            &after,
+        );
+        if passed > 0 {
+            text.push_str(&format!(" {passed} step(s) passed with no change."));
+        }
+        text
+    });
+    ShepherdEnd {
+        consult,
+        then,
+        notice: notice(&plan, &run, base.is_some(), made.as_ref()),
+        tip,
+        task_worktree,
+    }
+}
+
+/// What the host did when asked for a worktree: `(path, branch to publish
+/// from, earlier worktree kept)`, or why none was made.
+type Made = Result<(String, Option<String>, Option<String>), String>;
+
+/// ` The earlier worktree at <path> was kept ...`, or nothing.
+fn kept_sentence(kept: Option<&str>) -> String {
+    kept.map_or_else(String::new, |path| {
+        let note = kept_earlier_note(path);
+        let mut chars = note.chars();
+        let first = chars.next().map(|c| c.to_ascii_uppercase());
+        format!(
+            " {}{}.",
+            first.into_iter().collect::<String>(),
+            chars.as_str()
+        )
+    })
+}
+
+/// Completed steps, split into landings and checks that needed no change.
+fn step_counts(plan: &Plan) -> (usize, usize) {
+    plan.subtasks
+        .iter()
+        .filter(|step| step.status == SubtaskStatus::Done)
+        .fold((0, 0), |(landed, passed), step| {
+            if step.artifact_ref.is_some() {
+                (landed + 1, passed)
+            } else {
+                (landed, passed + 1)
+            }
+        })
+}
+
+/// The branch a run that landed every step left its result on.
+fn landed_branch(run: &PlanRun) -> Option<&str> {
+    match (&run.failed, &run.consolidated) {
+        (None, Some(all)) => all.split('`').nth(1),
+        _ => None,
+    }
+}
+
+/// While a stopped run waits on the planner, did the planner submit a plan
+/// this turn that still has steps to hand out? Then approval is due again,
+/// whether or not the steps changed: the same plan re-submitted is the
+/// planner's answer that the steps were right and should run again, and only
+/// the operator can say so.
+pub(crate) fn resubmitted_while_consulting(
+    consulting: bool,
+    submitted_a_plan: bool,
+    after: &newt_core::PlanSnapshot,
+) -> bool {
+    consulting
+        && submitted_a_plan
+        && after
+            .steps
+            .iter()
+            .any(|s| s.status != newt_core::StepStatus::Done)
+}
+
+/// While a plan waits for the operator's answer (the plan clamp is still on
+/// and no stopped run is being discussed), every planner turn ends with the
+/// approval question, whether or not the plan changed. Nothing else lets the
+/// operator approve it. Two live dead ends came from asking only about a
+/// "fresh" plan: an amendment that kept a step's text opened no question; and
+/// a planner answered "Plan submitted and awaiting operator approval" without
+/// calling `update_plan`, three turns running, with the session idle.
+pub(crate) fn pending_plan_awaits_answer(
+    awaiting: bool,
+    consulting: bool,
+    after: &newt_core::PlanSnapshot,
+) -> bool {
+    awaiting
+        && !consulting
+        && after.len() >= 2
+        && after
+            .steps
+            .iter()
+            .any(|s| s.status != newt_core::StepStatus::Done)
+}
+
+/// `continued`: the run started from what an earlier, stopped one landed.
+/// `made`: what the host did when asked for a worktree; `None` when it was
+/// not asked.
+fn notice(plan: &Plan, run: &PlanRun, continued: bool, made: Option<&Made>) -> String {
+    // Counted from the steps themselves: a run whose last act failed after
+    // every step landed still landed every step.
+    let (landed, passed) = step_counts(plan);
+    let before = if continued {
+        ", on top of the steps the stopped run landed. All of them are"
+    } else {
+        ""
+    };
+    let mut text = match (&run.failed, &run.consolidated) {
+        // Where the work is, and that it is not where the operator is
+        // looking: a run lands on a branch and never switches the checkout.
+        (None, Some(all)) => match (landed_branch(run), made) {
+            (Some(branch), Some(Ok((path, _, kept)))) => format!(
+                "shepherd: {landed} step(s) landed{before} on `{branch}`, checked out at {path}. \
+                 That worktree is the place to push the branch and open a pull \
+                 request from.{}",
+                kept_sentence(kept.as_deref())
+            ),
+            (Some(branch), made) => format!(
+                "shepherd: {landed} step(s) landed{before} on `{branch}`. {}This checkout is \
+                 unchanged and still shows the tree from before the run; `git switch {branch}` \
+                 takes the result.",
+                match made {
+                    Some(Err(why)) => format!("No worktree was made for it: {why}. "),
+                    _ => String::new(),
+                }
+            ),
+            (None, _) => format!("shepherd: {landed} step(s) landed. {all}"),
+        },
+        (None, None) if run.complete => "shepherd: all steps passed; nothing changed.".to_string(),
+        (None, None) => format!("shepherd: {landed} step(s) landed."),
+        (Some(_), _) => format!(
+            "shepherd: stopped at {} after {landed} step(s) landed; handing it to the planner.{}",
+            run.dispatched
+                .last()
+                .map_or("the first step", String::as_str),
+            match made {
+                Some(Ok((path, _, kept))) => format!(
+                    " What landed is checked out at {path}, to read; it is not a place to \
+                     publish from yet.{}",
+                    kept_sentence(kept.as_deref())
+                ),
+                Some(Err(why)) => format!(" No worktree was made for what landed: {why}."),
+                None => String::new(),
+            }
+        ),
+    };
+    if passed > 0 {
+        text.push_str(&format!(" {passed} step(s) passed with no change."));
+    }
+    text
+}
+
+#[cfg(test)]
+#[path = "shepherd_run_tests.rs"]
+mod tests;

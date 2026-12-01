@@ -266,6 +266,243 @@ fn buffered_input_case() {
     assert!(matches!(closed, Err(error) if error.kind() == io::ErrorKind::BrokenPipe));
 }
 
+/// #3334: on a real terminal, a running sub-agent's row updates under the
+/// prompt while the prompt stays usable; the list's keys reach the roster and
+/// never the draft; and the list leaves no rows behind when it empties.
+///
+/// Real-PTY tier: `#[ignore]`d in the unit run (it opens a real PTY). Grounds
+/// the mocked checks in `agent_list_tests.rs` and
+/// `the_sub_agent_list_sits_under_the_prompt_and_is_absent_when_empty`, which
+/// cannot observe what a terminal was actually sent, a real key's bytes, or
+/// the block's real height.
+#[test]
+#[ignore = "real-PTY acceptance tier; weekly, release, and scoped PTY CI only"]
+fn the_sub_agent_list_updates_under_a_usable_prompt_and_stops_what_is_selected() {
+    crate::interaction_view_pty_test::drive_cockpit_agent_list();
+}
+
+pub(crate) fn cockpit_agent_list_case() {
+    let result = std::panic::catch_unwind(agent_list_case);
+    if let Err(error) = result {
+        let message = error
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| error.downcast_ref::<&str>().copied())
+            .unwrap_or("non-text panic");
+        println!("AGENT_LIST_FAILURE:{message}");
+        std::panic::resume_unwind(error);
+    }
+}
+
+fn agent_list_case() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use newt_core::agentic::roster::{MemberState, Roster};
+
+    let tty = TestTty::install();
+    let surface = crate::rich_input::RichSurface::new(None).expect("rich surface");
+    let mut cockpit = Presenter::open(surface).expect("cockpit");
+    let roster = Roster::monotonic();
+    cockpit
+        .handle_request(SurfaceRequest::SetAgents(Arc::clone(&roster)))
+        .unwrap();
+    cockpit.draw().unwrap();
+    let empty_h = cockpit.screen.block_h;
+    // The pty's reader thread trails the writer, so every read of the screen
+    // waits for the bytes it is about to judge.
+    let seen = |from: usize, needle: &str| {
+        tty.wait_for_painted_after(from, needle, Duration::from_secs(2))
+    };
+    assert!(seen(0, "--INSERT--"), "the empty frame was painted");
+    assert!(
+        !tty.painted().contains("● main"),
+        "no list is drawn without a sub-agent"
+    );
+
+    // A sub-agent starts: `main` and its row appear under the prompt.
+    let coder = roster.start("coder", None, "Extract cap_exit.rs");
+    cockpit.draw().unwrap();
+    assert_eq!(cockpit.screen.block_h, empty_h + 2, "main plus one row");
+    assert!(seen(0, "● main"), "{:?}", tty.painted());
+    assert!(
+        seen(0, "○ coder  Extract cap_exit.rs"),
+        "{:?}",
+        tty.painted()
+    );
+    // The empty prompt's hint now names the key that reaches the list.
+    assert!(seen(0, "↓ agents"), "{:?}", tty.painted());
+
+    // Its row follows what the harness writes about it. Only the changed
+    // cells are repainted, so the new activity is what reaches the terminal.
+    let before = tty.painted().len();
+    coder.note("read_file (call 3)");
+    cockpit.draw().unwrap();
+    assert!(seen(before, "read_file (call 3)"), "{:?}", tty.painted());
+
+    // The prompt is still the operator's while the sub-agent runs.
+    cockpit
+        .on_event(Event::Paste("still typing".into()))
+        .unwrap();
+    assert_eq!(cockpit.editor.draft(), "still typing");
+
+    // Prefix then `a` gives the list the keys. Down selects the first
+    // sub-agent; `x` asks exactly that one to stop.
+    let reviewer = roster.start("reviewer", None, "Extract cap_exit.rs");
+    let press = |cockpit: &mut Presenter, code, modifiers| {
+        cockpit
+            .on_event(Event::Key(KeyEvent::new(code, modifiers)))
+            .unwrap();
+    };
+    press(&mut cockpit, KeyCode::Char(' '), KeyModifiers::CONTROL);
+    press(&mut cockpit, KeyCode::Char('a'), KeyModifiers::NONE);
+    let before = tty.painted().len();
+    cockpit.draw().unwrap();
+    assert!(
+        seen(before, "enter view · x stop"),
+        "the hint shows while the list has the keys: {:?}",
+        tty.painted()
+    );
+    // Real bytes for the arrow and the stop key, read through the tty.
+    tty.type_bytes(b"\x1b[Bx");
+    cockpit.poll_keys().unwrap();
+    assert!(
+        coder.stop_requested(),
+        "the selected sub-agent was asked to stop"
+    );
+    assert!(!reviewer.stop_requested(), "and only that one");
+    assert_eq!(
+        cockpit.editor.draft(),
+        "still typing",
+        "the list's keys never reach the draft"
+    );
+
+    // Enter on a sub-agent opens its log, read-only, and `q` closes it. The
+    // view reads its own keys, so it must open after the key dispatch has
+    // released stdin: opened from inside it, this is the hang a live run hit.
+    // While it is open the member reports, and what arrives is painted with
+    // no key pressed: the view is kept current, not a snapshot. Its log is
+    // longer than any terminal is tall (the view is sized from the
+    // controlling terminal, which can be a developer's), so what arrives is
+    // on screen only if the view follows the end. This grounds
+    // `a_reader_at_the_end_follows_new_lines_…` and the roster's crawl tests.
+    // (A terminal is sent only the cells that changed, so the needle has no
+    // space in it and shares no character with the lines it scrolls over:
+    // its cells all change, and arrive together.)
+    //
+    // The session prints while the view is open, as a run does: more than
+    // its pty holds, and more lines than the screen takes in one go. The
+    // member reports only once that print has returned, so its report is
+    // painted only if the session was not left blocked, and the printed
+    // lines reach the transcript once the view closes. This grounds
+    // `hold_until` and the pieces the hold is shown in.
+    coder.record("── brief to the coder ──");
+    for line in 0..300 {
+        coder.record(&format!("brief line {line}"));
+    }
+    let before = tty.painted().len();
+    let live = tty.when_painted("read-only", move || {
+        use std::io::Write;
+        let mut printed = ".\n".repeat(70_000);
+        printed.push_str("QXJZHELD\n");
+        let mut out = std::io::stdout().lock();
+        let _ = out.write_all(printed.as_bytes());
+        let _ = out.flush();
+        coder.progress(
+            Some("the model is writing"),
+            12,
+            "the model's reply, as it arrives",
+            "ZQXJZQXJ",
+        );
+        coder
+    });
+    // Patient: the view has to open, be seen, and refresh once first.
+    let closer = tty.type_when_painted_within("ZQXJZQXJ", b"q", Duration::from_secs(6));
+    tty.type_bytes(b"\r");
+    cockpit.poll_keys().unwrap();
+    // Drain until the session's print has returned, so that a failure below
+    // is reported, not left blocked behind a full pty with its message.
+    while !live.is_finished() {
+        cockpit.drain_pty().unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // The end of what was painted: the whole of it is megabytes by now.
+    let last = |painted: String| {
+        let chars = painted.chars().count();
+        painted
+            .chars()
+            .skip(chars.saturating_sub(2000))
+            .collect::<String>()
+    };
+    assert!(
+        closer.join().unwrap(),
+        "the session printed while the view was open without blocking, and what the member \
+         reported after that was painted in the view: {:?}",
+        last(tty.painted())
+    );
+    let (opened, coder) = live.join().unwrap();
+    assert!(
+        opened,
+        "the log view was painted: {:?}",
+        last(tty.painted())
+    );
+    assert!(seen(before, "read-only"), "{:?}", last(tty.painted()));
+    assert!(
+        seen(before, "QXJZHELD"),
+        "what the session printed while the view was open reached the transcript: {:?}",
+        last(tty.painted())
+    );
+    assert_eq!(
+        cockpit.editor.draft(),
+        "still typing",
+        "the view's keys never reach the draft either"
+    );
+
+    // Esc gives the keys back; it does not interrupt and the draft resumes.
+    press(&mut cockpit, KeyCode::Esc, KeyModifiers::NONE);
+    cockpit.on_event(Event::Paste("!".into())).unwrap();
+    assert_eq!(cockpit.editor.draft(), "still typing!");
+
+    // The list is under the prompt: a real Down arrow from the prompt's last
+    // row moves the keys to it, with nothing else in the cockpit claiming
+    // the arrow first. Two Ups go to `main` and then back to the prompt.
+    // This grounds `down_from_the_prompt_reaches_the_agent_list_…`, which
+    // drives the editor alone. (Paint the prompt-owned frame first: only
+    // changed cells are repainted, so the list's hint is proof of the key
+    // only if the frame before it did not already show it.)
+    cockpit.draw().unwrap();
+    let before = tty.painted().len();
+    tty.type_bytes(b"\x1b[B");
+    cockpit.poll_keys().unwrap();
+    cockpit.draw().unwrap();
+    assert!(
+        seen(before, "enter view · x stop"),
+        "Down from the prompt gave the list the keys: {:?}",
+        tty.painted()
+    );
+    tty.type_bytes(b"\x1b[A\x1b[A");
+    cockpit.poll_keys().unwrap();
+    cockpit.on_event(Event::Paste("?".into())).unwrap();
+    assert_eq!(
+        cockpit.editor.draft(),
+        "still typing!?",
+        "Up from `main` returned the keys, and neither arrow touched the draft"
+    );
+
+    // Prefix then `k` stops every sub-agent from the prompt.
+    press(&mut cockpit, KeyCode::Char(' '), KeyModifiers::CONTROL);
+    press(&mut cockpit, KeyCode::Char('k'), KeyModifiers::NONE);
+    assert!(reviewer.stop_requested());
+
+    // When the sub-agents are gone the list takes its rows with it.
+    coder.finish(MemberState::Stopped, "stopped");
+    reviewer.finish(MemberState::Stopped, "stopped");
+    roster.reset();
+    cockpit.draw().unwrap();
+    assert_eq!(
+        cockpit.screen.block_h, empty_h,
+        "the block is its old height"
+    );
+}
+
 /// #2540 round 2 item 2 (red first): the clarification modal's real terminal
 /// input path — the tier that caught NOTHING before this round, because
 /// `clarification_modal`'s own unit tests drive `FreeTextInput` with
