@@ -10476,12 +10476,22 @@ fn session_body(
                                     // planner, any revision of the open steps is a plan
                                     // the operator has not approved yet.
                                     let ledger_now = newt_core::StepLedger::snapshot(&step_ledger);
+                                    let submitted_a_plan = turn_tool_events
+                                        .iter()
+                                        .any(|e| e.tool == "update_plan" && e.ok);
                                     let set_plan_this_turn = set_plan_this_turn
                                         || crate::shepherd_run::resubmitted_while_consulting(
                                             conversation_mode_states.stopped_run().is_some(),
-                                            turn_tool_events
-                                                .iter()
-                                                .any(|e| e.tool == "update_plan" && e.ok),
+                                            submitted_a_plan,
+                                            &ledger_now,
+                                        )
+                                        // An amended plan that keeps a step is not
+                                        // "fresh", but while the clamp is on it is
+                                        // still a plan the operator has not approved.
+                                        || crate::shepherd_run::revised_while_awaiting_approval(
+                                            plan_state.is_plan_mode(),
+                                            submitted_a_plan,
+                                            &plan_before,
                                             &ledger_now,
                                         );
                                     let ledger_plan = newt_core::plan_block(&step_ledger);
