@@ -634,6 +634,41 @@ async fn a_pending_checks_read_points_to_watch() {
     assert!(!out.contains("--watch"), "{out}");
 }
 
+/// #3370: `gh pr checks <n> --watch --fail-fast` is the form a model reaches
+/// for. In a live run it was refused ("unsupported gh read argument"), the
+/// session concluded that `--watch` was not supported, polled the plain read
+/// until the round cap, and left its pull request unmerged.
+#[tokio::test(start_paused = true)]
+async fn checks_watch_accepts_fail_fast() {
+    for command in [
+        "gh pr checks 7 --watch --fail-fast",
+        "gh pr checks 7 --fail-fast --watch",
+    ] {
+        let probe = Probe {
+            output: PASSED_CHECKS.into(),
+            ..Default::default()
+        };
+        let out = dispatch(command, &granted(), &probe, &mut Gate::default()).await;
+        assert!(!out.contains("refused"), "{command}: {out}");
+        assert!(out.contains("build\tpass"), "{command}: {out}");
+        assert!(
+            out.contains("Waited 0s"),
+            "{command}: it must have watched: {out}"
+        );
+    }
+    // The watch stops at the first failed check, which is what the flag asks.
+    let failing = check_sequence(&[(PENDING_CHECKS, 8), (FAILED_CHECKS, 1), (PASSED_CHECKS, 0)]);
+    let out = dispatch(
+        "gh pr checks 7 --watch --fail-fast",
+        &granted(),
+        &failing,
+        &mut Gate::default(),
+    )
+    .await;
+    assert!(out.contains("build\tfail"), "{out}");
+    assert!(!out.contains("build\tpass"), "{out}");
+}
+
 const PENDING_CHECKS: &str = "build\tpending\t0\thttps://github.com/o/r/actions/runs/1\n";
 const PASSED_CHECKS: &str = "build\tpass\t2m\thttps://github.com/o/r/actions/runs/1\n";
 const FAILED_CHECKS: &str = "build\tfail\t2m\thttps://github.com/o/r/actions/runs/1\n";
@@ -876,7 +911,7 @@ async fn gh_checks_plain_output_is_byte_for_byte_unchanged_and_flags_stay_refuse
         "gh pr checks 7 --watch=true",
         "gh pr checks 7 --watch --watch",
         "gh pr checks 7 --interval 1",
-        "gh pr checks 7 --fail-fast",
+        "gh pr checks 7 --fail-fast=true",
         "gh pr checks 7 --watch --json name",
         "gh pr view 7 --watch",
         "gh run watch 7",
