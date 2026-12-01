@@ -381,3 +381,47 @@ and never opens during a turn, it is compile-gated to `rich-tui`, and an RAII
 guard leaves the alternate screen on every exit path. Anything else (a
 permission prompt during a turn or an operation, a clarification, a prompt at
 startup) stays an inline modal, so the transcript it asks about stays in view.
+
+## Amendment: a spill excerpt still on the screen unfolds in place
+
+The #2444 amendment sent every inspection of a completed spill to the
+alternate-screen pager, because a committed row was nobody's to repaint. Under
+the rich cockpit that is only half true. The presenter is the sole writer and
+keeps the rows it laid above its block, so it knows what each transcript row
+on the visible screen holds. Those rows it can repaint. Rows the terminal has
+moved into scrollback it cannot, and this amendment does not touch them.
+
+So the cockpit may replace a committed spill excerpt that is wholly on the
+screen with a bounded, scrolling window over the retained body, and put the
+excerpt back. Three rules keep scrollback the canonical log:
+
+- **A window only grows while its first row stays on the screen.** Growing
+  scrolls the rows above it into scrollback, in order, exactly as new output
+  would. Folding moves the block up and leaves blank rows below it; no row is
+  ever repainted over one the terminal has already taken, so no row appears
+  twice (the #3144 failure).
+- **A window is folded before anything pushes it off the top**: new transcript
+  rows, a taller block, an inline modal, a resize, or the session ending.
+  Scrollback therefore only ever receives the committed excerpt and its named
+  recovery command, never a window that looks live (#1263).
+- **Old scrollback rows are still not click targets.** An excerpt that has
+  scrolled away, or has no room to open, is reached through the F4 list or
+  `/spill open`, as before.
+
+F4 unfolds and focuses the newest excerpt on the screen; a second F4 opens the
+full list. While a window has the focus, the arrow and paging keys scroll it,
+Tab and Shift+Tab move to another excerpt on the screen, Space or Enter folds
+it, and Esc returns the keys to the prompt. Any other key returns them and is
+then handled as usual, so typing is never swallowed. This is a read-only
+operator action: it submits nothing and answers no authorization request.
+
+With the existing `[tui] mouse_viewport` opt-in, the cockpit also reports the
+mouse at the prompt: a left press folds or unfolds the excerpt under it and the
+wheel scrolls an open window. It stays opt-in because a terminal that reports
+the mouse no longer selects text or scrolls its own history with it.
+
+This narrows two earlier non-goals rather than removing them:
+`live_spill_viewport.md` ("no attempt to rewrite output that has already been
+committed to terminal scrollback") still holds for scrollback, and its "no
+promise that an ended tool remains interactively scrollable" now reads "only
+while its excerpt is on the screen".

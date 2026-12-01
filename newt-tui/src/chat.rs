@@ -1545,6 +1545,11 @@ pub(crate) trait InputSurface {
         _archive: std::sync::Arc<crate::completed_spill::CompletedSpillArchive>,
     ) {
     }
+    /// The `[tui] mouse_viewport` opt-in, for a terminal owner that answers
+    /// the mouse at the prompt (the cockpit: a press folds or unfolds a spill
+    /// excerpt on the screen). Every other surface ignores it.
+    #[cfg(feature = "live-spill")]
+    fn capture_mouse(&mut self, _on: bool) {}
     /// #1669 cockpit: a turn is starting, and this is the flag it races its
     /// work against. A surface that reads the keyboard WHILE a turn runs
     /// (the cockpit) trips it from Ctrl-C; every other surface leaves the
@@ -2397,6 +2402,8 @@ fn session_body(
         std::sync::Arc::new(crate::completed_spill::CompletedSpillArchive::default());
     #[cfg(feature = "live-spill")]
     surface.set_spill_archive(completed_spills.clone());
+    #[cfg(feature = "live-spill")]
+    surface.capture_mouse(crate::mouse_viewport(&cfg));
     // #1998: the human-only per-session tool-round override used to be a local
     // right here, which is why the escalation #1965 documents was unrecoverable
     // — nothing outside this function could read it. It now lives in

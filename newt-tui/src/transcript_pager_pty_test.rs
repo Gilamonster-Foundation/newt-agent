@@ -24,7 +24,9 @@
 
 use std::time::{Duration, Instant};
 
-use tests_pty::{screen_grid, signal_winch, Pty};
+#[cfg(feature = "live-spill")]
+use tests_pty::screen_grid;
+use tests_pty::{signal_winch, Pty};
 
 use crate::prompt_visibility_test::wait_for_child;
 use crate::transcript_pager::{run_pager, AltScreenGuard, PagerState};

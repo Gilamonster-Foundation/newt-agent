@@ -336,6 +336,12 @@ struct Screen<W: Write = File> {
     /// The last [`TAIL_ROWS`] rows inserted into the transcript, oldest first. A terminal
     /// cannot scroll back down, so this is what [`reveal_bytes`] repaints from.
     tail: VecDeque<Row>,
+    /// Rows that have left the front of `tail`: `tail[i]` is row `tail_base + i` of
+    /// every row this screen has inserted.
+    tail_base: u64,
+    /// Spill excerpts unfolded on the screen; see `presenter_folds.rs`.
+    #[cfg(feature = "live-spill")]
+    open: Vec<folds_on_screen::OpenFold>,
 }
 
 /// Transcript rows kept for [`reveal_bytes`]: more than any screen is tall.
@@ -473,6 +479,8 @@ impl<W: Write> Screen<W> {
     /// then preserve any covered transcript in scrollback. The draft stays in
     /// memory and is painted again only after this window releases input.
     fn reserve_modal_rows(&mut self, requested: u16) -> io::Result<ModalReservation> {
+        #[cfg(feature = "live-spill")]
+        self.make_room(requested.min(self.rows))?;
         self.moved_cursor();
         let plan = plan_modal_reservation(self.top, self.rows, requested);
         self.tty.hold()?;
@@ -523,6 +531,13 @@ impl<W: Write> Screen<W> {
         true
     }
 
+    /// Keep `tail` to its bound, counting the rows that leave it.
+    fn trim_tail(&mut self) {
+        let excess = self.tail.len().saturating_sub(TAIL_ROWS);
+        self.tail.drain(..excess);
+        self.tail_base += excess as u64;
+    }
+
     /// Insert finished rows into the transcript above the block.
     ///
     /// The byte plan is [`render_insert`] (pure, testable); this writes it and
@@ -535,9 +550,11 @@ impl<W: Write> Screen<W> {
         if phys.is_empty() || phys.len() > u16::MAX as usize {
             return Ok(());
         }
+        // An unfolded excerpt these rows would push off the screen is folded first.
+        #[cfg(feature = "live-spill")]
+        self.make_room(phys.len() as u16)?;
         self.tail.extend(rows);
-        let excess = self.tail.len().saturating_sub(TAIL_ROWS);
-        self.tail.drain(..excess);
+        self.trim_tail();
         // A blank status row left at the block's top (see `relayout`) is free space
         // for these rows: they are written over it, and it is no longer the block's.
         let lingering = self.status_lingers;
@@ -592,6 +609,8 @@ impl<W: Write> Screen<W> {
             return Ok(());
         }
         self.status_lingers = false;
+        #[cfg(feature = "live-spill")]
+        self.make_room(new_h.saturating_sub(self.block_h))?;
         let mut buf = Vec::new();
         queue!(buf, MoveTo(0, self.top), Clear(ClearType::FromCursorDown))?;
         if self.top + new_h > self.rows {
@@ -718,12 +737,19 @@ impl<W: Write> Screen<W> {
         }
         self.tty.write_all(&buf)?;
         self.tty.flush()?;
-        self.rebuild_term()
+        self.rebuild_term()?;
+        // The terminal has moved the rows; an unfolded excerpt goes back to its
+        // committed form rather than be scrolled by a model that may be off.
+        #[cfg(feature = "live-spill")]
+        self.fold_all()?;
+        Ok(())
     }
 
     /// Leave the terminal as a plain shell expects it: block erased, cursor
     /// at the block's top-left, wrap and cooked mode restored.
     fn shutdown(&mut self, trailing: &[u8]) -> io::Result<()> {
+        #[cfg(feature = "live-spill")]
+        self.fold_all()?;
         self.moved_cursor();
         let mut buf = Vec::new();
         queue!(buf, MoveTo(0, self.top), Clear(ClearType::FromCursorDown))?;
@@ -1073,6 +1099,9 @@ pub(crate) struct Presenter {
     pending_read: Option<SyncSender<anyhow::Result<ReadOutcome>>>,
     #[cfg(feature = "live-spill")]
     spills: Option<Arc<crate::completed_spill::CompletedSpillArchive>>,
+    /// Mouse reports, on the `[tui] mouse_viewport` opt-in; see [`Self::capture_mouse`].
+    #[cfg(feature = "live-spill")]
+    mouse: Option<crate::mouse::MouseCaptureGuard>,
     queued: VecDeque<String>,
     turn: Option<Turn>,
     /// The `suspended` edge detector for re-asserting raw mode after a modal.
@@ -1252,6 +1281,9 @@ impl Presenter {
             region,
             painted_widths: Vec::new(),
             tail: VecDeque::new(),
+            tail_base: 0,
+            #[cfg(feature = "live-spill")]
+            open: Vec::new(),
         };
         screen.term.clear()?;
         let ephemeral: Arc<dyn newt_core::tty::Ephemeral> = Arc::new(NoOpEphemeral);
@@ -1265,6 +1297,8 @@ impl Presenter {
             pending_read: None,
             #[cfg(feature = "live-spill")]
             spills: None,
+            #[cfg(feature = "live-spill")]
+            mouse: None,
             queued: VecDeque::new(),
             turn: None,
             arbiter,
@@ -1442,6 +1476,8 @@ impl Presenter {
                 self.screen
                     .insert_rows(vec![b"F4 inspect retained output (or /spill open)".to_vec()])?;
             }
+            #[cfg(feature = "live-spill")]
+            SurfaceRequest::CaptureMouse(on) => self.capture_mouse(on)?,
             SurfaceRequest::SetTabs(tabs) => {
                 self.surface.set_tabs(tabs);
                 self.dirty = true;
@@ -1798,6 +1834,11 @@ impl Presenter {
                 if key.kind == KeyEventKind::Press
                     && key.code == crossterm::event::KeyCode::F(4) =>
             {
+                // An excerpt still on the screen unfolds where it sits. The
+                // full list is for the rest, and for a second F4.
+                if self.fold_gesture()? {
+                    return Ok(());
+                }
                 if let Some(archive) = &self.spills {
                     let snapshot = archive.snapshot();
                     let output = self.screen.tty.try_clone()?;
@@ -1813,6 +1854,12 @@ impl Presenter {
                 Ok(())
             }
             Event::Resize(cols, rows) => self.resize_to(cols, rows, None),
+            #[cfg(feature = "live-spill")]
+            Event::Mouse(mouse) => self.fold_mouse(mouse),
+            // Before the ladder: Esc gives an unfolded excerpt's keys back to
+            // the prompt, and only the next one interrupts.
+            #[cfg(feature = "live-spill")]
+            Event::Key(key) if key.kind == KeyEventKind::Press && self.fold_key(&key)? => Ok(()),
             // #2005: the ladder decides, from `assets/esc_ladder.toml`. This
             // arm replaced a hand-written Ctrl-C predicate; it is the SAME
             // interrupt, widened to Esc, not a second mechanism beside it.
@@ -2157,6 +2204,11 @@ impl Presenter {
             // be allowed to believe it is still ours.
             let _ = self.screen.term.clear();
             self.dirty = true;
+            // A panel or a child program turns mouse reporting off as it leaves.
+            #[cfg(feature = "live-spill")]
+            if let (false, Some(mouse)) = (suspended, &self.mouse) {
+                mouse.reassert();
+            }
         }
         self.was_suspended = suspended;
     }
@@ -2361,7 +2413,7 @@ mod tests {
 
     /// A screen over the in-memory writer with a painted block, for driving
     /// `resize` and reading the bytes it wrote.
-    fn screen_with_block(
+    pub(super) fn screen_with_block(
         cols: u16,
         rows: u16,
         top: u16,
@@ -2442,6 +2494,9 @@ mod tests {
             region,
             painted_widths: widths.to_vec(),
             tail: VecDeque::new(),
+            tail_base: 0,
+            #[cfg(feature = "live-spill")]
+            open: Vec::new(),
         }
     }
 
@@ -3385,10 +3440,10 @@ mod tests {
     /// (a `Vec<u8>` keeps only the concatenation and cannot tell one write
     /// from a thousand), and each `flush` as a marker.
     #[derive(Clone, Default)]
-    struct Boundaries(Arc<std::sync::Mutex<Vec<Option<Vec<u8>>>>>);
+    pub(super) struct Boundaries(Arc<std::sync::Mutex<Vec<Option<Vec<u8>>>>>);
 
     impl Boundaries {
-        fn text(&self) -> String {
+        pub(super) fn text(&self) -> String {
             let bytes: Vec<u8> = self
                 .0
                 .lock()
@@ -3650,6 +3705,10 @@ pub(crate) use terminal_acceptance::{
     cockpit_panel_reopen_case, cockpit_resize_anchor_case, panel_live_resize_case,
     panel_resize_case,
 };
+
+#[cfg(feature = "live-spill")]
+#[path = "presenter_folds.rs"]
+mod folds_on_screen;
 
 #[cfg(test)]
 #[path = "presenter_migration_acceptance.rs"]
