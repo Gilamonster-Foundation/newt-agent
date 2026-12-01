@@ -10485,13 +10485,11 @@ fn session_body(
                                             submitted_a_plan,
                                             &ledger_now,
                                         )
-                                        // An amended plan that keeps a step is not
-                                        // "fresh", but while the clamp is on it is
-                                        // still a plan the operator has not approved.
-                                        || crate::shepherd_run::revised_while_awaiting_approval(
+                                        // A plan the operator has not answered
+                                        // keeps its question, changed or not.
+                                        || crate::shepherd_run::pending_plan_awaits_answer(
                                             plan_state.is_plan_mode(),
-                                            submitted_a_plan,
-                                            &plan_before,
+                                            conversation_mode_states.stopped_run().is_some(),
                                             &ledger_now,
                                         );
                                     let ledger_plan = newt_core::plan_block(&step_ledger);
@@ -10507,6 +10505,14 @@ fn session_body(
                                     // was presented, the ledger's own block is
                                     // shown once here.
                                     if approval_due && !presented_draft {
+                                        // A planner may say it re-submitted when
+                                        // it did not: say what is being asked about.
+                                        if plan_before == ledger_now {
+                                            print!("{}", newt_core::agentic::REPLY_MARKER);
+                                            println!(
+                                                "the plan was not re-submitted this turn; it is unchanged."
+                                            );
+                                        }
                                         if let Some(block) = ledger_plan.as_deref() {
                                             print!("{}", newt_core::agentic::REPLY_MARKER);
                                             println!("{block}");
