@@ -128,6 +128,14 @@ fn arguments(argv: &[String]) -> Result<(Vec<String>, Option<String>, bool), &'s
                 i += 1;
                 continue;
             }
+            // gh's own companion to `--watch`. The harness watch already
+            // returns at the first failed check, so the flag is accepted and
+            // dropped: refusing it made a model conclude that watching
+            // itself was unsupported.
+            ("checks", "--fail-fast") if inline.is_none() => {
+                i += 1;
+                continue;
+            }
             ("status", "--conflict-status" | "-c") if kind == "pr" => "--conflict-status",
             _ if !word.starts_with('-')
                 && inline.is_none()
