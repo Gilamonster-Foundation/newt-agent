@@ -517,14 +517,19 @@ tokio::task_local! {
     pub(in crate::agentic) static PUSH_FIXTURE: PushFixture;
 }
 
-/// The pre-push hook's time limit: the build budget, never less. An explicit
-/// `timeout_secs` on the push is capped at `RunCommandBudget::MAX_SECS`
-/// (300 s), so a model that asked for the longest time it was offered got a
-/// SHORTER hook than one that asked for nothing, and the push was refused
-/// every time the hook needed longer. A hang guard still applies to ordinary
-/// builds; a push is not shortened by it.
+/// The pre-push hook's time limit. An explicit per-call hang guard is kept:
+/// `timeout_secs: 1` ends a hook that hangs after one second (the real-tier
+/// contract, `native_git_broker_pipeline/pre_push.rs`). The one exception is a
+/// request at the cap. `timeout_secs` cannot exceed
+/// `RunCommandBudget::MAX_SECS`, so a model that asks for the longest time it
+/// is offered is asking for time, not for a guard, and used to get a SHORTER
+/// hook than one that asked for nothing. That request gets the build budget.
 fn pre_push_wall(command_wall: std::time::Duration) -> std::time::Duration {
-    command_wall.max(super::shell::LIFECYCLE_BUILD_TIMEOUT)
+    if command_wall >= std::time::Duration::from_secs(crate::RunCommandBudget::MAX_SECS) {
+        command_wall.max(super::shell::LIFECYCLE_BUILD_TIMEOUT)
+    } else {
+        command_wall
+    }
 }
 
 async fn run_pre_push(
@@ -2885,13 +2890,12 @@ mod tests {
 /// broker's own request) and every F6 sink against the actual processes.
 #[cfg(all(test, unix))]
 mod governed_push_tests {
-    /// #3370: an explicit `timeout_secs` on a governed push must not shorten
-    /// the pre-push hook. In a live run the model passed the largest value
-    /// the tool offers (300); three pushes in a row were refused with
-    /// "configured command deadline expired" and the branch never reached the
-    /// remote, while the same push with no `timeout_secs` had succeeded.
+    /// #3370: asking for the longest time the tool offers must not shorten
+    /// the pre-push hook. In a live run the model passed 300; three pushes in
+    /// a row were refused with "configured command deadline expired", while
+    /// the same push with no `timeout_secs` had succeeded.
     #[test]
-    fn an_explicit_timeout_does_not_shorten_the_pre_push_hook() {
+    fn a_request_at_the_cap_gets_the_build_budget() {
         use crate::agentic::tools::shell::{build_wall, LIFECYCLE_BUILD_TIMEOUT};
         let budget = crate::RunCommandBudget::default();
         let asked_for_the_most = build_wall(Some(crate::RunCommandBudget::MAX_SECS), budget);
@@ -2907,6 +2911,22 @@ mod governed_push_tests {
             super::pre_push_wall(build_wall(None, budget)),
             LIFECYCLE_BUILD_TIMEOUT
         );
+    }
+
+    /// The first version of that fix gave every push the build budget, and
+    /// the real-tier contract "an explicit per-call hang guard still owns the
+    /// broker and hook descendants" went red on main: a hook that slept 30 s
+    /// under `timeout_secs: 1` was no longer ended. A guard below the cap is
+    /// kept exactly.
+    #[test]
+    fn an_explicit_hang_guard_below_the_cap_is_kept() {
+        use crate::agentic::tools::shell::build_wall;
+        let budget = crate::RunCommandBudget::default();
+        for secs in [1, 30, crate::RunCommandBudget::MAX_SECS - 1] {
+            let guard = build_wall(Some(secs), budget);
+            assert_eq!(guard, std::time::Duration::from_secs(secs));
+            assert_eq!(super::pre_push_wall(guard), guard, "{secs} s");
+        }
     }
 
     use super::super::git_words::{needs_pr_create_broker, needs_push_broker};
