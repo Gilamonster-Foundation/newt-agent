@@ -96,7 +96,7 @@ fn check_plan(steps: &[(newt_core::StepStatus, Option<&str>)]) -> newt_core::Pla
 fn check_notice_all_checked_keeps_the_existing_text() {
     use newt_core::StepStatus::{Active, Todo};
     let plan = check_plan(&[(Active, Some("cargo check")), (Todo, Some("cargo test"))]);
-    let (notice, guidance) = plan_check_notices(&plan, None);
+    let (notice, guidance) = plan_check_notices(&plan, None, None, false);
     assert_eq!(notice, [
         "If members carry out this plan, the harness runs these acceptance commands, on the build lane and without network:",
         "  step-1: \"cargo check\"",
@@ -109,7 +109,7 @@ fn check_notice_all_checked_keeps_the_existing_text() {
 fn check_notice_some_unchecked_names_them_to_operator_and_planner() {
     use newt_core::StepStatus::{Active, Todo};
     let plan = check_plan(&[(Active, Some("cargo check")), (Todo, None)]);
-    let (notice, guidance) = plan_check_notices(&plan, None);
+    let (notice, guidance) = plan_check_notices(&plan, None, None, false);
     assert_eq!(notice[1], "  step-1: \"cargo check\"");
     assert_eq!(
         notice.last().unwrap(),
@@ -124,7 +124,7 @@ fn check_notice_some_unchecked_names_them_to_operator_and_planner() {
 fn check_notice_none_checked_still_warns() {
     use newt_core::StepStatus::{Active, Todo};
     let plan = check_plan(&[(Active, None), (Todo, None)]);
-    let (notice, guidance) = plan_check_notices(&plan, None);
+    let (notice, guidance) = plan_check_notices(&plan, None, None, false);
     assert_eq!(
         notice,
         ["No acceptance command for step-1, step-2; only the reviewer will check these steps."]
@@ -138,12 +138,12 @@ fn check_notice_none_checked_still_warns() {
 fn check_notice_default_check_covers_missing_commands() {
     use newt_core::StepStatus::{Active, Todo};
     let plan = check_plan(&[(Active, Some("cargo check")), (Todo, None)]);
-    let (notice, guidance) = plan_check_notices(&plan, Some("cargo test"));
+    let (notice, guidance) = plan_check_notices(&plan, Some("cargo test"), None, false);
     assert_eq!(notice.len(), 2, "only the existing explicit command notice");
     assert_eq!(guidance, None);
     let plan = check_plan(&[(Active, None), (Todo, None)]);
     assert_eq!(
-        plan_check_notices(&plan, Some("cargo test")),
+        plan_check_notices(&plan, Some("cargo test"), None, false),
         (vec![], None)
     );
 }
@@ -152,7 +152,7 @@ fn check_notice_default_check_covers_missing_commands() {
 fn check_notice_labels_match_plan_numbers_even_after_done_steps() {
     use newt_core::StepStatus::{Active, Done, Todo};
     let plan = check_plan(&[(Done, None), (Active, Some("cargo check")), (Todo, None)]);
-    let (notice, guidance) = plan_check_notices(&plan, None);
+    let (notice, guidance) = plan_check_notices(&plan, None, None, false);
     assert_eq!(notice[1], "  step-2: \"cargo check\"");
     assert_eq!(
         notice.last().unwrap(),
@@ -162,10 +162,69 @@ fn check_notice_labels_match_plan_numbers_even_after_done_steps() {
         .unwrap()
         .contains("Steps step-3 have no verify command"));
     assert_eq!(
-        plan_check_notices(&check_plan(&[(Done, None)]), None),
+        plan_check_notices(&check_plan(&[(Done, None)]), None, None, false),
         (vec![], None)
     );
-    assert_eq!(plan_check_notices(&check_plan(&[]), None), (vec![], None));
+    assert_eq!(
+        plan_check_notices(&check_plan(&[]), None, None, false),
+        (vec![], None)
+    );
+}
+
+#[test]
+fn check_notice_build_approval_matches_the_grant_source() {
+    use newt_core::StepStatus::{Active, Done, Todo};
+    let roles = newt_core::agentic::shepherd::Roles::bundled();
+    let build_notice =
+        newt_core::agentic::shepherd::build_grant::approval_notice(&roles.coder, true, true)
+            .unwrap();
+    for (steps, default_check, has_approved_command) in [
+        (
+            vec![(Active, Some("cargo check")), (Todo, None)],
+            None,
+            true,
+        ),
+        (
+            vec![(Done, Some("cargo test")), (Active, Some("cargo check"))],
+            None,
+            true,
+        ),
+        (
+            vec![(Active, Some("cargo check")), (Todo, None)],
+            Some("cargo test"),
+            true,
+        ),
+        (vec![(Active, None), (Todo, None)], None, false),
+        (
+            vec![(Done, Some("cargo check")), (Active, None)],
+            None,
+            false,
+        ),
+        (vec![(Active, None)], Some("cargo check"), false),
+        (vec![(Active, Some("  "))], None, false),
+        (vec![], None, false),
+    ] {
+        let plan = check_plan(&steps);
+        let original = plan_check_notices(&plan, default_check, None, false);
+        for human in [true, false] {
+            for (coder, allows_build) in [
+                (Some(&roles.coder), true),
+                (Some(&roles.reviewer), false),
+                (None, false),
+            ] {
+                let (notice, guidance) = plan_check_notices(&plan, default_check, coder, human);
+                let mut expected = original.0.clone();
+                if has_approved_command && human && allows_build {
+                    expected.push(build_notice.to_owned());
+                }
+                assert_eq!(
+                    notice, expected,
+                    "{steps:?} default={default_check:?} human={human}"
+                );
+                assert_eq!(guidance, original.1, "planner guidance must not change");
+            }
+        }
+    }
 }
 
 /// `on`: a yes hands the steps to members. The planner's clamp is KEPT and

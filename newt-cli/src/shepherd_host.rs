@@ -26,6 +26,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use content_addressable::ContentAddressable as _;
 use newt_core::agentic::roster::{Member, Roster};
 use newt_core::agentic::shepherd::{
     Change, CheckRun, MemberEnd, MemberHost, MemberProgress, Seat, MEMBER_ACTIVITY_PREFIX,
@@ -127,6 +128,10 @@ impl WorktreeHost {
             format!("{}\n\n{}", seat.profile.prompt.trim(), seat.brief),
         )?;
         std::fs::write(&files.caveats, serde_json::to_vec(seat.caveats)?)?;
+        if let Some(grant) = seat.build_grant {
+            std::fs::write(&files.build_grant, grant.canonical_form()?)?;
+            member.record(&format!("Build approval: {}", grant.content_id()?));
+        }
 
         // What the session is running right now: `/backends` and `/model`
         // publish their choice through these two variables.
@@ -152,6 +157,7 @@ impl WorktreeHost {
                 &files,
                 &launch,
                 seat.profile.tools.as_deref(),
+                seat.build_grant.is_some(),
             ))
             // The lifeline: held open and never written (`MemberProcess::release`).
             .stdin(Stdio::piped())
@@ -379,6 +385,8 @@ pub async fn run_plan_shepherded(
     for problem in problems {
         eprintln!("shepherd role {problem}");
     }
+    let build_notice =
+        newt_core::agentic::shepherd::build_grant::approval_notice(&roles.coder, true, true);
     let mut runner = ShepherdRunner::new(
         std::sync::Arc::new(host),
         roles,
@@ -401,6 +409,9 @@ pub async fn run_plan_shepherded(
         println!("acceptance commands this run executes, on the build lane and without network:");
         for (step, command) in &checks {
             println!("  {step}: {command:?}");
+        }
+        if let Some(notice) = build_notice {
+            println!("{notice}");
         }
         runner = runner.with_approved_checks(checks);
     }
@@ -429,12 +440,13 @@ pub async fn run_plan_shepherded(
     Ok(run)
 }
 
-/// The three files one member run exchanges with its host. They live in the
+/// The files one member run exchanges with its host. They live in the
 /// repository's self-ignored scratch, outside every worktree, so they never
 /// appear in a step's diff. Removed when the run is over.
 struct MemberFiles {
     brief: PathBuf,
     caveats: PathBuf,
+    build_grant: PathBuf,
     trace: PathBuf,
 }
 
@@ -446,6 +458,7 @@ impl MemberFiles {
         Ok(Self {
             brief: dir.join(format!("{stem}.brief.md")),
             caveats: dir.join(format!("{stem}.caveats.json")),
+            build_grant: dir.join(format!("{stem}.build.cbor")),
             trace: dir.join(format!("{stem}.trace.jsonl")),
         })
     }
@@ -453,7 +466,7 @@ impl MemberFiles {
 
 impl Drop for MemberFiles {
     fn drop(&mut self) {
-        for path in [&self.brief, &self.caveats, &self.trace] {
+        for path in [&self.brief, &self.caveats, &self.build_grant, &self.trace] {
             let _ = std::fs::remove_file(path);
         }
     }
@@ -493,6 +506,7 @@ fn member_argv(
     files: &MemberFiles,
     launch: &Launch,
     tools: Option<&[String]>,
+    build_grant: bool,
 ) -> Vec<OsString> {
     let mut argv: Vec<OsString> = Vec::new();
     if let Some(config) = config {
@@ -519,6 +533,9 @@ fn member_argv(
         (&files.trace).into(),
     ]);
     // The role's tool list (#3384), when its file has one.
+    if build_grant {
+        argv.extend(["--member-build-grant".into(), (&files.build_grant).into()]);
+    }
     if let Some(tools) = tools {
         argv.extend(["--member-tools".into(), tools.join(",").into()]);
     }
@@ -770,6 +787,7 @@ mod tests {
         MemberFiles {
             brief: "/s/b.md".into(),
             caveats: "/s/c.json".into(),
+            build_grant: "/s/build.cbor".into(),
             trace: "/s/t.jsonl".into(),
         }
     }
@@ -792,6 +810,7 @@ mod tests {
             &files,
             launch,
             None,
+            false,
         );
         // The paths are fixtures; nothing was created, so nothing is removed.
         std::mem::forget(files);
@@ -810,6 +829,27 @@ mod tests {
         assert!(!argv.iter().any(|a| a == "--unsafe-host-exec"));
         let cwd = argv.iter().position(|a| a == "--cwd").unwrap();
         assert_eq!(argv[cwd + 1], "/wt");
+        assert!(!argv.iter().any(|a| a == "--member-build-grant"));
+    }
+
+    #[test]
+    fn member_build_grant_travels_beside_caveats_only_when_present() {
+        let files = files();
+        let argv = member_argv(
+            None,
+            Path::new("/wt"),
+            &files,
+            &Launch::default(),
+            None,
+            true,
+        );
+        std::mem::forget(files);
+        let at = argv
+            .iter()
+            .position(|arg| arg == "--member-build-grant")
+            .unwrap();
+        assert_eq!(argv[at + 1], OsString::from("/s/build.cbor"));
+        assert!(argv.iter().any(|arg| arg == "--member-caveats"));
     }
 
     /// #3384: a role's tool list rides to the member as `--member-tools`; a
@@ -822,7 +862,7 @@ mod tests {
         };
         let argv = |tools: Option<&[String]>| -> Vec<String> {
             let files = files();
-            let argv = member_argv(None, Path::new("/wt"), &files, &launch, tools);
+            let argv = member_argv(None, Path::new("/wt"), &files, &launch, tools, false);
             std::mem::forget(files);
             argv.into_iter()
                 .map(|a| a.to_string_lossy().into_owned())

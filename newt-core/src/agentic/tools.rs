@@ -1395,7 +1395,7 @@ fn build_authorized(
             reads.remove(&root);
         }
     }
-    baseline.leq(caveats) || gate.as_deref_mut().is_some_and(|gate| {
+    baseline.leq(caveats) || super::shepherd::build_grant::permits(root, &baseline) || gate.as_deref_mut().is_some_and(|gate| {
         let permission = lifecycle_build_request(&root.to_string_lossy(), display, build, escalation_note);
         matches!(gate.ask_with_caveats(build, &[permission]), PermissionDecision::Allow(allowed) if build.leq(&allowed))
     })
@@ -1554,7 +1554,10 @@ async fn run_confined_build_lane(
         escalation_note,
     ) {
         return (
-            "capability denied: lifecycle action=build requires explicit confined build authority; no command ran".into(),
+            super::shepherd::build_grant::refusal(
+                &root,
+                "capability denied: lifecycle action=build requires explicit confined build authority; no command ran",
+            ),
             crate::ExecOutcome::Denied,
         );
     }
@@ -4146,35 +4149,37 @@ async fn execute_authorized_tool(
     // L3 boundary (the confined shell below, the fs fence) STAYS. It is a switch
     // DISTINCT from `--disable-ocap` (§7-F5): the routing escape never disables
     // confinement.
-    let routed: Option<(&'static str, serde_json::Value)> =
-        if name == "run_command" && !routing_disabled() {
-            let command = args.get("command").and_then(|v| v.as_str()).unwrap_or("");
-            let decision = super::routing::RouteTable::builtin().classify_call(
-                args,
-                std::path::Path::new(workspace),
-                &caveats.fs_read,
-            );
-            let decision = build_shell::route_for_ocap(decision, ocap_disabled());
-            let decision = match decision {
-                super::routing::RouteDecision::Route { tool: "find", .. }
-                    if smart_harness.is_some() =>
-                {
-                    super::routing::RouteDecision::Exec
-                }
-                decision => decision,
-            };
-            // §4.4: log every silent rewrite (the original command + the
-            // governed built-in it routed to). `None` ⇒ nothing was rewritten.
-            if let Some(line) = super::routing::audit_line(command, &decision) {
-                tracing::debug!(target: "newt::routing", "{line}");
+    let routed: Option<(&'static str, serde_json::Value)> = if name == "run_command"
+        && !routing_disabled()
+        && !super::shepherd::build_grant::active()
+    {
+        let command = args.get("command").and_then(|v| v.as_str()).unwrap_or("");
+        let decision = super::routing::RouteTable::builtin().classify_call(
+            args,
+            std::path::Path::new(workspace),
+            &caveats.fs_read,
+        );
+        let decision = build_shell::route_for_ocap(decision, ocap_disabled());
+        let decision = match decision {
+            super::routing::RouteDecision::Route { tool: "find", .. }
+                if smart_harness.is_some() =>
+            {
+                super::routing::RouteDecision::Exec
             }
-            match decision {
-                super::routing::RouteDecision::Route { tool, args } => Some((tool, args)),
-                super::routing::RouteDecision::Exec => None,
-            }
-        } else {
-            None
+            decision => decision,
         };
+        // §4.4: log every silent rewrite (the original command + the
+        // governed built-in it routed to). `None` ⇒ nothing was rewritten.
+        if let Some(line) = super::routing::audit_line(command, &decision) {
+            tracing::debug!(target: "newt::routing", "{line}");
+        }
+        match decision {
+            super::routing::RouteDecision::Route { tool, args } => Some((tool, args)),
+            super::routing::RouteDecision::Exec => None,
+        }
+    } else {
+        None
+    };
     // #2551 round 2: record the decision dispatch is ABOUT to act on —
     // never re-derived later (`is_progress_verification`'s should-fix).
     if let (Some(slot), Some((tool, routed_args))) = (routed_to_slot, &routed) {
@@ -5042,7 +5047,9 @@ async fn execute_authorized_tool(
                 }
             }
             #[cfg(feature = "confine")]
-            if let Some(program) = build_shell::confined_build_program(cmd, ocap_disabled()) {
+            if let Some(program) = build_shell::confined_build_program(cmd, ocap_disabled()).or_else(|| {
+                super::shepherd::build_grant::active().then(|| build_check_argv(cmd).0.to_string())
+            }) {
                 // #2636 (round1 finding 3): a build denial is NEVER eligible
                 // for #2628 replay. `build_shell::execute` enforces the
                 // calibrated build fence and explicitly forbids re-running

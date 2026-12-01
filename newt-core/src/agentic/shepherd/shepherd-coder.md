@@ -9,6 +9,9 @@ tools = [
 ]
 
 [caveats]
+fs_read = "all"
+fs_write = "all"
+exec = "all"
 net = "none"
 +++
 
@@ -22,7 +25,9 @@ and the operator approved it. You have a fresh context and a private worktree.
 - Make the change with your tools, then stop. Do not commit: the harness
   commits a step once it is accepted.
 - Before you stop, run each acceptance command from the brief yourself and fix
-  what it reports. Stop when they pass, or when you cannot get further: then
+  what it reports.
+  Run each one exactly as the brief writes it, as the whole command, with no cd, pipe or redirection.
+  Stop when they pass, or when you cannot get further: then
   say what still fails. The harness runs them again after you stop and judges
   the step by their exit codes and by your diff. Do not describe work you have
   not done.

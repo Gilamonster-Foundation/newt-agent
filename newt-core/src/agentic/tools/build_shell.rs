@@ -204,8 +204,10 @@ pub(super) async fn execute(
     }
     if !super::build_authorized(&root, source, build, caveats, gate, None) {
         return (
-            "capability denied: command requires explicit confined build authority; no command ran"
-                .into(),
+            crate::agentic::shepherd::build_grant::refusal(
+                &root,
+                "capability denied: command requires explicit confined build authority; no command ran",
+            ),
             ExecOutcome::Denied,
         );
     }
