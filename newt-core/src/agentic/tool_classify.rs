@@ -12,7 +12,7 @@ use super::*;
 /// Whether a tool name is one that only reads the workspace — navigator
 /// tools plus the read-only tool verbs. Shared by [`is_read_only_call`] and
 /// the CLI's drift-forbidden second copy.
-pub(super) fn is_read_only_tool(name: &str) -> bool {
+pub fn is_read_only_tool(name: &str) -> bool {
     crate::navigator::NAV_TOOL_NAMES.contains(&name)
         || matches!(
             name,
@@ -32,7 +32,7 @@ pub(super) fn is_read_only_tool(name: &str) -> bool {
 
 /// Whether a call only reads the workspace: a read-only tool, a `git` call
 /// whose scoped op is a read, or a `run_command` of a read-only shell probe.
-pub(super) fn is_read_only_call(name: &str, args: &serde_json::Value) -> bool {
+pub fn is_read_only_call(name: &str, args: &serde_json::Value) -> bool {
     is_read_only_tool(name)
         || (name == "git"
             && args
@@ -55,7 +55,7 @@ pub(super) fn is_read_only_call(name: &str, args: &serde_json::Value) -> bool {
 /// second copy of this literal set in the CLI is exactly the drift the reuse
 /// discipline forbids: adding a write tool here would silently stop being
 /// counted there.
-pub(super) fn is_workspace_write_call(name: &str) -> bool {
+pub fn is_workspace_write_call(name: &str) -> bool {
     matches!(name, "write_file" | "edit_file")
 }
 

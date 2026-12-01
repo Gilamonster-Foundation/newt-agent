@@ -43,7 +43,7 @@ pub use observed_report::split_report as split_observed_report;
 pub use observed_report::transcript_reply as reply_for_transcript;
 mod selected_target;
 mod semantic_pins;
-mod tool_classify;
+pub mod tool_classify;
 pub use claim_check::{
     files_changed_between, is_workspace_repo_root, locate_workspace_repo, nested_current_paths,
     nested_files_changed_between, snapshot_nested_repos, snapshot_workspace,
@@ -314,6 +314,10 @@ pub use self_verify::{
     enabled as self_verify_enabled, outcomes_enabled as verify_outcomes_requested,
     verification_gate_present, verification_receipt,
 };
+// Re-exported tool classification so `newt-agent` / `newt-cli` can classify a
+// ToolEvent's effect (headless contract walk, cap-exit) without reaching into
+// the private `tool_classify` module. Pure re-export of the externally reached
+// helpers; `is_progress_verification` / `is_workspace_inert_tool` stay pub(super).
 pub use semantic::{
     chunk_source, code_search_tool_definition, cosine, format_index_status, format_search_hits,
     format_search_model, format_search_preview, format_search_rejects, gather_code_files,
@@ -323,6 +327,7 @@ pub use semantic::{
     IndexStatus, RankedHit, RejectReason, RetrievalResult, RetrievalSteer, SemanticIndex,
     SessionSemanticIndex,
 };
+pub use tool_classify::{is_read_only_call, is_read_only_tool, is_workspace_write_call};
 
 /// Align GFM table pipes in Markdown **source** (Step 25.5, #568) — plain text,
 /// no ANSI. The headless **wyvern** tier keeps Markdown as source (no rendering),
