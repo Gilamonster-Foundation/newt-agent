@@ -18,8 +18,11 @@ class PtyTierWiring(unittest.TestCase):
         for run in runs:
             self.assertIn("live-spill", run)
 
-    def test_fold_list_changes_trigger_the_tier(self):
-        self.assertIn('"newt-tui/src/fold_list.rs"', self.text.split("schedule:")[0])
+    def test_fold_window_changes_trigger_the_tier(self):
+        # The full-screen spill list (newt-tui/src/fold_list.rs) is gone. The
+        # in-place fold window lives in newt-tui/src/cockpit/ (folds.rs and
+        # presenter_folds.rs), so that directory must stay a trigger path.
+        self.assertIn('"newt-tui/src/cockpit/**"', self.text.split("schedule:")[0])
 
 
 if __name__ == "__main__":
