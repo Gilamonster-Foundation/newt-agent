@@ -160,6 +160,63 @@ fn deps<'a>(
 }
 
 #[tokio::test(start_paused = true)]
+async fn publication_steps_are_left_for_the_main_session() {
+    let roster = roster();
+    let ledger = ledger(&[
+        ("Read the module", StepStatus::Done),
+        ("Extract a.rs", StepStatus::Active),
+        ("Extract b.rs", StepStatus::Todo),
+        ("Add regression coverage", StepStatus::Todo),
+        ("Update documentation", StepStatus::Todo),
+        ("Commit on the worktree branch", StepStatus::Todo),
+        ("Push branch, open PR against base", StepStatus::Todo),
+        ("Read PR checks, merge when green", StepStatus::Todo),
+    ]);
+    let mut before = ledger.snapshot();
+    for (step, verify) in before.steps.iter_mut().skip(5).zip([
+        "git log --oneline -1",
+        "gh pr list",
+        "gh pr checks 42",
+    ]) {
+        step.verify = Some(verify.to_string());
+    }
+    ledger.restore(&before);
+    let cancel = AtomicBool::new(false);
+    let host = new_host(None);
+    let end = drive(
+        on_host(&host, true, &roster, &ledger, &cancel),
+        &Caveats::top(),
+        &mut |_| {},
+    )
+    .await;
+
+    let after = ledger.snapshot();
+    assert_eq!(
+        after.steps[6].status,
+        StepStatus::Todo,
+        "Push branch, open PR was handed to a coder instead of staying open"
+    );
+    assert_eq!(host.opened.lock().unwrap().len(), 4);
+    assert!(after.steps[..5]
+        .iter()
+        .all(|s| s.status == StepStatus::Done));
+    assert_eq!(after.steps[5].status, StepStatus::Active);
+    assert_eq!(after.steps[7].status, StepStatus::Todo);
+    assert!(after.steps[5..].iter().all(|s| s.result.is_none()));
+    assert!(end.consult.is_none());
+    let text = end
+        .then
+        .expect("the main session receives its remaining steps");
+    for (index, step) in before.steps.iter().enumerate().skip(5) {
+        assert!(
+            text.contains(&format!("{}. {}", index + 1, step.description)),
+            "{text}"
+        );
+    }
+    assert!(text.contains("/ws/.scratch/worktrees/task1"), "{text}");
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_run_completes_the_ledger_and_hands_the_planner_one_bounded_turn() {
     let roster = roster();
     let ledger = ledger(&[
