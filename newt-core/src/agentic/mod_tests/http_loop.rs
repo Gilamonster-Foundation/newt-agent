@@ -456,3 +456,6 @@ mod output_limit_recovery;
 
 #[path = "output_budget_planning.rs"]
 mod output_budget_planning;
+
+#[path = "http_degenerate_reply.rs"]
+mod degenerate_reply;

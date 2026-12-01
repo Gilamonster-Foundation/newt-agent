@@ -602,3 +602,39 @@ async fn openai_empty_content_yields_diagnostic_message() {
         "got: {reply}"
     );
 }
+
+/// #3370: an exact no-response phrase is not an answer to an operator request.
+#[tokio::test]
+async fn degenerate_reply_retries_instead_of_ending_as_normal_answer() {
+    let _settings = default_loop_settings();
+    let server = MockServer::start().await;
+    let calls = AtomicUsize::new(0);
+    Mock::given(method("POST"))
+        .respond_with(move |_: &Request| {
+            let text = if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                "No response requested."
+            } else {
+                "The answer is 42."
+            };
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "message": {"role": "assistant", "content": text},
+                "prompt_eval_count": 10, "eval_count": 5,
+            }))
+        })
+        .mount(&server)
+        .await;
+    let messages = msgs();
+    let caveats = Caveats::top();
+    let (reply, _, _, _) = chat_complete(ctx(&server.uri(), &messages, &caveats), &mut NoMcp)
+        .await
+        .unwrap();
+    assert_eq!(
+        crate::agentic::model_explanation(&reply),
+        "The answer is 42."
+    );
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(!body_json(&requests[1])
+        .to_string()
+        .contains("No response requested."));
+}

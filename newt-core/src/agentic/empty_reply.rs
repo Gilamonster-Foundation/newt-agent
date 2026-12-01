@@ -1,3 +1,22 @@
+/// Shared per-turn budget for hidden-only output and exact non-answers.
+pub(super) const SUSPICIOUS_EMPTY_RETRY_CAP: u32 = 2;
+pub(super) const NO_USABLE_ANSWER: &str =
+    "(model returned no usable answer — try rephrasing, or check the model with `newt doctor`)";
+
+/// Rejected output is deliberately absent from history; only the nudge is sent.
+pub(super) fn retry_empty_reply(
+    messages: &mut Vec<serde_json::Value>,
+    retries: &mut u32,
+    nudge: &str,
+) -> bool {
+    if *retries >= SUSPICIOUS_EMPTY_RETRY_CAP {
+        return false;
+    }
+    messages.push(serde_json::json!({"role": "user", "content": nudge}));
+    *retries += 1;
+    true
+}
+
 pub(super) fn ollama_non_content_fields(json: &serde_json::Value) -> Vec<&'static str> {
     let message = &json["message"];
     ["reasoning", "reasoning_content", "thinking"]

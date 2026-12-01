@@ -2486,6 +2486,41 @@ pub async fn chat_complete_with_prompt_and_artifacts(
         }
 
         if !has_tools {
+            if let Some(nudge) = nudge_classifier
+                .empty_reply_nudge(&probe_content)
+                .filter(|_| {
+                    !task.trim().is_empty()
+                        || mem_messages
+                            .iter()
+                            .any(|message| message.role == crate::Role::User)
+                })
+            {
+                if workflow_runtime.has_next_round(
+                    round,
+                    current_tool_round_limit,
+                    workflow_grace_rounds,
+                ) && retry_empty_reply(&mut messages, &mut suspicious_empty_retries, nudge)
+                {
+                    continue;
+                }
+                if let Some(slot) = &mut end_reason {
+                    **slot = Some(crate::TurnEndReason::Empty);
+                }
+                observability::observe_harness_reply(&mut solve_obs);
+                let out = finalize_final_text(
+                    FinalReply::harness(NO_USABLE_ANSWER.to_owned()),
+                    workspace,
+                    &caveats.fs_read,
+                    &capability_evidence,
+                    disclosure,
+                    &turn_claims,
+                    &verification,
+                );
+                if let Some(harness) = smart_harness {
+                    harness.outcome(crate::TurnEndReason::Empty, &out)?;
+                }
+                return Ok((out, false, accumulated_usage, hallucination_count));
+            }
             if let Some(mut nudge) = capability_evidence.correction(
                 &probe_content,
                 &tools,
@@ -2858,12 +2893,9 @@ pub async fn chat_complete_with_prompt_and_artifacts(
                             hook(RoundObservation::ThinkingOnly);
                         }
                     }
-                    messages.push(serde_json::json!({
-                        "role": "user",
-                        "content": suspicious_empty_retry_nudge(suspicious_empty_retries, &json)
-                    }));
+                    let nudge = suspicious_empty_retry_nudge(suspicious_empty_retries, &json);
+                    retry_empty_reply(&mut messages, &mut suspicious_empty_retries, &nudge);
                     accumulated_usage = merged;
-                    suspicious_empty_retries += 1;
                     continue 'round_loop;
                 }
 
@@ -5041,11 +5073,6 @@ fn is_read_only_shell_probe(command: &str) -> bool {
 /// Max "you ended while a plan still has open steps" nudges per turn. This is
 /// state-driven from the plan ledger, not prose-matched.
 const PENDING_PLAN_NUDGE_CAP: usize = 1;
-/// Max "generated hidden thinking but no visible content/tool call" retries per
-/// turn. The first retry is generic; the second is explicit that hidden
-/// thinking is not an action. Bounded so a broken backend still exits with the
-/// diagnostic.
-const SUSPICIOUS_EMPTY_RETRY_CAP: u32 = 2;
 /// Max "you claimed file context changed under you without verifying" nudges
 /// per turn. Kept separate from narration nudges: this is a blocker-specific
 /// ground-truth check, not generic intent-to-act recovery.
@@ -6733,6 +6760,7 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
     let mut pending_rerun: Option<tools::PendingRerun> = None;
     let mut capability_evidence = capability_check::Evidence::default();
     let mut probe_correction_used = false;
+    let mut suspicious_empty_retries = 0;
     let nudge_classifier = crate::NudgeClassifier::load_default();
     // #1152/#1162: same intent gate as the primary loop — see the comment there.
     let action_turn = action_nudges && crate::classifiers::user_turn_invites_action(active_task);
@@ -7829,6 +7857,38 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
         }
 
         if !has_tools {
+            if let Some(nudge) = nudge_classifier.empty_reply_nudge(&oa_content).filter(|_| {
+                !task.trim().is_empty()
+                    || mem_messages
+                        .iter()
+                        .any(|message| message.role == crate::Role::User)
+            }) {
+                if workflow_runtime.has_next_round(
+                    round,
+                    current_tool_round_limit,
+                    workflow_grace_rounds,
+                ) && retry_empty_reply(&mut messages, &mut suspicious_empty_retries, nudge)
+                {
+                    continue;
+                }
+                if let Some(slot) = &mut end_reason {
+                    **slot = Some(crate::TurnEndReason::Empty);
+                }
+                observability::observe_harness_reply(&mut solve_obs);
+                let out = finalize_final_text(
+                    FinalReply::harness(NO_USABLE_ANSWER.to_owned()),
+                    workspace,
+                    &caveats.fs_read,
+                    &capability_evidence,
+                    disclosure,
+                    &turn_claims,
+                    &verification,
+                );
+                if let Some(harness) = smart_harness {
+                    harness.outcome(crate::TurnEndReason::Empty, &out)?;
+                }
+                return Ok((out, false, accumulated_usage, hallucination_count));
+            }
             if let Some(mut nudge) = capability_evidence.correction(
                 &oa_content,
                 &tools,
@@ -9683,6 +9743,7 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
     let mut pending_rerun: Option<tools::PendingRerun> = None;
     let mut capability_evidence = capability_check::Evidence::default();
     let mut probe_correction_used = false;
+    let mut suspicious_empty_retries = 0;
     let nudge_classifier = crate::NudgeClassifier::load_default();
     // #1152/#1162: same intent gate as the primary loop.
     let action_turn = action_nudges && crate::classifiers::user_turn_invites_action(active_task);
@@ -10739,6 +10800,38 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
         }
 
         if !has_tools {
+            if let Some(nudge) = nudge_classifier.empty_reply_nudge(&oa_content).filter(|_| {
+                !task.trim().is_empty()
+                    || mem_messages
+                        .iter()
+                        .any(|message| message.role == crate::Role::User)
+            }) {
+                if workflow_runtime.has_next_round(
+                    round,
+                    current_tool_round_limit,
+                    workflow_grace_rounds,
+                ) && retry_empty_reply(&mut messages, &mut suspicious_empty_retries, nudge)
+                {
+                    continue;
+                }
+                if let Some(slot) = &mut end_reason {
+                    **slot = Some(crate::TurnEndReason::Empty);
+                }
+                observability::observe_harness_reply(&mut solve_obs);
+                let out = finalize_final_text(
+                    FinalReply::harness(NO_USABLE_ANSWER.to_owned()),
+                    workspace,
+                    &caveats.fs_read,
+                    &capability_evidence,
+                    disclosure,
+                    &turn_claims,
+                    &verification,
+                );
+                if let Some(harness) = smart_harness {
+                    harness.outcome(crate::TurnEndReason::Empty, &out)?;
+                }
+                return Ok((out, false, accumulated_usage, hallucination_count));
+            }
             if let Some(mut nudge) = capability_evidence.correction(
                 &oa_content,
                 &tools,
@@ -12367,6 +12460,7 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
     let mut capability_evidence = capability_check::Evidence::default();
     let mut probe_correction_used = false;
     let mut readonly_completion_retried = false;
+    let mut suspicious_empty_retries = 0;
     let nudge_classifier = crate::NudgeClassifier::load_default();
     // Keep the same cap-exit evidence ledger as the three chat-shaped wires.
     // It must record before result offload/compaction removes the source text.
@@ -13021,6 +13115,38 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
         }
 
         if calls.is_empty() {
+            if let Some(nudge) = nudge_classifier.empty_reply_nudge(&text).filter(|_| {
+                !task.trim().is_empty()
+                    || mem_messages
+                        .iter()
+                        .any(|message| message.role == crate::Role::User)
+            }) {
+                if workflow_runtime.has_next_round(
+                    round,
+                    current_tool_round_limit,
+                    workflow_grace_rounds,
+                ) && retry_empty_reply(&mut input, &mut suspicious_empty_retries, nudge)
+                {
+                    continue;
+                }
+                if let Some(slot) = &mut end_reason {
+                    **slot = Some(crate::TurnEndReason::Empty);
+                }
+                observability::observe_harness_reply(&mut solve_obs);
+                let out = finalize_final_text(
+                    FinalReply::harness(NO_USABLE_ANSWER.to_owned()),
+                    workspace,
+                    &caveats.fs_read,
+                    &capability_evidence,
+                    disclosure,
+                    &turn_claims,
+                    &verification,
+                );
+                if let Some(harness) = smart_harness {
+                    harness.outcome(crate::TurnEndReason::Empty, &out)?;
+                }
+                return Ok((out, false, accumulated_usage, hallucination_count));
+            }
             if let Some(mut nudge) = capability_evidence.correction(
                 &text,
                 &tools_chat,

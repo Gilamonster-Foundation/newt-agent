@@ -62,3 +62,11 @@ matchers = [
   "All plan steps are complete.",
   "The duplicate helper definitions and stray brace were removed, and the build check passed.",
 ]
+
+[classes.empty_reply]
+# Exact whole-reply matches only (case and trailing punctuation aside).
+# Five live occurrences on 2026-11-29/30: a local 35B model answered operator
+# and harness requests with this phrase, then repeated it from history (#3370).
+# This class does not participate in narration similarity scoring.
+nudge = "Your previous response returned no usable answer and no tool call. The request still needs a response. Reply with either the requested answer or the exact tool call needed to proceed."
+matchers = ["No response requested."]
