@@ -130,6 +130,13 @@ impl MouseCaptureGuard {
     /// Turn-scoped stdout guard when `on` is true; `None` leaves the terminal
     /// untouched (the keyboard tier / opted-out / non-mouse path). Nothing is
     /// emitted when `on` is false, so the non-mouse path is byte-identical.
+    /// Turn reporting back on after another surface turned it off: a panel's
+    /// own guard, or a child program leaving. Idempotent.
+    #[cfg(all(unix, feature = "rich-tui", feature = "live-spill"))]
+    pub(crate) fn reassert(&self) {
+        self.sink.emit(ENABLE_MOUSE_CAPTURE);
+    }
+
     pub(crate) fn maybe(on: bool) -> Option<Self> {
         on.then(|| Self::enable(MouseSink::Stdout))
     }

@@ -115,6 +115,9 @@ pub(crate) enum SurfaceRequest {
     SetTabs(Vec<crate::tab_bar::TabCell>),
     #[cfg(feature = "live-spill")]
     SetSpillArchive(std::sync::Arc<crate::completed_spill::CompletedSpillArchive>),
+    /// The `[tui] mouse_viewport` opt-in; see `InputSurface::capture_mouse`.
+    #[cfg(feature = "live-spill")]
+    CaptureMouse(bool),
     /// #1669 cockpit: a turn is starting; this is the flag the session
     /// races its work against, so the terminal can trip it from Ctrl-C.
     /// A surface that does not read keys during a turn ignores this.
@@ -489,6 +492,11 @@ impl crate::chat::InputSurface for RemoteSurface {
         self.notify(SurfaceRequest::SetSpillArchive(archive));
     }
 
+    #[cfg(feature = "live-spill")]
+    fn capture_mouse(&mut self, on: bool) {
+        self.notify(SurfaceRequest::CaptureMouse(on));
+    }
+
     fn turn_started(&mut self, cancel: std::sync::Arc<std::sync::atomic::AtomicBool>) {
         self.notify(SurfaceRequest::TurnStarted { cancel });
     }
@@ -607,6 +615,8 @@ pub(crate) fn pump_surface(
             SurfaceRequest::SetTabs(tabs) => surface.set_tabs(tabs),
             #[cfg(feature = "live-spill")]
             SurfaceRequest::SetSpillArchive(archive) => surface.set_spill_archive(archive),
+            #[cfg(feature = "live-spill")]
+            SurfaceRequest::CaptureMouse(on) => surface.capture_mouse(on),
             SurfaceRequest::TurnStarted { cancel } => surface.turn_started(cancel),
             SurfaceRequest::TurnEnded => surface.turn_ended(),
             SurfaceRequest::RunBang {

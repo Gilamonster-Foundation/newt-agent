@@ -1,0 +1,288 @@
+//! A completed spill, unfolded where it sits in the transcript.
+//!
+//! A long tool result is committed as an excerpt: head rows, a `▲ N lines
+//! hidden` marker naming its handle, tail rows. While those rows are still on
+//! the screen the presenter can repaint them, so the excerpt can open into a
+//! window over the retained body and close back to the same rows. Rows that
+//! have scrolled into the terminal's own scrollback cannot be repainted, and
+//! are never touched.
+//!
+//! Pure: this module finds excerpts in rows of text and draws an open window
+//! as rows. Where the rows are on the screen, and what to repaint, is
+//! [`super::presenter`]'s. The window's size, offset and scrollbar thumb are
+//! `newtui`'s `fold_list` component.
+
+use std::sync::Arc;
+
+use newtui::components::fold_list::{thumb, FoldLimits, FoldList};
+use newtui::{Component as _, Key};
+
+use super::ansi::{clip_to_width, visible_width, Row};
+
+/// The fewest body rows worth opening a window for: one more than an excerpt
+/// already shows.
+pub(crate) const MIN_WINDOW: usize = 4;
+
+/// A committed excerpt among transcript rows: `len` rows from `start`, and the
+/// spill handle its marker names.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Excerpt {
+    pub start: usize,
+    pub len: usize,
+    pub handle: String,
+}
+
+/// A row's text without its styling.
+fn plain(row: &[u8]) -> String {
+    let mut out = Vec::with_capacity(row.len());
+    let mut bytes = row.iter().copied();
+    while let Some(byte) = bytes.next() {
+        if byte != 0x1b {
+            out.push(byte);
+        } else if bytes.next() == Some(b'[') {
+            // A control sequence ends on its first byte in `@`..=`~`.
+            bytes.find(|b| (0x40..=0x7e).contains(b));
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The handle a marker row names: the text inside `/spill open [...]`.
+fn handle_of(text: &str) -> Option<&str> {
+    let rest = text.strip_prefix("▲ ")?;
+    let (_, rest) = rest.split_once("/spill open [")?;
+    let (handle, _) = rest.split_once(']')?;
+    (!handle.is_empty()).then_some(handle)
+}
+
+/// Every committed excerpt in `rows`, top to bottom.
+pub(crate) fn excerpts<'a>(rows: impl IntoIterator<Item = &'a [u8]>) -> Vec<Excerpt> {
+    let text: Vec<String> = rows.into_iter().map(plain).collect();
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < text.len() {
+        let Some(handle) = handle_of(&text[at]) else {
+            at += 1;
+            continue;
+        };
+        let mut start = at;
+        while start > 0 && text[start - 1].starts_with("▒ ") {
+            start -= 1;
+        }
+        // Tail rows carry `▒`, and the last one `▓`.
+        let mut end = at + 1;
+        while end < text.len() && text[end].starts_with("▒ ") {
+            end += 1;
+        }
+        if end < text.len() && text[end].starts_with("▓ ") {
+            end += 1;
+        }
+        found.push(Excerpt {
+            start,
+            len: end - start,
+            handle: handle.to_owned(),
+        });
+        at = end;
+    }
+    found
+}
+
+/// An open window over one retained body.
+pub(crate) struct Window {
+    lines: Arc<[String]>,
+    fold: FoldList,
+}
+
+impl Window {
+    /// Open `lines` in a window of at most `rows` body rows.
+    pub(crate) fn new(lines: Arc<[String]>, rows: usize) -> Self {
+        let rows = rows.max(1);
+        let mut fold = FoldList::new(
+            [lines.len()],
+            FoldLimits {
+                height: rows + 1,
+                window: rows,
+                preview: 0,
+            },
+        );
+        fold.set_expanded(0, true);
+        Self { lines, fold }
+    }
+
+    /// The body lines in view.
+    fn shown(&self) -> std::ops::Range<usize> {
+        self.fold.window(0).unwrap_or(0..0)
+    }
+
+    /// Rows this window draws: its header, then the lines in view.
+    pub(crate) fn height(&self) -> usize {
+        1 + self.shown().len()
+    }
+
+    /// Scroll with a key. `true` when the view moved.
+    pub(crate) fn key(&mut self, key: Key) -> bool {
+        let before = self.shown();
+        self.fold.handle(key);
+        self.shown() != before
+    }
+
+    /// Scroll by `delta` lines (negative is up). `true` when the view moved.
+    pub(crate) fn scroll(&mut self, delta: isize) -> bool {
+        let before = self.shown();
+        self.fold.scroll(0, delta);
+        self.shown() != before
+    }
+
+    /// The window as `cols`-wide rows, one screen row each.
+    pub(crate) fn rows(&self, cols: usize, focused: bool) -> Vec<Row> {
+        let shown = self.shown();
+        let total = self.lines.len();
+        let bar = thumb(total, shown.len(), shown.start);
+        let keys = if focused {
+            " · ↑↓ scroll · Space fold · Tab next · Esc prompt"
+        } else {
+            " · F4 focuses"
+        };
+        let head = format!(
+            "▾ lines {}-{} of {total}{keys}",
+            (shown.start + 1).min(total),
+            shown.end
+        );
+        let mut head = clip_to_width(head.as_bytes(), cols.saturating_sub(1));
+        if focused {
+            head.splice(0..0, *b"\x1b[7m");
+        }
+        // Indent, text, one blank, the scrollbar, and the last column left
+        // free: a glyph there is where a miscounted width would wrap.
+        let text_cols = cols.saturating_sub(5).max(1);
+        let mut rows = vec![head];
+        for (at, line) in shown.clone().zip(&self.lines[shown.clone()]) {
+            let safe: String = line
+                .chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .collect();
+            let mut row = b"  ".to_vec();
+            row.extend(clip_to_width(safe.as_bytes(), text_cols));
+            let pad = (text_cols + 3).saturating_sub(visible_width(&row));
+            row.extend(std::iter::repeat_n(b' ', pad));
+            match &bar {
+                None => {}
+                Some(thumb) if thumb.contains(&(at - shown.start)) => {
+                    row.extend_from_slice("█".as_bytes());
+                }
+                Some(_) => row.extend_from_slice("\x1b[90m░".as_bytes()),
+            }
+            rows.push(row);
+        }
+        rows
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rows(text: &[&str]) -> Vec<Vec<u8>> {
+        text.iter().map(|t| t.as_bytes().to_vec()).collect()
+    }
+
+    fn body(n: usize) -> Arc<[String]> {
+        (1..=n).map(|i| format!("line {i}")).collect()
+    }
+
+    fn text(rows: &[Row]) -> Vec<String> {
+        rows.iter().map(|r| plain(r)).collect()
+    }
+
+    #[test]
+    fn an_excerpt_is_its_marker_with_the_head_and_tail_rows_around_it() {
+        let transcript = rows(&[
+            "⚙  run_command: seq 1 300",
+            "\x1b[38;5;244m▒ 1\x1b[0m",
+            "\x1b[38;5;244m▲ 298 lines hidden  [F4 unfolds · /spill open [uspoy6dm]]\x1b[0m",
+            "▓ 300",
+            "…",
+            "⚙  list_dir: /etc",
+            "▒ a",
+            "▒ b",
+            "▲ 70 lines hidden  [/spill open [uljhqv2y]]",
+            "▒ y",
+            "▓ z",
+            "…",
+        ]);
+        assert_eq!(
+            excerpts(transcript.iter().map(Vec::as_slice)),
+            [
+                Excerpt {
+                    start: 1,
+                    len: 3,
+                    handle: "uspoy6dm".into()
+                },
+                Excerpt {
+                    start: 6,
+                    len: 5,
+                    handle: "uljhqv2y".into()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn rows_that_only_look_like_a_marker_are_not_excerpts() {
+        let transcript = rows(&[
+            "▲ 3 lines hidden  [/spill N raises this view]",
+            "▲ 3 lines hidden  [/spill open []]",
+            "  ▲ 9 lines hidden  [/spill open [abc]]",
+            "▒ loose head",
+            "▓ loose tail",
+        ]);
+        assert_eq!(excerpts(transcript.iter().map(Vec::as_slice)), []);
+    }
+
+    #[test]
+    fn a_window_shows_a_bounded_slice_with_a_thumb_and_scrolls() {
+        let mut window = Window::new(body(100), 6);
+        assert_eq!(window.height(), 7);
+        let drawn = text(&window.rows(40, false));
+        assert_eq!(drawn[0], "▾ lines 1-6 of 100 · F4 focuses");
+        assert_eq!(drawn[1], format!("{:<38}█", "  line 1"));
+        assert_eq!(drawn[6], format!("{:<38}░", "  line 6"));
+        assert!(
+            drawn.iter().all(|row| visible_width(row.as_bytes()) < 40),
+            "the last column stays free: {drawn:?}"
+        );
+
+        assert!(window.key(Key::Down));
+        assert!(text(&window.rows(40, false))[1].starts_with("  line 2 "));
+        assert!(window.key(Key::End));
+        assert!(!window.key(Key::End), "already at the end");
+        let drawn = text(&window.rows(40, true));
+        assert!(drawn[0].starts_with("▾ lines 95-100 of 100 · ↑↓"));
+        assert_eq!(drawn[6], format!("{:<38}█", "  line 100"));
+        assert!(window.scroll(-3));
+        assert!(text(&window.rows(40, true))[1].starts_with("  line 92 "));
+    }
+
+    #[test]
+    fn a_body_that_fits_has_no_scrollbar_and_control_bytes_never_reach_the_row() {
+        let lines: Arc<[String]> =
+            ["plain".to_string(), "bell\u{7}here\u{1b}[2J".to_string()].into();
+        let window = Window::new(lines, 6);
+        assert_eq!(window.height(), 3);
+        let drawn = window.rows(40, false);
+        assert_eq!(text(&drawn)[1].trim_end(), "  plain");
+        assert!(!drawn[2].contains(&0x1b) && !drawn[2].contains(&7));
+        let focused = window.rows(40, true);
+        assert!(
+            focused[0].starts_with(b"\x1b[7m"),
+            "focus reverses the header"
+        );
+    }
+
+    #[test]
+    fn a_long_line_is_clipped_to_one_row() {
+        let lines: Arc<[String]> = ["x".repeat(500)].into();
+        let drawn = Window::new(lines, 6).rows(20, false);
+        assert!(drawn.iter().all(|row| visible_width(row) < 20));
+    }
+}

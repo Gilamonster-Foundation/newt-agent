@@ -451,8 +451,6 @@ impl TurnRows {
 pub(crate) use terminal::run_output_pager;
 #[cfg(feature = "rich-tui")]
 pub(crate) use terminal::run_pager;
-#[cfg(all(unix, feature = "rich-tui", feature = "live-spill"))]
-pub(crate) use terminal::run_spill_picker;
 /// Re-exported for the cockpit presenter, which holds one while an operator's
 /// panel draws on the alternate screen (#3056), and for the real-PTY
 /// acceptance test (#1677), which drops it mid-unwind in a child process to
@@ -681,140 +679,40 @@ mod terminal {
         terminal_owns_turn: bool,
     ) -> io::Result<()> {
         let mut guard = AltScreenGuard::for_surface(surface, terminal_owns_turn)?;
-        run_spills(&mut guard, std::slice::from_ref(spill), false)
-    }
-
-    /// Called by the presenter itself: no RemoteSurface round trip or second
-    /// stdin owner. The alternate-screen guard restores its saved real tty.
-    #[cfg(all(unix, feature = "live-spill"))]
-    pub(crate) fn run_spill_picker(
-        spills: &[CompletedSpill],
-        output: std::fs::File,
-    ) -> io::Result<()> {
-        let mut guard = AltScreenGuard::enter_on(PanelOut::Tty(output), None)?;
-        run_spills(&mut guard, spills, true)
-    }
-
-    #[cfg(feature = "live-spill")]
-    fn run_spills(
-        guard: &mut AltScreenGuard,
-        spills: &[CompletedSpill],
-        picker: bool,
-    ) -> io::Result<()> {
         let mut terminal = ratatui::Terminal::new(CrosstermBackend::new(&mut guard.out))?;
         terminal.clear()?;
-        let mut folds = crate::fold_list::FoldList::default();
-        if picker {
-            for s in spills {
-                folds.push_finished(
-                    s.id().to_string(),
-                    format!("spill {} · {} lines", s.id(), s.total_lines()),
-                    s.lines().iter().cloned(),
-                );
-            }
-        }
-        // The spill the open inspector shows (a picker's selection, or the one spill).
-        let mut selected = 0usize;
-        let mut view = if picker {
-            None
-        } else {
-            spills.first().map(|s| super::OutputView::new(s.lines()))
-        };
+        let mut view = super::OutputView::new(spill.lines());
+        let title = format!("spill {}", spill.id().tail());
+        let retained = spill.lines().len();
+        let subtitle = format!(
+            "{retained} of {} lines retained · sanitized display, not an authorization payload",
+            retained + spill.dropped_lines()
+        );
         loop {
             let mut page_rows = 1usize;
-            let mut width = 1usize;
             terminal.draw(|f| {
-                let title = if view.is_some() {
-                    format!("spill {}", spills[selected].id().tail())
-                } else {
-                    "inspect retained output".into()
-                };
-                let subtitle = view.as_ref().map(|_| {
-                    let s = &spills[selected];
-                    format!(
-                        "{} of {} lines retained · sanitized display, not an authorization payload",
-                        s.lines().len(),
-                        s.lines().len() + s.dropped_lines()
-                    )
-                });
                 let body = crate::modal::frame(
                     f,
                     f.area(),
                     &crate::modal::Chrome {
                         title: &title,
-                        subtitle,
-                        hint: Some("Esc back · ↑↓ select · Space fold/unfold · Enter open · PgUp/PgDn scroll"),
+                        subtitle: Some(subtitle.clone()),
+                        // The view draws its own keys on its last row.
+                        hint: None,
                     },
                 );
                 page_rows = usize::from(body.height.saturating_sub(1)).max(1);
-                // One column goes to the selection marker.
-                width = usize::from(body.width.saturating_sub(1)).max(1);
-                if let Some(view) = &mut view {
-                    view.draw(f, body);
-                } else {
-                    let rows = if spills.is_empty() {
-                        vec![Line::raw(
-                            "No output retained in this session. Older entries may have expired.",
-                        )]
-                    } else {
-                        let selected = folds.selected_item();
-                        folds
-                            .render(width, page_rows)
-                            .into_iter()
-                            .map(|r| {
-                                let on = r.header && r.item == selected;
-                                Line::styled(
-                                    format!("{}{}", if on { ">" } else { " " }, r.text),
-                                    if on {
-                                        Style::default().add_modifier(Modifier::REVERSED)
-                                    } else {
-                                        Style::default()
-                                    },
-                                )
-                            })
-                            .collect()
-                    };
-                    f.render_widget(Paragraph::new(rows), body);
-                }
+                view.draw(f, body);
             })?;
             let Event::Key(key) = event::read()? else {
                 continue;
             };
-            if key.kind != KeyEventKind::Press {
-                continue;
-            }
-            if let Some(current) = &mut view {
-                if current.key(key, page_rows) {
-                    if !picker {
-                        return Ok(());
-                    }
-                    view = None;
-                }
-                continue;
-            }
-            match key.code {
-                KeyCode::Esc | KeyCode::Char('q') | KeyCode::F(4) => return Ok(()),
-                KeyCode::Char('c' | 'd') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    return Ok(())
-                }
-                KeyCode::Up => folds.select_prev(),
-                KeyCode::Down => folds.select_next(),
-                KeyCode::Char(' ') => folds.toggle_selected(),
-                KeyCode::PageUp => folds.scroll(-(page_rows as isize), width),
-                KeyCode::PageDown => folds.scroll(page_rows as isize, width),
-                KeyCode::Enter => {
-                    if let Some(i) = spills
-                        .iter()
-                        .position(|s| Some(s.id().to_string().as_str()) == folds.selected_key())
-                    {
-                        selected = i;
-                        view = Some(super::OutputView::new(spills[i].lines()));
-                    }
-                }
-                _ => {}
+            if view.key(key, page_rows) {
+                return Ok(());
             }
         }
     }
+
     #[cfg(test)]
     mod tests {
         use super::*;

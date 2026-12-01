@@ -36,6 +36,10 @@ pub(crate) mod ansi;
 // The live cockpit — the fd 1/2 capture and the real-terminal presenter — is
 // unix-only: it is built on `openpty`/`dup2`/termios. Windows keeps the classic
 // per-turn surface until a ConPTY backend lands (#1746).
+// Spill excerpts unfolded in place: finding them among transcript rows and
+// drawing an open window. The presenter decides where the rows are.
+#[cfg(all(unix, feature = "live-spill"))]
+mod folds;
 #[cfg(unix)]
 pub(crate) mod presenter;
 #[cfg(unix)]

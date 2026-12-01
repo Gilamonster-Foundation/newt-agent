@@ -35,10 +35,6 @@ impl CompletedSpill {
         &self.lines
     }
 
-    pub(crate) fn total_lines(&self) -> usize {
-        self.dropped_lines + self.lines.len()
-    }
-
     pub(crate) fn dropped_lines(&self) -> usize {
         self.dropped_lines
     }
@@ -225,8 +221,8 @@ impl CompletedSpillArchive {
             .inspection_available = true;
     }
 
-    /// A bounded, stable inspection snapshot, newest first. Clones share bodies.
-    #[cfg(any(test, all(unix, feature = "rich-tui")))]
+    /// Every retained result, newest first. Clones share bodies.
+    #[cfg(test)]
     pub(crate) fn snapshot(&self) -> Vec<CompletedSpill> {
         self.state
             .lock()
@@ -276,7 +272,7 @@ impl newt_core::agentic::CompletedSpillRenderer for CompletedSpillArchive {
             .unwrap_or_else(|p| p.into_inner())
             .inspection_available;
         if available {
-            format!("F4 inspect · /spill open [{}]", id.tail())
+            format!("F4 unfolds · /spill open [{}]", id.tail())
         } else {
             format!("/spill open [{}]", id.tail())
         }
@@ -319,7 +315,7 @@ mod tests {
         archive.enable_inspection();
         assert_eq!(
             archive.recovery_hint(&id),
-            format!("F4 inspect · /spill open [{tail}]")
+            format!("F4 unfolds · /spill open [{tail}]")
         );
     }
 

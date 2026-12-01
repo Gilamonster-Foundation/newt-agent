@@ -193,9 +193,9 @@ fn buffered_input_case() {
             cancel: Arc::clone(&cancel),
         })
         .unwrap();
-    // Grounds the archive snapshot and read-only key tests in a real tty:
-    // F4 during an active turn, Enter to inspect, q back, q close must leave
-    // the mounted draft, pending read, and cancellation flag untouched.
+    // Grounds the read-only key tests in a real tty: F4 during an active turn
+    // with no spill excerpt on the screen must leave the mounted draft, the
+    // pending read, and the cancellation flag untouched.
     #[cfg(feature = "live-spill")]
     {
         let archive = Arc::new(crate::completed_spill::CompletedSpillArchive::default());
@@ -230,7 +230,7 @@ fn buffered_input_case() {
             .on_event(Event::Paste("unsent draft".into()))
             .unwrap();
         let draft = cockpit.editor.draft();
-        prefetch(b"\x1bOS\rqq");
+        prefetch(b"\x1bOS");
         cockpit.poll_keys().unwrap();
         assert_eq!(cockpit.editor.draft(), draft);
         assert!(cockpit.queued.is_empty());
