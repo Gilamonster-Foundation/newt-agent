@@ -93,6 +93,64 @@ fn check_plan(steps: &[(newt_core::StepStatus, Option<&str>)]) -> newt_core::Pla
 }
 
 #[test]
+fn publication_notice_names_main_steps_and_only_shows_member_checks() {
+    use newt_core::StepStatus::{Active, Todo};
+    let mut plan = check_plan(&[
+        (Active, Some("cargo check")),
+        (Todo, Some("gh pr list")),
+        (Todo, None),
+    ]);
+    plan.steps[1].description = "Push branch, open PR".into();
+    plan.steps[2].description = "Merge the PR when green".into();
+    let (notice, guidance) = plan_check_notices(&plan, None, None, false);
+    assert_eq!(notice, [
+        "If members carry out this plan, the harness runs these acceptance commands, on the build lane and without network:",
+        "  step-1: \"cargo check\"",
+        "If members carry out this plan, the main session will do step-2 (Push branch, open PR); step-3 (Merge the PR when green) itself after the sub-agents finish.",
+    ]);
+    assert_eq!(guidance, None);
+}
+
+#[test]
+fn all_publication_uses_ordinary_approved_implementation() {
+    use newt_core::config::ShepherdSetting;
+    use newt_core::StepStatus::{Active, Todo};
+    let plan = check_plan(&[(Active, Some("git push")), (Todo, Some("gh pr create"))]);
+    for setting in [
+        ShepherdSetting::On,
+        ShepherdSetting::Ask,
+        ShepherdSetting::Off,
+    ] {
+        for continuing in [false, true] {
+            let states = ConversationModeStates::default();
+            let mut gate = Gate::answering("yes");
+            let shepherd = ShepherdAt::for_plan(setting, &plan, continuing);
+            assert_eq!(shepherd.at, AtApproval::Implement);
+            let effects = approve(
+                &mut gate,
+                &states,
+                PlanEntry::ModelDuringAct,
+                false,
+                shepherd,
+            );
+            assert!(effects.shepherd.is_none(), "no member run is queued");
+            assert!(!states.plan.is_plan_mode());
+            let (_, origin) = effects
+                .queued
+                .expect("ordinary implementation")
+                .into_input();
+            assert!(implements_approved_plan(&origin));
+        }
+    }
+    let mut mixed = plan;
+    mixed.steps[0].verify = Some("cargo check".into());
+    assert_eq!(
+        ShepherdAt::for_plan(ShepherdSetting::On, &mixed, false).at,
+        AtApproval::Shepherd
+    );
+}
+
+#[test]
 fn check_notice_all_checked_keeps_the_existing_text() {
     use newt_core::StepStatus::{Active, Todo};
     let plan = check_plan(&[(Active, Some("cargo check")), (Todo, Some("cargo test"))]);
@@ -452,7 +510,14 @@ fn a_shepherd_return_is_a_plan_turn_and_never_an_implementing_one() {
 fn a_finished_run_hands_the_main_session_one_acting_turn() {
     let states = ConversationModeStates::default();
     states.plan.set_plan_mode(true).unwrap();
-    let text = newt_core::agentic::shepherd::finished_turn(2, "shepherd/all", Some("/wt"));
+    let mut remaining = check_plan(&[
+        (newt_core::StepStatus::Active, Some("git push")),
+        (newt_core::StepStatus::Todo, Some("gh pr create")),
+    ]);
+    remaining.steps[0].description = "Push the branch".into();
+    remaining.steps[1].description = "Open a PR".into();
+    let text =
+        newt_core::agentic::shepherd::finished_turn(2, "shepherd/all", Some("/wt"), &remaining);
 
     let turn = finish_run(&states, Some(text.clone()), Box::new(objective()))
         .expect("one turn is pending for the main session");

@@ -540,6 +540,26 @@ struct ShepherdAt {
     requested: bool,
 }
 
+impl ShepherdAt {
+    fn for_plan(
+        setting: newt_core::config::ShepherdSetting,
+        plan: &newt_core::PlanSnapshot,
+        continuing: bool,
+    ) -> Self {
+        let (members, main) = newt_core::agentic::shepherd::split_open_steps(plan);
+        Self {
+            at: if members.is_empty() {
+                newt_core::config::AtApproval::Implement
+            } else if continuing {
+                setting.continuing()
+            } else {
+                setting.at_approval(members.len() + main.len())
+            },
+            requested: plan.shepherd,
+        }
+    }
+}
+
 /// The acceptance notice and the planner's guidance about the same open steps.
 fn plan_check_notices(
     plan: &newt_core::PlanSnapshot,
@@ -547,13 +567,15 @@ fn plan_check_notices(
     coder: Option<&newt_core::role_profile::RoleProfile>,
     human: bool,
 ) -> (Vec<String>, Option<String>) {
-    use newt_core::agentic::shepherd::{approved_checks, build_grant, open_steps};
-
+    use newt_core::agentic::shepherd::{approved_checks, build_grant};
+    let (member_steps, main_steps) = newt_core::agentic::shepherd::split_open_steps(plan);
     let steps: std::collections::BTreeMap<_, _> = plan
         .steps
         .iter()
         .enumerate()
-        .filter(|(_, step)| step.status != newt_core::StepStatus::Done)
+        .filter(|(index, step)| {
+            step.status != newt_core::StepStatus::Done && !main_steps.contains(index)
+        })
         .map(|(index, step)| (format!("step-{}", index + 1), step.verify.as_deref()))
         .collect();
     let mut notice = Vec::new();
@@ -578,12 +600,18 @@ fn plan_check_notices(
     if let Some(coder) = coder {
         // Use the runner's approved-command map, not notice text or the host's
         // default check. Blank commands cannot mint a MemberBuildGrant either.
-        let has_checks = approved_checks(&open_steps(plan))
+        let has_checks = approved_checks(&member_steps)
             .values()
             .any(|command| !command.trim().is_empty());
         if let Some(line) = build_grant::approval_notice(coder, human, has_checks) {
             notice.push(line.to_owned());
         }
+    }
+    if !main_steps.is_empty() {
+        notice.push(format!(
+            "If members carry out this plan, the main session will do {} itself after the sub-agents finish.",
+            main_steps.iter().map(|&index| format!("step-{} ({})", index + 1, plan.steps[index].description)).collect::<Vec<_>>().join("; ")
+        ));
     }
     (notice, guidance)
 }
@@ -797,7 +825,7 @@ fn run_plan_approval_with(
     effects
 }
 
-/// #3370: a run that landed every step ends. What approval owed is paid (the
+/// #3370: a run that landed every member step ends. What approval owed is paid (the
 /// clamp lifts) and the main session is handed `then` as an ordinary acting
 /// turn that is neither a plan turn nor the approval's implementing one. Nothing
 /// is queued when the run left no branch to speak of.
@@ -10493,21 +10521,12 @@ fn session_body(
                                             .stopped_run()
                                             .is_some_and(|stopped| stopped.tip.is_some());
                                         let setting = newt_core::config::shepherd_setting(&cfg);
-                                        let mut shepherd_at = ShepherdAt {
-                                            at: if shepherd_host.is_none() {
-                                                newt_core::config::AtApproval::Implement
-                                            } else if landed_part {
-                                                setting.continuing()
-                                            } else {
-                                                setting.at_approval(
-                                                    newt_core::agentic::shepherd::open_steps(
-                                                        &ledger_now,
-                                                    )
-                                                    .len(),
-                                                )
-                                            },
-                                            requested: ledger_now.shepherd,
-                                        };
+                                        let mut shepherd_at =
+                                            ShepherdAt::for_plan(setting, &ledger_now, landed_part);
+                                        if shepherd_host.is_none() {
+                                            shepherd_at.at =
+                                                newt_core::config::AtApproval::Implement;
+                                        }
                                         // Members are offered only when both
                                         // seats can start. The operator is
                                         // told why they are not, before the

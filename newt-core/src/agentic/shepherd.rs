@@ -141,17 +141,88 @@ pub fn plan_source(plan: &PlanSnapshot) -> Option<String> {
         .map(|target| target.selection.path.clone())
 }
 
-/// The steps of an approved ledger plan that are still open, in order.
+/// Publication routing, not authority: commands still use the governed brokers.
+/// A verify command wins over prose; prose is only a narrow, leading action.
+fn main_session_step(step: &super::Step) -> bool {
+    const PUBLICATION: &[&[&str]] = &[&["gh"], &["git", "push"]];
+    const COMMIT_CHECKS: &[&[&str]] = &[&["git", "log"], &["git", "status"]];
+    const ACTIONS: &[&str] = &[
+        "push",
+        "merge",
+        "open pr",
+        "open a pr",
+        "open one pr",
+        "open the pr",
+        "open pull request",
+        "open a pull request",
+        "open one pull request",
+        "open the pull request",
+        "create pr",
+        "create a pr",
+        "create one pr",
+        "create the pr",
+        "create pull request",
+        "create a pull request",
+        "create one pull request",
+        "create the pull request",
+    ];
+    if let Some(verify) = step.verify.as_deref().filter(|v| !v.trim().is_empty()) {
+        let Ok(inspection) = crate::shell_inspect::inspect_shell(verify) else {
+            return false;
+        };
+        let matches = |command: &crate::shell_inspect::InspectedCommand, prefixes: &[&[&str]]| {
+            prefixes.iter().any(|prefix| {
+                command.argv.len() >= prefix.len()
+                    && prefix.iter().zip(&command.argv).all(|(word, arg)| {
+                        crate::shell_inspect::literal_shell_word(arg)
+                            .ok()
+                            .as_deref()
+                            == Some(*word)
+                    })
+            })
+        };
+        if inspection.commands.iter().any(|c| matches(c, PUBLICATION)) {
+            return true;
+        }
+        let mut checks = inspection
+            .commands
+            .iter()
+            .filter(|c| c.program.as_deref() != Some("cd"))
+            .peekable();
+        return inspection.constructs.is_empty()
+            && checks.peek().is_some()
+            && checks.all(|c| matches(c, COMMIT_CHECKS));
+    }
+    let text = step.description.trim_start().to_ascii_lowercase();
+    ACTIONS.iter().any(|action| {
+        text.strip_prefix(action)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(|c: char| !c.is_alphanumeric()))
+    })
+}
+
+/// Split open steps once at handoff: member specs and the original, zero-based
+/// ledger indices the main session keeps. Carry the indices through settlement;
+/// filtering must not shift member results onto a publication step.
 #[must_use]
-pub fn open_steps(plan: &PlanSnapshot) -> Vec<StepSpec> {
-    plan.steps
+pub fn split_open_steps(plan: &PlanSnapshot) -> (Vec<StepSpec>, Vec<usize>) {
+    let mut members = Vec::new();
+    let mut main = Vec::new();
+    for (index, step) in plan
+        .steps
         .iter()
-        .filter(|step| step.status != StepStatus::Done)
-        .map(|step| StepSpec {
-            description: step.description.clone(),
-            verify: step.verify.clone(),
-        })
-        .collect()
+        .enumerate()
+        .filter(|(_, s)| s.status != StepStatus::Done)
+    {
+        if main_session_step(step) {
+            main.push(index);
+        } else {
+            members.push(StepSpec {
+                description: step.description.clone(),
+                verify: step.verify.clone(),
+            });
+        }
+    }
+    (members, main)
 }
 
 /// Upper bound, in characters, of the result a step carries in the ledger.
@@ -160,18 +231,19 @@ pub const STEP_RESULT_CAP: usize = 160;
 /// The ledger after a run: each completed subtask records its landing or
 /// passing check, a step that stopped carries why, and the
 /// first step still open becomes the active one. `run` is the plan
-/// [`plan_from_steps`] built from [`open_steps`] of this same ledger.
+/// [`plan_from_steps`] built from [`split_open_steps`] of this same ledger;
+/// `main_steps` is that split's retained index list.
 ///
 /// This is how the planner receives each member's return. The `<plan>` block
 /// at the head of its next turn shows a step's result under it, so nothing
 /// has to be said to the planner, and nothing is asked of it, when a step
 /// simply lands.
 #[must_use]
-pub fn ledger_after(ledger: &PlanSnapshot, run: &Plan) -> PlanSnapshot {
+pub fn ledger_after(ledger: &PlanSnapshot, run: &Plan, main_steps: &[usize]) -> PlanSnapshot {
     let mut subtasks = run.subtasks.iter();
     let mut after = ledger.clone();
-    for step in &mut after.steps {
-        if step.status == StepStatus::Done {
+    for (index, step) in after.steps.iter_mut().enumerate() {
+        if step.status == StepStatus::Done || main_steps.contains(&index) {
             continue;
         }
         let subtask = subtasks.next();
@@ -279,18 +351,41 @@ pub fn return_turn(plan: &Plan, run: &super::PlanRun) -> Option<String> {
     Some(clip(&text, RETURN_TURN_CAP))
 }
 
-/// What `main` is handed when a run completed every step: facts, then one
-/// conditional. Whether anything is done after the steps comes from the
-/// operator's request, so nothing here tells the model to publish. `worktree`
-/// is where the branch is checked out, when the host made one.
+/// What `main` is handed when every member step completed: the remaining
+/// approved steps, or one conditional when there are none. Whether anything is
+/// done after the steps comes from the operator's request, so nothing here
+/// tells the model to publish. `worktree` is where the branch is checked out,
+/// when the host made one.
 #[must_use]
-pub fn finished_turn(landed: usize, branch: &str, worktree: Option<&str>) -> String {
+pub fn finished_turn(
+    landed: usize,
+    branch: &str,
+    worktree: Option<&str>,
+    remaining: &PlanSnapshot,
+) -> String {
     if landed == 0 {
+        let open: Vec<_> = remaining
+            .steps
+            .iter()
+            .enumerate()
+            .filter(|(_, step)| step.status != StepStatus::Done)
+            .map(|(index, step)| format!("{}. {}", index + 1, step.description))
+            .collect();
+        if open.is_empty() {
+            return format!(
+                "{} Your plan was approved and every step passed; nothing changed. \
+                 If the operator's request asked for anything after these steps, do that now. \
+                 If it asked for nothing more, say that the checks passed and stop.",
+                super::PLAN_APPROVAL_PREFIX,
+            );
+        }
         return format!(
-            "{} Your plan was approved and every step passed; nothing changed. \
-             If the operator's request asked for anything after these steps, do that now. \
-             If it asked for nothing more, say that the checks passed and stop.",
+            "{} Your plan was approved and every member step passed; nothing changed. The \
+             remaining steps of that approved plan are the main session's to do now:\n\n{}\n\n\
+             Mark each step done with update_plan when it is complete. These steps are already \
+             approved; a new multi-step plan still needs approval.",
             super::PLAN_APPROVAL_PREFIX,
+            open.join("\n"),
         );
     }
     let (where_, place) = match worktree {
@@ -303,6 +398,24 @@ pub fn finished_turn(landed: usize, branch: &str, worktree: Option<&str>) -> Str
             "starting from that branch",
         ),
     };
+    let open: Vec<_> = remaining
+        .steps
+        .iter()
+        .enumerate()
+        .filter(|(_, step)| step.status != StepStatus::Done)
+        .map(|(index, step)| format!("{}. {}", index + 1, step.description))
+        .collect();
+    if !open.is_empty() {
+        return format!(
+            "{} Your plan was approved, and separate agents carried out every \
+             member step. {landed} step(s) landed on `{branch}`. {where_} The remaining steps of \
+             that approved plan are the main session's to do now, {place}:\n\n{}\n\n\
+             Mark each step done with update_plan when it is complete. These steps are already \
+             approved; a new multi-step plan still needs approval.",
+            super::PLAN_APPROVAL_PREFIX,
+            open.join("\n"),
+        );
+    }
     format!(
         "{} Your plan was approved, and separate agents carried out every \
          step. {landed} step(s) landed on `{branch}`. {where_} If the operator's request asked \
