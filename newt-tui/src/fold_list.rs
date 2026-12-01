@@ -1,22 +1,22 @@
-//! #3016: the F4 fold list — a pure state for a transcript-style view whose
-//! items fold and unfold in place.
+//! #3016: the F4 fold list — the host half of `newtui`'s `fold_list`.
 //!
-//! The crush item model (see the harness survey in #3016): an item renders at a
-//! width, a memo keyed on (item, width, version) keeps unchanged items from
-//! re-rendering, and the view is a walk from `(offset_idx, offset_line)` that
-//! stops when the viewport budget is full. Toggling bumps one item's version, so
-//! only that item re-renders. A collapsed item shows a preview: the tail while
-//! its output is streaming, the head once it is finished.
+//! The component owns the state: which item is selected, which are unfolded,
+//! and where each unfolded window and the list itself are scrolled. An
+//! unfolded item opens a window of bounded height, so one long body never
+//! pushes the rest of the list off the screen.
 //!
-//! No terminal and no ratatui types here, so every rule is unit-tested. An
-//! item is addressed by an opaque `key`; this module does not know how a
-//! handle is spelled. Bodies live here, never in the model's SpillStore, and
-//! nothing is persisted (#3016 decisions 2 and 3).
-// ponytail: no follow-bottom anchor yet; add when a live item streams into the view.
+//! This module owns what the component does not: titles, bodies, and wrapping
+//! at a width. No terminal and no ratatui types here, so every rule is
+//! unit-tested. An item is addressed by an opaque `key`; this module does not
+//! know how a handle is spelled. Bodies live here, never in the model's
+//! SpillStore, and nothing is persisted (#3016 decisions 2 and 3).
 
-use std::collections::HashMap;
+use std::ops::Range;
 
 use newt_core::tty::wrap_line;
+pub(crate) use newtui::components::fold_list::BarCell;
+use newtui::components::fold_list::{FoldLimits, FoldList as Folds, FoldRow, FoldState};
+use newtui::{Component as _, Key};
 
 /// Body lines a collapsed item previews before the "more lines" hint.
 const PREVIEW_LINES: usize = 3;
@@ -25,224 +25,143 @@ struct FoldItem {
     key: String,
     title: String,
     body: Vec<String>,
-    finished: bool,
-    expanded: bool,
-    version: u64,
+    /// `body` wrapped at the current width: the rows the component counts.
+    wrapped: Vec<String>,
 }
 
-/// One drawn row: its text, the item it belongs to, and whether it is that
-/// item's header line (the row a selection marker belongs on).
+/// One drawn row: its text, whether it is the selected item's header, and the
+/// cell of its window's scrollbar that belongs beside it.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Row {
     pub text: String,
-    pub item: usize,
-    pub header: bool,
+    pub selected: bool,
+    pub bar: BarCell,
 }
 
-#[derive(Default)]
 pub(crate) struct FoldList {
     items: Vec<FoldItem>,
-    selected: usize,
-    offset_idx: usize,
-    offset_line: usize,
-    /// item -> (width, version, rendered lines)
-    memo: HashMap<usize, (usize, u64, Vec<String>)>,
-    renders: usize,
-    /// A selection move is pending: the next render must show the header.
-    reveal: bool,
+    folds: Folds,
+    /// The width `wrapped` was cut at; zero until the first render.
+    width: usize,
+}
+
+impl Default for FoldList {
+    fn default() -> Self {
+        Self {
+            items: Vec::new(),
+            folds: Folds::new([], limits(0)),
+            width: 0,
+        }
+    }
+}
+
+/// An unfolded window takes at most half the view, so the next item's header
+/// stays in sight.
+fn limits(height: usize) -> FoldLimits {
+    FoldLimits {
+        height,
+        window: (height / 2).max(PREVIEW_LINES + 1),
+        preview: PREVIEW_LINES,
+    }
 }
 
 impl FoldList {
-    /// Add an empty, still-streaming item and return its index.
-    pub(crate) fn push(&mut self, key: impl Into<String>, title: impl Into<String>) -> usize {
-        self.items.push(FoldItem {
-            key: key.into(),
-            title: title.into(),
-            body: Vec::new(),
-            finished: false,
-            expanded: false,
-            version: 0,
-        });
-        self.items.len() - 1
-    }
-
-    /// Add a finished item in one call.
+    /// Add a finished item.
     pub(crate) fn push_finished(
         &mut self,
         key: impl Into<String>,
         title: impl Into<String>,
         body: impl IntoIterator<Item = String>,
-    ) -> usize {
-        let idx = self.push(key, title);
-        self.append(idx, body);
-        self.finish(idx);
-        idx
-    }
-
-    /// Stream more output into an item. A finished item is frozen.
-    pub(crate) fn append(&mut self, idx: usize, lines: impl IntoIterator<Item = String>) {
-        if let Some(item) = self.items.get_mut(idx).filter(|i| !i.finished) {
-            item.body.extend(lines);
-            item.version += 1;
-        }
-    }
-
-    pub(crate) fn finish(&mut self, idx: usize) {
-        if let Some(item) = self.items.get_mut(idx).filter(|i| !i.finished) {
-            item.finished = true;
-            item.version += 1;
-        }
+    ) {
+        let body: Vec<String> = body.into_iter().collect();
+        self.folds.push(body.len());
+        self.items.push(FoldItem {
+            key: key.into(),
+            title: title.into(),
+            body,
+            wrapped: Vec::new(),
+        });
+        // The next render wraps it.
+        self.width = 0;
     }
 
     /// The selected item's key, for the caller to act on.
     pub(crate) fn selected_key(&self) -> Option<&str> {
-        self.items.get(self.selected).map(|i| i.key.as_str())
+        let item = self.items.get(self.folds.selected()?)?;
+        Some(item.key.as_str())
     }
 
-    /// The selected item's index.
-    pub(crate) fn selected_item(&self) -> usize {
-        self.selected
+    /// Hand one key to the component: arrows and paging scroll the selected
+    /// window before they leave it, Tab moves between items, Space folds.
+    pub(crate) fn key(&mut self, key: Key) {
+        self.folds.handle(key);
     }
 
-    pub(crate) fn select_next(&mut self) {
-        self.selected = (self.selected + 1).min(self.items.len().saturating_sub(1));
-        self.reveal = true;
+    /// Where the selected window is, when it shows less than the whole body.
+    pub(crate) fn position(&self) -> Option<String> {
+        let item = self.folds.selected()?;
+        let (window, rows) = (self.folds.window(item)?, self.folds.rows(item)?);
+        (self.folds.state(item) == Some(FoldState::Expanded) && window.len() < rows)
+            .then(|| format!("lines {}-{} of {rows}", window.start + 1, window.end))
     }
 
-    pub(crate) fn select_prev(&mut self) {
-        self.selected = self.selected.saturating_sub(1);
-        self.reveal = true;
+    /// The list's own scrollbar thumb, as rows of the last rendered height.
+    pub(crate) fn scrollbar(&self) -> Option<Range<usize>> {
+        self.folds.scrollbar()
     }
 
-    /// Fold or unfold the selected item in place.
-    pub(crate) fn toggle_selected(&mut self) {
-        if let Some(item) = self.items.get_mut(self.selected) {
-            item.expanded = !item.expanded;
-            item.version += 1;
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn is_expanded(&self, idx: usize) -> bool {
-        self.items.get(idx).is_some_and(|i| i.expanded)
-    }
-
-    /// How many item renders have run; the memo is why this stays flat.
-    #[cfg(test)]
-    pub(crate) fn render_count(&self) -> usize {
-        self.renders
-    }
-
-    /// Scroll the view by `delta` rendered lines (negative is up).
-    pub(crate) fn scroll(&mut self, delta: isize, width: usize) {
-        if self.items.is_empty() {
-            return;
-        }
-        for _ in 0..delta.unsigned_abs() {
-            if delta > 0 {
-                let len = self.lines(self.offset_idx, width).len();
-                if self.offset_line + 1 < len {
-                    self.offset_line += 1;
-                } else if self.offset_idx + 1 < self.items.len() {
-                    self.offset_idx += 1;
-                    self.offset_line = 0;
-                }
-            } else if self.offset_line > 0 {
-                self.offset_line -= 1;
-            } else if self.offset_idx > 0 {
-                self.offset_idx -= 1;
-                self.offset_line = self.lines(self.offset_idx, width).len() - 1;
+    /// The rows to draw in `height` rows of `width` columns.
+    pub(crate) fn render(&mut self, width: usize, height: usize) -> Vec<Row> {
+        let body_width = width.saturating_sub(2).max(1);
+        if self.width != body_width {
+            self.width = body_width;
+            for (idx, item) in self.items.iter_mut().enumerate() {
+                item.wrapped = item
+                    .body
+                    .iter()
+                    .flat_map(|line| wrap_line(line, body_width))
+                    .collect();
+                self.folds.set_rows(idx, item.wrapped.len());
             }
         }
-    }
-
-    /// Walk forward from the offset until `budget` rows are filled. After a
-    /// selection move the selected header is always on screen: if the walk
-    /// misses it, the selected item becomes the top item. Free scrolling is
-    /// left alone.
-    pub(crate) fn render(&mut self, width: usize, budget: usize) -> Vec<Row> {
-        if self.items.is_empty() {
-            return Vec::new();
-        }
-        self.selected = self.selected.min(self.items.len() - 1);
-        self.offset_idx = self.offset_idx.min(self.items.len() - 1);
-        let reveal = std::mem::take(&mut self.reveal);
-        if reveal && self.selected < self.offset_idx {
-            self.offset_idx = self.selected;
-            self.offset_line = 0;
-        }
-        let mut rows = self.walk(width, budget);
-        if reveal && !rows.iter().any(|r| r.header && r.item == self.selected) {
-            self.offset_idx = self.selected;
-            self.offset_line = 0;
-            rows = self.walk(width, budget);
-        }
-        rows
-    }
-
-    fn walk(&mut self, width: usize, budget: usize) -> Vec<Row> {
-        let mut rows = Vec::with_capacity(budget);
-        let first = self.lines(self.offset_idx, width).len();
-        self.offset_line = self.offset_line.min(first - 1);
-        let mut line = self.offset_line;
-        for idx in self.offset_idx..self.items.len() {
-            let lines = self.lines(idx, width);
-            for (n, text) in lines.iter().enumerate().skip(line) {
-                if rows.len() == budget {
-                    return rows;
+        self.folds.resize(limits(height));
+        let row = |text, selected, bar| Row {
+            text,
+            selected,
+            bar,
+        };
+        self.folds
+            .layout()
+            .into_iter()
+            .map(|drawn| match drawn {
+                FoldRow::Header {
+                    item,
+                    selected,
+                    state,
+                } => {
+                    let mark = match state {
+                        FoldState::Plain => ' ',
+                        FoldState::Collapsed => '▸',
+                        FoldState::Expanded => '▾',
+                    };
+                    let title = format!("{mark} {}", self.items[item].title);
+                    row(
+                        wrap_line(&title, width.max(1)).swap_remove(0),
+                        selected,
+                        BarCell::None,
+                    )
                 }
-                rows.push(Row {
-                    text: text.clone(),
-                    item: idx,
-                    header: n == 0,
-                });
-            }
-            line = 0;
-        }
-        rows
-    }
-
-    /// The item's rendered lines at `width`, from the memo when its version
-    /// and width are unchanged.
-    fn lines(&mut self, idx: usize, width: usize) -> &[String] {
-        let version = self.items[idx].version;
-        if !matches!(self.memo.get(&idx), Some((w, v, _)) if *w == width && *v == version) {
-            self.renders += 1;
-            let lines = render_item(&self.items[idx], width);
-            self.memo.insert(idx, (width, version, lines));
-        }
-        &self.memo[&idx].2
-    }
-}
-
-fn render_item(item: &FoldItem, width: usize) -> Vec<String> {
-    let mark = if item.expanded { '▾' } else { '▸' };
-    let mut out = vec![wrap_line(&format!("{mark} {}", item.title), width.max(1)).swap_remove(0)];
-    let body_width = width.saturating_sub(2).max(1);
-    let indent = |lines: &[String]| -> Vec<String> {
-        lines
-            .iter()
-            .flat_map(|l| wrap_line(l, body_width))
-            .map(|l| format!("  {l}"))
+                FoldRow::Body { item, line, bar } => {
+                    row(format!("  {}", self.items[item].wrapped[line]), false, bar)
+                }
+                FoldRow::Hint { hidden, .. } => row(
+                    format!("  … {hidden} more lines [space to expand]"),
+                    false,
+                    BarCell::None,
+                ),
+            })
             .collect()
-    };
-    let n = item.body.len();
-    if item.expanded || n <= PREVIEW_LINES {
-        out.extend(indent(&item.body));
-    } else if item.finished {
-        out.extend(indent(&item.body[..PREVIEW_LINES]));
-        out.push(format!(
-            "  … {} more lines [space to expand]",
-            n - PREVIEW_LINES
-        ));
-    } else {
-        out.push(format!(
-            "  … {} earlier lines [space to expand]",
-            n - PREVIEW_LINES
-        ));
-        out.extend(indent(&item.body[n - PREVIEW_LINES..]));
     }
-    out
 }
 
 #[cfg(test)]
@@ -257,140 +176,113 @@ mod tests {
         rows.iter().map(|r| r.text.as_str()).collect()
     }
 
-    #[test]
-    fn collapsed_finished_item_previews_the_head_with_a_hint() {
+    fn list(bodies: &[usize]) -> FoldList {
         let mut l = FoldList::default();
-        l.push_finished("a", "spill a", body(10));
-        let rows = l.render(40, 20);
+        for (i, n) in bodies.iter().enumerate() {
+            l.push_finished(format!("k{i}"), format!("spill {i}"), body(*n));
+        }
+        l
+    }
+
+    #[test]
+    fn a_collapsed_item_previews_the_head_with_a_hint() {
+        let rows = list(&[10]).render(40, 20);
         assert_eq!(
             texts(&rows),
             [
-                "▸ spill a",
+                "▸ spill 0",
                 "  line 0",
                 "  line 1",
                 "  line 2",
                 "  … 7 more lines [space to expand]"
             ]
         );
+        assert!(rows[0].selected && !rows[1].selected);
     }
 
+    /// The reason this view moved onto the component: unfolding a long body
+    /// used to fill the screen and push every later item off it.
     #[test]
-    fn streaming_item_previews_the_tail_and_finishing_flips_to_the_head() {
-        let mut l = FoldList::default();
-        let i = l.push("a", "live");
-        l.append(i, body(10));
+    fn an_unfolded_body_stays_inside_its_window_and_scrolls_there() {
+        let mut l = list(&[100, 1]);
+        l.key(Key::Char(' '));
         let rows = l.render(40, 20);
-        assert_eq!(texts(&rows)[1], "  … 7 earlier lines [space to expand]");
-        assert_eq!(texts(&rows)[4], "  line 9");
-        l.finish(i);
-        assert_eq!(texts(&l.render(40, 20))[1], "  line 0");
-        l.append(i, body(5));
-        assert_eq!(l.items[0].body.len(), 10, "a finished item is frozen");
-    }
+        assert_eq!(rows.len(), 1 + 10 + 2, "header, a ten-row window, item 2");
+        assert_eq!(rows[0].text, "▾ spill 0");
+        assert_eq!(rows[1].bar, BarCell::Thumb, "the window starts at the top");
+        assert_eq!(rows[10].bar, BarCell::Track);
+        assert_eq!(rows[11].text, "  spill 1", "a short body has no fold");
+        assert_eq!(l.position().as_deref(), Some("lines 1-10 of 100"));
 
-    #[test]
-    fn toggle_expands_in_place_and_collapses_again() {
-        let mut l = FoldList::default();
-        l.push_finished("a", "A", body(6));
-        l.push_finished("b", "B", body(1));
-        l.toggle_selected();
+        l.key(Key::Down);
+        assert_eq!(l.render(40, 20)[1].text, "  line 1");
+        l.key(Key::End);
         let rows = l.render(40, 20);
-        assert_eq!(rows.len(), 1 + 6 + 2, "full body, then the next item");
-        assert_eq!(rows[0].text, "▾ A");
-        assert!(l.is_expanded(0) && !l.is_expanded(1));
-        l.toggle_selected();
+        assert_eq!(rows[10].text, "  line 99");
+        assert_eq!(rows[10].bar, BarCell::Thumb, "and ends at the bottom");
+        assert_eq!(l.position().as_deref(), Some("lines 91-100 of 100"));
+
+        l.key(Key::Char(' '));
         assert_eq!(l.render(40, 20).len(), 5 + 2);
+        assert_eq!(l.position(), None, "a folded item has no window");
     }
 
     #[test]
-    fn toggle_rerenders_only_the_toggled_item() {
-        let mut l = FoldList::default();
-        for k in ["a", "b", "c"] {
-            l.push_finished(k, k, body(8));
-        }
-        l.render(40, 50);
-        let before = l.render_count();
-        l.render(40, 50);
-        assert_eq!(
-            l.render_count(),
-            before,
-            "unchanged items come from the memo"
-        );
-        l.toggle_selected();
-        l.render(40, 50);
-        assert_eq!(l.render_count(), before + 1);
-        l.render(30, 50);
-        assert_eq!(
-            l.render_count(),
-            before + 4,
-            "a width change invalidates all"
-        );
+    fn arrows_leave_a_window_only_at_its_end_and_tab_always_leaves() {
+        let mut l = list(&[8, 8, 8]);
+        l.render(40, 12);
+        l.key(Key::Down);
+        assert_eq!(l.selected_key(), Some("k1"), "a folded item has no window");
+        l.key(Key::Char(' '));
+        l.key(Key::Down);
+        assert_eq!(l.selected_key(), Some("k1"), "the window scrolls first");
+        l.key(Key::Tab);
+        assert_eq!(l.selected_key(), Some("k2"));
+        l.key(Key::BackTab);
+        l.key(Key::BackTab);
+        l.key(Key::BackTab);
+        assert_eq!(l.selected_key(), Some("k0"), "selection clamps");
     }
 
     #[test]
-    fn the_budget_bounds_the_walk() {
-        let mut l = FoldList::default();
-        l.push_finished("a", "A", body(100));
-        l.toggle_selected();
-        assert_eq!(l.render(40, 7).len(), 7);
-    }
-
-    #[test]
-    fn scrolling_walks_inside_a_body_and_across_items() {
-        let mut l = FoldList::default();
-        l.push_finished("a", "A", body(6));
-        l.push_finished("b", "B", body(1));
-        l.toggle_selected();
-        l.scroll(3, 40);
-        let rows = l.render(40, 3);
-        assert_eq!(texts(&rows), ["  line 2", "  line 3", "  line 4"]);
-        l.scroll(4, 40);
-        assert_eq!(l.render(40, 3)[0].text, "▸ B");
-        l.scroll(-100, 40);
-        assert_eq!(l.render(40, 3)[0].text, "▾ A");
-    }
-
-    #[test]
-    fn selection_moves_clamp_and_stay_on_screen() {
-        let mut l = FoldList::default();
-        for k in ["a", "b", "c"] {
-            l.push_finished(k, k, body(8));
-        }
-        l.select_prev();
-        assert_eq!(l.selected_item(), 0);
-        l.select_next();
-        l.select_next();
-        l.select_next();
-        assert_eq!(l.selected_item(), 2);
+    fn the_selected_header_stays_on_screen_and_the_list_has_a_scrollbar() {
+        let mut l = list(&[8, 8, 8]);
+        assert!(l.render(40, 6)[0].selected);
+        assert_eq!(l.scrollbar().map(|thumb| thumb.start), Some(0));
+        l.key(Key::Tab);
+        l.key(Key::Tab);
         let rows = l.render(40, 6);
-        assert!(rows.iter().any(|r| r.header && r.item == 2));
-        l.select_prev();
-        l.select_prev();
-        assert!(l.render(40, 6).iter().any(|r| r.header && r.item == 0));
+        assert!(rows.iter().any(|r| r.selected && r.text == "▸ spill 2"));
+        assert_eq!(l.scrollbar().map(|thumb| thumb.end), Some(6));
+        assert_eq!(list(&[1]).render(40, 6).len(), 2);
+        assert_eq!(list(&[1]).scrollbar(), None, "everything fits");
     }
 
     #[test]
-    fn long_lines_wrap_at_the_width_and_empty_list_is_safe() {
+    fn long_lines_wrap_at_the_width_and_a_new_width_recounts_them() {
         let mut l = FoldList::default();
-        assert!(l.render(10, 5).is_empty());
-        l.push_finished("a", "A", vec!["x".repeat(30)]);
-        assert!(l.render(12, 20).len() > 2);
-        l.toggle_selected();
-        l.scroll(1, 12);
-        l.toggle_selected();
+        l.push_finished("a", "A", vec!["word ".repeat(30)]);
+        assert_eq!(l.render(200, 20).len(), 2, "one row when it fits");
+        let narrow = l.render(12, 20);
+        assert_eq!(narrow.len(), 5, "preview and hint once it wraps");
+        assert!(narrow[4].text.contains("more lines"));
+        l.key(Key::Char(' '));
+        l.key(Key::End);
         assert!(
-            !l.render(12, 20).is_empty(),
-            "offset re-clamps after a collapse"
+            !l.render(200, 20).is_empty(),
+            "the offset re-clamps when the body gets shorter"
         );
     }
 
-    /// PageDown/PageUp on the empty F4 view ("No output retained") indexed
-    /// `items[0]` and panicked (#3023 review).
+    /// PageDown/PageUp on the empty F4 view ("No output retained") panicked
+    /// (#3023 review).
     #[test]
-    fn scrolling_an_empty_list_either_way_is_a_no_op() {
+    fn an_empty_list_takes_every_key() {
         let mut l = FoldList::default();
-        l.scroll(20, 78);
-        l.scroll(-20, 78);
+        for key in [Key::PageDown, Key::PageUp, Key::End, Key::Char(' ')] {
+            l.key(key);
+        }
         assert!(l.render(78, 20).is_empty());
+        assert_eq!((l.selected_key(), l.position()), (None, None));
     }
 }

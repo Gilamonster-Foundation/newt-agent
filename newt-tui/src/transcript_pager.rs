@@ -481,6 +481,12 @@ mod terminal {
 
     #[cfg(feature = "live-spill")]
     use crate::completed_spill::CompletedSpill;
+    #[cfg(feature = "live-spill")]
+    use crate::fold_list::BarCell;
+    #[cfg(feature = "live-spill")]
+    use newtui::Key;
+    #[cfg(feature = "live-spill")]
+    use ratatui::layout::{Constraint, Layout};
 
     /// Restore the primary screen + cooked mode on EVERY exit path — error or
     /// panic included. Leaking the alternate screen would strand the whole
@@ -722,59 +728,83 @@ mod terminal {
         };
         loop {
             let mut page_rows = 1usize;
-            let mut width = 1usize;
             terminal.draw(|f| {
                 let title = if view.is_some() {
                     format!("spill {}", spills[selected].id().tail())
                 } else {
                     "inspect retained output".into()
                 };
-                let subtitle = view.as_ref().map(|_| {
-                    let s = &spills[selected];
-                    format!(
-                        "{} of {} lines retained · sanitized display, not an authorization payload",
-                        s.lines().len(),
-                        s.lines().len() + s.dropped_lines()
-                    )
-                });
+                let subtitle = match &view {
+                    Some(_) => {
+                        let s = &spills[selected];
+                        Some(format!(
+                            "{} of {} lines retained · sanitized display, not an authorization payload",
+                            s.lines().len(),
+                            s.lines().len() + s.dropped_lines()
+                        ))
+                    }
+                    None => folds.position().map(|at| format!("· {at}")),
+                };
                 let body = crate::modal::frame(
                     f,
                     f.area(),
                     &crate::modal::Chrome {
                         title: &title,
                         subtitle,
-                        hint: Some("Esc back · ↑↓ select · Space fold/unfold · Enter open · PgUp/PgDn scroll"),
+                        hint: Some("Esc back · ↑↓ scroll/select · Tab next · Space fold/unfold · Enter open"),
                     },
                 );
                 page_rows = usize::from(body.height.saturating_sub(1)).max(1);
-                // One column goes to the selection marker.
-                width = usize::from(body.width.saturating_sub(1)).max(1);
                 if let Some(view) = &mut view {
                     view.draw(f, body);
-                } else {
-                    let rows = if spills.is_empty() {
-                        vec![Line::raw(
+                } else if spills.is_empty() {
+                    f.render_widget(
+                        Paragraph::new(
                             "No output retained in this session. Older entries may have expired.",
-                        )]
-                    } else {
-                        let selected = folds.selected_item();
-                        folds
-                            .render(width, page_rows)
-                            .into_iter()
-                            .map(|r| {
-                                let on = r.header && r.item == selected;
-                                Line::styled(
-                                    format!("{}{}", if on { ">" } else { " " }, r.text),
-                                    if on {
-                                        Style::default().add_modifier(Modifier::REVERSED)
-                                    } else {
-                                        Style::default()
-                                    },
-                                )
-                            })
-                            .collect()
+                        ),
+                        body,
+                    );
+                } else {
+                    // Text, the unfolded window's scrollbar, a gap, the list's.
+                    let [text, bar, _, rail] = Layout::horizontal([
+                        Constraint::Min(1),
+                        Constraint::Length(1),
+                        Constraint::Length(1),
+                        Constraint::Length(1),
+                    ])
+                    .areas(body);
+                    // One column goes to the selection marker.
+                    let width = usize::from(text.width.saturating_sub(1)).max(1);
+                    let rows = folds.render(width, page_rows);
+                    let cell = |cell| match cell {
+                        BarCell::None => Line::raw(" "),
+                        BarCell::Track => Line::styled("░", Style::default().fg(Color::DarkGray)),
+                        BarCell::Thumb => Line::raw("█"),
                     };
-                    f.render_widget(Paragraph::new(rows), body);
+                    let bars = rows.iter().map(|r| cell(r.bar)).collect::<Vec<_>>();
+                    f.render_widget(Paragraph::new(bars), bar);
+                    if let Some(thumb) = folds.scrollbar() {
+                        let on = |y| match thumb.contains(&y) {
+                            true => BarCell::Thumb,
+                            false => BarCell::Track,
+                        };
+                        let cells = (0..page_rows).map(|y| cell(on(y))).collect::<Vec<_>>();
+                        f.render_widget(Paragraph::new(cells), rail);
+                    }
+                    let lines = rows
+                        .into_iter()
+                        .map(|r| {
+                            Line::styled(
+                                format!("{}{}", if r.selected { ">" } else { " " }, r.text),
+                                if r.selected {
+                                    Style::default().add_modifier(Modifier::REVERSED)
+                                } else {
+                                    Style::default()
+                                },
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    f.render_widget(Paragraph::new(lines), text);
                 }
             })?;
             let Event::Key(key) = event::read()? else {
@@ -797,11 +827,6 @@ mod terminal {
                 KeyCode::Char('c' | 'd') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     return Ok(())
                 }
-                KeyCode::Up => folds.select_prev(),
-                KeyCode::Down => folds.select_next(),
-                KeyCode::Char(' ') => folds.toggle_selected(),
-                KeyCode::PageUp => folds.scroll(-(page_rows as isize), width),
-                KeyCode::PageDown => folds.scroll(page_rows as isize, width),
                 KeyCode::Enter => {
                     if let Some(i) = spills
                         .iter()
@@ -811,7 +836,19 @@ mod terminal {
                         view = Some(super::OutputView::new(spills[i].lines()));
                     }
                 }
-                _ => {}
+                // Everything else is the fold list's: it scrolls the selected
+                // window, moves between items, and folds.
+                code => folds.key(match code {
+                    KeyCode::PageUp => Key::PageUp,
+                    KeyCode::PageDown => Key::PageDown,
+                    KeyCode::Home => Key::Home,
+                    KeyCode::End => Key::End,
+                    KeyCode::BackTab => Key::BackTab,
+                    code => crate::panel::key_from_event(
+                        code,
+                        key.modifiers.contains(KeyModifiers::CONTROL),
+                    ),
+                }),
             }
         }
     }

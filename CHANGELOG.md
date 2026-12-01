@@ -11,6 +11,12 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 
 ### Changed
 
+- F4's fold list unfolds a spill into a scrolling window with its own scrollbar,
+  so a long body no longer pushes the other spills off the screen (follows #3016).
+  ↑↓ and PgUp/PgDn scroll the open window and move to the next spill at its
+  end; Tab and Shift+Tab move between spills. The state machine is `newtui`'s
+  `fold_list` component.
+
 - `newt-core`'s three agent-bridle dependencies are optional behind its default-on
   `confine` feature (#3160). Without it, core's selected normal/build closure contains
   no agent-bridle-core, agent-bridle-tool-shell or agent-bridle facade; small leaf
