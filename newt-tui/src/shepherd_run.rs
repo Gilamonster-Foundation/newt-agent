@@ -284,21 +284,21 @@ pub(crate) fn resubmitted_while_consulting(
             .any(|s| s.status != newt_core::StepStatus::Done)
 }
 
-/// While a plan waits for the operator's answer (the plan clamp is still on),
-/// did the planner change it this turn and leave steps to do? Then the
-/// operator is asked again. `fresh_multi_step_plan` alone does not ask about
-/// an amendment that keeps any step's text, so a planner told "keep steps 2
-/// and 4, replace step 3" submitted exactly that, no question opened, and the
-/// session sat idle with the planner reporting that approval was pending.
-pub(crate) fn revised_while_awaiting_approval(
+/// While a plan waits for the operator's answer (the plan clamp is still on
+/// and no stopped run is being discussed), every planner turn ends with the
+/// approval question, whether or not the plan changed. Nothing else lets the
+/// operator approve it. Two live dead ends came from asking only about a
+/// "fresh" plan: an amendment that kept a step's text opened no question; and
+/// a planner answered "Plan submitted and awaiting operator approval" without
+/// calling `update_plan`, three turns running, with the session idle.
+pub(crate) fn pending_plan_awaits_answer(
     awaiting: bool,
-    submitted_a_plan: bool,
-    before: &newt_core::PlanSnapshot,
+    consulting: bool,
     after: &newt_core::PlanSnapshot,
 ) -> bool {
     awaiting
-        && submitted_a_plan
-        && before != after
+        && !consulting
+        && after.len() >= 2
         && after
             .steps
             .iter()

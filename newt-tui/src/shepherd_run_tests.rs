@@ -463,14 +463,14 @@ fn a_plan_submitted_while_consulting_asks_again_when_steps_remain() {
     );
 }
 
-/// #3370: a plan amended while it waits for the operator's answer asks again,
-/// even when the amendment keeps a step. In a live run the planner was told
-/// to replace one step and move another to the main session; it re-submitted
-/// exactly that with `update_plan`, the kept steps made the plan "not fresh",
-/// no question opened, and the session sat idle with the planner reporting
-/// that approval was pending.
+/// #3370: a plan that waits for the operator's answer keeps its question
+/// after every planner turn. Two live dead ends: (1) the planner amended the
+/// plan and kept a step, so it was "not fresh" and no question opened;
+/// (2) the planner replied "Plan submitted and awaiting operator approval"
+/// without calling `update_plan`, the plan was unchanged, no question
+/// opened, and nothing else lets the operator approve.
 #[test]
-fn an_amended_plan_asks_again_while_it_awaits_approval() {
+fn a_pending_plan_keeps_its_question_changed_or_not() {
     let plan = |steps: &[(&str, StepStatus)]| PlanSnapshot {
         steps: steps
             .iter()
@@ -481,34 +481,35 @@ fn an_amended_plan_asks_again_while_it_awaits_approval() {
     let before = plan(&[
         ("keep me", StepStatus::Active),
         ("too big", StepStatus::Todo),
-        ("gate", StepStatus::Todo),
     ]);
     let amended = plan(&[
         ("keep me", StepStatus::Active),
         ("smaller", StepStatus::Todo),
-        ("gate", StepStatus::Todo),
     ]);
-    // The existing rule does not ask: a step is shared.
+    // The older rule asks in neither case.
     assert!(!newt_core::fresh_multi_step_plan(&before, &amended));
-    assert!(revised_while_awaiting_approval(
-        true, true, &before, &amended
-    ));
+    assert!(!newt_core::fresh_multi_step_plan(&before, &before));
+    assert!(pending_plan_awaits_answer(true, false, &amended));
     assert!(
-        !revised_while_awaiting_approval(false, true, &before, &amended),
-        "no plan is waiting for an answer"
+        pending_plan_awaits_answer(true, false, &before),
+        "a turn that submitted nothing still leaves the plan unanswered"
     );
     assert!(
-        !revised_while_awaiting_approval(true, false, &before, &amended),
-        "a turn that only talked submits nothing"
+        !pending_plan_awaits_answer(false, false, &before),
+        "an approved plan being carried out is not asked about"
     );
     assert!(
-        !revised_while_awaiting_approval(true, true, &before, &before),
-        "the same plan re-read is not a revision"
+        !pending_plan_awaits_answer(true, true, &before),
+        "a stopped run's planner turn keeps its own rule"
     );
-    let done = plan(&[("keep me", StepStatus::Done), ("smaller", StepStatus::Done)]);
+    let done = plan(&[("a", StepStatus::Done), ("b", StepStatus::Done)]);
     assert!(
-        !revised_while_awaiting_approval(true, true, &before, &done),
+        !pending_plan_awaits_answer(true, false, &done),
         "nothing left to approve"
+    );
+    assert!(
+        !pending_plan_awaits_answer(true, false, &plan(&[("only", StepStatus::Active)])),
+        "one step is not a plan to approve"
     );
 }
 
