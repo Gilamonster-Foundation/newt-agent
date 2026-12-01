@@ -26,6 +26,8 @@ enum Coder {
 struct FakeHost {
     roster: Arc<Roster>,
     coder: Vec<Coder>,
+    /// Optional per-step script, overriding the per-attempt coder script.
+    step_coders: Vec<Coder>,
     /// Exit code of the acceptance command, per attempt.
     exits: Vec<i32>,
     check_output: Option<String>,
@@ -92,6 +94,7 @@ impl FakeHost {
         Self {
             roster: Arc::clone(roster),
             coder: vec![Coder::Writes("+one line\n")],
+            step_coders: Vec::new(),
             exits: vec![0],
             check_output: None,
             reviewer: vec!["Looks right.\nVERDICT: complete"],
@@ -158,7 +161,15 @@ impl MemberHost for FakeHost {
         let mut reply = self.closing.clone();
         let mut error = scripted(&self.coder_error, attempt);
         if seat.role == "coder" {
-            match scripted(&self.coder, attempt) {
+            let coder = if self.step_coders.is_empty() {
+                scripted(&self.coder, attempt)
+            } else {
+                scripted(
+                    &self.step_coders,
+                    self.state.lock().unwrap().opened as usize - 1,
+                )
+            };
+            match coder {
                 Coder::Writes(text) => {
                     let header = format!("diff --git a/f{attempt}.rs b/f{attempt}.rs\n");
                     let mut state = self.state.lock().unwrap();
@@ -578,6 +589,191 @@ async fn a_coder_that_changes_nothing_is_not_reviewed() {
 
     assert!(!run.complete);
     assert_eq!(host.roles_seen(), ["coder", "coder", "coder"]);
+    for line in runner.trials().0 {
+        assert_eq!(
+            line.node.payload.verdict.reasons,
+            "the coder changed nothing (it ended: completed)"
+        );
+        assert!(line.node.payload.checks.is_empty());
+    }
+}
+
+/// A check-shaped step is done when the unchanged tree passes its check.
+#[tokio::test]
+async fn no_change_with_a_passing_check_finishes_without_landing_or_review() {
+    let roster = roster();
+    let mut host = FakeHost::new(&roster);
+    host.coder = vec![Coder::Nothing];
+    let (runner, host) = runner(host, &roster);
+    let mut plan = plan_from_steps(None, &steps(1, Some("cargo check")));
+
+    let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+
+    assert!(run.complete, "{run:?}");
+    assert_eq!(host.roles_seen(), ["coder"]);
+    assert!(host.state.lock().unwrap().landed.is_empty());
+    assert!(plan.subtasks[0].artifact_ref.is_none());
+    assert!(run.consolidated.is_none());
+    let (lines, head) = runner.trials();
+    assert_eq!(lines.len(), 1);
+    let trial = &lines[0].node.payload;
+    assert_eq!(trial.verdict.kind, VerdictKind::Complete);
+    assert_eq!(trial.landed, None);
+    assert_eq!(trial.tree, tree_of(""));
+    assert_eq!(trial.checks.len(), 1);
+    assert!(trial.checks[0].passed());
+    assert_eq!(verify_chain(&lines, head.as_deref()), vec![]);
+    assert_eq!(replay(&lines), [("step-1".into(), SubtaskStatus::Done)]);
+}
+
+/// A passed step has no artifact of its own and preserves the preceding base.
+#[tokio::test]
+async fn no_change_steps_preserve_the_base_for_following_code_steps() {
+    for script in [
+        vec![Coder::Nothing, Coder::Writes("+code\n")],
+        vec![Coder::Writes("+code\n"), Coder::Nothing],
+        vec![
+            Coder::Writes("+code\n"),
+            Coder::Nothing,
+            Coder::Nothing,
+            Coder::Writes("+more\n"),
+        ],
+    ] {
+        let roster = roster();
+        let mut host = FakeHost::new(&roster);
+        host.step_coders = script.clone();
+        let (runner, host) = runner(host, &roster);
+        let runner = runner.with_base(Some("earlier-tip".into()));
+        let mut plan = plan_from_steps(None, &steps(script.len(), Some("cargo check")));
+        roster.set_steps(
+            plan.subtasks
+                .iter()
+                .map(|s| (s.id.clone(), s.instruction.clone())),
+        );
+
+        let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+
+        assert!(run.complete, "{run:?}");
+        let (lines, _) = runner.trials();
+        let mut base = "earlier-tip";
+        for (line, coder) in lines.iter().zip(&script) {
+            let trial = &line.node.payload;
+            assert_eq!(trial.base, base);
+            assert_eq!(trial.attempt, 1);
+            if matches!(coder, Coder::Nothing) {
+                assert_eq!(trial.landed, None);
+                assert_eq!(trial.members.len(), 1);
+            } else {
+                base = &trial.landed.as_ref().unwrap().commit;
+                assert_eq!(trial.members.len(), 2);
+            }
+        }
+        assert_eq!(
+            host.state.lock().unwrap().landed.len(),
+            script
+                .iter()
+                .filter(|c| matches!(c, Coder::Writes(_)))
+                .count()
+        );
+        assert!(roster
+            .status()
+            .iter()
+            .any(|line| line.contains("passed with no change")));
+    }
+}
+
+/// The failed check, including its diagnostic, reaches the next coder. An
+/// unchanged tree is checked again: a check-only step may fail transiently.
+#[tokio::test]
+async fn no_change_failed_check_is_carried_and_retried() {
+    for exits in [vec![1], vec![1, 0]] {
+        let roster = roster();
+        let mut host = FakeHost::new(&roster);
+        host.coder = vec![Coder::Nothing];
+        host.exits = exits.clone();
+        host.check_output = Some("error: missing required helper".into());
+        let (runner, host) = runner(host, &roster);
+        let mut plan = plan_from_steps(None, &steps(1, Some("cargo check")));
+
+        let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+
+        assert_eq!(run.complete, exits.len() == 2);
+        let state = host.state.lock().unwrap();
+        assert!(state.seats[1].2.contains("`cargo check` exited 1:"));
+        assert!(state.seats[1].2.contains("error: missing required helper"));
+        assert!(state.seats.iter().all(|(role, ..)| role == "coder"));
+        let (lines, _) = runner.trials();
+        assert_eq!(lines.len(), if run.complete { 2 } else { 3 });
+        assert!(lines.iter().all(|line| line.node.payload.checks.len() == 1));
+    }
+}
+
+/// Formatting can erase the whole edit; the same check-only rule applies.
+#[tokio::test]
+async fn no_change_after_formatting_passes_only_with_an_acceptance_command() {
+    for verify in [Some("cargo check"), None] {
+        let roster = roster();
+        let mut host = FakeHost::new(&roster);
+        host.formatter = Some(("cargo fmt", ("diff --git a/f0.rs b/f0.rs\n+one line\n", "")));
+        let (runner, host) = runner(host, &roster);
+        let runner = runner.with_attempts(1);
+        let mut plan = plan_from_steps(None, &steps(1, verify));
+        let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+        assert_eq!(run.complete, verify.is_some(), "{run:?}");
+        assert_eq!(host.roles_seen(), ["coder"]);
+        assert!(host.state.lock().unwrap().landed.is_empty());
+        if verify.is_none() {
+            assert!(run
+                .failed
+                .unwrap()
+                .contains("the coder's change was only layout, which the formatter undid"));
+        }
+    }
+}
+
+/// Passing commands cannot certify a tree they mutate, and a refused or
+/// stopped check is never a successful check-only step.
+#[tokio::test]
+async fn no_change_checks_preserve_mutation_refusal_and_stop_guards() {
+    for (does, refused, stop_at, reason) in [
+        (
+            Checking::Writes,
+            false,
+            None,
+            "an acceptance command changed the workspace",
+        ),
+        (
+            Checking::Exits,
+            true,
+            None,
+            "could not be run to an exit code",
+        ),
+        (
+            Checking::StopAll,
+            false,
+            None,
+            "the operator stopped the run",
+        ),
+        (
+            Checking::Exits,
+            false,
+            Some(3),
+            "the operator stopped the run",
+        ),
+    ] {
+        let roster = roster();
+        let mut host = FakeHost::new(&roster);
+        host.coder = vec![Coder::Nothing];
+        host.check_does = does;
+        host.check_refused = refused;
+        host.stop_all_at_change = stop_at;
+        let (runner, host) = runner(host, &roster);
+        let mut plan = plan_from_steps(None, &steps(1, Some("cargo check")));
+        let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+        assert!(run.failed.unwrap().contains(reason));
+        assert_eq!(host.roles_seen(), ["coder"]);
+        assert!(host.state.lock().unwrap().landed.is_empty());
+    }
 }
 
 #[tokio::test]

@@ -142,6 +142,8 @@ pub enum StepState {
         attempt: u32,
         of: u32,
     },
+    /// The unchanged tree passed its acceptance commands.
+    Passed,
     Landed {
         branch: String,
         commit: String,
@@ -457,7 +459,15 @@ impl Roster {
             .iter()
             .filter(|step| matches!(step.state, StepState::Landed { .. }))
             .count();
+        let passed = state
+            .steps
+            .iter()
+            .filter(|step| step.state == StepState::Passed)
+            .count();
         let mut line = format!("{landed} of {total} landed");
+        if passed > 0 {
+            line.push_str(&format!(" · {passed} passed with no change"));
+        }
         for (index, step) in state.steps.iter().enumerate() {
             match &step.state {
                 StepState::Running { attempt, of } => {
@@ -466,7 +476,7 @@ impl Roster {
                 StepState::Stopped { .. } => {
                     line.push_str(&format!(" · step {} stopped", index + 1));
                 }
-                StepState::Pending | StepState::Landed { .. } => {}
+                StepState::Pending | StepState::Passed | StepState::Landed { .. } => {}
             }
         }
         Some(line)
@@ -504,6 +514,7 @@ impl Roster {
                         )
                     }),
                 ),
+                StepState::Passed => ("✓", " — passed with no change".to_string()),
                 StepState::Landed { branch, commit } => ("✓", format!(" — `{branch}` @ {commit}")),
                 StepState::Stopped { reason } => ("✗", format!(" — {}", one_line(reason))),
             };

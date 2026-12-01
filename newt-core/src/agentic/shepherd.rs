@@ -157,8 +157,8 @@ pub fn open_steps(plan: &PlanSnapshot) -> Vec<StepSpec> {
 /// Upper bound, in characters, of the result a step carries in the ledger.
 pub const STEP_RESULT_CAP: usize = 160;
 
-/// The ledger after a run: each open step whose subtask landed is completed
-/// and carries where it landed, a step that stopped carries why, and the
+/// The ledger after a run: each completed subtask records its landing or
+/// passing check, a step that stopped carries why, and the
 /// first step still open becomes the active one. `run` is the plan
 /// [`plan_from_steps`] built from [`open_steps`] of this same ledger.
 ///
@@ -204,6 +204,7 @@ fn step_result(subtask: &Subtask) -> Option<String> {
             landed.branch.as_deref().unwrap_or("?"),
             landed.commit.as_deref().unwrap_or("?")
         )),
+        (SubtaskStatus::Done, None) => Some(clip(text.lines().next()?, STEP_RESULT_CAP)),
         (SubtaskStatus::Failed, _) => {
             let verdict = text
                 .lines()
@@ -278,12 +279,20 @@ pub fn return_turn(plan: &Plan, run: &super::PlanRun) -> Option<String> {
     Some(clip(&text, RETURN_TURN_CAP))
 }
 
-/// What `main` is handed when a run landed every step: facts, then one
+/// What `main` is handed when a run completed every step: facts, then one
 /// conditional. Whether anything is done after the steps comes from the
 /// operator's request, so nothing here tells the model to publish. `worktree`
 /// is where the branch is checked out, when the host made one.
 #[must_use]
 pub fn finished_turn(landed: usize, branch: &str, worktree: Option<&str>) -> String {
+    if landed == 0 {
+        return format!(
+            "{} Your plan was approved and every step passed; nothing changed. \
+             If the operator's request asked for anything after these steps, do that now. \
+             If it asked for nothing more, say that the checks passed and stop.",
+            super::PLAN_APPROVAL_PREFIX,
+        );
+    }
     let (where_, place) = match worktree {
         Some(path) => (
             format!("It is checked out at {path}."),
@@ -295,7 +304,7 @@ pub fn finished_turn(landed: usize, branch: &str, worktree: Option<&str>) -> Str
         ),
     };
     format!(
-        "{} Your plan was approved, and separate coder and reviewer agents carried out every \
+        "{} Your plan was approved, and separate agents carried out every \
          step. {landed} step(s) landed on `{branch}`. {where_} If the operator's request asked \
          for anything after these steps, do that now, {place}. If it asked for nothing more, \
          say what landed and stop.",
@@ -815,6 +824,7 @@ pub struct Trial {
     pub checks: Vec<Check>,
     pub members: Vec<MemberRun>,
     pub verdict: Verdict,
+    /// A complete trial with no landing passed its checks on the unchanged tree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub landed: Option<Landed>,
 }
@@ -962,12 +972,12 @@ impl TrialLog {
 }
 
 /// Fold recorded trials back into each step's final status, in first-seen
-/// order. A step is `Done` only when its last trial landed.
+/// order. A complete trial either landed a change or passed without one.
 #[must_use]
 pub fn replay(lines: &[JournalLine<Trial>]) -> Vec<(String, SubtaskStatus)> {
     let mut steps: Vec<(String, SubtaskStatus)> = Vec::new();
     for trial in lines.iter().map(|line| &line.node.payload) {
-        let status = if trial.landed.is_some() && trial.verdict.kind == VerdictKind::Complete {
+        let status = if trial.verdict.kind == VerdictKind::Complete {
             SubtaskStatus::Done
         } else {
             SubtaskStatus::Failed
@@ -1322,7 +1332,7 @@ impl ShepherdRunner {
                 landed: None,
             };
             let mut land_error = None;
-            if trial.verdict.kind == VerdictKind::Complete {
+            if trial.verdict.kind == VerdictKind::Complete && !change.diff.trim().is_empty() {
                 // Credit who wrote the change. The reviewer judged it.
                 let models: Vec<String> = trial
                     .members
@@ -1391,6 +1401,13 @@ impl ShepherdRunner {
                         landed.branch, landed.commit
                     ));
                 }
+                (VerdictKind::Complete, None) => {
+                    host.close(&workspace, false);
+                    self.roster
+                        .announce(format!("✓ {place}: nothing to change; its check passes"));
+                    self.roster.step(step.id, StepState::Passed);
+                    return Ok(format!("nothing to change; its check passes\n{last}"));
+                }
                 (VerdictKind::Continue, _) if land_error.is_none() => {
                     self.roster.announce(format!(
                         "{place}: attempt {attempt} of {} not accepted: {why}",
@@ -1417,8 +1434,8 @@ impl ShepherdRunner {
 
     /// Judge what a coder left in its workspace: format it, pin it, run the
     /// acceptance commands on it, and ask a reviewer. Returns the change the
-    /// verdict is about. Every exit that is not a reviewer's own verdict is
-    /// the harness's, and none of them is `complete`.
+    /// verdict is about. An unchanged tree is complete when its commands
+    /// pass; a changed tree also needs the reviewer's approval.
     async fn judge(
         &self,
         on: Judging<'_>,
@@ -1467,31 +1484,33 @@ impl ShepherdRunner {
                 unjudged_attempt(format!("the coder did not finish: {error}")),
             );
         }
-        if left.diff.trim().is_empty() {
+        if left.diff.trim().is_empty() && on.commands.is_empty() {
             let ended = end_label(on.coder.end);
             return (
                 left,
                 unjudged_attempt(format!("the coder changed nothing (it ended: {ended})")),
             );
         }
-        if let Some(verdict) = turned_down(&left) {
-            return (left, verdict);
-        }
-        // Formatted before it is judged, so what is judged is what lands.
-        for command in host.formatters(workspace) {
-            if self.command(workspace, &command).await.exit != Some(0) {
-                self.roster.announce(format!(
-                    "{}: the formatter `{command}` did not run cleanly; the change is judged \
-                     as it is",
-                    self.roster.place(step.id)
-                ));
+        if !left.diff.trim().is_empty() {
+            if let Some(verdict) = turned_down(&left) {
+                return (left, verdict);
+            }
+            // Formatted before it is judged, so what is judged is what lands.
+            for command in host.formatters(workspace) {
+                if self.command(workspace, &command).await.exit != Some(0) {
+                    self.roster.announce(format!(
+                        "{}: the formatter `{command}` did not run cleanly; the change is judged \
+                         as it is",
+                        self.roster.place(step.id)
+                    ));
+                }
             }
         }
         let change = match host.change(workspace) {
             Ok(change) => change,
             Err(error) => return (left, unread(error)),
         };
-        if change.diff.trim().is_empty() {
+        if change.diff.trim().is_empty() && on.commands.is_empty() {
             return (
                 change,
                 unjudged_attempt(
@@ -1501,8 +1520,10 @@ impl ShepherdRunner {
         }
         // Asked again of the formatted tree: an edit the formatter undoes
         // leaves the tree that was sent back.
-        if let Some(verdict) = turned_down(&change) {
-            return (change, verdict);
+        if !change.diff.trim().is_empty() {
+            if let Some(verdict) = turned_down(&change) {
+                return (change, verdict);
+            }
         }
         // Code the change adds that still stands where it was. A step that
         // moves code is sent back for it before any command runs: commands
@@ -1573,6 +1594,15 @@ impl ShepherdRunner {
                      what would land"
                         .to_string(),
                 ),
+            );
+        }
+        if change.diff.trim().is_empty() {
+            if self.roster.halted() {
+                return (change, stopped());
+            }
+            return (
+                change,
+                Verdict::new(VerdictKind::Complete, "nothing to change; its check passes"),
             );
         }
         let mut brief = reviewer_brief(step, checks, &change.diff, &copies);
