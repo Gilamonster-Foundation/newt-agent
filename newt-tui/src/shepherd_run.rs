@@ -50,11 +50,11 @@ pub(crate) struct Stopped {
 #[derive(Debug)]
 pub(crate) struct ShepherdEnd {
     /// `Some` when a step stopped: the planner's next input, bounded and
-    /// harness-written, never a transcript. `None` when every step landed:
+    /// harness-written, never a transcript. `None` when every step completed:
     /// the planner is then asked nothing (the ledger shows it where each step
     /// landed) and `then` carries the main session's turn.
     pub consult: Option<String>,
-    /// `Some` when every step landed on a branch: the one turn the main
+    /// `Some` when every step completed: the one turn the main
     /// session is handed so it can do what the operator's request asked for
     /// after the steps. Facts and one conditional; see `finished_turn`.
     pub then: Option<String>,
@@ -63,7 +63,7 @@ pub(crate) struct ShepherdEnd {
     /// from when they landed nothing more. See [`Stopped::tip`].
     pub tip: Option<String>,
     /// The worktree and branch to publish from, when the run landed every
-    /// step and the host made one: the session's task worktree.
+    /// changed step and the host made one: the session's task worktree.
     pub task_worktree: Option<(PathBuf, String)>,
 }
 
@@ -200,17 +200,21 @@ pub(crate) async fn drive(
         Some(Ok((path, Some(branch), _))) => Some((PathBuf::from(path), branch.clone())),
         _ => None,
     };
-    let then = match (&consult, landed_branch(&run)) {
-        (None, Some(branch)) => Some(finished_turn(
-            landed_count(&plan),
-            branch,
+    let then = run.complete.then(|| {
+        let (landed, passed) = step_counts(&plan);
+        let mut text = finished_turn(
+            landed,
+            landed_branch(&run).unwrap_or("HEAD"),
             task_worktree
                 .as_ref()
                 .map(|(path, _)| path.to_string_lossy())
                 .as_deref(),
-        )),
-        _ => None,
-    };
+        );
+        if passed > 0 {
+            text.push_str(&format!(" {passed} step(s) passed with no change."));
+        }
+        text
+    });
     ShepherdEnd {
         consult,
         then,
@@ -238,12 +242,18 @@ fn kept_sentence(kept: Option<&str>) -> String {
     })
 }
 
-/// Steps that landed, counted from the steps themselves.
-fn landed_count(plan: &Plan) -> usize {
+/// Completed steps, split into landings and checks that needed no change.
+fn step_counts(plan: &Plan) -> (usize, usize) {
     plan.subtasks
         .iter()
         .filter(|step| step.status == SubtaskStatus::Done)
-        .count()
+        .fold((0, 0), |(landed, passed), step| {
+            if step.artifact_ref.is_some() {
+                (landed + 1, passed)
+            } else {
+                (landed, passed + 1)
+            }
+        })
 }
 
 /// The branch a run that landed every step left its result on.
@@ -273,13 +283,13 @@ pub(crate) fn resubmitted_while_consulting(
 fn notice(plan: &Plan, run: &PlanRun, continued: bool, made: Option<&Made>) -> String {
     // Counted from the steps themselves: a run whose last act failed after
     // every step landed still landed every step.
-    let landed = landed_count(plan);
+    let (landed, passed) = step_counts(plan);
     let before = if continued {
         ", on top of the steps the stopped run landed. All of them are"
     } else {
         ""
     };
-    match (&run.failed, &run.consolidated) {
+    let mut text = match (&run.failed, &run.consolidated) {
         // Where the work is, and that it is not where the operator is
         // looking: a run lands on a branch and never switches the checkout.
         (None, Some(all)) => match (landed_branch(run), made) {
@@ -300,6 +310,7 @@ fn notice(plan: &Plan, run: &PlanRun, continued: bool, made: Option<&Made>) -> S
             ),
             (None, _) => format!("shepherd: {landed} step(s) landed. {all}"),
         },
+        (None, None) if run.complete => "shepherd: all steps passed; nothing changed.".to_string(),
         (None, None) => format!("shepherd: {landed} step(s) landed."),
         (Some(_), _) => format!(
             "shepherd: stopped at {} after {landed} step(s) landed; handing it to the planner.{}",
@@ -316,7 +327,11 @@ fn notice(plan: &Plan, run: &PlanRun, continued: bool, made: Option<&Made>) -> S
                 None => String::new(),
             }
         ),
+    };
+    if passed > 0 {
+        text.push_str(&format!(" {passed} step(s) passed with no change."));
     }
+    text
 }
 
 #[cfg(test)]
