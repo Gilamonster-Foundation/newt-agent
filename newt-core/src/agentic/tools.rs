@@ -3936,6 +3936,8 @@ async fn execute_authorized_tool(
     // One unpack; the dispatch body below binds the same names it always has.
     let ToolCollaborators {
         command_budget,
+        read_progress: _read_progress,
+        interrupted_output: _interrupted_output,
         #[cfg(test)]
         command_probe,
         shell_dialect,
@@ -4971,9 +4973,11 @@ async fn execute_authorized_tool(
                     std::path::Path::new(&run_cwd),
                     caveats,
                     &mut permission_gate,
+                    _read_progress,
+                    _interrupted_output.as_deref(),
                     #[cfg(test)]
                     command_probe,
-                ));
+                ).await);
             }
             #[cfg(feature = "confine")]
             if governed_git {

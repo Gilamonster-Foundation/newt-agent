@@ -3240,6 +3240,7 @@ pub async fn chat_complete_with_prompt_and_artifacts(
             let execution = std::sync::OnceLock::new();
             let retry_authorized = std::sync::OnceLock::new();
             let routed_to = std::sync::OnceLock::new();
+            let read_progress = std::sync::OnceLock::new();
             let governed_pr = std::sync::OnceLock::new();
             let governed_publication = std::sync::OnceLock::new();
             let report_capture = std::sync::Mutex::new(observed_report::Capture::default());
@@ -3347,6 +3348,8 @@ pub async fn chat_complete_with_prompt_and_artifacts(
                         execution: Some(&execution),
                         workspace_change: Some(&workspace_change),
                         retry_authorized: Some(&retry_authorized),
+                        read_progress: Some(&read_progress),
+                        interrupted_output: None,
                         governed_pr: Some(&governed_pr),
                         governed_publication: Some(&governed_publication),
                         report_capture: Some(&report_capture),
@@ -3381,14 +3384,21 @@ pub async fn chat_complete_with_prompt_and_artifacts(
             let (before_change, after_change) = workspace_change.get().copied().unzip();
             let changed = workflow_runtime.record_workspace_change(before_change, after_change);
             round_modified_workspace |= ok && changed;
-            round_progress |= workflow_runtime.record_observation(
-                name,
-                &args,
-                &result,
-                ok,
-                execution.get().copied(),
-                routed_to.get(),
-            );
+            round_progress |= read_progress
+                .get()
+                .map(|evidence| {
+                    evidence.is_some_and(|id| workflow_runtime.observed_results.insert(id))
+                })
+                .unwrap_or_else(|| {
+                    workflow_runtime.record_observation(
+                        name,
+                        &args,
+                        &result,
+                        ok,
+                        execution.get().copied(),
+                        routed_to.get(),
+                    )
+                });
             repeat_calls.record(
                 name,
                 &args,
@@ -8196,6 +8206,7 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
             let execution = std::sync::OnceLock::new();
             let retry_authorized = std::sync::OnceLock::new();
             let routed_to = std::sync::OnceLock::new();
+            let read_progress = std::sync::OnceLock::new();
             let governed_pr = std::sync::OnceLock::new();
             let governed_publication = std::sync::OnceLock::new();
             let report_capture = std::sync::Mutex::new(observed_report::Capture::default());
@@ -8291,6 +8302,8 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                         execution: Some(&execution),
                         workspace_change: Some(&workspace_change),
                         retry_authorized: Some(&retry_authorized),
+                        read_progress: Some(&read_progress),
+                        interrupted_output: None,
                         governed_pr: Some(&governed_pr),
                         governed_publication: Some(&governed_publication),
                         report_capture: Some(&report_capture),
@@ -8333,14 +8346,21 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
             let (before_change, after_change) = workspace_change.get().copied().unzip();
             let changed = workflow_runtime.record_workspace_change(before_change, after_change);
             round_modified_workspace |= ok && changed;
-            round_progress |= workflow_runtime.record_observation(
-                name,
-                &args,
-                &result,
-                ok,
-                execution.get().copied(),
-                routed_to.get(),
-            );
+            round_progress |= read_progress
+                .get()
+                .map(|evidence| {
+                    evidence.is_some_and(|id| workflow_runtime.observed_results.insert(id))
+                })
+                .unwrap_or_else(|| {
+                    workflow_runtime.record_observation(
+                        name,
+                        &args,
+                        &result,
+                        ok,
+                        execution.get().copied(),
+                        routed_to.get(),
+                    )
+                });
             repeat_calls.record(
                 name,
                 &args,
@@ -11053,6 +11073,7 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
             let execution = std::sync::OnceLock::new();
             let retry_authorized = std::sync::OnceLock::new();
             let routed_to = std::sync::OnceLock::new();
+            let read_progress = std::sync::OnceLock::new();
             let governed_pr = std::sync::OnceLock::new();
             let governed_publication = std::sync::OnceLock::new();
             let report_capture = std::sync::Mutex::new(observed_report::Capture::default());
@@ -11142,6 +11163,8 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                         execution: Some(&execution),
                         workspace_change: Some(&workspace_change),
                         retry_authorized: Some(&retry_authorized),
+                        read_progress: Some(&read_progress),
+                        interrupted_output: None,
                         governed_pr: Some(&governed_pr),
                         governed_publication: Some(&governed_publication),
                         report_capture: Some(&report_capture),
@@ -11181,14 +11204,21 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
             let (before_change, after_change) = workspace_change.get().copied().unzip();
             let changed = workflow_runtime.record_workspace_change(before_change, after_change);
             round_modified_workspace |= ok && changed;
-            round_progress |= workflow_runtime.record_observation(
-                name,
-                &args,
-                &result,
-                ok,
-                execution.get().copied(),
-                routed_to.get(),
-            );
+            round_progress |= read_progress
+                .get()
+                .map(|evidence| {
+                    evidence.is_some_and(|id| workflow_runtime.observed_results.insert(id))
+                })
+                .unwrap_or_else(|| {
+                    workflow_runtime.record_observation(
+                        name,
+                        &args,
+                        &result,
+                        ok,
+                        execution.get().copied(),
+                        routed_to.get(),
+                    )
+                });
             repeat_calls.record(
                 name,
                 &args,
@@ -13051,6 +13081,7 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
             let execution = std::sync::OnceLock::new();
             let retry_authorized = std::sync::OnceLock::new();
             let routed_to = std::sync::OnceLock::new();
+            let read_progress = std::sync::OnceLock::new();
             let governed_pr = std::sync::OnceLock::new();
             let governed_publication = std::sync::OnceLock::new();
             let report_capture = std::sync::Mutex::new(observed_report::Capture::default());
@@ -13160,6 +13191,8 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
                         execution: Some(&execution),
                         workspace_change: Some(&workspace_change),
                         retry_authorized: Some(&retry_authorized),
+                        read_progress: Some(&read_progress),
+                        interrupted_output: None,
                         governed_pr: Some(&governed_pr),
                         governed_publication: Some(&governed_publication),
                         report_capture: Some(&report_capture),
@@ -13197,14 +13230,21 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
             let (before_change, after_change) = workspace_change.get().copied().unzip();
             let changed = workflow_runtime.record_workspace_change(before_change, after_change);
             round_modified_workspace |= ok && changed;
-            round_progress |= workflow_runtime.record_observation(
-                name,
-                &args,
-                &result,
-                ok,
-                execution.get().copied(),
-                routed_to.get(),
-            );
+            round_progress |= read_progress
+                .get()
+                .map(|evidence| {
+                    evidence.is_some_and(|id| workflow_runtime.observed_results.insert(id))
+                })
+                .unwrap_or_else(|| {
+                    workflow_runtime.record_observation(
+                        name,
+                        &args,
+                        &result,
+                        ok,
+                        execution.get().copied(),
+                        routed_to.get(),
+                    )
+                });
             attribution_epoch.finish(&args, ok);
             run_command_denial_observed |= run_command_result_is_denial(name, ok, &result);
             capability_evidence.record(name, ok, execution.get().copied());
