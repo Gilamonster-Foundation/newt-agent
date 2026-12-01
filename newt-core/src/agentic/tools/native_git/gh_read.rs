@@ -13,6 +13,9 @@ use tokio::time::Instant;
 // Thirty seconds keeps a CI wait from hammering the same forge metadata.
 const WATCH_INTERVAL: Duration = Duration::from_secs(30);
 // Full CI takes 20–30 minutes; forty allows queue headroom while bounding the call.
+/// Appended to a plain checks read that found pending checks.
+pub(crate) const PENDING_HINT: &str =
+    "Some checks are still pending. Add --watch to this command to wait for them in one call; do not poll.";
 const WATCH_LIMIT: Duration = Duration::from_secs(40 * 60);
 
 pub(in crate::agentic::tools) const UNAVAILABLE: &str = "refused: this gh verb is not available to this session; use standalone `gh pr create` with the task worktree as cwd, `gh pr checks <n>` and `gh pr view <n>` to inspect a PR, or `gh pr merge <n>` to request a governed squash merge of this session's PR.";
@@ -254,7 +257,18 @@ pub(in crate::agentic::tools) async fn execute(
             run_staged_read(&argv, &host, &approved, caveats).await
         };
         if !watch {
-            return read().await;
+            let mut outcome = read().await;
+            // A model polls by instinct, and identical pending tables are no
+            // progress: say what waits instead.
+            if let Ok(read) = &mut outcome {
+                if read.code == Some(8)
+                    && !read.stdout.trim().is_empty()
+                    && argv.iter().any(|word| word == "checks")
+                {
+                    read.stdout = format!("{}\n{PENDING_HINT}\n", read.stdout.trim_end());
+                }
+            }
+            return outcome;
         }
         let start = Instant::now();
         let deadline = start + WATCH_LIMIT;
