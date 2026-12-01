@@ -437,7 +437,7 @@ pub(super) async fn execute_governed_push(
         plan.oid.as_str(),
     );
     let result = match after_pre_push(
-        run_pre_push(&plan, cwd, caveats, gate, &held, wall).await,
+        run_pre_push(&plan, cwd, caveats, gate, &held, pre_push_wall(wall)).await,
         || run_staged_push(&plan, caveats, &held),
     ) {
         Ok(result) => result,
@@ -515,6 +515,16 @@ type PushFixture = std::cell::RefCell<std::vec::IntoIter<(&'static str, &'static
 #[cfg(test)]
 tokio::task_local! {
     pub(in crate::agentic) static PUSH_FIXTURE: PushFixture;
+}
+
+/// The pre-push hook's time limit: the build budget, never less. An explicit
+/// `timeout_secs` on the push is capped at `RunCommandBudget::MAX_SECS`
+/// (300 s), so a model that asked for the longest time it was offered got a
+/// SHORTER hook than one that asked for nothing, and the push was refused
+/// every time the hook needed longer. A hang guard still applies to ordinary
+/// builds; a push is not shortened by it.
+fn pre_push_wall(command_wall: std::time::Duration) -> std::time::Duration {
+    command_wall.max(super::shell::LIFECYCLE_BUILD_TIMEOUT)
 }
 
 async fn run_pre_push(
@@ -2875,6 +2885,30 @@ mod tests {
 /// broker's own request) and every F6 sink against the actual processes.
 #[cfg(all(test, unix))]
 mod governed_push_tests {
+    /// #3370: an explicit `timeout_secs` on a governed push must not shorten
+    /// the pre-push hook. In a live run the model passed the largest value
+    /// the tool offers (300); three pushes in a row were refused with
+    /// "configured command deadline expired" and the branch never reached the
+    /// remote, while the same push with no `timeout_secs` had succeeded.
+    #[test]
+    fn an_explicit_timeout_does_not_shorten_the_pre_push_hook() {
+        use crate::agentic::tools::shell::{build_wall, LIFECYCLE_BUILD_TIMEOUT};
+        let budget = crate::RunCommandBudget::default();
+        let asked_for_the_most = build_wall(Some(crate::RunCommandBudget::MAX_SECS), budget);
+        assert!(
+            asked_for_the_most < LIFECYCLE_BUILD_TIMEOUT,
+            "the fixture must be the case that shortened the hook"
+        );
+        assert_eq!(
+            super::pre_push_wall(asked_for_the_most),
+            LIFECYCLE_BUILD_TIMEOUT
+        );
+        assert_eq!(
+            super::pre_push_wall(build_wall(None, budget)),
+            LIFECYCLE_BUILD_TIMEOUT
+        );
+    }
+
     use super::super::git_words::{needs_pr_create_broker, needs_push_broker};
     use super::*;
     use newt_policy::caveats::Scope;
