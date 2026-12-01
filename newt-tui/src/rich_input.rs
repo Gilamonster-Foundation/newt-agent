@@ -1565,9 +1565,12 @@ impl RichSurface {
         if let Some(vi) = self.vi.take() {
             me.adopt_vi(vi);
         }
+        me.set_completions(crate::palette::mode_completions(
+            newt_core::operating_mode::session_operating_mode(),
+        ));
         #[cfg(feature = "live-spill")]
         if let Some(spills) = &self.spills {
-            me.set_spill_choices(spills.choices());
+            me.set_completions(spills.completions());
         }
         let outcome = loop {
             let (term_w, term_h) = crossterm::terminal::size().unwrap_or((80, 24));

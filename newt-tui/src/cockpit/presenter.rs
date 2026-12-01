@@ -1905,11 +1905,16 @@ impl Presenter {
             }
             Event::Key(key) if key.kind == KeyEventKind::Press && self.meta_key(&key)? => Ok(()),
             other => {
-                // #3022: `/spill open ` completes the ids retained so far. The
-                // archive grows after the editor mounts, so refresh per key.
+                // The editor stays mounted across turns, so what its palette
+                // completes is refreshed per key: the active mode moves, and
+                // (#3022) the spill archive grows.
+                self.editor
+                    .set_completions(crate::palette::mode_completions(
+                        newt_core::operating_mode::session_operating_mode(),
+                    ));
                 #[cfg(feature = "live-spill")]
                 if let Some(spills) = &self.spills {
-                    self.editor.set_spill_choices(spills.choices());
+                    self.editor.set_completions(spills.completions());
                 }
                 match self.editor.on_event(other, &mut self.screen)? {
                     Some(EditorOutcome::Agent(action)) => self.agent_action(action),

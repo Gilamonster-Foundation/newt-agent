@@ -5,7 +5,7 @@
 //! scrolling list of every dispatchable command above the input line; further
 //! characters narrow it (prefix matches first, then substring), ↑/↓ (and
 //! `C-p`/`C-n`) move the highlight, Tab/Enter complete the highlighted command
-//! into the prompt (Enter completes — it does NOT submit), and Esc closes with
+//! into the prompt (Enter completes a COMMAND — it does NOT submit), and Esc closes with
 //! the typed text intact. Backspacing the leading `/` closes it.
 //!
 //! ## One corpus, no drift (three Cs — knowledge in data)
@@ -13,6 +13,12 @@
 //! corpus `/help` prints — so the palette and `/help` cannot drift apart.
 //! There is deliberately no second command list; the parity test below pins
 //! that contract.
+//!
+//! ## Argument values are data too
+//! A host hands the palette an [`ArgCompletions`] per command: the values its
+//! argument takes, a note for each, and what Enter does on one. Typing past
+//! the command (`/mode `) lists them; the same keys walk, complete and close.
+//! A new command's completions are a table a host builds, not palette code.
 //!
 //! ## Gating (amphibious rule)
 //! This module is compiled only under `rich-tui`, and its sole construction
@@ -26,6 +32,7 @@
 //! render fn the rich surface draws through its existing inline viewport.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use newt_core::operating_mode::OperatingMode;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
@@ -141,6 +148,53 @@ pub(crate) fn corpus_entries() -> &'static [PaletteEntry] {
     ENTRIES.get_or_init(|| parse_help_corpus(crate::help_lines()))
 }
 
+/// What Enter does on a value row. Tab always completes without running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OnEnter {
+    /// Put the completed command in the prompt, as a command row does.
+    Complete,
+    /// Run the completed command: the value was its last argument.
+    Submit,
+}
+
+/// The values one command's argument can take. Pure data from a host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ArgCompletions {
+    /// The command the values complete, slash included: `/mode`, `/spill open`.
+    pub(crate) cmd: String,
+    /// `(value, note)` rows in display order.
+    pub(crate) choices: Vec<(String, String)>,
+    /// The value in effect now, where the command has one. Its row says so,
+    /// and the list opens on it: walking starts from where the operator is,
+    /// and an Enter that follows at once changes nothing.
+    pub(crate) current: Option<String>,
+    pub(crate) enter: OnEnter,
+}
+
+/// `/mode ` lists the operating styles, from the vocabulary `/mode` itself
+/// parses.
+pub(crate) fn mode_completions(active: OperatingMode) -> ArgCompletions {
+    let row = |mode: &OperatingMode| (mode.as_str().to_string(), mode.description().to_string());
+    ArgCompletions {
+        cmd: "/mode".to_string(),
+        choices: OperatingMode::all().iter().map(row).collect(),
+        current: Some(active.as_str().to_string()),
+        enter: OnEnter::Submit,
+    }
+}
+
+/// One command's value rows, keyed by the typed text that reaches them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Scope {
+    /// The command without its slash, lowercased, plus a space: `mode `.
+    /// A filter starting with it is typing one of `rows`.
+    key: String,
+    rows: Vec<PaletteEntry>,
+    /// The row the list opens on: the current value's, else the first.
+    opens_at: usize,
+    enter: OnEnter,
+}
+
 /// The palette's working state: open/closed, the typed filter, the ranked
 /// match set, the highlight, and the scroll window. Pure — no terminal, no
 /// I/O; every transition is unit-testable (the config_panel `PanelState`
@@ -148,9 +202,10 @@ pub(crate) fn corpus_entries() -> &'static [PaletteEntry] {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PaletteState {
     entries: Vec<PaletteEntry>,
-    /// #3022: retained spill ids as `/spill open <tail>` rows, newest first;
-    /// they replace `entries` while the filter is `spill open …`.
-    spill_entries: Vec<PaletteEntry>,
+    /// Value rows per command.
+    scopes: Vec<Scope>,
+    /// The `scopes` entry whose rows replace `entries` for this filter.
+    scope: Option<usize>,
     open: bool,
     filter: String,
     /// Indices into `entries`, prefix matches first (corpus order within tier).
@@ -168,7 +223,8 @@ impl PaletteState {
     pub(crate) fn new(entries: Vec<PaletteEntry>) -> Self {
         Self {
             entries,
-            spill_entries: Vec::new(),
+            scopes: Vec::new(),
+            scope: None,
             open: false,
             filter: String::new(),
             matched: Vec::new(),
@@ -183,46 +239,51 @@ impl PaletteState {
         Self::new(corpus_entries().to_vec())
     }
 
-    /// Offer the retained spills (`(id tail, label)`, newest first) as the
-    /// completions of `/spill open `. Empty keeps the plain usage row.
+    /// Offer `completions` as the values of its command, replacing what that
+    /// command offered before. No choices keeps the command's plain usage row.
     /// An open palette re-ranks, so its matches never index a stale list.
-    #[cfg(feature = "live-spill")]
-    pub(crate) fn set_spill_choices(&mut self, choices: Vec<(String, String)>) {
-        let entries: Vec<PaletteEntry> = choices
+    pub(crate) fn set_completions(&mut self, completions: ArgCompletions) {
+        let ArgCompletions {
+            cmd,
+            choices,
+            current,
+            enter,
+        } = completions;
+        let current = current.and_then(|now| choices.iter().position(|(value, _)| *value == now));
+        // The mark leads the note, where a narrow terminal keeps it.
+        let rows = choices
             .into_iter()
-            .map(|(tail, label)| PaletteEntry {
-                cmd: format!("/spill open {tail}"),
+            .enumerate()
+            .map(|(row, (value, note))| PaletteEntry {
+                cmd: format!("{cmd} {value}"),
                 args: String::new(),
-                desc: label,
-            })
-            .collect();
-        if entries != self.spill_entries {
-            self.spill_entries = entries;
-            if self.open {
-                let filter = std::mem::take(&mut self.filter);
-                self.set_filter(&filter);
-            }
+                desc: match current {
+                    Some(at) if at == row => format!("active · {note}"),
+                    _ => note,
+                },
+            });
+        let scope = Scope {
+            key: format!("{} ", cmd.trim_start_matches('/').to_lowercase()),
+            rows: rows.collect(),
+            opens_at: current.unwrap_or(0),
+            enter,
+        };
+        match self.scopes.iter_mut().find(|old| old.key == scope.key) {
+            Some(old) if *old == scope => return,
+            Some(old) => *old = scope,
+            None => self.scopes.push(scope),
+        }
+        if self.open {
+            let filter = std::mem::take(&mut self.filter);
+            self.set_filter(&filter);
         }
     }
 
-    pub(crate) fn take_spill_entries(&mut self) -> Vec<PaletteEntry> {
-        std::mem::take(&mut self.spill_entries)
-    }
-
-    pub(crate) fn restore_spill_entries(&mut self, entries: Vec<PaletteEntry>) {
-        self.spill_entries = entries;
-    }
-
-    /// The rows the filter ranks over: the retained spills once the operator
-    /// is typing `/spill o…`, otherwise the command corpus. Switching at
-    /// `spill o`, not `spill open `, matters: no corpus row matches
-    /// `spill o`, so a palette still on the corpus closes there for good.
+    /// The rows the filter ranks over: a command's values once the operator
+    /// is typing its argument, otherwise the command corpus.
     fn list(&self) -> &[PaletteEntry] {
-        if !self.spill_entries.is_empty() && self.filter.to_lowercase().starts_with("spill o") {
-            &self.spill_entries
-        } else {
-            &self.entries
-        }
+        self.scope
+            .map_or(&self.entries, |scope| &self.scopes[scope].rows)
     }
 
     pub(crate) fn is_open(&self) -> bool {
@@ -250,6 +311,7 @@ impl PaletteState {
 
     pub(crate) fn close(&mut self) {
         self.open = false;
+        self.scope = None;
         self.filter.clear();
         self.matched.clear();
         self.highlight = 0;
@@ -257,16 +319,40 @@ impl PaletteState {
     }
 
     /// Re-rank the match set for `filter`. The highlight and scroll window
-    /// reset to the top on every change (Claude Code convention). ZERO matches
+    /// reset to the top on every change (Claude Code convention), or to the
+    /// current value's row when a command's values have just opened. ZERO matches
     /// close the palette outright (review of #1674): an open-but-invisible
     /// palette would keep swallowing ↑/↓/Esc — silently breaking history
     /// recall and vi's Esc-to-NORMAL with no visual cue. Nothing to show means
     /// the palette is not open; the typed text is untouched.
+    ///
+    /// The rows are a command's values once the filter is past that command
+    /// (`mode `), the longest such command winning. Short of that they are
+    /// the corpus. Where the corpus has nothing left (`spill o`), they are the
+    /// values of a command the filter is still spelling, so the palette stays
+    /// open on the way to them.
     fn set_filter(&mut self, filter: &str) {
         self.filter = filter.to_string();
+        let typed = filter.to_lowercase();
+        let offered = |hit: &dyn Fn(&Scope) -> bool| {
+            let live = self.scopes.iter().enumerate();
+            live.filter(|(_, scope)| !scope.rows.is_empty() && hit(scope))
+                .max_by_key(|(_, scope)| scope.key.len())
+                .map(|(index, _)| index)
+        };
+        self.scope = offered(&|scope| typed.starts_with(&scope.key));
         self.matched = ranked_matches(self.list(), filter);
-        self.highlight = 0;
+        if self.matched.is_empty() && self.scope.is_none() {
+            self.scope = offered(&|scope| scope.key.starts_with(&typed));
+            self.matched = ranked_matches(self.list(), filter);
+        }
+        // With none of a value typed yet, every row matches in table order.
+        self.highlight = match self.scope.map(|scope| &self.scopes[scope]) {
+            Some(scope) if scope.key == typed => scope.opens_at,
+            _ => 0,
+        };
         self.scroll = 0;
+        self.ensure_visible();
         if self.matched.is_empty() {
             self.close();
         }
@@ -340,6 +426,21 @@ impl PaletteState {
             format!("{} ", e.cmd)
         })
     }
+
+    /// Take the highlighted completion and what Enter does with it. The
+    /// palette closes, unless the completion is a command whose values it
+    /// can list (`/mode `): then it lists them.
+    fn accept(&mut self) -> Option<(String, OnEnter)> {
+        let text = self.completion()?;
+        let enter = (self.scope).map_or(OnEnter::Complete, |scope| self.scopes[scope].enter);
+        if text.ends_with(' ') {
+            self.set_filter(&text[1..]);
+        }
+        if !text.ends_with(' ') || self.scope.is_none() {
+            self.close();
+        }
+        Some((text, enter))
+    }
 }
 
 /// Rank entries for `filter` (the text after the `/`), case-insensitively:
@@ -372,16 +473,18 @@ fn ranked_matches(entries: &[PaletteEntry], filter: &str) -> Vec<usize> {
 
 /// What the event loop should do with a key after the palette has seen it —
 /// the PURE key-interception decision (review of #1674), so the loop's
-/// contracts (Enter completes but never submits; the palette owns ↑/↓ before
+/// contracts (Enter completes a command but never submits it; the palette owns ↑/↓ before
 /// history recall; Esc is swallowed; a closed palette touches nothing) are
 /// unit-testable without a terminal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PaletteStep {
     /// The palette consumed the key; the loop moves to the next event.
     Swallowed,
-    /// Replace the input buffer with this completion (the palette closed).
-    /// This is a COMPLETION, never a submit.
+    /// Replace the input buffer with this completion. This is a COMPLETION,
+    /// never a submit. The palette closed, or now lists the command's values.
     CompleteTo(String),
+    /// Run this line: Enter on a value row whose table asked for it.
+    Submit(String),
     /// The palette is closed or uninterested; the key flows on to history
     /// recall and the editor unchanged.
     PassThrough,
@@ -390,8 +493,9 @@ pub(crate) enum PaletteStep {
 /// Feed one key press to the palette. Open, it owns navigation (↑/↓,
 /// `C-p`/`C-n`), Esc (close, typed text intact), Tab (complete; swallowed
 /// even with nothing to complete, so a literal tab never lands in a slash
-/// line), and plain Enter (complete — NOT submit; Shift-Enter passes through
-/// as the editor's newline). Closed, every key passes through untouched.
+/// line), and plain Enter (complete — NOT submit, except on a value row whose
+/// table says [`OnEnter::Submit`]; Shift-Enter passes through as the editor's
+/// newline). Closed, every key passes through untouched.
 pub(crate) fn palette_step(state: &mut PaletteState, key: &KeyEvent) -> PaletteStep {
     if !state.is_open() {
         return PaletteStep::PassThrough;
@@ -418,22 +522,17 @@ pub(crate) fn palette_step(state: &mut PaletteState, key: &KeyEvent) -> PaletteS
             state.close();
             PaletteStep::Swallowed
         }
-        KeyCode::Tab => match state.completion() {
-            Some(text) => {
-                state.close();
-                PaletteStep::CompleteTo(text)
-            }
+        KeyCode::Tab => match state.accept() {
+            Some((text, _)) => PaletteStep::CompleteTo(text),
             None => {
                 state.close();
                 PaletteStep::Swallowed
             }
         },
         KeyCode::Enter if !key.modifiers.contains(KeyModifiers::SHIFT) => {
-            match state.completion() {
-                Some(text) => {
-                    state.close();
-                    PaletteStep::CompleteTo(text)
-                }
+            match state.accept() {
+                Some((text, OnEnter::Submit)) => PaletteStep::Submit(text),
+                Some((text, OnEnter::Complete)) => PaletteStep::CompleteTo(text),
                 // Defensive: an open palette always has a highlight now that
                 // zero matches auto-close, but if there is ever nothing to
                 // complete, Enter closes and falls through to the normal
@@ -554,10 +653,126 @@ mod tests {
             .collect()
     }
 
+    fn spills(choices: &[(&str, &str)]) -> ArgCompletions {
+        ArgCompletions {
+            cmd: "/spill open".into(),
+            choices: choices
+                .iter()
+                .map(|(id, label)| (id.to_string(), label.to_string()))
+                .collect(),
+            current: None,
+            enter: OnEnter::Complete,
+        }
+    }
+
+    fn press(s: &mut PaletteState, code: KeyCode) -> PaletteStep {
+        palette_step(s, &KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    /// Type `text` one key at a time, as the editor reports it.
+    fn type_keys(s: &mut PaletteState, text: &str) {
+        let mut prev = String::new();
+        for c in text.chars() {
+            let now = format!("{prev}{c}");
+            s.on_buffer_change(&prev, &now);
+            assert!(s.is_open(), "palette closed at {now:?}");
+            prev = now;
+        }
+    }
+
+    /// Typed key by key against the real corpus, `/mode ` lists every
+    /// operating style in the vocabulary's order, labelling the active one
+    /// and opening on it.
+    #[test]
+    fn mode_lists_the_operating_styles_and_labels_the_active_one() {
+        let mut s = PaletteState::from_corpus();
+        s.set_completions(mode_completions(OperatingMode::Plan));
+        type_keys(&mut s, "/mode ");
+        let want: Vec<String> = OperatingMode::all()
+            .iter()
+            .map(|mode| format!("/mode {}", mode.as_str()))
+            .collect();
+        assert_eq!(matched_cmds(&s), want);
+        let active: Vec<&str> = (s.list().iter())
+            .filter(|row| row.desc.starts_with("active · "))
+            .map(|row| row.cmd.as_str())
+            .collect();
+        assert_eq!(active, ["/mode plan"]);
+        // The list opens on the active style, so Enter at once changes nothing.
+        assert_eq!(s.completion().as_deref(), Some("/mode plan"));
+        // Typing on narrows by the value being spelled.
+        s.on_buffer_change("/mode ", "/mode d");
+        assert_eq!(matched_cmds(&s), ["/mode dev", "/mode diagnose"]);
+    }
+
+    /// Enter on the `/mode` command row completes it and goes straight on to
+    /// its values. Down walks them, and Enter on one runs it.
+    #[test]
+    fn enter_walks_from_the_command_into_its_values_and_runs_one() {
+        let mut s = PaletteState::new(fixture());
+        s.set_completions(mode_completions(OperatingMode::Chat));
+        type_keys(&mut s, "/mode");
+        // Corpus order: /models, /models capabilities, /model, then /mode.
+        for _ in 0..3 {
+            press(&mut s, KeyCode::Down);
+        }
+        assert_eq!(
+            press(&mut s, KeyCode::Enter),
+            PaletteStep::CompleteTo("/mode ".to_string())
+        );
+        assert!(s.is_open(), "the values follow the command");
+        assert_eq!(press(&mut s, KeyCode::Down), PaletteStep::Swallowed);
+        assert_eq!(
+            press(&mut s, KeyCode::Enter),
+            PaletteStep::Submit("/mode dev".to_string())
+        );
+        assert!(!s.is_open());
+    }
+
+    /// Tab on a value completes without running it, and Esc leaves the typed
+    /// text alone: neither can change the mode by itself.
+    #[test]
+    fn tab_completes_a_value_and_esc_closes_without_running_one() {
+        let mut s = PaletteState::from_corpus();
+        s.set_completions(mode_completions(OperatingMode::Chat));
+        type_keys(&mut s, "/mode ");
+        assert_eq!(
+            press(&mut s, KeyCode::Tab),
+            PaletteStep::CompleteTo("/mode chat".to_string())
+        );
+        assert!(!s.is_open());
+        type_keys(&mut s, "/mode ");
+        assert_eq!(press(&mut s, KeyCode::Esc), PaletteStep::Swallowed);
+        assert!(!s.is_open());
+    }
+
+    /// Two tables do not disturb each other, and the longer command wins
+    /// where one command's text begins another's.
+    #[test]
+    fn the_longest_command_reached_supplies_the_rows() {
+        let table = |cmd: &str, value: &str| ArgCompletions {
+            cmd: cmd.into(),
+            choices: vec![(value.into(), String::new())],
+            current: None,
+            enter: OnEnter::Complete,
+        };
+        let mut s = PaletteState::new(fixture());
+        s.set_completions(table("/settings", "mode"));
+        s.set_completions(table("/settings mode", "plan"));
+        s.set_completions(table("/Model", "qwen"));
+        s.on_buffer_change("", "/");
+        s.on_buffer_change("/", "/settings ");
+        assert_eq!(matched_cmds(&s), ["/settings mode"]);
+        s.on_buffer_change("/settings ", "/settings mode ");
+        assert_eq!(matched_cmds(&s), ["/settings mode plan"]);
+        // A command is matched as typed, whatever case its table used.
+        s.on_buffer_change("/settings mode ", "/model ");
+        assert_eq!(matched_cmds(&s), ["/Model qwen"]);
+    }
+
     /// #3022: after `/spill open ` the palette lists the retained ids, newest
     /// first, each labelled; Tab completes the highlighted id. Mocked choices —
     /// the palette never sees the archive.
-    #[cfg(feature = "live-spill")]
     #[test]
     fn spill_open_completes_retained_ids_newest_first() {
         let mut s = PaletteState::new(vec![PaletteEntry {
@@ -565,10 +780,10 @@ mod tests {
             args: "<ID>".into(),
             desc: "open a retained result".into(),
         }]);
-        s.set_spill_choices(vec![
-            ("newest22".into(), "run_command: cargo test".into()),
-            ("older333".into(), "read_file: src/lib.rs".into()),
-        ]);
+        s.set_completions(spills(&[
+            ("newest22", "run_command: cargo test"),
+            ("older333", "read_file: src/lib.rs"),
+        ]));
         s.on_buffer_change("", "/");
         s.on_buffer_change("/", "/spill open ");
         assert!(s.is_open());
@@ -583,10 +798,7 @@ mod tests {
         );
         // Typing narrows by the id the operator is spelling.
         let mut s = PaletteState::new(fixture());
-        s.set_spill_choices(vec![
-            ("newest22".into(), "a".into()),
-            ("older333".into(), "b".into()),
-        ]);
+        s.set_completions(spills(&[("newest22", "a"), ("older333", "b")]));
         s.on_buffer_change("", "/");
         s.on_buffer_change("/", "/spill open ol");
         assert_eq!(matched_cmds(&s), ["/spill open older333"]);
@@ -595,18 +807,14 @@ mod tests {
     /// #3022: the cockpit refreshes choices on every key. A result retained
     /// while the palette is open re-ranks it, so Tab completes the newest id
     /// rather than whatever a stale index now points at.
-    #[cfg(feature = "live-spill")]
     #[test]
     fn new_spill_choices_rerank_an_open_palette() {
         let mut s = PaletteState::new(fixture());
-        s.set_spill_choices(vec![("older333".into(), "b".into())]);
+        s.set_completions(spills(&[("older333", "b")]));
         s.on_buffer_change("", "/");
         s.on_buffer_change("/", "/spill open ");
         assert_eq!(matched_cmds(&s), ["/spill open older333"]);
-        s.set_spill_choices(vec![
-            ("newest22".into(), "a".into()),
-            ("older333".into(), "b".into()),
-        ]);
+        s.set_completions(spills(&[("newest22", "a"), ("older333", "b")]));
         assert_eq!(
             matched_cmds(&s),
             ["/spill open newest22", "/spill open older333"]
@@ -620,18 +828,11 @@ mod tests {
     /// #3022 review: typed one key at a time against the real corpus, the
     /// palette closed at `/spill o` (no corpus row matches it) and Tab then
     /// inserted spaces. It must stay open through to the retained ids.
-    #[cfg(feature = "live-spill")]
     #[test]
     fn typing_spill_open_key_by_key_reaches_the_retained_ids() {
         let mut s = PaletteState::from_corpus();
-        s.set_spill_choices(vec![("abcdefgh".into(), "x".into())]);
-        let mut prev = String::new();
-        for c in "/spill open ".chars() {
-            let now = format!("{prev}{c}");
-            s.on_buffer_change(&prev, &now);
-            assert!(s.is_open(), "palette closed at {now:?}");
-            prev = now;
-        }
+        s.set_completions(spills(&[("abcdefgh", "x")]));
+        type_keys(&mut s, "/spill open ");
         assert_eq!(matched_cmds(&s), ["/spill open abcdefgh"]);
     }
 

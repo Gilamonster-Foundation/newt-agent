@@ -7,7 +7,7 @@ use ratatui::Frame;
 use tui_textarea::TextArea;
 
 use crate::chat::BackgroundJob;
-use crate::palette::{palette_step, PaletteState, PaletteStep};
+use crate::palette::{palette_step, ArgCompletions, PaletteState, PaletteStep};
 use crate::rich_input::{
     bang_view, buffer_is_empty, cancel_hidden_bang_selection, command_line, draw, echo_command,
     echo_note, echo_submitted, ex_bottom_line, history_step, new_textarea, overhang_rows,
@@ -127,10 +127,9 @@ impl MountedEditor {
             action => Some(EditorOutcome::Agent(action)),
         }
     }
-    /// #3022: the retained spills `/spill open ` completes to.
-    #[cfg(feature = "live-spill")]
-    pub(crate) fn set_spill_choices(&mut self, choices: Vec<(String, String)>) {
-        self.palette.set_spill_choices(choices);
+    /// The values the palette offers for one command's argument.
+    pub(crate) fn set_completions(&mut self, completions: ArgCompletions) {
+        self.palette.set_completions(completions);
     }
 
     /// Nothing is typed.
@@ -415,6 +414,7 @@ impl MountedEditor {
                 self.textarea = textarea_with(self.edit, &text);
                 return Ok(None);
             }
+            PaletteStep::Submit(line) => return self.submit(sink, line).map(Some),
             PaletteStep::PassThrough => {}
         }
         // #3334: the sub-agent list sits directly under the prompt, so ↓ past
@@ -527,9 +527,7 @@ impl MountedEditor {
                 if body.trim().is_empty() {
                     return Ok(None);
                 }
-                echo_submitted(sink, &body, self.gutter)?;
-                self.reset_after_submit();
-                Some(EditorOutcome::Line(body))
+                Some(self.submit(sink, body)?)
             }
             Step::SubmitQuit => {
                 let body = self.textarea.lines().join("\n");
@@ -558,14 +556,19 @@ impl MountedEditor {
     /// reset the vi mode, jumplist and `;`/`,` target as debris from a rebuild
     /// rather than as a decision. What a submit ends is now enumerated in one
     /// place — [`Editor::reset_for_new_line`].
+    /// Commit `body` to scrollback as the operator's line and start fresh.
+    fn submit(&mut self, sink: &mut dyn ScrollbackSink, body: String) -> io::Result<EditorOutcome> {
+        echo_submitted(sink, &body, self.gutter)?;
+        self.reset_after_submit();
+        Ok(EditorOutcome::Line(body))
+    }
+
     fn reset_after_submit(&mut self) {
         self.textarea = new_textarea(self.edit);
         self.editor.reset_for_new_line();
         self.pending_ex_echo = None;
         self.hist_pos = self.history.len();
         self.stash.clear();
-        let spills = self.palette.take_spill_entries();
-        self.palette = PaletteState::from_corpus();
-        self.palette.restore_spill_entries(spills);
+        self.palette.close();
     }
 }
