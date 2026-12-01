@@ -13,8 +13,8 @@ use std::sync::Arc;
 
 use newt_core::agentic::roster::Roster;
 use newt_core::agentic::shepherd::{
-    approved_checks, finished_turn, kept_earlier_note, ledger_after, open_steps, persist,
-    plan_from_steps, plan_source, return_turn, run_members, MemberHost, Roles, ShepherdRunner,
+    approved_checks, finished_turn, kept_earlier_note, ledger_after, persist, plan_from_steps,
+    plan_source, return_turn, run_members, split_open_steps, MemberHost, Roles, ShepherdRunner,
 };
 use newt_core::agentic::{PlanRun, Presence, StepLedger};
 use newt_core::plan::{Plan, SubtaskStatus};
@@ -50,13 +50,13 @@ pub(crate) struct Stopped {
 #[derive(Debug)]
 pub(crate) struct ShepherdEnd {
     /// `Some` when a step stopped: the planner's next input, bounded and
-    /// harness-written, never a transcript. `None` when every step completed:
-    /// the planner is then asked nothing (the ledger shows it where each step
-    /// landed) and `then` carries the main session's turn.
+    /// harness-written, never a transcript. `None` when every member step
+    /// completed: the planner is then asked nothing (the ledger shows it where
+    /// each step landed) and `then` carries the main session's turn.
     pub consult: Option<String>,
-    /// `Some` when every step completed: the one turn the main
+    /// `Some` when every member step completed: the one turn the main
     /// session is handed so it can do what the operator's request asked for
-    /// after the steps. Facts and one conditional; see `finished_turn`.
+    /// after the members, including remaining approved steps; see `finished_turn`.
     pub then: Option<String>,
     pub notice: String,
     /// The last commit this run's members landed, or the commit it started
@@ -96,7 +96,7 @@ pub(crate) struct ShepherdDeps<'a> {
 /// be kept.
 pub(crate) type KeepLog<'a> = &'a dyn Fn(&str) -> Option<String>;
 
-/// Run the ledger's open steps through members and settle the session's side
+/// Run the ledger's open member steps and settle the session's side
 /// of it: the ledger, the trial file, the notice and the planner's next turn.
 pub(crate) async fn drive(
     deps: ShepherdDeps<'_>,
@@ -104,7 +104,7 @@ pub(crate) async fn drive(
     say: &mut dyn FnMut(String),
 ) -> ShepherdEnd {
     let before = deps.ledger.snapshot();
-    let steps = open_steps(&before);
+    let (steps, main_steps) = split_open_steps(&before);
     let mut plan = plan_from_steps(None, &steps);
     deps.roster.reset();
     let host = Arc::clone(&deps.host);
@@ -150,7 +150,8 @@ pub(crate) async fn drive(
         },
     )
     .await;
-    deps.ledger.restore(&ledger_after(&before, &plan));
+    let after = ledger_after(&before, &plan, &main_steps);
+    deps.ledger.restore(&after);
     let (trials, _) = runner.trials();
     if let Some(path) = &deps.trials {
         if let Err(error) = persist(&trials, path) {
@@ -209,6 +210,7 @@ pub(crate) async fn drive(
                 .as_ref()
                 .map(|(path, _)| path.to_string_lossy())
                 .as_deref(),
+            &after,
         );
         if passed > 0 {
             text.push_str(&format!(" {passed} step(s) passed with no change."));
@@ -274,7 +276,12 @@ pub(crate) fn resubmitted_while_consulting(
     submitted_a_plan: bool,
     after: &newt_core::PlanSnapshot,
 ) -> bool {
-    consulting && submitted_a_plan && !open_steps(after).is_empty()
+    consulting
+        && submitted_a_plan
+        && after
+            .steps
+            .iter()
+            .any(|s| s.status != newt_core::StepStatus::Done)
 }
 
 /// `continued`: the run started from what an earlier, stopped one landed.

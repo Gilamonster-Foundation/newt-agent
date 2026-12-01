@@ -2022,6 +2022,146 @@ fn ledger(steps: &[(&str, StepStatus, Option<&str>)]) -> PlanSnapshot {
     }
 }
 
+#[test]
+fn publication_steps_split_the_three_live_plans() {
+    let cases = [
+        vec![
+            ("Commit on the worktree branch", Some("git log --oneline -1")),
+            ("Push branch, open PR against base", Some("gh pr list")),
+            ("Read PR checks, merge when green", Some("gh pr checks 42")),
+        ],
+        vec![
+            ("Commit with LLM attribution trailer; push branch; open one PR with What/Test plan/Out of scope", Some("git log --oneline -1 && gh pr view")),
+            ("Read PR checks; merge with squash when all checks pass and CI is green", Some("gh pr checks 42 && gh pr merge 42")),
+        ],
+        vec![("Push the branch, open one pull request titled fix, and merge it when its checks pass.", None)],
+    ];
+    for publications in cases {
+        let mut rows = vec![
+            ("Read the module", StepStatus::Done, None),
+            ("Implement the fix", StepStatus::Active, Some("cargo check")),
+        ];
+        rows.extend(
+            publications
+                .iter()
+                .map(|&(text, verify)| (text, StepStatus::Todo, verify)),
+        );
+        let plan = ledger(&rows);
+        let (members, main) = split_open_steps(&plan);
+        assert_eq!(
+            members,
+            [StepSpec {
+                description: "Implement the fix".into(),
+                verify: Some("cargo check".into())
+            }]
+        );
+        assert_eq!(main, (2..plan.steps.len()).collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn publication_rule_prefers_commands_and_keeps_code_checks_with_members() {
+    for (text, verify, main) in [
+        ("Implement the PR fix", None, false),
+        ("Open a project file", None, false),
+        ("Push support for the PR", Some("cargo check"), false),
+        ("Push support for the PR", Some("cargo clippy"), false),
+        ("Push support for the PR", Some("cargo test"), false),
+        ("Push support for the PR", Some("just check"), false),
+        (
+            "Push support for the PR",
+            Some("grep 'git push' README.md"),
+            false,
+        ),
+        ("Push support for the PR", Some("rg 'gh pr' src"), false),
+        (
+            "Fix the code",
+            Some("cargo test && git status --short"),
+            false,
+        ),
+        (
+            "Fix the code",
+            Some("git status --short && just check"),
+            false,
+        ),
+        ("Push the branch", Some("echo gh pr list"), false),
+        ("Inventory", Some("git diff --stat"), false),
+        (
+            "Inspect the commit",
+            Some("cd task && git log --oneline -1 && git status --short"),
+            true,
+        ),
+        ("Inspect the commit", Some("'git' 'log' --oneline -1"), true),
+        ("Publication", Some("git push origin HEAD"), true),
+        ("Publication", Some("gh pr checks 42"), true),
+        ("Push the branch", None, true),
+        ("Open a PR", None, true),
+        ("Create one pull request", Some("  "), true),
+        ("Merge the PR when green", None, true),
+    ] {
+        let plan = ledger(&[(text, StepStatus::Active, verify)]);
+        let (members, indices) = split_open_steps(&plan);
+        assert_eq!(!indices.is_empty(), main, "{text}: {verify:?}");
+        assert_eq!(members.len(), usize::from(!main), "{text}: {verify:?}");
+    }
+}
+
+#[test]
+fn publication_steps_keep_their_ledger_slots_when_interleaved() {
+    let before = ledger(&[
+        ("Already done", StepStatus::Done, None),
+        ("Extract a.rs", StepStatus::Active, Some("cargo check")),
+        ("Push branch", StepStatus::Todo, Some("git push")),
+        ("Extract b.rs", StepStatus::Todo, Some("cargo test")),
+        ("Open a PR", StepStatus::Todo, None),
+    ]);
+    let (members, main) = split_open_steps(&before);
+    let mut run = plan_from_steps(None, &members);
+    run.subtasks[0].status = SubtaskStatus::Done;
+    run.subtasks[1].status = SubtaskStatus::Done;
+    let after = ledger_after(&before, &run, &main);
+    assert_eq!(after.steps[0], before.steps[0]);
+    assert_eq!(after.steps[1].status, StepStatus::Done);
+    assert_eq!(after.steps[2].status, StepStatus::Active);
+    assert_eq!(after.steps[3].status, StepStatus::Done);
+    assert_eq!(after.steps[4], before.steps[4]);
+    assert!(after.steps[2].result.is_none());
+    let text = finished_turn(2, "shepherd/all", Some("/task"), &after);
+    assert!(text.contains("3. Push branch\n5. Open a PR"), "{text}");
+    assert!(!text.contains("Extract b.rs"), "{text}");
+}
+
+#[test]
+fn without_publication_the_member_plan_and_finished_text_are_unchanged() {
+    let before = ledger(&[
+        ("Extract a.rs", StepStatus::Active, Some("cargo check")),
+        ("Extract b.rs", StepStatus::Todo, None),
+    ]);
+    let expected = vec![
+        StepSpec {
+            description: "Extract a.rs".into(),
+            verify: Some("cargo check".into()),
+        },
+        StepSpec {
+            description: "Extract b.rs".into(),
+            verify: None,
+        },
+    ];
+    let (members, main) = split_open_steps(&before);
+    assert!(main.is_empty());
+    assert_eq!(
+        serde_json::to_vec(&plan_from_steps(None, &members)).unwrap(),
+        serde_json::to_vec(&plan_from_steps(None, &expected)).unwrap()
+    );
+    assert_eq!(finished_turn(2, "shepherd/all", Some("/task"), &PlanSnapshot::default()), format!(
+        "{} Your plan was approved, and separate agents carried out every \
+         step. 2 step(s) landed on `shepherd/all`. It is checked out at /task. If the operator's request asked \
+         for anything after these steps, do that now, working in that worktree. If it asked for nothing more, \
+         say what landed and stop.",
+        crate::agentic::PLAN_APPROVAL_PREFIX,
+    ));
+}
+
 #[tokio::test]
 async fn a_run_updates_the_ledger_and_hands_main_one_bounded_turn() {
     let before = ledger(&[
@@ -2030,7 +2170,7 @@ async fn a_run_updates_the_ledger_and_hands_main_one_bounded_turn() {
         ("Extract b.rs", StepStatus::Todo, Some("cargo check")),
         ("Extract c.rs", StepStatus::Todo, None),
     ]);
-    let open = open_steps(&before);
+    let (open, main) = split_open_steps(&before);
     assert_eq!(open.len(), 3, "a completed step is not handed out again");
     assert_eq!(open[0].verify.as_deref(), Some("cargo check"));
 
@@ -2040,7 +2180,7 @@ async fn a_run_updates_the_ledger_and_hands_main_one_bounded_turn() {
     let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
     assert!(run.complete);
 
-    let after = ledger_after(&before, &plan);
+    let after = ledger_after(&before, &plan, &main);
     assert!(after.steps.iter().all(|s| s.status == StepStatus::Done));
     // The planner receives each return through the ledger: the step it wrote
     // now says where it landed. Nothing is asked of it for a step that lands.
@@ -2074,10 +2214,11 @@ async fn a_stopped_run_leaves_the_rest_open_and_tells_main_why() {
     let mut host = FakeHost::new(&roster);
     host.reviewer = vec!["The module does not exist.\nVERDICT: blocked"];
     let (runner, _host) = runner(host, &roster);
-    let mut plan = plan_from_steps(None, &open_steps(&before));
+    let (open, main) = split_open_steps(&before);
+    let mut plan = plan_from_steps(None, &open);
     let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
 
-    let after = ledger_after(&before, &plan);
+    let after = ledger_after(&before, &plan, &main);
     assert_eq!(
         after.steps[0].status,
         StepStatus::Active,
