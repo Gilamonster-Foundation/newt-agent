@@ -20,6 +20,7 @@ fn roster() -> Arc<Roster> {
 /// member running without a clock.
 struct Host {
     hang: bool,
+    no_change: Vec<usize>,
     diffs: Mutex<Vec<String>>,
     /// The base each workspace was opened at, in order.
     opened: Mutex<Vec<String>>,
@@ -50,7 +51,9 @@ impl MemberHost for Host {
                 member.stopped().await;
             } else {
                 let index: usize = seat.workspace.parse().unwrap();
-                self.diffs.lock().unwrap()[index] = "diff --git a/f b/f\n+x\n".to_string();
+                if !self.no_change.contains(&index) {
+                    self.diffs.lock().unwrap()[index] = "diff --git a/f b/f\n+x\n".to_string();
+                }
             }
         }
         MemberEnd {
@@ -134,6 +137,7 @@ fn deps<'a>(
     ShepherdDeps {
         host: Arc::new(Host {
             hang,
+            no_change: Vec::new(),
             diffs: Mutex::default(),
             opened: Mutex::default(),
             checkout: Vec::new(),
@@ -296,6 +300,7 @@ async fn a_run_that_continues_a_stopped_one_starts_from_what_that_one_landed() {
     let cancel = AtomicBool::new(false);
     let host = Arc::new(Host {
         hang: false,
+        no_change: Vec::new(),
         diffs: Mutex::default(),
         opened: Mutex::default(),
         checkout: Vec::new(),
@@ -354,6 +359,7 @@ async fn a_continuation_starts_from_the_checkout_once_the_checkout_holds_the_tip
     let cancel = AtomicBool::new(false);
     let host = Arc::new(Host {
         hang: false,
+        no_change: Vec::new(),
         diffs: Mutex::default(),
         opened: Mutex::default(),
         checkout: vec!["c0"],
@@ -543,6 +549,7 @@ fn on_host<'a>(
 fn new_host(task_error: Option<&'static str>) -> Arc<Host> {
     Arc::new(Host {
         hang: false,
+        no_change: Vec::new(),
         diffs: Mutex::default(),
         opened: Mutex::default(),
         checkout: Vec::new(),
@@ -876,4 +883,66 @@ async fn a_stopped_run_hands_back_to_the_planner_and_no_main_session_turn() {
 
     assert!(end.consult.is_some(), "the planner is handed a turn");
     assert_eq!(end.then, None);
+}
+
+/// Both mixed and entirely check-only plans finish the ledger and hand the
+/// main session its turn. Only actual landings create a task worktree.
+#[tokio::test(start_paused = true)]
+async fn no_change_steps_finish_with_honest_counts_and_a_main_session_turn() {
+    for no_change in [vec![1], vec![0, 1]] {
+        let roster = roster();
+        let ledger = ledger(&[("First", StepStatus::Active), ("Second", StepStatus::Todo)]);
+        let mut snapshot = ledger.snapshot();
+        for step in &mut snapshot.steps {
+            step.verify = Some("cargo check".into());
+        }
+        ledger.restore(&snapshot);
+        let cancel = AtomicBool::new(false);
+        let passed = no_change.len();
+        let host = Arc::new(Host {
+            no_change,
+            ..Arc::try_unwrap(new_host(None)).ok().unwrap()
+        });
+        let mut said = Vec::new();
+        let end = drive(
+            on_host(&host, true, &roster, &ledger, &cancel),
+            &Caveats::top(),
+            &mut |line| said.push(line),
+        )
+        .await;
+
+        assert_eq!(end.consult, None);
+        let then = end.then.expect("every finished plan hands back a turn");
+        let counts = format!("{passed} step(s) passed with no change");
+        assert!(end.notice.contains(&counts), "{}", end.notice);
+        assert!(then.contains(&counts), "{then}");
+        assert!(then.contains("asked for nothing more"), "{then}");
+        assert!(said
+            .iter()
+            .any(|line| line.contains("step 2 of 2: nothing to change; its check passes")));
+        let after = ledger.snapshot();
+        assert!(after
+            .steps
+            .iter()
+            .all(|step| step.status == StepStatus::Done));
+        assert_eq!(
+            after.steps[1].result.as_deref(),
+            Some("nothing to change; its check passes")
+        );
+        if passed == 2 {
+            assert!(end.notice.contains("nothing changed"));
+            assert!(then.contains("nothing changed"));
+            assert!(host.tasks.lock().unwrap().is_empty());
+            assert_eq!(end.task_worktree, None);
+            assert_eq!(end.tip, None);
+            assert_eq!(*host.opened.lock().unwrap(), ["HEAD", "HEAD"]);
+        } else {
+            assert!(end.notice.contains("1 step(s) landed"));
+            assert!(then.contains("1 step(s) landed on `shepherd/all`"));
+            assert_eq!(end.task_worktree.unwrap().1, "shepherd/all");
+            assert_eq!(host.tasks.lock().unwrap().len(), 1);
+            assert_eq!(end.tip.as_deref(), Some("c0"));
+            assert_eq!(*host.opened.lock().unwrap(), ["HEAD", "c0"]);
+        }
+    }
 }
