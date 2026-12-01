@@ -149,13 +149,13 @@ impl<W: Write> Screen<W> {
         let (from, paint) = if in_place {
             (y, fresh)
         } else {
-            // Everything from the frame down moves: erase it, the block too.
-            queue!(
-                buf,
-                crossterm::cursor::Hide,
-                MoveTo(0, y),
-                Clear(ClearType::FromCursorDown)
-            )?;
+            // Everything from the frame down moves: erase those rows, the
+            // block's among them. Row by row, so the erase is bounded by rows
+            // this screen names rather than by wherever the cursor is.
+            queue!(buf, crossterm::cursor::Hide)?;
+            for row in y..self.rows {
+                queue!(buf, MoveTo(0, row), Clear(ClearType::CurrentLine))?;
+            }
             if push > 0 {
                 queue!(buf, MoveTo(0, self.rows.saturating_sub(1)))?;
                 buf.extend(std::iter::repeat_n(b'\n', usize::from(push)));
@@ -428,15 +428,24 @@ impl Presenter {
         }
     }
 
-    /// F4 at the prompt: unfold the newest excerpt on the screen, where it
-    /// sits. `false` when F4 should open the full list instead: a window
-    /// already has the keys, no excerpt is on screen, or it has no room.
-    pub(super) fn fold_gesture(&mut self) -> io::Result<bool> {
-        if self.chat_inactive || self.screen.blur()? {
-            return Ok(false);
+    /// F4: unfold and focus the newest excerpt on the screen, where it sits,
+    /// or fold the window that has the keys. With nothing to unfold it says
+    /// where the rest is, and changes nothing else.
+    pub(super) fn fold_gesture(&mut self) -> io::Result<()> {
+        if self.chat_inactive {
+            return Ok(());
+        }
+        if self.screen.fold_focused() {
+            return self.screen.fold_focused_frame();
         }
         let lines = self.spill_lines();
-        self.screen.focus_latest(&lines)
+        if self.screen.focus_latest(&lines)? {
+            return Ok(());
+        }
+        self.screen.insert_rows(vec![
+            b"no spill on screen to unfold (/spill open <id> reopens one that scrolled away)"
+                .to_vec(),
+        ])
     }
 
     /// A key while a window has the focus. `false` hands the key on: any key

@@ -1473,8 +1473,10 @@ impl Presenter {
             SurfaceRequest::SetSpillArchive(archive) => {
                 archive.enable_inspection();
                 self.spills = Some(archive);
-                self.screen
-                    .insert_rows(vec![b"F4 inspect retained output (or /spill open)".to_vec()])?;
+                self.screen.insert_rows(vec![
+                    b"F4 unfolds the newest spill on screen (/spill open <id> reopens any)"
+                        .to_vec(),
+                ])?;
             }
             #[cfg(feature = "live-spill")]
             SurfaceRequest::CaptureMouse(on) => self.capture_mouse(on)?,
@@ -1764,14 +1766,6 @@ impl Presenter {
         // Drain every event crossterm has parsed so far.
         while event::poll(Duration::from_millis(1))? {
             let evt = event::read()?;
-            // The modal takes the prompt token. Release the watcher token
-            // first: acquiring a prompt while we still own it deadlocks.
-            #[cfg(feature = "live-spill")]
-            if matches!(evt, Event::Key(key) if key.kind == KeyEventKind::Press && key.code == crossterm::event::KeyCode::F(4))
-            {
-                drop(_stdin);
-                return self.on_event(evt);
-            }
             if let Event::Resize(cols, rows) = evt {
                 // The terminal's own resize arrives here, and only here: measure where it
                 // left the block rather than guess. Internal re-layouts keep the guess.
@@ -1834,24 +1828,7 @@ impl Presenter {
                 if key.kind == KeyEventKind::Press
                     && key.code == crossterm::event::KeyCode::F(4) =>
             {
-                // An excerpt still on the screen unfolds where it sits. The
-                // full list is for the rest, and for a second F4.
-                if self.fold_gesture()? {
-                    return Ok(());
-                }
-                if let Some(archive) = &self.spills {
-                    let snapshot = archive.snapshot();
-                    let output = self.screen.tty.try_clone()?;
-                    let window = Self::suspend_terminal(self.screen.tty.try_clone()?);
-                    let result = crate::transcript_pager::run_spill_picker(&snapshot, output);
-                    drop(window);
-                    let cleanup = self.finish_modal(None);
-                    self.screen.term.clear()?;
-                    self.draw()?;
-                    cleanup?;
-                    result?;
-                }
-                Ok(())
+                self.fold_gesture()
             }
             Event::Resize(cols, rows) => self.resize_to(cols, rows, None),
             #[cfg(feature = "live-spill")]

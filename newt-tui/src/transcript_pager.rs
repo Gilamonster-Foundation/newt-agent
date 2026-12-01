@@ -451,8 +451,6 @@ impl TurnRows {
 pub(crate) use terminal::run_output_pager;
 #[cfg(feature = "rich-tui")]
 pub(crate) use terminal::run_pager;
-#[cfg(all(unix, feature = "rich-tui", feature = "live-spill"))]
-pub(crate) use terminal::run_spill_picker;
 /// Re-exported for the cockpit presenter, which holds one while an operator's
 /// panel draws on the alternate screen (#3056), and for the real-PTY
 /// acceptance test (#1677), which drops it mid-unwind in a child process to
@@ -481,12 +479,6 @@ mod terminal {
 
     #[cfg(feature = "live-spill")]
     use crate::completed_spill::CompletedSpill;
-    #[cfg(feature = "live-spill")]
-    use crate::fold_list::BarCell;
-    #[cfg(feature = "live-spill")]
-    use newtui::Key;
-    #[cfg(feature = "live-spill")]
-    use ratatui::layout::{Constraint, Layout};
 
     /// Restore the primary screen + cooked mode on EVERY exit path — error or
     /// panic included. Leaking the alternate screen would strand the whole
@@ -687,171 +679,40 @@ mod terminal {
         terminal_owns_turn: bool,
     ) -> io::Result<()> {
         let mut guard = AltScreenGuard::for_surface(surface, terminal_owns_turn)?;
-        run_spills(&mut guard, std::slice::from_ref(spill), false)
-    }
-
-    /// Called by the presenter itself: no RemoteSurface round trip or second
-    /// stdin owner. The alternate-screen guard restores its saved real tty.
-    #[cfg(all(unix, feature = "live-spill"))]
-    pub(crate) fn run_spill_picker(
-        spills: &[CompletedSpill],
-        output: std::fs::File,
-    ) -> io::Result<()> {
-        let mut guard = AltScreenGuard::enter_on(PanelOut::Tty(output), None)?;
-        run_spills(&mut guard, spills, true)
-    }
-
-    #[cfg(feature = "live-spill")]
-    fn run_spills(
-        guard: &mut AltScreenGuard,
-        spills: &[CompletedSpill],
-        picker: bool,
-    ) -> io::Result<()> {
         let mut terminal = ratatui::Terminal::new(CrosstermBackend::new(&mut guard.out))?;
         terminal.clear()?;
-        let mut folds = crate::fold_list::FoldList::default();
-        if picker {
-            for s in spills {
-                folds.push_finished(
-                    s.id().to_string(),
-                    format!("spill {} · {} lines", s.id(), s.total_lines()),
-                    s.lines().iter().cloned(),
-                );
-            }
-        }
-        // The spill the open inspector shows (a picker's selection, or the one spill).
-        let mut selected = 0usize;
-        let mut view = if picker {
-            None
-        } else {
-            spills.first().map(|s| super::OutputView::new(s.lines()))
-        };
+        let mut view = super::OutputView::new(spill.lines());
+        let title = format!("spill {}", spill.id().tail());
+        let retained = spill.lines().len();
+        let subtitle = format!(
+            "{retained} of {} lines retained · sanitized display, not an authorization payload",
+            retained + spill.dropped_lines()
+        );
         loop {
             let mut page_rows = 1usize;
             terminal.draw(|f| {
-                let title = if view.is_some() {
-                    format!("spill {}", spills[selected].id().tail())
-                } else {
-                    "inspect retained output".into()
-                };
-                let subtitle = match &view {
-                    Some(_) => {
-                        let s = &spills[selected];
-                        Some(format!(
-                            "{} of {} lines retained · sanitized display, not an authorization payload",
-                            s.lines().len(),
-                            s.lines().len() + s.dropped_lines()
-                        ))
-                    }
-                    None => folds.position().map(|at| format!("· {at}")),
-                };
                 let body = crate::modal::frame(
                     f,
                     f.area(),
                     &crate::modal::Chrome {
                         title: &title,
-                        subtitle,
-                        hint: Some("Esc back · ↑↓ scroll/select · Tab next · Space fold/unfold · Enter open"),
+                        subtitle: Some(subtitle.clone()),
+                        // The view draws its own keys on its last row.
+                        hint: None,
                     },
                 );
                 page_rows = usize::from(body.height.saturating_sub(1)).max(1);
-                if let Some(view) = &mut view {
-                    view.draw(f, body);
-                } else if spills.is_empty() {
-                    f.render_widget(
-                        Paragraph::new(
-                            "No output retained in this session. Older entries may have expired.",
-                        ),
-                        body,
-                    );
-                } else {
-                    // Text, the unfolded window's scrollbar, a gap, the list's.
-                    let [text, bar, _, rail] = Layout::horizontal([
-                        Constraint::Min(1),
-                        Constraint::Length(1),
-                        Constraint::Length(1),
-                        Constraint::Length(1),
-                    ])
-                    .areas(body);
-                    // One column goes to the selection marker.
-                    let width = usize::from(text.width.saturating_sub(1)).max(1);
-                    let rows = folds.render(width, page_rows);
-                    let cell = |cell| match cell {
-                        BarCell::None => Line::raw(" "),
-                        BarCell::Track => Line::styled("░", Style::default().fg(Color::DarkGray)),
-                        BarCell::Thumb => Line::raw("█"),
-                    };
-                    let bars = rows.iter().map(|r| cell(r.bar)).collect::<Vec<_>>();
-                    f.render_widget(Paragraph::new(bars), bar);
-                    if let Some(thumb) = folds.scrollbar() {
-                        let on = |y| match thumb.contains(&y) {
-                            true => BarCell::Thumb,
-                            false => BarCell::Track,
-                        };
-                        let cells = (0..page_rows).map(|y| cell(on(y))).collect::<Vec<_>>();
-                        f.render_widget(Paragraph::new(cells), rail);
-                    }
-                    let lines = rows
-                        .into_iter()
-                        .map(|r| {
-                            Line::styled(
-                                format!("{}{}", if r.selected { ">" } else { " " }, r.text),
-                                if r.selected {
-                                    Style::default().add_modifier(Modifier::REVERSED)
-                                } else {
-                                    Style::default()
-                                },
-                            )
-                        })
-                        .collect::<Vec<_>>();
-                    f.render_widget(Paragraph::new(lines), text);
-                }
+                view.draw(f, body);
             })?;
             let Event::Key(key) = event::read()? else {
                 continue;
             };
-            if key.kind != KeyEventKind::Press {
-                continue;
-            }
-            if let Some(current) = &mut view {
-                if current.key(key, page_rows) {
-                    if !picker {
-                        return Ok(());
-                    }
-                    view = None;
-                }
-                continue;
-            }
-            match key.code {
-                KeyCode::Esc | KeyCode::Char('q') | KeyCode::F(4) => return Ok(()),
-                KeyCode::Char('c' | 'd') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    return Ok(())
-                }
-                KeyCode::Enter => {
-                    if let Some(i) = spills
-                        .iter()
-                        .position(|s| Some(s.id().to_string().as_str()) == folds.selected_key())
-                    {
-                        selected = i;
-                        view = Some(super::OutputView::new(spills[i].lines()));
-                    }
-                }
-                // Everything else is the fold list's: it scrolls the selected
-                // window, moves between items, and folds.
-                code => folds.key(match code {
-                    KeyCode::PageUp => Key::PageUp,
-                    KeyCode::PageDown => Key::PageDown,
-                    KeyCode::Home => Key::Home,
-                    KeyCode::End => Key::End,
-                    KeyCode::BackTab => Key::BackTab,
-                    code => crate::panel::key_from_event(
-                        code,
-                        key.modifiers.contains(KeyModifiers::CONTROL),
-                    ),
-                }),
+            if view.key(key, page_rows) {
+                return Ok(());
             }
         }
     }
+
     #[cfg(test)]
     mod tests {
         use super::*;

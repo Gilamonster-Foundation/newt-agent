@@ -405,13 +405,13 @@ excerpt back. Three rules keep scrollback the canonical log:
   Scrollback therefore only ever receives the committed excerpt and its named
   recovery command, never a window that looks live (#1263).
 - **Old scrollback rows are still not click targets.** An excerpt that has
-  scrolled away, or has no room to open, is reached through the F4 list or
-  `/spill open`, as before.
+  scrolled away, or has no room to open, is reopened with `/spill open <id>`
+  in the alternate-screen pager, as before.
 
-F4 unfolds and focuses the newest excerpt on the screen; a second F4 opens the
-full list. While a window has the focus, the arrow and paging keys scroll it,
-Tab and Shift+Tab move to another excerpt on the screen, Space or Enter folds
-it, and Esc returns the keys to the prompt. Any other key returns them and is
+F4 unfolds and focuses the newest excerpt on the screen. While a window has
+the focus, the arrow and paging keys scroll it, Tab and Shift+Tab move to
+another excerpt on the screen, Space, Enter or a second F4 folds it, and Esc
+returns the keys to the prompt. Any other key returns them and is
 then handled as usual, so typing is never swallowed. This is a read-only
 operator action: it submits nothing and answers no authorization request.
 
@@ -419,6 +419,13 @@ With the existing `[tui] mouse_viewport` opt-in, the cockpit also reports the
 mouse at the prompt: a left press folds or unfolds the excerpt under it and the
 wheel scrolls an open window. It stays opt-in because a terminal that reports
 the mouse no longer selects text or scrolls its own history with it.
+
+It also retires the alternate-screen list of spills that the #2444 amendment
+put behind F4 (maintainer decision, 2026-12-01): with excerpts unfolding in
+place, the list was a second way to do the same thing. F4 with nothing to
+unfold prints one line naming `/spill open`, and opens nothing. The pager
+itself stays, behind `/spill open <id>`, and so does F4 inside a pending
+interaction, which shows that request's text.
 
 This narrows two earlier non-goals rather than removing them:
 `live_spill_viewport.md` ("no attempt to rewrite output that has already been

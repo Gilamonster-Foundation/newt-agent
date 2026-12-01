@@ -24,8 +24,6 @@
 
 use std::time::{Duration, Instant};
 
-#[cfg(feature = "live-spill")]
-use tests_pty::screen_grid;
 use tests_pty::{signal_winch, Pty};
 
 use crate::prompt_visibility_test::wait_for_child;
@@ -94,35 +92,6 @@ fn transcript_pager_child() {
             let mut byte = [0u8; 1];
             let _ = std::io::stdin().read(&mut byte);
             panic!("synthetic failure after pager entry (#1677 restoration proof)");
-        }
-        // #3016: the F4 fold list over one retained spill, longer than the
-        // window an unfolded item opens in a 24-row terminal.
-        #[cfg(feature = "live-spill")]
-        "folds" => {
-            use std::os::fd::AsFd as _;
-            let archive = crate::completed_spill::CompletedSpillArchive::default();
-            let body = (0..40).map(|i| format!("body-row-{i}")).collect::<Vec<_>>();
-            archive.retain(&body.join("\n"));
-            let out: std::fs::File = std::io::stdout()
-                .as_fd()
-                .try_clone_to_owned()
-                .expect("dup the slave")
-                .into();
-            crate::transcript_pager::run_spill_picker(&archive.snapshot(), out)
-                .expect("fold list runs to a clean quit");
-        }
-        // #3023: F4 before anything is retained shows the empty notice.
-        #[cfg(feature = "live-spill")]
-        "empty-folds" => {
-            use std::os::fd::AsFd as _;
-            let archive = crate::completed_spill::CompletedSpillArchive::default();
-            let out: std::fs::File = std::io::stdout()
-                .as_fd()
-                .try_clone_to_owned()
-                .expect("dup the slave")
-                .into();
-            crate::transcript_pager::run_spill_picker(&archive.snapshot(), out)
-                .expect("the empty fold list runs to a clean quit");
         }
         other => panic!("unknown child mode {other:?}"),
     }
@@ -294,97 +263,4 @@ fn a_panic_after_entry_still_restores_the_terminal() {
         out.screen
     );
     assert_terminal_restored("panic after entry", &out);
-}
-
-/// #3016: F4 is a fold list. Enter opens the selected spill; Space unfolds the
-/// selected item in place, into a window with its own scrollbar, so the end of
-/// a long body is reached by scrolling that window rather than by the body
-/// taking the screen. `q` still hands the terminal back.
-#[cfg(feature = "live-spill")]
-#[serial_test::serial(transcript_pty)]
-#[test]
-#[ignore = "real-PTY acceptance tier; weekly, release, and scoped PTY CI only"]
-fn space_unfolds_a_spill_in_place_in_the_f4_view() {
-    let pty = Pty::open();
-    let mut child = spawn_child(&pty, "folds");
-
-    // ratatui moves the cursor between words, so match one unbroken token.
-    let drew = pty.wait_for_screen("expand]", REACH_TIMEOUT);
-    assert!(
-        drew,
-        "the folded preview never drew; screen={:?}",
-        pty.screen()
-    );
-    pty.type_in(" ");
-    assert!(
-        pty.wait_for_screen("\u{25be}", REACH_TIMEOUT),
-        "Space did not unfold the item in place"
-    );
-    // ratatui redraws only the cells that changed, so a row that replaces
-    // another never arrives as one unbroken token. Read the grid instead:
-    // every byte so far, replayed, until `needle` is on it or time runs out.
-    let mut seen = String::new();
-    let mut grid_with = |needle: &str| {
-        let deadline = Instant::now() + REACH_TIMEOUT;
-        loop {
-            seen.push_str(&pty.screen());
-            let grid = screen_grid(&seen);
-            if grid.iter().any(|row| row.contains(needle)) || Instant::now() >= deadline {
-                return grid;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    };
-    let has = |grid: &[String], needle: &str| grid.iter().any(|row| row.contains(needle));
-    let grid = grid_with("body-row-5");
-    assert!(
-        has(&grid, "body-row-5"),
-        "rows past the preview never drew; screen={grid:?}"
-    );
-    assert!(
-        has(&grid, "\u{2588}"),
-        "the unfolded window drew no scrollbar thumb; screen={grid:?}"
-    );
-    assert!(
-        !has(&grid, "body-row-39"),
-        "the last row must stay outside the window until it is scrolled to"
-    );
-    // End.
-    pty.type_in("\x1b[F");
-    let grid = grid_with("body-row-39");
-    assert!(
-        has(&grid, "body-row-39"),
-        "End did not scroll the window to the last row; screen={grid:?}"
-    );
-    pty.type_in("q");
-    let status = wait_for_child(&mut child, EXIT_TIMEOUT);
-    assert!(
-        status.is_some_and(|s| s.success()),
-        "child did not quit cleanly"
-    );
-    assert!(!pty.is_raw(), "the terminal was left in raw mode");
-}
-
-/// #3023 review: PageDown on the empty F4 view panicked in `FoldList::scroll`.
-#[cfg(feature = "live-spill")]
-#[serial_test::serial(transcript_pty)]
-#[test]
-#[ignore = "real-PTY acceptance tier; weekly, release, and scoped PTY CI only"]
-fn paging_the_empty_f4_view_does_not_panic() {
-    let pty = Pty::open();
-    let mut child = spawn_child(&pty, "empty-folds");
-    assert!(
-        pty.wait_for_screen("retained", REACH_TIMEOUT),
-        "the empty notice never drew; screen={:?}",
-        pty.screen()
-    );
-    pty.type_in("\x1b[6~");
-    pty.type_in("\x1b[5~");
-    pty.type_in("q");
-    let status = wait_for_child(&mut child, EXIT_TIMEOUT);
-    assert!(
-        status.is_some_and(|s| s.success()),
-        "the empty F4 view did not survive paging and quit cleanly"
-    );
-    assert!(!pty.is_raw(), "the terminal was left in raw mode");
 }

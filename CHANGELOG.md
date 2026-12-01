@@ -14,13 +14,14 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 - A spill excerpt still on the screen unfolds where it sits, into a scrolling
   window with a scrollbar, and folds back to the same rows. F4 unfolds and
   focuses the newest one: ↑↓ and PgUp/PgDn scroll it, Tab and Shift+Tab move to
-  another excerpt on the screen, Space folds it, Esc returns to the prompt. With
-  `[tui] mouse_viewport` on, a click folds or unfolds an excerpt and the wheel
-  scrolls an open one. A second F4 opens the full list, which is also where an
-  excerpt that has scrolled into the terminal's history is reached.
-- F4's full list unfolds a spill into a scrolling window with its own scrollbar,
-  so a long body no longer pushes the other spills off the screen (follows #3016).
-  The state machine for both is `newtui`'s `fold_list` component.
+  another excerpt on the screen, Space or a second F4 folds it, Esc returns to
+  the prompt. With `[tui] mouse_viewport` on, a click folds or unfolds an
+  excerpt and the wheel scrolls an open one. The window's state machine is
+  `newtui`'s `fold_list` component.
+- F4 no longer opens the full-screen list of spills (#3023): it is the in-place
+  unfold above. An excerpt that has scrolled into the terminal's history is
+  reopened with `/spill open <id>`, and its marker now reads
+  `F4 unfolds · /spill open [id]`.
 
 - `newt-core`'s three agent-bridle dependencies are optional behind its default-on
   `confine` feature (#3160). Without it, core's selected normal/build closure contains

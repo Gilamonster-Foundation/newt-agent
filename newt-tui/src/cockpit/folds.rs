@@ -199,7 +199,7 @@ mod tests {
         let transcript = rows(&[
             "⚙  run_command: seq 1 300",
             "\x1b[38;5;244m▒ 1\x1b[0m",
-            "\x1b[38;5;244m▲ 298 lines hidden  [F4 inspect · /spill open [uspoy6dm]]\x1b[0m",
+            "\x1b[38;5;244m▲ 298 lines hidden  [F4 unfolds · /spill open [uspoy6dm]]\x1b[0m",
             "▓ 300",
             "…",
             "⚙  list_dir: /etc",
