@@ -39,6 +39,7 @@ use newt_policy::CaveatsExt;
 
 pub mod build_grant;
 mod copied;
+mod lost;
 pub use build_grant::MemberBuildGrant;
 
 /// Schema tag of a [`Trial`].
@@ -1658,6 +1659,15 @@ impl ShepherdRunner {
         };
         if !copies.is_empty() && copied::moves_code(step.task) {
             return (change, again(copied::reason(&copies)));
+        }
+        // A move takes only the code it names. A line it removes and adds
+        // nowhere was deleted, and no command sees a test module that is no
+        // longer declared: fewer tests still compile.
+        if copied::moves_code(step.task) {
+            let lost = lost::lost(&change.diff);
+            if !lost.is_empty() {
+                return (change, again(lost::reason(&lost)));
+            }
         }
         let unchanged = || host.change(workspace).is_ok_and(|now| now == change);
         let (mut failed, mut unjudged) = (None, None);
