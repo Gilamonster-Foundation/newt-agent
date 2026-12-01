@@ -343,3 +343,36 @@ fn down_from_the_prompt_reaches_the_agent_list_and_up_from_main_returns() {
     mounted_key(&mut mounted, &mut sink, up);
     assert_eq!(mounted.textarea.lines(), ["earlier"]);
 }
+
+// ── Palette argument completions reach the session as an ordinary line ──
+
+/// `/mode `, Down, Enter runs the highlighted mode: the line is echoed and
+/// handed to the session exactly as a typed-and-entered one would be, and
+/// the editor is fresh afterwards. Tab only completes; nothing is sent.
+#[test]
+fn enter_on_a_palette_value_row_submits_the_completed_line() {
+    use newt_core::operating_mode::OperatingMode;
+    let mut mounted = MountedEditor::new(Edit::Emacs, Some(1), Vec::new(), "");
+    mounted.set_completions(crate::palette::mode_completions(OperatingMode::Chat));
+    let mut sink = RecordingSink::default();
+
+    mounted_chars(&mut mounted, &mut sink, "/mode ");
+    mounted_key(&mut mounted, &mut sink, special(KeyCode::Tab));
+    assert_eq!(mounted.textarea.lines(), ["/mode chat"]);
+    assert!(sink.batches.is_empty(), "Tab completes; it sends nothing");
+
+    // A submit keeps the tables: the next `/mode ` lists the values again.
+    mounted_key(&mut mounted, &mut sink, special(KeyCode::Enter));
+    sink.batches.clear();
+    mounted_chars(&mut mounted, &mut sink, "/mode ");
+    mounted_key(&mut mounted, &mut sink, special(KeyCode::Down));
+    let outcome = mounted
+        .on_event(Event::Key(special(KeyCode::Enter)), &mut sink)
+        .unwrap();
+    assert!(
+        matches!(&outcome, Some(EditorOutcome::Line(line)) if line == "/mode dev"),
+        "Enter on a value row runs it"
+    );
+    assert!(sink_text(&sink).contains("/mode dev"), "the line is echoed");
+    assert!(mounted.is_blank(), "the editor starts fresh");
+}

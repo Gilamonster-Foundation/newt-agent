@@ -195,21 +195,22 @@ impl CompletedSpillArchive {
     /// `/spill open` completions, newest first: `(id tail, label)` where the
     /// label is the body's first line, cut short.
     #[cfg(feature = "rich-tui")]
-    pub(crate) fn choices(&self) -> Vec<(String, String)> {
+    pub(crate) fn completions(&self) -> crate::palette::ArgCompletions {
         let state = self
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        state
-            .entries
-            .iter()
-            .rev()
-            .map(|spill| {
-                let first = spill.lines.iter().find(|l| !l.trim().is_empty());
-                let label: String = first.map_or("", |l| l.trim()).chars().take(40).collect();
-                (spill.id.tail(), label)
-            })
-            .collect()
+        let choices = state.entries.iter().rev().map(|spill| {
+            let first = spill.lines.iter().find(|l| !l.trim().is_empty());
+            let label: String = first.map_or("", |l| l.trim()).chars().take(40).collect();
+            (spill.id.tail(), label)
+        });
+        crate::palette::ArgCompletions {
+            cmd: "/spill open".to_string(),
+            choices: choices.collect(),
+            current: None,
+            enter: crate::palette::OnEnter::Complete,
+        }
     }
 
     /// Called only once the cockpit has installed its operator action.
@@ -328,7 +329,7 @@ mod tests {
         let first = cid(&archive, "first line\nmore\n");
         let long = format!("{}\n", "x".repeat(200));
         let second = cid(&archive, &long);
-        let choices = archive.choices();
+        let choices = archive.completions().choices;
         assert_eq!(choices.len(), 2);
         assert_eq!(choices[0].0, second.tail());
         assert_eq!(choices[1], (first.tail(), "first line".to_string()));
