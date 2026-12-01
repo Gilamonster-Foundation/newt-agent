@@ -137,6 +137,12 @@ enum ModelInputOrigin {
     OperatorContinuation {
         parent: Box<newt_core::TurnPromptContext>,
     },
+    /// An operator's answer to plan approval's "What should change?", or
+    /// non-yes/no approval feedback. It refines the same objective, but is
+    /// addressed to the planner, never to the clarification-answer parser.
+    OperatorPlanFeedback {
+        parent: Box<newt_core::TurnPromptContext>,
+    },
     HarnessRetry {
         parent: Box<newt_core::TurnPromptContext>,
     },
@@ -176,7 +182,10 @@ enum ModelInputOrigin {
 
 impl ModelInputOrigin {
     fn is_operator(&self) -> bool {
-        matches!(self, Self::Operator | Self::OperatorContinuation { .. })
+        matches!(
+            self,
+            Self::Operator | Self::OperatorContinuation { .. } | Self::OperatorPlanFeedback { .. }
+        )
     }
 }
 
@@ -430,7 +439,7 @@ struct PendingRetry {
 enum PlanTurnKind {
     /// The operator answered "discuss" (or anything but an unambiguous
     /// yes/no): their own words run as the next turn, so the operator does
-    /// not retype them. Genuinely operator text → `OperatorContinuation`.
+    /// not retype them. Genuinely operator text → `OperatorPlanFeedback`.
     Feedback,
     /// The operator approved: a harness-authored "implement it now" turn
     /// carrying the approved draft and the initiative exit guidance →
@@ -756,8 +765,8 @@ fn run_plan_approval_with(
         } => {
             // Genuine operator text (approval-question feedback or the
             // discussion follow-up) runs as the next turn's input — queued like a
-            // harness retry, but tagged OperatorContinuation since it is
-            // honestly operator-authored.
+            // harness retry, but tagged OperatorPlanFeedback so intake keeps
+            // it addressed to the planner and honestly operator-authored.
             effects.notice = format!("staying in plan mode — you said: {feedback}");
             if let Some(parent) = parent {
                 effects.queued = Some(PendingPlanTurn {
@@ -808,10 +817,10 @@ fn implements_approved_plan(origin: &ModelInputOrigin) -> bool {
 impl PendingPlanTurn {
     /// The loop-head consumption: the queued text becomes this turn's input
     /// under the origin its kind dictates — operator-authored discussion as
-    /// `OperatorContinuation`, the harness seed as `HarnessPlanApproval`.
+    /// `OperatorPlanFeedback`, the harness seed as `HarnessPlanApproval`.
     fn into_input(self) -> (ReadOutcome, ModelInputOrigin) {
         let origin = match self.kind {
-            PlanTurnKind::Feedback => ModelInputOrigin::OperatorContinuation {
+            PlanTurnKind::Feedback => ModelInputOrigin::OperatorPlanFeedback {
                 parent: self.parent,
             },
             PlanTurnKind::Approval
@@ -963,6 +972,9 @@ fn intake_for_accepted_prompt(
 ) -> newt_core::agentic::PromptIntake {
     use newt_core::agentic::PromptIntake;
     match (origin, pending) {
+        (ModelInputOrigin::OperatorPlanFeedback { .. }, _) => {
+            PromptIntake::plan_feedback_with(task, lexicon)
+        }
         (ModelInputOrigin::OperatorContinuation { .. }, Some(pending)) => {
             pending.intake.resolve_with_operator_answer(task)
         }
@@ -1281,7 +1293,11 @@ fn begin_model_prompt(
             persona,
             newt_core::NewPrompt::operator(raw.to_vec(), model.to_vec()),
         ),
-        (Some(store), ModelInputOrigin::OperatorContinuation { parent }) => store.begin_prompt(
+        (
+            Some(store),
+            ModelInputOrigin::OperatorContinuation { parent }
+            | ModelInputOrigin::OperatorPlanFeedback { parent },
+        ) => store.begin_prompt(
             conversation_id,
             title,
             persona,
@@ -1305,16 +1321,18 @@ fn begin_model_prompt(
             conversation_id,
             newt_core::NewPrompt::operator(raw.to_vec(), model.to_vec()),
         ),
-        (None, ModelInputOrigin::OperatorContinuation { parent }) => {
-            ingress.ephemeral.begin_prompt(
-                conversation_id,
-                newt_core::NewPrompt::operator_continuation(
-                    raw.to_vec(),
-                    model.to_vec(),
-                    parent.submitted_prompt().id(),
-                ),
-            )
-        }
+        (
+            None,
+            ModelInputOrigin::OperatorContinuation { parent }
+            | ModelInputOrigin::OperatorPlanFeedback { parent },
+        ) => ingress.ephemeral.begin_prompt(
+            conversation_id,
+            newt_core::NewPrompt::operator_continuation(
+                raw.to_vec(),
+                model.to_vec(),
+                parent.submitted_prompt().id(),
+            ),
+        ),
         (None, ModelInputOrigin::HarnessRetry { parent }) => ingress.ephemeral.begin_prompt(
             conversation_id,
             newt_core::NewPrompt::harness_retry(

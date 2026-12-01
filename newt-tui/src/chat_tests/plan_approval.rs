@@ -397,8 +397,148 @@ fn discuss_opens_one_follow_up_and_feeds_its_text_back() {
     assert_eq!(text, "split transport first");
     assert!(matches!(
         origin,
-        ModelInputOrigin::OperatorContinuation { .. }
+        ModelInputOrigin::OperatorPlanFeedback { .. }
     ));
+}
+
+/// #3370: exercise approval, receipt ingress and intake with in-memory state.
+/// Feedback must reach the planner even when its words resemble choices.
+fn assert_discussion_reaches_planner(feedback: &str) {
+    for at in [
+        newt_core::config::AtApproval::Implement,
+        newt_core::config::AtApproval::Shepherd,
+    ] {
+        let states = ConversationModeStates::default();
+        let prompts = newt_core::agentic::SessionPromptStore::default();
+        let parent = prompts
+            .begin_prompt(
+                "conv-1",
+                newt_core::NewPrompt::operator("refactor the parser", "refactor the parser"),
+            )
+            .unwrap();
+        presented_plan(&states, &parent, "# plan");
+        let mut gate = ScriptedGate::new([answer("discuss"), answer(feedback)]);
+        let effects = run_plan_approval_with(
+            Some(&mut gate),
+            PlanEntry::ModelDuringAct,
+            &states.plan,
+            &states.plan_draft,
+            Some(&parent),
+            PlanApprovalSeed {
+                exit_guidance: "GUIDANCE",
+                ledger_plan: None,
+            },
+            false,
+            ShepherdAt {
+                at,
+                requested: false,
+            },
+        );
+        assert_eq!(gate.asked.len(), 2);
+        assert!(states.plan.is_plan_mode());
+        let (ReadOutcome::Line(text), origin) = effects.queued.unwrap().into_input() else {
+            panic!("feedback must queue a planner input line")
+        };
+        assert_eq!(text, feedback);
+        assert!(origin.is_operator());
+        assert!(!implements_approved_plan(&origin));
+        let context = begin_model_prompt(
+            PromptIngress {
+                durable: None,
+                ephemeral: &prompts,
+            },
+            "conv-1",
+            "plan feedback",
+            None,
+            text.as_bytes(),
+            text.as_bytes(),
+            &origin,
+        )
+        .unwrap();
+        assert_eq!(
+            context.submitted_prompt().model_text_utf8().unwrap(),
+            feedback
+        );
+        assert_eq!(
+            context
+                .submitted_prompt()
+                .receipt()
+                .raw_text_utf8()
+                .unwrap(),
+            feedback
+        );
+        assert_eq!(
+            context.active().root_prompt_id(),
+            parent.active().root_prompt_id()
+        );
+        for recorded in [
+            [(parent.submitted_prompt().id(), PromptDisposition::Plan)].into(),
+            RecordedDispositions::default(),
+        ] {
+            let intake = intake_for_accepted_prompt(
+                &origin,
+                &text,
+                None,
+                &recorded,
+                &newt_core::agentic::DispositionLexicon::default(),
+            );
+            assert_eq!(intake.disposition(), PromptDisposition::Plan, "{intake:?}");
+            assert!(intake.clarification_batch().is_empty());
+            assert_eq!(intake.manifest().decision_count(), 0);
+            assert_eq!(
+                intake.atomic_asks(),
+                newt_core::agentic::PromptIntake::analyze(feedback).atomic_asks()
+            );
+            assert!(intake.validate().is_ok());
+        }
+    }
+}
+
+#[test]
+fn discuss_bounce_neither_step_has_verification() {
+    assert_discussion_reaches_planner(
+        "The two steps are right but neither has a verify command, so nothing would check them. \
+         Call update_plan again now. Copy both step texts ... and set the verify field of each \
+         step to: cargo check -p newt-core --tests. Do not read or measure anything first.",
+    );
+}
+
+#[test]
+fn discuss_bounce_no_verification_on_either_step() {
+    assert_discussion_reaches_planner(
+        "Both steps are good, but this submission has no verify command on either step, so \
+         nothing would check them. Call update_plan again ...",
+    );
+}
+
+#[test]
+fn discuss_bounce_pick_a_group_within_the_line_limit() {
+    assert_discussion_reaches_planner(
+        "I stopped that step: it said about 180 lines but it ran from line 5033 to past line \
+         5808 ... Use this test: last line number minus first line number must be 200 or less. \
+         Pick a contiguous group of functions that passes that test ..., name every function \
+         ..., and give the step the verify command cargo check -p newt-core --tests. \
+         Re-submit with update_plan.",
+    );
+}
+
+#[test]
+fn discuss_bounce_question_is_for_the_planner() {
+    assert_discussion_reaches_planner("Should we use SQLite or Postgres for this plan?");
+}
+
+#[test]
+fn discuss_bounce_ordinary_alternatives_still_clarify() {
+    let intake = intake_for_accepted_prompt(
+        &ModelInputOrigin::Operator,
+        "Should we use SQLite or Postgres for this plan?",
+        None,
+        &RecordedDispositions::default(),
+        &newt_core::agentic::DispositionLexicon::default(),
+    );
+    assert_eq!(intake.disposition(), PromptDisposition::Ask);
+    assert_eq!(intake.manifest().pending_decision_count(), 1);
+    assert!(intake.clarification_batch().contains("SQLite or Postgres"));
 }
 
 fn answer(text: &str) -> HumanQuestionOutcome {
@@ -552,7 +692,7 @@ fn discussion_preserves_lineage_clamp_and_snapshot_then_approval_seeds_it() {
     assert!(states.plan.is_plan_mode(), "discussion keeps the clamp");
     let (input, origin) = effects.queued.expect("the discussion turn").into_input();
     assert!(matches!(input, ReadOutcome::Line(ref t) if t == "why step 2?"));
-    let ModelInputOrigin::OperatorContinuation { parent } = origin else {
+    let ModelInputOrigin::OperatorPlanFeedback { parent } = origin else {
         panic!("operator-authored text keeps an operator origin")
     };
     assert_eq!(
@@ -772,7 +912,7 @@ fn discussion_2799_cannot_be_reinterpreted_as_approval_or_rejection() {
             assert_eq!(text, feedback);
             assert!(matches!(
                 origin,
-                ModelInputOrigin::OperatorContinuation { .. }
+                ModelInputOrigin::OperatorPlanFeedback { .. }
             ));
             assert!(
                 states

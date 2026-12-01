@@ -425,6 +425,20 @@ impl PromptIntake {
         intake
     }
 
+    /// Comprehend an operator's answer to a plan-approval discussion (#3370).
+    /// Its clauses are feedback for the planner, including any questions, not
+    /// a new batch of decisions to put back to the operator. Keep their text
+    /// and kinds, but keep authority at Plan until the plan is approved.
+    pub fn plan_feedback_with(feedback: &str, lexicon: &DispositionLexicon) -> Self {
+        let mut intake = Self::analyze_with(feedback, lexicon);
+        intake.manifest.decisions.clear();
+        intake.disposition = PromptDisposition::Plan;
+        intake.post_lock_disposition = PromptDisposition::Plan;
+        intake.source = DispositionSource::PendingPlan;
+        debug_assert!(intake.validate().is_ok());
+        intake
+    }
+
     /// Comprehend a bare continuation that resumes an accepted objective
     /// (#2332): the nudge's own asks, with the objective's recorded
     /// `disposition`, so a one-word nudge neither widens nor narrows the task.
