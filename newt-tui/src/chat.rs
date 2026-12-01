@@ -544,7 +544,11 @@ struct ShepherdAt {
 fn plan_check_notices(
     plan: &newt_core::PlanSnapshot,
     default_check: Option<&str>,
+    coder: Option<&newt_core::role_profile::RoleProfile>,
+    human: bool,
 ) -> (Vec<String>, Option<String>) {
+    use newt_core::agentic::shepherd::{approved_checks, build_grant, open_steps};
+
     let steps: std::collections::BTreeMap<_, _> = plan
         .steps
         .iter()
@@ -571,6 +575,16 @@ fn plan_check_notices(
         ));
         format!("Steps {steps} have no verify command and no default check; use update_plan with a verify command per step to fix this.")
     });
+    if let Some(coder) = coder {
+        // Use the runner's approved-command map, not notice text or the host's
+        // default check. Blank commands cannot mint a MemberBuildGrant either.
+        let has_checks = approved_checks(&open_steps(plan))
+            .values()
+            .any(|command| !command.trim().is_empty());
+        if let Some(line) = build_grant::approval_notice(coder, human, has_checks) {
+            notice.push(line.to_owned());
+        }
+    }
     (notice, guidance)
 }
 
@@ -9448,6 +9462,8 @@ fn session_body(
                             if let Some(guidance) = plan_check_notices(
                                 &newt_core::StepLedger::snapshot(&step_ledger),
                                 host.default_check().as_deref(),
+                                None,
+                                false,
                             )
                             .1
                             {
@@ -10497,20 +10513,19 @@ fn session_body(
                                         // told why they are not, before the
                                         // question, and the plain approval
                                         // stays available.
-                                        if shepherd_at.at
-                                            != newt_core::config::AtApproval::Implement
-                                        {
-                                            if let Err(problem) =
+                                        let member_roles = (shepherd_at.at
+                                            != newt_core::config::AtApproval::Implement)
+                                            .then(|| {
                                                 newt_core::agentic::shepherd::Roles::seated(&cfg)
-                                            {
-                                                print_newt(
+                                            });
+                                        if let Some(Err(problem)) = &member_roles {
+                                            print_newt(
                                                     &format!("{problem} — members are not offered for this plan."),
                                                     color,
                                                     verbose,
                                                 );
-                                                shepherd_at.at =
-                                                    newt_core::config::AtApproval::Implement;
-                                            }
+                                            shepherd_at.at =
+                                                newt_core::config::AtApproval::Implement;
                                         }
                                         // The operator is about to approve these
                                         // commands as well as the steps, so they
@@ -10521,9 +10536,15 @@ fn session_body(
                                             let default_check = shepherd_host
                                                 .as_ref()
                                                 .and_then(|host| host.default_check());
+                                            let coder = member_roles
+                                                .as_ref()
+                                                .and_then(|roles| roles.as_ref().ok())
+                                                .map(|(roles, _)| &roles.coder);
                                             for line in plan_check_notices(
                                                 &ledger_now,
                                                 default_check.as_deref(),
+                                                coder,
+                                                active_operating_mode != OperatingMode::FullAuto,
                                             )
                                             .0
                                             {

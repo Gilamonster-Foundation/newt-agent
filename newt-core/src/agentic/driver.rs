@@ -151,6 +151,8 @@ pub struct TurnDriverConfig {
     pub workspace: String,
     /// Permission caveats enforced for this turn's tool calls.
     pub caveats: newt_policy::caveats::Caveats,
+    /// Exact human-approved acceptance command for a shepherd member.
+    pub member_build_grant: Option<super::shepherd::MemberBuildGrant>,
     /// `[tool_exposure]` policy for driven turns (#2932). Default is the
     /// identity (full catalog); `read_only` also attenuates `caveats` at the
     /// turn boundary through [`ExposureSettings::attenuate`].
@@ -254,6 +256,7 @@ impl TurnDriverConfig {
             emits_leading_reasoning: false,
             workspace: workspace.into(),
             caveats: newt_policy::caveats::Caveats::top(),
+            member_build_grant: None,
             exposure: Default::default(),
             max_tool_rounds: 40,
             narration_nudge_cap: 1,
@@ -605,7 +608,10 @@ impl TurnDriver {
                     biased;
                     // Cancellation wins the race when signalled.
                     _ = cancel_rx => Err("turn cancelled".to_string()),
-                    out = run_one_turn(&config, &runtime, &messages, &task) => out,
+                    out = super::shepherd::build_grant::scope_turn(
+                        config.member_build_grant.as_ref(),
+                        run_one_turn(&config, &runtime, &messages, &task),
+                    ) => out,
                 }
             });
             // The receiver may have been dropped (driver went away); fine.

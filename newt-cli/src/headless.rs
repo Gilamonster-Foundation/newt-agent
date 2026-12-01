@@ -130,6 +130,8 @@ pub struct HeadlessArgs {
     /// `--member-caveats`: a caveat set this run's authority is met with
     /// (#3370). Meet-only: a member never holds more than its lane grants.
     pub member_caveats: Option<PathBuf>,
+    /// `--member-build-grant`: separate approval of one acceptance command.
+    pub member_build_grant: Option<PathBuf>,
     /// `--member-tools`: the tools this member's role lists (#3384). The model
     /// is shown these and no others.
     pub member_tools: Option<Vec<String>>,
@@ -710,6 +712,22 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
             .exposure
             .clone()
             .for_member(args.member_tools.as_deref(), &dc.caveats);
+    }
+    if let Some(path) = &args.member_build_grant {
+        use content_addressable::ContentAddressable as _;
+        use newt_core::agentic::shepherd::MemberBuildGrant;
+        anyhow::ensure!(
+            args.member && lane == HeadlessLane::Confined,
+            "--member-build-grant requires a confined member"
+        );
+        let bytes = std::fs::read(path).context("reading --member-build-grant")?;
+        let grant = MemberBuildGrant::from_canonical_form(&bytes)
+            .context("parsing --member-build-grant")?;
+        anyhow::ensure!(
+            grant.is_for_workspace(&workspace),
+            "--member-build-grant does not name this member's workspace"
+        );
+        dc.member_build_grant = Some(grant);
     }
     let launch = smart_launch(&args.launch, smart_enabled, args.hermetic_explicit);
     anyhow::ensure!(

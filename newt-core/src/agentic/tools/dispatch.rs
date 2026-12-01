@@ -492,6 +492,13 @@ pub(super) async fn execute_tool_with_display_cancellable<W: std::io::Write + Se
             tool_offload,
             disposition,
         );
+        let execution = agentic::shepherd::build_grant::scope_call(
+            name,
+            presentation_args.as_ref(),
+            workspace,
+            caveats,
+            Box::pin(execution),
+        );
         tokio::pin!(execution);
         tokio::select! {
             biased;

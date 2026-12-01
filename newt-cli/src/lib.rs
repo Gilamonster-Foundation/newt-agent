@@ -717,6 +717,9 @@ pub struct HeadlessPromptArgs {
     /// caveats in FILE (JSON). Meet-only, so it can narrow and never widen.
     #[arg(long, value_name = "FILE", hide = true)]
     member_caveats: Option<PathBuf>,
+    /// Workspace-bound approval of the step's exact acceptance command.
+    #[arg(long, value_name = "FILE", hide = true, requires = "member")]
+    member_build_grant: Option<PathBuf>,
     /// Shepherd member lane (#3384): show the model only these tools (comma
     /// separated), through the operator's tool-exposure filter. Narrows the
     /// operator's own `allow_list`, never widens it.
@@ -2102,6 +2105,7 @@ pub async fn dispatch(mut cli: Cli) -> anyhow::Result<()> {
                 system_prompt_file: prompt.system_prompt_file,
                 prompt_preset: prompt.prompt_preset,
                 member_caveats: prompt.member_caveats,
+                member_build_grant: prompt.member_build_grant,
                 member_tools: prompt.member_tools,
                 member: prompt.member,
                 launch,

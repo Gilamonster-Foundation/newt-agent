@@ -37,7 +37,9 @@ use crate::{Caveats, Scope, TurnEndReason};
 use newt_policy::preset::ScopeSpec;
 use newt_policy::CaveatsExt;
 
+pub mod build_grant;
 mod copied;
+pub use build_grant::MemberBuildGrant;
 
 /// Schema tag of a [`Trial`].
 pub const TRIAL_SCHEMA_V1: &str = "newt.shepherd-trial/v1";
@@ -502,6 +504,8 @@ pub struct Seat<'a> {
     pub workspace: &'a str,
     /// Already met with the session's caveats and the seat's clamp.
     pub caveats: &'a Caveats,
+    /// Separate operation approval; never joined into ordinary caveats.
+    pub build_grant: Option<&'a MemberBuildGrant>,
 }
 
 /// The `kind` of the trace line a member process ends with.
@@ -1126,8 +1130,9 @@ impl ShepherdRunner {
     /// (see [`approved_checks`]). A step's command normally runs only when
     /// the session's exec scope already permits that exact string. These run
     /// without that, because a person was shown each one and said yes. They
-    /// are run by the harness through the host's confined check, never by a
-    /// member, and they add nothing to any member's authority.
+    /// are run by the harness through the host's confined check. A coder may
+    /// also run that exact command under a separate workspace-bound Build
+    /// grant; its ordinary caveats are unchanged.
     #[must_use]
     pub fn with_approved_checks(
         mut self,
@@ -1159,28 +1164,19 @@ impl ShepherdRunner {
         (log.lines().to_vec(), log.head())
     }
 
-    async fn seat(
-        &self,
-        role: &str,
-        profile: &RoleProfile,
-        brief: &str,
-        workspace: &str,
-        caveats: &Caveats,
-        subject: &str,
-    ) -> (MemberEnd, bool) {
+    async fn seat(&self, seat: Seat<'_>, subject: &str) -> (MemberEnd, bool) {
+        let Seat {
+            role,
+            profile,
+            brief,
+            ..
+        } = seat;
         let mut member = self.roster.start(role, profile.model.as_deref(), subject);
         // What the operator reads when they open this member: what it was
         // asked, each tool call as it starts, and what it said at the end.
         member.record(&format!("── brief to the {role} ──"));
         brief.lines().for_each(|line| member.record(line));
         member.record("── tool calls ──");
-        let seat = Seat {
-            role,
-            profile,
-            brief,
-            workspace,
-            caveats,
-        };
         // Started while the run is halted, it is already stopped: no process
         // is started for it.
         let end = if member.stop_requested() {
@@ -1233,6 +1229,15 @@ impl ShepherdRunner {
             .into_iter()
             .collect();
         let coder_caveats = seat_caveats(session, &self.roles.coder, false);
+        let build_grant = MemberBuildGrant::for_seat(
+            &workspace,
+            &self.roles.coder,
+            false,
+            self.approved_checks
+                .get(step.id)
+                .filter(|command| commands.contains(command))
+                .map(String::as_str),
+        );
         // Read before this round records anything about the step: a step
         // the run never named has no place in a plan to report.
         let context = self.context(step.id);
@@ -1265,11 +1270,14 @@ impl ShepherdRunner {
             );
             let (coder, stopped) = self
                 .seat(
-                    "coder",
-                    &self.roles.coder,
-                    &brief,
-                    &workspace,
-                    &coder_caveats,
+                    Seat {
+                        role: "coder",
+                        profile: &self.roles.coder,
+                        brief: &brief,
+                        workspace: &workspace,
+                        caveats: &coder_caveats,
+                        build_grant: build_grant.as_ref(),
+                    },
                     subject,
                 )
                 .await;
@@ -1573,11 +1581,14 @@ impl ShepherdRunner {
         loop {
             let (reviewer, stopped_reviewer) = self
                 .seat(
-                    "reviewer",
-                    &self.roles.reviewer,
-                    &brief,
-                    workspace,
-                    &caveats,
+                    Seat {
+                        role: "reviewer",
+                        profile: &self.roles.reviewer,
+                        brief: &brief,
+                        workspace,
+                        caveats: &caveats,
+                        build_grant: None,
+                    },
                     &subject_of(step.task),
                 )
                 .await;

@@ -238,6 +238,7 @@ async fn fire_solve(
         system_prompt_file: None,
         prompt_preset: None,
         member_caveats: None,
+        member_build_grant: None,
         member_tools: None,
         member: false,
     };
