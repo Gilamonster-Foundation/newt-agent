@@ -75,6 +75,10 @@ text and nothing else, so the plan is the product.
   - The new module becomes a child of the source file: for `src/probe.rs` and
     the module `wire`, the harness writes `src/probe/wire.rs` and wires it in.
     The module name must not exist yet.
+  - An inline module, such as `mod tests { … }`, moves into a file of its own
+    name: name it as both the module and the one item, `MOVE src/probe.rs =>
+    tests: tests`. Nothing inside it changes. Do this first when the file has
+    an inline test module: it is often the largest single move.
   - Take every name from a search of the file (`grep -n "fn \|struct \|enum "`),
     never from memory. A name that is not in the file stops the step, and it
     comes back to you with the reason.

@@ -77,7 +77,8 @@ fn named(piece: &str) -> Option<(String, bool)> {
     match rest.chars().next() {
         None => Some((name, false)),
         Some('+') => Some((name, rest.contains(". ") || rest.ends_with('.'))),
-        Some('(' | '.' | ';') => Some((name, true)),
+        // A remark may also follow a dash: `tests -- with its fixtures`.
+        Some('(' | '.' | ';' | '-' | '\u{2013}' | '\u{2014}') => Some((name, true)),
         _ => None,
     }
 }
@@ -122,13 +123,23 @@ fn spoken(task: &str) -> Option<Move> {
     if !super::copied::moves_code(task) {
         return None;
     }
-    let (before, rest) = task.split_once('(')?;
-    let (listed, after) = rest.split_once(')')?;
-    // The destination stands right beside the list, before it or after it.
-    // A step that holds two moves pairs neither list with the other's module.
-    let destination = match after.trim_start().strip_prefix("into ") {
-        Some(destination) => destination,
-        None => before.rsplit_once(" into ")?.1,
+    let (listed, destination) = match task.split_once('(') {
+        Some((before, rest)) => {
+            let (listed, after) = rest.split_once(')')?;
+            // The destination stands right beside the list, before it or
+            // after it. A step that holds two moves pairs neither list with
+            // the other's module.
+            let destination = match after.trim_start().strip_prefix("into ") {
+                Some(destination) => destination,
+                None => before.rsplit_once(" into ")?.1,
+            };
+            (listed, destination)
+        }
+        // No parentheses: `… into new module wire: A, B, C`.
+        None => {
+            let (_, destination) = task.split_once(" into ")?;
+            (destination.split_once(':')?.1, destination)
+        }
     };
     let items = list(listed);
     let plain = |word: &str| {
@@ -240,6 +251,11 @@ mod tests {
                 "MOVE src/a/mod.rs into helpers: one, two",
                 mv("src/a/mod.rs", "helpers", &["one", "two"]),
             ),
+            // A live step: words after a dash, with a colon among them.
+            (
+                "Move the inline test module into its own file. MOVE src/verify.rs => tests: tests -- with verify: cargo check -p newt-core --tests",
+                mv("src/verify.rs", "tests", &["tests"]),
+            ),
             // A live step: a remark after the list, holding commas and a colon.
             (
                 "MOVE newt-core/src/probe.rs => wire: BackendApi, api_for, VllmApi, auth_rejection (the request-building cluster: the BackendApi trait, api_for dispatch, and auth_rejection; plus their adjacent unit tests at lines 561-661). Verify: cargo check -p newt-core --tests",
@@ -275,6 +291,18 @@ mod tests {
         ] {
             assert_eq!(directive(task), want, "{task}");
         }
+        // Live: the list follows the module after a colon, with no parentheses.
+        assert_eq!(
+            directive(
+                "Extract the interpolation cluster into new module interpolation: InterpToken, \
+                 is_env_identifier, classify_token"
+            ),
+            mv(
+                "",
+                "interpolation",
+                &["InterpToken", "is_env_identifier", "classify_token"]
+            )
+        );
         // A step that moves nothing is never read this way.
         assert_eq!(
             directive("Wire the client (see issue 12) into module retry"),
