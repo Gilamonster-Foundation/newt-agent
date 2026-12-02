@@ -63,6 +63,49 @@ fn module_of(word: &str) -> Option<String> {
     .then(|| stem.to_string())
 }
 
+/// The item one piece of a list names, and whether the list ends with it. A
+/// piece is a name, alone or with a remark that cannot be taken for another
+/// name: `Probe`, `Probe + its impls`, `Probe (the wire type)`, `Probe.`
+fn named(piece: &str) -> Option<(String, bool)> {
+    let piece = piece.trim().trim_start_matches('`');
+    let name: String = piece.chars().take_while(|c| NAME(*c)).collect();
+    let rest = piece[name.len()..].trim_start_matches('`').trim_start();
+    if name.is_empty() {
+        return None;
+    }
+    match rest.chars().next() {
+        None => Some((name, false)),
+        Some('+') => Some((name, rest.contains(". ") || rest.ends_with('.'))),
+        Some('(' | '.' | ';') => Some((name, true)),
+        _ => None,
+    }
+}
+
+/// The names `text` lists, when it starts with a list. A sentence may stand
+/// before it and end in a colon (`the wire cluster (lines 152-556): A, B`),
+/// and a remark may follow it (`A, B (the wire types: both of them)`), so the
+/// list is read from the first place a name stands.
+fn list(text: &str) -> Vec<String> {
+    let mut from = Some(text);
+    while let Some(text) = from {
+        let mut items = Vec::new();
+        for piece in text.split(',') {
+            let Some((name, last)) = named(piece) else {
+                break;
+            };
+            items.push(name);
+            if last {
+                break;
+            }
+        }
+        if !items.is_empty() {
+            return items;
+        }
+        from = text.split_once(": ").map(|(_, rest)| rest);
+    }
+    Vec::new()
+}
+
 /// The move `task` asks the harness to carry out, when it names one: the
 /// `MOVE` line, or a sentence that lists the items in parentheses and says
 /// where they go `into`.
@@ -86,16 +129,7 @@ fn spoken(task: &str) -> Option<Move> {
         Some(destination) => destination,
         None => before.rsplit_once(" into ")?.1,
     };
-    // `(move lines 153-425: a, b)`: the names follow the colon.
-    let listed = listed.rsplit_once(':').map_or(listed, |(_, names)| names);
-    let items: Vec<String> = listed
-        .split(',')
-        .map(|piece| {
-            let piece = piece.trim().trim_matches('`');
-            piece.chars().take_while(|c| NAME(*c)).collect::<String>()
-        })
-        .filter(|name| !name.is_empty())
-        .collect();
+    let items = list(listed);
     let plain = |word: &str| {
         word.trim_matches(|c: char| !(NAME(c) || c == '/' || c == '.'))
             .trim_end_matches('.')
@@ -133,23 +167,7 @@ fn exact(task: &str) -> Option<Move> {
         .find_map(|arrow| head.split_once(arrow))?;
     let plain = |text: &str| text.trim().trim_matches('`').trim().to_string();
     let (source, module) = (plain(source), module_of(&plain(module))?);
-    // A planner may put a sentence between the module and its list
-    // (`=> wire: the wire cluster (lines 152-556): A, B`): the list follows it.
-    let names = names.rsplit_once(": ").map_or(names, |(_, list)| list);
-    // Each piece starts with a name (`Probe + its impls`), and the list ends
-    // with the sentence it is in.
-    let mut items = Vec::new();
-    for piece in names.split(',') {
-        let piece = piece.trim().trim_matches('`');
-        let name: String = piece.chars().take_while(|c| NAME(*c)).collect();
-        if name.is_empty() {
-            break;
-        }
-        items.push(name);
-        if piece.contains(". ") || piece.ends_with('.') {
-            break;
-        }
-    }
+    let items = list(names);
     (source.ends_with(".rs") && !items.is_empty()).then_some(Move {
         source: Some(source),
         module,
@@ -218,8 +236,13 @@ mod tests {
                 mv("src/probe.rs", "wire", &["OllamaApi", "VllmApi"]),
             ),
             (
-                "MOVE src/a/mod.rs into helpers: one and two",
-                mv("src/a/mod.rs", "helpers", &["one"]),
+                "MOVE src/a/mod.rs into helpers: one, two",
+                mv("src/a/mod.rs", "helpers", &["one", "two"]),
+            ),
+            // A live step: a remark after the list, holding commas and a colon.
+            (
+                "MOVE newt-core/src/probe.rs => wire: BackendApi, api_for, VllmApi, auth_rejection (the request-building cluster: the BackendApi trait, api_for dispatch, and auth_rejection; plus their adjacent unit tests at lines 561-661). Verify: cargo check -p newt-core --tests",
+                mv("newt-core/src/probe.rs", "wire", &["BackendApi", "api_for", "VllmApi", "auth_rejection"]),
             ),
             // A live step: a sentence before the list, and pieces that say more than a name.
             (
@@ -276,6 +299,9 @@ mod tests {
             "MOVE src/probe.rs => generation",
             "MOVE src/probe.txt => generation: a",
             "MOVE src/probe.rs => generation: ",
+            // Live: the parentheses held a remark, not a list.
+            "Step 1 — extract the probe helpers into generation.rs (pure code motion, no retyping)",
+            "MOVE src/probe.rs => generation: the helpers and their tests",
         ] {
             assert_eq!(directive(task), None, "{task}");
         }

@@ -95,7 +95,7 @@ async fn a_step_that_lists_nothing_the_tree_declares_goes_to_a_coder() {
     let mut plan = plan_from_steps(
         None,
         &[StepSpec {
-            description: "Extract the helpers (pure code motion) into new module helpers".into(),
+            description: "Extract the helpers (alpha, beta) into new module helpers".into(),
             verify: Some("cargo check".to_string()),
         }],
     );
@@ -105,6 +105,6 @@ async fn a_step_that_lists_nothing_the_tree_declares_goes_to_a_coder() {
     assert!(run.complete, "{run:?}");
     assert_eq!(host.roles_seen(), ["coder", "reviewer"]);
     let state = host.state.lock().unwrap();
-    assert_eq!(state.calls[0], "move pure");
+    assert_eq!(state.calls[0], "move alpha,beta");
     assert!(!state.seats[0].2.contains("already made"));
 }

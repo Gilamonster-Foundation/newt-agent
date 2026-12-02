@@ -315,10 +315,16 @@ pub(crate) fn extract_items(
         }
         cuts.push(start..node.end_byte());
     }
-    if let Some(missing) = wanted.iter().find(|name| !found.contains(*name)) {
+    let missing: Vec<String> = wanted
+        .iter()
+        .filter(|name| !found.contains(*name))
+        .map(|name| format!("`{name}`"))
+        .collect();
+    if !missing.is_empty() {
         return Err(format!(
-            "no top-level item named `{missing}` (a function, type, trait, constant, static, or \
-             an `impl` for a type of that name)"
+            "no top-level item named {} (a function, type, trait, constant, static, or an \
+             `impl` for a type of that name)",
+            missing.join(", ")
         ));
     }
     let mut wiring = format!("mod {module};\n");
