@@ -137,14 +137,17 @@ impl MemberHost for FakeHost {
         state.diffs.insert(handle.clone(), String::new());
         Ok(handle)
     }
-    fn move_items(&self, workspace: &str, mv: &mechanical::Move) -> Result<String, String> {
+    fn move_items(&self, workspace: &str, mv: &mechanical::Move) -> Result<Option<String>, String> {
         let mut state = self.state.lock().unwrap();
         state.calls.push(format!("move {}", mv.items.join(",")));
-        let diff = self.moves.ok_or("this host cannot move code")??;
+        let Some(moves) = self.moves else {
+            return Ok(None);
+        };
+        let diff = moves?;
         // The move stands in for the first coder, so it is the first attempt.
         *state.attempts.entry(workspace.to_string()).or_default() += 1;
         state.diffs.get_mut(workspace).unwrap().push_str(diff);
-        Ok(format!("src/probe/{}.rs", mv.module))
+        Ok(Some(format!("src/probe/{}.rs", mv.module)))
     }
     async fn run(&self, seat: Seat<'_>, member: &mut Member) -> MemberEnd {
         let attempt = {

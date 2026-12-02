@@ -54,7 +54,7 @@ async fn a_refused_move_stops_the_step_and_seats_no_coder() {
     assert!(!run.complete);
     let consult = run.failed.expect("the planner is told");
     assert!(
-        consult.contains("could not make the step's MOVE"),
+        consult.contains("could not make the step's move"),
         "{consult}"
     );
     assert!(consult.contains(refusal), "{consult}");
@@ -81,7 +81,30 @@ async fn after_a_move_a_coder_repairs_and_is_told_not_to_move() {
     assert_eq!(host.roles_seen(), ["coder", "reviewer"]);
     let state = host.state.lock().unwrap();
     let brief = &state.seats[0].2;
-    assert!(brief.contains("already made this step's MOVE"), "{brief}");
+    assert!(brief.contains("already made this step's move"), "{brief}");
     assert!(brief.contains("Do not move, retype or put back"), "{brief}");
     assert!(!brief.contains("git checkout HEAD"), "{brief}");
+}
+
+/// #3383: a step whose parentheses list nothing the tree declares is not a
+/// move the harness can make, and a coder does it as before.
+#[tokio::test]
+async fn a_step_that_lists_nothing_the_tree_declares_goes_to_a_coder() {
+    let roster = roster();
+    let (runner, host) = runner(FakeHost::new(&roster), &roster);
+    let mut plan = plan_from_steps(
+        None,
+        &[StepSpec {
+            description: "Extract the helpers (pure code motion) into new module helpers".into(),
+            verify: Some("cargo check".to_string()),
+        }],
+    );
+
+    let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+
+    assert!(run.complete, "{run:?}");
+    assert_eq!(host.roles_seen(), ["coder", "reviewer"]);
+    let state = host.state.lock().unwrap();
+    assert_eq!(state.calls[0], "move pure");
+    assert!(!state.seats[0].2.contains("already made"));
 }

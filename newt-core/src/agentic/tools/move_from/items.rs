@@ -355,6 +355,93 @@ pub(crate) fn extract_items(
     })
 }
 
+/// Every name a move can select at the top level of `source`.
+fn top_level(source: &str) -> BTreeSet<String> {
+    let Ok(tree) = crate::ast_outline::parse_rust(source) else {
+        return BTreeSet::new();
+    };
+    let root = tree.root_node();
+    let mut names = BTreeSet::new();
+    for node in root.named_children(&mut root.walk()) {
+        let name = match node.kind() {
+            "impl_item" => impl_name(node, source),
+            kind if NAMED.contains(&kind) => node
+                .child_by_field_name("name")
+                .map(|n| &source[n.byte_range()]),
+            _ => None,
+        };
+        names.extend(name.map(str::to_string));
+    }
+    names
+}
+
+/// The one file of `files` (`(path, text)`) whose top level declares every
+/// item in `names`, for a step that did not say which file it means. `None`
+/// when no file declares any of them: the step lists something else.
+///
+/// # Errors
+/// When the items are spread over files, or more than one file declares them
+/// all. The step must then name its file.
+pub(crate) fn holder(
+    files: impl Iterator<Item = (String, String)>,
+    names: &[String],
+) -> Result<Option<String>, String> {
+    let mut whole: Vec<String> = Vec::new();
+    // The file that declares most of them, with the names it lacks.
+    let mut best: Option<(usize, String, Vec<String>)> = None;
+    for (path, text) in files {
+        if !names.iter().any(|name| text.contains(name.as_str())) {
+            continue;
+        }
+        let declared = top_level(&text);
+        let missing: Vec<String> = names
+            .iter()
+            .filter(|name| !declared.contains(*name))
+            .cloned()
+            .collect();
+        let held = names.len() - missing.len();
+        if missing.is_empty() {
+            whole.push(path);
+        } else if held > best.as_ref().map_or(0, |(most, ..)| *most) {
+            best = Some((held, path, missing));
+        }
+    }
+    match (whole.as_slice(), best) {
+        ([one], _) => Ok(Some(one.clone())),
+        ([], None) => Ok(None),
+        ([], Some((_, path, missing))) => Err(format!(
+            "`{path}` declares some of these items but has no top-level item named {}",
+            missing
+                .iter()
+                .map(|name| format!("`{name}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+        (several, _) => Err(format!(
+            "more than one file declares these items ({}); name the file: \
+             MOVE <file> => <module>: <items>",
+            several.join(", ")
+        )),
+    }
+}
+
+/// [`holder`] over the Rust files of the checkout at `dir`, as git sees them.
+///
+/// # Errors
+/// As [`holder`].
+pub(crate) fn locate(dir: &Path, names: &[String]) -> Result<Option<String>, String> {
+    let files = ignore::WalkBuilder::new(dir)
+        .build()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().extension().is_some_and(|e| e == "rs"))
+        .filter_map(|entry| {
+            let text = std::fs::read_to_string(entry.path()).ok()?;
+            let path = entry.path().strip_prefix(dir).ok()?;
+            Some((path.to_string_lossy().into_owned(), text))
+        });
+    holder(files, names)
+}
+
 /// Where Rust looks for the child module `module` of the file `source`: a
 /// child of `a/b.rs` is `a/b/<module>.rs`, and a child of a `mod.rs`, a
 /// `lib.rs` or a `main.rs` stands beside it.
@@ -560,6 +647,38 @@ mod tests;
             assert!(error.contains(why), "{source}: {error}");
         }
         assert!(extract_items("fn f() {}", &names(&["f"]), "Not-A-Module").is_err());
+    }
+
+    /// #3383: a step that names no file means the one file that declares
+    /// its items; anything less certain is said, not guessed.
+    #[test]
+    fn finds_the_file_a_step_did_not_name() {
+        let files = || {
+            [
+                (
+                    "src/probe.rs",
+                    "struct Probe;\nimpl Probe {}\nfn send() {}\n",
+                ),
+                ("src/other.rs", "fn send() {}\nfn unrelated() { Probe; }\n"),
+                ("src/twin.rs", "fn twin() {}\n"),
+                ("src/twin2.rs", "fn twin() {}\n"),
+            ]
+            .into_iter()
+            .map(|(path, text)| (path.to_string(), text.to_string()))
+        };
+        assert_eq!(
+            holder(files(), &names(&["Probe", "send"])),
+            Ok(Some("src/probe.rs".to_string()))
+        );
+        // Prose in the parentheses names nothing in the tree: not a move.
+        assert_eq!(holder(files(), &names(&["pure", "no"])), Ok(None));
+        let partial = holder(files(), &names(&["Probe", "send", "gone"])).unwrap_err();
+        assert!(
+            partial.contains("`src/probe.rs`") && partial.contains("`gone`"),
+            "{partial}"
+        );
+        let twins = holder(files(), &names(&["twin"])).unwrap_err();
+        assert!(twins.contains("name the file"), "{twins}");
     }
 
     /// #3383: the new file stands where the compiler looks for the module.

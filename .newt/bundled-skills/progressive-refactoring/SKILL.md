@@ -66,6 +66,9 @@ text and nothing else, so the plan is the product.
   The harness makes that move itself, with a program, before any sub-agent
   starts: every item is copied byte for byte with its comments and
   attributes, so there are no line numbers to state and no size limit.
+  A sentence that lists the items in parentheses and names the new module is
+  read the same way: `Move the wire cluster (WireApi, send_probe, MAX_BODY)
+  into new module wire`.
   - An item is a top-level name in the source file: a function, struct, enum,
     trait, type alias, constant or static. A type's name also takes every
     `impl` block for that type.

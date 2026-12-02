@@ -615,7 +615,7 @@ impl MemberHost for WorktreeHost {
         &self,
         workspace: &str,
         mv: &newt_core::agentic::shepherd::mechanical::Move,
-    ) -> Result<String, String> {
+    ) -> Result<Option<String>, String> {
         newt_core::agentic::shepherd::mechanical::apply(Path::new(workspace), mv)
     }
 

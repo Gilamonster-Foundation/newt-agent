@@ -11,6 +11,16 @@
 //! The harness then moves those items itself, before any coder starts, and
 //! judges the result with the step's ordinary gates. A coder is seated only
 //! if those gates send the change back.
+//!
+//! Planners rarely write that line. Asked for it by the skill, a 35B planner
+//! wrote its own form in three first plans of three, and kept it when told:
+//!
+//! ```text
+//! Move generation-probe cluster (read_body, GenerationCheck) into new module generation
+//! ```
+//!
+//! So that form is read too. It names no source file; the file is the one
+//! whose top level declares the items.
 
 use std::path::Path;
 
@@ -18,8 +28,9 @@ use std::path::Path;
 /// module `module`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Move {
-    /// The Rust file the items leave, relative to the workspace.
-    pub source: String,
+    /// The Rust file the items leave, relative to the workspace. `None` when
+    /// the step did not say: it is then the one file that declares them.
+    pub source: Option<String>,
     /// The child module of `source` they go to. It must be new.
     pub module: String,
     /// The items, by name. A type's name takes every `impl` for it.
@@ -28,13 +39,88 @@ pub struct Move {
 
 const NAME: fn(char) -> bool = |c| c.is_ascii_alphanumeric() || c == '_';
 
-/// The move `task` asks the harness to carry out, when it names one.
+/// Words a sentence puts between `into` and the name of what it moves into.
+const FILLER: &[&str] = &[
+    "a",
+    "an",
+    "the",
+    "new",
+    "its",
+    "own",
+    "child",
+    "module",
+    "submodule",
+    "file",
+];
+
+/// The module a word names: `generation`, or the stem of `probe/generation.rs`.
+fn module_of(word: &str) -> Option<String> {
+    let stem = Path::new(word).file_stem()?.to_str()?;
+    (!stem.is_empty()
+        && stem
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'))
+    .then(|| stem.to_string())
+}
+
+/// The move `task` asks the harness to carry out, when it names one: the
+/// `MOVE` line, or a sentence that lists the items in parentheses and says
+/// where they go `into`.
+#[must_use]
+pub fn directive(task: &str) -> Option<Move> {
+    exact(task).or_else(|| spoken(task))
+}
+
+/// `Move the probe cluster (a, B + its impls, c) into new module wire`. Only
+/// a step that says it moves code is read this way, and a host that finds
+/// none of the names in the tree leaves the step to a coder.
+fn spoken(task: &str) -> Option<Move> {
+    if !super::copied::moves_code(task) {
+        return None;
+    }
+    let (_, rest) = task.split_once('(')?;
+    let (listed, _) = rest.split_once(')')?;
+    // `(move lines 153-425: a, b)`: the names follow the colon.
+    let listed = listed.rsplit_once(':').map_or(listed, |(_, names)| names);
+    let items: Vec<String> = listed
+        .split(',')
+        .map(|piece| {
+            let piece = piece.trim().trim_matches('`');
+            piece.chars().take_while(|c| NAME(*c)).collect::<String>()
+        })
+        .filter(|name| !name.is_empty())
+        .collect();
+    let plain = |word: &str| {
+        word.trim_matches(|c: char| !(NAME(c) || c == '/' || c == '.'))
+            .trim_end_matches('.')
+            .to_string()
+    };
+    let module = task
+        .split_once(" into ")?
+        .1
+        .split_whitespace()
+        .map(plain)
+        .find(|word| !FILLER.contains(&word.as_str()))
+        .as_deref()
+        .and_then(module_of)?;
+    let source = task.split_whitespace().map(plain).find(|word| {
+        word.ends_with(".rs")
+            && word.contains('/')
+            && module_of(word).as_deref() != Some(module.as_str())
+    });
+    (!items.is_empty()).then_some(Move {
+        source,
+        module,
+        items,
+    })
+}
+
+/// The `MOVE <source> => <module>: <items>` line.
 ///
 /// Forgiving about what a model writes around the three parts: backticks, an
 /// `->` or the word `into` for the arrow, and a file name where a module name
 /// is meant (`probe/generation.rs` is the module `generation`).
-#[must_use]
-pub fn directive(task: &str) -> Option<Move> {
+fn exact(task: &str) -> Option<Move> {
     let rest = task.split("MOVE ").nth(1)?;
     let line = rest.lines().next()?;
     let (head, names) = line.split_once(':')?;
@@ -42,11 +128,7 @@ pub fn directive(task: &str) -> Option<Move> {
         .iter()
         .find_map(|arrow| head.split_once(arrow))?;
     let plain = |text: &str| text.trim().trim_matches('`').trim().to_string();
-    let (source, module) = (plain(source), plain(module));
-    let module = Path::new(&module)
-        .file_stem()
-        .and_then(|stem| stem.to_str())?
-        .to_string();
+    let (source, module) = (plain(source), module_of(&plain(module))?);
     // Names end where the list does: at the first piece that is more than a name.
     let mut items = Vec::new();
     for piece in names.split(',') {
@@ -61,23 +143,32 @@ pub fn directive(task: &str) -> Option<Move> {
             break;
         }
     }
-    (source.ends_with(".rs") && !module.is_empty() && !items.is_empty()).then_some(Move {
-        source,
+    (source.ends_with(".rs") && !items.is_empty()).then_some(Move {
+        source: Some(source),
         module,
         items,
     })
 }
 
 /// Carry `mv` out on the files of the checkout at `dir`. Returns the new
-/// file's path, relative to `dir`.
+/// file's path, relative to `dir`, or `None` when the step named no source
+/// file and no file declares any of its items: it was not such a move.
 ///
 /// # Errors
 /// When the move is refused or a file could not be read or written; the
 /// checkout is then as it was. Always, in a build without the Rust parser.
-pub fn apply(dir: &Path, mv: &Move) -> Result<String, String> {
+pub fn apply(dir: &Path, mv: &Move) -> Result<Option<String>, String> {
     #[cfg(all(feature = "ast", feature = "confine"))]
     {
-        crate::agentic::tools::move_from::items::move_items(dir, &mv.source, &mv.module, &mv.items)
+        use crate::agentic::tools::move_from::items;
+        let source = match &mv.source {
+            Some(source) => source.clone(),
+            None => match items::locate(dir, &mv.items)? {
+                Some(source) => source,
+                None => return Ok(None),
+            },
+        };
+        items::move_items(dir, &source, &mv.module, &mv.items).map(Some)
     }
     #[cfg(not(all(feature = "ast", feature = "confine")))]
     {
@@ -92,7 +183,7 @@ mod tests {
 
     fn mv(source: &str, module: &str, items: &[&str]) -> Option<Move> {
         Some(Move {
-            source: source.into(),
+            source: (!source.is_empty()).then(|| source.to_string()),
             module: module.into(),
             items: items.iter().map(|i| (*i).to_string()).collect(),
         })
@@ -117,6 +208,33 @@ mod tests {
         ] {
             assert_eq!(directive(task), want, "{task}");
         }
+    }
+
+    /// #3383: the sentence a planner writes unprompted is a move too. These
+    /// are the step texts of two live plans.
+    #[test]
+    fn reads_the_sentence_a_planner_writes() {
+        for (task, want) in [
+            (
+                "Move generation-probe cluster (MAX_BODY, read_body, GenerationCheck) into new module generation_probe, re-exported from backend_probe",
+                mv("", "generation_probe", &["MAX_BODY", "read_body", "GenerationCheck"]),
+            ),
+            (
+                "Move BackendApi impls + fetcher cluster (maybe_bearer, OllamaApi, VllmApi + their impl BackendApi blocks, fetch_ollama_ps) into new module backend_api",
+                mv("", "backend_api", &["maybe_bearer", "OllamaApi", "VllmApi", "fetch_ollama_ps"]),
+            ),
+            (
+                "Step 1 — extract generation-probe helpers into backend_generation.rs (move lines 153–425: read_body, auth_rejection). New file beside newt-core/src/backend_probe.rs.",
+                mv("newt-core/src/backend_probe.rs", "backend_generation", &["read_body", "auth_rejection"]),
+            ),
+        ] {
+            assert_eq!(directive(task), want, "{task}");
+        }
+        // A step that moves nothing is never read this way.
+        assert_eq!(
+            directive("Wire the client (see issue 12) into module retry"),
+            None
+        );
     }
 
     /// #3383: a step that only talks about moving is left to a coder.
