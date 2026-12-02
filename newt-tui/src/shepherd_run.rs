@@ -169,10 +169,19 @@ pub(crate) async fn drive(
         .find_map(|step| step.artifact_ref.as_ref()?.commit.clone())
         .or(deps.base);
     let mut consult = return_turn(&plan, &run);
+    // A run that continues a stopped one may land nothing more: the plan it
+    // was approved with had only the main session's steps left. What the
+    // stopped run landed is then still to be published, and this checkout
+    // does not hold it. Live, with no worktree named, the main session
+    // rebuilt the landed change by hand in the operator's checkout.
+    let earlier = (run.complete && landed_branch(&run).is_none() && base.is_some())
+        .then(|| tip.as_deref().and_then(|tip| host.branch_at(tip)))
+        .flatten();
+    let branch = landed_branch(&run).map(str::to_string).or(earlier);
     // What landed gets a worktree: on the run's branch when every step
     // landed (to publish from), detached at the tip when the run stopped (to
     // read: this checkout does not hold it). A replacement is the host's.
-    let made = match (landed_branch(&run), consult.is_some(), &tip) {
+    let made = match (branch.as_deref(), consult.is_some(), &tip) {
         _ if !deps.task_worktree => None,
         (Some(branch), false, _) => Some(
             host.task_worktree(branch, Some(branch))
@@ -205,7 +214,7 @@ pub(crate) async fn drive(
         let (landed, passed) = step_counts(&plan);
         let mut text = finished_turn(
             landed,
-            landed_branch(&run).unwrap_or("HEAD"),
+            branch.as_deref().unwrap_or("HEAD"),
             task_worktree
                 .as_ref()
                 .map(|(path, _)| path.to_string_lossy())
@@ -338,7 +347,15 @@ fn notice(plan: &Plan, run: &PlanRun, continued: bool, made: Option<&Made>) -> S
             ),
             (None, _) => format!("shepherd: {landed} step(s) landed. {all}"),
         },
-        (None, None) if run.complete => "shepherd: all steps passed; nothing changed.".to_string(),
+        (None, None) if run.complete => match made {
+            Some(Ok((path, Some(branch), kept))) => format!(
+                "shepherd: nothing more landed. What the stopped run landed is on `{branch}`, \
+                 checked out at {path}. That worktree is the place to push the branch and open \
+                 a pull request from.{}",
+                kept_sentence(kept.as_deref())
+            ),
+            _ => "shepherd: all steps passed; nothing changed.".to_string(),
+        },
         (None, None) => format!("shepherd: {landed} step(s) landed."),
         (Some(_), _) => format!(
             "shepherd: stopped at {} after {landed} step(s) landed; handing it to the planner.{}",

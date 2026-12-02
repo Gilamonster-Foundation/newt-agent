@@ -777,6 +777,23 @@ impl MemberHost for WorktreeHost {
         Ok((path.to_string_lossy().into_owned(), kept))
     }
 
+    fn branch_at(&self, commit: &str) -> Option<String> {
+        // A step lands on its own `shepherd/…` branch, and steps are a
+        // chain, so the last one to land is the branch that holds them all.
+        let branches = crate::crew::git(
+            &self.dir,
+            &[
+                "for-each-ref",
+                "--points-at",
+                commit,
+                "--format=%(refname:short)",
+                "refs/heads/shepherd/",
+            ],
+        )
+        .ok()?;
+        branches.lines().next().map(str::to_string)
+    }
+
     fn close(&self, workspace: &str, keep: bool) {
         if let Some(workspace) = self.workspaces().remove(workspace) {
             if keep {
