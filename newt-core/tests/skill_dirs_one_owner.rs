@@ -43,9 +43,10 @@ const RETIRED: [&str; 2] = ["with_bundled_default(", "default_skills_dir("];
 const CONSUMERS: &[(&str, usize, usize, &str)] = &[
     (
         "newt-cli/src/skills.rs",
-        3,
+        4,
         2,
-        "`newt skills` list, install and share; the install default",
+        "`newt skills` list, install (one folder, or every one in a tree) and share; the \
+         install default",
     ),
     (
         "newt-core/src/config/skills.rs",
