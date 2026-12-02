@@ -85,7 +85,9 @@ impl WorktreeHost {
         Ok(Self {
             // The build lane admits toolchains against absolute paths with no
             // `..` in them, and every worktree path is built on this one.
-            dir: dir.canonicalize()?,
+            // Simplified, because git does not take the `\\?\` form Windows
+            // canonicalizes to (`git worktree add` cannot create it).
+            dir: dunce::simplified(&dir.canonicalize()?).to_path_buf(),
             newt: std::env::current_exe()?,
             config,
             deadline: DEFAULT_DEADLINE,
@@ -1225,7 +1227,10 @@ mod tests {
     #[test]
     fn a_later_run_replaces_a_clean_worktree_but_keeps_one_with_changes() {
         let repo = tempfile::tempdir().unwrap();
-        let dir = repo.path().canonicalize().unwrap();
+        // As `WorktreeHost::new` makes it. Unsimplified, this test failed on
+        // Windows from the day it merged: `git worktree add --detach
+        // \\?\C:\...` ends "fatal: could not create leading directories".
+        let dir = dunce::simplified(&repo.path().canonicalize().unwrap()).to_path_buf();
         for args in [
             vec!["init", "-q"],
             vec!["config", "user.email", "t@t"],
