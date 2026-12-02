@@ -102,7 +102,7 @@ fn publication_notice_names_main_steps_and_only_shows_member_checks() {
     ]);
     plan.steps[1].description = "Push branch, open PR".into();
     plan.steps[2].description = "Merge the PR when green".into();
-    let (notice, guidance) = plan_check_notices(&plan, None, None, false);
+    let (notice, guidance) = plan_check_notices(&plan, None, None, false, false);
     assert_eq!(notice, [
         "If members carry out this plan, the harness runs these acceptance commands, on the build lane and without network:",
         "  step-1: \"cargo check\"",
@@ -154,7 +154,7 @@ fn all_publication_uses_ordinary_approved_implementation() {
 fn check_notice_all_checked_keeps_the_existing_text() {
     use newt_core::StepStatus::{Active, Todo};
     let plan = check_plan(&[(Active, Some("cargo check")), (Todo, Some("cargo test"))]);
-    let (notice, guidance) = plan_check_notices(&plan, None, None, false);
+    let (notice, guidance) = plan_check_notices(&plan, None, None, false, false);
     assert_eq!(notice, [
         "If members carry out this plan, the harness runs these acceptance commands, on the build lane and without network:",
         "  step-1: \"cargo check\"",
@@ -167,7 +167,7 @@ fn check_notice_all_checked_keeps_the_existing_text() {
 fn check_notice_some_unchecked_names_them_to_operator_and_planner() {
     use newt_core::StepStatus::{Active, Todo};
     let plan = check_plan(&[(Active, Some("cargo check")), (Todo, None)]);
-    let (notice, guidance) = plan_check_notices(&plan, None, None, false);
+    let (notice, guidance) = plan_check_notices(&plan, None, None, false, false);
     assert_eq!(notice[1], "  step-1: \"cargo check\"");
     assert_eq!(
         notice.last().unwrap(),
@@ -182,7 +182,7 @@ fn check_notice_some_unchecked_names_them_to_operator_and_planner() {
 fn check_notice_none_checked_still_warns() {
     use newt_core::StepStatus::{Active, Todo};
     let plan = check_plan(&[(Active, None), (Todo, None)]);
-    let (notice, guidance) = plan_check_notices(&plan, None, None, false);
+    let (notice, guidance) = plan_check_notices(&plan, None, None, false, false);
     assert_eq!(
         notice,
         ["No acceptance command for step-1, step-2; only the reviewer will check these steps."]
@@ -196,12 +196,12 @@ fn check_notice_none_checked_still_warns() {
 fn check_notice_default_check_covers_missing_commands() {
     use newt_core::StepStatus::{Active, Todo};
     let plan = check_plan(&[(Active, Some("cargo check")), (Todo, None)]);
-    let (notice, guidance) = plan_check_notices(&plan, Some("cargo test"), None, false);
+    let (notice, guidance) = plan_check_notices(&plan, Some("cargo test"), None, false, false);
     assert_eq!(notice.len(), 2, "only the existing explicit command notice");
     assert_eq!(guidance, None);
     let plan = check_plan(&[(Active, None), (Todo, None)]);
     assert_eq!(
-        plan_check_notices(&plan, Some("cargo test"), None, false),
+        plan_check_notices(&plan, Some("cargo test"), None, false, false),
         (vec![], None)
     );
 }
@@ -210,7 +210,7 @@ fn check_notice_default_check_covers_missing_commands() {
 fn check_notice_labels_match_plan_numbers_even_after_done_steps() {
     use newt_core::StepStatus::{Active, Done, Todo};
     let plan = check_plan(&[(Done, None), (Active, Some("cargo check")), (Todo, None)]);
-    let (notice, guidance) = plan_check_notices(&plan, None, None, false);
+    let (notice, guidance) = plan_check_notices(&plan, None, None, false, false);
     assert_eq!(notice[1], "  step-2: \"cargo check\"");
     assert_eq!(
         notice.last().unwrap(),
@@ -220,11 +220,11 @@ fn check_notice_labels_match_plan_numbers_even_after_done_steps() {
         .unwrap()
         .contains("Steps step-3 have no verify command"));
     assert_eq!(
-        plan_check_notices(&check_plan(&[(Done, None)]), None, None, false),
+        plan_check_notices(&check_plan(&[(Done, None)]), None, None, false, false),
         (vec![], None)
     );
     assert_eq!(
-        plan_check_notices(&check_plan(&[]), None, None, false),
+        plan_check_notices(&check_plan(&[]), None, None, false, false),
         (vec![], None)
     );
 }
@@ -263,14 +263,15 @@ fn check_notice_build_approval_matches_the_grant_source() {
         (vec![], None, false),
     ] {
         let plan = check_plan(&steps);
-        let original = plan_check_notices(&plan, default_check, None, false);
+        let original = plan_check_notices(&plan, default_check, None, false, false);
         for human in [true, false] {
             for (coder, allows_build) in [
                 (Some(&roles.coder), true),
                 (Some(&roles.reviewer), false),
                 (None, false),
             ] {
-                let (notice, guidance) = plan_check_notices(&plan, default_check, coder, human);
+                let (notice, guidance) =
+                    plan_check_notices(&plan, default_check, coder, human, false);
                 let mut expected = original.0.clone();
                 if has_approved_command && human && allows_build {
                     expected.push(build_notice.to_owned());
@@ -579,4 +580,15 @@ fn only_the_approval_seeded_turn_is_an_implementing_approved_one() {
         !states.plan.implementing_approved_plan(),
         "a plan recorded in the finished-run turn must still be asked about"
     );
+}
+
+#[test]
+fn a_shown_checklist_names_the_commands_so_the_notice_does_not_repeat_them() {
+    use newt_core::StepStatus::{Active, Todo};
+    let plan = check_plan(&[(Active, Some("cargo check")), (Todo, Some("cargo test"))]);
+    let (notice, guidance) = plan_check_notices(&plan, None, None, false, true);
+    assert_eq!(notice, [
+        "If members carry out this plan, the harness runs each step's verify command, on the build lane and without network.",
+    ]);
+    assert_eq!(guidance, None);
 }

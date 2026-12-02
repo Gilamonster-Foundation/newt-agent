@@ -566,6 +566,7 @@ fn plan_check_notices(
     default_check: Option<&str>,
     coder: Option<&newt_core::role_profile::RoleProfile>,
     human: bool,
+    commands_shown: bool,
 ) -> (Vec<String>, Option<String>) {
     use newt_core::agentic::shepherd::{approved_checks, build_grant};
     let (member_steps, main_steps) = newt_core::agentic::shepherd::split_open_steps(plan);
@@ -583,9 +584,15 @@ fn plan_check_notices(
     for (step, command) in steps {
         if let Some(command) = command {
             if notice.is_empty() {
-                notice.push("If members carry out this plan, the harness runs these acceptance commands, on the build lane and without network:".to_string());
+                notice.push(if commands_shown {
+                    "If members carry out this plan, the harness runs each step's verify command, on the build lane and without network.".to_string()
+                } else {
+                    "If members carry out this plan, the harness runs these acceptance commands, on the build lane and without network:".to_string()
+                });
             }
-            notice.push(format!("  {step}: {command:?}"));
+            if !commands_shown {
+                notice.push(format!("  {step}: {command:?}"));
+            }
         } else if default_check.is_none() {
             unchecked.push(step);
         }
@@ -9492,6 +9499,7 @@ fn session_body(
                                 host.default_check().as_deref(),
                                 None,
                                 false,
+                                false,
                             )
                             .1
                             {
@@ -10520,9 +10528,18 @@ fn session_body(
                                                 "the plan was not re-submitted this turn; it is unchanged."
                                             );
                                         }
-                                        if let Some(block) = ledger_plan.as_deref() {
-                                            print!("{}", newt_core::agentic::REPLY_MARKER);
-                                            println!("{block}");
+                                        if ledger_plan.is_some() {
+                                            let cols = crossterm::terminal::size()
+                                                .map(|(c, _)| c as usize)
+                                                .unwrap_or(80)
+                                                .max(20);
+                                            let _ = newt_core::agentic::write_plan_checklist(
+                                                &mut std::io::stdout(),
+                                                &ledger_now,
+                                                cols,
+                                                workspace,
+                                                color,
+                                            );
                                         }
                                     }
                                     if approval_due {
@@ -10580,6 +10597,11 @@ fn session_body(
                                                 default_check.as_deref(),
                                                 coder,
                                                 active_operating_mode != OperatingMode::FullAuto,
+                                                // The checklist above names each
+                                                // command, exactly, under its step.
+                                                approval_due
+                                                    && !presented_draft
+                                                    && ledger_plan.is_some(),
                                             )
                                             .0
                                             {
