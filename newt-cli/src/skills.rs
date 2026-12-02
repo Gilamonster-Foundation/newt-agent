@@ -36,8 +36,12 @@ pub enum SkillsCmd {
     List,
     /// Install a skill folder from a local path onto the search path.
     Install {
-        /// Path to a skill folder (must contain `SKILL.md`).
+        /// Path to a skill folder (must contain `SKILL.md`), or with
+        /// `--recursive` a directory tree that holds skill folders.
         source: PathBuf,
+        /// Install every skill folder found under `source`, at any depth.
+        #[arg(long, short = 'r', conflicts_with = "name")]
+        recursive: bool,
         /// Destination skills dir (default: the first dir on the search path,
         /// normally `~/.newt/skills`).
         #[arg(long)]
@@ -84,6 +88,55 @@ pub fn run(cmd: SkillsCmd, config_path: Option<&Path>) -> anyhow::Result<()> {
     run_with(cmd, &search, cfg.skill_install_dir(), &mut out)
 }
 
+/// `install --recursive`: install every skill folder under `source`. One that
+/// cannot be installed is reported and the rest still are; the command then
+/// fails, so a script sees that the tree is not all there.
+fn install_tree(
+    source: &Path,
+    dest_root: &Path,
+    mode: InstallMode,
+    force: bool,
+    out: &mut dyn Write,
+) -> anyhow::Result<()> {
+    let found = newt_skills::find_skill_dirs(source);
+    if found.is_empty() {
+        return Err(anyhow!(
+            "no skill under {} (a skill is a folder that holds SKILL.md)",
+            source.display()
+        ));
+    }
+    // Two folders of one name would land on one destination, and the second
+    // would replace the first under --force. Refuse before anything is written.
+    let mut seen = std::collections::BTreeMap::new();
+    for dir in &found {
+        if let Some(first) = seen.insert(dir.file_name(), dir) {
+            return Err(anyhow!(
+                "two skills are named '{}': {} and {}; install one of them by itself with --name",
+                dir.file_name().unwrap_or_default().to_string_lossy(),
+                first.display(),
+                dir.display()
+            ));
+        }
+    }
+    let mut failed = 0;
+    for dir in &found {
+        match newt_skills::install_skill(dir, dest_root, None, mode, force) {
+            Ok(dest) => writeln!(out, "{} {} → {}", verb(mode), dir.display(), dest.display())?,
+            Err(error) => {
+                failed += 1;
+                writeln!(out, "skipped {}: {error}", dir.display())?;
+            }
+        }
+    }
+    if failed > 0 {
+        return Err(anyhow!(
+            "{failed} of {} skills were not installed",
+            found.len()
+        ));
+    }
+    Ok(())
+}
+
 fn mode(link: bool) -> InstallMode {
     if link {
         InstallMode::Link
@@ -113,6 +166,7 @@ fn run_with(
         SkillsCmd::List => cmd_list(search, out),
         SkillsCmd::Install {
             source,
+            recursive,
             into,
             name,
             link,
@@ -121,6 +175,9 @@ fn run_with(
             let dest_root = into
                 .or(install_dir)
                 .ok_or_else(|| anyhow!("no destination — pass --into <dir>"))?;
+            if recursive {
+                return install_tree(&source, &dest_root, mode(link), force, out);
+            }
             let dest = newt_skills::install_skill(
                 &source,
                 &dest_root,
@@ -237,6 +294,7 @@ mod tests {
         run_with(
             SkillsCmd::Install {
                 source: ext.join("release"),
+                recursive: false,
                 into: None,
                 name: None,
                 link: false,
@@ -250,6 +308,62 @@ mod tests {
         assert!(newt.join("release").join("SKILL.md").is_file());
     }
 
+    /// `--recursive` installs every skill in a tree, reports one that cannot
+    /// be installed without stopping at it, and then fails.
+    #[test]
+    fn install_recursive_installs_every_skill_in_the_tree() {
+        let tmp = tempdir().unwrap();
+        let tree = tmp.path().join("tree");
+        make_skill(&tree, "top", "first level");
+        make_skill(&tree.join("team").join("ops"), "deploy", "ship it");
+        make_skill(&tree.join("team"), "review", "read it");
+        let newt = tmp.path().join("newt");
+        let install = |force: bool, out: &mut Vec<u8>| {
+            run_with(
+                SkillsCmd::Install {
+                    source: tree.clone(),
+                    recursive: true,
+                    into: None,
+                    name: None,
+                    link: false,
+                    force,
+                },
+                std::slice::from_ref(&newt),
+                Some(newt.clone()),
+                out,
+            )
+        };
+
+        let mut out = Vec::new();
+        install(false, &mut out).unwrap();
+        for name in ["top", "deploy", "review"] {
+            assert!(newt.join(name).join("SKILL.md").is_file(), "{name}");
+        }
+        assert_eq!(String::from_utf8(out).unwrap().lines().count(), 3);
+
+        // A second run finds them all in place: each is reported, none replaced.
+        let mut out = Vec::new();
+        let error = install(false, &mut out).unwrap_err().to_string();
+        assert_eq!(error, "3 of 3 skills were not installed");
+        assert_eq!(
+            String::from_utf8(out).unwrap().matches("skipped").count(),
+            3
+        );
+        install(true, &mut Vec::new()).unwrap();
+
+        // Two folders of one name are refused before anything is written.
+        make_skill(&tree.join("other"), "deploy", "a second deploy");
+        let error = install(true, &mut Vec::new()).unwrap_err().to_string();
+        assert!(error.contains("two skills are named 'deploy'"), "{error}");
+        // And a tree with no skill says so.
+        let empty = tmp.path().join("empty");
+        fs::create_dir_all(&empty).unwrap();
+        let error = install_tree(&empty, &newt, InstallMode::Copy, false, &mut Vec::new())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("no skill under"), "{error}");
+    }
+
     #[test]
     fn install_into_explicit_dir() {
         let tmp = tempdir().unwrap();
@@ -261,6 +375,7 @@ mod tests {
         run_with(
             SkillsCmd::Install {
                 source: ext.join("release"),
+                recursive: false,
                 into: Some(target.clone()),
                 name: Some("renamed".into()),
                 link: false,
