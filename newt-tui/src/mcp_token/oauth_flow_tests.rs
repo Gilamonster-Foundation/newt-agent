@@ -12,16 +12,46 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 async fn management_cancelled_oauth_stops_before_configuration_or_network() {
     let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
     let policy = OAuthHopPolicy::with_explicit_hosts(&newt_policy::caveats::Scope::All, &[]);
+    let progress = LoginProgress::default();
     let error = run_oauth_flow_cancellable(
         "unregistered-test",
         "invalid-url",
         &ConfiguredOAuth::default(),
         &policy,
         Some(cancel),
+        &progress,
     )
     .await
     .unwrap_err();
     assert_eq!(error.to_string(), "MCP login cancelled");
+    // #3448: the caller can tell where the login stood.
+    assert_eq!(progress.phase(), LoginPhase::Prepare);
+}
+
+/// #3448: every phase a login enters is the phase its caller reads back, and
+/// the typed causes keep the text the flow reported before they were typed.
+#[test]
+fn login_progress_reports_the_phase_entered_and_typed_causes_keep_their_text() {
+    let progress = LoginProgress::default();
+    for phase in LoginPhase::ALL {
+        progress.enter(phase);
+        assert_eq!(progress.phase(), phase);
+    }
+    assert_eq!(
+        TokenExchangeRefused {
+            status: reqwest::StatusCode::BAD_REQUEST,
+            code: Some("invalid_grant".into()),
+        }
+        .to_string(),
+        "Token exchange failed: HTTP 400 Bad Request — OAuth error `invalid_grant`"
+    );
+    assert!(StaticClientNeedsIssuerParameter {
+        issuer: "https://issuer.example.test".into(),
+    }
+    .to_string()
+    .starts_with(
+        "authorization server `https://issuer.example.test` does not advertise the RFC 9207"
+    ));
 }
 
 /// A host-denied OAuth hop must surface as the *typed* grant cause

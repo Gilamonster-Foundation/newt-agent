@@ -1412,10 +1412,10 @@ fn static_public_client(
     discovered: &DiscoveredOAuthMeta,
 ) -> anyhow::Result<ClientFile> {
     if !discovered.authorization_response_iss_parameter_supported {
-        anyhow::bail!(
-            "authorization server `{}` does not advertise the RFC 9207 `iss` response parameter; a static OAuth client on the shared `/callback` path needs it to defend against authorization-server mix-up",
-            discovered.issuer
-        );
+        return Err(StaticClientNeedsIssuerParameter {
+            issuer: discovered.issuer.clone(),
+        }
+        .into());
     }
     let mut extra = BTreeMap::new();
     extra.insert(
@@ -1623,8 +1623,121 @@ pub async fn run_oauth_flow(
     configured: &ConfiguredOAuth,
     policy: &OAuthHopPolicy,
 ) -> anyhow::Result<()> {
-    run_oauth_flow_cancellable(server_name, server_url, configured, policy, None).await
+    run_oauth_flow_cancellable(
+        server_name,
+        server_url,
+        configured,
+        policy,
+        None,
+        &LoginProgress::default(),
+    )
+    .await
 }
+
+/// Where a login stood when it failed (#3448). A bulk login used to report
+/// fifteen different failures as one sentence; the phase says which part of
+/// the flow to look at.
+// Read only by the management panel, which is the rich surface.
+#[cfg_attr(not(feature = "rich-tui"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LoginPhase {
+    /// Reading and locking the credentials already saved for the server.
+    Prepare,
+    /// Protected-resource and issuer metadata, and the client registration.
+    Discovery,
+    /// The browser authorization and its loopback callback.
+    Callback,
+    /// Exchanging the authorization code at the token endpoint.
+    TokenExchange,
+    /// Publishing the new credential generation.
+    Save,
+    /// The login is saved; connecting with it and listing tools.
+    Reconnect,
+}
+
+#[cfg_attr(not(feature = "rich-tui"), allow(dead_code))]
+impl LoginPhase {
+    const ALL: [Self; 6] = [
+        Self::Prepare,
+        Self::Discovery,
+        Self::Callback,
+        Self::TokenExchange,
+        Self::Save,
+        Self::Reconnect,
+    ];
+}
+
+impl std::fmt::Display for LoginPhase {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Prepare => "reading saved credentials",
+            Self::Discovery => "discovery and client registration",
+            Self::Callback => "browser authorization",
+            Self::TokenExchange => "token exchange",
+            Self::Save => "saving the login",
+            Self::Reconnect => "login saved, reconnect",
+        })
+    }
+}
+
+/// The phase a running login has reached, read by its caller when it fails.
+/// The flow's own errors keep their text; the phase rides beside them.
+#[derive(Debug, Default)]
+pub(crate) struct LoginProgress(std::sync::atomic::AtomicU8);
+
+impl LoginProgress {
+    fn enter(&self, phase: LoginPhase) {
+        self.0
+            .store(phase as u8, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    #[cfg_attr(not(feature = "rich-tui"), allow(dead_code))]
+    pub(crate) fn phase(&self) -> LoginPhase {
+        LoginPhase::ALL[usize::from(self.0.load(std::sync::atomic::Ordering::Relaxed))]
+    }
+}
+
+/// A pre-registered client cannot be used with this issuer: its shared
+/// `/callback` path needs the RFC 9207 `iss` response parameter, and the
+/// issuer does not advertise it. No local permission supplies that.
+#[derive(Debug)]
+pub(crate) struct StaticClientNeedsIssuerParameter {
+    pub(crate) issuer: String,
+}
+
+impl std::fmt::Display for StaticClientNeedsIssuerParameter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "authorization server `{}` does not advertise the RFC 9207 `iss` response parameter; \
+             a static OAuth client on the shared `/callback` path needs it to defend against \
+             authorization-server mix-up",
+            self.issuer
+        )
+    }
+}
+
+impl std::error::Error for StaticClientNeedsIssuerParameter {}
+
+/// The token endpoint refused the authorization code. `code` is the OAuth
+/// error code when it is one of the safe ones; never the response body.
+#[derive(Debug)]
+pub(crate) struct TokenExchangeRefused {
+    pub(crate) status: reqwest::StatusCode,
+    pub(crate) code: Option<String>,
+}
+
+impl std::fmt::Display for TokenExchangeRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Token exchange failed: HTTP {}", self.status)?;
+        match &self.code {
+            Some(code) => write!(f, " — OAuth error `{code}`"),
+            None => Ok(()),
+        }
+    }
+}
+
+impl std::error::Error for TokenExchangeRefused {}
 
 /// Operator-pinned OAuth settings for one server (Claude's `oauth` object,
 /// newt's `oauth_*` TOML fields).
@@ -1726,7 +1839,9 @@ pub(crate) async fn run_oauth_flow_cancellable(
     configured: &ConfiguredOAuth,
     policy: &OAuthHopPolicy,
     cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    progress: &LoginProgress,
 ) -> anyhow::Result<()> {
+    progress.enter(LoginPhase::Prepare);
     check_login_cancel(cancel.as_deref())?;
     let dir = {
         let home = platform_home_dir()
@@ -1791,6 +1906,7 @@ pub(crate) async fn run_oauth_flow_cancellable(
             records.meta,
         )
     };
+    progress.enter(LoginPhase::Discovery);
     let (discovered, client, requested_scope) = select_oauth_client(
         server_url,
         false,
@@ -1816,6 +1932,7 @@ pub(crate) async fn run_oauth_flow_cancellable(
     };
     let callback = callback_target(&client)?;
 
+    progress.enter(LoginPhase::Callback);
     // Bind the callback listener NOW (before opening the browser) so the port
     // is guaranteed to be open when the browser redirects back.
     let listener = TcpListener::bind(callback.bind_addr)?;
@@ -1881,6 +1998,7 @@ pub(crate) async fn run_oauth_flow_cancellable(
     .await??;
     check_login_cancel(cancel.as_deref())?;
 
+    progress.enter(LoginPhase::TokenExchange);
     // ── 7. Token exchange ─────────────────────────────────────────────────
     println!("Authorization code received — exchanging for tokens…");
 
@@ -1904,10 +2022,11 @@ pub(crate) async fn run_oauth_flow_cancellable(
     if !resp.status().is_success() {
         let status = resp.status();
         let body = bounded_response_body(resp).await.unwrap_or_default();
-        let detail = safe_oauth_error(&body)
-            .map(|error| format!(" — {error}"))
-            .unwrap_or_default();
-        anyhow::bail!("Token exchange failed: HTTP {status}{detail}");
+        return Err(TokenExchangeRefused {
+            status,
+            code: safe_oauth_error_code_of(&body),
+        }
+        .into());
     }
 
     let body = bounded_response_body(resp).await?;
@@ -1915,6 +2034,7 @@ pub(crate) async fn run_oauth_flow_cancellable(
 
     check_login_cancel(cancel.as_deref())?;
 
+    progress.enter(LoginPhase::Save);
     // ── 8. Persist ────────────────────────────────────────────────────────
     let transaction = acquire_credential_lock(&dir, server_name)?;
     ensure_credential_snapshot(&dir, server_name, &initial_snapshot)?;

@@ -2013,6 +2013,11 @@ mod oauth_flow;
 #[cfg(feature = "rich-tui")]
 pub(crate) use oauth_flow::run_oauth_flow_cancellable;
 pub(crate) use oauth_flow::{run_oauth_flow, ConfiguredOAuth};
+// The management panel reads these to say which part of a login failed.
+#[cfg(feature = "rich-tui")]
+pub(crate) use oauth_flow::{
+    LoginPhase, LoginProgress, StaticClientNeedsIssuerParameter, TokenExchangeRefused,
+};
 // Reached by the sections above, which stayed behind.
 use oauth_flow::{
     fenced_client_for_url_with_policy, resource_matches, validate_discovery_hop_with_policy,
