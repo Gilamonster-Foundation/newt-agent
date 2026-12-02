@@ -372,7 +372,10 @@ pub fn finished_turn(
     worktree: Option<&str>,
     remaining: &PlanSnapshot,
 ) -> String {
-    if landed == 0 {
+    // Nothing landed and there is nowhere to work: the steps only checked.
+    // With a worktree and nothing landed, an earlier run landed the work and
+    // this one continued it (see below).
+    if landed == 0 && worktree.is_none() {
         let open: Vec<_> = remaining
             .steps
             .iter()
@@ -414,10 +417,17 @@ pub fn finished_turn(
         .filter(|(_, step)| step.status != StepStatus::Done)
         .map(|(index, step)| format!("{}. {}", index + 1, step.description))
         .collect();
+    // A run that continued a stopped one and landed nothing more still has
+    // that run's work to act on.
+    let landed = if landed == 0 {
+        "What the earlier, stopped run landed is".to_string()
+    } else {
+        format!("{landed} step(s) landed")
+    };
     if !open.is_empty() {
         return format!(
             "{} Your plan was approved, and separate agents carried out every \
-             member step. {landed} step(s) landed on `{branch}`. {where_} The remaining steps of \
+             member step. {landed} on `{branch}`. {where_} The remaining steps of \
              that approved plan are the main session's to do now, {place}:\n\n{}\n\n\
              Mark each step done with update_plan when it is complete. These steps are already \
              approved; a new multi-step plan still needs approval.",
@@ -427,7 +437,7 @@ pub fn finished_turn(
     }
     format!(
         "{} Your plan was approved, and separate agents carried out every \
-         step. {landed} step(s) landed on `{branch}`. {where_} If the operator's request asked \
+         step. {landed} on `{branch}`. {where_} If the operator's request asked \
          for anything after these steps, do that now, {place}. If it asked for nothing more, \
          say what landed and stop.",
         super::PLAN_APPROVAL_PREFIX,
@@ -895,6 +905,12 @@ pub trait MemberHost: Send + Sync {
         _mv: &mechanical::Move,
     ) -> Result<Option<String>, String> {
         Ok(None)
+    }
+    /// A branch whose tip is `commit`: the branch the step that made that
+    /// commit landed on. It is how a run that continues a stopped one, and
+    /// lands nothing more itself, still finds what there is to publish.
+    fn branch_at(&self, _commit: &str) -> Option<String> {
+        None
     }
     /// Release the workspace. `keep` leaves its files for a rescue.
     fn close(&self, workspace: &str, keep: bool);

@@ -113,6 +113,12 @@ impl MemberHost for Host {
             self.task_kept.map(str::to_string),
         ))
     }
+    fn branch_at(&self, commit: &str) -> Option<String> {
+        // As `land` names them: commit `c<n>` is the tip of `shepherd/<n>`.
+        commit
+            .strip_prefix('c')
+            .map(|workspace| format!("shepherd/{workspace}"))
+    }
     fn close(&self, _: &str, _: bool) {}
 }
 
@@ -864,6 +870,72 @@ async fn a_continued_run_ends_with_one_worktree_at_the_final_tip() {
     assert_eq!(
         ended.task_worktree.map(|(_, branch)| branch).as_deref(),
         Some("shepherd/all")
+    );
+}
+
+/// #3370, live: a run stopped after one step landed; the plan was approved
+/// again with only "push and open a pull request" left. That run had no
+/// member step, so it landed nothing, the session was told "nothing changed"
+/// and given no worktree, and it rebuilt the landed change by hand in the
+/// operator's checkout. What the stopped run landed is what there is to
+/// publish: the session gets a worktree on that branch and is told so.
+#[tokio::test(start_paused = true)]
+async fn a_continuation_with_only_publication_left_publishes_what_the_stopped_run_landed() {
+    let roster = roster();
+    let ledger = ledger(&[
+        ("Extract a.rs", StepStatus::Active),
+        ("Extract b.rs", StepStatus::Todo),
+    ]);
+    let cancel = AtomicBool::new(false);
+    let host = new_host(None);
+    let mut first = on_host(&host, true, &roster, &ledger, &cancel);
+    stop_after_first(&mut first);
+    let stopped = drive(first, &Caveats::top(), &mut |_| {}).await;
+    assert_eq!(stopped.tip.as_deref(), Some("c0"));
+
+    // The planner's revised plan: the landed step done, publication left.
+    let mut done = Step::new("Extract a.rs", StepStatus::Done);
+    done.result = Some("landed".to_string());
+    ledger.restore(&PlanSnapshot {
+        steps: vec![
+            done,
+            Step::new(
+                "Push the branch and open one pull request",
+                StepStatus::Active,
+            ),
+        ],
+        ..PlanSnapshot::default()
+    });
+    let mut second = on_host(&host, true, &roster, &ledger, &cancel);
+    second.base = stopped.tip;
+    let ended = drive(second, &Caveats::top(), &mut |_| {}).await;
+
+    assert_eq!(ended.consult, None);
+    // No member was seated, and the worktree is on the stopped run's branch.
+    assert_eq!(host.opened.lock().unwrap().len(), 1);
+    assert_eq!(
+        host.tasks.lock().unwrap().last().unwrap(),
+        &("shepherd/0".to_string(), Some("shepherd/0".to_string()))
+    );
+    let (path, branch) = ended.task_worktree.expect("a place to publish from");
+    assert_eq!(branch, "shepherd/0");
+    let then = ended.then.expect("the main session's turn");
+    assert!(
+        then.contains("What the earlier, stopped run landed is on `shepherd/0`"),
+        "{then}"
+    );
+    assert!(then.contains(&*path.to_string_lossy()), "{then}");
+    assert!(
+        then.contains("Push the branch and open one pull request"),
+        "{then}"
+    );
+    assert!(!then.contains("nothing changed"), "{then}");
+    assert!(
+        ended.notice.starts_with(
+            "shepherd: nothing more landed. What the stopped run landed is on `shepherd/0`"
+        ),
+        "{}",
+        ended.notice
     );
 }
 
