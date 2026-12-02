@@ -77,7 +77,8 @@ fn named(piece: &str) -> Option<(String, bool)> {
     match rest.chars().next() {
         None => Some((name, false)),
         Some('+') => Some((name, rest.contains(". ") || rest.ends_with('.'))),
-        Some('(' | '.' | ';') => Some((name, true)),
+        // A remark may also follow a dash: `tests -- with its fixtures`.
+        Some('(' | '.' | ';' | '-' | '\u{2013}' | '\u{2014}') => Some((name, true)),
         _ => None,
     }
 }
@@ -249,6 +250,11 @@ mod tests {
             (
                 "MOVE src/a/mod.rs into helpers: one, two",
                 mv("src/a/mod.rs", "helpers", &["one", "two"]),
+            ),
+            // A live step: words after a dash, with a colon among them.
+            (
+                "Move the inline test module into its own file. MOVE src/verify.rs => tests: tests -- with verify: cargo check -p newt-core --tests",
+                mv("src/verify.rs", "tests", &["tests"]),
             ),
             // A live step: a remark after the list, holding commas and a colon.
             (
