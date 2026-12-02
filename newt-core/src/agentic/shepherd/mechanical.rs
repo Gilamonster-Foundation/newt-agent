@@ -12,8 +12,9 @@
 //! judges the result with the step's ordinary gates. A coder is seated only
 //! if those gates send the change back.
 //!
-//! Planners rarely write that line. Asked for it by the skill, a 35B planner
-//! wrote its own form in three first plans of three, and kept it when told:
+//! Planners do not always write that line. Asked for it by the skill, a 35B
+//! planner wrote it in two first plans of five; in another it wrote its own
+//! form, and kept it when told to change it:
 //!
 //! ```text
 //! Move generation-probe cluster (read_body, GenerationCheck) into new module generation
