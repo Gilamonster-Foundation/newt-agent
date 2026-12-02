@@ -214,8 +214,129 @@ fn impl_name<'a>(node: Node<'_>, source: &'a str) -> Option<&'a str> {
         .then_some(name)
 }
 
+/// Macros whose value depends on the file they stand in. A module that moves
+/// into its own file keeps its module path, so only these change.
+const FILE_BOUND: &[&str] = &[
+    "include",
+    "include_str",
+    "include_bytes",
+    "file",
+    "line",
+    "column",
+];
+
+/// The first [`FILE_BOUND`] macro called anywhere under `node`.
+fn file_bound_macro<'a>(node: Node<'_>, source: &'a str) -> Option<&'a str> {
+    let text = &source[node.byte_range()];
+    let called = match node.kind() {
+        "macro_invocation" => node.child_by_field_name("macro").map(|callee| {
+            let name = callee.child_by_field_name("name").unwrap_or(callee);
+            &source[name.byte_range()]
+        }),
+        "identifier" if node.next_sibling().is_some_and(|next| next.kind() == "!") => Some(text),
+        _ => None,
+    };
+    if let Some(name) = called.filter(|name| FILE_BOUND.contains(name)) {
+        return Some(name);
+    }
+    let mut cursor = node.walk();
+    let found = node
+        .children(&mut cursor)
+        .find_map(|child| file_bound_macro(child, source));
+    found
+}
+
+/// The top-level inline module `name` of `root`, with the comments and
+/// attributes above it.
+fn inline_module<'a>(root: Node<'a>, source: &str, name: &str) -> Vec<(Vec<Node<'a>>, Node<'a>)> {
+    let mut pending = Vec::new();
+    let mut found = Vec::new();
+    for node in root.named_children(&mut root.walk()) {
+        if matches!(
+            node.kind(),
+            "attribute_item" | "line_comment" | "block_comment"
+        ) {
+            pending.push(node);
+            continue;
+        }
+        let attached = std::mem::take(&mut pending);
+        if node.kind() == "mod_item"
+            && node.child_by_field_name("body").is_some()
+            && node
+                .child_by_field_name("name")
+                .is_some_and(|n| &source[n.byte_range()] == name)
+        {
+            found.push((attached, node));
+        }
+    }
+    found
+}
+
+/// An inline module moved into its own file: `mod tests { … }` becomes
+/// `mod tests;` and what stood between the braces becomes the file. Nothing
+/// inside changes: the module keeps its name and its place in the tree, so
+/// every path in it means what it meant. `None` when `source` has no inline
+/// module of that name.
+///
+/// The body is copied as it stands, indentation and all: the formatter the
+/// step runs brings the code to the margin and leaves string literals alone.
+fn extract_module(source: &str, root: Node<'_>, module: &str) -> Option<Result<Extracted, String>> {
+    let found = inline_module(root, source, module);
+    let (attached, node) = match found.as_slice() {
+        [] => return None,
+        [one] => one,
+        _ => {
+            return Some(Err(format!(
+                "more than one inline module is named `{module}`"
+            )))
+        }
+    };
+    if attached
+        .iter()
+        .any(|a| source[a.byte_range()].trim_start().starts_with("#[path"))
+    {
+        return Some(Err(format!(
+            "`{module}` carries a `#[path]` attribute, which already says where its file is"
+        )));
+    }
+    if let Some(name) = file_bound_macro(*node, source) {
+        return Some(Err(format!(
+            "{module}: `{name}!` depends on the file it stands in and cannot be moved"
+        )));
+    }
+    let (name, body) = (
+        node.child_by_field_name("name")?,
+        node.child_by_field_name("body")?,
+    );
+    let inner = &source[body.start_byte() + 1..body.end_byte() - 1];
+    let mut child = inner
+        .strip_prefix('\n')
+        .unwrap_or(inner)
+        .trim_end()
+        .to_string();
+    child.push('\n');
+    let mut parent = source.to_owned();
+    parent.replace_range(name.end_byte()..body.end_byte(), ";");
+    for (label, candidate) in [("source", &parent), ("new file", &child)] {
+        match crate::ast_outline::parse_rust(candidate) {
+            Ok(tree) if !tree.root_node().has_error() => {}
+            _ => {
+                return Some(Err(format!(
+                    "the {label} would not parse after the move; nothing was changed"
+                )))
+            }
+        }
+    }
+    Some(Ok(Extracted {
+        source: parent,
+        child,
+    }))
+}
+
 /// Move every top-level item named in `names` (and every `impl` for a type so
-/// named) out of `source` into the text of a child module `module`.
+/// named) out of `source` into the text of a child module `module`. One name
+/// that is `module` itself, where `source` holds an inline module of that
+/// name, moves that module into its own file instead ([`extract_module`]).
 ///
 /// # Errors
 /// When a name selects nothing, or an item cannot be carried unchanged in
@@ -244,6 +365,22 @@ pub(crate) fn extract_items(
     let root = tree.root_node();
     if root.has_error() {
         return Err("the source file does not parse as Rust".into());
+    }
+    if names.len() == 1 && names[0] == module {
+        if let Some(moved) = extract_module(source, root, module) {
+            return moved;
+        }
+    }
+    // Named any other way, an inline module is not something this can move:
+    // say how to name it, since the planner cannot guess the form.
+    if let Some(inline) = wanted
+        .iter()
+        .find(|name| !inline_module(root, source, name).is_empty())
+    {
+        return Err(format!(
+            "`{inline}` is an inline module: it moves into a file of its own name, alone, as \
+             `MOVE <file> => {inline}: {inline}`"
+        ));
     }
     let mut found = BTreeSet::new();
     let mut pending: Vec<Node<'_>> = Vec::new();
@@ -369,9 +506,10 @@ fn top_level(source: &str) -> BTreeSet<String> {
     let root = tree.root_node();
     let mut names = BTreeSet::new();
     for node in root.named_children(&mut root.walk()) {
+        let inline = node.kind() == "mod_item" && node.child_by_field_name("body").is_some();
         let name = match node.kind() {
             "impl_item" => impl_name(node, source),
-            kind if NAMED.contains(&kind) => node
+            kind if NAMED.contains(&kind) || inline => node
                 .child_by_field_name("name")
                 .map(|n| &source[n.byte_range()]),
             _ => None,
@@ -653,6 +791,100 @@ mod tests;
             assert!(error.contains(why), "{source}: {error}");
         }
         assert!(extract_items("fn f() {}", &names(&["f"]), "Not-A-Module").is_err());
+    }
+
+    /// #3383: twenty of the fifty-three files over 2,000 lines hold an inline
+    /// test module, often half the file. It moves into its own file with
+    /// nothing inside it changed: not a path, not a visibility, not a byte of
+    /// a string literal.
+    #[test]
+    fn an_inline_module_moves_into_its_own_file_unchanged() {
+        let source = "\
+fn real() -> u8 { 1 }
+
+/// Tests stay tests.
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    macro_rules! check { ($e:expr) => { assert!($e) }; }
+
+    #[test]
+    fn it_works() {
+        let text = \"line one
+    indented in a string\";
+        check!(super::real() == 1 && !text.is_empty());
+    }
+}
+
+fn after() {}
+";
+        let moved = extract_items(source, &names(&["tests"]), "tests").unwrap();
+        assert_eq!(
+            moved.source,
+            "fn real() -> u8 { 1 }\n\n/// Tests stay tests.\n#[cfg(test)]\nmod tests;\n\nfn after() {}\n"
+        );
+        assert!(moved
+            .child
+            .starts_with("    #![allow(clippy::unwrap_used)]\n    use super::*;\n"));
+        // Byte for byte: the string keeps its indentation, `super` its meaning.
+        assert!(moved
+            .child
+            .contains("let text = \"line one\n    indented in a string\";"));
+        assert!(moved
+            .child
+            .contains("check!(super::real() == 1 && !text.is_empty());"));
+        assert!(moved.child.contains("macro_rules! check"));
+        assert!(moved.child.ends_with("    }\n"));
+    }
+
+    /// #3383: an inline module is refused when moving it would change what it
+    /// means, and when it is named in a way this cannot carry out.
+    #[test]
+    fn an_inline_module_is_refused_when_its_meaning_would_change() {
+        for (source, items, module, why) in [
+            (
+                "mod tests { const T: &str = include_str!(\"fixture.txt\"); }",
+                vec!["tests"],
+                "tests",
+                "`include_str!` depends on the file",
+            ),
+            (
+                "#[path = \"elsewhere.rs\"] mod tests { fn t() {} }",
+                vec!["tests"],
+                "tests",
+                "`#[path]` attribute",
+            ),
+            (
+                "mod tests { fn t() {} } fn helper() {}",
+                vec!["tests", "helper"],
+                "tests",
+                "is an inline module",
+            ),
+            (
+                "mod tests { fn t() {} }",
+                vec!["tests"],
+                "unit_tests",
+                "MOVE <file> => tests: tests",
+            ),
+            (
+                "#[cfg(unix)] mod os { } #[cfg(windows)] mod os { }",
+                vec!["os"],
+                "os",
+                "more than one inline module",
+            ),
+        ] {
+            let error = extract_items(source, &names(&items), module)
+                .err()
+                .unwrap_or_else(|| panic!("{source} must be refused"));
+            assert!(error.contains(why), "{source}: {error}");
+        }
+        // A module that is already a file is not an inline module.
+        let error = extract_items("mod tests; fn f() {}", &names(&["tests"]), "tests")
+            .err()
+            .unwrap();
+        assert!(error.contains("already declares `tests`"), "{error}");
     }
 
     /// #3383: a step that names no file means the one file that declares

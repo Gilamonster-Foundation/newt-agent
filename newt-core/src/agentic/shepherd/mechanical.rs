@@ -122,13 +122,23 @@ fn spoken(task: &str) -> Option<Move> {
     if !super::copied::moves_code(task) {
         return None;
     }
-    let (before, rest) = task.split_once('(')?;
-    let (listed, after) = rest.split_once(')')?;
-    // The destination stands right beside the list, before it or after it.
-    // A step that holds two moves pairs neither list with the other's module.
-    let destination = match after.trim_start().strip_prefix("into ") {
-        Some(destination) => destination,
-        None => before.rsplit_once(" into ")?.1,
+    let (listed, destination) = match task.split_once('(') {
+        Some((before, rest)) => {
+            let (listed, after) = rest.split_once(')')?;
+            // The destination stands right beside the list, before it or
+            // after it. A step that holds two moves pairs neither list with
+            // the other's module.
+            let destination = match after.trim_start().strip_prefix("into ") {
+                Some(destination) => destination,
+                None => before.rsplit_once(" into ")?.1,
+            };
+            (listed, destination)
+        }
+        // No parentheses: `… into new module wire: A, B, C`.
+        None => {
+            let (_, destination) = task.split_once(" into ")?;
+            (destination.split_once(':')?.1, destination)
+        }
     };
     let items = list(listed);
     let plain = |word: &str| {
@@ -275,6 +285,18 @@ mod tests {
         ] {
             assert_eq!(directive(task), want, "{task}");
         }
+        // Live: the list follows the module after a colon, with no parentheses.
+        assert_eq!(
+            directive(
+                "Extract the interpolation cluster into new module interpolation: InterpToken, \
+                 is_env_identifier, classify_token"
+            ),
+            mv(
+                "",
+                "interpolation",
+                &["InterpToken", "is_env_identifier", "classify_token"]
+            )
+        );
         // A step that moves nothing is never read this way.
         assert_eq!(
             directive("Wire the client (see issue 12) into module retry"),
