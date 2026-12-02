@@ -209,6 +209,8 @@ impl Mcp {
             .ok_or_else(|| anyhow::anyhow!("missing server endpoint"))?;
         let mut reconnect_policy = policy.clone();
         let mut approved = std::collections::BTreeSet::new();
+        // Where the flow stands, so a failure can say which part failed (#3448).
+        let progress = crate::mcp_token::LoginProgress::default();
         // An OAuth failure is an auth outcome the recorder sees (#3037); a
         // successful login is recorded by the reconnect below.
         let flow: anyhow::Result<()> = async {
@@ -221,6 +223,7 @@ impl Mcp {
                     &crate::mcp_token::ConfiguredOAuth::from_entry(entry),
                     &hop_policy,
                     Some(cancel.clone()),
+                    &progress,
                 )
                 .await
                 {
@@ -264,7 +267,7 @@ impl Mcp {
                 None,
             );
         }
-        flow?;
+        flow.map_err(|error| error.context(progress.phase()))?;
         anyhow::ensure!(
             !cancel.load(std::sync::atomic::Ordering::Relaxed),
             "MCP login cancelled"
@@ -286,7 +289,8 @@ impl Mcp {
             self.cancel_connection(&entry.name);
             return Err(anyhow::anyhow!("MCP operation cancelled"));
         }
-        result
+        // The login itself is saved by now: what failed is using it.
+        result.map_err(|error| error.context(crate::mcp_token::LoginPhase::Reconnect))
     }
 
     #[cfg(feature = "rich-tui")]
