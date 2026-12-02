@@ -56,23 +56,28 @@ text and nothing else, so the plan is the product.
   step that changes no file can never pass, and a sub-agent has no network.
 - If no shell is available while planning, inventory with `find` (sort by
   lines) and `grep` instead of the shell commands above.
-- Plan two or three steps for the one file. One step moves ONE cohesive,
-  contiguous group of top-level functions into ONE new file. Size test: the
-  last line number of the group minus its first line number is 200 or less.
-  State both line numbers in the step. Prefer functions that are not `pub`.
-- Take every function name from a search of the file (`grep -n "fn "`), never
-  from memory. A name that is not in the file makes the step impossible.
-- Write each step so it can be done alone. Its text names the source file,
-  every function it moves and the new file, and carries these rules in these
-  words, with the new module's name in place of NAME:
-  - Move each function with every comment line above it, and touch no other
-    line of the source file: the function after the moved block keeps its own
-    comment.
-  - The new file starts with `use super::*;` only if it uses a name from the
-    parent module.
-  - In the parent module add the lines `mod NAME;` and `use NAME::*;` beside
-    the other `mod` lines.
-  - Make every moved function `pub(super)`.
+- Plan two or three steps for the one file. One step moves ONE cohesive group
+  of top-level items into ONE new module, and says so on a line of exactly
+  this form:
+
+  `MOVE <source file> => <new module name>: <item>, <item>, <item>`
+
+  for example `MOVE newt-core/src/probe.rs => wire: WireApi, send_probe, MAX_BODY`.
+  The harness makes that move itself, with a program, before any sub-agent
+  starts: every item is copied byte for byte with its comments and
+  attributes, so there are no line numbers to state and no size limit.
+  - An item is a top-level name in the source file: a function, struct, enum,
+    trait, type alias, constant or static. A type's name also takes every
+    `impl` block for that type.
+  - The new module becomes a child of the source file: for `src/probe.rs` and
+    the module `wire`, the harness writes `src/probe/wire.rs` and wires it in.
+    The module name must not exist yet.
+  - Take every name from a search of the file (`grep -n "fn \|struct \|enum "`),
+    never from memory. A name that is not in the file stops the step, and it
+    comes back to you with the reason.
+- A sub-agent works on a step only when its verify command fails after the
+  move, to repair what the compiler reports. Besides its MOVE line, a step's
+  text needs one sentence saying what the group is.
 - Give every step a verify command that compiles what it moves, tests
   included: `cargo check -p <crate> --tests`. Nothing checks a step that has
   none.
