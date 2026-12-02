@@ -184,6 +184,11 @@ pub(crate) struct Mcp {
     /// config `enabled = false` / [`Self::drop_server`] (`/mcp disable`),
     /// which is durable and tears the connection down.
     session_muted: std::collections::BTreeSet<String>,
+    /// What the latest login to each server came to (#3449), in the words the
+    /// panel uses. Kept beside the connection status, never in place of it: a
+    /// failed login leaves the earlier connection error standing, and without
+    /// this the model saw only that error and guessed at the recovery.
+    last_login: std::collections::BTreeMap<String, String>,
     /// When `true`, hyphens in server names are replaced with underscores in
     /// advertised tool names and routing lookups.  Matches the behaviour of
     /// API proxies that normalise tool-name characters.  Controlled by
@@ -845,9 +850,17 @@ impl Mcp {
         }
     }
 
+    /// Keep what the latest login to `name` came to, for [`Self::status_json`].
+    #[cfg(any(feature = "rich-tui", test))]
+    pub(crate) fn record_login(&mut self, name: &str, outcome: String) {
+        self.last_login.insert(name.to_string(), outcome);
+    }
+
     /// The same statuses as [`Self::status_lines`], as data for the model's
     /// read-only `mcp_status` tool (#3036): `{name, state, last_error,
-    /// tool_count}` per discovered server.
+    /// tool_count, last_login}` per discovered server. `last_login` is that
+    /// server's own latest login outcome (#3449), or null when none was tried
+    /// this session.
     pub(crate) fn status_json(&self) -> Value {
         Value::Array(
             self.statuses
@@ -867,6 +880,7 @@ impl Mcp {
                         "state": state,
                         "last_error": last_error,
                         "tool_count": tool_count,
+                        "last_login": self.last_login.get(name),
                     })
                 })
                 .collect(),
@@ -949,6 +963,7 @@ impl Mcp {
             servers: Vec::new(),
             protection: None,
             session_muted: std::collections::BTreeSet::new(),
+            last_login: std::collections::BTreeMap::new(),
             sanitize_server_names: true,
         }
     }
@@ -1037,6 +1052,7 @@ impl Mcp {
             #[cfg(any(feature = "rich-tui", test))]
             protection,
             session_muted: std::collections::BTreeSet::new(),
+            last_login: std::collections::BTreeMap::new(),
             sanitize_server_names,
         }
     }
@@ -2309,6 +2325,69 @@ mod tests {
         assert!(miss.contains(refusal), "{miss}");
         assert!(!miss.contains("/mcp enable"), "{miss}");
         assert!(Mcp::not_connected("mine", None).contains("`/mcp enable mine`"));
+    }
+
+    /// #3449: asked to read mail, newt blamed the mailbox for another
+    /// connector's `invalid_grant`. Each row carries only its own evidence:
+    /// the connection error it had, and what its own latest login came to.
+    #[test]
+    fn each_server_keeps_its_own_login_outcome_3449() {
+        let mut mcp = Mcp::empty();
+        mcp.statuses =
+            vec![
+                (
+                    "mail".to_string(),
+                    McpStatus::from_error(&anyhow::Error::new(
+                        newt_mcp_client::HttpStatusError::new(401, "Unauthorized", ""),
+                    )),
+                ),
+                (
+                    "calendar".to_string(),
+                    McpStatus::from_error(
+                        &anyhow::Error::new(crate::mcp_token::OAuthGrantRejected)
+                            .context("token refresh failed"),
+                    ),
+                ),
+                (
+                    "drive".to_string(),
+                    McpStatus::Skipped("timeout".to_string()),
+                ),
+            ];
+        // The bulk login: mail fails in discovery, drive signs in, and
+        // calendar is not attempted.
+        mcp.record_login(
+            "mail",
+            "discovery and client registration: not classified".to_string(),
+        );
+        mcp.record_login("drive", "signed in".to_string());
+        // A later attempt replaces the earlier outcome for that server only.
+        mcp.record_login("drive", "Cancelled".to_string());
+
+        let status = mcp.status_json();
+        let row = |name: &str| {
+            status
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["name"] == name)
+                .unwrap()
+                .clone()
+        };
+        let mail = row("mail");
+        assert_eq!(mail["state"], "rejected");
+        assert!(mail["last_error"].as_str().unwrap().contains("401"));
+        assert_eq!(
+            mail["last_login"],
+            "discovery and client registration: not classified"
+        );
+        assert!(!mail.to_string().contains("invalid_grant"), "{mail}");
+        let calendar = row("calendar");
+        assert!(calendar["last_error"]
+            .as_str()
+            .unwrap()
+            .contains("token refresh failed"));
+        assert!(calendar["last_login"].is_null());
+        assert_eq!(row("drive")["last_login"], "Cancelled");
     }
 
     /// #3036: the model's `mcp_status` reads the same statuses as `/mcp`,

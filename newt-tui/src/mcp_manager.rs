@@ -391,14 +391,25 @@ where
         tokio::task::block_in_place(|| {
             context.runtime.block_on(async {
                 if kind == ActionKind::Login && entry.transport == TransportKind::Http {
-                    mcp.login_http(
-                        entry,
-                        (caveats, hosts),
-                        insecure,
-                        Some(&mut grant_net),
-                        context.cancel.clone(),
-                    )
-                    .await
+                    let outcome = mcp
+                        .login_http(
+                            entry,
+                            (caveats, hosts),
+                            insecure,
+                            Some(&mut grant_net),
+                            context.cancel.clone(),
+                        )
+                        .await;
+                    // What the model is shown about this server afterwards is
+                    // what the operator was shown (#3449).
+                    mcp.record_login(
+                        &entry.name,
+                        match &outcome {
+                            Ok(_) => "signed in".to_string(),
+                            Err(error) => failure_message(error),
+                        },
+                    );
+                    outcome
                 } else {
                     let result = until_cancelled(&context.cancel, async {
                         if kind == ActionKind::Test {
