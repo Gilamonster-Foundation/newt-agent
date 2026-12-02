@@ -611,6 +611,14 @@ impl MemberHost for WorktreeHost {
         Ok(handle)
     }
 
+    fn move_items(
+        &self,
+        workspace: &str,
+        mv: &newt_core::agentic::shepherd::mechanical::Move,
+    ) -> Result<Option<String>, String> {
+        newt_core::agentic::shepherd::mechanical::apply(Path::new(workspace), mv)
+    }
+
     async fn run(&self, seat: Seat<'_>, member: &mut Member) -> MemberEnd {
         self.run_member(seat, member)
             .await

@@ -40,6 +40,7 @@ use newt_policy::CaveatsExt;
 pub mod build_grant;
 mod copied;
 mod lost;
+pub mod mechanical;
 pub use build_grant::MemberBuildGrant;
 
 /// Schema tag of a [`Trial`].
@@ -878,6 +879,23 @@ pub trait MemberHost: Send + Sync {
     ) -> Result<(String, Option<String>), String> {
         Err("this host cannot make one".to_string())
     }
+    /// Carry out a move the step names ([`mechanical::directive`]) on the
+    /// files of `workspace`, by program. Returns the file it made, or `None`
+    /// when this is not a move the host can make at all (it has no parser,
+    /// or the step lists nothing the tree declares): a coder then does the
+    /// step.
+    ///
+    /// # Errors
+    /// Why a move the step does name was refused. The workspace is then as
+    /// it was, and the step stops there: a coder asked to make the same move
+    /// by hand retypes the code.
+    fn move_items(
+        &self,
+        _workspace: &str,
+        _mv: &mechanical::Move,
+    ) -> Result<Option<String>, String> {
+        Ok(None)
+    }
     /// Release the workspace. `keep` leaves its files for a rescue.
     fn close(&self, workspace: &str, keep: bool);
 }
@@ -1372,6 +1390,9 @@ impl ShepherdRunner {
         // Read before this round records anything about the step: a step
         // the run never named has no place in a plan to report.
         let context = self.context(step.id);
+        // A move the step spells out is made by the harness, once, in place
+        // of the first coder. What it leaves is judged like any attempt.
+        let mut moved = false;
         let mut carry: Option<String> = None;
         // Every tree this round judged and sent back, with why, and the most
         // recent of those reasons: the objection that still stands.
@@ -1395,24 +1416,49 @@ impl ShepherdRunner {
                     of: self.attempts,
                 },
             );
+            let made = match mechanical::directive(step.task).filter(|_| attempt == 1) {
+                Some(mv) => match host.move_items(&workspace, &mv) {
+                    Ok(made) => made.map(|made| (mv, made)),
+                    Err(error) => {
+                        host.close(&workspace, false);
+                        let why = format!("the harness could not make the step's move: {error}");
+                        self.stop_step(step.id, &why);
+                        return Err(format!("step: {}\n{why}", clip(subject, 160)));
+                    }
+                },
+                None => None,
+            };
             let brief = format!(
                 "{context}{}",
-                coder_brief(step, &commands, carry.as_deref())
+                coder_brief(step, &commands, carry.as_deref(), moved)
             );
-            let (coder, stopped) = self
-                .seat(
-                    Seat {
-                        role: "coder",
-                        profile: &self.roles.coder,
-                        brief: &brief,
-                        workspace: &workspace,
-                        caveats: &coder_caveats,
-                        build_grant: build_grant.as_ref(),
-                    },
-                    subject,
-                )
-                .await;
-            let mut members = vec![member_run("coder", &coder, stopped)];
+            let (role, (coder, stopped)) = match made {
+                Some((mv, made)) => {
+                    moved = true;
+                    self.roster.announce(format!(
+                        "{}: the harness moved {} into `{made}`",
+                        self.roster.place(step.id),
+                        mv.items.join(", ")
+                    ));
+                    ("harness", (MemberEnd::default(), false))
+                }
+                None => (
+                    "coder",
+                    self.seat(
+                        Seat {
+                            role: "coder",
+                            profile: &self.roles.coder,
+                            brief: &brief,
+                            workspace: &workspace,
+                            caveats: &coder_caveats,
+                            build_grant: build_grant.as_ref(),
+                        },
+                        subject,
+                    )
+                    .await,
+                ),
+            };
+            let mut members = vec![member_run(role, &coder, stopped)];
             let mut checks = Vec::new();
             let (change, verdict) = if stopped {
                 (
@@ -2053,7 +2099,7 @@ fn member_run(role: &str, end: &MemberEnd, stopped: bool) -> MemberRun {
     }
 }
 
-fn coder_brief(step: &Step<'_>, commands: &[String], carry: Option<&str>) -> String {
+fn coder_brief(step: &Step<'_>, commands: &[String], carry: Option<&str>, moved: bool) -> String {
     let mut brief = format!("Step: {}\n\nBase: {}\n", step.task.trim(), step.base);
     if !step.scope.is_empty() {
         brief.push_str(&format!("Change only: {}\n", step.scope.join(", ")));
@@ -2067,7 +2113,15 @@ fn coder_brief(step: &Step<'_>, commands: &[String], carry: Option<&str>) -> Str
             }
         }
     }
-    if let Some(reasons) = carry.filter(|r| !r.trim().is_empty()) {
+    if let Some(reasons) = carry.filter(|r| moved && !r.trim().is_empty()) {
+        brief.push_str(&format!(
+            "\nThe harness has already made this step's move with a program: the items stand in \
+             the new module exactly as they were written. Do not move, retype or put back any \
+             code. Change only what this failure names, which is usually an import or a \
+             visibility.\n{}\n",
+            clip(reasons.trim(), CARRY_CAP)
+        ));
+    } else if let Some(reasons) = carry.filter(|r| !r.trim().is_empty()) {
         brief.push_str(&format!(
             "\nThe previous attempt was not accepted. Its changes are still in this \
              worktree; fix them. If it removed or broke far more than the step asked \

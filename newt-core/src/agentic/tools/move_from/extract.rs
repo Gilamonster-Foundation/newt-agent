@@ -2,7 +2,7 @@
 use std::collections::BTreeSet;
 use tree_sitter::Node;
 
-pub(super) struct Extracted {
+pub(crate) struct Extracted {
     pub source: String,
     pub child: String,
 }
@@ -133,7 +133,7 @@ const CONTEXT_SENSITIVE_MACROS: &[(&str, &str)] = &[
     ("macro_rules", "lexical expansion context may change"),
 ];
 
-fn validate_macro(name: &str, item: &str) -> Result<(), String> {
+pub(super) fn validate_macro(name: &str, item: &str) -> Result<(), String> {
     let name = name.strip_prefix("r#").unwrap_or(name);
     if let Some((_, reason)) = CONTEXT_SENSITIVE_MACROS
         .iter()

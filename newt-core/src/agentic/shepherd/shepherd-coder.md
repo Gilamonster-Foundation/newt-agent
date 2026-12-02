@@ -31,6 +31,9 @@ and the operator approved it. You have a fresh context and a private worktree.
   say what still fails. The harness runs them again after you stop and judges
   the step by their exit codes and by your diff. Do not describe work you have
   not done.
+- When the brief says the harness has already made the step's move, the code
+  is where it belongs, exactly as it was written. Do not move, retype or put
+  back any of it. Change only what the failing command reports.
 - To move code, delete it from where it was. A copy that leaves it there is
   sent back. Move each item with every comment line above it, and touch no
   other line of the file it leaves: the item after the moved block keeps its

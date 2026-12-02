@@ -50,6 +50,8 @@ struct FakeHost {
     closing: String,
     /// Where lines stand in the tree, as a search of it finds them.
     found: Vec<(String, usize, String)>,
+    /// What a step's MOVE does here: the diff it leaves, or why it is refused.
+    moves: Option<Result<&'static str, &'static str>>,
     state: Mutex<FakeState>,
 }
 
@@ -108,6 +110,7 @@ impl FakeHost {
             default_check: None,
             closing: "done".to_string(),
             found: Vec::new(),
+            moves: None,
             state: Mutex::default(),
         }
     }
@@ -133,6 +136,18 @@ impl MemberHost for FakeHost {
         let handle = format!("wt{}@{base_ref}", state.opened);
         state.diffs.insert(handle.clone(), String::new());
         Ok(handle)
+    }
+    fn move_items(&self, workspace: &str, mv: &mechanical::Move) -> Result<Option<String>, String> {
+        let mut state = self.state.lock().unwrap();
+        state.calls.push(format!("move {}", mv.items.join(",")));
+        let Some(moves) = self.moves else {
+            return Ok(None);
+        };
+        let diff = moves?;
+        // The move stands in for the first coder, so it is the first attempt.
+        *state.attempts.entry(workspace.to_string()).or_default() += 1;
+        state.diffs.get_mut(workspace).unwrap().push_str(diff);
+        Ok(Some(format!("src/probe/{}.rs", mv.module)))
     }
     async fn run(&self, seat: Seat<'_>, member: &mut Member) -> MemberEnd {
         let attempt = {
@@ -2720,3 +2735,6 @@ fn a_publication_verify_with_a_placeholder_is_still_the_main_sessions() {
         "cargo check -p <crate> --tests"
     )));
 }
+
+#[path = "shepherd_tests/mechanical.rs"]
+mod mechanical_steps;
