@@ -78,8 +78,14 @@ fn spoken(task: &str) -> Option<Move> {
     if !super::copied::moves_code(task) {
         return None;
     }
-    let (_, rest) = task.split_once('(')?;
-    let (listed, _) = rest.split_once(')')?;
+    let (before, rest) = task.split_once('(')?;
+    let (listed, after) = rest.split_once(')')?;
+    // The destination stands right beside the list, before it or after it.
+    // A step that holds two moves pairs neither list with the other's module.
+    let destination = match after.trim_start().strip_prefix("into ") {
+        Some(destination) => destination,
+        None => before.rsplit_once(" into ")?.1,
+    };
     // `(move lines 153-425: a, b)`: the names follow the colon.
     let listed = listed.rsplit_once(':').map_or(listed, |(_, names)| names);
     let items: Vec<String> = listed
@@ -95,9 +101,7 @@ fn spoken(task: &str) -> Option<Move> {
             .trim_end_matches('.')
             .to_string()
     };
-    let module = task
-        .split_once(" into ")?
-        .1
+    let module = destination
         .split_whitespace()
         .map(plain)
         .find(|word| !FILLER.contains(&word.as_str()))
@@ -129,7 +133,11 @@ fn exact(task: &str) -> Option<Move> {
         .find_map(|arrow| head.split_once(arrow))?;
     let plain = |text: &str| text.trim().trim_matches('`').trim().to_string();
     let (source, module) = (plain(source), module_of(&plain(module))?);
-    // Names end where the list does: at the first piece that is more than a name.
+    // A planner may put a sentence between the module and its list
+    // (`=> wire: the wire cluster (lines 152-556): A, B`): the list follows it.
+    let names = names.rsplit_once(": ").map_or(names, |(_, list)| list);
+    // Each piece starts with a name (`Probe + its impls`), and the list ends
+    // with the sentence it is in.
     let mut items = Vec::new();
     for piece in names.split(',') {
         let piece = piece.trim().trim_matches('`');
@@ -137,9 +145,8 @@ fn exact(task: &str) -> Option<Move> {
         if name.is_empty() {
             break;
         }
-        let whole = name.len() == piece.trim_end_matches('.').len();
         items.push(name);
-        if !whole {
+        if piece.contains(". ") || piece.ends_with('.') {
             break;
         }
     }
@@ -161,11 +168,20 @@ pub fn apply(dir: &Path, mv: &Move) -> Result<Option<String>, String> {
     #[cfg(all(feature = "ast", feature = "confine"))]
     {
         use crate::agentic::tools::move_from::items;
+        // A planner often writes the file's name without its directories:
+        // the file is then the one that declares the items, if it is so named.
         let source = match &mv.source {
-            Some(source) => source.clone(),
-            None => match items::locate(dir, &mv.items)? {
-                Some(source) => source,
-                None => return Ok(None),
+            Some(source) if dir.join(source).is_file() => source.clone(),
+            named => match (items::locate(dir, &mv.items)?, named) {
+                (Some(found), None) => found,
+                (Some(found), Some(named)) if found.ends_with(named.as_str()) => found,
+                (Some(found), Some(named)) => {
+                    return Err(format!(
+                        "there is no file `{named}`; `{found}` declares these items"
+                    ))
+                }
+                (None, Some(named)) => return Err(format!("there is no file `{named}`")),
+                (None, None) => return Ok(None),
             },
         };
         items::move_items(dir, &source, &mv.module, &mv.items).map(Some)
@@ -205,6 +221,11 @@ mod tests {
                 "MOVE src/a/mod.rs into helpers: one and two",
                 mv("src/a/mod.rs", "helpers", &["one"]),
             ),
+            // A live step: a sentence before the list, and pieces that say more than a name.
+            (
+                "MOVE newt-core/src/probe.rs => llamacpp: move the fingerprint cluster to a new module (lines ~882–1390): AnthropicEffort + wire_key, ORDER, LlamaCppLaunch + flag, warm. Wire `mod llamacpp;` + `pub use` re-exports. (It failed before; the full path works.)",
+                mv("newt-core/src/probe.rs", "llamacpp", &["AnthropicEffort", "ORDER", "LlamaCppLaunch", "warm"]),
+            ),
         ] {
             assert_eq!(directive(task), want, "{task}");
         }
@@ -233,6 +254,15 @@ mod tests {
         // A step that moves nothing is never read this way.
         assert_eq!(
             directive("Wire the client (see issue 12) into module retry"),
+            None
+        );
+        // Nor is a live step that held two moves: its first list is not
+        // paired with its second destination.
+        assert_eq!(
+            directive(
+                "Create src/adopt.rs and move the adoption cluster (Served, adopt). Wire it. \
+                 Also move the helpers (parse_a, parse_b) into src/window.rs"
+            ),
             None
         );
     }
