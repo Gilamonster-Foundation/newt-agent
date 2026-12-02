@@ -167,6 +167,11 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 
 ### Changed
 
+- `[tui] mouse_viewport` now defaults to **on**: a click folds or unfolds a
+  spill excerpt and the wheel scrolls an open one without any setup. While
+  newt reports the mouse, the terminal's own text selection needs Shift held.
+  Set `mouse_viewport = false` under `[tui]`, or start newt with
+  `NEWT_MOUSE=0`, to give the mouse back to the terminal.
 - The workspace version is 0.9.0.
 - A spill excerpt still on the screen unfolds where it sits, into a scrolling
   window with a scrollbar, and folds back to the same rows. F4 unfolds and

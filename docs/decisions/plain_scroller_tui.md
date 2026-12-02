@@ -415,10 +415,13 @@ returns the keys to the prompt. Any other key returns them and is
 then handled as usual, so typing is never swallowed. This is a read-only
 operator action: it submits nothing and answers no authorization request.
 
-With the existing `[tui] mouse_viewport` opt-in, the cockpit also reports the
-mouse at the prompt: a left press folds or unfolds the excerpt under it and the
-wheel scrolls an open window. It stays opt-in because a terminal that reports
-the mouse no longer selects text or scrolls its own history with it.
+With `[tui] mouse_viewport` on, the cockpit also reports the mouse at the
+prompt: a left press folds or unfolds the excerpt under it and the wheel
+scrolls an open window. It was opt-in at first, because a terminal that reports
+the mouse no longer selects text or scrolls its own history with it unless
+Shift is held. It is on by default since 2026-12-02 (operator decision): the
+click went undiscovered while it had to be turned on. `mouse_viewport = false`
+or `NEWT_MOUSE=0` gives the mouse back to the terminal.
 
 It also retires the alternate-screen list of spills that the #2444 amendment
 put behind F4 (maintainer decision, 2026-12-01): with excerpts unfolding in
