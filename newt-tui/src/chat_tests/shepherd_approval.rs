@@ -121,26 +121,26 @@ fn all_publication_uses_ordinary_approved_implementation() {
         ShepherdSetting::Ask,
         ShepherdSetting::Off,
     ] {
-        for continuing in [false, true] {
-            let states = ConversationModeStates::default();
-            let mut gate = Gate::answering("yes");
-            let shepherd = ShepherdAt::for_plan(setting, &plan, continuing);
-            assert_eq!(shepherd.at, AtApproval::Implement);
-            let effects = approve(
-                &mut gate,
-                &states,
-                PlanEntry::ModelDuringAct,
-                false,
-                shepherd,
-            );
-            assert!(effects.shepherd.is_none(), "no member run is queued");
-            assert!(!states.plan.is_plan_mode());
-            let (_, origin) = effects
-                .queued
-                .expect("ordinary implementation")
-                .into_input();
-            assert!(implements_approved_plan(&origin));
-        }
+        // With a stopped run that landed part of the plan, the same plan is
+        // the next test's subject.
+        let states = ConversationModeStates::default();
+        let mut gate = Gate::answering("yes");
+        let shepherd = ShepherdAt::for_plan(setting, &plan, false);
+        assert_eq!(shepherd.at, AtApproval::Implement);
+        let effects = approve(
+            &mut gate,
+            &states,
+            PlanEntry::ModelDuringAct,
+            false,
+            shepherd,
+        );
+        assert!(effects.shepherd.is_none(), "no member run is queued");
+        assert!(!states.plan.is_plan_mode());
+        let (_, origin) = effects
+            .queued
+            .expect("ordinary implementation")
+            .into_input();
+        assert!(implements_approved_plan(&origin));
     }
     let mut mixed = plan;
     mixed.steps[0].verify = Some("cargo check".into());
@@ -148,6 +148,40 @@ fn all_publication_uses_ordinary_approved_implementation() {
         ShepherdAt::for_plan(ShepherdSetting::On, &mixed, false).at,
         AtApproval::Shepherd
     );
+}
+
+/// #3370, live: a run stopped after a step landed, and the plan approved next
+/// had only publication left. Approved the ordinary way, the stopped run was
+/// forgotten and the session had no worktree for what landed. It goes through
+/// the run instead, exactly as a continuation with member steps does.
+#[test]
+fn publication_left_after_a_stopped_run_still_goes_through_the_run() {
+    use newt_core::config::ShepherdSetting;
+    use newt_core::StepStatus::{Active, Todo};
+    let plan = check_plan(&[(Active, Some("git push")), (Todo, Some("gh pr create"))]);
+    for setting in [
+        ShepherdSetting::On,
+        ShepherdSetting::Ask,
+        ShepherdSetting::Off,
+    ] {
+        assert_eq!(
+            ShepherdAt::for_plan(setting, &plan, true).at,
+            setting.continuing(),
+            "{setting}"
+        );
+    }
+    let states = ConversationModeStates::default();
+    let mut gate = Gate::answering("yes");
+    let shepherd = ShepherdAt::for_plan(ShepherdSetting::On, &plan, true);
+    assert_eq!(shepherd.at, AtApproval::Shepherd);
+    let effects = approve(
+        &mut gate,
+        &states,
+        PlanEntry::ModelDuringAct,
+        false,
+        shepherd,
+    );
+    assert!(effects.shepherd.is_some(), "the run is queued");
 }
 
 #[test]

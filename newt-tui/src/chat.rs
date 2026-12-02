@@ -548,7 +548,14 @@ impl ShepherdAt {
     ) -> Self {
         let (members, main) = newt_core::agentic::shepherd::split_open_steps(plan);
         Self {
-            at: if members.is_empty() {
+            // A plan with nothing for members is implemented in the ordinary
+            // way, unless a stopped run landed part of it: then even a plan
+            // with only "push and open a pull request" left goes through the
+            // run, which is what gives the session a worktree on the branch
+            // that work landed on. Approved the ordinary way, live, the
+            // session had no such place and rebuilt the landed change by hand
+            // in the operator's checkout.
+            at: if members.is_empty() && !continuing {
                 newt_core::config::AtApproval::Implement
             } else if continuing {
                 setting.continuing()
