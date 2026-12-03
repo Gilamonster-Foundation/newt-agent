@@ -606,7 +606,9 @@ impl BackendArgs {
     /// The flags that tell a member process `route`: the inverse of
     /// [`to_override`](Self::to_override), field for field. A key is said as
     /// the name of its variable or the path of its file, never as itself: an
-    /// override has no field that could hold one.
+    /// override has no field for one. An endpoint is said as given: the
+    /// routes members are told refuse one with a credential the redactor
+    /// finds (userinfo, or a query value under a key that names one).
     pub(crate) fn route_argv(route: &newt_core::config::BackendOverride) -> Vec<String> {
         // An enum without a label is said as its config file spells it.
         fn said(value: impl serde::Serialize) -> Option<String> {

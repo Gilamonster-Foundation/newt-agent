@@ -271,21 +271,33 @@ impl SeatModel {
         }
     }
 
-    /// What the seat runs on, given the route the session runs on: its own
-    /// backend, with that backend's own default model unless it names one,
-    /// or else the session's route, whole. Neither side's model is ever
-    /// carried to the other's backend.
-    #[must_use]
-    pub fn over(&self, session: &BackendOverride) -> BackendOverride {
-        if self.backend.is_some() {
-            BackendOverride {
-                name: self.backend.clone(),
-                model: self.model.clone(),
-                ..BackendOverride::default()
-            }
-        } else {
-            session.clone()
-        }
+    /// What the seat's member runs on, given the route the session runs on:
+    /// its own backend as `cfg` resolved it, with that backend's own model
+    /// unless it names one
+    /// ([`member_route`](super::ResolvedConfig::member_route)), or else the
+    /// session's route, whole. Neither side's model is ever carried to the
+    /// other's backend.
+    ///
+    /// # Errors
+    /// A backend `cfg` does not define, or one a member could not be told as
+    /// `cfg` has it.
+    pub fn route(
+        &self,
+        cfg: &super::ResolvedConfig,
+        session: &BackendOverride,
+    ) -> Result<BackendOverride, String> {
+        let Some(name) = &self.backend else {
+            return Ok(session.clone());
+        };
+        let backend = cfg
+            .backends()
+            .find(|slot| &slot.backend.name == name)
+            .ok_or_else(|| format!("backend `{name}` is not configured"))?;
+        let model = self
+            .model
+            .clone()
+            .or_else(|| backend.backend.effective_model().map(str::to_string));
+        cfg.member_route(&backend, model)
     }
 }
 

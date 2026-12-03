@@ -170,7 +170,7 @@ fn deps<'a>(
         retain: None,
         base: None,
         task_worktree: false,
-        session: BackendOverride::default(),
+        routes: SeatRoutes::default(),
     }
 }
 
@@ -358,11 +358,8 @@ async fn turning_the_setting_off_stops_the_run_at_the_next_step() {
     assert_eq!(after.steps[1].status, StepStatus::Active);
 }
 
-/// A run never switches the checkout, so the checkout does not hold what
-/// members landed. A run approved after one stopped therefore starts from
-/// the stopped run's last landed commit, and what it lands descends from it.
-/// #3370: a run's members start on the route the session handed the run: a
-/// seat that names no backend on the session's, one with its own on that.
+/// #3370: each member of a run starts on the route the session settled for
+/// its seat ([`seated_on`]), the coder's and the reviewer's apart.
 #[tokio::test(start_paused = true)]
 async fn each_member_of_a_run_starts_on_the_route_handed_to_the_run() {
     let roster = roster();
@@ -371,27 +368,28 @@ async fn each_member_of_a_run_starts_on_the_route_handed_to_the_run() {
     let host = Arc::new(Host::default());
     let mut deps = deps(false, &roster, &ledger, &cancel);
     deps.host = Arc::clone(&host) as Arc<dyn MemberHost>;
-    deps.roles.reviewer.backend = Some("hosted".into());
-    let session = BackendOverride {
-        name: Some("dgx".into()),
-        model: Some("adopted".into()),
+    let route = |name: &str, model: &str| BackendOverride {
+        name: Some(name.into()),
+        model: Some(model.into()),
         ..BackendOverride::default()
     };
-    deps.session = session.clone();
+    deps.routes = SeatRoutes {
+        coder: route("dgx", "adopted"),
+        reviewer: route("hosted", "big"),
+    };
     drive(deps, &Caveats::top(), &mut |_| {}).await;
-    let hosted = BackendOverride {
-        name: Some("hosted".into()),
-        ..BackendOverride::default()
-    };
     assert_eq!(
         *host.routes.lock().unwrap(),
         [
-            ("coder".to_string(), session),
-            ("reviewer".to_string(), hosted)
+            ("coder".to_string(), route("dgx", "adopted")),
+            ("reviewer".to_string(), route("hosted", "big"))
         ]
     );
 }
 
+/// A run never switches the checkout, so the checkout does not hold what
+/// members landed. A run approved after one stopped therefore starts from
+/// the stopped run's last landed commit, and what it lands descends from it.
 #[tokio::test(start_paused = true)]
 async fn a_run_that_continues_a_stopped_one_starts_from_what_that_one_landed() {
     let roster = roster();
@@ -1170,10 +1168,10 @@ async fn no_change_steps_finish_with_honest_counts_and_a_main_session_turn() {
 }
 
 /// A seat that names no backend starts on what the session runs, however the
-/// session chose it: a backend the config declares there by its name, with
-/// the session's own flags where they shaped it, and one it does not by its
-/// endpoint. A route a member could not run is refused, never replaced, and
-/// a key travels only as where it is read from.
+/// session chose it: a backend it chose from the config by that backend's
+/// name, with the session's own flags where they shaped it, and one it did
+/// not by its endpoint. A route a member could not run is refused, never
+/// replaced, and a key travels only as where it is read from.
 #[test]
 fn a_seat_that_names_no_backend_starts_on_the_route_the_session_runs() {
     use newt_core::config::BackendConfig;
@@ -1200,10 +1198,14 @@ fn a_seat_that_names_no_backend_starts_on_the_route_the_session_runs() {
             model.map(str::to_string),
         )
     };
+    let declared = |name: &str, url: &str, model: Option<&str>| crate::BackendChoice {
+        declared: true,
+        ..choice(name, url, model)
+    };
     // A configured backend: its name, the model the session drives and its
     // live wire. The endpoint, key file and card the member reads from the
     // same config, so the declared card is not rebound to `adopted`.
-    let mut configured = choice("dgx", "http://router:8080", Some("adopted"));
+    let mut configured = declared("dgx", "http://router:8080", Some("adopted"));
     configured.api = OpenAiApi::Responses;
     assert_eq!(
         session_route(&follows, &cfg, &configured),
@@ -1215,16 +1217,29 @@ fn a_seat_that_names_no_backend_starts_on_the_route_the_session_runs() {
             ..BackendOverride::default()
         })
     );
-    // The session's own `--backend-*` flags shaped it: they reach the member.
-    let flags = BackendOverride {
+    // The session's own `--backend-*` flags shaped it: they reach the member,
+    // and a card they bound to another model than the session runs is
+    // refused rather than rebound.
+    let flagged = |flags: BackendOverride| {
+        ResolvedConfig::assemble_for_test(config(vec![dgx.clone()]), &[], Some(flags)).unwrap()
+    };
+    let keyed = flagged(BackendOverride {
+        name: Some("dgx".into()),
+        api_key_env: Some("DGX_KEY".into()),
+        ..BackendOverride::default()
+    });
+    let route = session_route(&follows, &keyed, &configured).unwrap();
+    assert_eq!(route.api_key_env.as_deref(), Some("DGX_KEY"));
+    let carded = flagged(BackendOverride {
         name: Some("dgx".into()),
         card: Some("rebound".into()),
         ..BackendOverride::default()
-    };
-    let flagged =
-        ResolvedConfig::assemble_for_test(config(vec![dgx.clone()]), &[], Some(flags)).unwrap();
-    let route = session_route(&follows, &flagged, &configured).unwrap();
-    assert_eq!(route.card.as_deref(), Some("rebound"));
+    });
+    let refused = session_route(&follows, &carded, &configured).unwrap_err();
+    assert!(
+        refused.starts_with("shepherd: `--backend-card rebound`"),
+        "{refused}"
+    );
     // A fallback the session made up (the legacy variables, `[dgx]`,
     // localhost) has no name and no key: told where it is, the member calls
     // it `cli`.
@@ -1248,16 +1263,31 @@ fn a_seat_that_names_no_backend_starts_on_the_route_the_session_runs() {
     assert_eq!(route.api_key_env.as_deref(), Some("OPENAI_API_KEY"));
     assert!(!format!("{route:?}").contains("the-key-itself"));
     // A configured backend that shares the Codex name keeps its own key:
-    // its member is never told to send OPENAI_API_KEY there.
+    // its member is never told to send OPENAI_API_KEY there. And a Codex
+    // session is never told by a name this config gives its own backend,
+    // even at the same endpoint: that backend's key is not the session's.
     let named_alike = ResolvedConfig::unrequested(config(vec![BackendConfig {
         name: "openai-env".into(),
-        endpoint: "https://lab.example".into(),
+        endpoint: "http://compat:8000".into(),
         api_key_file: Some("/vault/lab".into()),
         ..Default::default()
     }]));
-    let lab = choice("openai-env", "https://lab.example", Some("m"));
+    let lab = declared("openai-env", "http://compat:8000", Some("m"));
     let route = session_route(&follows, &named_alike, &lab).unwrap();
     assert_eq!((route.api_key_env, route.endpoint), (None, None));
+    let refused = session_route(&follows, &named_alike, &codex).unwrap_err();
+    assert!(
+        refused.contains("`openai-env`, which this config declares for a backend of its own"),
+        "{refused}"
+    );
+    // A choice made from a backend the config has since dropped is told by
+    // its endpoint, and with no key: its key was that backend's, not Codex's.
+    let dropped = declared("openai-env", "http://compat:8000", Some("m"));
+    let route = session_route(&follows, &cfg, &dropped).unwrap();
+    assert_eq!(
+        (route.endpoint.as_deref(), route.api_key_env),
+        (Some("http://compat:8000"), None)
+    );
     // An endpoint the config does not declare that carries a credential is
     // refused, without repeating it: a member's command line would show it.
     let secret = choice("", "https://svc:s3cret@proxy.example", Some("m"));
@@ -1267,7 +1297,7 @@ fn a_seat_that_names_no_backend_starts_on_the_route_the_session_runs() {
         "{refused}"
     );
     // The server picks the session's model: refused, saying how to name one.
-    let picks = choice("dgx", "http://router:8080", None);
+    let picks = declared("dgx", "http://router:8080", None);
     let refused = session_route(&follows, &cfg, &picks).unwrap_err();
     assert!(
         refused.contains("/model") && refused.contains("/settings shepherd-"),
@@ -1291,9 +1321,12 @@ fn a_seat_that_names_no_backend_starts_on_the_route_the_session_runs() {
     );
     // A name this config gives another endpoint is refused: the member would
     // take that backend's key there.
-    let elsewhere = choice("dgx", "http://other:9000", Some("m"));
+    let elsewhere = declared("dgx", "http://other:9000", Some("m"));
     let refused = session_route(&follows, &cfg, &elsewhere).unwrap_err();
-    assert!(refused.contains("`dgx`"), "{refused}");
+    assert!(
+        refused.contains("`dgx`, which this config declares at another endpoint"),
+        "{refused}"
+    );
     let defines_cli = ResolvedConfig::unrequested(config(vec![BackendConfig {
         name: "cli".into(),
         endpoint: "http://other:9000".into(),
@@ -1301,6 +1334,62 @@ fn a_seat_that_names_no_backend_starts_on_the_route_the_session_runs() {
     }]));
     let refused = session_route(&follows, &defines_cli, &fallback).unwrap_err();
     assert!(refused.contains("`cli`"), "{refused}");
+}
+
+/// #3370: a seat's own backend is told as the session's config has it, the
+/// session's own flags included where they shaped that backend; every seat
+/// is settled before any member starts, and one that cannot be is named.
+#[test]
+fn each_seat_is_settled_before_a_run_and_one_that_cannot_be_is_named() {
+    use newt_core::config::BackendConfig;
+    use newt_core::{BackendKind, ResolvedConfig};
+    let declared = |name: &str, endpoint: &str| BackendConfig {
+        name: name.into(),
+        endpoint: endpoint.into(),
+        model: Some(format!("{name}-model")),
+        ..Default::default()
+    };
+    let base = newt_core::Config {
+        backends: vec![
+            declared("dgx", "http://router:8080"),
+            declared("hosted", "http://hosted:1"),
+        ],
+        ..Default::default()
+    };
+    // The session moved `hosted` with its own flags: the reviewer, seated
+    // there, is told the move too, so it does not resolve the declared one.
+    let moved = BackendOverride {
+        name: Some("hosted".into()),
+        endpoint: Some("http://moved:2".into()),
+        ..BackendOverride::default()
+    };
+    let cfg = ResolvedConfig::assemble_for_test(base, &[], Some(moved.clone())).unwrap();
+    let choice = crate::BackendChoice {
+        declared: true,
+        ..crate::BackendChoice::synthesized(
+            "dgx",
+            "http://router:8080".into(),
+            BackendKind::Openai,
+            Some("adopted".into()),
+        )
+    };
+    let mut roles = Roles::bundled();
+    roles.reviewer.backend = Some("hosted".into());
+    let routes = seat_routes(&roles, &cfg, &choice).unwrap();
+    assert_eq!(Ok(routes.coder), follow_route(&cfg, &choice));
+    assert_eq!(
+        routes.reviewer,
+        BackendOverride {
+            model: Some("hosted-model".into()),
+            ..moved
+        }
+    );
+    roles.coder.backend = Some("gone".into());
+    let refused = seat_routes(&roles, &cfg, &choice).unwrap_err();
+    assert!(
+        refused.starts_with("shepherd-coder: backend `gone`"),
+        "{refused}"
+    );
 }
 
 /// Every gate on handing a plan to members asks the session route too: the

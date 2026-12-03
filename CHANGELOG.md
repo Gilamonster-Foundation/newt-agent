@@ -99,16 +99,19 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   running when the run starts, however it chose them (`/backends`, `/model`,
   the model it adopted, the wire-kind row, the Codex `OPENAI_*` environment or
   the `--backend-*` flags). A member resolves the config the session did, so
-  a backend the config declares is told by name, with the session's model,
-  wire kind and API, and the session's own `--backend-*` flags where they
-  shaped it; its endpoint, key source and card are read from the config. A
-  backend the config does not declare is told by its endpoint, with its key
-  named by the variable it is read from, never the key itself. Members are
-  not offered while such a seat follows a session with no model of its own,
-  whose backend a member would know by a name the config gives another
-  endpoint, or whose undeclared endpoint carries a credential a member's
-  command line would show. A seat on its own backend uses that backend's
-  model unless it names one. A
+  a backend the session chose from the config is told by name, with the
+  session's model, wire kind and API, and the session's own `--backend-*`
+  flags where they shaped it; its endpoint, key source and card are read from
+  the config. A backend the config does not declare is told by its endpoint,
+  with its key named by the variable it is read from, never the key itself.
+  A seat on its own backend is told it the same way, with the session's flags
+  where they shaped it. Members are not offered while such a seat follows a
+  session with no model of its own, whose backend a member would know by a
+  name the config gives another backend, or whose undeclared endpoint carries
+  a credential in its userinfo or a query value the redactor hides; nor while
+  the session's flags name no backend and say more than a model, or bind a
+  card to another model than the member's. A seat on its own backend uses
+  that backend's model unless it names one. A
   model is named with its backend: the session can move to a backend that
   does not serve a seat's model, so a seat never takes one from the session
   and the other from its setting. A backend the config does not define, or a

@@ -1111,16 +1111,18 @@ fn attribute_carried_plan_clamp(
 }
 
 /// #3384: a planner whose approved plan members will carry out (or be offered)
-/// is told so on its card. Both seats must be able to start, on the session's
-/// route where a seat follows it: the same test the approval question applies
-/// before it offers members.
+/// is told so on its card. The session must have a member host, and both
+/// seats must be able to start on their routes: the same test the approval
+/// question applies before it offers members.
 fn announce_plan_handoff(
     intake: &mut newt_core::agentic::PromptIntake,
+    host: Option<&crate::ShepherdHost>,
     cfg: &newt_core::ResolvedConfig,
     choice: &crate::BackendChoice,
 ) {
     intake.announce_plan_handoff(
-        newt_core::config::shepherd_setting(cfg).hands_plans_to_members()
+        host.is_some()
+            && newt_core::config::shepherd_setting(cfg).hands_plans_to_members()
             && crate::shepherd_run::seated_on(cfg, choice).is_ok(),
     );
 }
@@ -3917,8 +3919,8 @@ fn session_body(
         // #3370: run the members of an approved plan here, in place of reading
         // input. The run leaves the planner exactly one bounded turn.
         // A seat that cannot start (it names a backend the config does not
-        // define, or a model with no backend), or a session route a member
-        // could not run, starts no members at all. Approval checks the same
+        // define, or a model with no backend), or a route a member could
+        // not run, starts no members at all. Approval checks the same
         // things before offering, so this is the setting or the session
         // having changed since.
         let seated = pending_shepherd
@@ -3937,7 +3939,7 @@ fn session_body(
                     .set_stopped_run(Some(crate::shepherd_run::Stopped { tip: Some(tip) }));
             }
         }
-        if let (Some(start), Some(host), Some(Ok((roles, problems, route)))) =
+        if let (Some(start), Some(host), Some(Ok((roles, problems, routes)))) =
             (pending_shepherd.take(), shepherd_host.as_ref(), seated)
         {
             let run_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -3975,9 +3977,9 @@ fn session_body(
                 checks_approved: start.checks_approved,
                 base: start.base.clone(),
                 task_worktree: tui.shepherd_worktree,
-                // A seat that names no backend starts on what the session
-                // runs now.
-                session: route,
+                // Each seat's member starts on its own backend, or on what
+                // the session runs now.
+                routes,
                 still_on: Box::new(move || {
                     std::env::var(newt_core::config::SHEPHERD_ENV)
                         .ok()
@@ -6100,7 +6102,7 @@ fn session_body(
                                         active_operating_mode,
                                         plan_active,
                                     );
-                                    announce_plan_handoff(&mut intake, &cfg, &choice);
+                                    announce_plan_handoff(&mut intake, shepherd_host.as_ref(), &cfg, &choice);
                                     let disposition = intake.disposition();
                                     let turn_components = cfg.prompt_components().unwrap_or_default();
                                     let ws_state =
@@ -8794,7 +8796,12 @@ fn session_body(
                         active_operating_mode,
                         conversation_mode_states.plan.is_active(),
                     );
-                    announce_plan_handoff(&mut prompt_intake, &cfg, &choice);
+                    announce_plan_handoff(
+                        &mut prompt_intake,
+                        shepherd_host.as_ref(),
+                        &cfg,
+                        &choice,
+                    );
                     // Plan-before-act: the implementing turn an approval
                     // seeded carries the operator's decision, so the
                     // executor must not ask about the same plan again when
@@ -10578,8 +10585,7 @@ fn session_body(
                                                 newt_core::config::AtApproval::Implement;
                                         }
                                         // Members are offered only when both
-                                        // seats can start, on the session's
-                                        // route where a seat follows it. The
+                                        // seats can start on their routes. The
                                         // operator is told why they are not, before the
                                         // question, and the plain approval
                                         // stays available.

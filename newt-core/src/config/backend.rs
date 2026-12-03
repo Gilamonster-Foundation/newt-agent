@@ -1741,6 +1741,14 @@ impl BackendOverride {
         *self == Self::default()
     }
 
+    /// Whether this request lands on one backend at every resolution: it
+    /// names one, or a destination of its own. A request that names neither
+    /// lands on whichever backend is selected when it is applied.
+    #[must_use]
+    pub fn pins_a_backend(&self) -> bool {
+        self.endpoint.is_some() || self.model_path.is_some() || self.name.is_some()
+    }
+
     /// Apply to a resolved config — the INFALLIBLE compatibility surface:
     /// delegates to [`BackendOverride::try_apply`] (the one invariant-owning
     /// composer) and, when the request is refused (both/empty destinations,

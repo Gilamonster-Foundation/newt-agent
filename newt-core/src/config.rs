@@ -1193,7 +1193,7 @@ fn pin_requested_selection(
     let Some(over) = over.filter(|o| !o.is_empty()) else {
         return;
     };
-    if over.endpoint.is_some() || over.model_path.is_some() || over.name.is_some() {
+    if over.pins_a_backend() {
         if let Some(target) = requested_slot.and_then(|i| cfg.backends.get(i)) {
             cfg.default_backend = Some(target.name.clone());
         }
@@ -1316,16 +1316,60 @@ impl ResolvedConfig {
     /// Everything the config declares about it (endpoint, key source, card,
     /// serving, …) the member reads there itself. A declared card said back
     /// as a request would rebind it to whatever model the member is told.
-    /// The request came from this process's own command line, so the
-    /// member's shows nothing that one did not.
-    #[must_use]
-    pub fn member_route(&self, backend: &ResolvedBackend<'_>, model: String) -> BackendOverride {
+    ///
+    /// # Errors
+    /// A request a member could not be told as this resolution has it: it
+    /// says more than a model and names no backend, so it lands on whichever
+    /// is selected when it is applied, and the backend it shaped here need
+    /// not be the one the session's own choice was made from; its card is
+    /// bound to another
+    /// model than `model`, so the member would bind it where this process
+    /// does not; or its endpoint carries a credential, which a member's
+    /// command line would show.
+    pub fn member_route(
+        &self,
+        backend: &ResolvedBackend<'_>,
+        model: Option<String>,
+    ) -> std::result::Result<BackendOverride, String> {
         let request = backend.receipt.request.as_ref().and(self.request.clone());
-        BackendOverride {
-            name: Some(backend.backend.name.clone()),
-            model: Some(model),
-            ..request.unwrap_or_default()
+        let request = request.unwrap_or_default();
+        let said_back = BackendOverride {
+            model: None,
+            ..request.clone()
+        };
+        if !said_back.is_empty() && !request.pins_a_backend() {
+            return Err(format!(
+                "`--backend-*` flags that name no backend shaped `{}`, and they move to \
+                 whichever backend is selected: name the one they are for with \
+                 `--backend-name`",
+                backend.backend.name
+            ));
         }
+        let bound = backend.receipt.binding.bound_model.as_deref();
+        if let Some(card) = request
+            .card
+            .as_deref()
+            .filter(|_| model.as_deref() != bound)
+        {
+            return Err(format!(
+                "`--backend-card {card}` is bound to `{}`, not `{}`, and a member told both \
+                 would bind it to the model it runs",
+                bound.unwrap_or("no model"),
+                model.as_deref().unwrap_or("no model"),
+            ));
+        }
+        if request.endpoint.as_deref().is_some_and(url_carries_secrets) {
+            return Err(
+                "`--backend-endpoint` carries a credential, which a member's command line \
+                 would show"
+                    .to_string(),
+            );
+        }
+        Ok(BackendOverride {
+            name: Some(backend.backend.name.clone()),
+            model,
+            ..request
+        })
     }
 
     /// The backend at `slot`, with its receipt.

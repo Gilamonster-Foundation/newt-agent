@@ -3945,6 +3945,10 @@ pub(crate) struct BackendChoice {
     /// Managed mode — lets adoption prefer a warm model on a Shared box.
     pub(crate) managed: Option<newt_core::ManagedMode>,
     pub(crate) api_key: Option<String>,
+    /// Made from the backend the config declares as `name`, not synthesized
+    /// (the Codex environment, the legacy variables, a server the startup
+    /// picker found): only then is a member told it by that name.
+    pub(crate) declared: bool,
     /// The embedded artifact path, when this backend routes to a local
     /// model file instead of an endpoint — the other destination axis.
     pub(crate) model_path: Option<String>,
@@ -4012,6 +4016,7 @@ impl BackendChoice {
             configured_api: None,
             managed: None,
             api_key: None,
+            declared: false,
             model_path: None,
             active_model: active_model.filter(|m| !m.trim().is_empty()),
             adopted_serving: None,
@@ -4998,6 +5003,7 @@ pub(crate) fn resolve_backend_choice(
             configured_api: request.and_then(|r| r.api).or(receipt.declaration.api),
             managed: receipt.declaration.managed,
             api_key: b.resolve_api_key(),
+            declared: true,
             model_path: b.model_path.clone(),
             // The route starts at the EFFECTIVE view (session override >
             // flattened model, which already carries the probe-cached

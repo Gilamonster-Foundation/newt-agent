@@ -705,7 +705,9 @@ fn an_embedded_route_never_composes_as_a_multiplexer() {
 
 /// #3370: a member resolving the same config is told a backend by its name,
 /// and this process's request again only where that request shaped it, so a
-/// declared card is never said back as a rebind to the member's model.
+/// declared card is never said back as a rebind to the member's model. A
+/// request that could not be said back as it is (a card bound to another
+/// model, an endpoint carrying a credential) is refused, never changed.
 #[test]
 fn a_member_is_told_a_backend_by_name_and_the_request_only_where_it_shaped_it() {
     let base = Config {
@@ -734,29 +736,63 @@ fn a_member_is_told_a_backend_by_name_and_the_request_only_where_it_shaped_it() 
     };
     let resolved =
         ResolvedConfig::assemble_for_test(base.clone(), &[], Some(request.clone())).unwrap();
-    let route = |resolved: &ResolvedConfig, name: &str| {
+    let route = |resolved: &ResolvedConfig, name: &str, model: &str| {
         let backend = resolved
             .backends()
             .find(|b| b.backend.name == name)
             .unwrap();
-        resolved.member_route(&backend, "live".into())
+        resolved.member_route(&backend, Some(model.into()))
     };
     let named = |name: &str| BackendOverride {
         name: Some(name.into()),
         model: Some("live".into()),
         ..Default::default()
     };
-    assert_eq!(route(&resolved, "a"), named("a"));
-    assert_eq!(
-        route(&resolved, "b"),
-        BackendOverride {
-            model: Some("live".into()),
-            ..request
-        }
+    assert_eq!(route(&resolved, "a", "live"), Ok(named("a")));
+    // The card is bound to the model it was asked with: said back with that
+    // model it binds where it does here, and with another it is refused.
+    assert_eq!(route(&resolved, "b", "asked"), Ok(request));
+    let refused = route(&resolved, "b", "live").unwrap_err();
+    assert!(
+        refused.contains("`--backend-card rebound` is bound to `asked`"),
+        "{refused}"
     );
     assert_eq!(
-        route(&ResolvedConfig::unrequested(base), "a"),
-        named("a"),
+        route(&ResolvedConfig::unrequested(base.clone()), "a", "live"),
+        Ok(named("a")),
         "no request: nothing but the name and model"
     );
+    let credential = BackendOverride {
+        name: Some("b".into()),
+        endpoint: Some("https://svc:s3cret@proxy.example".into()),
+        ..Default::default()
+    };
+    let resolved = ResolvedConfig::assemble_for_test(base.clone(), &[], Some(credential)).unwrap();
+    let refused = route(&resolved, "b", "live").unwrap_err();
+    assert!(
+        refused.contains("credential") && !refused.contains("s3cret"),
+        "{refused}"
+    );
+    // A key file given with no backend lands on whichever is selected when
+    // it is applied: said back, it could go with another backend's endpoint.
+    // A model alone says nothing a member is not told anyway.
+    let floating = |request: BackendOverride| {
+        let resolved = ResolvedConfig::assemble_for_test(base.clone(), &[], Some(request)).unwrap();
+        let shaped = resolved
+            .backends()
+            .find(|b| b.receipt.request.is_some())
+            .expect("the request landed somewhere");
+        let name = shaped.backend.name.clone();
+        (resolved.member_route(&shaped, Some("live".into())), name)
+    };
+    let (refused, _) = floating(BackendOverride {
+        api_key_file: Some("/vault/hosted".into()),
+        ..Default::default()
+    });
+    assert!(refused.unwrap_err().contains("--backend-name"));
+    let (told, name) = floating(BackendOverride {
+        model: Some("asked".into()),
+        ..Default::default()
+    });
+    assert_eq!(told, Ok(named(&name)));
 }

@@ -382,6 +382,7 @@ pub async fn run_plan_shepherded(
     } else {
         BackendOverride::default()
     };
+    let routes = roles.routes(cfg, &session).map_err(anyhow::Error::msg)?;
     let build_notice =
         newt_core::agentic::shepherd::build_grant::approval_notice(&roles.coder, true, true);
     let mut runner = ShepherdRunner::new(
@@ -390,7 +391,7 @@ pub async fn run_plan_shepherded(
         std::sync::Arc::clone(&roster),
         // `--execute` is the operator's gesture, as it is for a crew.
         newt_core::agentic::Presence::Prompt,
-        &session,
+        routes,
     );
     if let Some(attempts) = tui.shepherd_attempts {
         runner = runner.with_attempts(attempts);
@@ -447,7 +448,8 @@ pub async fn run_plan_shepherded(
 ///
 /// # Errors
 /// A selection `newt headless` refuses (embedded, a provider, unknown,
-/// unroutable, none), or one with no model to run.
+/// unroutable, none), one with no model to run, or a request a member could
+/// not be told as this command has it.
 fn selected_route(
     cfg: &newt_core::ResolvedConfig,
     model: Option<String>,
@@ -464,7 +466,8 @@ fn selected_route(
                 picked.backend.name
             )
         })?;
-    Ok(cfg.member_route(&picked, model))
+    cfg.member_route(&picked, Some(model))
+        .map_err(anyhow::Error::msg)
 }
 
 /// The files one member run exchanges with its host. They live in the
@@ -896,7 +899,6 @@ mod tests {
     /// with its key named by the variable it is read from.
     #[test]
     fn a_member_is_told_its_route_before_the_subcommand() {
-        use newt_core::config::SeatModel;
         let told = |route: &BackendOverride| {
             let argv = argv_of(route);
             let headless = argv.iter().position(|a| a == "headless").unwrap();
@@ -909,12 +911,17 @@ mod tests {
             api: Some(newt_core::config::OpenAiApi::ChatCompletions),
             ..BackendOverride::default()
         };
+        let own = BackendOverride {
+            name: Some("hosted".into()),
+            model: Some("big".into()),
+            ..BackendOverride::default()
+        };
         assert_eq!(
-            told(&SeatModel::new(Some("hosted"), Some("big")).over(&session)),
+            told(&own),
             ["--backend-name", "hosted", "--backend-model", "big"]
         );
         assert_eq!(
-            told(&SeatModel::default().over(&session)),
+            told(&session),
             [
                 "--backend-endpoint",
                 "http://router:8080",
@@ -995,6 +1002,15 @@ mod tests {
                 name: Some("cli".into()),
                 ..flags
             }
+        );
+        // Their card is bound to their model: a member told another would
+        // bind it there, so that is refused rather than said.
+        let refused = selected_route(&requested, Some("small".into())).unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .contains("`--backend-card team-reasoner` is bound to `qwen3`"),
+            "{refused}"
         );
         assert_eq!(
             selects(hosted.clone(), Some(" small "))

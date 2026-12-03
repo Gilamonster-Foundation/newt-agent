@@ -372,7 +372,7 @@ fn runner(host: FakeHost, roster: &Arc<Roster>) -> (ShepherdRunner, Arc<FakeHost
         Roles::bundled(),
         Arc::clone(roster),
         Presence::Prompt,
-        &crate::config::BackendOverride::default(),
+        SeatRoutes::default(),
     );
     (runner, host)
 }
@@ -1623,9 +1623,10 @@ async fn a_read_only_session_and_an_unpermitted_command_are_refused() {
     assert!(host.roles_seen().is_empty(), "nothing ran");
 }
 
-/// #3370: a member is told its route on its seat, settled when the run is
-/// made. A seat that names no backend runs on the session's route, whole;
-/// one that names its own runs on that backend, never on the session's model.
+/// #3370: a member is told its route on its seat, settled from the
+/// session's config before the run is made. A seat that names no backend
+/// runs on the session's route, whole; one that names its own runs on that
+/// backend, never on the session's model.
 #[tokio::test]
 async fn each_member_runs_on_its_seats_route() {
     use crate::config::BackendOverride;
@@ -1645,18 +1646,35 @@ async fn each_member_runs_on_its_seats_route() {
         api_key_env: Some("DGX_KEY".to_string()),
         ..BackendOverride::default()
     };
+    let cfg = crate::ResolvedConfig::unrequested(crate::Config {
+        backends: vec![crate::BackendConfig {
+            name: "hosted".into(),
+            endpoint: "http://hosted:1".into(),
+            model: Some("big".into()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    let routes = roles.routes(&cfg, &session).unwrap();
+    let mut gone = roles.clone();
+    gone.reviewer.backend = Some("gone".to_string());
+    assert!(gone
+        .routes(&cfg, &session)
+        .unwrap_err()
+        .starts_with("shepherd-reviewer: backend `gone`"));
     let runner = ShepherdRunner::new(
         Arc::clone(&host) as Arc<dyn MemberHost>,
         roles,
         Arc::clone(&roster),
         Presence::Prompt,
-        &session,
+        routes,
     );
     let mut plan = plan_from_steps(None, &steps(1, Some("cargo check")));
     run_plan(&mut plan, &Caveats::top(), &runner).await;
 
     let hosted = BackendOverride {
         name: Some("hosted".to_string()),
+        model: Some("big".to_string()),
         ..BackendOverride::default()
     };
     assert_eq!(
@@ -1677,7 +1695,7 @@ async fn a_run_without_a_human_gesture_starts_no_member() {
         Roles::bundled(),
         Arc::clone(&roster),
         Presence::None,
-        &crate::config::BackendOverride::default(),
+        SeatRoutes::default(),
     );
     let args = serde_json::json!({ "task": "do it" });
     let denied = runner.dispatch("crew", &args, &Caveats::top()).await;
@@ -2553,8 +2571,10 @@ fn a_seat_is_named_by_one_source_and_a_model_never_crosses_to_another_backend() 
     assert!(SeatModel::resolve(Some("small"), None, &role_file).is_err());
 
     // Over the whole route the session runs on: a seat that names nothing
-    // takes it whole, and a seat on its own backend takes none of it.
-    let session = crate::config::BackendOverride {
+    // takes it whole, and a seat on its own backend takes none of it. Its
+    // own backend runs its own model unless the seat names one.
+    use crate::config::BackendOverride;
+    let session = BackendOverride {
         name: Some("dgx".into()),
         endpoint: Some("http://router:8080".into()),
         model: Some("nemotron".into()),
@@ -2563,20 +2583,50 @@ fn a_seat_is_named_by_one_source_and_a_model_never_crosses_to_another_backend() 
         api_key_env: Some("DGX_KEY".into()),
         ..Default::default()
     };
-    let own = |backend: &str, model: Option<&str>| crate::config::BackendOverride {
-        name: Some(backend.into()),
-        model: model.map(str::to_string),
+    let base = crate::Config {
+        backends: vec![crate::BackendConfig {
+            name: "hosted".into(),
+            endpoint: "http://hosted:1".into(),
+            model: Some("declared".into()),
+            ..Default::default()
+        }],
         ..Default::default()
     };
-    assert_eq!(SeatModel::default().over(&session), session);
-    assert_eq!(seat(None, Some("qwen")).over(&session), session);
+    let cfg = crate::ResolvedConfig::unrequested(base.clone());
+    let own = |backend: &str, model: &str| BackendOverride {
+        name: Some(backend.into()),
+        model: Some(model.into()),
+        ..Default::default()
+    };
+    let route = |seat: SeatModel, cfg: &crate::ResolvedConfig| seat.route(cfg, &session);
+    assert_eq!(route(SeatModel::default(), &cfg), Ok(session.clone()));
+    assert_eq!(route(seat(None, Some("qwen")), &cfg), Ok(session.clone()));
     assert_eq!(
-        seat(Some("hosted"), None).over(&session),
-        own("hosted", None)
+        route(seat(Some("hosted"), None), &cfg),
+        Ok(own("hosted", "declared"))
     );
     assert_eq!(
-        seat(Some("hosted"), Some("big")).over(&session),
-        own("hosted", Some("big"))
+        route(seat(Some("hosted"), Some("big")), &cfg),
+        Ok(own("hosted", "big"))
+    );
+    assert!(route(seat(Some("gone"), None), &cfg)
+        .unwrap_err()
+        .contains("`gone` is not configured"));
+    // The session's own `--backend-*` request that reshaped that backend
+    // reaches its member too: told the name alone, it would resolve the
+    // backend the config declares, somewhere else.
+    let moved = BackendOverride {
+        name: Some("hosted".into()),
+        endpoint: Some("http://new:8000".into()),
+        ..Default::default()
+    };
+    let cfg = crate::ResolvedConfig::assemble_for_test(base, &[], Some(moved.clone())).unwrap();
+    assert_eq!(
+        route(seat(Some("hosted"), Some("big")), &cfg),
+        Ok(BackendOverride {
+            model: Some("big".into()),
+            ..moved
+        })
     );
 }
 

@@ -643,7 +643,7 @@ pub struct Seat<'a> {
     pub profile: &'a RoleProfile,
     /// What the member runs on, said whole: the backend the seat names, with
     /// its model or that backend's own, or, for a seat that names none, the
-    /// session's route ([`SeatModel::over`](crate::config::SeatModel::over)).
+    /// session's route ([`Roles::routes`]).
     pub route: &'a crate::config::BackendOverride,
     pub brief: &'a str,
     pub workspace: &'a str,
@@ -1153,6 +1153,14 @@ pub fn replay(lines: &[JournalLine<Trial>]) -> Vec<(String, SubtaskStatus)> {
 // The runner
 // ---------------------------------------------------------------------------
 
+/// What each seat's member runs on, settled from the session's config
+/// ([`Roles::routes`]): the `--backend-*` route a member is started with.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SeatRoutes {
+    pub coder: crate::config::BackendOverride,
+    pub reviewer: crate::config::BackendOverride,
+}
+
 /// The two seats of a round. Each is a [`RoleProfile`], so a role is a file:
 /// its prompt, its authority clamp and, optionally, its own backend and model.
 #[derive(Debug, Clone)]
@@ -1216,6 +1224,29 @@ impl Roles {
         self.coder.backend.is_none() || self.reviewer.backend.is_none()
     }
 
+    /// What each seat's member runs on, as `cfg` resolved it: a seat's own
+    /// backend, or `session` for a seat that names none
+    /// ([`SeatModel::route`](crate::config::SeatModel::route)).
+    ///
+    /// # Errors
+    /// A seat a member could not be told as `cfg` has it, named. No member
+    /// starts.
+    pub fn routes(
+        &self,
+        cfg: &crate::ResolvedConfig,
+        session: &crate::config::BackendOverride,
+    ) -> Result<SeatRoutes, String> {
+        let route = |name: &str, profile: &RoleProfile| {
+            crate::config::SeatModel::new(profile.backend.as_deref(), profile.model.as_deref())
+                .route(cfg, session)
+                .map_err(|why| format!("shepherd-{name}: {why}"))
+        };
+        Ok(SeatRoutes {
+            coder: route("coder", &self.coder)?,
+            reviewer: route("reviewer", &self.reviewer)?,
+        })
+    }
+
     /// The bundled roles, each replaced by `<dir>/shepherd-<role>.md` when the
     /// operator has written one. A file that does not load is reported and
     /// the bundled role is used, so a typo cannot leave a seat empty.
@@ -1247,10 +1278,8 @@ impl Roles {
 pub struct ShepherdRunner {
     host: Arc<dyn MemberHost>,
     roles: Roles,
-    /// What each seat's member runs on ([`Seat::route`]), settled when the
-    /// run is made.
-    coder_route: crate::config::BackendOverride,
-    reviewer_route: crate::config::BackendOverride,
+    /// What each seat's member runs on ([`Seat::route`]).
+    routes: SeatRoutes,
     attempts: u32,
     established: Presence,
     roster: Arc<Roster>,
@@ -1263,23 +1292,17 @@ pub struct ShepherdRunner {
 
 impl ShepherdRunner {
     /// `established` is the human gesture this run rides: plan approval.
-    /// `session` is what a seat that names no backend runs on: the backend
-    /// and model the session runs, said whole.
+    /// `routes` is what each seat's member runs on ([`Roles::routes`]).
     #[must_use]
     pub fn new(
         host: Arc<dyn MemberHost>,
         roles: Roles,
         roster: Arc<Roster>,
         established: Presence,
-        session: &crate::config::BackendOverride,
+        routes: SeatRoutes,
     ) -> Self {
-        let route = |profile: &RoleProfile| {
-            crate::config::SeatModel::new(profile.backend.as_deref(), profile.model.as_deref())
-                .over(session)
-        };
         Self {
-            coder_route: route(&roles.coder),
-            reviewer_route: route(&roles.reviewer),
+            routes,
             host,
             roles,
             attempts: DEFAULT_ATTEMPTS,
@@ -1489,7 +1512,7 @@ impl ShepherdRunner {
                         Seat {
                             role: "coder",
                             profile: &self.roles.coder,
-                            route: &self.coder_route,
+                            route: &self.routes.coder,
                             brief: &brief,
                             workspace: &workspace,
                             caveats: &coder_caveats,
@@ -1832,7 +1855,7 @@ impl ShepherdRunner {
                     Seat {
                         role: "reviewer",
                         profile: &self.roles.reviewer,
-                        route: &self.reviewer_route,
+                        route: &self.routes.reviewer,
                         brief: &brief,
                         workspace,
                         caveats: &caveats,
