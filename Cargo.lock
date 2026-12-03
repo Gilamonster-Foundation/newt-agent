@@ -5058,7 +5058,7 @@ dependencies = [
 [[package]]
 name = "newtui"
 version = "0.1.1"
-source = "git+https://github.com/Gilamonster-Foundation/newtui?rev=78ab19cff706aed4295421a049968aba114702a6#78ab19cff706aed4295421a049968aba114702a6"
+source = "git+https://github.com/Gilamonster-Foundation/newtui?rev=c3c837a37eb8dce8a925cdb7e9c3e33e91090718#c3c837a37eb8dce8a925cdb7e9c3e33e91090718"
 
 [[package]]
 name = "nix"
