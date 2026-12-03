@@ -2443,19 +2443,19 @@ fn a_long_task_lands_under_a_bounded_subject_with_the_task_as_body() {
     assert_eq!(two, "Short subject\n\nShort subject\nand a second line");
 }
 
-/// A seat's setting is two optional axes. The forms an operator types parse
-/// to them and print back as typed, and anything else is refused with the
-/// form, so a typo is never read as "follow the session".
+/// A seat's setting is a backend, with a model on it or without. The forms
+/// an operator types parse to them and print back as typed, and anything
+/// else is refused with the form, so a typo is never read as "follow the
+/// session".
 #[test]
 fn a_seats_backend_and_model_parse_and_print_as_typed() {
     use crate::config::SeatModel;
     let seat = |backend, model| SeatModel::new(backend, model);
     for (text, parsed) in [
         ("backend=hosted", seat(Some("hosted"), None)),
-        ("model=org/big:v2", seat(None, Some("org/big:v2"))),
         (
-            "backend=hosted model=big",
-            seat(Some("hosted"), Some("big")),
+            "backend=hosted model=org/big:v2",
+            seat(Some("hosted"), Some("org/big:v2")),
         ),
     ] {
         assert_eq!(SeatModel::parse(text), Ok(parsed.clone()));
@@ -2473,14 +2473,16 @@ fn a_seats_backend_and_model_parse_and_print_as_typed() {
 }
 
 /// One source names the seat, whole: the session's override, else the
-/// config's entry, else the role file's own front-matter. A seat on its own
-/// backend never picks up the session's model, which belongs to another.
+/// config's entry, else the role file's own front-matter. A model stays with
+/// its backend: a seat on its own backend never picks up the session's
+/// model, and a seat with no backend runs the session's backend and model,
+/// both, never a model of its own on the session's backend.
 #[test]
-fn a_seat_is_named_by_one_source_and_never_borrows_the_sessions_model_across_backends() {
+fn a_seat_is_named_by_one_source_and_a_model_never_crosses_to_another_backend() {
     use crate::config::SeatModel;
     let seat = |backend, model| SeatModel::new(backend, model);
     let configured = seat(Some("hosted"), Some("big"));
-    let role_file = seat(None, Some("from-the-role-file"));
+    let role_file = seat(Some("from-the-role-file"), None);
 
     let resolve = |over: Option<&str>, cfg: Option<&SeatModel>| {
         SeatModel::resolve(over, cfg, &role_file).unwrap()
@@ -2488,23 +2490,48 @@ fn a_seat_is_named_by_one_source_and_never_borrows_the_sessions_model_across_bac
     assert_eq!(resolve(None, None), role_file);
     assert_eq!(resolve(None, Some(&configured)), configured);
     assert_eq!(resolve(None, Some(&SeatModel::default())), role_file);
-    // The override replaces the configured seat whole: its model is not
-    // paired with the configured backend.
+    // The override replaces the configured seat whole: its backend is not
+    // paired with the configured model.
     assert_eq!(
-        resolve(Some("model=small"), Some(&configured)),
-        seat(None, Some("small"))
+        resolve(Some("backend=other"), Some(&configured)),
+        seat(Some("other"), None)
     );
     assert!(SeatModel::resolve(Some("small"), None, &role_file).is_err());
 
     let session = seat(Some("dgx"), Some("nemotron"));
     assert_eq!(SeatModel::default().over(&session), session);
-    assert_eq!(
-        seat(None, Some("qwen")).over(&session),
-        seat(Some("dgx"), Some("qwen"))
-    );
+    assert_eq!(seat(None, Some("qwen")).over(&session), session);
     assert_eq!(
         seat(Some("hosted"), None).over(&session),
         seat(Some("hosted"), None)
+    );
+}
+
+/// A seat follows the session whole or names its own backend. A model named
+/// with no backend is refused, whichever source wrote it, with the form that
+/// names both. Live: a coder seat naming only a model its home backend
+/// serves was asked of the hosted backend the planner had moved to, and
+/// every attempt of the step ended in that backend's 404.
+#[test]
+fn a_seat_naming_a_model_and_no_backend_is_refused_with_the_form_that_names_both() {
+    use crate::config::SeatModel;
+    let cfg = crate::Config::default();
+    assert_eq!(SeatModel::default().check(&cfg), Ok(()));
+    assert_eq!(SeatModel::new(Some("ollama"), None).check(&cfg), Ok(()));
+    assert_eq!(
+        SeatModel::new(Some("ollama"), Some("ornith")).check(&cfg),
+        Ok(())
+    );
+    let problem = SeatModel::new(None, Some("ornith"))
+        .check(&cfg)
+        .unwrap_err();
+    assert!(
+        problem.starts_with("`model=ornith` names no backend"),
+        "{problem}"
+    );
+    assert!(
+        problem.contains("`backend=<name> model=ornith` (configured: ollama)"),
+        "{problem}"
     );
 }
 
@@ -2515,7 +2542,6 @@ fn a_seat_is_named_by_one_source_and_never_borrows_the_sessions_model_across_bac
 fn a_seat_on_an_unconfigured_backend_is_refused_with_the_configured_names() {
     use crate::config::SeatModel;
     let cfg = crate::Config::default();
-    assert_eq!(SeatModel::new(None, Some("any")).check(&cfg), Ok(()));
     let problem = SeatModel::new(Some("hosted"), None)
         .check(&cfg)
         .unwrap_err();

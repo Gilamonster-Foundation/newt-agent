@@ -1150,7 +1150,7 @@ pub fn replay(lines: &[JournalLine<Trial>]) -> Vec<(String, SubtaskStatus)> {
 // ---------------------------------------------------------------------------
 
 /// The two seats of a round. Each is a [`RoleProfile`], so a role is a file:
-/// its prompt, its authority clamp and, optionally, its own model.
+/// its prompt, its authority clamp and, optionally, its own backend and model.
 #[derive(Debug, Clone)]
 pub struct Roles {
     pub coder: RoleProfile,
@@ -1187,8 +1187,9 @@ impl Roles {
     /// `/settings` overrides, over the role file's own front-matter).
     ///
     /// # Errors
-    /// A seat naming a backend the config does not define. The caller must
-    /// not start members: a seat is never quietly run on another model.
+    /// A seat naming a backend the config does not define, or a model with
+    /// no backend. The caller must not start members: a seat is never quietly
+    /// run on another model.
     pub fn seated(cfg: &crate::Config) -> Result<(Self, Vec<String>), String> {
         use crate::config::{seat_model, SeatModel, ShepherdSeat};
         let (mut roles, problems) = Self::of_operator();

@@ -486,8 +486,8 @@ struct Launch {
     /// `--backend-name`, only when the seat names a backend of its own. The
     /// session's backend reaches the member through `NEWT_PROVIDER`.
     backend: Option<String>,
-    /// `--backend-model`: the seat's model, else the session's when the seat
-    /// is on the session's backend.
+    /// `--backend-model`: the seat's own, if it names one, when the seat
+    /// names a backend; else the session's.
     model: Option<String>,
 }
 
@@ -913,8 +913,10 @@ mod tests {
     }
 
     /// What a member is launched with, for every combination of what its seat
-    /// names and what the session is running. The row to watch is a seat on
-    /// its own backend with no model: it must not inherit the session's.
+    /// names and what the session is running. The rows to watch are the two
+    /// where a model could cross backends: a seat on its own backend with no
+    /// model must not inherit the session's, and a seat with no backend must
+    /// not take its own model to the session's.
     #[test]
     fn a_seat_runs_on_its_own_backend_and_model_and_otherwise_on_the_sessions() {
         let seat = |backend, model| SeatModel::new(backend, model);
@@ -926,8 +928,12 @@ mod tests {
         };
         // Nothing of its own: the session's backend (inherited) and model (said).
         assert_eq!(launch(seat(None, None)), told(None, Some("nemotron")));
-        // Its own model on the session's backend.
-        assert_eq!(launch(seat(None, Some("qwen"))), told(None, Some("qwen")));
+        // A model with no backend is refused before any launch. Its model is
+        // never asked of the session's backend, which need not serve it.
+        assert_eq!(
+            launch(seat(None, Some("qwen"))),
+            told(None, Some("nemotron"))
+        );
         // Its own backend: that backend's default model, never the session's.
         assert_eq!(
             launch(seat(Some("hosted"), None)),

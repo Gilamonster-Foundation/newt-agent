@@ -657,8 +657,8 @@ pub struct TuiConfig {
     /// Omitted ⇒ the session's own backend and model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shepherd_coder: Option<SeatModel>,
-    /// The same for the reviewer seat. Naming a different model, or a
-    /// different backend, here is how a second model reviews the first's work.
+    /// The same for the reviewer seat. Naming a backend and a model on it
+    /// here is how a second model reviews the first's work.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shepherd_reviewer: Option<SeatModel>,
     /// Coder attempts per step before the step goes back to the planner.

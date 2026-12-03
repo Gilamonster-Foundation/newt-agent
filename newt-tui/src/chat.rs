@@ -3912,7 +3912,7 @@ fn session_body(
         // #3370: run the members of an approved plan here, in place of reading
         // input. The run leaves the planner exactly one bounded turn.
         // A seat that cannot start (it names a backend the config does not
-        // define) starts no members at all. Approval checks the same thing
+        // define, or a model with no backend) starts no members at all. Approval checks the same thing
         // before offering, so this is the setting having changed since.
         let seated = pending_shepherd
             .as_ref()

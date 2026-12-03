@@ -77,15 +77,17 @@ and it means an approval that adds a reason on its line stops the step too. Neit
 network. To give a seat network, or any other clamp, put your own
 `shepherd-coder.md` or `shepherd-reviewer.md` in your personas directory.
 
-Each seat runs on the session's backend and model unless you name its own:
-`/settings shepherd-reviewer model=<id>` puts the reviewer on another model of
-the same backend, and `backend=<name>` (with or without `model=`) on another
-backend; `/settings shepherd-coder` does the same for the coder, and `reset`
+Each seat runs on the session's backend and model, both, unless you name its
+own: `/settings shepherd-reviewer backend=<name> model=<id>` puts the reviewer
+on that backend and model, and `backend=<name>` alone on that backend's own
+model; `/settings shepherd-coder` does the same for the coder, and `reset`
 returns a seat to its configured value. The durable form is
-`[tui] shepherd_reviewer = { backend = "…", model = "…" }`. A seat on its own
-backend uses that backend's model unless it names one. A backend the config
-does not define is refused when you set it, and members are not offered while a
-seat names one.
+`[tui] shepherd_reviewer = { backend = "…", model = "…" }`. A model is always
+named with its backend, the session's own included: a seat never takes one
+from the session and the other from its setting, because the session can move
+to a backend that does not serve the seat's model. A backend the config does
+not define, or a model named with no backend, is refused when you set it, and
+members are not offered while a seat names one.
 
 While a run is in progress the rich surface lists, under the prompt, `main` and
 each sub-agent that is still working, with the model it runs on once that is

@@ -82,18 +82,21 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 - Shepherd roles are role profiles, `shepherd-coder.md` and
   `shepherd-reviewer.md`, shipped inside `newt-core` and each replaceable by a
   file of the same name in the operator's personas directory, with its own
-  `model` or `backend`. Neither shipped role holds network, whatever the
+  `backend` and `model`. Neither shipped role holds network, whatever the
   session holds: a member works unattended. It is one line of each role file
   (`[caveats] net = "none"`), so a role file of your own decides otherwise.
 - **A backend and model per shepherd seat** (#3370).
   `/settings shepherd-coder` and `/settings shepherd-reviewer` take
-  `backend=<name>`, `model=<id>` or both (`reset` releases the seat), and
-  `[tui] shepherd_coder` / `shepherd_reviewer` hold the durable form. A seat
-  that names nothing runs on the session's backend and model. A seat on its
-  own backend uses that backend's model unless it names one. A backend the
-  config does not define is refused when set, and members are not offered
-  while a seat names one. Each trial already records the model every member
-  ran on, so pairings can be compared on your own work.
+  `backend=<name>`, with `model=<id>` or without (`reset` releases the seat),
+  and `[tui] shepherd_coder` / `shepherd_reviewer` hold the durable form. A
+  seat that names nothing runs on the session's backend and model, both. A
+  seat on its own backend uses that backend's model unless it names one. A
+  model is named with its backend: the session can move to a backend that
+  does not serve a seat's model, so a seat never takes one from the session
+  and the other from its setting. A backend the config does not define, or a
+  model named with no backend, is refused when set, and members are not
+  offered while a seat names one. Each trial already records the model every
+  member ran on, so pairings can be compared on your own work.
 - **A shepherd run reports itself** (#3370). Each step outcome is a committed
   line (`✓ step 2 of 3 landed on … @ sha`, `step 2 of 3: attempt 1 of 3 not
   accepted: why`, `✗ step 2 of 3 stopped: why`). The `main` row says what the
