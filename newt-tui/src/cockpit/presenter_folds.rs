@@ -408,8 +408,13 @@ impl Presenter {
     /// opt-in: a press folds or unfolds the excerpt under it and the wheel
     /// scrolls an open one. Off by default, because a terminal that reports
     /// the mouse no longer selects text or scrolls its own history with it.
+    /// While it is off, the session's opening rows name the setting, so the
+    /// click can still be found.
     pub(crate) fn capture_mouse(&mut self, on: bool) -> io::Result<()> {
         use crate::mouse::{MouseCaptureGuard, MouseSink};
+        if let Some(row) = mouse_hint(on) {
+            self.screen.insert_rows(vec![row.to_vec()])?;
+        }
         self.mouse = match on {
             true => Some(MouseCaptureGuard::enable(MouseSink::Tty(
                 self.screen.tty.try_clone()?,
@@ -492,6 +497,15 @@ impl Presenter {
             _ => Ok(()),
         }
     }
+}
+
+/// The opening row that advertises `[tui] mouse_viewport` while it is off.
+/// Nothing while it is on: the click then works, and the excerpt markers say so.
+fn mouse_hint(on: bool) -> Option<&'static [u8]> {
+    (!on).then_some(
+        b"A click opens a spill with [tui] mouse_viewport = true or NEWT_MOUSE=1 \
+(the terminal then stops selecting text)" as &[u8],
+    )
 }
 
 #[cfg(test)]
@@ -807,5 +821,13 @@ mod tests {
         assert!(!screen.fold_focused() && !screen.blur().unwrap());
         screen.fold_all().unwrap();
         assert_eq!(Vt::replay(&log, 40, 30).history(), rows);
+    }
+
+    #[test]
+    fn the_opening_rows_name_the_mouse_setting_only_while_it_is_off() {
+        let hint = String::from_utf8(super::mouse_hint(false).unwrap().to_vec()).unwrap();
+        assert!(hint.contains("[tui] mouse_viewport = true"), "{hint}");
+        assert!(hint.contains("NEWT_MOUSE=1"), "{hint}");
+        assert_eq!(super::mouse_hint(true), None);
     }
 }
