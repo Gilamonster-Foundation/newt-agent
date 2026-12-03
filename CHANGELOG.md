@@ -167,6 +167,12 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 
 ### Changed
 
+- With `[tui] mouse_viewport` on, the cockpit selects text itself (#3474).
+  A drag over the transcript on the screen highlights a selection, and the
+  release copies its plain text: through `pbcopy` in a local macOS session,
+  and through OSC 52 elsewhere and over SSH. As the pointer moves, the
+  excerpt a click would fold or unfold is highlighted. A click now acts on
+  release, so a press that becomes a drag folds nothing.
 - `[tui] mouse_viewport` stays **off** by default, and the cockpit now says
   so: when it is off, the session's opening rows name the setting, and
   `/help spill` lists it. While it is on, the cockpit reports the mouse for the

@@ -63,7 +63,7 @@ impl<W: Write> Screen<W> {
 
     /// The first `tail` index whose row is wholly on screen, and the screen
     /// row of each transcript row from there to the block.
-    fn on_screen(&self) -> (usize, Vec<u16>) {
+    pub(super) fn on_screen(&self) -> (usize, Vec<u16>) {
         let cols = usize::from(self.cols);
         let mut y = usize::from(self.top);
         let mut first = self.tail.len();
@@ -143,7 +143,7 @@ impl<W: Write> Screen<W> {
         if push > y {
             return Ok(false);
         }
-        self.moved_cursor();
+        self.moved_cursor()?;
         let mut buf = Vec::new();
         let in_place = grow == 0 && shrink == 0;
         let (from, paint) = if in_place {
@@ -370,6 +370,25 @@ impl<W: Write> Screen<W> {
         Ok(())
     }
 
+    /// Screen rows a click on row `y` would act on (#3474): every row of a
+    /// committed excerpt, or an open window's top row, whose own styling the
+    /// window keeps. Empty where nothing answers a click.
+    pub(super) fn click_target(&self, y: u16) -> Vec<u16> {
+        let frame = self
+            .frames()
+            .into_iter()
+            .find(|frame| (frame.y..frame.y + frame.height).contains(&y));
+        match frame {
+            Some(Frame {
+                kind: Kind::Open(_),
+                y,
+                ..
+            }) => vec![y],
+            Some(frame) => (frame.y..frame.y + frame.height).collect(),
+            None => Vec::new(),
+        }
+    }
+
     /// A press on screen row `y`: fold the open frame there, or unfold and
     /// focus the excerpt there.
     pub(super) fn fold_click(&mut self, y: u16, lines: Lookup<'_>) -> io::Result<()> {
@@ -416,7 +435,7 @@ impl Presenter {
             self.screen.insert_rows(vec![row.to_vec()])?;
         }
         self.mouse = match on {
-            true => Some(MouseCaptureGuard::enable(MouseSink::Tty(
+            true => Some(MouseCaptureGuard::enable_hover(MouseSink::Tty(
                 self.screen.tty.try_clone()?,
             ))),
             false => None,
@@ -480,23 +499,64 @@ impl Presenter {
         Ok(true)
     }
 
-    /// A mouse event at the prompt: a left press folds or unfolds the frame
-    /// under it, the wheel scrolls an open one.
+    /// A mouse event at the prompt: a click folds or unfolds the frame under
+    /// it, a drag selects and copies text (#3474), the wheel scrolls an open
+    /// frame. A click acts on release, so a press that becomes a drag folds
+    /// nothing.
     pub(super) fn fold_mouse(&mut self, mouse: crossterm::event::MouseEvent) -> io::Result<()> {
+        use super::pointer_on_screen::Release;
         use crossterm::event::{MouseButton, MouseEventKind};
         if self.chat_inactive {
             return Ok(());
         }
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
-                let lines = self.spill_lines();
-                self.screen.fold_click(mouse.row, &lines)
+                self.screen.pointer_down(mouse.column, mouse.row)
             }
+            MouseEventKind::Drag(MouseButton::Left) => {
+                self.screen.pointer_drag(mouse.column, mouse.row)
+            }
+            MouseEventKind::Up(MouseButton::Left) => match self.screen.pointer_up()? {
+                Release::Click(row) => {
+                    let lines = self.spill_lines();
+                    self.screen.fold_click(row, &lines)
+                }
+                Release::Copy(text) => self.copy(&text),
+                Release::Nothing => Ok(()),
+            },
             MouseEventKind::ScrollUp => self.screen.fold_wheel(mouse.row, -3),
             MouseEventKind::ScrollDown => self.screen.fold_wheel(mouse.row, 3),
             _ => Ok(()),
         }
     }
+
+    /// Put a selection on the operator's clipboard.
+    fn copy(&mut self, text: &str) -> io::Result<()> {
+        use super::pointer_on_screen::{clipboard, osc52, Clipboard};
+        let ssh =
+            std::env::var_os("SSH_TTY").is_some() || std::env::var_os("SSH_CONNECTION").is_some();
+        match clipboard(cfg!(target_os = "macos"), ssh) {
+            Clipboard::Pbcopy => pbcopy(text),
+            Clipboard::Osc52 => {
+                self.screen.tty.write_all(&osc52(text))?;
+                self.screen.tty.flush()
+            }
+        }
+    }
+}
+
+/// Hand `text` to `pbcopy`. A failure to start it is not the session's
+/// failure: the selection is lost, and the operator can select again.
+fn pbcopy(text: &str) -> io::Result<()> {
+    use std::process::{Command, Stdio};
+    let Ok(mut child) = Command::new("pbcopy").stdin(Stdio::piped()).spawn() else {
+        return Ok(());
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(text.as_bytes());
+    }
+    let _ = child.wait();
+    Ok(())
 }
 
 /// The opening row that advertises `[tui] mouse_viewport` while it is off.

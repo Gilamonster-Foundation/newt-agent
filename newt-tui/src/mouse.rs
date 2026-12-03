@@ -53,6 +53,15 @@ const DISABLE_MOUSE_CAPTURE: &[u8] = b"\x1b[?1006l\x1b[?1000l";
 const ENABLE_DRAG_CAPTURE: &[u8] = b"\x1b[?1000h\x1b[?1002h\x1b[?1006h";
 #[cfg(feature = "rich-tui")]
 const DISABLE_DRAG_CAPTURE: &[u8] = b"\x1b[?1006l\x1b[?1002l\x1b[?1000l";
+/// Any-motion capture for the cockpit's session (#3474): `?1003h` reports the
+/// pointer as it moves, so what a click will act on can be highlighted, and a
+/// drag selects. The cockpit reads through crossterm's parser, so the motion
+/// reports cannot coalesce with a Ctrl-C the way they could in the raw-byte
+/// turn watcher this module's button-only capture was narrowed for.
+#[cfg(all(feature = "rich-tui", feature = "live-spill"))]
+const ENABLE_HOVER_CAPTURE: &[u8] = b"\x1b[?1000h\x1b[?1003h\x1b[?1006h";
+#[cfg(all(feature = "rich-tui", feature = "live-spill"))]
+const DISABLE_HOVER_CAPTURE: &[u8] = b"\x1b[?1006l\x1b[?1003l\x1b[?1000l";
 
 /// Tracks whether a `MouseCaptureGuard` is currently alive (capture physically
 /// on). Set ONLY by [`MouseCaptureGuard::enable`] and cleared ONLY by its
@@ -102,16 +111,27 @@ impl MouseSink {
 /// on normal return, `?`, and panic-unwind alike.
 pub(crate) struct MouseCaptureGuard {
     sink: MouseSink,
+    /// What turned capture on, so [`Self::reassert`] turns on the same modes.
+    #[cfg_attr(
+        not(all(unix, feature = "rich-tui", feature = "live-spill")),
+        allow(dead_code)
+    )]
+    enable: &'static [u8],
     release: &'static [u8],
 }
 
 impl MouseCaptureGuard {
     pub(crate) fn enable(sink: MouseSink) -> Self {
-        sink.emit(ENABLE_MOUSE_CAPTURE);
+        Self::with_modes(sink, ENABLE_MOUSE_CAPTURE, DISABLE_MOUSE_CAPTURE)
+    }
+
+    fn with_modes(sink: MouseSink, enable: &'static [u8], release: &'static [u8]) -> Self {
+        sink.emit(enable);
         CAPTURE_ACTIVE.store(true, Ordering::SeqCst);
         Self {
             sink,
-            release: DISABLE_MOUSE_CAPTURE,
+            enable,
+            release,
         }
     }
 
@@ -119,24 +139,27 @@ impl MouseCaptureGuard {
     /// can be dragged. Released by the same `Drop`, with the matching bytes.
     #[cfg(feature = "rich-tui")]
     pub(crate) fn enable_drag(sink: MouseSink) -> Self {
-        sink.emit(ENABLE_DRAG_CAPTURE);
-        CAPTURE_ACTIVE.store(true, Ordering::SeqCst);
-        Self {
-            sink,
-            release: DISABLE_DRAG_CAPTURE,
-        }
+        Self::with_modes(sink, ENABLE_DRAG_CAPTURE, DISABLE_DRAG_CAPTURE)
+    }
+
+    /// Any-motion capture for the cockpit's session: hover and drag-select.
+    /// Released by the same `Drop`, with the matching bytes.
+    #[cfg(all(feature = "rich-tui", feature = "live-spill"))]
+    pub(crate) fn enable_hover(sink: MouseSink) -> Self {
+        Self::with_modes(sink, ENABLE_HOVER_CAPTURE, DISABLE_HOVER_CAPTURE)
+    }
+
+    /// Turn reporting back on after another surface turned it off: a panel's
+    /// own guard, or a child program leaving. The same modes this guard
+    /// enabled. Idempotent.
+    #[cfg(all(unix, feature = "rich-tui", feature = "live-spill"))]
+    pub(crate) fn reassert(&self) {
+        self.sink.emit(self.enable);
     }
 
     /// Turn-scoped stdout guard when `on` is true; `None` leaves the terminal
     /// untouched (the keyboard tier / opted-out / non-mouse path). Nothing is
     /// emitted when `on` is false, so the non-mouse path is byte-identical.
-    /// Turn reporting back on after another surface turned it off: a panel's
-    /// own guard, or a child program leaving. Idempotent.
-    #[cfg(all(unix, feature = "rich-tui", feature = "live-spill"))]
-    pub(crate) fn reassert(&self) {
-        self.sink.emit(ENABLE_MOUSE_CAPTURE);
-    }
-
     pub(crate) fn maybe(on: bool) -> Option<Self> {
         on.then(|| Self::enable(MouseSink::Stdout))
     }
@@ -187,6 +210,22 @@ mod tests {
     fn shared() -> (MouseSink, Arc<Mutex<Vec<u8>>>) {
         let buf = Arc::new(Mutex::new(Vec::new()));
         (MouseSink::Shared(buf.clone()), buf)
+    }
+
+    /// #3474: the cockpit's session guard reports motion, re-asserts the same
+    /// modes after a panel turned them off, and releases all of them.
+    #[cfg(all(unix, feature = "rich-tui", feature = "live-spill"))]
+    #[serial_test::serial(mouse_capture_active)]
+    #[test]
+    fn hover_guard_reasserts_and_releases_its_own_modes() {
+        let (sink, buf) = shared();
+        let take = || String::from_utf8(std::mem::take(&mut *buf.lock().unwrap())).unwrap();
+        let guard = MouseCaptureGuard::enable_hover(sink);
+        assert_eq!(take(), "\u{1b}[?1000h\u{1b}[?1003h\u{1b}[?1006h");
+        guard.reassert();
+        assert_eq!(take(), "\u{1b}[?1000h\u{1b}[?1003h\u{1b}[?1006h");
+        drop(guard);
+        assert_eq!(take(), "\u{1b}[?1006l\u{1b}[?1003l\u{1b}[?1000l");
     }
 
     #[serial_test::serial(mouse_capture_active)]

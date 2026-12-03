@@ -342,6 +342,9 @@ struct Screen<W: Write = File> {
     /// Spill excerpts unfolded on the screen; see `presenter_folds.rs`.
     #[cfg(feature = "live-spill")]
     open: Vec<folds_on_screen::OpenFold>,
+    /// Hover and selection highlights; see `presenter_pointer.rs`.
+    #[cfg(feature = "live-spill")]
+    pointer: pointer_on_screen::Pointer,
 }
 
 /// Transcript rows kept for [`reveal_bytes`]: more than any screen is tall.
@@ -463,13 +466,26 @@ impl<W: Write> Screen<W> {
     /// the block or redraws it at once, so its painted rows are gone too: a resize before the
     /// next draw has no block of its own to lift, and lifting by the old one erased transcript
     /// rows (#3041).
-    fn moved_cursor(&mut self) {
+    ///
+    /// Anything about to change the screen says so here first, so this is also where a hover
+    /// or selection highlight is put back (#3474), while its rows are still where it was
+    /// painted: scrollback must never receive a highlighted row.
+    fn moved_cursor(&mut self) -> io::Result<()> {
+        #[cfg(feature = "live-spill")]
+        self.unpaint_pointer()?;
+        self.forget_caret();
+        Ok(())
+    }
+
+    /// The caret half of [`Self::moved_cursor`], for a draw that may leave every row where it
+    /// is: a highlight on those rows stays.
+    fn forget_caret(&mut self) {
         self.caret_frame = None;
         self.painted_widths.clear();
     }
 
     fn rebuild_term(&mut self) -> io::Result<()> {
-        self.moved_cursor();
+        self.moved_cursor()?;
         // Fixed viewports can resize their existing backend, including an
         // in-memory writer. resize also clears the new viewport and buffers.
         self.term.resize(self.viewport_rect())
@@ -481,7 +497,7 @@ impl<W: Write> Screen<W> {
     fn reserve_modal_rows(&mut self, requested: u16) -> io::Result<ModalReservation> {
         #[cfg(feature = "live-spill")]
         self.make_room(requested.min(self.rows))?;
-        self.moved_cursor();
+        self.moved_cursor()?;
         let plan = plan_modal_reservation(self.top, self.rows, requested);
         self.tty.hold()?;
         let buf = modal_reserve_bytes(self.top, self.rows, &plan)?;
@@ -503,7 +519,7 @@ impl<W: Write> Screen<W> {
     /// transcript so the rows the panel scrolled the transcript out of are reclaimed rather
     /// than left blank in scrollback (#3012). The only way to release a reservation.
     fn release_modal(&mut self, reservation: &ModalReservation) -> io::Result<()> {
-        self.moved_cursor();
+        self.moved_cursor()?;
         if reservation.chat_visible {
             return Ok(());
         }
@@ -544,7 +560,7 @@ impl<W: Write> Screen<W> {
     /// re-seats the block viewport at its new top. All arithmetic, no queries —
     /// see the module docs.
     fn insert_rows(&mut self, rows: Vec<Row>) -> io::Result<()> {
-        self.moved_cursor();
+        self.moved_cursor()?;
         let cols = self.cols as usize;
         let phys: Vec<Row> = rows.iter().flat_map(|r| wrap_row(r, cols)).collect();
         if phys.is_empty() || phys.len() > u16::MAX as usize {
@@ -587,7 +603,7 @@ impl<W: Write> Screen<W> {
     /// Scrolls the transcript up if the taller block would not fit below it, and
     /// slides it back down when a block on the bottom row gets shorter.
     fn relayout(&mut self, editor_rows: u16, status_rows: u16) -> io::Result<()> {
-        self.moved_cursor();
+        self.forget_caret();
         let new_h = (editor_rows + status_rows).clamp(1, self.rows.max(1));
         if new_h == self.block_h && status_rows == self.status_rows {
             // The status is back on its row, or nothing changed.
@@ -608,6 +624,8 @@ impl<W: Write> Screen<W> {
             self.status_lingers = true;
             return Ok(());
         }
+        // From here the rows move.
+        self.moved_cursor()?;
         self.status_lingers = false;
         #[cfg(feature = "live-spill")]
         self.make_room(new_h.saturating_sub(self.block_h))?;
@@ -651,6 +669,10 @@ impl<W: Write> Screen<W> {
         status_rows: u16,
         measured_top: Option<u16>,
     ) -> io::Result<()> {
+        // The terminal has reflowed every row already: a highlight cannot be put back where
+        // it was painted, and repainting by the old geometry would scribble on the new one.
+        #[cfg(feature = "live-spill")]
+        self.forget_pointer();
         // Narrowing reflows any old block row wider than the new terminal onto extra rows.
         let growth = |widths: &[usize]| {
             if cols.max(1) < self.cols {
@@ -750,7 +772,7 @@ impl<W: Write> Screen<W> {
     fn shutdown(&mut self, trailing: &[u8]) -> io::Result<()> {
         #[cfg(feature = "live-spill")]
         self.fold_all()?;
-        self.moved_cursor();
+        self.moved_cursor()?;
         let mut buf = Vec::new();
         queue!(buf, MoveTo(0, self.top), Clear(ClearType::FromCursorDown))?;
         if !trailing.is_empty() {
@@ -1332,6 +1354,8 @@ impl Presenter {
             tail_base: 0,
             #[cfg(feature = "live-spill")]
             open: Vec::new(),
+            #[cfg(feature = "live-spill")]
+            pointer: Default::default(),
         };
         screen.term.clear()?;
         let ephemeral: Arc<dyn newt_core::tty::Ephemeral> = Arc::new(NoOpEphemeral);
@@ -1876,6 +1900,17 @@ impl Presenter {
     }
 
     fn on_event(&mut self, evt: Event) -> io::Result<()> {
+        // #3474: the pointer reports every move. One that changes no highlight costs no
+        // redraw; one that paints a highlight does, to put the caret back.
+        #[cfg(feature = "live-spill")]
+        if let Event::Mouse(mouse) = &evt {
+            if mouse.kind == crossterm::event::MouseEventKind::Moved {
+                if !self.chat_inactive && self.screen.pointer_moved(mouse.row)? {
+                    self.dirty = true;
+                }
+                return Ok(());
+            }
+        }
         self.dirty = true;
         match evt {
             #[cfg(feature = "live-spill")]
@@ -2639,6 +2674,8 @@ mod tests {
             tail_base: 0,
             #[cfg(feature = "live-spill")]
             open: Vec::new(),
+            #[cfg(feature = "live-spill")]
+            pointer: Default::default(),
         }
     }
 
@@ -3851,6 +3888,10 @@ pub(crate) use terminal_acceptance::{
 #[cfg(feature = "live-spill")]
 #[path = "presenter_folds.rs"]
 mod folds_on_screen;
+
+#[cfg(feature = "live-spill")]
+#[path = "presenter_pointer.rs"]
+mod pointer_on_screen;
 
 #[cfg(test)]
 #[path = "presenter_migration_acceptance.rs"]
