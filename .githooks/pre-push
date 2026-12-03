@@ -402,18 +402,16 @@ NET_LEAK_RE='(\b10\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\b|\b192\.168\.[0-9]{1,3}\
 # These source constants reveal no home topology; this grants no network access.
 NET_LEAK_ALLOW='10\.0\.0\.1|192\.168\.0\.1|169\.254\.169\.254|100\.64\.0\.0/10'
 _leaks=""
-_changed=""
+push_range() {
+    case "$2" in
+        *[!0]*) printf '%s..%s\n' "$2" "$1" ;;      # update
+        *)      printf 'origin/main...%s\n' "$1" ;; # new branch
+    esac
+}
 while read -r _lref _lsha _rref _rsha; do
     [ -z "$_lsha" ] && continue
     case "$_lsha" in *[!0]*) ;; *) continue ;; esac   # all-zero local = branch delete
-    case "$_rsha" in
-        *[!0]*) _range="$_rsha..$_lsha" ;;            # update: only the new commits
-        *)      _range="origin/main...$_lsha" ;;      # new branch: changes since it forked main
-    esac
-    # Keep the complete update for gate selection, including upstream changes
-    # brought in by a rebase (see the documentation-only gate below).
-    _changed="$_changed
-$(git diff --name-only "$_range" 2>/dev/null || true)"
+    _range=$(push_range "$_lsha" "$_rsha")
     _leak_range="$_range"
     # A rebased branch reintroduces upstream lines in old-head..new-head even
     # though they are already public on main. Scan the feature additions only
@@ -478,8 +476,12 @@ if [ -n "$_leaks" ]; then
 fi
 # ──────────────────────────────────────────────────────────────────────────────
 
-# Ensure ~/.cargo/bin is on PATH so cargo sub-commands are found even when
-# the hook is invoked from an editor or GUI that doesn't source ~/.zshrc.
+check_snapshot() (
+# Keep each tip's full changed scope, including upstream changes from a rebase.
+_changed=$(while read -r _lref _lsha _rref _rsha; do
+    git diff --name-only "$(push_range "$_lsha" "$_rsha")" || exit 1
+done <<< "$REFS")
+# Ensure ~/.cargo/bin is on PATH when pushing from an editor or GUI.
 export PATH="$HOME/.cargo/bin:$PATH"
 
 # sccache: the S3 endpoint lives in ~/.config/sccache/config, and the SCCACHE_*
@@ -693,3 +695,37 @@ else
 fi
 
 echo "[pre-push] OK"
+)
+
+# A staged or unstaged repair is invisible to the remote. Run file readers,
+# cargo metadata and gates in a private checkout of each distinct pushed tip.
+# The clone borrows objects read-only and needs no write to the source .git.
+source_repo=$PWD
+# Keep the source checkout's build cache across pushes. The manifests and
+# sources passed to Cargo still come from the private checkout.
+case "${CARGO_TARGET_DIR:-target}" in
+    /*) ;;
+    *) export CARGO_TARGET_DIR="$source_repo/${CARGO_TARGET_DIR:-target}" ;;
+esac
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/newt-pre-push.XXXXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
+trap 'exit 1' HUP INT TERM
+upstream=$(git rev-parse --verify refs/remotes/origin/main 2>/dev/null || true)
+while read -r tip; do
+    [ -n "$tip" ] || continue
+    snapshot="$scratch/$tip"
+    git clone -q --local --shared --no-checkout --template= -- "$source_repo" "$snapshot"
+    # clone's origin/main names the source's local main. The range used by the
+    # hook is relative to its remote-tracking main, which can be different.
+    if [ -n "$upstream" ]; then
+        git -C "$snapshot" update-ref refs/remotes/origin/main "$upstream"
+    else
+        git -C "$snapshot" update-ref -d refs/remotes/origin/main
+    fi
+    git -C "$snapshot" -c core.hooksPath=/dev/null checkout -q --detach "$tip"
+    (
+        cd "$snapshot"
+        REFS=$(awk -v tip="$tip" '$2 == tip {print}' <<< "$REFS")
+        check_snapshot
+    )
+done < <(awk 'NF == 4 && $1 !~ /^refs\/tags\// && $2 !~ /^0+$/ && !seen[$2]++ {print $2}' <<< "$REFS")
