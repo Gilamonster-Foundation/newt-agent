@@ -35,6 +35,13 @@ async fn a_step_that_names_its_move_lands_without_a_coder() {
     let state = host.state.lock().unwrap();
     assert_eq!(state.calls[0], "move a,B");
     assert_eq!(state.landed, [tree_of(MOVED)]);
+    // A one-commit squash can inherit this subject. In #3461 it inherited
+    // the clipped MOVE instruction even though the PR title described the move.
+    let (subject, body) = state.messages[0]
+        .split_once("\n\n")
+        .unwrap_or((&state.messages[0], ""));
+    assert_eq!(subject, "Extract probe/part.rs");
+    assert!(body.contains("Split the probe. MOVE src/probe.rs => part: a, B"));
     let trial = &runner.trials().0[0].node.payload;
     assert_eq!(trial.members[0].role, "harness");
     assert!(trial.checks[0].passed());

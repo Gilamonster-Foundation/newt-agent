@@ -84,6 +84,7 @@ struct FakeState {
     calls: Vec<String>,
     /// The tree each landing was handed.
     landed: Vec<String>,
+    messages: Vec<String>,
 }
 
 /// The fake's tree id: a function of the staged content and nothing else.
@@ -326,13 +327,14 @@ impl MemberHost for FakeHost {
         &self,
         workspace: &str,
         tree: &str,
-        _subject: &str,
+        subject: &str,
         _models: &[String],
     ) -> Result<(String, String), String> {
         {
             let mut state = self.state.lock().unwrap();
             state.calls.push("land".to_string());
             state.landed.push(tree.to_string());
+            state.messages.push(subject.to_string());
         }
         let n = workspace
             .trim_start_matches("wt")
@@ -2432,15 +2434,23 @@ async fn a_reviewers_row_ends_with_its_verdict() {
 /// the body, so nothing is lost. A task that already fits is not repeated.
 #[test]
 fn a_long_task_lands_under_a_bounded_subject_with_the_task_as_body() {
-    assert_eq!(landing_text("Add the flag"), "Add the flag");
+    assert_eq!(landing_text("Add the flag", None, &[]), "Add the flag");
     let long = format!("Move {} into its own file", "x".repeat(200));
-    let text = landing_text(&long);
+    let text = landing_text(&long, None, &[]);
     let (subject, body) = text.split_once("\n\n").expect("subject, blank line, body");
     assert_eq!(subject.chars().count(), SUBJECT_CAP);
     assert!(subject.ends_with('…'));
     assert_eq!(body, long);
-    let two = landing_text("Short subject\nand a second line");
+    let two = landing_text("Short subject\nand a second line", None, &[]);
     assert_eq!(two, "Short subject\n\nShort subject\nand a second line");
+    // A coder may replace a previously moved file. The title then describes
+    // the accepted diff, never the obsolete destination or a clipped plan.
+    assert_eq!(
+        landing_text(&long, Some("src/gone.rs"), &["src/parser.rs".into()])
+            .lines()
+            .next(),
+        Some("Update parser.rs")
+    );
 }
 
 /// A seat's setting is two optional axes. The forms an operator types parse

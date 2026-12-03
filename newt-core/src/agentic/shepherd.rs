@@ -873,6 +873,13 @@ pub trait MemberHost: Send + Sync {
     ) -> Result<(String, String), String>;
     /// Merge landed branches onto `base_ref`. Returns `(branch, commit)`.
     fn consolidate(&self, base_ref: &str, branches: &[String]) -> Result<(String, String), String>;
+    /// Keep the check results for this landing across stopped and resumed runs.
+    fn remember_landing(&self, _landed: &Landed, _trial: &Trial) {}
+
+    /// A PR body derived from commits reachable on the completed branch.
+    fn publication(&self, _branch: &str) -> Option<crate::worktree_adoption::ShepherdDraft> {
+        None
+    }
     /// The session's one worktree for what a run landed: at `rev`, with
     /// `branch` checked out when given and detached otherwise. It replaces
     /// the one an earlier run made, so a session holds at most one. Returns
@@ -1408,7 +1415,7 @@ impl ShepherdRunner {
         let context = self.context(step.id);
         // A move the step spells out is made by the harness, once, in place
         // of the first coder. What it leaves is judged like any attempt.
-        let mut moved = false;
+        let mut moved_to = None;
         let mut carry: Option<String> = None;
         // Every tree this round judged and sent back, with why, and the most
         // recent of those reasons: the objection that still stands.
@@ -1446,16 +1453,16 @@ impl ShepherdRunner {
             };
             let brief = format!(
                 "{context}{}",
-                coder_brief(step, &commands, carry.as_deref(), moved)
+                coder_brief(step, &commands, carry.as_deref(), moved_to.is_some())
             );
             let (role, (coder, stopped)) = match made {
                 Some((mv, made)) => {
-                    moved = true;
                     self.roster.announce(format!(
                         "{}: the harness moved {} into `{made}`",
                         self.roster.place(step.id),
                         mv.items.join(", ")
                     ));
+                    moved_to = Some(made);
                     ("harness", (MemberEnd::default(), false))
                 }
                 None => (
@@ -1523,8 +1530,13 @@ impl ShepherdRunner {
                     .filter(|m| m.role == "coder")
                     .map(|m| m.model.clone())
                     .collect();
-                match host.land(&workspace, &change.tree, &landing_text(step.task), &models) {
-                    Ok((branch, commit)) => trial.landed = Some(Landed { branch, commit }),
+                let message = landing_text(step.task, moved_to.as_deref(), &trial.files);
+                match host.land(&workspace, &change.tree, &message, &models) {
+                    Ok((branch, commit)) => {
+                        let landed = Landed { branch, commit };
+                        host.remember_landing(&landed, &trial);
+                        trial.landed = Some(landed);
+                    }
                     Err(error) => {
                         trial.verdict = Verdict::new(
                             VerdictKind::Blocked,
@@ -2212,8 +2224,36 @@ fn subject_of(task: &str) -> String {
 
 /// What an accepted step is committed under: its subject, then the whole task
 /// as the body whenever the subject does not already say all of it.
-fn landing_text(task: &str) -> String {
-    let (subject, task) = (subject_of(task), task.trim());
+fn landing_text(task: &str, moved_to: Option<&str>, files: &[String]) -> String {
+    let task = task.trim();
+    let subject = moved_to
+        .map(|path| path.replace(std::path::MAIN_SEPARATOR, "/"))
+        .filter(|path| files.contains(path))
+        .and_then(|path| {
+            let mut components = path.rsplit('/');
+            let file = components.next()?;
+            let module = components
+                .next()
+                .map_or_else(|| file.to_string(), |dir| format!("{dir}/{file}"));
+            Some(format!("Extract {module}"))
+        })
+        .filter(|subject| {
+            subject.chars().count() <= SUBJECT_CAP && !subject.chars().any(char::is_control)
+        })
+        .unwrap_or_else(|| {
+            let subject = subject_of(task);
+            if !subject.ends_with('…') || files.is_empty() {
+                return subject;
+            }
+            if let [path] = files {
+                let name = path.rsplit('/').next().unwrap_or(path);
+                let title = format!("Update {name}");
+                if title.chars().count() <= SUBJECT_CAP && !title.chars().any(char::is_control) {
+                    return title;
+                }
+            }
+            format!("Update {} changed file(s)", files.len())
+        });
     if subject == task {
         subject
     } else {
