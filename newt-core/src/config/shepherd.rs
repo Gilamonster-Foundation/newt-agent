@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::Config;
+use super::{BackendOverride, Config};
 
 /// The session override `/settings shepherd` writes.
 pub const SHEPHERD_ENV: &str = "NEWT_SHEPHERD";
@@ -271,14 +271,18 @@ impl SeatModel {
         }
     }
 
-    /// What the seat runs on, given what the session runs on: its own
+    /// What the seat runs on, given the route the session runs on: its own
     /// backend, with that backend's own default model unless it names one,
-    /// or else the session's backend and model, both. Neither side's model is
-    /// ever carried to the other's backend.
+    /// or else the session's route, whole. Neither side's model is ever
+    /// carried to the other's backend.
     #[must_use]
-    pub fn over(&self, session: &Self) -> Self {
+    pub fn over(&self, session: &BackendOverride) -> BackendOverride {
         if self.backend.is_some() {
-            self.clone()
+            BackendOverride {
+                name: self.backend.clone(),
+                model: self.model.clone(),
+                ..BackendOverride::default()
+            }
         } else {
             session.clone()
         }

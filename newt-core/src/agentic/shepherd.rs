@@ -821,6 +821,10 @@ pub trait MemberHost: Send + Sync {
     fn open(&self, base_ref: &str) -> Result<String, String>;
     /// Run one member to its end, reporting through `member`.
     async fn run(&self, seat: Seat<'_>, member: &mut Member) -> MemberEnd;
+    /// From now on, a seat that names no backend runs on `session`: the
+    /// backend and model the session runs, said whole. A host that starts no
+    /// member processes has nothing to tell them and ignores it.
+    fn follow(&self, _session: crate::config::BackendOverride) {}
     /// The acceptance command for a step that names none.
     fn default_check(&self) -> Option<String>;
     /// The commands that bring a workspace to the form it is committed in:

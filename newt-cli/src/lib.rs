@@ -602,6 +602,27 @@ impl BackendArgs {
             card: self.card.clone(),
         }
     }
+
+    /// The flags that tell a member process `route`: the inverse of
+    /// [`to_override`](Self::to_override) over what a member's route holds
+    /// (a backend name, endpoint, model, wire kind, API and key source). A
+    /// key is said as the name of its variable or the path of its file, never
+    /// as itself: the route has no field that could hold one.
+    pub(crate) fn route_argv(route: &newt_core::config::BackendOverride) -> Vec<String> {
+        [
+            ("--backend-name", route.name.clone()),
+            ("--backend-endpoint", route.endpoint.clone()),
+            ("--backend-model", route.model.clone()),
+            ("--backend-kind", route.kind.map(|kind| kind.label().into())),
+            ("--backend-api", route.api.map(|api| api.label().into())),
+            ("--backend-api-key-env", route.api_key_env.clone()),
+            ("--backend-api-key-file", route.api_key_file.clone()),
+        ]
+        .into_iter()
+        .filter_map(|(flag, value)| Some([flag.to_string(), value?]))
+        .flatten()
+        .collect()
+    }
 }
 
 /// Which posture axes the `--backend-*` flag group owns for THIS invocation.
@@ -878,7 +899,10 @@ pub enum Command {
         /// Give each leaf of a plan FILE to a coder and a reviewer member
         /// (shepherd mode, #3370) in place of a crew. Each member is a fresh
         /// `newt headless` process in the leaf's own worktree; one line is
-        /// printed when a member starts and one when it ends.
+        /// printed when a member starts and one when it ends. A seat that
+        /// names no backend runs the backend this command selects, on an
+        /// exported NEWT_DGX_MODEL or that backend's own model; one a member
+        /// cannot run stops the command before any member starts.
         #[arg(long, default_value_t = false, conflicts_with_all = ["goal", "locked_verify"])]
         shepherd: bool,
     },
@@ -1447,7 +1471,10 @@ pub async fn dispatch(mut cli: Cli) -> anyhow::Result<()> {
             let has_destination = over.endpoint.is_some() || over.model_path.is_some();
             let named = over.name.as_deref().is_some_and(|n| !n.is_empty());
             newt_core::runtime::record_cli_preference_axes(backend_flag_axes(&over));
-            let provider = over.name.clone().unwrap_or_else(|| "cli".to_string());
+            let provider = over
+                .name
+                .clone()
+                .unwrap_or_else(|| newt_core::config::BackendOverride::DEFAULT_NAME.to_string());
             newt_core::config::set_cli_backend_override(over);
             if named || has_destination {
                 // SAFETY: single-threaded before the TUI starts any async work.
@@ -2583,6 +2610,50 @@ mod tests {
         assert_eq!(cfg.backends.len(), 1);
         assert_eq!(cfg.backends[0].name, "cli");
         assert_eq!(cfg.backends[0].endpoint, "http://router:8080");
+    }
+
+    /// #3370: a shepherd member is told its route as flags this binary
+    /// parses, and its parser reads back exactly that route: every label
+    /// round-trips, and a key travels only as its variable's name or its
+    /// file's path.
+    #[test]
+    fn a_route_said_as_flags_parses_back_to_itself() {
+        use newt_core::config::{BackendKind, BackendOverride, OpenAiApi};
+        let session = BackendOverride {
+            endpoint: Some("http://router:8080".into()),
+            model: Some("adopted".into()),
+            kind: Some(BackendKind::Ollama),
+            api: Some(OpenAiApi::ChatCompletions),
+            ..BackendOverride::default()
+        };
+        for route in [
+            BackendOverride::default(),
+            BackendOverride {
+                name: Some("hosted".into()),
+                model: Some("big".into()),
+                ..BackendOverride::default()
+            },
+            session.clone(),
+            BackendOverride {
+                name: Some("hosted".into()),
+                model: Some("org/big:v2".into()),
+                kind: Some(BackendKind::Openai),
+                api: Some(OpenAiApi::Responses),
+                api_key_env: Some("HOSTED_KEY".into()),
+                api_key_file: Some("/vault/token".into()),
+                ..session.clone()
+            },
+            BackendOverride {
+                kind: Some(BackendKind::Anthropic),
+                ..session
+            },
+        ] {
+            let argv = BackendArgs::route_argv(&route);
+            let cli = Cli::try_parse_from(std::iter::once("newt".to_string()).chain(argv.clone()))
+                .unwrap();
+            assert_eq!(cli.backend.to_override(), route, "{argv:?}");
+        }
+        assert!(BackendArgs::route_argv(&BackendOverride::default()).is_empty());
     }
 
     #[test]

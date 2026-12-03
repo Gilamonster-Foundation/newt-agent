@@ -5078,7 +5078,7 @@ pub(crate) fn resolve_backend_choice(
     //     explicit OPENAI_BASE_URL is a deliberate redirect and always wins.
     {
         let base = std::env::var("OPENAI_BASE_URL").ok();
-        let key = std::env::var("OPENAI_API_KEY").ok();
+        let key = std::env::var(codex_env::KEY_ENV).ok();
         let model = std::env::var("OPENAI_MODEL").ok();
         if let Some(choice) = codex_env_backend(
             base.as_deref(),
@@ -5089,7 +5089,7 @@ pub(crate) fn resolve_backend_choice(
         ) {
             let detected = [
                 base.as_ref().map(|_| "OPENAI_BASE_URL"),
-                key.as_ref().map(|_| "OPENAI_API_KEY"),
+                key.as_ref().map(|_| codex_env::KEY_ENV),
                 model.as_ref().map(|_| "OPENAI_MODEL"),
             ]
             .into_iter()

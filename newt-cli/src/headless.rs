@@ -1333,7 +1333,7 @@ fn resolve_profile(path: &std::path::Path) -> Result<newt_core::ResolvedConfig> 
 /// fallback the operator did not select: an unknown name, a
 /// destination-less backend, and a provider (which `headless` cannot drive)
 /// are each their own actionable error, not a cue to pick something else.
-fn pick_backend(
+pub(crate) fn pick_backend(
     resolved: &newt_core::ResolvedConfig,
 ) -> anyhow::Result<newt_core::ResolvedBackend<'_>> {
     use newt_core::config::{SelectedBackend, SelectionOutcome};

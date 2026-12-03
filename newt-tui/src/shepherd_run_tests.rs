@@ -1125,3 +1125,98 @@ async fn no_change_steps_finish_with_honest_counts_and_a_main_session_turn() {
         }
     }
 }
+
+/// A seat that names no backend starts on what the session runs, said
+/// whole, however the session chose it. A route a member could not run is
+/// refused, never replaced, and a key travels only as where it is read from.
+#[test]
+fn a_seat_that_names_no_backend_starts_on_the_route_the_session_runs() {
+    use newt_core::config::BackendConfig;
+    use newt_core::{BackendKind, OpenAiApi};
+    let follows = Roles::bundled();
+    let cfg = newt_core::Config {
+        backends: vec![BackendConfig {
+            name: "dgx".into(),
+            endpoint: "http://router:8080".into(),
+            model: Some("declared".into()),
+            api_key_file: Some("/vault/token".into()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let choice = |name: &str, url: &str, model: Option<&str>| {
+        crate::BackendChoice::synthesized(
+            name,
+            url.into(),
+            BackendKind::Openai,
+            model.map(str::to_string),
+        )
+    };
+    // A configured backend: the model the session drives, its live wire,
+    // and the key file it declares.
+    let mut configured = choice("dgx", "http://router:8080", Some("adopted"));
+    configured.api = OpenAiApi::Responses;
+    assert_eq!(
+        session_route(&follows, &cfg, &configured),
+        Ok(BackendOverride {
+            name: Some("dgx".into()),
+            endpoint: Some("http://router:8080".into()),
+            model: Some("adopted".into()),
+            kind: Some(BackendKind::Openai),
+            api: Some(OpenAiApi::Responses),
+            api_key_file: Some("/vault/token".into()),
+            ..BackendOverride::default()
+        })
+    );
+    // A fallback the session made up (the legacy variables, `[dgx]`,
+    // localhost) has no name and no key; the member calls it `cli`.
+    let fallback = choice("", "http://localhost:11434", Some("small"));
+    let route = session_route(&follows, &cfg, &fallback).unwrap();
+    assert_eq!(
+        (route.name, route.api_key_env, route.api_key_file),
+        (None, None, None)
+    );
+    // The Codex environment: its key by the variable it is read from.
+    let codex = crate::codex_env::codex_env_backend(
+        Some("http://compat:8000/v1"),
+        Some("the-key-itself"),
+        Some("gpt"),
+        None,
+        true,
+    )
+    .unwrap();
+    let route = session_route(&follows, &cfg, &codex).unwrap();
+    assert_eq!(route.name.as_deref(), Some("openai-env"));
+    assert_eq!(route.api_key_env.as_deref(), Some("OPENAI_API_KEY"));
+    assert!(!format!("{route:?}").contains("the-key-itself"));
+    // The server picks the session's model: refused, saying how to name one.
+    let picks = choice("dgx", "http://router:8080", None);
+    let refused = session_route(&follows, &cfg, &picks).unwrap_err();
+    assert!(
+        refused.contains("/model") && refused.contains("/settings shepherd-"),
+        "{refused}"
+    );
+    // Both seats on their own backends: nothing follows, nothing is refused.
+    let mut own = Roles::bundled();
+    own.coder.backend = Some("dgx".into());
+    own.reviewer.backend = Some("dgx".into());
+    assert_eq!(
+        session_route(&own, &cfg, &picks),
+        Ok(BackendOverride::default())
+    );
+    // A name this config gives another endpoint is refused: the member would
+    // take that backend's key there.
+    let elsewhere = choice("dgx", "http://other:9000", Some("m"));
+    let refused = session_route(&follows, &cfg, &elsewhere).unwrap_err();
+    assert!(refused.contains("`dgx`"), "{refused}");
+    let defines_cli = newt_core::Config {
+        backends: vec![BackendConfig {
+            name: "cli".into(),
+            endpoint: "http://other:9000".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let refused = session_route(&follows, &defines_cli, &fallback).unwrap_err();
+    assert!(refused.contains("`cli`"), "{refused}");
+}

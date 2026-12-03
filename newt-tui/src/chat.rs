@@ -3912,14 +3912,16 @@ fn session_body(
         // #3370: run the members of an approved plan here, in place of reading
         // input. The run leaves the planner exactly one bounded turn.
         // A seat that cannot start (it names a backend the config does not
-        // define, or a model with no backend) starts no members at all. Approval checks the same thing
-        // before offering, so this is the setting having changed since.
+        // define, or a model with no backend), or a session route a member
+        // could not run, starts no members at all. Approval checks the same
+        // things before offering, so this is the setting or the session
+        // having changed since.
         let seated = pending_shepherd
             .as_ref()
-            .map(|_| newt_core::agentic::shepherd::Roles::seated(&cfg));
+            .map(|_| crate::shepherd_run::seated_on(&cfg, &choice));
         if let Some(Err(problem)) = &seated {
             print_newt(
-                &format!("{problem} — the plan was not handed to members; fix the setting and approve the plan again."),
+                &format!("{problem} — the plan was not handed to members; fix it and approve the plan again."),
                 color,
                 verbose,
             );
@@ -3930,9 +3932,11 @@ fn session_body(
                     .set_stopped_run(Some(crate::shepherd_run::Stopped { tip: Some(tip) }));
             }
         }
-        if let (Some(start), Some(host), Some(Ok((roles, problems)))) =
+        if let (Some(start), Some(host), Some(Ok((roles, problems, route)))) =
             (pending_shepherd.take(), shepherd_host.as_ref(), seated)
         {
+            // A seat that names no backend starts on what the session runs now.
+            host.follow(route);
             let run_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             // The surface treats the run as a turn: Esc and Ctrl-C trip
             // `run_cancel`, which the run relays to every member as a stop.
@@ -10568,15 +10572,14 @@ fn session_body(
                                                 newt_core::config::AtApproval::Implement;
                                         }
                                         // Members are offered only when both
-                                        // seats can start. The operator is
-                                        // told why they are not, before the
+                                        // seats can start, on the session's
+                                        // route where a seat follows it. The
+                                        // operator is told why they are not, before the
                                         // question, and the plain approval
                                         // stays available.
                                         let member_roles = (shepherd_at.at
                                             != newt_core::config::AtApproval::Implement)
-                                            .then(|| {
-                                                newt_core::agentic::shepherd::Roles::seated(&cfg)
-                                            });
+                                            .then(|| crate::shepherd_run::seated_on(&cfg, &choice));
                                         if let Some(Err(problem)) = &member_roles {
                                             print_newt(
                                                     &format!("{problem} — members are not offered for this plan."),
@@ -10598,7 +10601,7 @@ fn session_body(
                                             let coder = member_roles
                                                 .as_ref()
                                                 .and_then(|roles| roles.as_ref().ok())
-                                                .map(|(roles, _)| &roles.coder);
+                                                .map(|(roles, ..)| &roles.coder);
                                             for line in plan_check_notices(
                                                 &ledger_now,
                                                 default_check.as_deref(),

@@ -2500,12 +2500,31 @@ fn a_seat_is_named_by_one_source_and_a_model_never_crosses_to_another_backend() 
     );
     assert!(SeatModel::resolve(Some("small"), None, &role_file).is_err());
 
-    let session = seat(Some("dgx"), Some("nemotron"));
+    // Over the whole route the session runs on: a seat that names nothing
+    // takes it whole, and a seat on its own backend takes none of it.
+    let session = crate::config::BackendOverride {
+        name: Some("dgx".into()),
+        endpoint: Some("http://router:8080".into()),
+        model: Some("nemotron".into()),
+        kind: Some(crate::config::BackendKind::Ollama),
+        api: Some(crate::config::OpenAiApi::ChatCompletions),
+        api_key_env: Some("DGX_KEY".into()),
+        ..Default::default()
+    };
+    let own = |backend: &str, model: Option<&str>| crate::config::BackendOverride {
+        name: Some(backend.into()),
+        model: model.map(str::to_string),
+        ..Default::default()
+    };
     assert_eq!(SeatModel::default().over(&session), session);
     assert_eq!(seat(None, Some("qwen")).over(&session), session);
     assert_eq!(
         seat(Some("hosted"), None).over(&session),
-        seat(Some("hosted"), None)
+        own("hosted", None)
+    );
+    assert_eq!(
+        seat(Some("hosted"), Some("big")).over(&session),
+        own("hosted", Some("big"))
     );
 }
 

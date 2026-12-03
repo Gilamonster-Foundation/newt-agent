@@ -1458,7 +1458,10 @@ impl BackendAssembly {
         self.requested = true;
         let has_destination = over.endpoint.is_some() || over.model_path.is_some();
         if has_destination {
-            let name = over.name.clone().unwrap_or_else(|| "cli".to_string());
+            let name = over
+                .name
+                .clone()
+                .unwrap_or_else(|| BackendOverride::DEFAULT_NAME.to_string());
             let kept = match self.find(&name) {
                 NameMatch::Unique(i) => self.slots.swap_remove(i),
                 NameMatch::Missing => AssemblySlot::declared(BackendConfig {
@@ -1727,6 +1730,9 @@ pub struct BackendOverride {
 }
 
 impl BackendOverride {
+    /// The name a request with a destination takes when it names none.
+    pub const DEFAULT_NAME: &'static str = "cli";
+
     /// True when no `--backend-*` flag was set (the common case) — [`apply`] is
     /// then a no-op.
     ///

@@ -77,8 +77,8 @@ and it means an approval that adds a reason on its line stops the step too. Neit
 network. To give a seat network, or any other clamp, put your own
 `shepherd-coder.md` or `shepherd-reviewer.md` in your personas directory.
 
-Each seat runs on the backend and model the session chose with `/backends` and
-`/model`, both, unless you name its own:
+Each seat runs on the backend and model the session is running when the run
+starts, both, unless you name its own:
 `/settings shepherd-reviewer backend=<name> model=<id>` puts the reviewer on
 that backend and model, and `backend=<name>` alone on that backend's own model;
 `/settings shepherd-coder` does the same for the coder, and `reset` returns a
@@ -88,11 +88,15 @@ with its backend: a seat never takes one from the session and the other from
 its setting, because the session can move to a backend that does not serve the
 seat's model. A backend the config does not define, or a model named with no
 backend, is refused when you set it, and members are not offered while a seat
-names one. A model given only with `--backend-model`, a backend chosen with the
-rich panel's wire-kind row or taken from the Codex `OPENAI_*` environment, and a
-backend given with `--backend-endpoint` or `--backend-model-path` do not reach a
-seat yet: choose them with `/backends` and `/model`, or name the seat's own
-backend.
+names one. However the session chose its backend and model (`/backends`,
+`/model`, the model it adopted from its server, the rich panel's wire-kind row,
+the Codex `OPENAI_*` environment or the `--backend-*` flags), a seat that names
+none starts on them: its member is told the session's endpoint, wire kind, API
+and model, and where the key is read from, never the key. Members are not
+offered while such a seat follows a session that has no model of its own (its
+server picks one), or whose backend a member would know by a name the config
+gives a backend at another endpoint: choose a model with `/model`, or name the
+seat's own backend.
 
 While a run is in progress the rich surface lists, under the prompt, `main` and
 each sub-agent that is still working, with the model it runs on once that is

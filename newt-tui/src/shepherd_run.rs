@@ -17,6 +17,7 @@ use newt_core::agentic::shepherd::{
     plan_source, return_turn, run_members, split_open_steps, MemberHost, Roles, ShepherdRunner,
 };
 use newt_core::agentic::{PlanRun, Presence, StepLedger};
+use newt_core::config::BackendOverride;
 use newt_core::plan::{Plan, SubtaskStatus};
 use newt_core::Caveats;
 
@@ -95,6 +96,80 @@ pub(crate) struct ShepherdDeps<'a> {
 /// that open it (`F4 inspect · /spill open [id]`), or `None` if it could not
 /// be kept.
 pub(crate) type KeepLog<'a> = &'a dyn Fn(&str) -> Option<String>;
+
+/// The operator's roles seated for this session ([`Roles::seated`]), and
+/// the route a seat that names no backend starts on: the session's own, as
+/// it is now ([`session_route`]). Approval and the run's start both ask, so
+/// members are never offered for a run that would refuse to start.
+///
+/// # Errors
+/// A seat that cannot start, or a session route a member could not run.
+/// No member starts.
+pub(crate) fn seated_on(
+    cfg: &newt_core::Config,
+    choice: &crate::BackendChoice,
+) -> Result<(Roles, Vec<String>, BackendOverride), String> {
+    let (roles, problems) = Roles::seated(cfg)?;
+    let route = session_route(&roles, cfg, choice)?;
+    Ok((roles, problems, route))
+}
+
+/// What the session runs, as a member is told it, whole: the backend's
+/// name, endpoint, wire kind and API, the model the session drives, and
+/// where its key is read from, never the key. However the session chose its
+/// backend and model, this is the route its turns take. Empty when both
+/// seats name a backend of their own: then nothing follows the session.
+///
+/// # Errors
+/// A route a member could not run, said before any member starts and never
+/// replaced by another: the session has no model of its own (its server
+/// picks one, and a member must name one), or a member would know its
+/// backend by a name this config gives a backend at another endpoint, and
+/// would take that backend's settings and key with it.
+pub(crate) fn session_route(
+    roles: &Roles,
+    cfg: &newt_core::Config,
+    choice: &crate::BackendChoice,
+) -> Result<BackendOverride, String> {
+    if roles.coder.backend.is_some() && roles.reviewer.backend.is_some() {
+        return Ok(BackendOverride::default());
+    }
+    let model = choice
+        .active_model
+        .clone()
+        .filter(|model| !model.trim().is_empty());
+    let model = model.ok_or(
+        "shepherd: a seat that names no backend runs the session's backend and model, and \
+         this session has no model of its own (its server picks one): choose one with \
+         /model, or give the seat its own with /settings shepherd-<coder|reviewer> \
+         backend=<name> model=<id>",
+    )?;
+    let name = Some(choice.name.clone()).filter(|name| !name.is_empty());
+    let known_as = name.as_deref().unwrap_or(BackendOverride::DEFAULT_NAME);
+    let declared = cfg.backends.iter().find(|backend| backend.name == known_as);
+    if declared.is_some_and(|backend| backend.endpoint != choice.url) {
+        return Err(format!(
+            "shepherd: a member would know the session's backend as `{known_as}`, which this \
+             config defines at another endpoint, so it would take that backend's settings \
+             and key: give the seat a backend of its own with /settings \
+             shepherd-<coder|reviewer> backend=<name>"
+        ));
+    }
+    Ok(BackendOverride {
+        name,
+        endpoint: Some(choice.url.clone()),
+        model: Some(model),
+        kind: Some(choice.kind),
+        api: Some(choice.api),
+        api_key_env: declared
+            .and_then(|backend| backend.api_key_env.clone())
+            .or_else(|| {
+                (choice.name == crate::codex_env::NAME).then(|| crate::codex_env::KEY_ENV.into())
+            }),
+        api_key_file: declared.and_then(|backend| backend.api_key_file.clone()),
+        ..BackendOverride::default()
+    })
+}
 
 /// Run the ledger's open member steps and settle the session's side
 /// of it: the ledger, the trial file, the notice and the planner's next turn.
