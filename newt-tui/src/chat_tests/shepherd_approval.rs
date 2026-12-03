@@ -245,12 +245,11 @@ fn approval_flags_verify_commands_that_hide_failure_or_leave_the_worktree() {
         assert_eq!(warnings.len(), 2, "{notice:?}");
         assert!(warnings[0].contains("step-2") && warnings[0].contains("exit status"));
         assert!(warnings[1].contains("step-3") && warnings[1].contains("worktree"));
+        assert!(warnings[0].contains("\"| tail\""));
+        assert!(warnings[1].contains("\"cd <workspace>\""));
         let advice = guidance.unwrap();
-        assert!(
-            advice.contains("update_plan")
-                && advice.contains("step-2")
-                && advice.contains("step-3")
-        );
+        assert!(advice.contains("update_plan"));
+        assert!(warnings.iter().all(|line| advice.contains(line.as_str())));
     }
 }
 

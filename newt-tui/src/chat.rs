@@ -575,6 +575,7 @@ fn plan_check_notices(
     human: bool,
     commands_shown: bool,
 ) -> (Vec<String>, Option<String>) {
+    use newt_core::agentic::shepherd::verify::{warnings, VerifyWarning};
     use newt_core::agentic::shepherd::{approved_checks, build_grant};
     let (member_steps, main_steps) = newt_core::agentic::shepherd::split_open_steps(plan);
     let steps: std::collections::BTreeMap<_, _> = plan
@@ -589,8 +590,15 @@ fn plan_check_notices(
     let mut verify_warnings = Vec::new();
     for (step, command) in &steps {
         if let Some(check) = command.or(default_check) {
-            for reason in newt_core::agentic::shepherd::verify::warnings(check) {
-                verify_warnings.push(format!("Check {step}: {reason}"));
+            for warning in warnings(check) {
+                verify_warnings.push(match warning {
+                    VerifyWarning::MaskedExit(text) => format!(
+                        "Check {step}: {text:?} can hide a failed check's exit status. Run the check directly."
+                    ),
+                    VerifyWarning::LeavesWorktree(text) => format!(
+                        "Check {step}: {text:?} can fail or check a different checkout. Use a path relative to the step's worktree."
+                    ),
+                });
             }
         }
     }
