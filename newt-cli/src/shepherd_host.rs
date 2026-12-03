@@ -1208,6 +1208,8 @@ mod tests {
             let end = member_end(None, Some(why), "signal: 9", &[]);
             assert_eq!(end.error.as_deref(), Some(why));
             assert_eq!(end.end, None);
+            // Nor as a seat that could not start: the host's reason is no refusal.
+            assert!(!end.never_started(), "{why}");
         }
         // Even if it wrote an end record in the same instant.
         let raced = MemberEnd {
@@ -1227,6 +1229,7 @@ mod tests {
     fn a_member_that_died_names_its_status_and_last_words() {
         let tail = ["error: backend refused".to_string()];
         let end = member_end(None, None, "exit status: 1", &tail);
+        assert!(!end.never_started());
         let error = end.error.unwrap();
         assert!(error.contains("exit status: 1"), "{error}");
         assert!(error.contains("backend refused"), "{error}");

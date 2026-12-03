@@ -83,6 +83,15 @@ fn is_retryable_status(code: u16) -> bool {
     code == 408 || code == 429 || (500..600).contains(&code)
 }
 
+/// Did the backend refuse the request: a client-error status that
+/// [`classify`] does not retry, because the same request gets the same
+/// answer? A `404` for a model the backend does not serve, a `401`, a `400`.
+/// A transient status, a failed connection and a reply that could not be read
+/// are no refusal.
+pub fn is_refusal(msg: &str) -> bool {
+    status_code_in(msg).is_some_and(|code| (400..500).contains(&code) && !is_retryable_status(code))
+}
+
 /// Pull the HTTP status out of an error message a backend formatted.
 ///
 /// Recognised shapes, each with the status IMMEDIATELY after its marker:
@@ -508,6 +517,15 @@ mod tests {
         );
     }
 
+    /// #3370: fatal to this request is not a refusal. Only a client-error
+    /// status the backend would give again is.
+    #[test]
+    fn a_refusal_is_a_client_error_status_and_nothing_else() {
+        assert!(!is_refusal("error decoding response body: expected value"));
+        assert!(!is_refusal("vLLM returned 200 OK: no choices"));
+        assert!(!is_refusal("vLLM request failed: connection refused"));
+    }
+
     #[test]
     fn status_code_parsing() {
         assert_eq!(
@@ -550,17 +568,20 @@ mod tests {
 
     /// Every production shape that reaches the classifier, built with its
     /// producer's own format string (the OpenAI stream shape through the real
-    /// decoder), keeps 5xx retryable and 4xx fatal. A future tightening of
-    /// [`status_code_in`] that drops a real producer fails here.
+    /// decoder), keeps 5xx and 429 retryable and other 4xx fatal. A future
+    /// tightening of [`status_code_in`] that drops a real producer fails here.
     #[test]
     fn every_production_status_format_still_classifies() {
         use reqwest::StatusCode;
         for (status, expected) in [
             (StatusCode::INTERNAL_SERVER_ERROR, Retryability::Retry),
             (StatusCode::SERVICE_UNAVAILABLE, Retryability::Retry),
+            (StatusCode::TOO_MANY_REQUESTS, Retryability::Retry),
             (StatusCode::BAD_REQUEST, Retryability::Fatal),
             (StatusCode::NOT_FOUND, Retryability::Fatal),
         ] {
+            // #3370: every producer's fatal status is a refusal, and no other.
+            let refusal = expected == Retryability::Fatal;
             let code = status.as_u16();
             // The producers' own inputs: raw body bytes, and `resp.status()`.
             let (bytes, read_diagnostic) = (b"{\"error\":\"fixture\"}".to_vec(), "");
@@ -590,6 +611,7 @@ mod tests {
             ];
             for message in &messages {
                 assert_eq!(classify(&err(message)), expected, "{message}");
+                assert_eq!(is_refusal(message), refusal, "{message}");
             }
             // openai_sse_response::provider_error, reached through the decoder.
             let frame = serde_json::json!({"error": {"code": code, "message": "fixture"}});
@@ -604,6 +626,7 @@ mod tests {
                 "{stream}"
             );
             assert_eq!(classify(&stream), expected, "{stream}");
+            assert_eq!(is_refusal(&stream.to_string()), refusal, "{stream}");
         }
     }
 

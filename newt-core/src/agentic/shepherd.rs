@@ -779,6 +779,17 @@ impl MemberEnd {
         }
     }
 
+    /// Did its backend refuse it ([`crate::retry::is_refusal`]) before it
+    /// called a tool? Then the seat could not start, and a member launched the
+    /// same way would be refused the same way. A transient failure, a reply
+    /// that was cut or could not be read, and the host's reason for ending a
+    /// member are no refusal: that member is replaced. A member that died is
+    /// judged on the last lines it printed, which the host's reason quotes.
+    #[must_use]
+    pub fn never_started(&self) -> bool {
+        self.tool_calls == 0 && self.error.as_deref().is_some_and(crate::retry::is_refusal)
+    }
+
     /// Read the member's end from its trace (JSON lines). `None` when the
     /// process wrote no end line, which means it did not finish.
     #[must_use]
@@ -1660,6 +1671,18 @@ impl ShepherdRunner {
                 ))
             })
         };
+        if let Some(error) = on.coder.error.as_ref().filter(|_| on.coder.never_started()) {
+            let coder = &self.roles.coder;
+            let seat =
+                crate::config::SeatModel::new(coder.backend.as_deref(), coder.model.as_deref());
+            return (
+                left,
+                verdict(
+                    VerdictKind::Blocked,
+                    format!("the coder seat ({seat}) could not start: {error}"),
+                ),
+            );
+        }
         if let Some(error) = &on.coder.error {
             // Its change may be half made, and nothing says otherwise.
             return (
