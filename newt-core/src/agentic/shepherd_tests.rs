@@ -1103,6 +1103,7 @@ async fn a_coder_seat_that_could_not_start_stops_its_step_without_another_coder(
         roles,
         Arc::clone(&roster),
         Presence::Prompt,
+        SeatRoutes::default(),
     );
     let mut plan = plan_from_steps(None, &steps(1, None));
 
