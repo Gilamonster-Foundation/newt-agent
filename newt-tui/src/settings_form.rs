@@ -1161,24 +1161,10 @@ fn apply(field: Field, value: &str) -> Result<String, String> {
         Field::Shepherd => {
             newt_core::process_env::set_var(newt_core::config::SHEPHERD_ENV, value);
         }
-        // Refused here, by name, when it does not parse, names a backend the
-        // config does not define or names a model with no backend: a seat
-        // that could not start must not be reported as set.
-        Field::ShepherdCoder | Field::ShepherdReviewer => {
-            let seat = field.shepherd_seat().expect("a seat field");
-            if value == "reset" {
-                newt_core::process_env::remove_var(seat.env());
-            } else {
-                let cfg = crate::migration_notices::read(|report| {
-                    newt_core::Config::resolve_unpublished(report)
-                })
-                .unwrap_or_default();
-                let model = newt_core::config::SeatModel::parse(value)
-                    .and_then(|model| model.check(&cfg).map(|()| model))
-                    .map_err(|problem| format!("/settings {}: {problem}", field.name()))?;
-                newt_core::process_env::set_var(seat.env(), &model.to_string());
-            }
-        }
+        Field::ShepherdCoder | Field::ShepherdReviewer => set_seat(field, value, || {
+            crate::migration_notices::read(|report| newt_core::Config::resolve_unpublished(report))
+                .unwrap_or_default()
+        })?,
         Field::Prompt => {
             if value == "reset" {
                 newt_core::process_env::remove_var("NEWT_PROMPT");
@@ -1311,6 +1297,28 @@ fn apply(field: Field, value: &str) -> Result<String, String> {
         }
     }
     Ok(format!("{}: {value}", field.label()))
+}
+
+/// A shepherd seat's arm of [`apply`]. `reset` releases the seat; any other
+/// value is stored in the form `/settings` shows. A value is refused here, by
+/// name, when it does not parse, names a backend `config` does not define or
+/// names a model with no backend: a seat that could not start must not be
+/// reported as set. `config` is read only for a value to check.
+fn set_seat(
+    field: Field,
+    value: &str,
+    config: impl FnOnce() -> newt_core::Config,
+) -> Result<(), String> {
+    let seat = field.shepherd_seat().expect("a seat field");
+    if value == "reset" {
+        newt_core::process_env::remove_var(seat.env());
+        return Ok(());
+    }
+    let model = newt_core::config::SeatModel::parse(value)
+        .and_then(|model| model.check(&config()).map(|()| model))
+        .map_err(|problem| format!("/settings {}: {problem}", field.name()))?;
+    newt_core::process_env::set_var(seat.env(), &model.to_string());
+    Ok(())
 }
 
 /// The sandbox git profile in force (`[agent-identity.git]`).
@@ -2197,19 +2205,23 @@ mod tests {
         ));
     }
 
-    /// #3370: each shepherd seat's backend and model is a session setting.
-    /// A value that could not start a member is refused by name and leaves
-    /// the seat as it was, so a seat is never reported as set to something
-    /// it would not run on. Which backends a value may name is the machine's
-    /// config, which the unit tier does not read, so the seat starts as
-    /// `/settings` stores an accepted value; newt-core's seat tests pin what
-    /// is accepted.
+    /// #3370: each shepherd seat's backend and model is a session setting,
+    /// stored in the form `/settings` shows. A value that could not start a
+    /// member is refused by name and leaves the seat as it was, so a seat is
+    /// never reported as set to something it would not run on. The seat is
+    /// checked against a config that defines only `ollama`, so the test reads
+    /// no config from disk.
     #[test]
     fn a_shepherd_seat_takes_a_backend_and_model_and_refuses_what_cannot_start() {
         let _guard = settings_guard();
         let env = newt_core::config::ShepherdSeat::Reviewer.env();
-        let named = "backend=hosted model=big-reviewer";
-        newt_core::process_env::set_var(env, named);
+        let coder = newt_core::config::ShepherdSeat::Coder.env();
+        newt_core::process_env::remove_var(coder);
+        let set = |value| set_seat(Field::ShepherdReviewer, value, newt_core::Config::default);
+
+        set("model=big-reviewer backend=ollama").unwrap();
+        let named = "backend=ollama model=big-reviewer";
+        assert_eq!(std::env::var(env).as_deref(), Ok(named));
 
         // A model with no backend would be asked of whichever backend the
         // session is on, so it is refused like a backend nobody configured.
@@ -2219,7 +2231,7 @@ mod tests {
             "model=big-reviewer",
             "backend=no-such-backend-3370",
         ] {
-            let problem = apply(Field::ShepherdReviewer, refused).unwrap_err();
+            let problem = set(refused).unwrap_err();
             assert!(
                 problem.starts_with("/settings shepherd-reviewer:"),
                 "{refused}: {problem}"
@@ -2232,7 +2244,7 @@ mod tests {
         }
 
         // The two seats are separate settings.
-        assert!(std::env::var(newt_core::config::ShepherdSeat::Coder.env()).is_err());
+        assert!(std::env::var(coder).is_err());
         apply(Field::ShepherdReviewer, "reset").unwrap();
         assert!(std::env::var(env).is_err());
     }

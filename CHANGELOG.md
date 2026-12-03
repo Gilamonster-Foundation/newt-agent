@@ -89,8 +89,9 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   `/settings shepherd-coder` and `/settings shepherd-reviewer` take
   `backend=<name>`, with `model=<id>` or without (`reset` releases the seat),
   and `[tui] shepherd_coder` / `shepherd_reviewer` hold the durable form. A
-  seat that names nothing runs on the session's backend and model, both. A
-  seat on its own backend uses that backend's model unless it names one. A
+  seat that names nothing runs on the backend and model the session chose
+  with `/backends` and `/model`, both. A seat on its own backend uses that
+  backend's model unless it names one. A
   model is named with its backend: the session can move to a backend that
   does not serve a seat's model, so a seat never takes one from the session
   and the other from its setting. A backend the config does not define, or a
