@@ -106,6 +106,21 @@ backend but name none and say more than a model, or bind a card to another
 model than the member runs. Choose a model with `/model`, name the backend the
 flags are for with `--backend-name`, or name the seat's own backend.
 
+On a terminal, `/settings shepherd-coder` or `/settings shepherd-reviewer`
+alone opens a picker; Enter on the seat's row in `/settings` opens it once
+`/settings` closes. Its first row is `session`, what the session runs now;
+then come the configured backends a member can run (those with an HTTP
+endpoint), each with its wire kind and its own model. A backend's models are
+listed as `/model` lists them, without load or unload; when they cannot be
+listed, type a model id, or press Enter for the backend's own model if it
+declares one. A pick a member could not start on, as a run would settle it
+now, is refused and the seat left as it was. `session` can be typed too, in
+any case: unlike `reset`, it follows the session over the seat's `[tui]` entry
+and its role file. A pick lasts for this session and is receipted like any
+`/settings` change, and a seat with nothing set shows `role file`. The durable
+form is `[tui]`'s entry, which has no `session`: a seat follows the session
+there by naming nothing, in `[tui]` and in its role file.
+
 While a run is in progress the rich surface lists, under the prompt, `main` and
 each sub-agent that is still working, with the model it runs on once that is
 known, and the prompt's hint names the key. A sub-agent's `○` is lit each time

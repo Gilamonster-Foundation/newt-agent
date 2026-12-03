@@ -501,7 +501,7 @@ pub(crate) fn apply_backend_choice(name: &str, color: bool, verbose: bool) -> bo
         // the session selector and the saved preference while the live
         // route stayed on the old backend. Judged on the FLATTENED,
         // core-normalized view, exactly like the choice seam.
-        if target.endpoint.is_empty() || target.kind == Some(newt_core::BackendKind::Embedded) {
+        if !target.is_http() {
             print_newt(
                 &format!(
                     "backend '{name}' is an embedded (model_path) backend — chat drives \

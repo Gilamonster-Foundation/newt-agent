@@ -118,6 +118,19 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   model named with no backend, is refused when set, and members are not
   offered while a seat names one. Each trial already records the model every
   member ran on, so pairings can be compared on your own work.
+- **A picker for each shepherd seat** (#3370). On a terminal,
+  `/settings shepherd-coder` or `/settings shepherd-reviewer` alone lists
+  `session` (what the session runs) and each configured backend a member can
+  run, then the models the chosen backend serves, without load or unload.
+  Enter on a seat's row in `/settings` opens it once `/settings` closes. When
+  the models cannot be listed, type a model id, or press Enter for the
+  backend's own model when it declares one. A pick a member could not start
+  on, as a run would settle it now, is refused and the seat left as it was.
+  `session` can also be typed, in any case: it follows the session's backend
+  and model over `[tui]` and the role file until `reset`. A pick lasts for
+  this session and is receipted like any `/settings` change; a seat with
+  nothing set shows `role file`. The durable form is `[tui]`'s entry, which
+  has no `session`: a seat follows the session there by naming nothing.
 - **A shepherd run reports itself** (#3370). Each step outcome is a committed
   line (`✓ step 2 of 3 landed on … @ sha`, `step 2 of 3: attempt 1 of 3 not
   accepted: why`, `✗ step 2 of 3 stopped: why`). The `main` row says what the

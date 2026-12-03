@@ -543,6 +543,14 @@ impl BackendConfig {
         self.kind.map(BackendKind::label).unwrap_or("auto")
     }
 
+    /// Whether this backend is spoken to over HTTP: it has an endpoint and is
+    /// not [`BackendKind::Embedded`]. Chat and `newt headless`, and so every
+    /// shepherd member, drive HTTP backends only.
+    #[must_use]
+    pub fn is_http(&self) -> bool {
+        !self.endpoint.is_empty() && self.kind != Some(BackendKind::Embedded)
+    }
+
     /// Resolve this backend's bearer token, if any.
     ///
     /// Checks [`api_key_env`](Self::api_key_env) first (environment

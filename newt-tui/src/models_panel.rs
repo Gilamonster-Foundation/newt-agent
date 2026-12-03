@@ -285,14 +285,36 @@ pub(crate) fn choose(
     choice: &crate::BackendChoice,
     window: Option<crate::session_worker::PanelWindow>,
 ) -> anyhow::Result<Option<(String, Vec<String>)>> {
+    choose_from(choice, snapshot(choice)?, true, window)
+}
+
+/// [`choose`], from a first roster the caller already fetched, and offering
+/// load and unload only when `may_manage` is set. The shepherd seat picker
+/// needs both: it decides on an empty or failed list before any window
+/// opens, and a seat only names a server, so picking one must not load or
+/// unload models on it.
+///
+/// # Errors
+///
+/// As [`choose`], or a refresh that cannot fetch the list again.
+pub(crate) fn choose_from(
+    choice: &crate::BackendChoice,
+    first: (Vec<ModelChoice>, bool),
+    may_manage: bool,
+    window: Option<crate::session_worker::PanelWindow>,
+) -> anyhow::Result<Option<(String, Vec<String>)>> {
     let active = choice.active_model.clone().unwrap_or_default();
     let mut focused = active.clone();
     let mut status = String::new();
+    let mut first = Some(first);
     loop {
-        let (models, management) = snapshot(choice)?;
+        let (models, management) = match first.take() {
+            Some(roster) => roster,
+            None => snapshot(choice)?,
+        };
         let mut panel = ModelsPanel::new(models, focused.clone());
         panel.active = active.clone();
-        panel.management = management;
+        panel.management = may_manage && management;
         panel.status = std::mem::take(&mut status);
         let applied = crate::panel::drive(&mut panel, panel_height(), window.as_ref())?;
         focused = panel

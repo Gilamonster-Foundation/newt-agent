@@ -89,6 +89,9 @@ const ENV_KEYS: &[&str] = &[
     "NEWT_THINKING",
     "NEWT_NUDGE",
     "NEWT_MARKDOWN",
+    // #3370: each shepherd seat's session override.
+    crate::config::ShepherdSeat::Coder.env(),
+    crate::config::ShepherdSeat::Reviewer.env(),
     "NEWT_COMPACTION_TRIGGER",
     crate::config::CONTEXT_INDEX_ENV,
     "NEWT_SPILL_LINES",
@@ -242,6 +245,18 @@ impl Drop for GlobalSettingsGuard {
             // Still under this guard's own lock (it drops after us), and
             // `set_or_remove` re-takes it reentrantly on this same thread.
             crate::process_env::set_or_remove(k, v.as_deref());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// #3370: a test that sets a shepherd seat's override has it restored,
+    /// so a seat set by one test is never the next test's seat.
+    #[test]
+    fn every_shepherd_seat_override_is_restored_by_the_guard() {
+        for seat in crate::config::ShepherdSeat::ALL {
+            assert!(super::ENV_KEYS.contains(&seat.env()), "{}", seat.env());
         }
     }
 }

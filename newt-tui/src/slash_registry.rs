@@ -594,7 +594,9 @@ pub(crate) const COMMANDS: &[SlashCommand] = &[
         Receipt::Journal,
         Surface::Native,
     ),
-    // #3370: the backend and model each shepherd seat runs on. Field rows.
+    // #3370: the backend and model each shepherd seat runs on. Field rows; on
+    // a rich TTY `/settings shepherd-<seat>` alone opens the picker, and typed
+    // with a value it is one write.
     cmd_on(
         "shepherd-coder",
         &[],

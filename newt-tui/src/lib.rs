@@ -254,6 +254,10 @@ mod backend_panel;
 // — in ONE place, now that `/backends` is not its only caller.
 #[cfg(feature = "rich-tui")]
 mod backend_chooser;
+/// The shepherd seat picker (#3370): a backend, then a model it serves, for
+/// one seat, this session.
+#[cfg(feature = "rich-tui")]
+mod seat_picker;
 #[cfg(feature = "rich-tui")]
 mod vi;
 // #2005: the Esc / Ctrl-C precedence table (`assets/esc_ladder.toml`) plus the
@@ -4934,7 +4938,7 @@ pub(crate) fn resolve_backend_choice(
         // judged on the FLATTENED, core-normalized view, never a stale
         // declared kind — is a typed refusal, exactly as in solve. No
         // silent fallback to another backend, no empty-URL HTTP session.
-        if b.endpoint.is_empty() || b.kind == Some(newt_core::BackendKind::Embedded) {
+        if !b.is_http() {
             return Err(format!(
                 "backend `{}` is an embedded (model_path) backend — chat drives HTTP \
                  backends only; select an HTTP backend (/backends), or serve the \

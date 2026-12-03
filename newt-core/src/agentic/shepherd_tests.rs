@@ -2516,7 +2516,7 @@ fn a_long_task_lands_under_a_bounded_subject_with_the_task_as_body() {
 /// A seat's setting is a backend, with a model on it or without. The forms
 /// an operator types parse to them and print back as typed, and anything
 /// else is refused with the form, so a typo is never read as "follow the
-/// session".
+/// session": only `session` is.
 #[test]
 fn a_seats_backend_and_model_parse_and_print_as_typed() {
     use crate::config::SeatModel;
@@ -2537,11 +2537,22 @@ fn a_seats_backend_and_model_parse_and_print_as_typed() {
         SeatModel::parse("  model=big   backend=hosted "),
         Ok(seat(Some("hosted"), Some("big")))
     );
-    for refused in ["", "hosted", "backend=", "tier=fast", "model=a model=b"] {
+    for refused in [
+        "",
+        "hosted",
+        "backend=",
+        "tier=fast",
+        "model=a model=b",
+        "sesion",
+        "session backend=hosted",
+        "session=x",
+    ] {
         assert!(SeatModel::parse(refused).is_err(), "{refused:?}");
     }
     assert_eq!(SeatModel::default().to_string(), "session");
     assert!(SeatModel::default().follows_session());
+    // `session` is a value too, so every form `/settings` shows parses back.
+    assert_eq!(SeatModel::parse(" Session "), Ok(SeatModel::default()));
 }
 
 /// One source names the seat, whole: the session's override, else the
@@ -2569,6 +2580,12 @@ fn a_seat_is_named_by_one_source_and_a_model_never_crosses_to_another_backend() 
         seat(Some("other"), None)
     );
     assert!(SeatModel::resolve(Some("small"), None, &role_file).is_err());
+    // An override of `session` follows the session over both other sources.
+    assert_eq!(
+        resolve(Some("session"), Some(&configured)),
+        SeatModel::default()
+    );
+    assert_eq!(resolve(Some("session"), None), SeatModel::default());
 
     // Over the whole route the session runs on: a seat that names nothing
     // takes it whole, and a seat on its own backend takes none of it. Its

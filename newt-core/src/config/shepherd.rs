@@ -128,14 +128,16 @@ impl ShepherdSeat {
 
     /// The session override `/settings shepherd-<seat>` writes.
     #[must_use]
-    pub fn env(self) -> &'static str {
+    pub const fn env(self) -> &'static str {
         match self {
             Self::Coder => "NEWT_SHEPHERD_CODER",
             Self::Reviewer => "NEWT_SHEPHERD_REVIEWER",
         }
     }
 
-    fn configured(self, cfg: &Config) -> Option<&SeatModel> {
+    /// The seat's `[tui]` entry, if the config has one.
+    #[must_use]
+    pub fn configured(self, cfg: &Config) -> Option<&SeatModel> {
         let tui = cfg.tui.as_ref()?;
         match self {
             Self::Coder => tui.shepherd_coder.as_ref(),
@@ -185,14 +187,19 @@ impl SeatModel {
         self.backend.is_none() && self.model.is_none()
     }
 
-    /// `backend=<name>` and `model=<id>`, in either order. Which of them a
-    /// seat may name is [`check`](Self::check)'s to say, for every source.
+    /// `backend=<name>` and `model=<id>`, in either order, or `session` (in
+    /// any case), which follows the session's backend and model, both. Which
+    /// of them a seat may name is [`check`](Self::check)'s to say, for every
+    /// source.
     ///
     /// # Errors
     /// Anything else, with the accepted form. Two keys rather than one
     /// `backend/model` word because a model id may itself hold `/` or `:`.
     pub fn parse(text: &str) -> Result<Self, String> {
-        const FORM: &str = "expected `backend=<name>`, with `model=<id>` or without";
+        const FORM: &str = "expected `session`, or `backend=<name>` with `model=<id>` or without";
+        if text.trim().eq_ignore_ascii_case(Self::SESSION) {
+            return Ok(Self::default());
+        }
         let mut seat = Self::default();
         for word in text.split_whitespace() {
             let (key, value) = word
@@ -217,7 +224,9 @@ impl SeatModel {
     /// The first of these that names anything: the session override, the
     /// `[tui]` entry, the role file's own front-matter. One source wins
     /// whole, so a model is never paired with a backend from another source.
-    /// A blank axis names nothing, in `[tui]` as in a role file.
+    /// A blank axis names nothing, in `[tui]` as in a role file. An override
+    /// of `session` names the session itself, so it wins over `[tui]` and
+    /// the role file until it is reset.
     ///
     /// # Errors
     /// A session override that does not parse.

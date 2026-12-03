@@ -1343,7 +1343,7 @@ pub(crate) fn pick_backend(
             // fully routable — but `newt headless` only instantiates the HTTP
             // turn driver, and an empty endpoint would fall into the Ollama
             // loop against nothing. Refuse typed instead.
-            if backend.endpoint.is_empty() || backend.kind == Some(BackendKind::Embedded) {
+            if !backend.is_http() {
                 anyhow::bail!(
                     "backend `{}` is an embedded (model_path) backend — `newt headless` \
                      drives HTTP backends only; select an HTTP backend, or give this \

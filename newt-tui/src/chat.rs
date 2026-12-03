@@ -7747,6 +7747,24 @@ fn session_body(
                             }
                         }};
                     }
+                    // #3370: the shepherd seat picker. It writes the seat
+                    // through the receipted settings path itself; a run reads
+                    // the seat when it starts, and the session's own backend
+                    // and model are not touched, so nothing here re-resolves.
+                    #[cfg(feature = "rich-tui")]
+                    macro_rules! manage_seat {
+                        ($field:expr) => {{
+                            for line in crate::seat_picker::run(
+                                $field,
+                                &cfg,
+                                &choice,
+                                &ask_surface,
+                                &mut |rows: u16| surface.open_panel(PanelMode::Inline(rows)),
+                            ) {
+                                print_newt(&line, color, verbose);
+                            }
+                        }};
+                    }
                     // #2933: the system prompt component checklist. Like the tools
                     // panel it REPORTS a choice; each change is one `on|off <id>`
                     // through the receipted settings path, then `cfg` is
@@ -7813,6 +7831,17 @@ fn session_body(
                         println!();
                         continue;
                     }
+                    // A bare seat opens its picker; with a value it is the
+                    // typed setting, below.
+                    #[cfg(feature = "rich-tui")]
+                    if let Some(field) = crate::seat_picker::requested(panel_tokens.as_slice())
+                        .filter(|_| std::io::IsTerminal::is_terminal(&std::io::stdout()))
+                    {
+                        manage_seat!(field);
+                        surface.save_history();
+                        println!();
+                        continue;
+                    }
                     #[cfg(feature = "rich-tui")]
                     if panel_tokens.as_slice() == ["settings"]
                         && std::io::IsTerminal::is_terminal(&std::io::stdout())
@@ -7846,7 +7875,7 @@ fn session_body(
                             let mut walked_to_permissions = false;
                             let mut walked_to_workspaces = false;
                             let mut walked_to_mcp = false;
-                            let mut walked_to_tools = false;
+                            let mut walked_to_picker = None;
                             let window = surface
                                 .open_panel(PanelMode::Inline(settings_panel::panel_height()));
                             // #2009 PR13: the Audit section's rows. The fs read
@@ -7877,8 +7906,12 @@ fn session_body(
                                             walked_to_mcp = true;
                                             (lines, model)
                                         }
-                                        settings_panel::Outcome::OpenTools { lines, model } => {
-                                            walked_to_tools = true;
+                                        settings_panel::Outcome::OpenPicker {
+                                            field,
+                                            lines,
+                                            model,
+                                        } => {
+                                            walked_to_picker = Some(field);
                                             (lines, model)
                                         }
                                         settings_panel::Outcome::OpenPermissions {
@@ -7934,8 +7967,37 @@ fn session_body(
                                 }
                             }
                             reresolve(&mut cfg, color, verbose);
-                            if walked_to_tools {
-                                manage_tools!();
+                            if let Some(field) = walked_to_picker {
+                                if field == crate::settings_form::Field::Tools {
+                                    manage_tools!();
+                                } else {
+                                    // The panel may have just picked the
+                                    // session's model: the seat picker offers
+                                    // and checks the session as it runs now,
+                                    // and the family profile follows it, as
+                                    // after `/psyche`'s pick. A model pick
+                                    // cannot move the URL, so the DGX
+                                    // re-probe is skipped, as it is there.
+                                    let _ = refresh_backend(
+                                        &cfg,
+                                        &mut choice,
+                                        &mut inf_url,
+                                        &mut inf_model,
+                                        &mut inf_kind,
+                                        &mut inf_key,
+                                        &mut inf_context_window,
+                                        color,
+                                        verbose,
+                                    );
+                                    repick_active_profile(
+                                        &cfg,
+                                        &choice,
+                                        &mut active_profile,
+                                        color,
+                                        verbose,
+                                    );
+                                    manage_seat!(field);
+                                }
                                 initial_section = Some('s');
                                 continue;
                             }
