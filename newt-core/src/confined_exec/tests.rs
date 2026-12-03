@@ -1,4 +1,3 @@
-
 use super::*;
 
 /// dec1-build-grant: the build-tool predicate matches a bare name and a
