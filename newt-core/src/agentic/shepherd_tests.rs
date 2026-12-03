@@ -2453,6 +2453,8 @@ fn a_seats_backend_and_model_parse_and_print_as_typed() {
     let seat = |backend, model| SeatModel::new(backend, model);
     for (text, parsed) in [
         ("backend=hosted", seat(Some("hosted"), None)),
+        // A model alone parses: `check` refuses it, with the form that names both.
+        ("model=org/big:v2", seat(None, Some("org/big:v2"))),
         (
             "backend=hosted model=org/big:v2",
             seat(Some("hosted"), Some("org/big:v2")),

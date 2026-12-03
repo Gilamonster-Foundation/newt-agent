@@ -2243,6 +2243,9 @@ mod tests {
             );
         }
 
+        let problem = set("model=big-reviewer").unwrap_err();
+        assert!(problem.contains("names no backend"), "{problem}");
+
         // The two seats are separate settings.
         assert!(std::env::var(coder).is_err());
         apply(Field::ShepherdReviewer, "reset").unwrap();

@@ -88,9 +88,11 @@ with its backend: a seat never takes one from the session and the other from
 its setting, because the session can move to a backend that does not serve the
 seat's model. A backend the config does not define, or a model named with no
 backend, is refused when you set it, and members are not offered while a seat
-names one. A model given only with `--backend-model`, or a backend chosen with
-the rich panel's wire-kind row, does not reach a seat yet: choose them with
-`/backends` and `/model`.
+names one. A model given only with `--backend-model`, a backend chosen with the
+rich panel's wire-kind row or taken from the Codex `OPENAI_*` environment, and a
+backend given with `--backend-endpoint` or `--backend-model-path` do not reach a
+seat yet: choose them with `/backends` and `/model`, or name the seat's own
+backend.
 
 While a run is in progress the rich surface lists, under the prompt, `main` and
 each sub-agent that is still working, with the model it runs on once that is

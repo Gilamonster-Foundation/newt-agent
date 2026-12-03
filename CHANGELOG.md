@@ -82,9 +82,10 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 - Shepherd roles are role profiles, `shepherd-coder.md` and
   `shepherd-reviewer.md`, shipped inside `newt-core` and each replaceable by a
   file of the same name in the operator's personas directory, with its own
-  `backend` and `model`. Neither shipped role holds network, whatever the
-  session holds: a member works unattended. It is one line of each role file
-  (`[caveats] net = "none"`), so a role file of your own decides otherwise.
+  `backend`, and a `model` on it or not. Neither shipped role holds network,
+  whatever the session holds: a member works unattended. It is one line of
+  each role file (`[caveats] net = "none"`), so a role file of your own
+  decides otherwise.
 - **A backend and model per shepherd seat** (#3370).
   `/settings shepherd-coder` and `/settings shepherd-reviewer` take
   `backend=<name>`, with `model=<id>` or without (`reset` releases the seat),
