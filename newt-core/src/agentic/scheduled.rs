@@ -45,6 +45,11 @@ pub struct Step {
     /// anything: the `<plan>` block at the head of its next turn shows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<String>,
+    /// The operator role a member carries this step out as (#3409 slice 1b):
+    /// the name of a role file in the operator's personas directory. `None`
+    /// is the default coder. The planner names it; approval resolves it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
 }
 
 impl Step {
@@ -56,6 +61,7 @@ impl Step {
             status,
             verify: None,
             result: None,
+            role: None,
         }
     }
 }
@@ -414,8 +420,55 @@ pub fn fresh_multi_step_plan(before: &PlanSnapshot, after: &PlanSnapshot) -> boo
 /// `update_plan` tool definition (#715 PR2) — the single WRITE surface that
 /// replaces `plan_set` + `plan_advance`. The Codex shape: send the full ordered
 /// list each turn, each step tagged with its status (exactly one `in_progress`).
+///
+/// A step gains a `role` field only when the operator has written roles
+/// ([`operator_step_roles`]), and it lists them by name (#3409 slice 1b): live,
+/// a 35B planner put role names in step prose under a bare optional string,
+/// and in the structured field only once the names were enumerated.
 pub fn update_plan_tool_definition() -> serde_json::Value {
-    serde_json::json!({
+    update_plan_definition_for(&operator_step_roles())
+}
+
+/// The roles a plan step may name: each role file in the operator's personas
+/// directory that describes itself (`description`, #3409 slice 1a), as
+/// `(name, description)`, sorted. Persona files with no description are
+/// personas, not roles, and are not offered. The shepherd's own seat files are
+/// not offered either: they are the default seats.
+#[must_use]
+pub fn operator_step_roles() -> Vec<(String, String)> {
+    let Some(dir) = crate::Config::user_config_dir().map(|d| d.join("personas")) else {
+        return Vec::new();
+    };
+    step_roles_in(&dir)
+}
+
+/// [`operator_step_roles`] over `dir`.
+#[must_use]
+pub fn step_roles_in(dir: &std::path::Path) -> Vec<(String, String)> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut roles: Vec<(String, String)> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let path = entry.path();
+            let name = path.file_stem()?.to_str()?.to_ascii_lowercase();
+            if path.extension()? != "md" || name.starts_with("shepherd-") {
+                return None;
+            }
+            let profile =
+                crate::role_profile::RoleProfile::load_from_dir(&name, dir, &mut |_| {}).ok()?;
+            Some((name, profile.description?))
+        })
+        .collect();
+    roles.sort();
+    roles
+}
+
+/// [`update_plan_tool_definition`] with the given step roles.
+#[must_use]
+pub fn update_plan_definition_for(roles: &[(String, String)]) -> serde_json::Value {
+    let mut definition = serde_json::json!({
         "type": "function",
         "function": {
             "name": "update_plan",
@@ -471,7 +524,25 @@ pub fn update_plan_tool_definition() -> serde_json::Value {
                 "required": ["plan"]
             }
         }
-    })
+    });
+    if !roles.is_empty() {
+        let names: Vec<&str> = roles.iter().map(|(name, _)| name.as_str()).collect();
+        let listed: Vec<String> = roles
+            .iter()
+            .map(|(name, description)| format!("{name}: {description}"))
+            .collect();
+        definition["function"]["parameters"]["properties"]["plan"]["items"]["properties"]["role"] = serde_json::json!({
+            "type": "string",
+            "enum": names,
+            "description": format!(
+                "Optional: the operator role a separate coder carries out this step as. \
+                 Put the role here, not in the step text. Leave it out for the default \
+                 coder. Roles: {}",
+                listed.join("; ")
+            ),
+        });
+    }
+    definition
 }
 
 /// `plan_get` tool definition (#716) — a read-only read of the current plan.
@@ -602,11 +673,18 @@ pub(crate) fn execute_update_plan(
                         }
                         _ => status,
                     };
+                    let role = it
+                        .get("role")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                        .map(str::to_ascii_lowercase);
                     Some(Step {
                         description: desc.to_string(),
                         status,
                         verify: verify.or_else(|| kept.and_then(|s| s.verify.clone())),
                         result: kept.and_then(|s| s.result.clone()),
+                        role: role.or_else(|| kept.and_then(|s| s.role.clone())),
                     })
                 })
                 .take(MAX_STEPS)
@@ -663,6 +741,80 @@ pub(crate) fn execute_plan_get(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #3409 slice 1b: the role field appears only when the operator has
+    /// roles, and it lists them by name: live, a 35B planner used the
+    /// structured field only once the names were enumerated.
+    #[test]
+    fn update_plan_offers_a_role_field_only_with_the_operators_roles() {
+        let role = |definition: &serde_json::Value| {
+            definition["function"]["parameters"]["properties"]["plan"]["items"]["properties"]
+                ["role"]
+                .clone()
+        };
+        assert!(role(&update_plan_definition_for(&[])).is_null());
+        let offered = role(&update_plan_definition_for(&[
+            ("auditor".to_string(), "Reads and reports.".to_string()),
+            ("ux".to_string(), "Works on the terminal UI.".to_string()),
+        ]));
+        assert_eq!(offered["enum"], serde_json::json!(["auditor", "ux"]));
+        let text = offered["description"].as_str().unwrap();
+        assert!(text.contains("auditor: Reads and reports."), "{text}");
+        assert!(text.contains("not in the step text"), "{text}");
+    }
+
+    /// Persona files without a description are personas, and the shepherd's
+    /// own seat files are the default seats: neither is offered as a role.
+    #[test]
+    fn step_roles_are_described_role_files_other_than_the_seats() {
+        let dir = tempfile::tempdir().unwrap();
+        let described = |text: &str| format!("+++\ndescription = \"{text}\"\n+++\nPrompt.\n");
+        std::fs::write(
+            dir.path().join("auditor.md"),
+            described("Reads and reports."),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("coach.md"),
+            "A persona with no description.\n",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("shepherd-coder.md"), described("The seat.")).unwrap();
+        std::fs::write(dir.path().join("notes.txt"), "not a role").unwrap();
+        assert_eq!(
+            step_roles_in(dir.path()),
+            [("auditor".to_string(), "Reads and reports.".to_string())]
+        );
+        assert!(step_roles_in(&dir.path().join("absent")).is_empty());
+    }
+
+    /// A step's role is kept when the planner re-sends the step by the same
+    /// words without it, and is read case-insensitively.
+    #[test]
+    fn a_step_role_is_parsed_and_kept_across_a_resend() {
+        let ledger = SessionStepLedger::default();
+        execute_update_plan(
+            &serde_json::json!({"plan": [
+                {"step": "Audit the docs", "role": " Auditor "},
+                {"step": "Write the fix"}
+            ]}),
+            &ledger,
+            false,
+            0,
+        );
+        let roles: Vec<Option<String>> = ledger.steps().into_iter().map(|s| s.role).collect();
+        assert_eq!(roles, [Some("auditor".to_string()), None]);
+        execute_update_plan(
+            &serde_json::json!({"plan": [
+                {"step": "Audit the docs", "status": "in_progress"},
+                {"step": "Write the fix"}
+            ]}),
+            &ledger,
+            false,
+            0,
+        );
+        assert_eq!(ledger.steps()[0].role.as_deref(), Some("auditor"));
+    }
 
     #[test]
     fn set_plan_filters_blanks_caps_and_activates_first() {
@@ -853,6 +1005,7 @@ mod tests {
             steps: steps
                 .iter()
                 .map(|(d, status)| Step {
+                    role: None,
                     result: None,
                     verify: None,
                     description: (*d).to_string(),

@@ -13,6 +13,7 @@ fn plan() -> Plan {
     plan_from_steps(
         None,
         &[StepSpec {
+            role: None,
             description: "Split the probe. MOVE src/probe.rs => part: a, B".to_string(),
             verify: Some("cargo check".to_string()),
         }],
@@ -102,6 +103,7 @@ async fn a_step_that_lists_nothing_the_tree_declares_goes_to_a_coder() {
     let mut plan = plan_from_steps(
         None,
         &[StepSpec {
+            role: None,
             description: "Extract the helpers (alpha, beta) into new module helpers".into(),
             verify: Some("cargo check".to_string()),
         }],

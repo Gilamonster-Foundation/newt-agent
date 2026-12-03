@@ -304,12 +304,14 @@ fn escalated_narration_nudge_names_attempt_cap_and_active_step() {
         target: None,
         steps: vec![
             Step {
+                role: None,
                 result: None,
                 verify: None,
                 description: "inspect".to_string(),
                 status: StepStatus::Done,
             },
             Step {
+                role: None,
                 result: None,
                 verify: None,
                 description: "fix conflict markers".to_string(),

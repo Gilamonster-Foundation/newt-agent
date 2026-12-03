@@ -76,6 +76,8 @@ pub use crate::config::{AtApproval, ShepherdSetting};
 pub struct StepSpec {
     pub description: String,
     pub verify: Option<String>,
+    /// The operator role the step names, if any (#3409 slice 1b).
+    pub role: Option<String>,
 }
 
 /// Lower approved steps into the canonical [`Plan`] the executor drives: one
@@ -229,6 +231,7 @@ pub fn split_open_steps(plan: &PlanSnapshot) -> (Vec<StepSpec>, Vec<usize>) {
             members.push(StepSpec {
                 description: step.description.clone(),
                 verify: step.verify.clone(),
+                role: step.role.clone(),
             });
         }
     }
@@ -1007,6 +1010,10 @@ pub struct Trial {
     /// A complete trial with no landing passed its checks on the unchanged tree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub landed: Option<Landed>,
+    /// The operator role the coder ran as, when the step named one (#3409
+    /// slice 1b). Absent for the default coder, so earlier lines keep their ids.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<TrialRole>,
 }
 
 impl Trial {
@@ -1310,8 +1317,80 @@ pub struct ShepherdRunner {
     log: Mutex<TrialLog>,
     still_on: Option<Box<dyn Fn() -> bool + Send + Sync>>,
     approved_checks: std::collections::BTreeMap<String, String>,
+    /// The role each step named, by step id, resolved at approval (#3409
+    /// slice 1b). A step not listed runs as `roles.coder`.
+    step_roles: std::collections::BTreeMap<String, StepRole>,
     source: Option<String>,
     base: Option<String>,
+}
+
+/// An operator role a step runs as (#3409 slice 1b), resolved once from the
+/// role file when the plan was approved: a file changed after approval does
+/// not change the member.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StepRole {
+    pub name: String,
+    pub profile: RoleProfile,
+    /// Identity of the role file's text as approved.
+    pub id: RawContentId,
+}
+
+/// What a trial records of the role its coder ran as.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrialRole {
+    pub name: String,
+    pub profile: RawContentId,
+}
+
+/// Resolve the role each member step names, keyed by the step id
+/// [`plan_from_steps`] gives it. Each role file is read once, here, from
+/// `dir`. The role takes the coder seat's backend and model and keeps the
+/// coder's floor of gates.
+///
+/// # Errors
+/// Every step whose role does not load, named with the step and the reason.
+/// No member may start: the planner or the operator must correct the plan.
+pub fn resolve_step_roles(
+    steps: &[StepSpec],
+    dir: &std::path::Path,
+    coder: &RoleProfile,
+) -> Result<std::collections::BTreeMap<String, StepRole>, String> {
+    let mut roles = std::collections::BTreeMap::new();
+    let mut problems = Vec::new();
+    for (index, step) in steps.iter().enumerate() {
+        let Some(name) = step.role.as_deref() else {
+            continue;
+        };
+        let text = std::fs::read_to_string(dir.join(format!("{name}.md")));
+        match (RoleProfile::load_from_dir(name, dir, &mut |_| {}), text) {
+            (Ok(mut profile), Ok(text)) => {
+                profile.backend.clone_from(&coder.backend);
+                profile.model.clone_from(&coder.model);
+                let profile = profile.with_seat_gates(coder.gates.clone(), false);
+                roles.insert(
+                    step_id(index),
+                    StepRole {
+                        name: name.to_string(),
+                        profile,
+                        id: RawContentId::from_content(text.as_bytes()),
+                    },
+                );
+            }
+            (Err(error), _) => problems.push(format!(
+                "{}: role `{name}`: {error}",
+                clip(step.description.lines().next().unwrap_or_default(), 80)
+            )),
+            (_, Err(error)) => problems.push(format!(
+                "{}: role `{name}`: {error}",
+                clip(step.description.lines().next().unwrap_or_default(), 80)
+            )),
+        }
+    }
+    if problems.is_empty() {
+        Ok(roles)
+    } else {
+        Err(problems.join("\n"))
+    }
 }
 
 impl ShepherdRunner {
@@ -1335,9 +1414,25 @@ impl ShepherdRunner {
             log: Mutex::default(),
             still_on: None,
             approved_checks: std::collections::BTreeMap::new(),
+            step_roles: std::collections::BTreeMap::new(),
             source: None,
             base: None,
         }
+    }
+
+    /// The roles steps named, as [`resolve_step_roles`] resolved them.
+    #[must_use]
+    pub fn with_step_roles(mut self, roles: std::collections::BTreeMap<String, StepRole>) -> Self {
+        self.step_roles = roles;
+        self
+    }
+
+    /// The profile a step's coder runs as: the role the step named, or the
+    /// coder seat.
+    fn coder_for(&self, step: &str) -> &RoleProfile {
+        self.step_roles
+            .get(step)
+            .map_or(&self.roles.coder, |role| &role.profile)
     }
 
     /// Where a step with no step before it starts, when that is not the
@@ -1463,7 +1558,7 @@ impl ShepherdRunner {
             .verify
             .map(str::to_string)
             .or_else(|| {
-                if self.roles.coder.runs_gate(PostGate::Acceptance) {
+                if self.coder_for(step.id).runs_gate(PostGate::Acceptance) {
                     host.default_check()
                 } else {
                     None
@@ -1471,10 +1566,10 @@ impl ShepherdRunner {
             })
             .into_iter()
             .collect();
-        let coder_caveats = seat_caveats(session, &self.roles.coder, false);
+        let coder_caveats = seat_caveats(session, self.coder_for(step.id), false);
         let build_grant = MemberBuildGrant::for_seat(
             &workspace,
-            &self.roles.coder,
+            self.coder_for(step.id),
             false,
             self.approved_checks
                 .get(step.id)
@@ -1541,7 +1636,7 @@ impl ShepherdRunner {
                     self.seat(
                         Seat {
                             role: "coder",
-                            profile: &self.roles.coder,
+                            profile: self.coder_for(step.id),
                             route: &self.routes.coder,
                             brief: &brief,
                             workspace: &workspace,
@@ -1592,6 +1687,10 @@ impl ShepherdRunner {
                 members,
                 verdict,
                 landed: None,
+                role: self.step_roles.get(step.id).map(|role| TrialRole {
+                    name: role.name.clone(),
+                    profile: role.id,
+                }),
             };
             let mut land_error = None;
             if trial.verdict.kind == VerdictKind::Complete && !change.diff.trim().is_empty() {
@@ -1745,7 +1844,7 @@ impl ShepherdRunner {
             })
         };
         if let Some(error) = on.coder.error.as_ref().filter(|_| on.coder.never_started()) {
-            let coder = &self.roles.coder;
+            let coder = self.coder_for(step.id);
             let seat =
                 crate::config::SeatModel::new(coder.backend.as_deref(), coder.model.as_deref());
             return (
@@ -1775,7 +1874,7 @@ impl ShepherdRunner {
                 return (left, verdict);
             }
             // Formatted before it is judged, so what is judged is what lands.
-            let formatters = if self.roles.coder.runs_gate(PostGate::Format) {
+            let formatters = if self.coder_for(step.id).runs_gate(PostGate::Format) {
                 host.formatters(workspace)
             } else {
                 Vec::new()
@@ -1814,7 +1913,7 @@ impl ShepherdRunner {
         // build only what is declared, and a new file nothing declares
         // passed them, live, as a reviewer passed the copy. A step that does
         // not say it moves code shows it to the reviewer instead.
-        let searched = if self.roles.coder.runs_gate(PostGate::MovedNotCopied) {
+        let searched = if self.coder_for(step.id).runs_gate(PostGate::MovedNotCopied) {
             copied::searched(&change.diff)
         } else {
             Vec::new()
@@ -1830,7 +1929,8 @@ impl ShepherdRunner {
         // A move takes only the code it names. A line it removes and adds
         // nowhere was deleted, and no command sees a test module that is no
         // longer declared: fewer tests still compile.
-        if self.roles.coder.runs_gate(PostGate::NoLostLines) && copied::moves_code(step.task) {
+        if self.coder_for(step.id).runs_gate(PostGate::NoLostLines) && copied::moves_code(step.task)
+        {
             let lost = lost::lost(&change.diff);
             if !lost.is_empty() {
                 return (change, again(lost::reason(&lost)));

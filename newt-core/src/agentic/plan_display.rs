@@ -60,6 +60,14 @@ pub fn plan_checklist(plan: &PlanSnapshot, width: usize, workspace: &str) -> Wid
                 StepStatus::Done => StepState::Done,
             };
             let mut row = ChecklistStep::new(state, text);
+            // The role the approval hands the step to (#3409 slice 1b).
+            if let Some(role) = step
+                .role
+                .as_deref()
+                .filter(|_| step.status != StepStatus::Done)
+            {
+                row = row.detail("role", role);
+            }
             if let Some(verify) = verify {
                 row = row.detail("verify", verify);
             }
@@ -129,6 +137,7 @@ mod tests {
         active.verify = Some("cd /ws && grep -c dgx help.rs".into());
         let mut todo = Step::new("Check elsewhere", StepStatus::Todo);
         todo.verify = Some("cd /elsewhere && make".into());
+        todo.role = Some("auditor".into());
         PlanSnapshot {
             steps: vec![done, active, todo],
             ..PlanSnapshot::default()
@@ -152,6 +161,8 @@ mod tests {
         assert!(rows
             .iter()
             .any(|r| r.contains("verify cd /elsewhere && make")));
+        // #3409 slice 1b: the approval shows the role a step runs as.
+        assert!(rows.iter().any(|r| r.trim() == "role auditor"), "{rows:#?}");
         assert!(
             !rows.iter().any(|r| r.contains("true")),
             "a finished step's command is not shown: {rows:?}"

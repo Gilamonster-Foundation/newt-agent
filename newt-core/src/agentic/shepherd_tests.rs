@@ -71,6 +71,8 @@ enum Checking {
 
 #[derive(Default)]
 struct FakeState {
+    /// The prompt of the profile each seat ran as, in order.
+    prompts: Vec<String>,
     diffs: HashMap<String, String>,
     /// Each workspace's diff as it was before each coder wrote.
     before: HashMap<String, Vec<String>>,
@@ -163,6 +165,7 @@ impl MemberHost for FakeHost {
                 seat.brief.to_string(),
             ));
             state.build_grants.push(seat.build_grant.cloned());
+            state.prompts.push(seat.profile.prompt.clone());
             state
                 .routes
                 .push((seat.role.to_string(), seat.route.clone()));
@@ -390,6 +393,7 @@ fn runner(host: FakeHost, roster: &Arc<Roster>) -> (ShepherdRunner, Arc<FakeHost
 fn steps(n: usize, verify: Option<&str>) -> Vec<StepSpec> {
     (1..=n)
         .map(|i| StepSpec {
+            role: None,
             description: format!("Extract module {i}"),
             verify: verify.map(str::to_string),
         })
@@ -551,6 +555,7 @@ async fn a_copy_in_a_step_that_moves_nothing_is_shown_to_its_reviewer() {
     let roster = roster();
     let (runner, host) = runner(copying_host(&roster), &roster);
     let step = StepSpec {
+        role: None,
         description: "Add a narration helper".to_string(),
         verify: Some("cargo check".to_string()),
     };
@@ -1103,6 +1108,7 @@ async fn a_coder_seat_that_could_not_start_stops_its_step_without_another_coder(
         roles,
         Arc::clone(&roster),
         Presence::Prompt,
+        SeatRoutes::default(),
     );
     let mut plan = plan_from_steps(None, &steps(1, None));
 
@@ -2035,7 +2041,7 @@ proptest! {
         files in proptest::collection::vec("[a-z/]{1,60}", 0..40),
         cap in 200usize..2_000,
     ) {
-        let trial = Trial {
+        let trial = Trial { role: None,
             schema: TRIAL_SCHEMA_V1.to_string(),
             step: "step-1".to_string(),
             attempt: 1,
@@ -2163,6 +2169,7 @@ fn ledger(steps: &[(&str, StepStatus, Option<&str>)]) -> PlanSnapshot {
             .iter()
             .map(
                 |(description, status, verify)| crate::agentic::scheduled::Step {
+                    role: None,
                     result: None,
                     description: (*description).to_string(),
                     status: *status,
@@ -2203,6 +2210,7 @@ fn publication_steps_split_the_three_live_plans() {
         assert_eq!(
             members,
             [StepSpec {
+                role: None,
                 description: "Implement the fix".into(),
                 verify: Some("cargo check".into())
             }]
@@ -2291,10 +2299,12 @@ fn without_publication_the_member_plan_and_finished_text_are_unchanged() {
     ]);
     let expected = vec![
         StepSpec {
+            role: None,
             description: "Extract a.rs".into(),
             verify: Some("cargo check".into()),
         },
         StepSpec {
+            role: None,
             description: "Extract b.rs".into(),
             verify: None,
         },
@@ -2982,3 +2992,6 @@ mod mechanical_steps;
 
 #[path = "shepherd_tests/roles.rs"]
 mod role_gates;
+
+#[path = "shepherd_tests/step_roles.rs"]
+mod step_roles;

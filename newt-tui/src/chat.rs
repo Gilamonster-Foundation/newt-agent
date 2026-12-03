@@ -4008,6 +4008,7 @@ fn session_body(
                 retain: Some(&keep_log),
                 host: std::sync::Arc::clone(host),
                 roles,
+                role_dir: newt_core::Config::user_config_dir().map(|dir| dir.join("personas")),
                 roster: &roster,
                 ledger: &step_ledger,
                 attempts: tui.shepherd_attempts,
