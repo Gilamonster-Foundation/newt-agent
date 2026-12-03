@@ -436,12 +436,19 @@ pub(super) async fn execute_governed_push(
         plan.branch.as_str(),
         plan.oid.as_str(),
     );
+    let hook_wall = pre_push_wall(wall);
     let result = match after_pre_push(
-        run_pre_push(&plan, cwd, caveats, gate, &held, pre_push_wall(wall)).await,
+        run_pre_push(&plan, cwd, caveats, gate, &held, hook_wall).await,
         || run_staged_push(&plan, caveats, &held),
     ) {
         Ok(result) => result,
-        Err(error) => return pre_push_refused(&command, plan.dry_run, target, refusal, error),
+        Err((mut message, outcome)) => {
+            if let Some(advice) = own_guard_advice(outcome, hook_wall) {
+                message.push('\n');
+                message.push_str(&advice);
+            }
+            return pre_push_refused(&command, plan.dry_run, target, refusal, (message, outcome));
+        }
     };
     if let (Some(slot), Ok(outcome)) = (observed, &result) {
         let _ = slot.set(outcome.clone());
@@ -524,6 +531,25 @@ tokio::task_local! {
 /// `RunCommandBudget::MAX_SECS`, so a model that asks for the longest time it
 /// is offered is asking for time, not for a guard, and used to get a SHORTER
 /// hook than one that asked for nothing. That request gets the build budget.
+/// What a push is told when its own `timeout_secs` ended the hook. Live, a
+/// model set 120 seconds on a push whose hook builds from cold; told only
+/// "Configured command deadline expired", it tried 290, was refused again, and
+/// the session stopped. The hook had not failed, and the remedy is to ask for
+/// no time limit at all, which nothing said. `None` when the hook ran out the
+/// whole build budget, or was refused for any other reason.
+fn own_guard_advice(outcome: crate::ExecOutcome, hook_wall: std::time::Duration) -> Option<String> {
+    let budget = super::shell::LIFECYCLE_BUILD_TIMEOUT;
+    (outcome == crate::ExecOutcome::TimedOut && hook_wall < budget).then(|| {
+        format!(
+            "The hook did not fail: this push's own timeout_secs ({} s) ended it before it \
+             finished. Run the same push again without timeout_secs, and the hook has up to {} \
+             minutes.",
+            hook_wall.as_secs(),
+            budget.as_secs() / 60
+        )
+    })
+}
+
 fn pre_push_wall(command_wall: std::time::Duration) -> std::time::Duration {
     if command_wall >= std::time::Duration::from_secs(crate::RunCommandBudget::MAX_SECS) {
         command_wall.max(super::shell::LIFECYCLE_BUILD_TIMEOUT)
@@ -1628,6 +1654,35 @@ mod tests {
                 assert!(!shown.contains("lines hidden"), "{shown}");
             }
         }
+    }
+
+    /// #3435, live: a push with `timeout_secs: 120` was refused, the model
+    /// tried 290 and was refused again, and the session stopped. A push whose
+    /// own guard ended the hook is told so, and told what to do.
+    #[test]
+    fn a_push_ended_by_its_own_timeout_is_told_to_push_without_one() {
+        use std::time::Duration;
+        let budget = super::super::shell::LIFECYCLE_BUILD_TIMEOUT;
+        for guard in [120, 290] {
+            let advice = own_guard_advice(crate::ExecOutcome::TimedOut, Duration::from_secs(guard))
+                .expect("the model's own guard ended the hook");
+            assert!(
+                advice.contains(&format!("timeout_secs ({guard} s)")),
+                "{advice}"
+            );
+            assert!(advice.contains("again without timeout_secs"), "{advice}");
+            assert!(
+                advice.contains(&format!("{} minutes", budget.as_secs() / 60)),
+                "{advice}"
+            );
+        }
+        // A hook that used the whole build budget was not ended by the model.
+        assert_eq!(own_guard_advice(crate::ExecOutcome::TimedOut, budget), None);
+        // Nor is any other refusal a matter of time.
+        assert_eq!(
+            own_guard_advice(crate::ExecOutcome::Denied, Duration::from_secs(120)),
+            None
+        );
     }
 
     #[test]
