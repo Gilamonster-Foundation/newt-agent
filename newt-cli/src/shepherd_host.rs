@@ -38,6 +38,7 @@ use newt_core::Scope;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader};
 
 use crate::crew::{crew_normalize_commands, worktree_id, WorktreeWorkspace};
+mod publication;
 
 /// How long one member, or one acceptance command, may run before the host
 /// ends it.
@@ -67,6 +68,7 @@ pub struct WorktreeHost {
     open: Mutex<HashMap<String, WorktreeWorkspace>>,
     /// The session's worktree for what a run landed, while it exists.
     task: Mutex<Option<PathBuf>>,
+    checks: Mutex<publication::LandingChecks>,
 }
 
 impl WorktreeHost {
@@ -93,6 +95,7 @@ impl WorktreeHost {
             default_check: None,
             open: Mutex::default(),
             task: Mutex::default(),
+            checks: Mutex::default(),
         })
     }
 
@@ -722,6 +725,29 @@ impl MemberHost for WorktreeHost {
                 &landing_message(subject, models, &identity),
             )
             .map_err(|error| error.to_string())
+    }
+
+    fn remember_landing(
+        &self,
+        landed: &newt_core::agentic::shepherd::Landed,
+        trial: &newt_core::agentic::shepherd::Trial,
+    ) {
+        self.checks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                (landed.commit.clone(), trial.tree.clone()),
+                trial.checks.clone(),
+            );
+    }
+
+    fn publication(&self, branch: &str) -> Option<newt_core::worktree_adoption::ShepherdDraft> {
+        publication::draft(
+            &self.dir,
+            branch,
+            &self.checks.lock().unwrap_or_else(PoisonError::into_inner),
+        )
+        .ok()
     }
 
     fn consolidate(&self, base_ref: &str, branches: &[String]) -> Result<(String, String), String> {
@@ -1390,6 +1416,7 @@ mod tests {
             default_check: None,
             open: Mutex::default(),
             task: Mutex::default(),
+            checks: Mutex::default(),
         };
 
         let (first, kept) = host.task_worktree("HEAD", None).unwrap();

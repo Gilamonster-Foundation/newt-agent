@@ -8,6 +8,15 @@ mod destination;
 use crate::{Caveats, Scope};
 use std::path::{Path, PathBuf};
 
+/// Text prepared from the Git range named in its body. Only the shepherd
+/// supplies this draft. The broker binds it to the task's observed push.
+#[derive(Debug, Clone)]
+pub struct ShepherdDraft {
+    pub base: String,
+    pub oid: String,
+    pub body: String,
+}
+
 /// Display a task locator literally in model/operator Markdown (#2783).
 /// Simplification is presentation-only; stored paths retain their authority identity.
 pub(crate) fn task_path_literal(path: &Path) -> String {
@@ -41,6 +50,7 @@ pub struct WorktreeSession {
     pub(crate) report: std::sync::Arc<std::sync::Mutex<crate::agentic::observed_report::State>>,
     // Advisory working state, independent of whether confinement is armed.
     task_worktree: std::sync::Mutex<Option<(PathBuf, String)>>,
+    shepherd_draft: std::sync::Mutex<Option<(PathBuf, String, ShepherdDraft)>>,
     // One-shot action progress, independent of whether confinement is armed.
     adoption_progress_pending: std::sync::atomic::AtomicBool,
     pub(crate) command_cwd_notice_shown: std::sync::atomic::AtomicBool,
@@ -54,6 +64,7 @@ impl WorktreeSession {
         *self.report.lock().expect("report state") = Default::default();
         *self.adopted.lock().expect("worktree session lock") = None;
         *self.task_worktree.lock().expect("worktree hint lock") = None;
+        *self.shepherd_draft.lock().expect("shepherd draft lock") = None;
         #[cfg(feature = "confine")]
         if let Ok(mut publications) = self.publications.lock() {
             *publications = TaskPublications::default();
@@ -137,6 +148,31 @@ impl WorktreeSession {
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }
         *task = Some((path.to_owned(), branch.to_owned()));
+    }
+
+    pub fn record_shepherd_draft(&self, path: &Path, branch: &str, draft: ShepherdDraft) {
+        *self.shepherd_draft.lock().expect("shepherd draft lock") =
+            Some((path.to_owned(), branch.to_owned(), draft));
+    }
+
+    #[cfg(feature = "confine")]
+    pub(crate) fn pushed_shepherd_body(
+        &self,
+        task: &Path,
+        repo: &str,
+        base: &str,
+        head: &str,
+        oid: &str,
+    ) -> Option<String> {
+        let draft = self.shepherd_draft.lock().ok()?;
+        let (path, branch, draft) = draft.as_ref()?;
+        let pushed = self.publications.lock().ok()?;
+        let pushed =
+            pushed
+                .pushes
+                .get(&(task.to_owned(), repo.to_ascii_lowercase(), head.to_string()))?;
+        (path == task && branch == head && draft.base == base && draft.oid == oid && pushed == oid)
+            .then(|| draft.body.clone())
     }
     pub(crate) fn take_adoption_progress(&self) -> bool {
         self.adoption_progress_pending

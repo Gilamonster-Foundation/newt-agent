@@ -941,7 +941,8 @@ fn run_staged_push(
 /// different destination. Planning resolves both branches independently.
 struct GovernedPrCreate {
     title: String,
-    body: String,
+    /// None asks for the shepherd's prepared body (`--fill`).
+    body: Option<String>,
     requested_base: Option<String>,
     requested_head: Option<String>,
 }
@@ -959,8 +960,17 @@ fn parse_governed_pr_create(argv: &[String]) -> Result<GovernedPrCreate, &'stati
     }
     let (mut title, mut body, mut requested_base, mut requested_head) = (None, None, None, None);
     let mut i = 3;
+    let mut fill = false;
     while i < argv.len() {
         let word = argv[i].as_str();
+        if word == "--fill" {
+            if fill {
+                return Err("duplicate gh pr create flags are unsupported");
+            }
+            fill = true;
+            i += 1;
+            continue;
+        }
         let (flag, inline_value) = match word.split_once('=') {
             Some((f, v)) if f.starts_with("--") => (f, Some(v)),
             _ => (word, None),
@@ -970,7 +980,7 @@ fn parse_governed_pr_create(argv: &[String]) -> Result<GovernedPrCreate, &'stati
             "--body" | "-b" => (&mut body, "--body is required with a value"),
             "--base" => (&mut requested_base, "--base requires a branch value"),
             "--head" => (&mut requested_head, "--head requires a branch value"),
-            _ => return Err("unsupported gh pr create flag; only --title, --body, --base and --head are supported"),
+            _ => return Err("unsupported gh pr create flag; supported flags are --title, --body, --fill, --base and --head"),
         };
         if slot.is_some() {
             return Err("duplicate gh pr create flags are unsupported");
@@ -987,7 +997,7 @@ fn parse_governed_pr_create(argv: &[String]) -> Result<GovernedPrCreate, &'stati
                     .filter(|value| {
                         !matches!(
                             *value,
-                            "--title" | "-t" | "--body" | "-b" | "--base" | "--head"
+                            "--title" | "-t" | "--body" | "-b" | "--base" | "--head" | "--fill"
                         )
                     })
                     .ok_or(requirement)?
@@ -999,7 +1009,9 @@ fn parse_governed_pr_create(argv: &[String]) -> Result<GovernedPrCreate, &'stati
     let title = title
         .filter(|value| !value.trim().is_empty())
         .ok_or("--title is required with a nonempty value")?;
-    let body = body.ok_or("--body is required with a value")?;
+    if body.is_none() && !fill {
+        return Err("--body is required with a value (or use --fill on a shepherd task)");
+    }
     Ok(GovernedPrCreate {
         title,
         body,
@@ -1046,7 +1058,15 @@ pub(super) fn execute_session_pr_create(
     }
     let result = (|| {
         let held = crate::git_staging::HeldRoots::bind(&caveats.fs_read)?;
-        let plan = plan_governed_pr_create(source, cwd, caveats, gate, &held)?;
+        let plan = plan_governed_pr_create(
+            source,
+            cwd,
+            caveats,
+            gate,
+            &held,
+            task.as_ref()
+                .map(|(session, path)| (*session, path.as_path())),
+        )?;
         let outcome = run_staged_pr_create(&plan)?;
         if let Some((session, task)) = task {
             session.record_broker_create(&task, &plan.repo, &plan.head, &outcome);
@@ -1136,6 +1156,7 @@ fn plan_governed_pr_create(
     caveats: &Caveats,
     gate: &mut Option<&mut dyn PermissionGate>,
     held: &crate::git_staging::HeldRoots,
+    task: Option<(&crate::worktree_adoption::WorktreeSession, &Path)>,
 ) -> Result<GovernedPrCreatePlan, crate::git_staging::Refusal> {
     use crate::git_staging as staging;
     staging::preflight_availability(caveats).map_err(|e| e.to_string())?;
@@ -1207,11 +1228,36 @@ fn plan_governed_pr_create(
         ));
     }
 
+    let repo = format!("{owner}/{name}");
+    let body = match request.body {
+        Some(body) => body,
+        None => {
+            let missing = || {
+                syntax_refusal(
+                    "no matching shepherd draft for the pushed branch; use an explicit --body",
+                )
+            };
+            let (session, path) = task.ok_or_else(missing)?;
+            let oid = staging::read_branch_oid(&git_dir, &head, held)
+                .or_else(|_| staging::read_branch_oid(&common_dir, &head, held))?;
+            session
+                .pushed_shepherd_body(path, &repo, &base, &head, &oid)
+                .ok_or_else(missing)?
+        }
+    };
+    let preview = body
+        .split('\n')
+        .map(|line| format!("  {line:?}"))
+        .collect::<Vec<_>>()
+        .join("\n");
     ensure_net_granted(
         caveats,
         gate,
         &host,
-        &format!("open a PR on {owner}/{name}"),
+        &format!(
+            "open a PR on {repo}\nTitle: {:?}\nBody:\n{preview}",
+            request.title
+        ),
     )
     .map_err(|detail| {
         staging::Refusal::from(detail).with_reason(
@@ -1220,11 +1266,11 @@ fn plan_governed_pr_create(
     })?;
 
     Ok(GovernedPrCreatePlan {
-        repo: format!("{owner}/{name}"),
+        repo,
         base,
         head,
         title: request.title,
-        body: request.body,
+        body,
         tools,
     })
 }
@@ -3466,7 +3512,7 @@ mod governed_push_tests {
     ) -> Result<GovernedPrCreatePlan, String> {
         let held =
             crate::git_staging::HeldRoots::bind(&caveats.fs_read).map_err(|e| e.to_string())?;
-        plan_governed_pr_create(source, cwd, caveats, gate, &held).map_err(|e| e.to_string())
+        plan_governed_pr_create(source, cwd, caveats, gate, &held, None).map_err(|e| e.to_string())
     }
 
     fn capture_log<T>(f: impl FnOnce() -> T) -> (T, String) {

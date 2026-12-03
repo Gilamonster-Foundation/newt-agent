@@ -4018,7 +4018,7 @@ fn session_body(
                         != newt_core::config::ShepherdSetting::Off
                 }),
             };
-            let end = tokio::task::block_in_place(|| {
+            let mut end = tokio::task::block_in_place(|| {
                 rt.block_on(crate::shepherd_run::drive(
                     deps,
                     &start.caveats,
@@ -4033,6 +4033,19 @@ fn session_body(
             // the one the publication brokers key on.
             if let Some((path, branch)) = &end.task_worktree {
                 worktree_session.record_task_worktree(path, branch);
+                if let Some(draft) = host.publication(branch) {
+                    if let Some(then) = &mut end.then {
+                        if authority.ocap_disabled() {
+                            then.push_str(
+                                "\nIf opening a PR for this revision, use this prepared body:\n\n",
+                            );
+                            then.push_str(&draft.body);
+                        } else {
+                            then.push_str(" If opening a PR, use `gh pr create --title '<title>' --fill` in the task worktree. The harness has prepared the body from the committed diff and recorded checks.");
+                        }
+                    }
+                    worktree_session.record_shepherd_draft(path, branch, draft);
+                }
             }
             match end.consult {
                 // A step stopped: the planner is handed one bounded turn and
