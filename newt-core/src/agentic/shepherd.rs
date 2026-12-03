@@ -41,6 +41,7 @@ pub mod build_grant;
 mod copied;
 mod lost;
 pub mod mechanical;
+pub mod verify;
 pub use build_grant::MemberBuildGrant;
 
 /// Schema tag of a [`Trial`].

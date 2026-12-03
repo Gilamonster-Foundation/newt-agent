@@ -586,6 +586,14 @@ fn plan_check_notices(
         })
         .map(|(index, step)| (format!("step-{}", index + 1), step.verify.as_deref()))
         .collect();
+    let mut verify_warnings = Vec::new();
+    for (step, command) in &steps {
+        if let Some(check) = command.or(default_check) {
+            for reason in newt_core::agentic::shepherd::verify::warnings(check) {
+                verify_warnings.push(format!("Check {step}: {reason}"));
+            }
+        }
+    }
     let mut notice = Vec::new();
     let mut unchecked = Vec::new();
     for (step, command) in steps {
@@ -611,6 +619,19 @@ fn plan_check_notices(
         ));
         format!("Steps {steps} have no verify command and no default check; use update_plan with a verify command per step to fix this.")
     });
+    let guidance = if verify_warnings.is_empty() {
+        guidance
+    } else {
+        let advice = format!(
+            "{} Use update_plan to revise the affected verify commands.",
+            verify_warnings.join(" ")
+        );
+        notice.extend(verify_warnings);
+        Some(match guidance {
+            Some(missing) => format!("{missing} {advice}"),
+            None => advice,
+        })
+    };
     if let Some(coder) = coder {
         // Use the runner's approved-command map, not notice text or the host's
         // default check. Blank commands cannot mint a MemberBuildGrant either.

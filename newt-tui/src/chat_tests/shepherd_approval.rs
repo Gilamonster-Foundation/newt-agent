@@ -227,6 +227,34 @@ fn check_notice_none_checked_still_warns() {
 }
 
 #[test]
+fn approval_flags_verify_commands_that_hide_failure_or_leave_the_worktree() {
+    use newt_core::StepStatus::{Done, Todo};
+    let plan = check_plan(&[
+        (Done, Some("cd <worktree> && cargo test")),
+        (Todo, Some("cargo check 2>&1 | tail -40")),
+        (Todo, Some("cd <workspace> && cargo test")),
+        (Todo, Some("printf '%s' '| head'")),
+        (Todo, Some("cd crates/parser && cargo test")),
+    ]);
+    for shown in [true, false] {
+        let (notice, guidance) = plan_check_notices(&plan, None, None, true, shown);
+        let warnings = notice
+            .iter()
+            .filter(|line| line.starts_with("Check step-"))
+            .collect::<Vec<_>>();
+        assert_eq!(warnings.len(), 2, "{notice:?}");
+        assert!(warnings[0].contains("step-2") && warnings[0].contains("exit status"));
+        assert!(warnings[1].contains("step-3") && warnings[1].contains("worktree"));
+        let advice = guidance.unwrap();
+        assert!(
+            advice.contains("update_plan")
+                && advice.contains("step-2")
+                && advice.contains("step-3")
+        );
+    }
+}
+
+#[test]
 fn check_notice_default_check_covers_missing_commands() {
     use newt_core::StepStatus::{Active, Todo};
     let plan = check_plan(&[(Active, Some("cargo check")), (Todo, None)]);
