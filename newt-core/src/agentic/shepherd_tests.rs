@@ -78,6 +78,8 @@ struct FakeState {
     opened: u32,
     /// `(role, caveats, brief)` of every seat run.
     seats: Vec<(String, Caveats, String)>,
+    /// `(role, route)` of every seat run.
+    routes: Vec<(String, crate::config::BackendOverride)>,
     build_grants: Vec<Option<MemberBuildGrant>>,
     kept: Vec<(String, bool)>,
     /// What the host was asked to do, in order.
@@ -158,6 +160,9 @@ impl MemberHost for FakeHost {
                 seat.brief.to_string(),
             ));
             state.build_grants.push(seat.build_grant.cloned());
+            state
+                .routes
+                .push((seat.role.to_string(), seat.route.clone()));
             let runs = if seat.role == "coder" {
                 &mut state.attempts
             } else {
@@ -367,6 +372,7 @@ fn runner(host: FakeHost, roster: &Arc<Roster>) -> (ShepherdRunner, Arc<FakeHost
         Roles::bundled(),
         Arc::clone(roster),
         Presence::Prompt,
+        &crate::config::BackendOverride::default(),
     );
     (runner, host)
 }
@@ -1617,6 +1623,51 @@ async fn a_read_only_session_and_an_unpermitted_command_are_refused() {
     assert!(host.roles_seen().is_empty(), "nothing ran");
 }
 
+/// #3370: a member is told its route on its seat, settled when the run is
+/// made. A seat that names no backend runs on the session's route, whole;
+/// one that names its own runs on that backend, never on the session's model.
+#[tokio::test]
+async fn each_member_runs_on_its_seats_route() {
+    use crate::config::BackendOverride;
+    let roster = roster();
+    let host = Arc::new(FakeHost::new(&roster));
+    let mut roles = Roles::bundled();
+    assert!(roles.follows_the_session(), "the bundled seats follow");
+    roles.reviewer.backend = Some("hosted".to_string());
+    assert!(roles.follows_the_session(), "the coder still follows");
+    let mut own = roles.clone();
+    own.coder.backend = Some("hosted".to_string());
+    assert!(!own.follows_the_session());
+    let session = BackendOverride {
+        name: Some("dgx".to_string()),
+        endpoint: Some("http://router:8080".to_string()),
+        model: Some("adopted".to_string()),
+        api_key_env: Some("DGX_KEY".to_string()),
+        ..BackendOverride::default()
+    };
+    let runner = ShepherdRunner::new(
+        Arc::clone(&host) as Arc<dyn MemberHost>,
+        roles,
+        Arc::clone(&roster),
+        Presence::Prompt,
+        &session,
+    );
+    let mut plan = plan_from_steps(None, &steps(1, Some("cargo check")));
+    run_plan(&mut plan, &Caveats::top(), &runner).await;
+
+    let hosted = BackendOverride {
+        name: Some("hosted".to_string()),
+        ..BackendOverride::default()
+    };
+    assert_eq!(
+        host.state.lock().unwrap().routes,
+        vec![
+            ("coder".to_string(), session),
+            ("reviewer".to_string(), hosted)
+        ]
+    );
+}
+
 #[tokio::test]
 async fn a_run_without_a_human_gesture_starts_no_member() {
     let roster = roster();
@@ -1626,6 +1677,7 @@ async fn a_run_without_a_human_gesture_starts_no_member() {
         Roles::bundled(),
         Arc::clone(&roster),
         Presence::None,
+        &crate::config::BackendOverride::default(),
     );
     let args = serde_json::json!({ "task": "do it" });
     let denied = runner.dispatch("crew", &args, &Caveats::top()).await;

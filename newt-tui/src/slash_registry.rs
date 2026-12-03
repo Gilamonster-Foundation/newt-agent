@@ -1125,7 +1125,7 @@ pub(crate) fn fallthrough_message(token: &str) -> String {
 /// `#[path = "…"] mod x;` declarations. A skipper that assumed a block
 /// scanned to the next `{` anywhere and ate ~760 lines of production.
 #[cfg(test)]
-fn production(text: &str) -> String {
+pub(crate) fn production(text: &str) -> String {
     let lines: Vec<&str> = text.split('\n').collect();
     let mut out = Vec::new();
     let mut i = 0;

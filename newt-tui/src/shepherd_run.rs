@@ -90,6 +90,8 @@ pub(crate) struct ShepherdDeps<'a> {
     pub base: Option<String>,
     /// Make the worktree for what the run landed (`[tui] shepherd_worktree`).
     pub task_worktree: bool,
+    /// What a seat that names no backend runs on ([`session_route`]).
+    pub session: BackendOverride,
 }
 
 /// Keeps a finished member's log for later inspection and returns the words
@@ -106,7 +108,7 @@ pub(crate) type KeepLog<'a> = &'a dyn Fn(&str) -> Option<String>;
 /// A seat that cannot start, or a session route a member could not run.
 /// No member starts.
 pub(crate) fn seated_on(
-    cfg: &newt_core::Config,
+    cfg: &newt_core::ResolvedConfig,
     choice: &crate::BackendChoice,
 ) -> Result<(Roles, Vec<String>, BackendOverride), String> {
     let (roles, problems) = Roles::seated(cfg)?;
@@ -114,24 +116,29 @@ pub(crate) fn seated_on(
     Ok((roles, problems, route))
 }
 
-/// What the session runs, as a member is told it, whole: the backend's
-/// name, endpoint, wire kind and API, the model the session drives, and
-/// where its key is read from, never the key. However the session chose its
-/// backend and model, this is the route its turns take. Empty when both
-/// seats name a backend of their own: then nothing follows the session.
+/// What the session runs, as a member is told it: the model the session
+/// drives with its live wire kind and API, and the backend by its name when
+/// the config declares it where the session runs it. A member resolves that
+/// same config, so it reads the endpoint, key source, card and serving there
+/// ([`ResolvedConfig::member_route`](newt_core::ResolvedConfig::member_route)).
+/// A backend the config does not declare (the Codex environment, a server
+/// the startup picker found) is told by its endpoint, and its key only by
+/// where it is read from. Empty when both seats name a backend of their own:
+/// then nothing follows the session.
 ///
 /// # Errors
 /// A route a member could not run, said before any member starts and never
 /// replaced by another: the session has no model of its own (its server
-/// picks one, and a member must name one), or a member would know its
-/// backend by a name this config gives a backend at another endpoint, and
-/// would take that backend's settings and key with it.
+/// picks one, and a member must name one); a member would know its backend
+/// by a name this config gives a backend at another endpoint, and would take
+/// that backend's settings and key with it; or an endpoint the config does
+/// not declare carries a credential, which a member's command line shows.
 pub(crate) fn session_route(
     roles: &Roles,
-    cfg: &newt_core::Config,
+    cfg: &newt_core::ResolvedConfig,
     choice: &crate::BackendChoice,
 ) -> Result<BackendOverride, String> {
-    if roles.coder.backend.is_some() && roles.reviewer.backend.is_some() {
+    if !roles.follows_the_session() {
         return Ok(BackendOverride::default());
     }
     let model = choice
@@ -144,30 +151,43 @@ pub(crate) fn session_route(
          /model, or give the seat its own with /settings shepherd-<coder|reviewer> \
          backend=<name> model=<id>",
     )?;
+    let own_backend = "give the seat a backend of its own with /settings \
+                       shepherd-<coder|reviewer> backend=<name>";
     let name = Some(choice.name.clone()).filter(|name| !name.is_empty());
     let known_as = name.as_deref().unwrap_or(BackendOverride::DEFAULT_NAME);
-    let declared = cfg.backends.iter().find(|backend| backend.name == known_as);
-    if declared.is_some_and(|backend| backend.endpoint != choice.url) {
-        return Err(format!(
-            "shepherd: a member would know the session's backend as `{known_as}`, which this \
-             config defines at another endpoint, so it would take that backend's settings \
-             and key: give the seat a backend of its own with /settings \
-             shepherd-<coder|reviewer> backend=<name>"
-        ));
-    }
+    let route = match cfg.backends().find(|b| b.backend.name == known_as) {
+        Some(declared) if declared.backend.endpoint == choice.url => {
+            cfg.member_route(&declared, model)
+        }
+        Some(_) => {
+            return Err(format!(
+                "shepherd: a member would know the session's backend as `{known_as}`, which \
+                 this config defines at another endpoint, so it would take that backend's \
+                 settings and key: {own_backend}"
+            ))
+        }
+        None if newt_core::config::url_carries_secrets(&choice.url) => {
+            return Err(format!(
+                "shepherd: the session's endpoint carries a credential, which a member's \
+                 command line would show: declare the backend in the config so a member \
+                 can name it, or {own_backend}"
+            ))
+        }
+        None => BackendOverride {
+            name,
+            endpoint: Some(choice.url.clone()),
+            model: Some(model),
+            api_key_env: (choice.name == crate::codex_env::NAME)
+                .then(|| crate::codex_env::KEY_ENV.into()),
+            ..BackendOverride::default()
+        },
+    };
+    // The session may have changed either since it started (the wire-kind
+    // row); neither is a secret, and neither binds a card.
     Ok(BackendOverride {
-        name,
-        endpoint: Some(choice.url.clone()),
-        model: Some(model),
         kind: Some(choice.kind),
         api: Some(choice.api),
-        api_key_env: declared
-            .and_then(|backend| backend.api_key_env.clone())
-            .or_else(|| {
-                (choice.name == crate::codex_env::NAME).then(|| crate::codex_env::KEY_ENV.into())
-            }),
-        api_key_file: declared.and_then(|backend| backend.api_key_file.clone()),
-        ..BackendOverride::default()
+        ..route
     })
 }
 
@@ -193,6 +213,7 @@ pub(crate) async fn drive(
         Arc::clone(deps.roster),
         // The plan approval that queued this run is the human gesture.
         Presence::Prompt,
+        &deps.session,
     )
     .while_on(deps.still_on)
     .with_source(plan_source(&before))

@@ -641,6 +641,10 @@ pub struct Seat<'a> {
     /// `coder` or `reviewer`: the seat, whatever profile fills it.
     pub role: &'a str,
     pub profile: &'a RoleProfile,
+    /// What the member runs on, said whole: the backend the seat names, with
+    /// its model or that backend's own, or, for a seat that names none, the
+    /// session's route ([`SeatModel::over`](crate::config::SeatModel::over)).
+    pub route: &'a crate::config::BackendOverride,
     pub brief: &'a str,
     pub workspace: &'a str,
     /// Already met with the session's caveats and the seat's clamp.
@@ -821,10 +825,6 @@ pub trait MemberHost: Send + Sync {
     fn open(&self, base_ref: &str) -> Result<String, String>;
     /// Run one member to its end, reporting through `member`.
     async fn run(&self, seat: Seat<'_>, member: &mut Member) -> MemberEnd;
-    /// From now on, a seat that names no backend runs on `session`: the
-    /// backend and model the session runs, said whole. A host that starts no
-    /// member processes has nothing to tell them and ignores it.
-    fn follow(&self, _session: crate::config::BackendOverride) {}
     /// The acceptance command for a step that names none.
     fn default_check(&self) -> Option<String>;
     /// The commands that bring a workspace to the form it is committed in:
@@ -1209,6 +1209,13 @@ impl Roles {
         Ok((roles, problems))
     }
 
+    /// Whether a seat names no backend, and so runs on the session's route:
+    /// only then is there a route to settle, or to refuse.
+    #[must_use]
+    pub fn follows_the_session(&self) -> bool {
+        self.coder.backend.is_none() || self.reviewer.backend.is_none()
+    }
+
     /// The bundled roles, each replaced by `<dir>/shepherd-<role>.md` when the
     /// operator has written one. A file that does not load is reported and
     /// the bundled role is used, so a typo cannot leave a seat empty.
@@ -1240,6 +1247,10 @@ impl Roles {
 pub struct ShepherdRunner {
     host: Arc<dyn MemberHost>,
     roles: Roles,
+    /// What each seat's member runs on ([`Seat::route`]), settled when the
+    /// run is made.
+    coder_route: crate::config::BackendOverride,
+    reviewer_route: crate::config::BackendOverride,
     attempts: u32,
     established: Presence,
     roster: Arc<Roster>,
@@ -1252,14 +1263,23 @@ pub struct ShepherdRunner {
 
 impl ShepherdRunner {
     /// `established` is the human gesture this run rides: plan approval.
+    /// `session` is what a seat that names no backend runs on: the backend
+    /// and model the session runs, said whole.
     #[must_use]
     pub fn new(
         host: Arc<dyn MemberHost>,
         roles: Roles,
         roster: Arc<Roster>,
         established: Presence,
+        session: &crate::config::BackendOverride,
     ) -> Self {
+        let route = |profile: &RoleProfile| {
+            crate::config::SeatModel::new(profile.backend.as_deref(), profile.model.as_deref())
+                .over(session)
+        };
         Self {
+            coder_route: route(&roles.coder),
+            reviewer_route: route(&roles.reviewer),
             host,
             roles,
             attempts: DEFAULT_ATTEMPTS,
@@ -1469,6 +1489,7 @@ impl ShepherdRunner {
                         Seat {
                             role: "coder",
                             profile: &self.roles.coder,
+                            route: &self.coder_route,
                             brief: &brief,
                             workspace: &workspace,
                             caveats: &coder_caveats,
@@ -1811,6 +1832,7 @@ impl ShepherdRunner {
                     Seat {
                         role: "reviewer",
                         profile: &self.roles.reviewer,
+                        route: &self.reviewer_route,
                         brief: &brief,
                         workspace,
                         caveats: &caveats,

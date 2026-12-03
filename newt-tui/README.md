@@ -91,12 +91,15 @@ backend, is refused when you set it, and members are not offered while a seat
 names one. However the session chose its backend and model (`/backends`,
 `/model`, the model it adopted from its server, the rich panel's wire-kind row,
 the Codex `OPENAI_*` environment or the `--backend-*` flags), a seat that names
-none starts on them: its member is told the session's endpoint, wire kind, API
-and model, and where the key is read from, never the key. Members are not
-offered while such a seat follows a session that has no model of its own (its
-server picks one), or whose backend a member would know by a name the config
-gives a backend at another endpoint: choose a model with `/model`, or name the
-seat's own backend.
+none starts on them. A member resolves the config the session did: it is told
+a backend the config declares by name, with the session's model, wire kind and
+API and the session's own `--backend-*` flags, and reads the endpoint, key and
+card from the config. A backend the config does not declare is told by its
+endpoint, and its key only by where it is read from. Members are not offered
+while such a seat follows a session that has no model of its own (its server
+picks one), whose backend a member would know by a name the config gives a
+backend at another endpoint, or whose undeclared endpoint carries a credential:
+choose a model with `/model`, or name the seat's own backend.
 
 While a run is in progress the rich surface lists, under the prompt, `main` and
 each sub-agent that is still working, with the model it runs on once that is

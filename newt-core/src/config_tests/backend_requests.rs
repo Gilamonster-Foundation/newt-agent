@@ -606,7 +606,7 @@ fn a_named_request_edits_and_selects_the_named_backend() {
         model: Some("new-model".into()),
         ..Default::default()
     };
-    let receipts = resolve_for_test(&mut cfg, &[], Some(over)).unwrap();
+    let receipts = resolve_for_test(&mut cfg, &[], Some(over.clone())).unwrap();
     assert_eq!(cfg.backends[1].model.as_deref(), Some("new-model"));
     assert!(
         receipts[1].request.is_some(),
@@ -615,6 +615,7 @@ fn a_named_request_edits_and_selects_the_named_backend() {
     let resolved = ResolvedConfig {
         config: cfg,
         receipts,
+        request: Some(over),
     };
     let picked = resolved.selected_backend().expect("named selection");
     assert_eq!(picked.slot, 1, "name-only selection beats the default");

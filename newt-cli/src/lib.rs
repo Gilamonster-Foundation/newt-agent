@@ -604,19 +604,46 @@ impl BackendArgs {
     }
 
     /// The flags that tell a member process `route`: the inverse of
-    /// [`to_override`](Self::to_override) over what a member's route holds
-    /// (a backend name, endpoint, model, wire kind, API and key source). A
-    /// key is said as the name of its variable or the path of its file, never
-    /// as itself: the route has no field that could hold one.
+    /// [`to_override`](Self::to_override), field for field. A key is said as
+    /// the name of its variable or the path of its file, never as itself: an
+    /// override has no field that could hold one.
     pub(crate) fn route_argv(route: &newt_core::config::BackendOverride) -> Vec<String> {
+        // An enum without a label is said as its config file spells it.
+        fn said(value: impl serde::Serialize) -> Option<String> {
+            serde_json::to_value(value)
+                .ok()?
+                .as_str()
+                .map(str::to_string)
+        }
+        let tiers = route.tiers.as_ref().filter(|tiers| !tiers.is_empty());
         [
             ("--backend-name", route.name.clone()),
             ("--backend-endpoint", route.endpoint.clone()),
             ("--backend-model", route.model.clone()),
+            ("--backend-model-path", route.model_path.clone()),
+            (
+                "--backend-tiers",
+                tiers.map(|tiers| tiers.iter().filter_map(said).collect::<Vec<_>>().join(",")),
+            ),
             ("--backend-kind", route.kind.map(|kind| kind.label().into())),
+            (
+                "--backend-engine",
+                route.engine.map(|engine| engine.label().into()),
+            ),
             ("--backend-api", route.api.map(|api| api.label().into())),
             ("--backend-api-key-env", route.api_key_env.clone()),
             ("--backend-api-key-file", route.api_key_file.clone()),
+            ("--backend-serving", route.serving.and_then(said)),
+            ("--backend-host", route.host.clone()),
+            (
+                "--backend-coexist",
+                route.coexist.map(|coexist| coexist.to_string()),
+            ),
+            (
+                "--backend-ram-gib",
+                route.ram_gib.map(|gib| gib.to_string()),
+            ),
+            ("--backend-card", route.card.clone()),
         ]
         .into_iter()
         .filter_map(|(flag, value)| Some([flag.to_string(), value?]))
@@ -901,8 +928,9 @@ pub enum Command {
         /// `newt headless` process in the leaf's own worktree; one line is
         /// printed when a member starts and one when it ends. A seat that
         /// names no backend runs the backend this command selects, on an
-        /// exported NEWT_DGX_MODEL or that backend's own model; one a member
-        /// cannot run stops the command before any member starts.
+        /// exported NEWT_DGX_MODEL or that backend's own model. A selection
+        /// `newt headless` refuses, or one with no model, stops the command
+        /// before any member starts; a member resolves its card itself.
         #[arg(long, default_value_t = false, conflicts_with_all = ["goal", "locked_verify"])]
         shepherd: bool,
     },
@@ -1900,7 +1928,7 @@ pub async fn dispatch(mut cli: Cli) -> anyhow::Result<()> {
                     .as_ref()
                     .and_then(|c| c.tui.as_ref())
                     .and_then(|t| t.shepherd_check.clone());
-                crate::shepherd_host::WorktreeHost::new(dir, cli.config.clone())
+                crate::shepherd_host::WorktreeHost::new(dir)
                     .ok()
                     .map(|host| {
                         std::sync::Arc::new(host.with_default_check(check))
@@ -2645,6 +2673,21 @@ mod tests {
             },
             BackendOverride {
                 kind: Some(BackendKind::Anthropic),
+                ..session.clone()
+            },
+            // Every field an override has, so no field is left unsaid.
+            BackendOverride {
+                name: Some("lab".into()),
+                model_path: Some("/models/q.gguf".into()),
+                tiers: Some(vec![newt_router::Tier::Fast, newt_router::Tier::Review]),
+                engine: Some(newt_core::config::Engine::LlamaCpp),
+                api_key_env: Some("LAB_KEY".into()),
+                api_key_file: Some("/vault/lab".into()),
+                serving: Some(newt_core::config::Serving::Instance),
+                host: Some("lab".into()),
+                coexist: Some(false),
+                ram_gib: Some(12.5),
+                card: Some("team-reasoner".into()),
                 ..session
             },
         ] {

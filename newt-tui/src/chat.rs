@@ -1111,12 +1111,17 @@ fn attribute_carried_plan_clamp(
 }
 
 /// #3384: a planner whose approved plan members will carry out (or be offered)
-/// is told so on its card. Both seats must be able to start, the same test the
-/// approval question applies before it offers members.
-fn announce_plan_handoff(intake: &mut newt_core::agentic::PromptIntake, cfg: &newt_core::Config) {
+/// is told so on its card. Both seats must be able to start, on the session's
+/// route where a seat follows it: the same test the approval question applies
+/// before it offers members.
+fn announce_plan_handoff(
+    intake: &mut newt_core::agentic::PromptIntake,
+    cfg: &newt_core::ResolvedConfig,
+    choice: &crate::BackendChoice,
+) {
     intake.announce_plan_handoff(
         newt_core::config::shepherd_setting(cfg).hands_plans_to_members()
-            && newt_core::agentic::shepherd::Roles::seated(cfg).is_ok(),
+            && crate::shepherd_run::seated_on(cfg, choice).is_ok(),
     );
 }
 
@@ -3935,8 +3940,6 @@ fn session_body(
         if let (Some(start), Some(host), Some(Ok((roles, problems, route)))) =
             (pending_shepherd.take(), shepherd_host.as_ref(), seated)
         {
-            // A seat that names no backend starts on what the session runs now.
-            host.follow(route);
             let run_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             // The surface treats the run as a turn: Esc and Ctrl-C trip
             // `run_cancel`, which the run relays to every member as a stop.
@@ -3972,6 +3975,9 @@ fn session_body(
                 checks_approved: start.checks_approved,
                 base: start.base.clone(),
                 task_worktree: tui.shepherd_worktree,
+                // A seat that names no backend starts on what the session
+                // runs now.
+                session: route,
                 still_on: Box::new(move || {
                     std::env::var(newt_core::config::SHEPHERD_ENV)
                         .ok()
@@ -6094,7 +6100,7 @@ fn session_body(
                                         active_operating_mode,
                                         plan_active,
                                     );
-                                    announce_plan_handoff(&mut intake, &cfg);
+                                    announce_plan_handoff(&mut intake, &cfg, &choice);
                                     let disposition = intake.disposition();
                                     let turn_components = cfg.prompt_components().unwrap_or_default();
                                     let ws_state =
@@ -8788,7 +8794,7 @@ fn session_body(
                         active_operating_mode,
                         conversation_mode_states.plan.is_active(),
                     );
-                    announce_plan_handoff(&mut prompt_intake, &cfg);
+                    announce_plan_handoff(&mut prompt_intake, &cfg, &choice);
                     // Plan-before-act: the implementing turn an approval
                     // seeded carries the operator's decision, so the
                     // executor must not ask about the same plan again when
@@ -9503,7 +9509,7 @@ fn session_body(
                         .flatten();
                     if let (Some(plan), Some(host)) = (&mut plan, &shepherd_host) {
                         if newt_core::config::shepherd_setting(&cfg).hands_plans_to_members()
-                            && newt_core::agentic::shepherd::Roles::seated(&cfg).is_ok()
+                            && crate::shepherd_run::seated_on(&cfg, &choice).is_ok()
                         {
                             if let Some(guidance) = plan_check_notices(
                                 &newt_core::StepLedger::snapshot(&step_ledger),

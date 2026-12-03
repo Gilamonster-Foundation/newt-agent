@@ -67,8 +67,9 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   plain terminal: a coder and a reviewer member per leaf in place of a crew.
   A seat that names no backend runs the backend the command selects
   (`NEWT_PROVIDER`, `default_backend` or its `--backend-*` flags), on an
-  exported `NEWT_DGX_MODEL` or that backend's own model; a selection a member
-  cannot run stops the command before any member starts.
+  exported `NEWT_DGX_MODEL` or that backend's own model. A selection
+  `newt headless` refuses, or one with no model, stops the command before any
+  member starts; each member resolves the backend's card itself.
 - `update_plan` accepts an optional `verify` command per step and an optional
   `shepherd` request for the whole plan. Under `ask` the request is shown on
   the `shepherd` answer and changes nothing else. The plan block shows a step's
@@ -97,12 +98,17 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   seat that names nothing runs on the backend and model the session is
   running when the run starts, however it chose them (`/backends`, `/model`,
   the model it adopted, the wire-kind row, the Codex `OPENAI_*` environment or
-  the `--backend-*` flags): its member is told that route in full, with the
-  key named by the variable or file it is read from, never the key itself.
-  Members are not offered while such a seat follows a session with no model
-  of its own, or whose backend a member would know by a name the config gives
-  another endpoint. A seat on its own backend uses that backend's model
-  unless it names one. A
+  the `--backend-*` flags). A member resolves the config the session did, so
+  a backend the config declares is told by name, with the session's model,
+  wire kind and API, and the session's own `--backend-*` flags where they
+  shaped it; its endpoint, key source and card are read from the config. A
+  backend the config does not declare is told by its endpoint, with its key
+  named by the variable it is read from, never the key itself. Members are
+  not offered while such a seat follows a session with no model of its own,
+  whose backend a member would know by a name the config gives another
+  endpoint, or whose undeclared endpoint carries a credential a member's
+  command line would show. A seat on its own backend uses that backend's
+  model unless it names one. A
   model is named with its backend: the session can move to a backend that
   does not serve a seat's model, so a seat never takes one from the session
   and the other from its setting. A backend the config does not define, or a

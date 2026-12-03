@@ -32,7 +32,7 @@ use newt_core::agentic::shepherd::{
     Change, CheckRun, MemberEnd, MemberHost, MemberProgress, Seat, MEMBER_ACTIVITY_PREFIX,
 };
 use newt_core::attribution::{Attribution, CommitAttribution};
-use newt_core::config::{BackendOverride, SeatModel};
+use newt_core::config::BackendOverride;
 use newt_core::confined_exec::{build_tool_request, ConstrainedExecutor, ExecRefused, ExecRequest};
 use newt_core::Scope;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader};
@@ -55,17 +55,13 @@ const STDERR_TAIL: usize = 8;
 /// can cost this process.
 const OUTPUT_KEPT: usize = 64 * 1024;
 
-#[cfg_attr(test, derive(Default))]
 pub struct WorktreeHost {
     /// The repository the plan runs against.
     dir: PathBuf,
-    /// The binary a member runs: this one.
+    /// The binary a member runs: this one. It inherits this process's
+    /// environment, so it resolves the config this session did: a
+    /// `--config` file is exported as `NEWT_CONFIG` before anything runs.
     newt: PathBuf,
-    /// The session's `--config`, so a member resolves the same backends.
-    config: Option<PathBuf>,
-    /// What a seat that names no backend runs on: the route last handed
-    /// over ([`MemberHost::follow`]). Empty until then.
-    session: Mutex<BackendOverride>,
     deadline: Duration,
     default_check: Option<String>,
     open: Mutex<HashMap<String, WorktreeWorkspace>>,
@@ -80,7 +76,7 @@ impl WorktreeHost {
     /// running binary's own path cannot be resolved. A session with no host
     /// is never offered members, so the first is a refusal up front and not
     /// a run that spends every attempt on a lane that refuses each command.
-    pub fn new(dir: PathBuf, config: Option<PathBuf>) -> anyhow::Result<Self> {
+    pub fn new(dir: PathBuf) -> anyhow::Result<Self> {
         anyhow::ensure!(
             newt_core::confined_exec::kernel_fs_fence_available(),
             "shepherd members need the confined lane, which this host cannot run \
@@ -93,8 +89,6 @@ impl WorktreeHost {
             // canonicalizes to (`git worktree add` cannot create it).
             dir: dunce::simplified(&dir.canonicalize()?).to_path_buf(),
             newt: std::env::current_exe()?,
-            config,
-            session: Mutex::default(),
             deadline: DEFAULT_DEADLINE,
             default_check: None,
             open: Mutex::default(),
@@ -128,11 +122,6 @@ impl WorktreeHost {
         self.open.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The route a member of `seat` starts on.
-    fn route(&self, seat: &SeatModel) -> BackendOverride {
-        seat.over(&self.session.lock().unwrap_or_else(PoisonError::into_inner))
-    }
-
     async fn run_member(&self, seat: Seat<'_>, member: &mut Member) -> anyhow::Result<MemberEnd> {
         let files = MemberFiles::create(&self.dir, member.id())?;
         std::fs::write(
@@ -145,20 +134,16 @@ impl WorktreeHost {
             member.record(&format!("Build approval: {}", grant.content_id()?));
         }
 
-        let route = self.route(&SeatModel::new(
-            seat.profile.backend.as_deref(),
-            seat.profile.model.as_deref(),
-        ));
+        let route = seat.route;
         if let Some(model) = &route.model {
             member.set_model(model);
         }
         let mut command = tokio::process::Command::new(&self.newt);
         command
             .args(member_argv(
-                self.config.as_deref(),
                 Path::new(seat.workspace),
                 &files,
-                &route,
+                route,
                 seat.profile.tools.as_deref(),
                 seat.build_grant.is_some(),
             ))
@@ -383,19 +368,20 @@ pub async fn run_plan_shepherded(
     use newt_core::agentic::roster::Roster;
     use newt_core::agentic::shepherd::{persist, run_members, trials_path, Roles, ShepherdRunner};
     let tui = cfg.tui.clone().unwrap_or_default();
-    let host = WorktreeHost::new(dir, None)?.with_default_check(tui.shepherd_check);
+    let host = WorktreeHost::new(dir)?.with_default_check(tui.shepherd_check);
     let roster = Roster::monotonic();
     let (roles, problems) = Roles::seated(cfg).map_err(anyhow::Error::msg)?;
     for problem in problems {
         eprintln!("shepherd role {problem}");
     }
-    if roles.coder.backend.is_none() || roles.reviewer.backend.is_none() {
-        let route = selected_route(cfg, std::env::var("NEWT_DGX_MODEL").ok()).map_err(|error| {
+    let session = if roles.follows_the_session() {
+        selected_route(cfg, std::env::var("NEWT_DGX_MODEL").ok()).map_err(|error| {
             error
                 .context("shepherd: a seat that names no backend runs the one this command selects")
-        })?;
-        host.follow(route);
-    }
+        })?
+    } else {
+        BackendOverride::default()
+    };
     let build_notice =
         newt_core::agentic::shepherd::build_grant::approval_notice(&roles.coder, true, true);
     let mut runner = ShepherdRunner::new(
@@ -404,6 +390,7 @@ pub async fn run_plan_shepherded(
         std::sync::Arc::clone(&roster),
         // `--execute` is the operator's gesture, as it is for a crew.
         newt_core::agentic::Presence::Prompt,
+        &session,
     );
     if let Some(attempts) = tui.shepherd_attempts {
         runner = runner.with_attempts(attempts);
@@ -453,9 +440,10 @@ pub async fn run_plan_shepherded(
 
 /// What a seat that names no backend runs on when no session is running:
 /// the backend this command selects, by the rule `newt headless` follows,
-/// on `model` (an exported `NEWT_DGX_MODEL`) or else that backend's own.
-/// Its kind, API and key source are the configured ones, and stay unset
-/// where the config leaves them unset, as a member's own selection would.
+/// on `model` (an exported `NEWT_DGX_MODEL`) or else that backend's own,
+/// told as [`ResolvedConfig::member_route`](newt_core::ResolvedConfig::member_route)
+/// says it: by name, with this command's `--backend-*` flags where they
+/// shaped it.
 ///
 /// # Errors
 /// A selection `newt headless` refuses (embedded, a provider, unknown,
@@ -464,28 +452,19 @@ fn selected_route(
     cfg: &newt_core::ResolvedConfig,
     model: Option<String>,
 ) -> anyhow::Result<BackendOverride> {
-    let backend = crate::headless::pick_backend(cfg)?.backend;
+    let picked = crate::headless::pick_backend(cfg)?;
     let model = model
         .map(|model| model.trim().to_string())
         .filter(|model| !model.is_empty())
-        .or_else(|| backend.effective_model().map(str::to_string))
+        .or_else(|| picked.backend.effective_model().map(str::to_string))
         .ok_or_else(|| {
             anyhow::anyhow!(
                 "backend `{}` has no model (set `model =` in its [[backends]] entry, \
                  pass --backend-model, or export NEWT_DGX_MODEL)",
-                backend.name
+                picked.backend.name
             )
         })?;
-    Ok(BackendOverride {
-        name: Some(backend.name.clone()),
-        endpoint: Some(backend.endpoint.clone()),
-        model: Some(model),
-        kind: backend.kind,
-        api: backend.api,
-        api_key_env: backend.api_key_env.clone(),
-        api_key_file: backend.api_key_file.clone(),
-        ..BackendOverride::default()
-    })
+    Ok(cfg.member_route(&picked, model))
 }
 
 /// The files one member run exchanges with its host. They live in the
@@ -523,23 +502,17 @@ impl Drop for MemberFiles {
 /// The argv of one member process. `--confined` is not optional: a member is
 /// never the unconfined lane, whatever the session is.
 fn member_argv(
-    config: Option<&Path>,
     workspace: &Path,
     files: &MemberFiles,
     route: &BackendOverride,
     tools: Option<&[String]>,
     build_grant: bool,
 ) -> Vec<OsString> {
-    let mut argv: Vec<OsString> = Vec::new();
-    if let Some(config) = config {
-        argv.extend(["--config".into(), config.into()]);
-    }
     // An unknown name is a hard error in the member: it never falls back.
-    argv.extend(
-        crate::BackendArgs::route_argv(route)
-            .into_iter()
-            .map(OsString::from),
-    );
+    let mut argv: Vec<OsString> = crate::BackendArgs::route_argv(route)
+        .into_iter()
+        .map(OsString::from)
+        .collect();
     argv.extend([
         "headless".into(),
         "--confined".into(),
@@ -645,10 +618,6 @@ impl MemberHost for WorktreeHost {
                 error: Some(format!("the member could not be started: {error}")),
                 ..MemberEnd::default()
             })
-    }
-
-    fn follow(&self, session: BackendOverride) {
-        *self.session.lock().unwrap_or_else(PoisonError::into_inner) = session;
     }
 
     fn default_check(&self) -> Option<String> {
@@ -842,26 +811,16 @@ mod tests {
         }
     }
 
-    fn argv(config: Option<&str>, model: Option<&str>) -> Vec<String> {
-        argv_of(
-            config,
-            &BackendOverride {
-                model: model.map(str::to_string),
-                ..BackendOverride::default()
-            },
-        )
+    fn argv(model: Option<&str>) -> Vec<String> {
+        argv_of(&BackendOverride {
+            model: model.map(str::to_string),
+            ..BackendOverride::default()
+        })
     }
 
-    fn argv_of(config: Option<&str>, route: &BackendOverride) -> Vec<String> {
+    fn argv_of(route: &BackendOverride) -> Vec<String> {
         let files = files();
-        let argv = member_argv(
-            config.map(Path::new),
-            Path::new("/wt"),
-            &files,
-            route,
-            None,
-            false,
-        );
+        let argv = member_argv(Path::new("/wt"), &files, route, None, false);
         // The paths are fixtures; nothing was created, so nothing is removed.
         std::mem::forget(files);
         argv.into_iter()
@@ -871,7 +830,7 @@ mod tests {
 
     #[test]
     fn a_member_is_always_the_confined_lane_with_its_caveats_met() {
-        let argv = argv(None, None);
+        let argv = argv(None);
         assert_eq!(argv[0], "headless");
         for flag in ["--confined", "--member", "--member-caveats", "--events"] {
             assert!(argv.iter().any(|a| a == flag), "{flag} in {argv:?}");
@@ -886,7 +845,6 @@ mod tests {
     fn member_build_grant_travels_beside_caveats_only_when_present() {
         let files = files();
         let argv = member_argv(
-            None,
             Path::new("/wt"),
             &files,
             &BackendOverride::default(),
@@ -909,7 +867,7 @@ mod tests {
         let route = BackendOverride::default();
         let argv = |tools: Option<&[String]>| -> Vec<String> {
             let files = files();
-            let argv = member_argv(None, Path::new("/wt"), &files, &route, tools, false);
+            let argv = member_argv(Path::new("/wt"), &files, &route, tools, false);
             std::mem::forget(files);
             argv.into_iter()
                 .map(|a| a.to_string_lossy().into_owned())
@@ -922,14 +880,15 @@ mod tests {
         assert!(!argv(None).iter().any(|a| a == "--member-tools"));
     }
 
+    /// A member resolves the config this session did, from the environment
+    /// it inherits: `--config FILE` would make it read FILE alone, without
+    /// the operator's drop-ins the session merged.
     #[test]
-    fn global_flags_precede_the_subcommand() {
-        let argv = argv(Some("/cfg.toml"), Some("small-model"));
+    fn global_flags_precede_the_subcommand_and_name_no_config() {
+        let argv = argv(Some("small-model"));
         let headless = argv.iter().position(|a| a == "headless").unwrap();
-        assert_eq!(
-            argv[..headless],
-            ["--config", "/cfg.toml", "--backend-model", "small-model"]
-        );
+        assert_eq!(argv[..headless], ["--backend-model", "small-model"]);
+        assert!(!argv.iter().any(|a| a == "--config"));
     }
 
     /// What a member is told before its subcommand: a seat's own backend
@@ -937,8 +896,9 @@ mod tests {
     /// with its key named by the variable it is read from.
     #[test]
     fn a_member_is_told_its_route_before_the_subcommand() {
+        use newt_core::config::SeatModel;
         let told = |route: &BackendOverride| {
-            let argv = argv_of(None, route);
+            let argv = argv_of(route);
             let headless = argv.iter().position(|a| a == "headless").unwrap();
             argv[..headless].to_vec()
         };
@@ -974,37 +934,11 @@ mod tests {
         assert!(told(&keyed).ends_with(&["--backend-api-key-env".into(), "HOSTED_KEY".into()]));
     }
 
-    /// A seat that names no backend starts on the route the session handed
-    /// over last, whole. Before any, it is told nothing. A seat on its own
-    /// backend takes none of it.
-    #[test]
-    fn a_following_member_starts_on_the_route_the_session_handed_over() {
-        let host = WorktreeHost::default();
-        let follows = SeatModel::default();
-        assert_eq!(host.route(&follows), BackendOverride::default());
-        let session = |model: &str| BackendOverride {
-            name: Some("dgx".into()),
-            endpoint: Some("http://router:8080".into()),
-            model: Some(model.into()),
-            api_key_file: Some("/vault/token".into()),
-            ..BackendOverride::default()
-        };
-        host.follow(session("first"));
-        host.follow(session("adopted"));
-        assert_eq!(host.route(&follows), session("adopted"));
-        assert_eq!(
-            host.route(&SeatModel::new(Some("hosted"), None)),
-            BackendOverride {
-                name: Some("hosted".into()),
-                ..BackendOverride::default()
-            }
-        );
-    }
-
     /// With no session to follow, a seat that names no backend runs the
     /// backend the command selects, by `newt headless`'s own rule, on the
-    /// exported model or else that backend's own. One a member could not
-    /// run is refused here, before any member starts, and never replaced.
+    /// exported model or else that backend's own: told by name, with this
+    /// command's own flags where they shaped it. One a member could not run
+    /// is refused here, before any member starts, and never replaced.
     #[test]
     fn with_no_session_a_following_member_runs_the_backend_the_command_selects() {
         let _guard = newt_core::test_guard::GlobalSettingsGuard::acquire();
@@ -1025,17 +959,41 @@ mod tests {
             endpoint: "https://hosted.example".into(),
             model: Some("big".into()),
             api_key_env: Some("HOSTED_KEY".into()),
+            card: Some("declared".into()),
             ..Default::default()
         };
-        // Kind and API the config leaves unset stay unset.
+        // The member reads the endpoint, key source and card from the config
+        // it resolves too: a declared card is never said back as a rebind.
         assert_eq!(
             selects(hosted.clone(), None).unwrap(),
             BackendOverride {
                 name: Some("hosted".into()),
-                endpoint: Some("https://hosted.example".into()),
                 model: Some("big".into()),
-                api_key_env: Some("HOSTED_KEY".into()),
                 ..BackendOverride::default()
+            }
+        );
+        // The command's own `--backend-*` flags reach the member as given.
+        let flags = BackendOverride {
+            endpoint: Some("http://vllm:8000/v1".into()),
+            model: Some("qwen3".into()),
+            card: Some("team-reasoner".into()),
+            serving: Some(newt_core::config::Serving::Instance),
+            ..BackendOverride::default()
+        };
+        let requested = newt_core::ResolvedConfig::assemble_for_test(
+            newt_core::Config {
+                backends: vec![hosted.clone()],
+                ..Default::default()
+            },
+            &[],
+            Some(flags.clone()),
+        )
+        .unwrap();
+        assert_eq!(
+            selected_route(&requested, None).unwrap(),
+            BackendOverride {
+                name: Some("cli".into()),
+                ..flags
             }
         );
         assert_eq!(
@@ -1384,8 +1342,6 @@ mod tests {
         let host = WorktreeHost {
             dir: dir.clone(),
             newt: PathBuf::new(),
-            config: None,
-            session: Mutex::default(),
             deadline: DEFAULT_DEADLINE,
             default_check: None,
             open: Mutex::default(),

@@ -18,6 +18,7 @@ fn roster() -> Arc<Roster> {
 /// A host whose coder writes one line and whose reviewer accepts it. With
 /// `hang`, the coder instead waits for a stop, which is how a test holds a
 /// member running without a clock.
+#[derive(Default)]
 struct Host {
     hang: bool,
     no_change: Vec<usize>,
@@ -32,6 +33,8 @@ struct Host {
     task_error: Option<&'static str>,
     /// An earlier worktree the host kept because it holds changes.
     task_kept: Option<&'static str>,
+    /// `(role, route)` of every member started.
+    routes: Mutex<Vec<(String, BackendOverride)>>,
 }
 
 #[async_trait]
@@ -46,6 +49,10 @@ impl MemberHost for Host {
         Ok((diffs.len() - 1).to_string())
     }
     async fn run(&self, seat: Seat<'_>, member: &mut Member) -> MemberEnd {
+        self.routes
+            .lock()
+            .unwrap()
+            .push((seat.role.to_string(), seat.route.clone()));
         if seat.role == "coder" {
             if self.hang {
                 member.stopped().await;
@@ -150,6 +157,7 @@ fn deps<'a>(
             tasks: Mutex::default(),
             task_error: None,
             task_kept: None,
+            routes: Mutex::default(),
         }),
         roles: Roles::bundled(),
         roster,
@@ -162,6 +170,7 @@ fn deps<'a>(
         retain: None,
         base: None,
         task_worktree: false,
+        session: BackendOverride::default(),
     }
 }
 
@@ -352,6 +361,37 @@ async fn turning_the_setting_off_stops_the_run_at_the_next_step() {
 /// A run never switches the checkout, so the checkout does not hold what
 /// members landed. A run approved after one stopped therefore starts from
 /// the stopped run's last landed commit, and what it lands descends from it.
+/// #3370: a run's members start on the route the session handed the run: a
+/// seat that names no backend on the session's, one with its own on that.
+#[tokio::test(start_paused = true)]
+async fn each_member_of_a_run_starts_on_the_route_handed_to_the_run() {
+    let roster = roster();
+    let ledger = ledger(&[("Extract a.rs", StepStatus::Todo)]);
+    let cancel = AtomicBool::new(false);
+    let host = Arc::new(Host::default());
+    let mut deps = deps(false, &roster, &ledger, &cancel);
+    deps.host = Arc::clone(&host) as Arc<dyn MemberHost>;
+    deps.roles.reviewer.backend = Some("hosted".into());
+    let session = BackendOverride {
+        name: Some("dgx".into()),
+        model: Some("adopted".into()),
+        ..BackendOverride::default()
+    };
+    deps.session = session.clone();
+    drive(deps, &Caveats::top(), &mut |_| {}).await;
+    let hosted = BackendOverride {
+        name: Some("hosted".into()),
+        ..BackendOverride::default()
+    };
+    assert_eq!(
+        *host.routes.lock().unwrap(),
+        [
+            ("coder".to_string(), session),
+            ("reviewer".to_string(), hosted)
+        ]
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_run_that_continues_a_stopped_one_starts_from_what_that_one_landed() {
     let roster = roster();
@@ -370,6 +410,7 @@ async fn a_run_that_continues_a_stopped_one_starts_from_what_that_one_landed() {
         tasks: Mutex::default(),
         task_error: None,
         task_kept: None,
+        routes: Mutex::default(),
     });
     let on_host = |host: &Arc<Host>| {
         let mut deps = deps(false, &roster, &ledger, &cancel);
@@ -429,6 +470,7 @@ async fn a_continuation_starts_from_the_checkout_once_the_checkout_holds_the_tip
         tasks: Mutex::default(),
         task_error: None,
         task_kept: None,
+        routes: Mutex::default(),
     });
     let mut deps = deps(false, &roster, &ledger, &cancel);
     deps.host = Arc::clone(&host) as Arc<dyn MemberHost>;
@@ -669,6 +711,7 @@ fn new_host(task_error: Option<&'static str>) -> Arc<Host> {
         tasks: Mutex::default(),
         task_error,
         task_kept: None,
+        routes: Mutex::default(),
     })
 }
 
@@ -1126,24 +1169,29 @@ async fn no_change_steps_finish_with_honest_counts_and_a_main_session_turn() {
     }
 }
 
-/// A seat that names no backend starts on what the session runs, said
-/// whole, however the session chose it. A route a member could not run is
-/// refused, never replaced, and a key travels only as where it is read from.
+/// A seat that names no backend starts on what the session runs, however the
+/// session chose it: a backend the config declares there by its name, with
+/// the session's own flags where they shaped it, and one it does not by its
+/// endpoint. A route a member could not run is refused, never replaced, and
+/// a key travels only as where it is read from.
 #[test]
 fn a_seat_that_names_no_backend_starts_on_the_route_the_session_runs() {
     use newt_core::config::BackendConfig;
-    use newt_core::{BackendKind, OpenAiApi};
+    use newt_core::{BackendKind, OpenAiApi, ResolvedConfig};
     let follows = Roles::bundled();
-    let cfg = newt_core::Config {
-        backends: vec![BackendConfig {
-            name: "dgx".into(),
-            endpoint: "http://router:8080".into(),
-            model: Some("declared".into()),
-            api_key_file: Some("/vault/token".into()),
-            ..Default::default()
-        }],
+    let config = |backends: Vec<BackendConfig>| newt_core::Config {
+        backends,
         ..Default::default()
     };
+    let dgx = BackendConfig {
+        name: "dgx".into(),
+        endpoint: "http://router:8080".into(),
+        model: Some("declared".into()),
+        api_key_file: Some("/vault/token".into()),
+        card: Some("declared-card".into()),
+        ..Default::default()
+    };
+    let cfg = ResolvedConfig::unrequested(config(vec![dgx.clone()]));
     let choice = |name: &str, url: &str, model: Option<&str>| {
         crate::BackendChoice::synthesized(
             name,
@@ -1152,29 +1200,39 @@ fn a_seat_that_names_no_backend_starts_on_the_route_the_session_runs() {
             model.map(str::to_string),
         )
     };
-    // A configured backend: the model the session drives, its live wire,
-    // and the key file it declares.
+    // A configured backend: its name, the model the session drives and its
+    // live wire. The endpoint, key file and card the member reads from the
+    // same config, so the declared card is not rebound to `adopted`.
     let mut configured = choice("dgx", "http://router:8080", Some("adopted"));
     configured.api = OpenAiApi::Responses;
     assert_eq!(
         session_route(&follows, &cfg, &configured),
         Ok(BackendOverride {
             name: Some("dgx".into()),
-            endpoint: Some("http://router:8080".into()),
             model: Some("adopted".into()),
             kind: Some(BackendKind::Openai),
             api: Some(OpenAiApi::Responses),
-            api_key_file: Some("/vault/token".into()),
             ..BackendOverride::default()
         })
     );
+    // The session's own `--backend-*` flags shaped it: they reach the member.
+    let flags = BackendOverride {
+        name: Some("dgx".into()),
+        card: Some("rebound".into()),
+        ..BackendOverride::default()
+    };
+    let flagged =
+        ResolvedConfig::assemble_for_test(config(vec![dgx.clone()]), &[], Some(flags)).unwrap();
+    let route = session_route(&follows, &flagged, &configured).unwrap();
+    assert_eq!(route.card.as_deref(), Some("rebound"));
     // A fallback the session made up (the legacy variables, `[dgx]`,
-    // localhost) has no name and no key; the member calls it `cli`.
+    // localhost) has no name and no key: told where it is, the member calls
+    // it `cli`.
     let fallback = choice("", "http://localhost:11434", Some("small"));
     let route = session_route(&follows, &cfg, &fallback).unwrap();
     assert_eq!(
-        (route.name, route.api_key_env, route.api_key_file),
-        (None, None, None)
+        (route.name, route.endpoint.as_deref(), route.api_key_env),
+        (None, Some("http://localhost:11434"), None)
     );
     // The Codex environment: its key by the variable it is read from.
     let codex = crate::codex_env::codex_env_backend(
@@ -1189,6 +1247,25 @@ fn a_seat_that_names_no_backend_starts_on_the_route_the_session_runs() {
     assert_eq!(route.name.as_deref(), Some("openai-env"));
     assert_eq!(route.api_key_env.as_deref(), Some("OPENAI_API_KEY"));
     assert!(!format!("{route:?}").contains("the-key-itself"));
+    // A configured backend that shares the Codex name keeps its own key:
+    // its member is never told to send OPENAI_API_KEY there.
+    let named_alike = ResolvedConfig::unrequested(config(vec![BackendConfig {
+        name: "openai-env".into(),
+        endpoint: "https://lab.example".into(),
+        api_key_file: Some("/vault/lab".into()),
+        ..Default::default()
+    }]));
+    let lab = choice("openai-env", "https://lab.example", Some("m"));
+    let route = session_route(&follows, &named_alike, &lab).unwrap();
+    assert_eq!((route.api_key_env, route.endpoint), (None, None));
+    // An endpoint the config does not declare that carries a credential is
+    // refused, without repeating it: a member's command line would show it.
+    let secret = choice("", "https://svc:s3cret@proxy.example", Some("m"));
+    let refused = session_route(&follows, &cfg, &secret).unwrap_err();
+    assert!(
+        refused.contains("credential") && !refused.contains("s3cret"),
+        "{refused}"
+    );
     // The server picks the session's model: refused, saying how to name one.
     let picks = choice("dgx", "http://router:8080", None);
     let refused = session_route(&follows, &cfg, &picks).unwrap_err();
@@ -1196,9 +1273,17 @@ fn a_seat_that_names_no_backend_starts_on_the_route_the_session_runs() {
         refused.contains("/model") && refused.contains("/settings shepherd-"),
         "{refused}"
     );
+    // One seat on its own backend: the other still follows, and is still
+    // refused a route it cannot run.
+    let mut mixed = Roles::bundled();
+    mixed.coder.backend = Some("dgx".into());
+    assert_eq!(
+        session_route(&mixed, &cfg, &configured),
+        session_route(&follows, &cfg, &configured)
+    );
+    assert!(session_route(&mixed, &cfg, &picks).is_err());
     // Both seats on their own backends: nothing follows, nothing is refused.
-    let mut own = Roles::bundled();
-    own.coder.backend = Some("dgx".into());
+    let mut own = mixed;
     own.reviewer.backend = Some("dgx".into());
     assert_eq!(
         session_route(&own, &cfg, &picks),
@@ -1209,14 +1294,26 @@ fn a_seat_that_names_no_backend_starts_on_the_route_the_session_runs() {
     let elsewhere = choice("dgx", "http://other:9000", Some("m"));
     let refused = session_route(&follows, &cfg, &elsewhere).unwrap_err();
     assert!(refused.contains("`dgx`"), "{refused}");
-    let defines_cli = newt_core::Config {
-        backends: vec![BackendConfig {
-            name: "cli".into(),
-            endpoint: "http://other:9000".into(),
-            ..Default::default()
-        }],
+    let defines_cli = ResolvedConfig::unrequested(config(vec![BackendConfig {
+        name: "cli".into(),
+        endpoint: "http://other:9000".into(),
         ..Default::default()
-    };
+    }]));
     let refused = session_route(&follows, &defines_cli, &fallback).unwrap_err();
     assert!(refused.contains("`cli`"), "{refused}");
+}
+
+/// Every gate on handing a plan to members asks the session route too: the
+/// planner's card, its plan guidance, approval and the run's start. A gate
+/// on the seats alone would promise members that approval then refuses.
+/// Read through `slash_registry::production`: chat.rs keeps test items
+/// between its production ones, so a cut at the first one drops most of it.
+#[test]
+fn every_gate_on_members_asks_for_the_session_route() {
+    let chat = crate::slash_registry::production(include_str!("chat.rs"));
+    assert!(
+        !chat.contains("Roles::seated("),
+        "a gate on the seats alone"
+    );
+    assert_eq!(chat.matches("shepherd_run::seated_on(").count(), 4);
 }

@@ -98,6 +98,13 @@ use context::default_input_ceiling_pct;
 use layering::{array_merge_strategy, base_is_ambient_newt_toml, mark_project_mcp_untrusted};
 use presentation::{default_spill_lines, default_time_marker_secs, default_tool_output_lines};
 use redact::{redact_arg_secrets, redact_url_secrets};
+
+/// Whether `url` carries a credential: userinfo, or a query value under a
+/// key that names one. What [`Config::to_redacted_toml`] would hide.
+#[must_use]
+pub fn url_carries_secrets(url: &str) -> bool {
+    redact_url_secrets(url) != url
+}
 pub use self_edit::{backup_path, ConfigEdit};
 pub use shell::{
     confined_default_engine, full_access_default_engine, mcp_stdio_env_passthrough,
@@ -1204,6 +1211,8 @@ fn pin_requested_selection(
 pub struct ResolvedConfig {
     config: Config,
     receipts: Vec<BackendResolutionReceipt>,
+    /// The `--backend-*` request this resolution applied, as it was said.
+    request: Option<BackendOverride>,
 }
 
 /// One backend of a [`ResolvedConfig`]: the slot index, the effective
@@ -1251,7 +1260,11 @@ impl ResolvedConfig {
                 binding: crate::model_card::CardBindingSeed::from_backend(b),
             })
             .collect();
-        Self { config, receipts }
+        Self {
+            config,
+            receipts,
+            request: None,
+        }
     }
 
     /// Test-support (doc-hidden, the `test_guard` precedent): run the
@@ -1273,10 +1286,14 @@ impl ResolvedConfig {
             assembly.merge_dir(dir)?;
         }
         let default_backend = config.default_backend.clone();
-        let _slot = assembly.apply_request(over, default_backend.as_deref())?;
+        let _slot = assembly.apply_request(over.clone(), default_backend.as_deref())?;
         let (backends, receipts) = assembly.finish();
         config.backends = backends;
-        Ok(Self { config, receipts })
+        Ok(Self {
+            config,
+            receipts,
+            request: over,
+        })
     }
 
     /// Publish this resolution's process-global settings —
@@ -1291,6 +1308,24 @@ impl ResolvedConfig {
     #[must_use]
     pub fn receipts(&self) -> &[BackendResolutionReceipt] {
         &self.receipts
+    }
+
+    /// What a member process resolving this same config is told to run
+    /// `backend` on: its name and `model`, and this resolution's
+    /// `--backend-*` request again where that request shaped the backend.
+    /// Everything the config declares about it (endpoint, key source, card,
+    /// serving, …) the member reads there itself. A declared card said back
+    /// as a request would rebind it to whatever model the member is told.
+    /// The request came from this process's own command line, so the
+    /// member's shows nothing that one did not.
+    #[must_use]
+    pub fn member_route(&self, backend: &ResolvedBackend<'_>, model: String) -> BackendOverride {
+        let request = backend.receipt.request.as_ref().and(self.request.clone());
+        BackendOverride {
+            name: Some(backend.backend.name.clone()),
+            model: Some(model),
+            ..request.unwrap_or_default()
+        }
     }
 
     /// The backend at `slot`, with its receipt.
@@ -1780,6 +1815,7 @@ impl Config {
         Ok(ResolvedConfig {
             config: cfg,
             receipts,
+            request: over,
         })
     }
 
@@ -1829,6 +1865,7 @@ impl Config {
         Ok(ResolvedConfig {
             config: self,
             receipts,
+            request: over,
         })
     }
 
