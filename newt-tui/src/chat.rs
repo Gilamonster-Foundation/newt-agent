@@ -576,6 +576,9 @@ fn plan_check_notices(
     commands_shown: bool,
 ) -> (Vec<String>, Option<String>) {
     use newt_core::agentic::shepherd::{approved_checks, build_grant};
+    use newt_core::role_profile::PostGate;
+    let default_check =
+        default_check.filter(|_| coder.is_none_or(|role| role.runs_gate(PostGate::Acceptance)));
     let (member_steps, main_steps) = newt_core::agentic::shepherd::split_open_steps(plan);
     let steps: std::collections::BTreeMap<_, _> = plan
         .steps
@@ -588,6 +591,7 @@ fn plan_check_notices(
         .collect();
     let mut notice = Vec::new();
     let mut unchecked = Vec::new();
+    let mut uses_default = Vec::new();
     for (step, command) in steps {
         if let Some(command) = command {
             if notice.is_empty() {
@@ -602,7 +606,15 @@ fn plan_check_notices(
             }
         } else if default_check.is_none() {
             unchecked.push(step);
+        } else {
+            uses_default.push(step);
         }
+    }
+    if let Some(command) = default_check.filter(|_| !uses_default.is_empty()) {
+        notice.push(format!(
+            "Repository default for {}: {command:?}",
+            uses_default.join(", ")
+        ));
     }
     let guidance = (!unchecked.is_empty()).then(|| {
         let steps = unchecked.join(", ");

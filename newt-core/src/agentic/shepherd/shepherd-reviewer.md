@@ -1,11 +1,16 @@
 +++
 role = "shepherd-reviewer"
+description = "Reviews the change and reports a verdict before it lands."
 tools = [
   "read_file", "list_dir", "find", "grep", "code_search", "where_is",
   "goto_definition", "text_search", "find_references", "find_tests",
   "find_callers", "find_callees", "find_implementations", "find_hierarchy",
   "inspect_type", "impact", "memory_fetch", "tool_search",
 ]
+
+[gates]
+pre = ["session-grants", "read-only"]
+post = ["verdict"]
 
 [caveats]
 fs_write = "none"

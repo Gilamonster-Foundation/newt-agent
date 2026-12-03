@@ -5458,16 +5458,15 @@ struct Persona {
 
 impl Persona {
     fn description(&self) -> String {
-        self.prompt
-            .lines()
-            .map(str::trim)
-            .find(|line| !line.is_empty())
-            .unwrap_or("")
-            .trim_start_matches('#')
-            .trim()
-            .chars()
-            .take(96)
-            .collect()
+        let description = self.profile.description.as_deref().unwrap_or_else(|| {
+            self.prompt
+                .lines()
+                .map(str::trim)
+                .find(|line| !line.is_empty())
+                .unwrap_or("")
+                .trim_start_matches('#')
+        });
+        description.trim().chars().take(96).collect()
     }
 }
 

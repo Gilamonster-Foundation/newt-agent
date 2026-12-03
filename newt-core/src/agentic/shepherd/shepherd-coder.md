@@ -1,5 +1,6 @@
 +++
 role = "shepherd-coder"
+description = "Implements one approved step in its own worktree."
 tools = [
   "read_file", "list_dir", "find", "grep", "code_search", "where_is",
   "goto_definition", "text_search", "find_references", "find_tests",
@@ -7,6 +8,10 @@ tools = [
   "inspect_type", "impact", "memory_fetch", "tool_search",
   "write_file", "edit_file", "delete_file", "run_command", "git",
 ]
+
+[gates]
+pre = ["fresh-worktree", "session-grants"]
+post = ["nonempty-change", "format", "moved-not-copied", "no-lost-lines", "acceptance"]
 
 [caveats]
 fs_read = "all"

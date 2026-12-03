@@ -2738,3 +2738,6 @@ fn a_publication_verify_with_a_placeholder_is_still_the_main_sessions() {
 
 #[path = "shepherd_tests/mechanical.rs"]
 mod mechanical_steps;
+
+#[path = "shepherd_tests/roles.rs"]
+mod role_gates;

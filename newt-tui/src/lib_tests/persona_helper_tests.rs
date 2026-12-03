@@ -66,6 +66,9 @@ fn persona_description_takes_first_nonempty_line_truncated() {
     let long = "a".repeat(200);
     let p = test_persona("x", &long, std::path::PathBuf::from("/x.md"));
     assert_eq!(p.description().chars().count(), 96, "capped at 96 chars");
+    let mut role = p;
+    role.profile.description = Some("Reviews a change".into());
+    assert_eq!(role.description(), "Reviews a change");
 }
 
 #[test]

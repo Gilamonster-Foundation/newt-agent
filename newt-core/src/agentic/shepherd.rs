@@ -32,7 +32,7 @@ use super::roster::{Member, MemberState, Roster, StepState};
 use super::scheduled::{PlanSnapshot, StepStatus};
 use crate::event_journal::{Journal, JournalLine};
 use crate::plan::{CaveatPolicy, Plan, Subtask, SubtaskStatus};
-use crate::role_profile::RoleProfile;
+use crate::role_profile::{PostGate, PreGate, RoleProfile};
 use crate::{Caveats, Scope, TurnEndReason};
 use newt_policy::preset::ScopeSpec;
 use newt_policy::CaveatsExt;
@@ -1217,10 +1217,13 @@ impl Roles {
             if !dir.join(format!("{name}.md")).is_file() {
                 return bundled;
             }
-            RoleProfile::load_from_dir(name, dir, report).unwrap_or_else(|error| {
-                problems.push(format!("{name}: {error}; using the bundled role"));
-                bundled
-            })
+            match RoleProfile::load_from_dir(name, dir, report) {
+                Ok(profile) => profile.with_seat_gates(bundled.gates, name == "shepherd-reviewer"),
+                Err(error) => {
+                    problems.push(format!("{name}: {error}; using the bundled role"));
+                    bundled
+                }
+            }
         };
         let bundled = Self::bundled();
         let roles = Self {
@@ -1390,7 +1393,13 @@ impl ShepherdRunner {
         let commands: Vec<String> = step
             .verify
             .map(str::to_string)
-            .or_else(|| host.default_check())
+            .or_else(|| {
+                if self.roles.coder.runs_gate(PostGate::Acceptance) {
+                    host.default_check()
+                } else {
+                    None
+                }
+            })
             .into_iter()
             .collect();
         let coder_caveats = seat_caveats(session, &self.roles.coder, false);
@@ -1679,7 +1688,12 @@ impl ShepherdRunner {
                 return (left, verdict);
             }
             // Formatted before it is judged, so what is judged is what lands.
-            for command in host.formatters(workspace) {
+            let formatters = if self.roles.coder.runs_gate(PostGate::Format) {
+                host.formatters(workspace)
+            } else {
+                Vec::new()
+            };
+            for command in formatters {
                 if self.command(workspace, &command).await.exit != Some(0) {
                     self.roster.announce(format!(
                         "{}: the formatter `{command}` did not run cleanly; the change is judged \
@@ -1713,7 +1727,11 @@ impl ShepherdRunner {
         // build only what is declared, and a new file nothing declares
         // passed them, live, as a reviewer passed the copy. A step that does
         // not say it moves code shows it to the reviewer instead.
-        let searched = copied::searched(&change.diff);
+        let searched = if self.roles.coder.runs_gate(PostGate::MovedNotCopied) {
+            copied::searched(&change.diff)
+        } else {
+            Vec::new()
+        };
         let copies = if searched.is_empty() {
             Vec::new()
         } else {
@@ -1725,7 +1743,7 @@ impl ShepherdRunner {
         // A move takes only the code it names. A line it removes and adds
         // nowhere was deleted, and no command sees a test module that is no
         // longer declared: fewer tests still compile.
-        if copied::moves_code(step.task) {
+        if self.roles.coder.runs_gate(PostGate::NoLostLines) && copied::moves_code(step.task) {
             let lost = lost::lost(&change.diff);
             if !lost.is_empty() {
                 return (change, again(lost::reason(&lost)));
@@ -1846,6 +1864,15 @@ impl ShepherdRunner {
                 || parse_verdict_line(&reviewer.reply).is_some()
             {
                 return (change, reviewer.verdict());
+            }
+            if !self.roles.reviewer.runs_gate(PostGate::Verdict) {
+                return (
+                    change,
+                    Verdict::new(
+                        VerdictKind::Complete,
+                        "review finished; the role requires no verdict line",
+                    ),
+                );
             }
             asked_again = true;
             brief.push_str(
@@ -2093,7 +2120,12 @@ pub fn seat_caveats(session: &Caveats, profile: &RoleProfile, review: bool) -> C
         Some(clamp) => session.meet(&clamp.to_caveats()),
         None => session.clone(),
     };
-    if review {
+    if review
+        || profile
+            .gates
+            .as_ref()
+            .is_some_and(|gates| gates.pre.contains(&PreGate::ReadOnly))
+    {
         caveats = caveats.meet(&Caveats {
             fs_write: Scope::none(),
             ..Caveats::top()
