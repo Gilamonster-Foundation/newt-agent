@@ -279,13 +279,24 @@ fn check_notice_default_check_covers_missing_commands() {
     use newt_core::StepStatus::{Active, Todo};
     let plan = check_plan(&[(Active, Some("cargo check")), (Todo, None)]);
     let (notice, guidance) = plan_check_notices(&plan, Some("cargo test"), None, false, false);
-    assert_eq!(notice.len(), 2, "only the existing explicit command notice");
+    assert_eq!(
+        notice.last().unwrap(),
+        "Repository default for step-2: \"cargo test\""
+    );
     assert_eq!(guidance, None);
     let plan = check_plan(&[(Active, None), (Todo, None)]);
     assert_eq!(
         plan_check_notices(&plan, Some("cargo test"), None, false, false),
-        (vec![], None)
+        (
+            vec!["Repository default for step-1, step-2: \"cargo test\"".into()],
+            None
+        )
     );
+    let coder = newt_core::RoleProfile::parse("+++\n[gates]\npost = []\n+++\nCode.").unwrap();
+    let (notice, guidance) =
+        plan_check_notices(&plan, Some("cargo test"), Some(&coder), true, true);
+    assert!(notice[0].starts_with("No acceptance command for step-1, step-2"));
+    assert!(guidance.is_some());
 }
 
 #[test]
@@ -315,6 +326,8 @@ fn check_notice_labels_match_plan_numbers_even_after_done_steps() {
 fn check_notice_build_approval_matches_the_grant_source() {
     use newt_core::StepStatus::{Active, Done, Todo};
     let roles = newt_core::agentic::shepherd::Roles::bundled();
+    let mut coder_without_build = roles.coder.clone();
+    coder_without_build.tools = Some(vec!["read_file".into()]);
     let build_notice =
         newt_core::agentic::shepherd::build_grant::approval_notice(&roles.coder, true, true)
             .unwrap();
@@ -349,7 +362,7 @@ fn check_notice_build_approval_matches_the_grant_source() {
         for human in [true, false] {
             for (coder, allows_build) in [
                 (Some(&roles.coder), true),
-                (Some(&roles.reviewer), false),
+                (Some(&coder_without_build), false),
                 (None, false),
             ] {
                 let (notice, guidance) =
