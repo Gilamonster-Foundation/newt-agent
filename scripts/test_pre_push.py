@@ -127,6 +127,7 @@ class PrePushTests(unittest.TestCase):
         (self.root / "scripts" / "changed-scope.sh").symlink_to(CHANGED_SCOPE)
         (self.root / "scripts" / "reverse_deps.py").symlink_to(REVERSE_DEPS)
         (self.root / "scripts" / "spawn_inventory.py").symlink_to(SPAWN_INVENTORY)
+        self.git("add", "--", "scripts")
         self.base = self.commit("README.md", "Fixture repository.\n")
         self.git("update-ref", "refs/remotes/origin/main", self.base)
 
@@ -148,10 +149,10 @@ class PrePushTests(unittest.TestCase):
         self.git("commit", "-qm", "Synthetic test fixture")
         return self.git("rev-parse", "HEAD")
 
-    def hook(self, local, remote, setup=""):
+    def hook(self, local, remote, setup="", extra_refs=""):
         self.log.unlink(missing_ok=True)
         self.argv_log.unlink(missing_ok=True)
-        refs = f"refs/heads/feature {local} refs/heads/feature {remote}\n"
+        refs = f"refs/heads/feature {local} refs/heads/feature {remote}\n" + extra_refs
         result = subprocess.run(
             ["bash", "-c", STUBS.replace('exec bash "$1"', setup + '\nexec bash "$1"'),
              "pre-push-test", str(HOOK)],
@@ -195,9 +196,11 @@ class PrePushTests(unittest.TestCase):
         base = self.cargo_chain()
         for script in ("check_publish_order.py", "test_publish_order.py"):
             (self.root / "scripts" / script).symlink_to(REPO_ROOT / "scripts" / script)
+        self.git("add", "--", "scripts")
         for name in ("crate-b", "crate-c"):
             manifest = self.root / name / "Cargo.toml"
             manifest.write_text(manifest.read_text().replace('path = ', 'version = "=0.1.0", path = '))
+            self.git("add", "--", str(manifest.relative_to(self.root)))
         gates = "[setup-acceptance, mcp-import-acceptance, build-binaries, build-wheels, build-sdist, check-publish-order, npm-preflight]"
         workflow = (
             "permissions:\n  contents: read\njobs:\n"
@@ -405,6 +408,38 @@ class PrePushTests(unittest.TestCase):
         result, calls = self.hook(self.git("rev-parse", "HEAD"), base)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("running python3 spec/lint-behavior-map.py", result.stdout)
+
+    def test_uncommitted_repair_cannot_greenlight_the_pushed_commit(self):
+        """#3464: the hook accepted a bad commit because its repair existed only in the checkout."""
+        base = self.registry_fixture()
+        self.git("mv", "src/a.rs", "src/b.rs")
+        self.git("commit", "-qm", "Move without the registry update")
+        broken = self.git("rev-parse", "HEAD")
+        registry = self.root / "spec/behavior-map.toml"
+        registry.write_text(registry.read_text().replace("src/a.rs", "src/b.rs"))
+        for staged in (False, True):
+            if staged:
+                self.git("add", "spec/behavior-map.toml")
+            with self.subTest(staged=staged):
+                result, calls = self.hook(broken, base)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("production src/a.rs::thing does not resolve", result.stdout + result.stderr)
+                self.assertNotIn("fmt", calls)
+        self.assertIn("src/b.rs", registry.read_text())
+
+    def test_each_pushed_tip_is_checked_even_when_head_has_the_fix(self):
+        """Two branches in one push can contain different versions of the same gate input."""
+        base = self.registry_fixture()
+        self.git("mv", "src/a.rs", "src/b.rs")
+        self.git("commit", "-qm", "Incomplete move")
+        broken = self.git("rev-parse", "HEAD")
+        registry = self.root / "spec/behavior-map.toml"
+        good = self.commit("spec/behavior-map.toml", registry.read_text().replace("src/a.rs", "src/b.rs"))
+        result, calls = self.hook(good, base, extra_refs=f"refs/heads/other {broken} refs/heads/other {base}\n")
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("production src/a.rs::thing does not resolve", result.stdout + result.stderr)
+        self.assertEqual(calls.count("fmt"), 1)
+        self.assertEqual(self.git("rev-parse", "HEAD"), good)
 
     def test_a_push_touching_no_rust_or_map_skips_the_registry_linter(self):
         base = self.registry_fixture()
