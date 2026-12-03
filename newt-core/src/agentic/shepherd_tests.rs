@@ -13,6 +13,8 @@ enum Coder {
     /// Append this text to the workspace's diff.
     Writes(&'static str),
     Nothing,
+    /// Its backend refuses its first request, and it ends with this.
+    Refused(&'static str),
     /// Take back what the coder before it wrote.
     UndoesLast,
     /// The operator presses stop on this member while it runs.
@@ -204,6 +206,12 @@ impl MemberHost for FakeHost {
                     diff.push_str(text);
                 }
                 Coder::Nothing => {}
+                Coder::Refused(why) => {
+                    return MemberEnd {
+                        error: Some(why.to_string()),
+                        ..MemberEnd::default()
+                    }
+                }
                 Coder::UndoesLast => {
                     let mut state = self.state.lock().unwrap();
                     let was = state.before.get_mut(seat.workspace).unwrap().pop().unwrap();
@@ -1073,6 +1081,40 @@ async fn a_coder_that_did_not_finish_is_replaced_and_its_change_is_not_judged() 
     );
     let replacement = host.state.lock().unwrap().seats[1].2.clone();
     assert!(replacement.contains("did not finish"), "{replacement}");
+}
+
+/// A coder its backend refused made no attempt. The same launch would be
+/// refused the same way, so the step stops at once and says what the seat
+/// names. Live: a backend answered 404 for a seat's model, and three coders
+/// each spent an attempt on it.
+#[tokio::test]
+async fn a_coder_seat_that_could_not_start_stops_its_step_without_another_coder() {
+    let roster = roster();
+    let mut host = FakeHost::new(&roster);
+    host.coder = vec![Coder::Refused("Ollama 404 Not Found: model not found")];
+    let host = Arc::new(host);
+    let mut roles = Roles::bundled();
+    roles.coder.backend = Some("hosted".to_string());
+    roles.coder.model = Some("ornith".to_string());
+    let runner = ShepherdRunner::new(
+        Arc::clone(&host) as Arc<dyn MemberHost>,
+        roles,
+        Arc::clone(&roster),
+        Presence::Prompt,
+    );
+    let mut plan = plan_from_steps(None, &steps(1, None));
+
+    let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+
+    assert_eq!(host.roles_seen(), ["coder"], "{run:?}");
+    let (lines, _) = runner.trials();
+    let verdict = &lines[0].node.payload.verdict;
+    assert_eq!(verdict.kind, VerdictKind::Blocked);
+    assert_eq!(
+        verdict.reasons,
+        "the coder seat (backend=hosted model=ornith) could not start: \
+         Ollama 404 Not Found: model not found"
+    );
 }
 
 /// A change that was sent back stays sent back until it changes. A coder
@@ -2088,6 +2130,29 @@ fn a_member_end_round_trips_through_its_trace_line() {
     // A process that was killed wrote no end line: that is not a finish.
     assert_eq!(MemberEnd::from_trace("{\"kind\":\"solve_result\"}\n"), None);
     assert_eq!(MemberEnd::from_trace(""), None);
+}
+
+/// A seat could not start only when its backend refused the member before it
+/// called a tool. Any other failure may not repeat, and the member is replaced.
+#[test]
+fn only_a_refusal_before_any_tool_call_means_the_seat_could_not_start() {
+    let end = |error: &str, tool_calls| MemberEnd {
+        error: Some(error.to_string()),
+        tool_calls,
+        ..MemberEnd::default()
+    };
+    let refused = "Ollama 404 Not Found: model not found";
+    assert!(end(refused, 0).never_started());
+    assert!(!end(refused, 1).never_started());
+    for error in [
+        "Ollama 503 Service Unavailable: busy",
+        "vLLM returned 429: slow down",
+        "OpenAI stream ended before [DONE]",
+        "ended by the host at its deadline",
+    ] {
+        assert!(!end(error, 0).never_started(), "{error}");
+    }
+    assert!(!MemberEnd::default().never_started());
 }
 
 fn ledger(steps: &[(&str, StepStatus, Option<&str>)]) -> PlanSnapshot {

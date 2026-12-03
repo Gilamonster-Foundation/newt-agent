@@ -174,7 +174,7 @@ impl WorktreeHost {
             child,
             status: None,
         };
-        let (ended_early, tail) = supervise(stderr, &mut process, member, self.deadline).await;
+        let (ended_early, heard) = supervise(stderr, &mut process, member, self.deadline).await;
         let trace = std::fs::read_to_string(&files.trace).unwrap_or_default();
         let status = process
             .status
@@ -183,7 +183,7 @@ impl WorktreeHost {
             MemberEnd::from_trace(&trace),
             ended_early,
             &status,
-            &tail,
+            &heard,
         ))
     }
 }
@@ -228,9 +228,9 @@ impl MemberProcess for Spawned {
 }
 
 /// What a member's stderr said: each tool call goes to its row as it starts,
-/// what the member reports between tool calls moves its row, and the last
-/// few other lines are kept to explain a member that died. Every line is
-/// the member heard from.
+/// what the member reports between tool calls moves its row, and the count of
+/// calls and the last few other lines are kept to explain a member that died.
+/// Every line is the member heard from.
 #[derive(Default)]
 struct Heard {
     calls: u32,
@@ -260,7 +260,7 @@ impl Heard {
 }
 
 /// Watch one member process until it has exited. Returns why the host ended
-/// it, or `None` when it exited by itself, with its last stderr lines.
+/// it, or `None` when it exited by itself, with what its stderr said.
 ///
 /// The stop and the deadline stay armed until the process has exited, not
 /// until its stderr closes: a member whose stderr closes early is still
@@ -272,7 +272,7 @@ async fn supervise(
     process: &mut impl MemberProcess,
     member: &mut Member,
     deadline: Duration,
-) -> (Option<&'static str>, Vec<String>) {
+) -> (Option<&'static str>, Heard) {
     let mut lines = stderr.lines();
     let mut heard = Heard::default();
     let mut open = true;
@@ -310,7 +310,7 @@ async fn supervise(
         };
         let _ = tokio::time::timeout(LAST_WORDS, last_words).await;
     }
-    (ending, heard.tail)
+    (ending, heard)
 }
 
 /// The next line of a member's stderr, or `None` once it is closed. A line
@@ -541,12 +541,13 @@ fn member_argv(
 
 /// Decide a member's end from what its process left behind. A member the host
 /// ended, or one that wrote no end record, did not finish: its end carries an
-/// error naming why, never a guessed success.
+/// error naming why, never a guessed success. One that wrote no record keeps
+/// the tool calls its host counted.
 fn member_end(
     recorded: Option<MemberEnd>,
     ended_early: Option<&str>,
     status: &str,
-    stderr_tail: &[String],
+    heard: &Heard,
 ) -> MemberEnd {
     match (recorded, ended_early) {
         (Some(end), None) => end,
@@ -557,8 +558,9 @@ fn member_end(
         (None, None) => MemberEnd {
             error: Some(format!(
                 "the member process ended without a result ({status}): {}",
-                stderr_tail.join(" | ")
+                heard.tail.join(" | ")
             )),
+            tool_calls: heard.calls,
             ..MemberEnd::default()
         },
     }
@@ -1136,7 +1138,7 @@ mod tests {
         };
         let started = tokio::time::Instant::now();
 
-        let (why, tail) =
+        let (why, heard) =
             supervise(BufReader::new(stderr), &mut process, &mut member, DEADLINE).await;
 
         assert_eq!(why, None);
@@ -1145,7 +1147,8 @@ mod tests {
             "not the deadline: {:?}",
             started.elapsed()
         );
-        assert_eq!(tail, ["error: backend refused"]);
+        assert_eq!(heard.tail, ["error: backend refused"]);
+        assert_eq!(heard.calls, 1);
         assert_eq!(roster.rows()[0].activity, "read_file src/lib.rs (call 1)");
         assert!(!process.released && !process.killed);
         drop(held_open);
@@ -1181,9 +1184,9 @@ mod tests {
             ..FakeProcess::default()
         };
 
-        let (_, tail) = supervise(BufReader::new(read), &mut process, &mut member, DEADLINE).await;
+        let (_, heard) = supervise(BufReader::new(read), &mut process, &mut member, DEADLINE).await;
 
-        assert_eq!(tail, ["warning: a line of its own"]);
+        assert_eq!(heard.tail, ["warning: a line of its own"]);
         let row = &roster.rows()[0];
         assert_eq!(row.activity, "the model is writing");
         assert_eq!(row.chars, 42);
@@ -1283,7 +1286,12 @@ mod tests {
             reply: "VERDICT: complete".into(),
             ..MemberEnd::default()
         };
-        let end = member_end(Some(recorded.clone()), None, "exit status: 0", &[]);
+        let end = member_end(
+            Some(recorded.clone()),
+            None,
+            "exit status: 0",
+            &Heard::default(),
+        );
         assert_eq!(end, recorded);
     }
 
@@ -1293,9 +1301,11 @@ mod tests {
             "stopped by the operator",
             "ended by the host at its deadline",
         ] {
-            let end = member_end(None, Some(why), "signal: 9", &[]);
+            let end = member_end(None, Some(why), "signal: 9", &Heard::default());
             assert_eq!(end.error.as_deref(), Some(why));
             assert_eq!(end.end, None);
+            // Nor as a seat that could not start: the host's reason is no refusal.
+            assert!(!end.never_started(), "{why}");
         }
         // Even if it wrote an end record in the same instant.
         let raced = MemberEnd {
@@ -1306,18 +1316,36 @@ mod tests {
             Some(raced),
             Some("stopped by the operator"),
             "signal: 9",
-            &[],
+            &Heard::default(),
         );
         assert!(end.error.is_some());
     }
 
     #[test]
     fn a_member_that_died_names_its_status_and_last_words() {
-        let tail = ["error: backend refused".to_string()];
-        let end = member_end(None, None, "exit status: 1", &tail);
+        let heard = Heard {
+            calls: 0,
+            tail: vec!["error: backend refused".to_string()],
+        };
+        let end = member_end(None, None, "exit status: 1", &heard);
+        assert!(!end.never_started());
         let error = end.error.unwrap();
         assert!(error.contains("exit status: 1"), "{error}");
         assert!(error.contains("backend refused"), "{error}");
+        // #3370: last lines that carry a refusal mean the seat could not start,
+        // unless the member had called a tool.
+        let refused = Heard {
+            calls: 0,
+            tail: vec!["error: inference endpoint 404 Not Found: no such model".to_string()],
+        };
+        assert!(member_end(None, None, "exit status: 1", &refused).never_started());
+        let busy = Heard {
+            calls: 2,
+            ..refused
+        };
+        let end = member_end(None, None, "exit status: 1", &busy);
+        assert_eq!(end.tool_calls, 2);
+        assert!(!end.never_started());
     }
 
     #[test]

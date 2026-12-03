@@ -295,6 +295,13 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   runner failed, or it was killed) was treated as a failed check, so the coder
   was sent back to fix something no coder could, to the retry limit. The step
   now stops after that one run and says the command could not be run.
+- A coder whose backend refused its request, as with a 404 for a model the
+  backend does not serve, was replaced, so the step spent every attempt on the
+  same refusal. A coder refused before it called any tool, with a
+  client-error status the retry policy treats as final (not a 408, a 429 or a
+  context overflow), now stops its step at once, naming what the seat is set
+  to and the error. A coder that failed any other way, or that the host ended
+  at its deadline, is still replaced (#3370).
 - Shepherd members were offered, and `newt plan --execute --shepherd` started,
   on a host with no kernel fence (Windows today), where every acceptance
   command is refused. Members are not offered there and the command says why.
