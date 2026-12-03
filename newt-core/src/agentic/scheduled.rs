@@ -103,6 +103,25 @@ impl PlanSnapshot {
     pub fn len(&self) -> usize {
         self.steps.len()
     }
+
+    /// Strip terminal display filters before showing open checks for approval.
+    /// Finished steps retain the command that actually ran.
+    pub fn prepare_verify_commands(&mut self) -> bool {
+        let mut changed = false;
+        for command in self
+            .steps
+            .iter_mut()
+            .filter(|step| step.status != StepStatus::Done)
+            .filter_map(|step| step.verify.as_mut())
+        {
+            let len = super::shepherd::verify::without_output_trim(command).len();
+            if len < command.len() {
+                command.truncate(len);
+                changed = true;
+            }
+        }
+        changed
+    }
 }
 
 /// Max steps a plan may hold (a guard; extra steps are dropped on set).
@@ -610,11 +629,13 @@ pub(crate) fn execute_update_plan(
                     .get("shepherd")
                     .and_then(serde_json::Value::as_bool)
                     .unwrap_or_else(|| ledger.snapshot().shepherd);
-                ledger.restore(&PlanSnapshot {
+                let mut proposal = PlanSnapshot {
                     steps,
                     target,
                     shepherd,
-                });
+                };
+                proposal.prepare_verify_commands();
+                ledger.restore(&proposal);
                 plan_block(ledger).unwrap_or_else(|| "plan updated".to_string())
             }
         }
@@ -931,7 +952,7 @@ mod tests {
             &serde_json::json!({
                 "shepherd": true,
                 "plan": [
-                    {"step": "Extract a.rs", "verify": " cargo check -p x "},
+                    {"step": "Extract a.rs", "verify": " cargo check -p x | tail -40 "},
                     {"step": "Extract b.rs", "verify": ""},
                     "Extract c.rs",
                 ],
@@ -948,6 +969,11 @@ mod tests {
         assert_eq!(plan.steps[2].verify, None);
         let block = plan_block(&ledger).unwrap();
         assert!(block.contains("     verify: cargo check -p x\n"), "{block}");
+        let (steps, _) = super::super::shepherd::split_open_steps(&plan);
+        assert_eq!(
+            super::super::shepherd::approved_checks(&steps)["step-1"],
+            "cargo check -p x"
+        );
 
         execute_update_plan(
             &serde_json::json!({"plan": [
