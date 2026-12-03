@@ -955,7 +955,7 @@ pub async fn execute_plan(
              intend to run them all."
         ));
     }
-    let cfg = crate::migration_notices::read(|report| Config::resolve(report))
+    let cfg = crate::migration_notices::read(|report| Config::resolve_runtime(report))
         .map_err(|e| anyhow::anyhow!("config: {e}"))?;
     let dir = dir.unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
     println!(
@@ -976,7 +976,7 @@ pub async fn execute_plan(
         Via::Crew { locked_verify } => {
             let reground = DefGroundReground { dir: dir.clone() };
             let runner = crate::crew_runner::LocalCrewRunner::new(
-                cfg,
+                cfg.into_config(),
                 dir,
                 newt_core::agentic::Presence::Prompt,
             )

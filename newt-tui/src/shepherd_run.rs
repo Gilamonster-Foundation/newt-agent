@@ -14,9 +14,11 @@ use std::sync::Arc;
 use newt_core::agentic::roster::Roster;
 use newt_core::agentic::shepherd::{
     approved_checks, finished_turn, kept_earlier_note, ledger_after, persist, plan_from_steps,
-    plan_source, return_turn, run_members, split_open_steps, MemberHost, Roles, ShepherdRunner,
+    plan_source, return_turn, run_members, split_open_steps, MemberHost, Roles, SeatRoutes,
+    ShepherdRunner,
 };
 use newt_core::agentic::{PlanRun, Presence, StepLedger};
+use newt_core::config::BackendOverride;
 use newt_core::plan::{Plan, SubtaskStatus};
 use newt_core::Caveats;
 
@@ -89,12 +91,139 @@ pub(crate) struct ShepherdDeps<'a> {
     pub base: Option<String>,
     /// Make the worktree for what the run landed (`[tui] shepherd_worktree`).
     pub task_worktree: bool,
+    /// What each seat's member starts on ([`seated_on`]).
+    pub routes: SeatRoutes,
 }
 
 /// Keeps a finished member's log for later inspection and returns the words
 /// that open it (`F4 inspect · /spill open [id]`), or `None` if it could not
 /// be kept.
 pub(crate) type KeepLog<'a> = &'a dyn Fn(&str) -> Option<String>;
+
+/// The operator's roles seated for this session ([`Roles::seated`]), and
+/// the route each seat's member starts on ([`seat_routes`]). Every gate on
+/// members asks, so members are never offered for a run that would refuse
+/// to start.
+///
+/// # Errors
+/// A seat that cannot start, or a route a member could not run. No member
+/// starts.
+pub(crate) fn seated_on(
+    cfg: &newt_core::ResolvedConfig,
+    choice: &crate::BackendChoice,
+) -> Result<(Roles, Vec<String>, SeatRoutes), String> {
+    let (roles, problems) = Roles::seated(cfg)?;
+    let routes = seat_routes(&roles, cfg, choice)?;
+    Ok((roles, problems, routes))
+}
+
+/// What each of `roles`' seats starts on: its own backend, or the session's
+/// route as it is now ([`session_route`]), each as a member is told it
+/// ([`Roles::routes`]).
+///
+/// # Errors
+/// A route a member could not run. No member starts.
+pub(crate) fn seat_routes(
+    roles: &Roles,
+    cfg: &newt_core::ResolvedConfig,
+    choice: &crate::BackendChoice,
+) -> Result<SeatRoutes, String> {
+    roles.routes(cfg, &session_route(roles, cfg, choice)?)
+}
+
+/// What a seat that names no backend starts on ([`follow_route`]); empty
+/// when both seats name a backend of their own, and nothing follows.
+///
+/// # Errors
+/// See [`follow_route`].
+pub(crate) fn session_route(
+    roles: &Roles,
+    cfg: &newt_core::ResolvedConfig,
+    choice: &crate::BackendChoice,
+) -> Result<BackendOverride, String> {
+    if !roles.follows_the_session() {
+        return Ok(BackendOverride::default());
+    }
+    follow_route(cfg, choice)
+}
+
+/// What the session runs, as a member is told it: the model the session
+/// drives with its live wire kind and API. A backend the session chose from
+/// the config is told by its name, and a member resolving that same config
+/// reads the rest there ([`ResolvedConfig::member_route`](newt_core::ResolvedConfig::member_route)).
+/// One the config does not declare (the Codex environment, a server the
+/// startup picker found) is told by its endpoint, and its key only by where
+/// it is read from.
+///
+/// # Errors
+/// A route a member could not run, said before any member starts and never
+/// replaced by another: the session has no model of its own (its server
+/// picks one, and a member must name one); a member would know its backend
+/// by a name this config gives a backend at another endpoint, or a backend
+/// the session does not run, and would take that backend's settings and
+/// key; the session's own `--backend-*` request could not be said back
+/// ([`member_route`](newt_core::ResolvedConfig::member_route)); or an
+/// endpoint the config does not declare carries a credential (userinfo, or
+/// a query value under a key that names one), which a member's command line
+/// would show.
+pub(crate) fn follow_route(
+    cfg: &newt_core::ResolvedConfig,
+    choice: &crate::BackendChoice,
+) -> Result<BackendOverride, String> {
+    let model = choice
+        .active_model
+        .clone()
+        .filter(|model| !model.trim().is_empty());
+    let model = model.ok_or(
+        "shepherd: a seat that names no backend runs the session's backend and model, and \
+         this session has no model of its own (its server picks one): choose one with \
+         /model, or give the seat its own with /settings shepherd-<coder|reviewer> \
+         backend=<name> model=<id>",
+    )?;
+    let own_backend = "give the seat a backend of its own with /settings \
+                       shepherd-<coder|reviewer> backend=<name>";
+    let name = Some(choice.name.clone()).filter(|name| !name.is_empty());
+    let known_as = name.as_deref().unwrap_or(BackendOverride::DEFAULT_NAME);
+    let route = match cfg.backends().find(|b| b.backend.name == known_as) {
+        Some(declared) if choice.declared && declared.backend.endpoint == choice.url => cfg
+            .member_route(&declared, Some(model))
+            .map_err(|why| format!("shepherd: {why}"))?,
+        Some(_) => {
+            return Err(format!(
+                "shepherd: a member would know the session's backend as `{known_as}`, which \
+                 this config declares {}, so it would take that backend's settings and key: \
+                 {own_backend}",
+                if choice.declared {
+                    "at another endpoint"
+                } else {
+                    "for a backend of its own"
+                }
+            ))
+        }
+        None if newt_core::config::url_carries_secrets(&choice.url) => {
+            return Err(format!(
+                "shepherd: the session's endpoint carries a credential, which a member's \
+                 command line would show: declare the backend in the config so a member \
+                 can name it, or {own_backend}"
+            ))
+        }
+        None => BackendOverride {
+            name,
+            endpoint: Some(choice.url.clone()),
+            model: Some(model),
+            api_key_env: (!choice.declared && choice.name == crate::codex_env::NAME)
+                .then(|| crate::codex_env::KEY_ENV.into()),
+            ..BackendOverride::default()
+        },
+    };
+    // The session may have changed either since it started (the wire-kind
+    // row); neither is a secret, and neither binds a card.
+    Ok(BackendOverride {
+        kind: Some(choice.kind),
+        api: Some(choice.api),
+        ..route
+    })
+}
 
 /// Run the ledger's open member steps and settle the session's side
 /// of it: the ledger, the trial file, the notice and the planner's next turn.
@@ -118,6 +247,7 @@ pub(crate) async fn drive(
         Arc::clone(deps.roster),
         // The plan approval that queued this run is the human gesture.
         Presence::Prompt,
+        deps.routes,
     )
     .while_on(deps.still_on)
     .with_source(plan_source(&before))

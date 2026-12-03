@@ -602,6 +602,56 @@ impl BackendArgs {
             card: self.card.clone(),
         }
     }
+
+    /// The flags that tell a member process `route`: the inverse of
+    /// [`to_override`](Self::to_override), field for field. A key is said as
+    /// the name of its variable or the path of its file, never as itself: an
+    /// override has no field for one. An endpoint is said as given: the
+    /// routes members are told refuse one with a credential the redactor
+    /// finds (userinfo, or a query value under a key that names one).
+    pub(crate) fn route_argv(route: &newt_core::config::BackendOverride) -> Vec<String> {
+        // An enum without a label is said as its config file spells it.
+        fn said(value: impl serde::Serialize) -> Option<String> {
+            serde_json::to_value(value)
+                .ok()?
+                .as_str()
+                .map(str::to_string)
+        }
+        let tiers = route.tiers.as_ref().filter(|tiers| !tiers.is_empty());
+        [
+            ("--backend-name", route.name.clone()),
+            ("--backend-endpoint", route.endpoint.clone()),
+            ("--backend-model", route.model.clone()),
+            ("--backend-model-path", route.model_path.clone()),
+            (
+                "--backend-tiers",
+                tiers.map(|tiers| tiers.iter().filter_map(said).collect::<Vec<_>>().join(",")),
+            ),
+            ("--backend-kind", route.kind.map(|kind| kind.label().into())),
+            (
+                "--backend-engine",
+                route.engine.map(|engine| engine.label().into()),
+            ),
+            ("--backend-api", route.api.map(|api| api.label().into())),
+            ("--backend-api-key-env", route.api_key_env.clone()),
+            ("--backend-api-key-file", route.api_key_file.clone()),
+            ("--backend-serving", route.serving.and_then(said)),
+            ("--backend-host", route.host.clone()),
+            (
+                "--backend-coexist",
+                route.coexist.map(|coexist| coexist.to_string()),
+            ),
+            (
+                "--backend-ram-gib",
+                route.ram_gib.map(|gib| gib.to_string()),
+            ),
+            ("--backend-card", route.card.clone()),
+        ]
+        .into_iter()
+        .filter_map(|(flag, value)| Some([flag.to_string(), value?]))
+        .flatten()
+        .collect()
+    }
 }
 
 /// Which posture axes the `--backend-*` flag group owns for THIS invocation.
@@ -878,7 +928,11 @@ pub enum Command {
         /// Give each leaf of a plan FILE to a coder and a reviewer member
         /// (shepherd mode, #3370) in place of a crew. Each member is a fresh
         /// `newt headless` process in the leaf's own worktree; one line is
-        /// printed when a member starts and one when it ends.
+        /// printed when a member starts and one when it ends. A seat that
+        /// names no backend runs the backend this command selects, on an
+        /// exported NEWT_DGX_MODEL or that backend's own model. A selection
+        /// `newt headless` refuses, or one with no model, stops the command
+        /// before any member starts; a member resolves its card itself.
         #[arg(long, default_value_t = false, conflicts_with_all = ["goal", "locked_verify"])]
         shepherd: bool,
     },
@@ -1447,7 +1501,10 @@ pub async fn dispatch(mut cli: Cli) -> anyhow::Result<()> {
             let has_destination = over.endpoint.is_some() || over.model_path.is_some();
             let named = over.name.as_deref().is_some_and(|n| !n.is_empty());
             newt_core::runtime::record_cli_preference_axes(backend_flag_axes(&over));
-            let provider = over.name.clone().unwrap_or_else(|| "cli".to_string());
+            let provider = over
+                .name
+                .clone()
+                .unwrap_or_else(|| newt_core::config::BackendOverride::DEFAULT_NAME.to_string());
             newt_core::config::set_cli_backend_override(over);
             if named || has_destination {
                 // SAFETY: single-threaded before the TUI starts any async work.
@@ -1873,7 +1930,7 @@ pub async fn dispatch(mut cli: Cli) -> anyhow::Result<()> {
                     .as_ref()
                     .and_then(|c| c.tui.as_ref())
                     .and_then(|t| t.shepherd_check.clone());
-                crate::shepherd_host::WorktreeHost::new(dir, cli.config.clone())
+                crate::shepherd_host::WorktreeHost::new(dir)
                     .ok()
                     .map(|host| {
                         std::sync::Arc::new(host.with_default_check(check))
@@ -2583,6 +2640,65 @@ mod tests {
         assert_eq!(cfg.backends.len(), 1);
         assert_eq!(cfg.backends[0].name, "cli");
         assert_eq!(cfg.backends[0].endpoint, "http://router:8080");
+    }
+
+    /// #3370: a shepherd member is told its route as flags this binary
+    /// parses, and its parser reads back exactly that route: every label
+    /// round-trips, and a key travels only as its variable's name or its
+    /// file's path.
+    #[test]
+    fn a_route_said_as_flags_parses_back_to_itself() {
+        use newt_core::config::{BackendKind, BackendOverride, OpenAiApi};
+        let session = BackendOverride {
+            endpoint: Some("http://router:8080".into()),
+            model: Some("adopted".into()),
+            kind: Some(BackendKind::Ollama),
+            api: Some(OpenAiApi::ChatCompletions),
+            ..BackendOverride::default()
+        };
+        for route in [
+            BackendOverride::default(),
+            BackendOverride {
+                name: Some("hosted".into()),
+                model: Some("big".into()),
+                ..BackendOverride::default()
+            },
+            session.clone(),
+            BackendOverride {
+                name: Some("hosted".into()),
+                model: Some("org/big:v2".into()),
+                kind: Some(BackendKind::Openai),
+                api: Some(OpenAiApi::Responses),
+                api_key_env: Some("HOSTED_KEY".into()),
+                api_key_file: Some("/vault/token".into()),
+                ..session.clone()
+            },
+            BackendOverride {
+                kind: Some(BackendKind::Anthropic),
+                ..session.clone()
+            },
+            // Every field an override has, so no field is left unsaid.
+            BackendOverride {
+                name: Some("lab".into()),
+                model_path: Some("/models/q.gguf".into()),
+                tiers: Some(vec![newt_router::Tier::Fast, newt_router::Tier::Review]),
+                engine: Some(newt_core::config::Engine::LlamaCpp),
+                api_key_env: Some("LAB_KEY".into()),
+                api_key_file: Some("/vault/lab".into()),
+                serving: Some(newt_core::config::Serving::Instance),
+                host: Some("lab".into()),
+                coexist: Some(false),
+                ram_gib: Some(12.5),
+                card: Some("team-reasoner".into()),
+                ..session
+            },
+        ] {
+            let argv = BackendArgs::route_argv(&route);
+            let cli = Cli::try_parse_from(std::iter::once("newt".to_string()).chain(argv.clone()))
+                .unwrap();
+            assert_eq!(cli.backend.to_override(), route, "{argv:?}");
+        }
+        assert!(BackendArgs::route_argv(&BackendOverride::default()).is_empty());
     }
 
     #[test]

@@ -14,9 +14,8 @@
 //! through C1's seam, so it never carries a private console path and the unit
 //! tier stays fully mocked by injecting [`Ask`].
 //!
-//! **No panel this slice.** `/settings` ships through the plain/typed path
-//! only. RegionLease (#1986) has landed and a leased inline panel is a later
-//! upgrade; a chooser you drive blind is not a consolidation.
+//! The shepherd seat picker (`seat_picker`) sets a seat the same way:
+//! through [`apply_and_record`], never a write of its own.
 //!
 //! # One mutation path, and now one receipt (#1965)
 //!
@@ -371,11 +370,12 @@ impl Field {
                 ),
                 ("on", "every approved plan of more than one step goes to members"),
             ]),
-            // Either axis or both. `reset` returns the seat to `[tui]`, and
-            // from there to the session's own backend and model.
+            // A backend, with a model on it or without. `reset` returns the
+            // seat to `[tui]` and its role file; `session` follows the
+            // session's backend and model, both, over them until `reset`.
             Self::ShepherdCoder | Self::ShepherdReviewer => ValueSpace::Text {
                 release: "reset",
-                placeholder: "backend=<name> model=<id> | reset",
+                placeholder: "session | backend=<name> model=<id> | reset",
             },
             Self::Prompt => ValueSpace::Text {
                 release: "reset",
@@ -526,18 +526,13 @@ impl Field {
                 .unwrap_or_default();
                 newt_core::config::shepherd_setting(&cfg).to_string()
             }
-            // The seat's session override, else `[tui]`'s entry. `session`
-            // means neither names anything: the seat then runs what its role
-            // file's front-matter names, and failing that what the session
-            // runs. Role files are not read here.
+            // See `seat_row`.
             Self::ShepherdCoder | Self::ShepherdReviewer => {
                 let cfg = crate::migration_notices::read(|report| {
                     newt_core::Config::resolve_unpublished(report)
                 })
                 .unwrap_or_default();
-                let seat = self.shepherd_seat().expect("a seat field");
-                newt_core::config::seat_model(&cfg, seat, &newt_core::config::SeatModel::default())
-                    .map_or_else(|problem| problem, |model| model.to_string())
+                seat_row(&cfg, self.shepherd_seat().expect("a seat field"))
             }
             // Takes effect at the next warm-up (`/new`).
             Self::Index => {
@@ -614,13 +609,8 @@ impl Field {
             .find(|f| f.name().eq_ignore_ascii_case(token))
     }
 
-    /// Whether `value` is one this field accepts, normalized.
-    ///
-    /// The alias arms are not politeness — each one was accepted by the verb
-    /// this field absorbed, and absorbing a command must not silently drop an
-    /// affordance operators already type.
     /// The shepherd seat this field tunes, for the two fields that tune one.
-    fn shepherd_seat(self) -> Option<newt_core::config::ShepherdSeat> {
+    pub(crate) fn shepherd_seat(self) -> Option<newt_core::config::ShepherdSeat> {
         match self {
             Self::ShepherdCoder => Some(newt_core::config::ShepherdSeat::Coder),
             Self::ShepherdReviewer => Some(newt_core::config::ShepherdSeat::Reviewer),
@@ -628,6 +618,11 @@ impl Field {
         }
     }
 
+    /// Whether `value` is one this field accepts, normalized.
+    ///
+    /// The alias arms are not politeness — each one was accepted by the verb
+    /// this field absorbed, and absorbing a command must not silently drop an
+    /// affordance operators already type.
     pub(crate) fn accepts(self, value: &str) -> Option<String> {
         let want = value.trim().to_lowercase();
         // **The mode aliases live on the enum**, which already owns
@@ -1160,24 +1155,10 @@ fn apply(field: Field, value: &str) -> Result<String, String> {
         Field::Shepherd => {
             newt_core::process_env::set_var(newt_core::config::SHEPHERD_ENV, value);
         }
-        // Refused here, by name, when it does not parse or names a backend
-        // the config does not define: a seat that could not start must not
-        // be reported as set.
-        Field::ShepherdCoder | Field::ShepherdReviewer => {
-            let seat = field.shepherd_seat().expect("a seat field");
-            if value == "reset" {
-                newt_core::process_env::remove_var(seat.env());
-            } else {
-                let cfg = crate::migration_notices::read(|report| {
-                    newt_core::Config::resolve_unpublished(report)
-                })
-                .unwrap_or_default();
-                let model = newt_core::config::SeatModel::parse(value)
-                    .and_then(|model| model.check(&cfg).map(|()| model))
-                    .map_err(|problem| format!("/settings {}: {problem}", field.name()))?;
-                newt_core::process_env::set_var(seat.env(), &model.to_string());
-            }
-        }
+        Field::ShepherdCoder | Field::ShepherdReviewer => set_seat(field, value, || {
+            crate::migration_notices::read(|report| newt_core::Config::resolve_unpublished(report))
+                .unwrap_or_default()
+        })?,
         Field::Prompt => {
             if value == "reset" {
                 newt_core::process_env::remove_var("NEWT_PROMPT");
@@ -1310,6 +1291,28 @@ fn apply(field: Field, value: &str) -> Result<String, String> {
         }
     }
     Ok(format!("{}: {value}", field.label()))
+}
+
+/// A shepherd seat's arm of [`apply`]. `reset` releases the seat; any other
+/// value is stored in the form `/settings` shows. A value is refused here, by
+/// name, when it does not parse, names a backend `config` does not define or
+/// names a model with no backend: a seat that could not start must not be
+/// reported as set. `config` is read only for a value to check.
+fn set_seat(
+    field: Field,
+    value: &str,
+    config: impl FnOnce() -> newt_core::Config,
+) -> Result<(), String> {
+    let seat = field.shepherd_seat().expect("a seat field");
+    if value == "reset" {
+        newt_core::process_env::remove_var(seat.env());
+        return Ok(());
+    }
+    let model = newt_core::config::SeatModel::parse(value)
+        .and_then(|model| model.check(&config()).map(|()| model))
+        .map_err(|problem| format!("/settings {}: {problem}", field.name()))?;
+    newt_core::process_env::set_var(seat.env(), &model.to_string());
+    Ok(())
 }
 
 /// The sandbox git profile in force (`[agent-identity.git]`).
@@ -1729,10 +1732,30 @@ pub(crate) fn ask_and_apply(ask: Ask<'_>, field: Field, via: &str) -> Vec<String
     }]
 }
 
+/// A seat's row: what its session override names (`session` follows the
+/// session), else its `[tui]` entry, else `role file`: nothing set here
+/// names the seat, so its role file's front-matter does, and failing that it
+/// follows the session. A blank axis names nothing, as [`seat_model`] reads
+/// it. Role files are not read here.
+///
+/// [`seat_model`]: newt_core::config::seat_model
+fn seat_row(cfg: &newt_core::Config, seat: newt_core::config::ShepherdSeat) -> String {
+    use newt_core::config::{seat_model, SeatModel};
+    let set = std::env::var(seat.env()).is_ok_and(|text| !text.trim().is_empty())
+        || seat.configured(cfg).is_some_and(|entry| {
+            !SeatModel::new(entry.backend.as_deref(), entry.model.as_deref()).follows_session()
+        });
+    if !set {
+        return "role file".to_string();
+    }
+    seat_model(cfg, seat, &SeatModel::default())
+        .map_or_else(|problem| problem, |model| model.to_string())
+}
+
 /// Ask one menu and return the chosen option id, or `None` when the operator
 /// backed out. The resolution is `interaction_form::resolve`'s, not a second
 /// parser.
-fn ask_choice(ask: Ask<'_>, definition: &InteractionDefinition) -> Option<String> {
+pub(crate) fn ask_choice(ask: Ask<'_>, definition: &InteractionDefinition) -> Option<String> {
     let interaction = SurfaceInteraction::blocking(definition.clone());
     match ask(&interaction) {
         HumanQuestionOutcome::Answer(answer) => {
@@ -2196,39 +2219,107 @@ mod tests {
         ));
     }
 
-    /// #3370: each shepherd seat's backend and model is a session setting.
-    /// A value that could not start a member is refused by name and leaves
-    /// the seat as it was, so a seat is never reported as set to something
-    /// it would not run on.
+    /// #3370: each shepherd seat's backend and model is a session setting,
+    /// stored in the form `/settings` shows. A value that could not start a
+    /// member is refused by name and leaves the seat as it was, so a seat is
+    /// never reported as set to something it would not run on. The seat is
+    /// checked against a config that defines only `ollama`, so the test reads
+    /// no config from disk.
     #[test]
     fn a_shepherd_seat_takes_a_backend_and_model_and_refuses_what_cannot_start() {
         let _guard = settings_guard();
         let env = newt_core::config::ShepherdSeat::Reviewer.env();
-        newt_core::process_env::remove_var(env);
+        let coder = newt_core::config::ShepherdSeat::Coder.env();
+        newt_core::process_env::remove_var(coder);
+        let set = |value| set_seat(Field::ShepherdReviewer, value, newt_core::Config::default);
 
-        assert_eq!(
-            apply(Field::ShepherdReviewer, "model=big-reviewer"),
-            Ok("shepherd reviewer backend and model: model=big-reviewer".to_string())
-        );
-        assert_eq!(std::env::var(env).as_deref(), Ok("model=big-reviewer"));
+        set("model=big-reviewer backend=ollama").unwrap();
+        let named = "backend=ollama model=big-reviewer";
+        assert_eq!(std::env::var(env).as_deref(), Ok(named));
 
-        for refused in ["big-reviewer", "model=", "backend=no-such-backend-3370"] {
-            let problem = apply(Field::ShepherdReviewer, refused).unwrap_err();
+        // A model with no backend would be asked of whichever backend the
+        // session is on, so it is refused like a backend nobody configured.
+        for refused in [
+            "big-reviewer",
+            "model=",
+            "model=big-reviewer",
+            "backend=no-such-backend-3370",
+        ] {
+            let problem = set(refused).unwrap_err();
             assert!(
                 problem.starts_with("/settings shepherd-reviewer:"),
                 "{refused}: {problem}"
             );
             assert_eq!(
                 std::env::var(env).as_deref(),
-                Ok("model=big-reviewer"),
+                Ok(named),
                 "{refused} left the seat as it was"
             );
         }
 
+        let problem = set("model=big-reviewer").unwrap_err();
+        assert!(problem.contains("names no backend"), "{problem}");
+
         // The two seats are separate settings.
-        assert!(std::env::var(newt_core::config::ShepherdSeat::Coder.env()).is_err());
+        assert!(std::env::var(coder).is_err());
         apply(Field::ShepherdReviewer, "reset").unwrap();
         assert!(std::env::var(env).is_err());
+    }
+
+    /// #3370: `session` is a seat value too. It follows the session's backend
+    /// and model over the seat's `[tui]` entry and its role file until
+    /// `reset` gives the `[tui]` entry back. The config is the test's own, so
+    /// nothing is read from disk.
+    #[test]
+    fn a_shepherd_seat_set_to_session_follows_the_session_over_its_configured_backend() {
+        use newt_core::config::{seat_model, SeatModel, ShepherdSeat};
+        let _guard = settings_guard();
+        let configured = SeatModel::new(Some("ollama"), Some("big"));
+        let cfg = newt_core::Config {
+            tui: Some(newt_core::TuiConfig {
+                shepherd_coder: Some(configured.clone()),
+                ..Default::default()
+            }),
+            ..newt_core::Config::default()
+        };
+        let role_file = SeatModel::new(Some("ollama"), None);
+        // Nothing set names the seat: its role file does, and the row says so.
+        // The guard gives back any override the shell exported.
+        newt_core::process_env::remove_var(ShepherdSeat::Coder.env());
+        let unset = newt_core::Config::default();
+        assert_eq!(super::seat_row(&unset, ShepherdSeat::Coder), "role file");
+        // A blank axis names nothing, as the seat's own resolution reads it.
+        let blank = newt_core::Config {
+            tui: Some(newt_core::TuiConfig {
+                shepherd_coder: Some(SeatModel {
+                    backend: None,
+                    model: Some(" ".into()),
+                }),
+                ..Default::default()
+            }),
+            ..newt_core::Config::default()
+        };
+        assert_eq!(super::seat_row(&blank, ShepherdSeat::Coder), "role file");
+        assert_eq!(
+            super::seat_row(&cfg, ShepherdSeat::Coder),
+            configured.to_string()
+        );
+
+        // Passed through as typed, not read as the release word.
+        assert_eq!(
+            Field::ShepherdCoder.accepts("Session"),
+            Some("Session".to_string())
+        );
+        set_seat(Field::ShepherdCoder, "Session", || cfg.clone()).unwrap();
+        let env = ShepherdSeat::Coder.env();
+        assert_eq!(std::env::var(env).as_deref(), Ok("session"));
+        let seat = || seat_model(&cfg, ShepherdSeat::Coder, &role_file);
+        assert_eq!(seat(), Ok(SeatModel::default()));
+        // Set here, `session` is a row of its own, even with nothing else set.
+        assert_eq!(super::seat_row(&unset, ShepherdSeat::Coder), "session");
+
+        apply(Field::ShepherdCoder, "reset").unwrap();
+        assert_eq!(seat(), Ok(configured));
     }
 
     /// The field's vocabulary is the enum's, and only the enum's.

@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::Config;
+use super::{BackendOverride, Config};
 
 /// The session override `/settings shepherd` writes.
 pub const SHEPHERD_ENV: &str = "NEWT_SHEPHERD";
@@ -128,14 +128,16 @@ impl ShepherdSeat {
 
     /// The session override `/settings shepherd-<seat>` writes.
     #[must_use]
-    pub fn env(self) -> &'static str {
+    pub const fn env(self) -> &'static str {
         match self {
             Self::Coder => "NEWT_SHEPHERD_CODER",
             Self::Reviewer => "NEWT_SHEPHERD_REVIEWER",
         }
     }
 
-    fn configured(self, cfg: &Config) -> Option<&SeatModel> {
+    /// The seat's `[tui]` entry, if the config has one.
+    #[must_use]
+    pub fn configured(self, cfg: &Config) -> Option<&SeatModel> {
         let tui = cfg.tui.as_ref()?;
         match self {
             Self::Coder => tui.shepherd_coder.as_ref(),
@@ -144,8 +146,10 @@ impl ShepherdSeat {
     }
 }
 
-/// The backend and model one seat runs on (#3370). Either axis may be left
-/// out, and a seat that names neither follows the session.
+/// The backend and model one seat runs on (#3370): the session's, both of
+/// them, or a backend of the seat's own with a model on it. A model belongs
+/// to the backend that serves it, so a seat never takes one from the session
+/// and the other from its own setting ([`SeatModel::check`]).
 ///
 /// Two seats on two models is the point of having seats: which model reviews
 /// which is the operator's to tune, on one backend or across backends.
@@ -155,7 +159,7 @@ pub struct SeatModel {
     /// A `[backends]` entry, by name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backend: Option<String>,
-    /// A model id: on `backend` when one is named, else on the session's.
+    /// A model id on `backend`. Left out, the seat runs that backend's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
 }
@@ -183,13 +187,19 @@ impl SeatModel {
         self.backend.is_none() && self.model.is_none()
     }
 
-    /// `backend=<name>`, `model=<id>`, or both in either order.
+    /// `backend=<name>` and `model=<id>`, in either order, or `session` (in
+    /// any case), which follows the session's backend and model, both. Which
+    /// of them a seat may name is [`check`](Self::check)'s to say, for every
+    /// source.
     ///
     /// # Errors
     /// Anything else, with the accepted form. Two keys rather than one
     /// `backend/model` word because a model id may itself hold `/` or `:`.
     pub fn parse(text: &str) -> Result<Self, String> {
-        const FORM: &str = "expected `backend=<name>`, `model=<id>`, or both";
+        const FORM: &str = "expected `session`, or `backend=<name>` with `model=<id>` or without";
+        if text.trim().eq_ignore_ascii_case(Self::SESSION) {
+            return Ok(Self::default());
+        }
         let mut seat = Self::default();
         for word in text.split_whitespace() {
             let (key, value) = word
@@ -214,6 +224,9 @@ impl SeatModel {
     /// The first of these that names anything: the session override, the
     /// `[tui]` entry, the role file's own front-matter. One source wins
     /// whole, so a model is never paired with a backend from another source.
+    /// A blank axis names nothing, in `[tui]` as in a role file. An override
+    /// of `session` names the session itself, so it wins over `[tui]` and
+    /// the role file until it is reset.
     ///
     /// # Errors
     /// A session override that does not parse.
@@ -226,50 +239,74 @@ impl SeatModel {
             return Self::parse(text);
         }
         Ok(configured
+            .map(|seat| Self::new(seat.backend.as_deref(), seat.model.as_deref()))
             .filter(|seat| !seat.follows_session())
-            .unwrap_or(role_file)
-            .clone())
+            .unwrap_or_else(|| role_file.clone()))
     }
 
-    /// A named backend must be one the config defines. A seat that could not
-    /// start is refused here, before a plan is handed to members, and is
-    /// never quietly run on the session's model instead: that would record
-    /// a review by a model that did not do it.
+    /// A named backend must be one the config defines, and a model must be
+    /// named with its backend. A seat that could not start is refused here,
+    /// before a plan is handed to members, and is never quietly run on the
+    /// session's model instead: that would record a review by a model that
+    /// did not do it.
     ///
     /// # Errors
-    /// The unknown backend, with the configured names.
+    /// The unknown backend, or the model named with no backend, each with
+    /// the configured names.
     pub fn check(&self, cfg: &Config) -> Result<(), String> {
-        let Some(backend) = &self.backend else {
-            return Ok(());
-        };
-        if cfg.backends.iter().any(|b| &b.name == backend) {
-            return Ok(());
-        }
-        let known: Vec<&str> = cfg.backends.iter().map(|b| b.name.as_str()).collect();
-        Err(format!(
-            "backend `{backend}` is not configured (configured: {})",
+        let known = || {
+            let known: Vec<&str> = cfg.backends.iter().map(|b| b.name.as_str()).collect();
             if known.is_empty() {
                 "none".to_string()
             } else {
                 known.join(", ")
             }
-        ))
+        };
+        match (&self.backend, &self.model) {
+            (None, None) => Ok(()),
+            // The session's backend need not serve it: live, a coder's model
+            // was asked of the hosted backend its planner had moved to.
+            (None, Some(model)) => Err(format!(
+                "`model={model}` names no backend. A seat runs the session's backend and \
+                 model, both, or names its own: `backend=<name> model={model}` \
+                 (configured: {})",
+                known()
+            )),
+            (Some(backend), _) if cfg.backends.iter().any(|b| &b.name == backend) => Ok(()),
+            (Some(backend), _) => Err(format!(
+                "backend `{backend}` is not configured (configured: {})",
+                known()
+            )),
+        }
     }
 
-    /// What the seat runs on, given what the session runs on. A seat that
-    /// names a backend gets that backend's own default model unless it names
-    /// one too: the session's model belongs to the session's backend and is
-    /// never carried to another.
-    #[must_use]
-    pub fn over(&self, session: &Self) -> Self {
-        match (&self.backend, &self.model) {
-            (Some(_), _) => self.clone(),
-            (None, Some(_)) => Self {
-                backend: session.backend.clone(),
-                model: self.model.clone(),
-            },
-            (None, None) => session.clone(),
-        }
+    /// What the seat's member runs on, given the route the session runs on:
+    /// its own backend as `cfg` resolved it, with that backend's own model
+    /// unless it names one
+    /// ([`member_route`](super::ResolvedConfig::member_route)), or else the
+    /// session's route, whole. Neither side's model is ever carried to the
+    /// other's backend.
+    ///
+    /// # Errors
+    /// A backend `cfg` does not define, or one a member could not be told as
+    /// `cfg` has it.
+    pub fn route(
+        &self,
+        cfg: &super::ResolvedConfig,
+        session: &BackendOverride,
+    ) -> Result<BackendOverride, String> {
+        let Some(name) = &self.backend else {
+            return Ok(session.clone());
+        };
+        let backend = cfg
+            .backends()
+            .find(|slot| &slot.backend.name == name)
+            .ok_or_else(|| format!("backend `{name}` is not configured"))?;
+        let model = self
+            .model
+            .clone()
+            .or_else(|| backend.backend.effective_model().map(str::to_string));
+        cfg.member_route(&backend, model)
     }
 }
 
@@ -288,7 +325,8 @@ impl std::fmt::Display for SeatModel {
 /// `[tui] shepherd_<seat>`, else `role_file` (the persona's own front-matter).
 ///
 /// # Errors
-/// An override that does not parse, or a backend the config does not define.
+/// An override that does not parse, a backend the config does not define, or
+/// a model named with no backend.
 pub fn seat_model(
     cfg: &Config,
     seat: ShepherdSeat,
@@ -316,5 +354,38 @@ mod tests {
         assert!(tui(""));
         assert!(tui("shepherd_worktree = true"));
         assert!(!tui("shepherd_worktree = false"));
+    }
+
+    /// #3370: a model named with no backend is refused from `[tui]` and from
+    /// the role file alike, the two sources an operator writes by hand. Live,
+    /// it was `[tui] shepherd_coder = { model = "…" }`. A blank model names
+    /// nothing, so such an entry follows the session.
+    #[test]
+    fn a_model_with_no_backend_is_refused_from_the_config_and_the_role_file() {
+        use super::{seat_model, SeatModel, ShepherdSeat};
+        let _guard = crate::test_guard::GlobalSettingsGuard::acquire();
+        crate::process_env::remove_var(ShepherdSeat::Coder.env());
+        let with_coder = |entry: &str| crate::Config {
+            tui: Some(toml::from_str(&format!("shepherd_coder = {entry}")).unwrap()),
+            ..crate::Config::default()
+        };
+        for (cfg, role_file) in [
+            (with_coder(r#"{ model = "ornith" }"#), SeatModel::default()),
+            (
+                crate::Config::default(),
+                SeatModel::new(None, Some("ornith")),
+            ),
+        ] {
+            let problem = seat_model(&cfg, ShepherdSeat::Coder, &role_file).unwrap_err();
+            assert!(
+                problem.starts_with("shepherd coder: `model=ornith` names no backend"),
+                "{problem}"
+            );
+        }
+        let blank = with_coder(r#"{ model = " " }"#);
+        assert_eq!(
+            seat_model(&blank, ShepherdSeat::Coder, &SeatModel::default()),
+            Ok(SeatModel::default())
+        );
     }
 }

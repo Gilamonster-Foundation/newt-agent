@@ -528,6 +528,7 @@ fn receipts_align_by_slot_and_selection_agrees() {
     let resolved = ResolvedConfig {
         config: cfg,
         receipts,
+        request: None,
     };
     let rb = resolved.backend(1).expect("slot 1 exists");
     assert_eq!(rb.slot, 1);
@@ -636,6 +637,7 @@ fn validate_then_publish_then_keep_the_receipt_view() {
     let resolved = ResolvedConfig {
         config: cfg,
         receipts,
+        request: None,
     };
     resolved.publish_runtime_settings();
     // The same immutable view keeps answering AFTER publication.

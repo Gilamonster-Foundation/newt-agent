@@ -77,15 +77,49 @@ and it means an approval that adds a reason on its line stops the step too. Neit
 network. To give a seat network, or any other clamp, put your own
 `shepherd-coder.md` or `shepherd-reviewer.md` in your personas directory.
 
-Each seat runs on the session's backend and model unless you name its own:
-`/settings shepherd-reviewer model=<id>` puts the reviewer on another model of
-the same backend, and `backend=<name>` (with or without `model=`) on another
-backend; `/settings shepherd-coder` does the same for the coder, and `reset`
-returns a seat to its configured value. The durable form is
-`[tui] shepherd_reviewer = { backend = "…", model = "…" }`. A seat on its own
-backend uses that backend's model unless it names one. A backend the config
-does not define is refused when you set it, and members are not offered while a
-seat names one.
+Each seat runs on the backend and model the session is running when the run
+starts, both, unless you name its own:
+`/settings shepherd-reviewer backend=<name> model=<id>` puts the reviewer on
+that backend and model, and `backend=<name>` alone on that backend's own model;
+`/settings shepherd-coder` does the same for the coder, and `reset` returns a
+seat to its configured value. The durable form is
+`[tui] shepherd_reviewer = { backend = "…", model = "…" }`. A model is named
+with its backend: a seat never takes one from the session and the other from
+its setting, because the session can move to a backend that does not serve the
+seat's model. A backend the config does not define, or a model named with no
+backend, is refused when you set it, and members are not offered while a seat
+names one. However the session chose its backend and model (`/backends`,
+`/model`, the model it adopted from its server, the rich panel's wire-kind row,
+the Codex `OPENAI_*` environment or the `--backend-*` flags), a seat that names
+none starts on them. A member resolves the config the session did: a backend
+the session chose from the config is told by name, with the session's model,
+wire kind and API and the session's own `--backend-*` flags where they shaped
+that backend, and the member reads the rest from the config. A backend the
+config does not declare is told by its endpoint, and its key only by where it
+is read from. A seat on its own backend is told it the same way, the session's
+flags included where they shaped it. Members are not offered while a seat
+follows a session that has no model of its own (its server picks one), whose
+backend a member would know by a name the config gives another backend, or
+whose undeclared endpoint carries a credential in its userinfo or in a query
+value the redactor hides; nor while the session's flags shaped a seat's
+backend but name none and say more than a model, or bind a card to another
+model than the member runs. Choose a model with `/model`, name the backend the
+flags are for with `--backend-name`, or name the seat's own backend.
+
+On a terminal, `/settings shepherd-coder` or `/settings shepherd-reviewer`
+alone opens a picker; Enter on the seat's row in `/settings` opens it once
+`/settings` closes. Its first row is `session`, what the session runs now;
+then come the configured backends a member can run (those with an HTTP
+endpoint), each with its wire kind and its own model. A backend's models are
+listed as `/model` lists them, without load or unload; when they cannot be
+listed, type a model id, or press Enter for the backend's own model if it
+declares one. A pick a member could not start on, as a run would settle it
+now, is refused and the seat left as it was. `session` can be typed too, in
+any case: unlike `reset`, it follows the session over the seat's `[tui]` entry
+and its role file. A pick lasts for this session and is receipted like any
+`/settings` change, and a seat with nothing set shows `role file`. The durable
+form is `[tui]`'s entry, which has no `session`: a seat follows the session
+there by naming nothing, in `[tui]` and in its role file.
 
 While a run is in progress the rich surface lists, under the prompt, `main` and
 each sub-agent that is still working, with the model it runs on once that is

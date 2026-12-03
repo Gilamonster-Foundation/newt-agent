@@ -119,6 +119,16 @@ fn to_redacted_toml_redacts_url_userinfo_query_and_args() {
     assert!(dump.contains(Config::REDACTED));
 }
 
+/// #3370: an endpoint that carries a credential is one a member's command
+/// line must not show; exactly what the redactor would hide.
+#[test]
+fn a_url_carries_secrets_where_the_redactor_would_hide_one() {
+    assert!(url_carries_secrets("https://svc:s3cret@proxy.example/v1"));
+    assert!(url_carries_secrets("https://proxy.example/v1?api_key=k"));
+    assert!(!url_carries_secrets("http://router:8080/v1?region=us"));
+    assert!(!url_carries_secrets("https://h.example/a@b"));
+}
+
 #[test]
 fn redact_url_and_args_helpers_are_precise() {
     // Userinfo + sensitive query param redacted; scheme/host/path/fragment
