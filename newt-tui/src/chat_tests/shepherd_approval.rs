@@ -227,6 +227,27 @@ fn check_notice_none_checked_still_warns() {
 }
 
 #[test]
+fn resumed_plan_offers_and_dispatches_the_same_unfiltered_check() {
+    use newt_core::agentic::shepherd::{approved_checks, split_open_steps};
+    use newt_core::StepStatus::{Active, Done};
+
+    let mut plan = check_plan(&[
+        (Done, Some("old-check | tail -5")),
+        (Active, Some("cargo check 2>&1 | tail -40")),
+    ]);
+    assert!(plan.prepare_verify_commands());
+    assert!(!plan.prepare_verify_commands());
+    assert_eq!(plan.steps[0].verify.as_deref(), Some("old-check | tail -5"));
+    let (notice, guidance) = plan_check_notices(&plan, None, None, true, false);
+    assert!(notice
+        .iter()
+        .any(|line| line.trim() == r#"step-2: "cargo check 2>&1""#));
+    assert_eq!(guidance, None);
+    let (members, _) = split_open_steps(&plan);
+    assert_eq!(approved_checks(&members)["step-1"], "cargo check 2>&1");
+}
+
+#[test]
 fn approval_flags_verify_commands_that_hide_failure_or_leave_the_worktree() {
     use newt_core::StepStatus::{Done, Todo};
     let plan = check_plan(&[

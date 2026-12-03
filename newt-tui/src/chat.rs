@@ -10526,7 +10526,8 @@ fn session_body(
                                     // #3370: while a stopped shepherd run waits on the
                                     // planner, any revision of the open steps is a plan
                                     // the operator has not approved yet.
-                                    let ledger_now = newt_core::StepLedger::snapshot(&step_ledger);
+                                    let mut ledger_now =
+                                        newt_core::StepLedger::snapshot(&step_ledger);
                                     let submitted_a_plan = turn_tool_events
                                         .iter()
                                         .any(|e| e.tool == "update_plan" && e.ok);
@@ -10543,7 +10544,6 @@ fn session_body(
                                             conversation_mode_states.stopped_run().is_some(),
                                             &ledger_now,
                                         );
-                                    let ledger_plan = newt_core::plan_block(&step_ledger);
                                     let approval_due = plan_approval_due(
                                         turn_disposition,
                                         plan_state.is_plan_mode(),
@@ -10551,6 +10551,12 @@ fn session_body(
                                         presented_draft,
                                         set_plan_this_turn,
                                     );
+                                    // A resumed proposal may predate verify normalization.
+                                    // Persist the same commands the operator will see and dispatch.
+                                    if approval_due && ledger_now.prepare_verify_commands() {
+                                        newt_core::StepLedger::restore(&step_ledger, &ledger_now);
+                                    }
+                                    let ledger_plan = newt_core::plan_block(&step_ledger);
                                     // The operator answers about a plan they can
                                     // see: when a question follows and no draft
                                     // was presented, the ledger's own block is

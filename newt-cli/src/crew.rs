@@ -1134,7 +1134,11 @@ fn parse_authored_plan(raw: &str) -> Option<newt_core::plan::Plan> {
             deps,
             parallel_ok: false,
             context,
-            verify: s.get("verify").and_then(|x| x.as_str()).map(str::to_string),
+            verify: s
+                .get("verify")
+                .and_then(|x| x.as_str())
+                .map(newt_core::agentic::shepherd::verify::without_output_trim)
+                .map(str::to_owned),
             status: SubtaskStatus::Pending,
             result: None,
             parent: None,

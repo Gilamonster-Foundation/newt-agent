@@ -2,6 +2,9 @@
 
 use brush_parser::{tokenize_str, unquote_str, Token};
 
+mod trim;
+pub use trim::without_output_trim;
+
 const OUTPUT_FILTERS: &[&str] = &["head", "tail"];
 const WORKTREE_NAMES: &[&str] = &["workspace", "worktree"];
 
@@ -25,11 +28,7 @@ pub fn warnings(source: &str) -> Vec<VerifyWarning<'_>> {
     };
     // Brush counts characters. Map them to bytes once so even adjacent matches
     // after Unicode text can borrow their original spelling in linear time.
-    let offsets: Vec<_> = source
-        .char_indices()
-        .map(|(byte, _)| byte)
-        .chain(std::iter::once(source.len()))
-        .collect();
+    let offsets = byte_offsets(source);
     let fragment = |first: &Token, last: &Token| {
         source.get(
             *offsets.get(first.location().start.index)?..*offsets.get(last.location().end.index)?,
@@ -61,6 +60,14 @@ pub fn warnings(source: &str) -> Vec<VerifyWarning<'_>> {
         }
     }
     warnings
+}
+
+fn byte_offsets(source: &str) -> Vec<usize> {
+    source
+        .char_indices()
+        .map(|(byte, _)| byte)
+        .chain(std::iter::once(source.len()))
+        .collect()
 }
 
 /// The last token of the operand, including the closing angle of an unquoted placeholder.
