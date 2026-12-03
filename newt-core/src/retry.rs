@@ -83,13 +83,14 @@ fn is_retryable_status(code: u16) -> bool {
     code == 408 || code == 429 || (500..600).contains(&code)
 }
 
-/// Did the backend refuse the request: a client-error status that
-/// [`classify`] does not retry, because the same request gets the same
-/// answer? A `404` for a model the backend does not serve, a `401`, a `400`.
-/// A transient status, a failed connection and a reply that could not be read
-/// are no refusal.
+/// Did the backend refuse the request: an error [`classify`] calls
+/// [`Retryability::Fatal`] that carries a client-error status, because the same
+/// request gets the same answer? A `404` for a model the backend does not
+/// serve, a `401`, a `400`. A transient status, a failed connection, a context
+/// overflow and a reply that could not be read are no refusal.
 pub fn is_refusal(msg: &str) -> bool {
-    status_code_in(msg).is_some_and(|code| (400..500).contains(&code) && !is_retryable_status(code))
+    classify(&anyhow::Error::msg(msg.to_owned())) == Retryability::Fatal
+        && status_code_in(msg).is_some_and(|code| (400..500).contains(&code))
 }
 
 /// Pull the HTTP status out of an error message a backend formatted.
@@ -524,6 +525,12 @@ mod tests {
         assert!(!is_refusal("error decoding response body: expected value"));
         assert!(!is_refusal("vLLM returned 200 OK: no choices"));
         assert!(!is_refusal("vLLM request failed: connection refused"));
+        // A status in a shape `status_code_in` does not read is none.
+        assert!(!is_refusal("Ollama response error: 404 model not found"));
+        // A 400 that says the context was exceeded is classify's to recover.
+        let overflow = "inference endpoint 400: litellm.ContextWindowExceededError: prompt is too long: 9000 tokens > 8192 maximum";
+        assert_eq!(classify(&err(overflow)), Retryability::ContextExceeded);
+        assert!(!is_refusal(overflow));
     }
 
     #[test]

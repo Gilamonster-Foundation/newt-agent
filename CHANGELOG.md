@@ -253,11 +253,11 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   now stops after that one run and says the command could not be run.
 - A coder whose backend refused its request, as with a 404 for a model the
   backend does not serve, was replaced, so the step spent every attempt on the
-  same refusal. When a coder ends refused, with a client-error status the
-  retry policy does not retry, before it called any tool, its step now stops
-  at once, saying what the seat is set to (its backend and model, or
-  `session`) and the error. A coder that failed any other way, or that the
-  host ended, is still replaced (#3370).
+  same refusal. A coder refused before it called any tool, with a
+  client-error status the retry policy treats as final (not a 408, a 429 or a
+  context overflow), now stops its step at once, naming what the seat is set
+  to and the error. A coder that failed any other way, or that the host ended
+  at its deadline, is still replaced (#3370).
 - Shepherd members were offered, and `newt plan --execute --shepherd` started,
   on a host with no kernel fence (Windows today), where every acceptance
   command is refused. Members are not offered there and the command says why.

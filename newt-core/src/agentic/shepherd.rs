@@ -781,10 +781,12 @@ impl MemberEnd {
 
     /// Did its backend refuse it ([`crate::retry::is_refusal`]) before it
     /// called a tool? Then the seat could not start, and a member launched the
-    /// same way would be refused the same way. A transient failure, a reply
-    /// that was cut or could not be read, and the host's reason for ending a
-    /// member are no refusal: that member is replaced. A member that died is
-    /// judged on the last lines it printed, which the host's reason quotes.
+    /// same way would be refused the same way. A transient failure, a context
+    /// overflow, a reply that was cut or could not be read, and the host's
+    /// deadline are no refusal: that member is replaced. A member that died
+    /// without a record is judged on the calls its host counted and the last
+    /// lines it printed, which the host's reason quotes. A member the operator
+    /// stopped is never asked: its step stops.
     #[must_use]
     pub fn never_started(&self) -> bool {
         self.tool_calls == 0 && self.error.as_deref().is_some_and(crate::retry::is_refusal)
