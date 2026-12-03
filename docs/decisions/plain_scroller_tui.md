@@ -417,11 +417,22 @@ operator action: it submits nothing and answers no authorization request.
 
 With `[tui] mouse_viewport` on, the cockpit also reports the mouse at the
 prompt: a left press folds or unfolds the excerpt under it and the wheel
-scrolls an open window. It was opt-in at first, because a terminal that reports
-the mouse no longer selects text or scrolls its own history with it unless
-Shift is held. It is on by default since 2026-12-02 (operator decision): the
-click went undiscovered while it had to be turned on. `mouse_viewport = false`
-or `NEWT_MOUSE=0` gives the mouse back to the terminal.
+scrolls an open window. It is opt-in, because the cockpit then reports the
+mouse for the whole session, idle prompt included, and a terminal that reports
+the mouse no longer selects text or scrolls its own history with it. It was on
+by default for a day (2026-12-02) because the click went undiscovered while it
+had to be turned on. That cost the operator text selection in a multiplexer
+pane, so it is off again (operator decision, 2026-12-03), and the setting is
+advertised instead: the cockpit's opening rows name it while it is off, and
+`/help spill` lists it.
+
+While it is on, the cockpit gives back what the terminal lost (#3474): a drag
+over the transcript rows still on the screen selects text, and the release
+copies it, and the excerpt under the pointer is highlighted before a click.
+Highlights are painted over rows the presenter owns and are put back before
+anything scrolls them, so the terminal's scrollback stays canonical. Rows that
+have already left the screen belong to the terminal and cannot be selected
+in-app; a terminal's own modifier (usually Shift) still reaches them.
 
 It also retires the alternate-screen list of spills that the #2444 amendment
 put behind F4 (maintainer decision, 2026-12-01): with excerpts unfolding in
