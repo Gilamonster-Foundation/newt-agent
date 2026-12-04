@@ -73,6 +73,9 @@ pub(crate) struct ShepherdEnd {
 pub(crate) struct ShepherdDeps<'a> {
     pub host: Arc<dyn MemberHost>,
     pub roles: Roles,
+    /// Where the operator's role files are, for steps that name a role
+    /// (#3409 slice 1b). `None`: no step may name one.
+    pub role_dir: Option<PathBuf>,
     pub roster: &'a Arc<Roster>,
     pub ledger: &'a dyn StepLedger,
     pub attempts: Option<u32>,
@@ -234,6 +237,36 @@ pub(crate) async fn drive(
 ) -> ShepherdEnd {
     let before = deps.ledger.snapshot();
     let (steps, main_steps) = split_open_steps(&before);
+    // Each named role is read once, now, and that copy is what the members
+    // run as. A role that does not load stops the run before any member
+    // starts: a step never quietly runs as the default coder instead.
+    let step_roles = match (&deps.role_dir, steps.iter().any(|s| s.role.is_some())) {
+        (_, false) => Ok(std::collections::BTreeMap::new()),
+        (None, true) => Err("this session has no directory of role files".to_string()),
+        (Some(dir), true) => {
+            newt_core::agentic::shepherd::resolve_step_roles(&steps, dir, &deps.roles.coder)
+        }
+    };
+    let step_roles = match step_roles {
+        Ok(roles) => roles,
+        Err(why) => {
+            let notice = format!(
+                "shepherd: no member started: a step names a role that cannot be used.\n{why}"
+            );
+            say(notice.clone());
+            return ShepherdEnd {
+                consult: Some(format!(
+                    "No member started. A step names a role that cannot be used:\n{why}\n\
+                     Name a role from the list in update_plan, or leave the step's role out \
+                     for the default coder, and submit the plan again."
+                )),
+                then: None,
+                notice,
+                tip: deps.base,
+                task_worktree: None,
+            };
+        }
+    };
     let mut plan = plan_from_steps(None, &steps);
     deps.roster.reset();
     let host = Arc::clone(&deps.host);
@@ -253,7 +286,8 @@ pub(crate) async fn drive(
     .with_source(plan_source(&before))
     // Only while the checkout lacks it: an operator who has taken the landed
     // branch and worked on from it is continued from where they are.
-    .with_base(base.clone());
+    .with_base(base.clone())
+    .with_step_roles(step_roles);
     if deps.checks_approved {
         runner = runner.with_approved_checks(approved_checks(&steps));
     }

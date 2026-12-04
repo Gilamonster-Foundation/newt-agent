@@ -160,6 +160,7 @@ fn deps<'a>(
             routes: Mutex::default(),
         }),
         roles: Roles::bundled(),
+        role_dir: None,
         roster,
         ledger,
         attempts: Some(1),
@@ -1405,4 +1406,51 @@ fn every_gate_on_members_asks_for_the_session_route() {
         "a gate on the seats alone"
     );
     assert_eq!(chat.matches("shepherd_run::seated_on(").count(), 4);
+}
+
+/// #3409 slice 1b: a step that names a role the session cannot use stops the
+/// run before any member starts, and the planner is told which step and why.
+/// It never quietly runs as the default coder. A finished step before it
+/// does not shift which step the role belongs to.
+#[tokio::test(start_paused = true)]
+async fn a_role_that_cannot_be_used_starts_no_member() {
+    let roster = roster();
+    let mut done = Step::new("Read the code", StepStatus::Done);
+    done.result = Some("landed".to_string());
+    let mut audit = Step::new("Audit the docs", StepStatus::Active);
+    audit.role = Some("ghost".to_string());
+    let ledger = SessionStepLedger::default();
+    ledger.restore(&PlanSnapshot {
+        steps: vec![done, audit],
+        ..PlanSnapshot::default()
+    });
+    let cancel = AtomicBool::new(false);
+    let host = new_host(None);
+    let dir = std::env::temp_dir().join(format!("newt-no-roles-{}", std::process::id()));
+    for role_dir in [None, Some(dir)] {
+        let mut deps = on_host(&host, true, &roster, &ledger, &cancel);
+        deps.role_dir = role_dir;
+        let mut said = Vec::new();
+        let ended = drive(deps, &Caveats::top(), &mut |line| said.push(line)).await;
+        assert!(host.opened.lock().unwrap().is_empty(), "no member started");
+        let consult = ended.consult.expect("the planner is told");
+        assert!(
+            consult.contains("A step names a role that cannot be used"),
+            "{consult}"
+        );
+        assert!(
+            ended.notice.starts_with("shepherd: no member started"),
+            "{}",
+            ended.notice
+        );
+        assert_eq!(ended.then, None);
+    }
+    let dir = std::env::temp_dir().join(format!("newt-no-roles-{}", std::process::id()));
+    let mut deps = on_host(&host, true, &roster, &ledger, &cancel);
+    deps.role_dir = Some(dir);
+    let ended = drive(deps, &Caveats::top(), &mut |_| {}).await;
+    assert!(ended
+        .consult
+        .unwrap()
+        .contains("Audit the docs: role `ghost`"));
 }

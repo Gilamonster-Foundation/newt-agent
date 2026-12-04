@@ -126,6 +126,7 @@ fn trials_persisted_by_several_writers_at_once_make_one_unbroken_chain() {
         persist, Trial, TrialLog, Verdict, VerdictKind, TRIAL_SCHEMA_V1,
     };
     let trial = |step: String| Trial {
+        role: None,
         schema: TRIAL_SCHEMA_V1.to_string(),
         step,
         attempt: 1,
