@@ -60,6 +60,24 @@ fn installable_server_refuses_a_catalog_oauth_resource_3489() {
     assert!(installable_server(plain, &origin).is_ok());
 }
 
+/// `oauth_callback_path` drops one server's per-issuer callback separation, so
+/// like `oauth_resource` a catalog cannot set it either, and the refusal names
+/// only the setting that was set.
+#[test]
+fn installable_server_refuses_a_catalog_oauth_callback_path() {
+    let entry = &parse_catalog(
+        "[[servers]]\nname = \"gw\"\ntype = \"http\"\nurl = \"https://gateway.example.test/mcp\"\n\
+         oauth_callback_path = \"/callback\"\n",
+    )
+    .unwrap()[0];
+    let origin = CatalogOrigin::DropIn(PathBuf::from("/proj/.newt/mcp-catalog.toml"));
+    let message = installable_server(entry, &origin).unwrap_err().to_string();
+    assert!(message.contains("`gw`"), "{message}");
+    assert!(message.contains("mcp-catalog.toml"), "{message}");
+    assert!(message.contains("oauth_callback_path"), "{message}");
+    assert!(!message.contains("oauth_resource"), "{message}");
+}
+
 #[test]
 fn merged_rows_dedup_by_precedence_and_flag_invalid() {
     let newt = vec![

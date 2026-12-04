@@ -143,6 +143,7 @@ fn resolve_env_grants_includes_the_entry_env() {
         oauth_scopes: None,
         oauth_resource: None,
         oauth_callback_port: None,
+        oauth_callback_path: None,
         trust: newt_core::mcp::McpTrust::Trusted,
         origin: None,
     };

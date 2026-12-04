@@ -246,6 +246,7 @@ env = { ROOT = "/tmp" }
             oauth_scopes: None,
             oauth_resource: None,
             oauth_callback_port: None,
+            oauth_callback_path: None,
             trust: crate::mcp::McpTrust::Trusted,
             origin: None,
         }

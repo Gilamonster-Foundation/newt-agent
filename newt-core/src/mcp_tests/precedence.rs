@@ -18,6 +18,7 @@ fn invalid_entries_are_dropped() {
         oauth_scopes: None,
         oauth_resource: None,
         oauth_callback_port: None,
+        oauth_callback_path: None,
         trust: McpTrust::Trusted,
         origin: None,
     };
@@ -56,6 +57,7 @@ fn newt_entry_wins_on_name_clash_and_dedups() {
             oauth_scopes: None,
             oauth_resource: None,
             oauth_callback_port: None,
+            oauth_callback_path: None,
             trust: McpTrust::Trusted,
             origin: None,
         },
@@ -74,6 +76,7 @@ fn newt_entry_wins_on_name_clash_and_dedups() {
             oauth_scopes: None,
             oauth_resource: None,
             oauth_callback_port: None,
+            oauth_callback_path: None,
             trust: McpTrust::Trusted,
             origin: None,
         },

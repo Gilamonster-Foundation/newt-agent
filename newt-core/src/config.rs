@@ -2612,6 +2612,10 @@ impl Config {
                             + kept(
                                 "oauth_callback_port",
                                 previous.oauth_callback_port.iter().count(),
+                            )
+                            + kept(
+                                "oauth_callback_path",
+                                previous.oauth_callback_path.iter().count(),
                             ),
                         "OAuth setting(s)",
                     ),

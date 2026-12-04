@@ -975,8 +975,12 @@ async fn discover_oauth_meta_within_budget_for_client(
                     let registration_supported = !portable
                         || (metadata_supports_cimd(&metadata.extra)
                             && valid_client_metadata_document_id(&client.client_id));
-                    let mixup_safe = metadata.authorization_response_iss_parameter_supported
-                        || client_has_issuer_distinct_redirect(client, &issuer);
+                    let mixup_safe = saved_redirect_is_reusable(
+                        client,
+                        &issuer,
+                        metadata.authorization_response_iss_parameter_supported,
+                        configured.callback_path.as_deref(),
+                    );
                     issuer_compatible
                         && registration_supported
                         && client_auth_is_usable(client)
@@ -1490,11 +1494,12 @@ fn issuer_callback_path(issuer: &str) -> String {
     format!("/callback/newt-{hash}")
 }
 
-fn issuer_redirect_uris(issuer: &str) -> Vec<String> {
-    vec![format!(
-        "http://127.0.0.1:0{}",
-        issuer_callback_path(issuer)
-    )]
+/// The loopback redirect URI to register: the path the operator pinned
+/// (`oauth_callback_path`) for a server that only accepts a fixed one, else the
+/// per-issuer path.
+fn registration_redirect_uris(issuer: &str, callback_path: Option<&str>) -> Vec<String> {
+    let path = callback_path.map_or_else(|| issuer_callback_path(issuer), str::to_string);
+    vec![format!("http://127.0.0.1:0{path}")]
 }
 
 /// Build a public PKCE [`ClientFile`] from an operator-supplied static client
@@ -1584,11 +1589,22 @@ fn validate_configured_oauth(configured: &ConfiguredOAuth) -> anyhow::Result<()>
             "configured OAuth callback port applies only to a static client ID with a nonzero port"
         );
     }
+    if let Some(path) = &configured.callback_path {
+        if !newt_core::mcp::valid_oauth_callback_path(path) {
+            anyhow::bail!(
+                "configured OAuth callback path must be an absolute path of letters, digits and `-._~` (for example `/callback`)"
+            );
+        }
+        if configured.client_id.is_some() {
+            anyhow::bail!(
+                "configured OAuth callback path applies only to dynamic registration; a static client ID uses its callback port and `/callback`"
+            );
+        }
+    }
     Ok(())
 }
 
-fn client_has_issuer_distinct_redirect(client: &ClientFile, issuer: &str) -> bool {
-    let expected_path = issuer_callback_path(issuer);
+fn client_has_redirect_path(client: &ClientFile, expected_path: &str) -> bool {
     client.redirect_uris.iter().any(|redirect| {
         reqwest::Url::parse(redirect).is_ok_and(|url| {
             url.scheme() == "http"
@@ -1602,16 +1618,34 @@ fn client_has_issuer_distinct_redirect(client: &ClientFile, issuer: &str) -> boo
     })
 }
 
+/// Whether a saved client's redirect still suits this login. A pinned path
+/// needs a client registered for exactly that path. Otherwise the client needs
+/// the per-issuer path unless the server returns `iss` (RFC 9207), the only two
+/// things that keep one server's response from being taken for another's.
+fn saved_redirect_is_reusable(
+    client: &ClientFile,
+    issuer: &str,
+    iss_supported: bool,
+    callback_path: Option<&str>,
+) -> bool {
+    match callback_path {
+        Some(path) => client_has_redirect_path(client, path),
+        None => iss_supported || client_has_redirect_path(client, &issuer_callback_path(issuer)),
+    }
+}
+
 async fn resolve_client_registration(
     stored: Option<ClientFile>,
     discovered: &DiscoveredOAuthMeta,
     requested_scope: Option<&str>,
+    callback_path: Option<&str>,
     allow_test_loopback_http: bool,
     policy: &OAuthHopPolicy,
 ) -> anyhow::Result<(ClientFile, bool)> {
     match stored {
         Some(client) if client_is_portable_cimd(&client) => {
-            if discovered.authorization_response_iss_parameter_supported
+            if callback_path.is_none_or(|path| client_has_redirect_path(&client, path))
+                && discovered.authorization_response_iss_parameter_supported
                 && metadata_supports_cimd(&discovered.extra)
                 && valid_client_metadata_document_id(&client.client_id)
                 && client_auth_is_usable(&client)
@@ -1633,7 +1667,7 @@ async fn resolve_client_registration(
             })?;
             let replacement = register_public_client(
                 registration_endpoint,
-                issuer_redirect_uris(&discovered.issuer),
+                registration_redirect_uris(&discovered.issuer, callback_path),
                 &discovered.issuer,
                 requested_scope,
                 allow_test_loopback_http,
@@ -1649,8 +1683,12 @@ async fn resolve_client_registration(
                 metadata_supports_cimd(&discovered.extra),
             );
             if let Ok((client, migrated)) = bound {
-                let mixup_safe = discovered.authorization_response_iss_parameter_supported
-                    || client_has_issuer_distinct_redirect(&client, &discovered.issuer);
+                let mixup_safe = saved_redirect_is_reusable(
+                    &client,
+                    &discovered.issuer,
+                    discovered.authorization_response_iss_parameter_supported,
+                    callback_path,
+                );
                 if mixup_safe
                     && client_auth_is_usable(&client)
                     && dcr_registration_is_eligible(&client, requested_scope).is_ok()
@@ -1666,7 +1704,7 @@ async fn resolve_client_registration(
             })?;
             let replacement = register_public_client(
                 registration_endpoint,
-                issuer_redirect_uris(&discovered.issuer),
+                registration_redirect_uris(&discovered.issuer, callback_path),
                 &discovered.issuer,
                 requested_scope,
                 allow_test_loopback_http,
@@ -1683,7 +1721,7 @@ async fn resolve_client_registration(
             })?;
             let client = register_public_client(
                 registration_endpoint,
-                issuer_redirect_uris(&discovered.issuer),
+                registration_redirect_uris(&discovered.issuer, callback_path),
                 &discovered.issuer,
                 requested_scope,
                 allow_test_loopback_http,
@@ -1924,6 +1962,9 @@ pub struct ConfiguredOAuth {
     /// advertises a `resource` other than its URL (#3489). The metadata must
     /// still equal it exactly.
     pub resource: Option<String>,
+    /// Fixed path of the loopback callback to register, for a server that only
+    /// accepts a fixed `redirect_uri` path. Dynamic registration only.
+    pub callback_path: Option<String>,
 }
 
 impl ConfiguredOAuth {
@@ -1933,6 +1974,7 @@ impl ConfiguredOAuth {
             scopes: entry.oauth_scopes.clone(),
             callback_port: entry.oauth_callback_port,
             resource: entry.oauth_resource.clone(),
+            callback_path: entry.oauth_callback_path.clone(),
         }
     }
 }
@@ -1998,6 +2040,7 @@ async fn select_oauth_client(
                 stored_client,
                 &discovered,
                 requested_scope.as_deref(),
+                configured.callback_path.as_deref(),
                 allow_test_loopback_http,
                 policy,
             )
@@ -2141,6 +2184,9 @@ pub(crate) async fn run_oauth_flow_cancellable(
     println!("Opening your browser to complete the login…\n");
     println!("  {auth_url}\n");
     println!("(If the browser did not open, paste the URL above manually.)");
+    if let Some(hint) = callback_path_hint(server_name, configured, &client) {
+        println!("{hint}");
+    }
 
     // Best-effort browser open — failure is not fatal; the user can paste.
     let _ = open_browser(&auth_url);
@@ -2225,6 +2271,23 @@ pub(crate) async fn run_oauth_flow_cancellable(
 
     println!("✓ Authenticated `{server_name}`. Newt credential generation saved privately.");
     Ok(())
+}
+
+/// A rejected `redirect_uri` is a page in the browser that newt never sees, so
+/// the login says what to try. Only for a dynamically registered client on the
+/// per-issuer path, the one case a pinned path changes.
+fn callback_path_hint(
+    server_name: &str,
+    configured: &ConfiguredOAuth,
+    client: &ClientFile,
+) -> Option<String> {
+    (configured.callback_path.is_none() && !client_is_static(client)).then(|| {
+        format!(
+            "(If the browser reports `redirect_uri not allowed for this client`, this server may \
+             accept only a fixed callback path: set `oauth_callback_path` for `{server_name}` in \
+             mcp.toml, then run `newt auth {server_name}` again.)"
+        )
+    })
 }
 
 fn check_login_cancel(cancel: Option<&std::sync::atomic::AtomicBool>) -> anyhow::Result<()> {

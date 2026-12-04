@@ -650,6 +650,7 @@ async fn probe_stdio(
             oauth_scopes: None,
             oauth_resource: None,
             oauth_callback_port: None,
+            oauth_callback_path: None,
             // Operator-typed on the CLI — newt-owned, trusted config.
             trust: McpTrust::Trusted,
             origin: None,
@@ -721,6 +722,7 @@ async fn probe_url(
         oauth_scopes: None,
         oauth_resource: None,
         oauth_callback_port: None,
+        oauth_callback_path: None,
         // Operator-typed on the CLI — newt-owned, trusted config.
         trust: McpTrust::Trusted,
         origin: None,
@@ -1097,6 +1099,7 @@ mod tests {
                 oauth_scopes: None,
                 oauth_resource: None,
                 oauth_callback_port: None,
+                oauth_callback_path: None,
                 trust: McpTrust::Trusted,
                 origin: None,
             },

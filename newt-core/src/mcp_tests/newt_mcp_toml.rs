@@ -114,6 +114,33 @@ url = "https://plain.example.test/mcp"
     );
 }
 
+/// `oauth_callback_path` is read from mcp.toml and survives a rewrite; an entry
+/// without it has none.
+#[test]
+fn parse_newt_mcp_toml_reads_a_fixed_oauth_callback_path() {
+    let text = r#"
+[[mcp_servers]]
+name = "gw"
+type = "http"
+url = "https://gateway.example.test/mcp/app/mcp/"
+oauth_callback_path = "/callback"
+
+[[mcp_servers]]
+name = "plain"
+type = "http"
+url = "https://plain.example.test/mcp"
+"#;
+    let got = parse_newt_mcp_toml(text);
+    assert_eq!(got.len(), 2);
+    assert_eq!(got[0].oauth_callback_path.as_deref(), Some("/callback"));
+    assert_eq!(got[1].oauth_callback_path, None);
+    let persisted = crate::Config::with_mcp_server_added("", &got[0]).unwrap();
+    assert!(
+        persisted.contains("oauth_callback_path = \"/callback\""),
+        "{persisted}"
+    );
+}
+
 #[test]
 fn parse_newt_mcp_toml_reads_secret_refs_and_literals() {
     let text = r#"

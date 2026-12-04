@@ -257,6 +257,7 @@ pub(crate) fn test_http_entry(name: &str) -> newt_core::mcp::McpServerEntry {
         oauth_scopes: None,
         oauth_resource: None,
         oauth_callback_port: None,
+        oauth_callback_path: None,
         trust: newt_core::mcp::McpTrust::Trusted,
         origin: None,
     }

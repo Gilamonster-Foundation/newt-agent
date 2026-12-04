@@ -290,6 +290,39 @@ fn borrowed_claude_config_cannot_carry_an_oauth_resource_3489() {
     assert_eq!(strict.rejected[0].issue, McpImportIssue::UnknownField);
 }
 
+/// `oauth_callback_path` opts one server out of newt's per-issuer callback, so
+/// like `oauth_resource` it is the operator's own `mcp.toml` to set: a borrowed
+/// config must not be able to weaken the mix-up defense for a server.
+#[test]
+fn borrowed_claude_config_cannot_carry_an_oauth_callback_path() {
+    let cfg = serde_json::json!({
+        "mcpServers": {
+            "example": {
+                "type": "http",
+                "url": "https://mcp.example.invalid/mcp",
+                "oauth_callback_path": "/callback"
+            }
+        }
+    });
+    let permissive = parse_claude_mcp(&cfg);
+    assert_eq!(permissive.len(), 1);
+    assert_eq!(permissive[0].oauth_callback_path, None);
+    let nested = parse_claude_mcp(&serde_json::json!({
+        "mcpServers": {
+            "example": {
+                "type": "http",
+                "url": "https://mcp.example.invalid/mcp",
+                "oauth_callback_path": "/callback",
+                "oauth": { "clientId": "public-client" }
+            }
+        }
+    }));
+    assert_eq!(nested[0].oauth_callback_path, None);
+    let strict = parse_claude_mcp_for_import(&cfg);
+    assert!(strict.entries.is_empty());
+    assert_eq!(strict.rejected[0].issue, McpImportIssue::UnknownField);
+}
+
 /// Adopted OAuth restrictions survive the trusted TOML write.
 #[test]
 fn imported_oauth_restrictions_round_trip_through_trusted_toml() {

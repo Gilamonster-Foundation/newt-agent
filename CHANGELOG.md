@@ -291,6 +291,19 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 
 ### Fixed
 
+- `newt auth` could not sign in to a server whose authorization server only
+  accepts a fixed callback path. Newt registers a callback path of its own per
+  issuer, the browser answered `redirect_uri not allowed for this client`, and
+  newt kept waiting for a callback that could never arrive. A server entry may
+  set `oauth_callback_path` (for example `"/callback"`) to register that path
+  instead. It applies to dynamic registration only, and it gives up the
+  per-issuer separation that guards against a mix-up (RFC 9700 §4.4) when the
+  server does not return `iss`, so it is read from newt's own `mcp.toml` only:
+  a borrowed Claude or Codex config cannot set it, a catalog entry that does is
+  refused at install, and an import that moves the endpoint refuses to carry it
+  over. A saved client is reused only for the path it was registered with, so
+  adding or removing the setting registers a new one. The login now says which
+  setting to try. Unset keeps the per-issuer default (#TBD).
 - `newt auth` could never sign in to an MCP server behind a gateway whose
   protected-resource metadata advertises a `resource` other than the URL
   newt dials, and every such server then started as `HTTP 401`. The check that
