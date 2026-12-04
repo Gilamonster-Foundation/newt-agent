@@ -830,6 +830,9 @@ pub struct CheckRun {
 pub struct Change {
     pub tree: String,
     pub diff: String,
+    /// Every path the change touches, from git itself: a rename as both of
+    /// its paths. The step-kind gates read this, never the diff text.
+    pub paths: Vec<String>,
 }
 
 /// Everything a round needs from outside this process. The real host puts a
@@ -1350,15 +1353,118 @@ pub struct TrialRole {
 /// # Errors
 /// Every step whose role does not load, named with the step and the reason.
 /// No member may start: the planner or the operator must correct the plan.
+/// The step roles newt ships (#3486): `(name, file text)`. An operator file
+/// of the same name replaces one.
+pub const BUNDLED_STEP_ROLES: &[(&str, &str)] = &[
+    ("tdd-red", include_str!("shepherd/tdd-red.md")),
+    ("tdd-green", include_str!("shepherd/tdd-green.md")),
+];
+
 pub fn resolve_step_roles(
     steps: &[StepSpec],
-    dir: &std::path::Path,
+    dir: Option<&std::path::Path>,
     coder: &RoleProfile,
 ) -> Result<std::collections::BTreeMap<String, StepRole>, String> {
+    let (roles, mut problems) = load_step_roles(steps, dir, coder);
+    // A step that names no role runs as the coder seat, with its gates.
+    problems.extend(step_kind_problems(steps, |index| {
+        Some(
+            roles
+                .get(&step_id(index))
+                .map_or_else(|| coder.clone(), |role| role.profile.clone()),
+        )
+    }));
+    if problems.is_empty() {
+        Ok(roles)
+    } else {
+        Err(problems.join("\n"))
+    }
+}
+
+/// A step's role runs within the coder seat's tools: its own list met with
+/// the seat's, or the seat's when it names none. Selection only narrows.
+fn narrow_tools(profile: &mut RoleProfile, coder: &RoleProfile) {
+    if let Some(allowed) = &coder.tools {
+        profile.tools = Some(
+            profile
+                .tools
+                .take()
+                .unwrap_or_else(|| allowed.clone())
+                .into_iter()
+                .filter(|tool| allowed.contains(tool))
+                .collect(),
+        );
+    }
+}
+
+/// The roles of a resumed run's open steps, read once, with no rule between
+/// steps: [`check_step_kinds`] checks those over the whole plan first.
+///
+/// # Errors
+/// The steps whose role does not load, one per line.
+pub fn read_step_roles(
+    steps: &[StepSpec],
+    dir: Option<&std::path::Path>,
+    coder: &RoleProfile,
+) -> Result<std::collections::BTreeMap<String, StepRole>, String> {
+    let (roles, problems) = load_step_roles(steps, dir, coder);
+    if problems.is_empty() {
+        Ok(roles)
+    } else {
+        Err(problems.join("\n"))
+    }
+}
+
+/// Each named role of `steps`, read once, and the steps whose role does not
+/// load. No rule between steps is checked here.
+fn load_step_roles(
+    steps: &[StepSpec],
+    dir: Option<&std::path::Path>,
+    coder: &RoleProfile,
+) -> (std::collections::BTreeMap<String, StepRole>, Vec<String>) {
+    // A role inherits its seat's ordinary gates, never a step-kind gate.
+    let inherited = coder
+        .gates
+        .clone()
+        .map(crate::role_profile::RoleGates::without_step_kinds);
+    // With no directory of role files, only the roles newt ships resolve.
+    // An empty path would read role files from the working directory.
+    let operator_file = |name: &str| {
+        dir.map(|dir| dir.join(format!("{name}.md")))
+            .filter(|p| p.is_file())
+    };
     let mut roles = std::collections::BTreeMap::new();
     let mut problems = Vec::new();
     for (index, step) in steps.iter().enumerate() {
         let Some(name) = step.role.as_deref() else {
+            continue;
+        };
+        let bundled = BUNDLED_STEP_ROLES
+            .iter()
+            .find(|(bundled, _)| *bundled == name)
+            .filter(|_| operator_file(name).is_none());
+        if let Some((_, text)) = bundled {
+            let mut profile = RoleProfile::parse(text).expect("bundled step role parses");
+            // A role newt ships is a kind of coder: within the coder seat's
+            // tools here, and its authority at the seat (`run_step`).
+            profile.backend.clone_from(&coder.backend);
+            profile.model.clone_from(&coder.model);
+            narrow_tools(&mut profile, coder);
+            roles.insert(
+                step_id(index),
+                StepRole {
+                    name: name.to_string(),
+                    profile: profile.with_seat_gates(inherited.clone(), false),
+                    id: RawContentId::from_content(text.as_bytes()),
+                },
+            );
+            continue;
+        }
+        let Some(dir) = dir else {
+            problems.push(format!(
+                "{}: role `{name}`: there is no directory of role files",
+                clip(step.description.lines().next().unwrap_or_default(), 80)
+            ));
             continue;
         };
         let text = std::fs::read_to_string(dir.join(format!("{name}.md")));
@@ -1366,7 +1472,8 @@ pub fn resolve_step_roles(
             (Ok(mut profile), Ok(text)) => {
                 profile.backend.clone_from(&coder.backend);
                 profile.model.clone_from(&coder.model);
-                let profile = profile.with_seat_gates(coder.gates.clone(), false);
+                narrow_tools(&mut profile, coder);
+                let profile = profile.with_seat_gates(inherited.clone(), false);
                 roles.insert(
                     step_id(index),
                     StepRole {
@@ -1386,11 +1493,7 @@ pub fn resolve_step_roles(
             )),
         }
     }
-    if problems.is_empty() {
-        Ok(roles)
-    } else {
-        Err(problems.join("\n"))
-    }
+    (roles, problems)
 }
 
 impl ShepherdRunner {
@@ -1558,7 +1661,10 @@ impl ShepherdRunner {
             .verify
             .map(str::to_string)
             .or_else(|| {
-                if self.coder_for(step.id).runs_gate(PostGate::Acceptance) {
+                // A red or green step's check is its own: the repository
+                // default proves nothing about the test it is about.
+                let coder = self.coder_for(step.id);
+                if coder.runs_gate(PostGate::Acceptance) && !is_step_kind(coder) {
                     host.default_check()
                 } else {
                     None
@@ -1566,7 +1672,13 @@ impl ShepherdRunner {
             })
             .into_iter()
             .collect();
-        let coder_caveats = seat_caveats(session, self.coder_for(step.id), false);
+        // A step's role only narrows: the coder seat's clamp and read-only
+        // gate hold for it too.
+        let coder_caveats = seat_caveats(
+            &seat_caveats(session, &self.roles.coder, false),
+            self.coder_for(step.id),
+            false,
+        );
         let build_grant = MemberBuildGrant::for_seat(
             &workspace,
             self.coder_for(step.id),
@@ -1575,7 +1687,9 @@ impl ShepherdRunner {
                 .get(step.id)
                 .filter(|command| commands.contains(command))
                 .map(String::as_str),
-        );
+        )
+        // The coder seat may build too: a step's role never adds authority.
+        .filter(|_| build_grant::role_allows_build(&self.roles.coder));
         // Read before this round records anything about the step: a step
         // the run never named has no place in a plan to report.
         let context = self.context(step.id);
@@ -1724,7 +1838,7 @@ impl ShepherdRunner {
             // A command that failed, or a reviewer that said continue, judged
             // this tree. A coder that never finished did not get it judged.
             if kind == VerdictKind::Continue
-                && (trial.members.len() > 1 || trial.checks.iter().any(|check| !check.passed()))
+                && (trial.members.len() > 1 || !trial.checks.is_empty())
             {
                 sent_back.insert(trial.tree.clone(), trial.verdict.reasons.clone());
                 standing = Some(trial.verdict.reasons.clone());
@@ -1936,8 +2050,89 @@ impl ShepherdRunner {
                 return (change, again(lost::reason(&lost)));
             }
         }
+        // The step-kind gates (#3486), named by the step's role.
+        let kind = self.coder_for(step.id);
+        let red = kind.names_gate(PostGate::CheckFails);
+        // Both sides of a rename: moving a test away changes it.
+        let files = change.paths.clone();
+        if red && change.diff.trim().is_empty() {
+            return (
+                change,
+                again("a red step adds a failing test, and this one changed nothing".into()),
+            );
+        }
+        if is_step_kind(kind) && on.commands.is_empty() {
+            return (
+                change,
+                verdict(
+                    VerdictKind::Blocked,
+                    "a red or green step runs its own check, and none ran for this one: give \
+                     it a verify command the session may run, or approve it"
+                        .into(),
+                ),
+            );
+        }
+        if kind.names_gate(PostGate::TestFilesOnly) {
+            let other: Vec<&String> = files
+                .iter()
+                .filter(|f| !crate::role_profile::red_may_change(f))
+                .collect();
+            if !other.is_empty() {
+                return (
+                    change,
+                    again(format!(
+                        "this step changes only test files, and it changed: {}. Put the \
+                         test in a test file and leave the code alone: a later step makes \
+                         it pass.",
+                        other
+                            .iter()
+                            .map(|f| format!("`{f}`"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )),
+                );
+            }
+        }
+        if red
+            && !files.iter().any(|f| {
+                crate::role_profile::is_test_path(f) && !crate::role_profile::is_lockfile(f)
+            })
+        {
+            return (
+                change,
+                again(
+                    "a red step adds a failing test in a test file, and this one changed none"
+                        .into(),
+                ),
+            );
+        }
+        // A green step makes the red test pass by changing code: it changes
+        // no test file. That needs no memory of what red landed, so it holds
+        // in a resumed run too.
+        if kind.names_gate(PostGate::TestsUnchanged) {
+            let touched: Vec<&String> = files
+                .iter()
+                .filter(|f| crate::role_profile::is_test_path(f))
+                .collect();
+            if !touched.is_empty() {
+                return (
+                    change,
+                    again(format!(
+                        "this step makes the earlier red step's test pass without changing \
+                         any test, and it changed: {}. Put those files back as they were and \
+                         change the code instead.",
+                        touched
+                            .iter()
+                            .map(|f| format!("`{f}`"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )),
+                );
+            }
+        }
         let unchanged = || host.change(workspace).is_ok_and(|now| now == change);
         let (mut failed, mut unjudged) = (None, None);
+        let mut excerpts: Vec<(usize, String)> = Vec::new();
         for command in on.commands {
             let run = self.command(workspace, command).await;
             // A command that gave no exit code (it was refused, its runner
@@ -1949,7 +2144,17 @@ impl ShepherdRunner {
                     check_excerpt(&run.output).trim()
                 ));
             }
-            if run.exit != Some(0) && failed.is_none() {
+            // A red step's check proves the behaviour is missing: it must
+            // fail. Passing, the test asserts nothing new.
+            if red && run.exit == Some(0) && failed.is_none() {
+                failed = Some(format!(
+                    "`{}` passed, and a red step's check must fail: the test must show the \
+                     behaviour this plan adds is not there yet. Make the test assert that \
+                     behaviour.",
+                    quoted(command)
+                ));
+            }
+            if !red && run.exit != Some(0) && failed.is_none() {
                 failed = Some(format!(
                     "`{}` exited {}:\n{}",
                     quoted(command),
@@ -1957,6 +2162,9 @@ impl ShepherdRunner {
                         .map_or("without a code".to_string(), |c| c.to_string()),
                     check_excerpt(&run.output)
                 ));
+            }
+            if run.exit != Some(0) {
+                excerpts.push((checks.len(), check_excerpt(&run.output)));
             }
             checks.push(Check {
                 // As `DenialRecord` keeps a command: what ran, redacted.
@@ -2002,7 +2210,7 @@ impl ShepherdRunner {
                 Verdict::new(VerdictKind::Complete, "nothing to change; its check passes"),
             );
         }
-        let mut brief = reviewer_brief(step, checks, &change.diff, &copies);
+        let mut brief = reviewer_brief(step, checks, &excerpts, &change.diff, &copies);
         // A change the harness's mover made was copied byte for byte. Live,
         // a reviewer of one invented a defect in it, and a coder then edited
         // a file nobody had retyped.
@@ -2384,6 +2592,7 @@ const MOVED_BY_PROGRAM: &str = "\nThe harness made this move with a program: eac
 fn reviewer_brief(
     step: &Step<'_>,
     checks: &[Check],
+    excerpts: &[(usize, String)],
     diff: &str,
     copies: &[copied::Copied],
 ) -> String {
@@ -2401,8 +2610,27 @@ fn reviewer_brief(
         [] => brief.push_str("Acceptance commands: none were set, so nothing has been run.\n"),
         checks => {
             brief.push_str("Acceptance commands, run by the harness:\n");
-            for check in checks {
-                brief.push_str(&format!("- `{}` exited 0\n", check.command));
+            for (index, check) in checks.iter().enumerate() {
+                brief.push_str(&format!(
+                    "- `{}` exited {}\n",
+                    check.command,
+                    check
+                        .exit
+                        .map_or_else(|| "without a code".to_string(), |code| code.to_string())
+                ));
+                // Why it failed: a red check must fail on the new test, not
+                // on a broken build or lockfile.
+                if let Some((_, excerpt)) = excerpts.iter().find(|(at, _)| *at == index) {
+                    brief.push_str(&format!("```\n{}\n```\n", excerpt.trim()));
+                }
+            }
+            if checks.iter().any(|check| !check.passed()) {
+                brief.push_str(
+                    "This is a red step: its check is meant to fail, because the test it adds \
+                     describes behaviour that a later step adds. Judge whether the test asserts \
+                     that behaviour, and whether the output shows it failing for that reason \
+                     and not because the build or a lockfile is broken.\n",
+                );
             }
         }
     }
@@ -2420,6 +2648,88 @@ fn reviewer_brief(
         brief.push_str(&copied::evidence(copies));
     }
     brief
+}
+
+/// The red and green rules of [`resolve_step_roles`] over a whole plan, done
+/// steps included, for a resumed run. Each step's role is read on its own,
+/// and one whose file no longer loads counts as the coder seat: a role the
+/// run has finished with does not stop the steps still to run.
+///
+/// # Errors
+/// The rules a step breaks, one per line.
+pub fn check_step_kinds(
+    steps: &[StepSpec],
+    dir: Option<&std::path::Path>,
+    coder: &RoleProfile,
+) -> Result<(), String> {
+    let problems = step_kind_problems(steps, |index| {
+        let alone = steps[index].clone();
+        Some(
+            load_step_roles(std::slice::from_ref(&alone), dir, coder)
+                .0
+                .remove(&step_id(0))
+                .map_or_else(|| coder.clone(), |role| role.profile),
+        )
+    });
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join("\n"))
+    }
+}
+
+/// Whether a role is a red or green step kind (#3486), by its gates.
+fn is_step_kind(role: &RoleProfile) -> bool {
+    role.names_gate(PostGate::CheckFails) || role.names_gate(PostGate::TestsUnchanged)
+}
+
+/// Why the red and green steps of `steps` cannot run as planned (#3486),
+/// given each step's resolved role. A red step needs its own check, which
+/// must fail; a green step runs the check of every red step since the last
+/// green, which must then pass. Fixed at approval, so a resumed run keeps
+/// it without remembering what ran.
+fn step_kind_problems(
+    steps: &[StepSpec],
+    role_of: impl Fn(usize) -> Option<RoleProfile>,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut open_reds: Vec<(usize, Option<&str>)> = Vec::new();
+    for (index, step) in steps.iter().enumerate() {
+        let Some(role) = role_of(index) else {
+            continue;
+        };
+        let verify = step.verify.as_deref();
+        let title = clip(step.description.lines().next().unwrap_or_default(), 80);
+        if role.names_gate(PostGate::CheckFails) {
+            if verify.is_none() {
+                problems.push(format!(
+                    "{title}: a red step needs a verify command that runs its test"
+                ));
+            }
+            open_reds.push((index, verify));
+        } else if role.names_gate(PostGate::TestsUnchanged) {
+            if open_reds.is_empty() {
+                problems.push(format!(
+                    "{title}: a green step makes a red step's test pass, and no red step comes \
+                     before it"
+                ));
+            }
+            match verify {
+                None => problems.push(format!("{title}: a green step needs a verify command")),
+                Some(own) => {
+                    for (_, red) in open_reds.iter().filter(|(_, red)| *red != Some(own)) {
+                        problems.push(format!(
+                            "{title}: a green step runs the check of each red step before it, \
+                             `{}`, and this one runs `{own}`",
+                            red.unwrap_or("(none)")
+                        ));
+                    }
+                }
+            }
+            open_reds.clear();
+        }
+    }
+    problems
 }
 
 /// Files touched and lines added and removed, read from a unified diff.

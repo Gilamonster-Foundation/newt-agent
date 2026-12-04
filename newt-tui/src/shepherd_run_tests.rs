@@ -87,6 +87,7 @@ impl MemberHost for Host {
         let diff = self.diffs.lock().unwrap()[workspace.parse::<usize>().unwrap()].clone();
         Ok(Change {
             tree: format!("tree:{diff}"),
+            paths: newt_core::agentic::shepherd::diff_stat(&diff).0,
             diff,
         })
     }

@@ -567,6 +567,22 @@ impl ShepherdAt {
     }
 }
 
+/// #3486: TDD is the default. A plan with member steps and no failing test
+/// first is flagged to the operator at approval. A flag, not a refusal: a pure
+/// refactor or a docs step needs no failing test.
+fn tdd_notice(plan: &newt_core::PlanSnapshot) -> Option<String> {
+    let (member_steps, _) = newt_core::agentic::shepherd::split_open_steps(plan);
+    (!member_steps.is_empty()
+        && !member_steps
+            .iter()
+            .any(|step| step.role.as_deref() == Some("tdd-red")))
+    .then(|| {
+        "No step writes a failing test first. For a behaviour change, plan a tdd-red step, \
+         then a tdd-green step; a refactor or a docs change needs none."
+            .to_string()
+    })
+}
+
 /// The acceptance notice and the planner's guidance about the same open steps.
 fn plan_check_notices(
     plan: &newt_core::PlanSnapshot,
@@ -590,6 +606,14 @@ fn plan_check_notices(
         })
         .map(|(index, step)| (format!("step-{}", index + 1), step.verify.as_deref()))
         .collect();
+    // A red or green step does not run without its own check (#3486).
+    let step_kind: std::collections::BTreeSet<String> = plan
+        .steps
+        .iter()
+        .enumerate()
+        .filter(|(_, step)| matches!(step.role.as_deref(), Some("tdd-red" | "tdd-green")))
+        .map(|(index, _)| format!("step-{}", index + 1))
+        .collect();
     let mut verify_warnings = Vec::new();
     for (step, command) in &steps {
         if let Some(check) = command.or(default_check) {
@@ -608,7 +632,12 @@ fn plan_check_notices(
     let mut notice = Vec::new();
     let mut unchecked = Vec::new();
     let mut uses_default = Vec::new();
+    let mut kinds = Vec::new();
     for (step, command) in steps {
+        if command.is_none() && step_kind.contains(&step) {
+            kinds.push(step);
+            continue;
+        }
         if let Some(command) = command {
             if notice.is_empty() {
                 notice.push(if commands_shown {
@@ -630,6 +659,12 @@ fn plan_check_notices(
         notice.push(format!(
             "Repository default for {}: {command:?}",
             uses_default.join(", ")
+        ));
+    }
+    if !kinds.is_empty() {
+        notice.push(format!(
+            "No verify command for red or green step {}: it will not run without one.",
+            kinds.join(", ")
         ));
     }
     let guidance = (!unchecked.is_empty()).then(|| {
@@ -10749,6 +10784,8 @@ fn session_body(
                                                     && ledger_plan.is_some(),
                                             )
                                             .0
+                                            .into_iter()
+                                            .chain(tdd_notice(&ledger_now))
                                             {
                                                 print_newt(&line, color, verbose);
                                             }

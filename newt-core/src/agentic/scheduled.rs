@@ -436,15 +436,35 @@ pub fn update_plan_tool_definition() -> serde_json::Value {
 /// not offered either: they are the default seats.
 #[must_use]
 pub fn operator_step_roles() -> Vec<(String, String)> {
-    let Some(dir) = crate::Config::user_config_dir().map(|d| d.join("personas")) else {
-        return Vec::new();
-    };
+    let dir = crate::Config::user_config_dir()
+        .map(|d| d.join("personas"))
+        .unwrap_or_default();
     step_roles_in(&dir)
 }
 
-/// [`operator_step_roles`] over `dir`.
+/// [`operator_step_roles`] over `dir`, with the roles newt ships (#3486)
+/// that no operator file of the same name replaces.
 #[must_use]
 pub fn step_roles_in(dir: &std::path::Path) -> Vec<(String, String)> {
+    let mut roles = operator_files_in(dir);
+    for (name, text) in super::shepherd::BUNDLED_STEP_ROLES {
+        // An operator file of that name replaces the bundled role, described
+        // or not: never advertise one role and run another.
+        if dir.join(format!("{name}.md")).is_file() {
+            continue;
+        }
+        if let Some(description) = crate::role_profile::RoleProfile::parse(text)
+            .ok()
+            .and_then(|profile| profile.description)
+        {
+            roles.push(((*name).to_string(), description));
+        }
+    }
+    roles.sort();
+    roles
+}
+
+fn operator_files_in(dir: &std::path::Path) -> Vec<(String, String)> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -463,6 +483,27 @@ pub fn step_roles_in(dir: &std::path::Path) -> Vec<(String, String)> {
         .collect();
     roles.sort();
     roles
+}
+
+/// The role a step's text names first, when it is one of `offered` (#3486).
+/// Live, a 35B planner wrote `tdd-red: add a failing test …` in the step
+/// text and left the `role` field out, twice, with the field offered and the
+/// names listed. An offered name that opens the text, followed by a colon,
+/// is that same choice: read it.
+fn role_named_first(step: &str, offered: &[String]) -> Option<String> {
+    let (head, _) = step.split_once(':')?;
+    let head = head
+        .trim()
+        .trim_matches(|c: char| c == '`' || c == '*' || c == '[' || c == ']')
+        .to_ascii_lowercase();
+    let head = head
+        .strip_prefix("role")
+        .map_or(head.as_str(), |rest| {
+            rest.trim_start_matches([' ', '='].as_slice())
+        })
+        .trim()
+        .to_string();
+    offered.iter().find(|name| **name == head).cloned()
 }
 
 /// [`update_plan_tool_definition`] with the given step roles.
@@ -537,7 +578,14 @@ pub fn update_plan_definition_for(roles: &[(String, String)]) -> serde_json::Val
             "description": format!(
                 "Optional: the operator role a separate coder carries out this step as. \
                  Put the role here, not in the step text. Leave it out for the default \
-                 coder. Roles: {}",
+                 coder.{} Roles: {}",
+                if names.contains(&"tdd-red") {
+                    " For a behaviour change, test first: a tdd-red step writes a test that \
+                     fails, then a tdd-green step makes it pass; give both the same verify \
+                     command, the one that runs that test."
+                } else {
+                    ""
+                },
                 listed.join("; ")
             ),
         });
@@ -638,6 +686,7 @@ pub(crate) fn execute_update_plan(
             .to_string(),
         Some(items) => {
             let earlier = ledger.snapshot().steps;
+            let offered: Vec<String> = operator_step_roles().into_iter().map(|(n, _)| n).collect();
             let mut steps: Vec<Step> = items
                 .iter()
                 .filter_map(|it| {
@@ -667,11 +716,12 @@ pub(crate) fn execute_update_plan(
                     // Handed out again it starts on that commit, where the
                     // work is already present, and every attempt ends with
                     // nothing changed.
-                    let status = match kept {
-                        Some(step) if step.status == StepStatus::Done && step.result.is_some() => {
-                            StepStatus::Done
-                        }
-                        _ => status,
+                    let landed = kept
+                        .filter(|step| step.status == StepStatus::Done && step.result.is_some());
+                    let status = if landed.is_some() {
+                        StepStatus::Done
+                    } else {
+                        status
                     };
                     let role = it
                         .get("role")
@@ -679,12 +729,24 @@ pub(crate) fn execute_update_plan(
                         .map(str::trim)
                         .filter(|v| !v.is_empty())
                         .map(str::to_ascii_lowercase);
+                    // A landed step is a fact: its check and role are what
+                    // it landed under, and a later call cannot rewrite them.
+                    if let Some(step) = landed {
+                        return Some(Step {
+                            status,
+                            ..step.clone()
+                        });
+                    }
                     Some(Step {
                         description: desc.to_string(),
                         status,
                         verify: verify.or_else(|| kept.and_then(|s| s.verify.clone())),
                         result: kept.and_then(|s| s.result.clone()),
-                        role: role.or_else(|| kept.and_then(|s| s.role.clone())),
+                        // The field, then the role the step already has,
+                        // and only then a role its text names first.
+                        role: role
+                            .or_else(|| kept.and_then(|s| s.role.clone()))
+                            .or_else(|| role_named_first(desc, &offered)),
                     })
                 })
                 .take(MAX_STEPS)
@@ -761,6 +823,13 @@ mod tests {
         let text = offered["description"].as_str().unwrap();
         assert!(text.contains("auditor: Reads and reports."), "{text}");
         assert!(text.contains("not in the step text"), "{text}");
+        // #3486: with the shipped red role offered, the schema says test first.
+        let tdd = role(&update_plan_definition_for(&[(
+            "tdd-red".to_string(),
+            "Writes a failing test.".to_string(),
+        )]));
+        let text = tdd["description"].as_str().unwrap();
+        assert!(text.contains("test first: a tdd-red step"), "{text}");
     }
 
     /// Persona files without a description are personas, and the shepherd's
@@ -781,11 +850,37 @@ mod tests {
         .unwrap();
         std::fs::write(dir.path().join("shepherd-coder.md"), described("The seat.")).unwrap();
         std::fs::write(dir.path().join("notes.txt"), "not a role").unwrap();
-        assert_eq!(
-            step_roles_in(dir.path()),
-            [("auditor".to_string(), "Reads and reports.".to_string())]
-        );
-        assert!(step_roles_in(&dir.path().join("absent")).is_empty());
+        let names: Vec<String> = step_roles_in(dir.path())
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect();
+        // The operator's described role, and the red and green roles newt
+        // ships (#3486); not the persona with no description, nor the seats.
+        assert_eq!(names, ["auditor", "tdd-green", "tdd-red"]);
+        let shipped: Vec<String> = step_roles_in(&dir.path().join("absent"))
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect();
+        assert_eq!(shipped, ["tdd-green", "tdd-red"]);
+    }
+
+    /// #3486, live: the planner names the role at the head of the step text.
+    #[test]
+    fn a_role_named_at_the_head_of_the_step_text_is_read() {
+        let offered = ["tdd-green".to_string(), "tdd-red".to_string()];
+        for (text, want) in [
+            (
+                "tdd-red: add failing test in tests/count_test.rs",
+                Some("tdd-red"),
+            ),
+            ("`tdd-green`: change src/lib.rs", Some("tdd-green")),
+            ("Role tdd-red: write the test", Some("tdd-red")),
+            ("Fix: tdd-red is not a word here", None),
+            ("auditor: read the docs", None),
+            ("Write the failing test", None),
+        ] {
+            assert_eq!(role_named_first(text, &offered).as_deref(), want, "{text}");
+        }
     }
 
     /// A step's role is kept when the planner re-sends the step by the same
@@ -809,6 +904,60 @@ mod tests {
                 {"step": "Audit the docs", "status": "in_progress"},
                 {"step": "Write the fix"}
             ]}),
+            &ledger,
+            false,
+            0,
+        );
+        assert_eq!(ledger.steps()[0].role.as_deref(), Some("auditor"));
+    }
+
+    /// Codex review of #3487: a step members landed keeps the check and role
+    /// it landed under; a later plan cannot pair a green step with a check
+    /// the red step never ran.
+    #[test]
+    fn a_landed_step_keeps_its_check_and_role() {
+        let ledger = SessionStepLedger::default();
+        execute_update_plan(
+            &serde_json::json!({"plan": [
+                {"step": "Write the test", "verify": "cargo test a", "role": "tdd-red"},
+                {"step": "Make it pass", "verify": "cargo test a", "role": "tdd-green"}
+            ]}),
+            &ledger,
+            false,
+            0,
+        );
+        let mut landed = ledger.snapshot();
+        landed.steps[0].status = StepStatus::Done;
+        landed.steps[0].result = Some("landed on `shepherd/1` @ abc123".to_string());
+        ledger.restore(&landed);
+        execute_update_plan(
+            &serde_json::json!({"plan": [
+                {"step": "Write the test", "verify": "cargo test b", "role": "auditor"},
+                {"step": "Make it pass", "verify": "cargo test b", "role": "tdd-green"}
+            ]}),
+            &ledger,
+            false,
+            0,
+        );
+        let red = &ledger.snapshot().steps[0];
+        assert_eq!(red.verify.as_deref(), Some("cargo test a"));
+        assert_eq!(red.role.as_deref(), Some("tdd-red"));
+    }
+
+    /// Codex review of #3487: a role the step already has outranks a role
+    /// its text names, so a status tick never swaps it.
+    #[test]
+    fn a_kept_role_outranks_a_role_named_in_the_text() {
+        let ledger = SessionStepLedger::default();
+        let step = "tdd-green: make it pass";
+        execute_update_plan(
+            &serde_json::json!({"plan": [{"step": step, "role": "auditor"}]}),
+            &ledger,
+            false,
+            0,
+        );
+        execute_update_plan(
+            &serde_json::json!({"plan": [{"step": step, "status": "in_progress"}]}),
             &ledger,
             false,
             0,

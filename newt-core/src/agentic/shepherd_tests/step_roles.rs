@@ -84,7 +84,7 @@ fn roles_resolve_from_the_operator_directory_or_name_what_is_wrong() {
             named("Write the fix", None),
             named("Audit the docs", Some("auditor")),
         ],
-        dir.path(),
+        Some(dir.path()),
         &coder,
     )
     .unwrap();
@@ -100,7 +100,7 @@ fn roles_resolve_from_the_operator_directory_or_name_what_is_wrong() {
             named("Audit the docs", Some("ghost")),
             named("Write the fix", Some("broken")),
         ],
-        dir.path(),
+        Some(dir.path()),
         &coder,
     )
     .unwrap_err();

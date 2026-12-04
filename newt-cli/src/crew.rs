@@ -185,6 +185,12 @@ fn grep_found(tree: &str, out: &str) -> Vec<(String, usize, String)> {
 /// config-gadget surface (`core.fsmonitor`, hooks, `diff.external`, pager, …).
 /// Diff callers additionally pass `--no-ext-diff --no-textconv`.
 pub(crate) fn git(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
+    git_untrimmed(dir, args).map(|out| out.trim().to_string())
+}
+
+/// [`git`] with its output exactly as git wrote it: for `-z` output, where
+/// a leading space belongs to the first path.
+pub(crate) fn git_untrimmed(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
     let out = newt_core::git_hardening::hardened_git(dir, args)?.output()?;
     if !out.status.success() {
         anyhow::bail!(
@@ -194,7 +200,7 @@ pub(crate) fn git(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
             String::from_utf8_lossy(&out.stderr).trim()
         );
     }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Build a `def_sites` closure backed by `git grep` in `repo_dir` — the SAME
@@ -312,11 +318,15 @@ impl WorktreeWorkspace {
     /// moved the operator's `HEAD` off their branch and replaced their index.
     /// With the directory given, git reads no pointer at all.
     fn git(&self, args: &[&str]) -> anyhow::Result<String> {
+        self.git_untrimmed(args).map(|out| out.trim().to_string())
+    }
+
+    fn git_untrimmed(&self, args: &[&str]) -> anyhow::Result<String> {
         let git_dir = format!("--git-dir={}", self.git_dir);
         let work_tree = format!("--work-tree={}", self.worktree.display());
         let mut pinned = vec![git_dir.as_str(), work_tree.as_str()];
         pinned.extend_from_slice(args);
-        git(&self.worktree, &pinned)
+        git_untrimmed(&self.worktree, &pinned)
     }
 
     /// The isolated worktree path (e.g. to show touched files relative to it).
@@ -347,6 +357,30 @@ impl WorktreeWorkspace {
             &self.base_commit,
         ])?;
         Ok((tree, diff))
+    }
+
+    /// Every path the staged tree changes against the base, as git names
+    /// them: raw bytes (`-z`, so nothing is quoted), and a rename as its two
+    /// paths (`--no-renames`). Read after [`snapshot`](Self::snapshot) staged
+    /// it; no diff text is parsed, so no diff setting can hide a path.
+    ///
+    /// # Errors
+    /// When git cannot read the index.
+    pub fn changed_paths(&self) -> anyhow::Result<Vec<String>> {
+        let listed = self.git_untrimmed(&[
+            "diff",
+            "--cached",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            "--ignore-submodules=none",
+            &self.base_commit,
+        ])?;
+        Ok(listed
+            .split('\0')
+            .filter(|path| !path.is_empty())
+            .map(str::to_string)
+            .collect())
     }
 
     /// Where each of `lines` stands in `tree`, a tree this worktree's

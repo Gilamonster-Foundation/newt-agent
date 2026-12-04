@@ -240,13 +240,31 @@ pub(crate) async fn drive(
     // Each named role is read once, now, and that copy is what the members
     // run as. A role that does not load stops the run before any member
     // starts: a step never quietly runs as the default coder instead.
-    let step_roles = match (&deps.role_dir, steps.iter().any(|s| s.role.is_some())) {
-        (_, false) => Ok(std::collections::BTreeMap::new()),
-        (None, true) => Err("this session has no directory of role files".to_string()),
-        (Some(dir), true) => {
-            newt_core::agentic::shepherd::resolve_step_roles(&steps, dir, &deps.roles.coder)
-        }
-    };
+    // With no directory of role files only the roles newt ships resolve.
+    // Red and green steps are checked against the whole plan, done steps
+    // included: a resumed run must not drop the red step its green pairs with.
+    let all: Vec<_> = before
+        .steps
+        .iter()
+        .map(|step| newt_core::agentic::shepherd::StepSpec {
+            description: step.description.clone(),
+            verify: step.verify.clone(),
+            role: step.role.clone(),
+        })
+        .collect();
+    // Checked always: a coder seat may itself be a red or green kind.
+    let step_roles = newt_core::agentic::shepherd::check_step_kinds(
+        &all,
+        deps.role_dir.as_deref(),
+        &deps.roles.coder,
+    )
+    .and_then(|()| {
+        newt_core::agentic::shepherd::read_step_roles(
+            &steps,
+            deps.role_dir.as_deref(),
+            &deps.roles.coder,
+        )
+    });
     let step_roles = match step_roles {
         Ok(roles) => roles,
         Err(why) => {
