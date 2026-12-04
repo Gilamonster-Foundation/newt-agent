@@ -2003,6 +2003,12 @@ impl ShepherdRunner {
             );
         }
         let mut brief = reviewer_brief(step, checks, &change.diff, &copies);
+        // A change the harness's mover made was copied byte for byte. Live,
+        // a reviewer of one invented a defect in it, and a coder then edited
+        // a file nobody had retyped.
+        if members.iter().any(|member| member.role == "harness") {
+            brief.push_str(MOVED_BY_PROGRAM);
+        }
         let caveats = seat_caveats(on.session, &self.roles.reviewer, true);
         let mut asked_again = false;
         loop {
@@ -2369,6 +2375,12 @@ fn coder_brief(step: &Step<'_>, commands: &[String], carry: Option<&str>, moved:
     brief
 }
 
+/// Added to the reviewer's brief when the harness's mover made the change.
+const MOVED_BY_PROGRAM: &str = "\nThe harness made this move with a program: each item was copied \
+    byte for byte, with its comments, and wired into its new module. Do not ask for changes \
+    to the moved code itself. Judge whether the step names the right items and the new \
+    module follows a real seam.\n";
+
 fn reviewer_brief(
     step: &Step<'_>,
     checks: &[Check],
@@ -2377,6 +2389,14 @@ fn reviewer_brief(
 ) -> String {
     let (files, added, removed) = diff_stat(diff);
     let mut brief = format!("Step: {}\n\n", step.task.trim());
+    // Live, reviewers stopped good steps by asking for a shell, or by
+    // deciding the edit was theirs to make. Say what the job is, here, where
+    // the step is.
+    brief.push_str(
+        "You are the reviewer. A coder made this change; you judge it and change nothing. You \
+         need no shell: the harness has run the acceptance commands, and their results are \
+         below. Having no edit or shell tool is never a reason to say `continue` or `blocked`.\n\n",
+    );
     match checks {
         [] => brief.push_str("Acceptance commands: none were set, so nothing has been run.\n"),
         checks => {
