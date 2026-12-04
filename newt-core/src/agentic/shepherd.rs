@@ -1320,12 +1320,6 @@ pub struct ShepherdRunner {
     /// The role each step named, by step id, resolved at approval (#3409
     /// slice 1b). A step not listed runs as `roles.coder`.
     step_roles: std::collections::BTreeMap<String, StepRole>,
-    /// The files red steps of this run landed (#3486), which a green step
-    /// must leave as they are.
-    red_files: Mutex<std::collections::BTreeSet<String>>,
-    /// The checks of the red steps this run landed. A green step runs them
-    /// too: its own check alone could pass while the red test still fails.
-    red_checks: Mutex<Vec<String>>,
     source: Option<String>,
     base: Option<String>,
 }
@@ -1385,19 +1379,22 @@ pub fn resolve_step_roles(
         let Some(name) = step.role.as_deref() else {
             continue;
         };
+        if let Some(why) = step_kind_check_problem(steps, index, name) {
+            problems.push(format!(
+                "{}: {why}",
+                clip(step.description.lines().next().unwrap_or_default(), 80)
+            ));
+        }
         let bundled = BUNDLED_STEP_ROLES
             .iter()
             .find(|(bundled, _)| *bundled == name)
             .filter(|_| operator_file(name).is_none());
         if let Some((_, text)) = bundled {
             let mut profile = RoleProfile::parse(text).expect("bundled step role parses");
-            // A role newt ships is a kind of coder: it runs with the coder
-            // seat's authority and within its tools, never wider.
+            // A role newt ships is a kind of coder: within the coder seat's
+            // tools here, and its authority at the seat (`run_step`).
             profile.backend.clone_from(&coder.backend);
             profile.model.clone_from(&coder.model);
-            if coder.caveats.is_some() {
-                profile.caveats.clone_from(&coder.caveats);
-            }
             if let Some(allowed) = &coder.tools {
                 profile.tools = Some(
                     profile
@@ -1479,8 +1476,6 @@ impl ShepherdRunner {
             still_on: None,
             approved_checks: std::collections::BTreeMap::new(),
             step_roles: std::collections::BTreeMap::new(),
-            red_files: Mutex::default(),
-            red_checks: Mutex::default(),
             source: None,
             base: None,
         }
@@ -1632,20 +1627,13 @@ impl ShepherdRunner {
             })
             .into_iter()
             .collect();
-        let mut commands = commands;
-        if self.coder_for(step.id).names_gate(PostGate::TestsUnchanged) {
-            for check in self
-                .red_checks
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .iter()
-            {
-                if !commands.contains(check) {
-                    commands.push(check.clone());
-                }
-            }
-        }
-        let coder_caveats = seat_caveats(session, self.coder_for(step.id), false);
+        // A step's role only narrows: the coder seat's clamp and read-only
+        // gate hold for it too.
+        let coder_caveats = seat_caveats(
+            &seat_caveats(session, &self.roles.coder, false),
+            self.coder_for(step.id),
+            false,
+        );
         let build_grant = MemberBuildGrant::for_seat(
             &workspace,
             self.coder_for(step.id),
@@ -1654,7 +1642,9 @@ impl ShepherdRunner {
                 .get(step.id)
                 .filter(|command| commands.contains(command))
                 .map(String::as_str),
-        );
+        )
+        // The coder seat may build too: a step's role never adds authority.
+        .filter(|_| build_grant::role_allows_build(&self.roles.coder));
         // Read before this round records anything about the step: a step
         // the run never named has no place in a plan to report.
         let context = self.context(step.id);
@@ -1783,21 +1773,6 @@ impl ShepherdRunner {
                 let message = landing_text(step.task, moved_to.as_deref(), &trial.files);
                 match host.land(&workspace, &change.tree, &message, &models) {
                     Ok((branch, commit)) => {
-                        if self.coder_for(step.id).names_gate(PostGate::CheckFails) {
-                            self.red_files
-                                .lock()
-                                .unwrap_or_else(PoisonError::into_inner)
-                                .extend(touched_paths(&change.diff));
-                            let mut red_checks = self
-                                .red_checks
-                                .lock()
-                                .unwrap_or_else(PoisonError::into_inner);
-                            for check in &commands {
-                                if !red_checks.contains(check) {
-                                    red_checks.push(check.clone());
-                                }
-                            }
-                        }
                         let landed = Landed { branch, commit };
                         host.remember_landing(&landed, &trial);
                         trial.landed = Some(landed);
@@ -2073,30 +2048,21 @@ impl ShepherdRunner {
                 );
             }
         }
+        // A green step makes the red test pass by changing code: it changes
+        // no test file. That needs no memory of what red landed, so it holds
+        // in a resumed run too.
         if kind.names_gate(PostGate::TestsUnchanged) {
-            let red_files = self
-                .red_files
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            // A run resumed after its red step landed did not see that step's
-            // files: then every test file is the red step's.
             let touched: Vec<&String> = files
                 .iter()
-                .filter(|f| {
-                    if red_files.is_empty() {
-                        crate::role_profile::is_test_path(f)
-                    } else {
-                        red_files.contains(*f)
-                    }
-                })
+                .filter(|f| crate::role_profile::is_test_path(f))
                 .collect();
             if !touched.is_empty() {
                 return (
                     change,
                     again(format!(
                         "this step makes the earlier red step's test pass without changing \
-                         it, and it changed: {}. Put those files back as they were and change \
-                         the code instead.",
+                         any test, and it changed: {}. Put those files back as they were and \
+                         change the code instead.",
                         touched
                             .iter()
                             .map(|f| format!("`{f}`"))
@@ -2626,25 +2592,73 @@ fn reviewer_brief(
     brief
 }
 
+/// Why the red or green step at `index` cannot run as planned (#3486). A
+/// red step needs its own check, which must fail; the green step after it
+/// runs that same check, which must then pass. Fixed at approval, so a
+/// resumed run keeps it without remembering what ran.
+fn step_kind_check_problem(steps: &[StepSpec], index: usize, name: &str) -> Option<String> {
+    let verify = steps[index].verify.as_deref();
+    match name {
+        "tdd-red" if verify.is_none() => {
+            Some("a red step needs a verify command that runs its test".into())
+        }
+        "tdd-green" => {
+            let red = steps[..index]
+                .iter()
+                .rev()
+                .find(|s| s.role.as_deref() == Some("tdd-red"))
+                .and_then(|s| s.verify.as_deref());
+            match (verify, red) {
+                (None, _) => Some("a green step needs a verify command".into()),
+                (Some(own), Some(red)) if own != red => Some(format!(
+                    "a green step runs the red step's check, `{red}`, and this one runs `{own}`"
+                )),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 /// Every path a unified diff touches, both sides of a rename or copy
 /// included, and a deleted file's old path.
 #[must_use]
 pub fn touched_paths(diff: &str) -> std::collections::BTreeSet<String> {
-    const SIDES: &[&str] = &[
-        "--- a/",
-        "+++ b/",
-        "rename from ",
-        "rename to ",
-        "copy from ",
-        "copy to ",
+    // Header lines only: a hunk's body can hold any text. A copy leaves its
+    // source as it was.
+    const SIDES: &[(&str, &str)] = &[
+        ("--- ", "a/"),
+        ("+++ ", "b/"),
+        ("rename from ", ""),
+        ("rename to ", ""),
+        ("copy to ", ""),
     ];
     let mut paths: std::collections::BTreeSet<String> = diff_stat(diff).0.into_iter().collect();
+    let mut header = false;
     for line in diff.lines() {
-        if let Some(path) = SIDES.iter().find_map(|side| line.strip_prefix(side)) {
-            paths.insert(path.trim_end().to_string());
+        if line.starts_with("diff --git ") {
+            header = true;
+        } else if line.starts_with("@@") || line.starts_with("Binary files ") {
+            header = false;
+        } else if header {
+            // git quotes an unusual name, prefix included: `--- "a/x y"`.
+            let path = SIDES.iter().find_map(|(lead, side)| {
+                let rest = line.strip_prefix(lead)?;
+                rest.strip_prefix('"').unwrap_or(rest).strip_prefix(side)
+            });
+            if let Some(path) = path {
+                paths.insert(unquote(path.trim_end()));
+            }
         }
     }
     paths
+}
+
+/// A path as git printed it, with C-style quoting removed loosely: enough to
+/// read its directories and file name.
+fn unquote(path: &str) -> String {
+    let path = path.strip_suffix('"').unwrap_or(path);
+    path.replace("\\\"", "\"").replace("\\\\", "\\")
 }
 
 /// Files touched and lines added and removed, read from a unified diff.

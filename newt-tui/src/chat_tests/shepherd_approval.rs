@@ -703,3 +703,19 @@ fn a_plan_with_no_failing_test_first_is_flagged() {
     let publication = check_plan(&[(Active, Some("git push")), (Todo, Some("gh pr create"))]);
     assert_eq!(tdd_notice(&publication), None);
 }
+
+/// Codex review of #3487: a red or green step with no verify command of its
+/// own will not run, default check or not, and approval says so.
+#[test]
+fn a_red_step_with_no_check_is_named_at_approval() {
+    use newt_core::StepStatus::{Active, Todo};
+    let mut plan = check_plan(&[(Active, None), (Todo, None)]);
+    plan.steps[0].role = Some("tdd-red".into());
+    let (notice, _) = plan_check_notices(&plan, Some("cargo check"), None, false, false);
+    let text = notice.join("\n");
+    assert!(
+        text.contains("red or green step step-1: it will not run"),
+        "{text}"
+    );
+    assert!(text.contains("Repository default for step-2"), "{text}");
+}

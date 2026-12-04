@@ -606,6 +606,14 @@ fn plan_check_notices(
         })
         .map(|(index, step)| (format!("step-{}", index + 1), step.verify.as_deref()))
         .collect();
+    // A red or green step does not run without its own check (#3486).
+    let step_kind: std::collections::BTreeSet<String> = plan
+        .steps
+        .iter()
+        .enumerate()
+        .filter(|(_, step)| matches!(step.role.as_deref(), Some("tdd-red" | "tdd-green")))
+        .map(|(index, _)| format!("step-{}", index + 1))
+        .collect();
     let mut verify_warnings = Vec::new();
     for (step, command) in &steps {
         if let Some(check) = command.or(default_check) {
@@ -624,7 +632,12 @@ fn plan_check_notices(
     let mut notice = Vec::new();
     let mut unchecked = Vec::new();
     let mut uses_default = Vec::new();
+    let mut kinds = Vec::new();
     for (step, command) in steps {
+        if command.is_none() && step_kind.contains(&step) {
+            kinds.push(step);
+            continue;
+        }
         if let Some(command) = command {
             if notice.is_empty() {
                 notice.push(if commands_shown {
@@ -646,6 +659,12 @@ fn plan_check_notices(
         notice.push(format!(
             "Repository default for {}: {command:?}",
             uses_default.join(", ")
+        ));
+    }
+    if !kinds.is_empty() {
+        notice.push(format!(
+            "No verify command for red or green step {}: it will not run without one.",
+            kinds.join(", ")
         ));
     }
     let guidance = (!unchecked.is_empty()).then(|| {

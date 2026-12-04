@@ -112,7 +112,7 @@ async fn green_is_sent_back_when_it_changes_the_red_test() {
 
     assert!(!run.complete);
     let consult = run.failed.expect("the planner is told");
-    assert!(consult.contains("without changing it"), "{consult}");
+    assert!(consult.contains("without changing any test"), "{consult}");
     assert!(consult.contains("tests/feature_test.rs"), "{consult}");
     assert_eq!(host.state.lock().unwrap().landed.len(), 1);
 }
@@ -174,7 +174,7 @@ fn bundled_step_roles_resolve_without_an_operator_file() {
     let roles = resolve_step_roles(
         &[StepSpec {
             description: "Write a failing test".into(),
-            verify: None,
+            verify: Some("cargo test".into()),
             role: Some("tdd-red".into()),
         }],
         None,
@@ -212,59 +212,52 @@ async fn a_red_step_with_no_check_is_blocked() {
     assert!(trial.verdict.reasons.contains("needs a check that fails"));
 }
 
-/// Codex review of #3487: the green step runs the red step's check too,
-/// and renaming the red test away is a change to it.
-#[tokio::test]
-async fn green_runs_the_red_check_and_may_not_rename_the_red_test() {
-    let roster = roster();
-    let mut host = FakeHost::new(&roster);
-    host.step_coders = vec![
-        Coder::WritesFile("tests/feature_test.rs"),
-        Coder::WritesFile("src/feature.rs"),
-    ];
-    host.exits = vec![101, 0, 0];
-    let (runner, _host) = runner(host, &roster);
-    let runner = runner.with_step_roles(std::collections::BTreeMap::from([
-        ("step-1".to_string(), role("tdd-red")),
-        ("step-2".to_string(), role("tdd-green")),
-    ]));
-    let mut plan = plan_from_steps(
-        None,
-        &[
-            StepSpec {
-                description: "Write a failing test".into(),
-                verify: Some("cargo test feature".into()),
-                role: Some("tdd-red".into()),
-            },
-            StepSpec {
-                description: "Make it pass".into(),
-                verify: Some("cargo check".into()),
-                role: Some("tdd-green".into()),
-            },
-        ],
+/// Codex review of #3487: at approval, a red step needs a check, and the
+/// green step after it runs that same check; a rename touches both paths.
+#[test]
+fn red_and_green_checks_are_fixed_at_approval() {
+    let spec = |description: &str, verify: Option<&str>, role: &str| StepSpec {
+        description: description.into(),
+        verify: verify.map(Into::into),
+        role: Some(role.into()),
+    };
+    let coder = Roles::bundled().coder;
+    let resolve = |steps: &[StepSpec]| resolve_step_roles(steps, None, &coder);
+    let red = spec(
+        "Write a failing test",
+        Some("cargo test feature"),
+        "tdd-red",
     );
-    let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
-    assert!(run.complete, "{run:?}");
-    let trials = runner.trials().0;
-    let green: Vec<&str> = trials
-        .iter()
-        .find(|t| t.node.payload.step == "step-2")
-        .unwrap()
-        .node
-        .payload
-        .checks
-        .iter()
-        .map(|c| c.command.as_str())
-        .collect();
-    assert_eq!(green, ["cargo check", "cargo test feature"]);
+    assert!(resolve(&[
+        red.clone(),
+        spec("Make it pass", Some("cargo test feature"), "tdd-green")
+    ])
+    .is_ok());
+    let error = resolve(&[
+        red.clone(),
+        spec("Make it pass", Some("cargo check"), "tdd-green"),
+    ])
+    .unwrap_err();
+    assert!(error.contains("runs the red step's check"), "{error}");
+    let error = resolve(&[spec("Write a failing test", None, "tdd-red")]).unwrap_err();
+    assert!(error.contains("needs a verify command"), "{error}");
 
     let renamed = "diff --git a/tests/feature_test.rs b/fixtures/feature.rs\n\
                    similarity index 100%\n\
                    rename from tests/feature_test.rs\n\
-                   rename to fixtures/feature.rs\n";
-    let paths = touched_paths(renamed);
-    assert!(paths.contains("tests/feature_test.rs"), "{paths:?}");
-    assert!(paths.contains("fixtures/feature.rs"), "{paths:?}");
+                   rename to fixtures/feature.rs\n\
+                   diff --git a/src/lib.rs b/src/lib.rs\n\
+                   --- a/src/lib.rs\n\
+                   +++ b/src/lib.rs\n\
+                   @@ -1 +1 @@\n\
+                   --- a/src/made_up.rs\n";
+    let paths: Vec<String> = touched_paths(renamed).into_iter().collect();
+    assert_eq!(
+        paths,
+        ["fixtures/feature.rs", "src/lib.rs", "tests/feature_test.rs"]
+    );
+    let quoted = "diff --git \"a/tests/a b.rs\" \"b/tests/a b.rs\"\n--- \"a/tests/a b.rs\"\n";
+    assert!(touched_paths(quoted).contains("tests/a b.rs"));
 }
 
 /// Codex review of #3487: a role newt ships runs within the coder seat's
@@ -284,7 +277,7 @@ fn bundled_roles_narrow_to_the_coder_seat() {
     let roles = resolve_step_roles(
         &[StepSpec {
             description: "Make it pass".into(),
-            verify: None,
+            verify: Some("cargo test".into()),
             role: Some("tdd-green".into()),
         }],
         None,
@@ -346,5 +339,50 @@ async fn a_resumed_green_step_may_change_no_test_file() {
         trial.verdict.reasons.contains("tests/feature_test.rs"),
         "{}",
         trial.verdict.reasons
+    );
+}
+
+/// Codex review of #3487: a step's role never adds authority. A coder seat
+/// that may not build, or may not write, holds for a red or green step too.
+#[tokio::test]
+async fn a_step_role_is_narrowed_by_the_coder_seat() {
+    let roster = roster();
+    let mut host = FakeHost::new(&roster);
+    host.step_coders = vec![Coder::WritesFile("tests/feature_test.rs")];
+    host.exits = vec![101];
+    let host = Arc::new(host);
+    let mut roles = Roles::bundled();
+    roles.coder.caveats = None;
+    let mut gates = roles.coder.gates.clone().unwrap_or_default();
+    gates.pre.insert(PreGate::ReadOnly);
+    roles.coder.gates = Some(gates);
+    let runner = ShepherdRunner::new(
+        Arc::clone(&host) as Arc<dyn MemberHost>,
+        roles,
+        Arc::clone(&roster),
+        Presence::Prompt,
+        SeatRoutes::default(),
+    )
+    .with_step_roles(std::collections::BTreeMap::from([(
+        "step-1".to_string(),
+        role("tdd-red"),
+    )]));
+    let specs = [StepSpec {
+        description: "Write a failing test".into(),
+        verify: Some("cargo test feature".into()),
+        role: Some("tdd-red".into()),
+    }];
+    let runner = runner.with_approved_checks(approved_checks(&specs));
+    let mut plan = plan_from_steps(None, &specs);
+    run_plan(&mut plan, &Caveats::top(), &runner).await;
+    let state = host.state.lock().unwrap();
+    assert!(
+        state.build_grants[0].is_none(),
+        "the coder seat may not build"
+    );
+    assert_eq!(
+        state.seats[0].1.fs_write,
+        Scope::none(),
+        "the coder seat is read-only"
     );
 }
