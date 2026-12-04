@@ -490,3 +490,14 @@ fn end_to_end_from_messages_gate_stays_silent_after_tests_run() {
     let cmds = commands_from_messages(&messages);
     assert_eq!(verify_gate_nudge(&checks, &cmds, &Default::default()), None);
 }
+
+/// #3409 2a (Codex review): a check handed to a member is that exact
+/// command, prefixes included, and is satisfied by running it.
+#[test]
+fn a_handed_check_is_satisfied_by_running_it() {
+    let check = named_check("RUSTFLAGS=-Dwarnings cargo check -p api");
+    assert!(check
+        .invocation("RUSTFLAGS=-Dwarnings cargo check -p api")
+        .is_some());
+    assert!(check.invocation("cargo fmt --check").is_none());
+}
