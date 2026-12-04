@@ -173,10 +173,12 @@ impl WorktreeHost {
         // #3409 2a: the member's loop repairs a failing check itself, before
         // the harness's next attempt. Set either way, so an operator's own
         // setting never reaches a red step, whose check is meant to fail.
-        command.env(
-            "NEWT_VERIFY_OUTCOMES",
-            if seat.repairs_check { "1" } else { "0" },
-        );
+        for (name, value) in newt_core::agentic::shepherd::member_verify_env(&seat) {
+            match value {
+                Some(value) => command.env(name, value),
+                None => command.env_remove(name),
+            };
+        }
         let mut child = command.spawn()?;
         let stderr = BufReader::new(child.stderr.take().expect("stderr is piped"));
         let mut process = Spawned {

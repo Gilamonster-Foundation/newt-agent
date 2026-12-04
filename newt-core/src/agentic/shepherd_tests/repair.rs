@@ -68,6 +68,28 @@ async fn a_red_coder_is_not_asked_to_repair_its_failing_check() {
         .filter(|((role, _, _), _)| role == "coder")
         .map(|((_, _, brief), repairs)| (*repairs, brief.as_str()))
         .collect();
+    // Codex review: the loop is handed the exact check; a red step runs no
+    // self-verification at all, since every nudge says to make a check pass.
+    let env: Vec<_> = state
+        .seats
+        .iter()
+        .zip(&state.verify_env)
+        .filter(|((role, _, _), _)| role == "coder")
+        .map(|(_, env)| env.clone())
+        .collect();
+    let get = |env: &[(&str, Option<String>); 3], name: &str| {
+        env.iter().find(|(n, _)| *n == name).unwrap().1.clone()
+    };
+    assert_eq!(get(&env[0], "NEWT_SELF_VERIFY").as_deref(), Some("0"));
+    assert_eq!(get(&env[0], "NEWT_MEMBER_CHECK"), None);
+    for green in &env[1..] {
+        assert_eq!(get(green, "NEWT_VERIFY_OUTCOMES").as_deref(), Some("1"));
+        assert_eq!(get(green, "NEWT_SELF_VERIFY").as_deref(), Some("1"));
+        assert_eq!(
+            get(green, "NEWT_MEMBER_CHECK").as_deref(),
+            Some("cargo test feature")
+        );
+    }
     let (red, green) = coders.split_first().unwrap();
     assert!(!red.0, "red: no repair");
     assert!(!red.1.contains("yourself before you stop"));

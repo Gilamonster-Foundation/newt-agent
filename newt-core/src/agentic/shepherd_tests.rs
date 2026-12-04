@@ -88,6 +88,7 @@ struct FakeState {
     routes: Vec<(String, crate::config::BackendOverride)>,
     build_grants: Vec<Option<MemberBuildGrant>>,
     repairs: Vec<bool>,
+    verify_env: Vec<[(&'static str, Option<String>); 3]>,
     kept: Vec<(String, bool)>,
     /// What the host was asked to do, in order.
     calls: Vec<String>,
@@ -168,7 +169,8 @@ impl MemberHost for FakeHost {
                 seat.brief.to_string(),
             ));
             state.build_grants.push(seat.build_grant.cloned());
-            state.repairs.push(seat.repairs_check);
+            state.repairs.push(seat.repair_check.is_some());
+            state.verify_env.push(member_verify_env(&seat));
             state.prompts.push(seat.profile.prompt.clone());
             state
                 .routes
