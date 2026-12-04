@@ -1291,7 +1291,7 @@ mod tests {
             "#[test]\nfn t() {}\n",
         )
         .unwrap();
-        std::fs::write(repo.path().join("tests/a \"b\".bin"), [0u8, 1, 2]).unwrap();
+        std::fs::write(repo.path().join("tests/é b.bin"), [0u8, 1, 2]).unwrap();
         git(repo.path(), &["add", "-A"]);
         git(repo.path(), &["commit", "-qm", "init"]);
         let step = WorktreeWorkspace::create(repo.path(), "t1", "HEAD", "true".into()).unwrap();
@@ -1301,22 +1301,26 @@ mod tests {
             step.path().join("fixtures/feature.rs"),
         )
         .unwrap();
-        std::fs::write(step.path().join("tests/a \"b\".bin"), [3u8, 4]).unwrap();
+        std::fs::write(step.path().join("tests/é b.bin"), [3u8, 4]).unwrap();
         // A leading space belongs to the name: ` tests` is not `tests`.
-        std::fs::create_dir_all(step.path().join(" tests")).unwrap();
-        std::fs::write(step.path().join(" tests/code.rs"), "fn f() {}\n").unwrap();
+        // Windows does not keep such a name, so it is checked elsewhere.
+        let spaced = cfg!(unix);
+        if spaced {
+            std::fs::create_dir_all(step.path().join(" tests")).unwrap();
+            std::fs::write(step.path().join(" tests/code.rs"), "fn f() {}\n").unwrap();
+        }
         step.snapshot().unwrap();
         let mut paths = step.changed_paths().unwrap();
         paths.sort();
-        assert_eq!(
-            paths,
-            [
-                " tests/code.rs",
-                "fixtures/feature.rs",
-                "tests/a \"b\".bin",
-                "tests/feature_test.rs"
-            ]
-        );
+        let mut want = vec![
+            "fixtures/feature.rs",
+            "tests/feature_test.rs",
+            "tests/é b.bin",
+        ];
+        if spaced {
+            want.insert(0, " tests/code.rs");
+        }
+        assert_eq!(paths, want);
     }
 
     /// Real git and a real directory: whether a file reaches a change is
