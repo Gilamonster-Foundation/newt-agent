@@ -439,6 +439,17 @@ pub struct McpServerEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth_scopes: Option<String>,
 
+    /// Operator-approved OAuth protected-resource identifier, for a server
+    /// behind a gateway whose RFC 9728 metadata advertises a `resource` that
+    /// differs from `url` (#3489). `newt auth` still dials `url`, but accepts
+    /// the metadata only when its `resource` equals this value exactly, and
+    /// asks the authorization server for it (RFC 8707). The saved login stays
+    /// bound to `url`, like any other. Unset keeps the strict default: the
+    /// advertised resource must equal `url`. Read from newt's own `mcp.toml`
+    /// only; a borrowed Claude or Codex config cannot set it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth_resource: Option<String>,
+
     /// Fixed loopback callback port for a static client (Claude's
     /// `oauth.callbackPort`), matching a pre-registered redirect URI of the
     /// form `http://localhost:PORT/callback`.
@@ -563,6 +574,9 @@ pub(crate) fn entry_to_toml_table(
     }
     if let Some(scopes) = &entry.oauth_scopes {
         table["oauth_scopes"] = toml_edit::value(scopes);
+    }
+    if let Some(resource) = &entry.oauth_resource {
+        table["oauth_resource"] = toml_edit::value(resource);
     }
     if let Some(port) = entry.oauth_callback_port {
         table["oauth_callback_port"] = toml_edit::value(i64::from(port));
@@ -702,6 +716,10 @@ impl ClaudeOAuth {
         entry.oauth_client_id = self.client_id;
         entry.oauth_scopes = self.scopes;
         entry.oauth_callback_port = self.callback_port;
+        // Borrowed config deserializes straight into the entry, so a flat
+        // `oauth_resource` key would otherwise survive. It approves an
+        // identifier for newt's own `mcp.toml` only (#3489).
+        entry.oauth_resource = None;
     }
 }
 
@@ -711,6 +729,19 @@ impl ClaudeOAuth {
 #[must_use]
 pub fn valid_oauth_client_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 256 && id.bytes().all(|byte| byte.is_ascii_graphic())
+}
+
+/// An OAuth protected-resource identifier newt will approve and send as the RFC
+/// 8707 `resource`: an `https` URL the MCP URL parser accepts
+/// ([`canonical_mcp_http_url`]: a host, no userinfo, query or fragment), in
+/// visible ASCII and bounded. `newt auth` compares it with the server's
+/// metadata exactly, so nothing is normalized here.
+#[must_use]
+pub fn valid_oauth_resource(resource: &str) -> bool {
+    resource.len() <= 2048
+        && resource.starts_with("https://")
+        && resource.bytes().all(|byte| byte.is_ascii_graphic())
+        && canonical_mcp_http_url(resource).is_ok()
 }
 
 /// An RFC 6749 §3.3 scope string: one or more NQCHAR tokens separated by
@@ -1284,6 +1315,7 @@ pub fn parse_codex_mcp_toml(text: &str) -> Vec<McpServerEntry> {
                         request_timeout_secs: tool_timeout_sec,
                         oauth_client_id,
                         oauth_scopes: None,
+                        oauth_resource: None,
                         oauth_callback_port: None,
                         trust: McpTrust::Untrusted,
                         origin: None,
@@ -1339,6 +1371,7 @@ pub fn parse_codex_mcp_toml(text: &str) -> Vec<McpServerEntry> {
                         request_timeout_secs: tool_timeout_sec,
                         oauth_client_id: None,
                         oauth_scopes: None,
+                        oauth_resource: None,
                         oauth_callback_port: None,
                         trust: McpTrust::Untrusted,
                         origin: None,

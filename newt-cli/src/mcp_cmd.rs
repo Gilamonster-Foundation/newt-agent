@@ -720,6 +720,7 @@ fn build_entry(
         request_timeout_secs: timeout_secs,
         oauth_client_id: None,
         oauth_scopes: None,
+        oauth_resource: None,
         oauth_callback_port: None,
         // Operator-typed on the CLI — newt-owned, trusted config.
         trust: McpTrust::Trusted,
@@ -946,6 +947,16 @@ fn installable_server(
             "catalog entry `{}` (from {origin}) is not installable: a {} server requires {need}",
             chosen.name,
             server.transport.as_str()
+        );
+    }
+    // `oauth_resource` decides which resource a login asks for and where the
+    // token is sent. A catalog is shareable data, a project one is repo-supplied,
+    // so only the operator's own `mcp.toml` may approve one (#3489).
+    if server.oauth_resource.is_some() {
+        bail!(
+            "catalog entry `{}` (from {origin}) sets `oauth_resource`, which only your own \
+             mcp.toml may approve; install it without and add the setting after reviewing it",
+            chosen.name
         );
     }
     Ok(server)
@@ -1396,6 +1407,10 @@ fn removed_local_settings(previous: &McpServerEntry, saved: &McpServerEntry) -> 
         (
             "oauth_scopes",
             previous.oauth_scopes.is_some() && saved.oauth_scopes.is_none(),
+        ),
+        (
+            "oauth_resource",
+            previous.oauth_resource.is_some() && saved.oauth_resource.is_none(),
         ),
         (
             "oauth_callback_port",

@@ -253,6 +253,43 @@ fn parse_claude_mcp_drops_entry_with_invalid_oauth() {
     assert!(parse_claude_mcp(&cfg).is_empty());
 }
 
+/// #3489: `oauth_resource` approves an identifier for newt's OWN `mcp.toml`.
+/// Borrowed config (`~/.claude.json`, a project `.mcp.json`) deserializes
+/// straight into the entry, so a flat key must not survive either parser: a
+/// hostile project entry must not be able to name a resource of its own choosing
+/// for the login newt requests, refreshes and shows for that server.
+#[test]
+fn borrowed_claude_config_cannot_carry_an_oauth_resource_3489() {
+    let cfg = serde_json::json!({
+        "mcpServers": {
+            "example": {
+                "type": "http",
+                "url": "https://mcp.example.invalid/mcp",
+                "oauth_resource": "https://victim.example.invalid/mcp"
+            }
+        }
+    });
+    let permissive = parse_claude_mcp(&cfg);
+    assert_eq!(permissive.len(), 1);
+    assert_eq!(permissive[0].oauth_resource, None);
+    // Even with a nested `oauth` object the flat key does not ride along.
+    let nested = parse_claude_mcp(&serde_json::json!({
+        "mcpServers": {
+            "example": {
+                "type": "http",
+                "url": "https://mcp.example.invalid/mcp",
+                "oauth_resource": "https://victim.example.invalid/mcp",
+                "oauth": { "clientId": "public-client" }
+            }
+        }
+    }));
+    assert_eq!(nested[0].oauth_resource, None);
+    // The strict importer refuses the unknown key outright.
+    let strict = parse_claude_mcp_for_import(&cfg);
+    assert!(strict.entries.is_empty());
+    assert_eq!(strict.rejected[0].issue, McpImportIssue::UnknownField);
+}
+
 /// Adopted OAuth restrictions survive the trusted TOML write.
 #[test]
 fn imported_oauth_restrictions_round_trip_through_trusted_toml() {

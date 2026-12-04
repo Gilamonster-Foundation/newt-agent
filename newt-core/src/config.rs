@@ -2607,6 +2607,7 @@ impl Config {
                     (
                         kept("oauth_client_id", previous.oauth_client_id.iter().count())
                             + kept("oauth_scopes", previous.oauth_scopes.iter().count())
+                            + kept("oauth_resource", previous.oauth_resource.iter().count())
                             + kept(
                                 "oauth_callback_port",
                                 previous.oauth_callback_port.iter().count(),

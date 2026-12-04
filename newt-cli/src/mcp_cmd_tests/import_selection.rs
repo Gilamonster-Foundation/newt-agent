@@ -39,6 +39,7 @@ fn import_sanitizer_preserves_only_safe_secret_references() {
         request_timeout_secs: None,
         oauth_client_id: None,
         oauth_scopes: None,
+        oauth_resource: None,
         oauth_callback_port: None,
         trust: McpTrust::Untrusted,
         origin: None,
@@ -71,6 +72,7 @@ fn import_validator_rejects_literal_url_and_arg_credentials_without_echoing_them
             request_timeout_secs: None,
             oauth_client_id: None,
             oauth_scopes: None,
+            oauth_resource: None,
             oauth_callback_port: None,
             trust: McpTrust::Untrusted,
             origin: None,
@@ -105,6 +107,7 @@ fn import_validator_rejects_literal_url_and_arg_credentials_without_echoing_them
             request_timeout_secs: None,
             oauth_client_id: None,
             oauth_scopes: None,
+            oauth_resource: None,
             oauth_callback_port: None,
             trust: McpTrust::Untrusted,
             origin: None,
@@ -518,6 +521,22 @@ fn removed_local_settings_names_stray_args_a_same_transport_merge_deleted() {
     assert_eq!(
         removed_local_settings(&previous, &saved),
         ["command", "args"]
+    );
+}
+
+/// #3489: an approved `oauth_resource` is a local-only OAuth pin, so a merge
+/// that drops it is named like the others, by name only.
+#[test]
+fn removed_local_settings_names_a_dropped_oauth_resource_3489() {
+    let mut previous = stdio_entry("docs", None);
+    previous.transport = TransportKind::Http;
+    previous.url = Some("https://docs.example.test/mcp".into());
+    previous.oauth_resource = Some("https://resource.example.test/mcp".into());
+    let mut saved = previous.clone();
+    saved.oauth_resource = None;
+    assert_eq!(
+        removed_local_settings(&previous, &saved),
+        ["oauth_resource"]
     );
 }
 

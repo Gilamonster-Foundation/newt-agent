@@ -27,6 +27,7 @@ fn stdio_entry(name: &str, command: Option<&str>) -> McpServerEntry {
         request_timeout_secs: None,
         oauth_client_id: None,
         oauth_scopes: None,
+        oauth_resource: None,
         oauth_callback_port: None,
         trust: McpTrust::Trusted,
         origin: None,

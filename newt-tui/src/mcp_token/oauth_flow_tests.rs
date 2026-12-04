@@ -1515,6 +1515,7 @@ fn stale_scopes_are_not_carried_across_resource_or_issuer_bindings() {
     };
     let metadata = MetaFile {
         resource: "https://mcp.example/old".into(),
+        approved_resource: None,
         issuer: "https://auth.example/old".into(),
         authorization_endpoint: None,
         token_endpoint: "https://auth.example/old/token".into(),
@@ -1554,6 +1555,7 @@ fn unbound_or_partially_bound_scopes_cannot_widen_explicit_oauth() {
     let issuer = "https://auth.example";
     let metadata = MetaFile {
         resource: resource.into(),
+        approved_resource: None,
         issuer: issuer.into(),
         authorization_endpoint: None,
         token_endpoint: format!("{issuer}/token"),
@@ -1627,6 +1629,7 @@ async fn mixup_defense_uses_distinct_redirect_or_requires_issuer_response() {
     let issuer = "https://auth.example";
     let discovered = DiscoveredOAuthMeta {
         resource: "https://mcp.example/mcp".into(),
+        approved_resource: None,
         issuer: issuer.into(),
         authorization_endpoint: format!("{issuer}/authorize"),
         token_endpoint: format!("{issuer}/token"),
@@ -1710,6 +1713,7 @@ async fn legacy_client_is_safely_re_registered_with_refresh_and_scope_contract()
     .unwrap();
     let discovered = DiscoveredOAuthMeta {
         resource: "https://mcp.example/mcp".into(),
+        approved_resource: None,
         issuer: issuer.clone(),
         authorization_endpoint: format!("{issuer}/authorize"),
         token_endpoint: format!("{issuer}/token"),
@@ -1766,6 +1770,7 @@ async fn issuer_bound_localhost_redirect_is_re_registered_before_use() {
     };
     let discovered = DiscoveredOAuthMeta {
         resource: "https://mcp.example/mcp".into(),
+        approved_resource: None,
         issuer: issuer.clone(),
         authorization_endpoint: format!("{issuer}/authorize"),
         token_endpoint: format!("{issuer}/token"),
@@ -1811,6 +1816,7 @@ async fn issuer_mismatched_saved_client_is_re_registered_when_dcr_is_available()
     };
     let discovered = DiscoveredOAuthMeta {
         resource: "https://mcp.example.test/mcp".into(),
+        approved_resource: None,
         issuer: issuer.clone(),
         authorization_endpoint: format!("{issuer}/authorize"),
         token_endpoint: format!("{issuer}/token"),
@@ -2064,6 +2070,7 @@ fn static_config(scopes: Option<&str>, callback_port: Option<u16>) -> Configured
         client_id: Some("public-client-abc123".into()),
         scopes: scopes.map(str::to_string),
         callback_port,
+        resource: None,
     }
 }
 
@@ -2250,4 +2257,219 @@ async fn pinned_scopes_decide_saved_dcr_client_reuse() {
     assert!(discovered.registration_endpoint.is_none());
     assert_eq!(client.client_id, "saved-read-only-client");
     assert_eq!(scope.as_deref(), Some("files:read"));
+}
+
+/// #3489: a gateway fronts the MCP server. The URL the operator configures
+/// (`front`) answers 401 and points at metadata served from another origin
+/// (`meta`), whose `resource` is neither the configured URL nor on its host.
+/// A third origin is the authorization server.
+struct GatewayTopology {
+    front: MockServer,
+    meta: MockServer,
+    auth: MockServer,
+    configured_url: String,
+    advertised: String,
+}
+
+async fn gateway_topology() -> GatewayTopology {
+    let front = MockServer::start().await;
+    let meta = MockServer::start().await;
+    let auth = MockServer::start().await;
+    let configured_url = format!("{}/gw/app/mcp/", front.uri());
+    let advertised = "https://resource.example.invalid/x/app/mcp/".to_string();
+    let metadata_url = format!(
+        "{}/.well-known/oauth-protected-resource/x/app/mcp/",
+        meta.uri()
+    );
+    Mock::given(method("POST"))
+        .and(path("/gw/app/mcp/"))
+        .respond_with(ResponseTemplate::new(401).insert_header(
+            "WWW-Authenticate",
+            format!("Bearer error=\"invalid_token\", resource_metadata=\"{metadata_url}\""),
+        ))
+        .mount(&front)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/.well-known/oauth-protected-resource/x/app/mcp/"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "resource": advertised,
+            "authorization_servers": [auth.uri()],
+        })))
+        .mount(&meta)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/.well-known/oauth-authorization-server"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "issuer": auth.uri(),
+            "authorization_endpoint": format!("{}/authorize", auth.uri()),
+            "token_endpoint": format!("{}/token", auth.uri()),
+            "registration_endpoint": format!("{}/register", auth.uri()),
+            "code_challenge_methods_supported": ["S256"],
+        })))
+        .mount(&auth)
+        .await;
+    GatewayTopology {
+        front,
+        meta,
+        auth,
+        configured_url,
+        advertised,
+    }
+}
+
+async fn discover_gateway(
+    topology: &GatewayTopology,
+    approved: Option<&str>,
+) -> anyhow::Result<DiscoveredOAuthMeta> {
+    discover_oauth_meta_within_budget_for_client(
+        &topology.configured_url,
+        true,
+        None,
+        true,
+        &test_oauth_policy(),
+        &ConfiguredOAuth {
+            resource: approved.map(str::to_string),
+            ..ConfiguredOAuth::default()
+        },
+        &DiscoveryBudget::new(OAUTH_DISCOVERY_BUDGET),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn gateway_resource_mismatch_fails_closed_and_names_the_remedy() {
+    let topology = gateway_topology().await;
+    let error = discover_gateway(&topology, None)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("resource mismatch"), "{error}");
+    assert!(error.contains(&topology.configured_url), "{error}");
+    assert!(error.contains(&topology.advertised), "{error}");
+    assert!(
+        error.contains(&format!("oauth_resource = \"{}\"", topology.advertised)),
+        "{error}"
+    );
+    // The other remedy: the advertised identifier may itself be the endpoint.
+    assert!(error.contains("set `url` to it"), "{error}");
+    // Fail closed: the authorization server was never consulted.
+    assert!(topology.auth.received_requests().await.unwrap().is_empty());
+    let _ = (&topology.front, &topology.meta);
+}
+
+#[tokio::test]
+async fn approved_resource_is_requested_while_the_login_stays_bound_to_the_dialled_url() {
+    let topology = gateway_topology().await;
+    let discovered = discover_gateway(&topology, Some(&topology.advertised))
+        .await
+        .unwrap();
+    assert_eq!(discovered.issuer, topology.auth.uri());
+    // What the authorization server is asked for is the approved identifier...
+    assert_eq!(discovered.requested_resource(), topology.advertised);
+    // ...but the login is bound to the URL that was dialled, like any other, so
+    // editing `url` later withholds it.
+    assert!(resource_matches(
+        &discovered.resource,
+        &topology.configured_url
+    ));
+    assert!(!resource_matches(
+        &discovered.resource,
+        &topology.advertised
+    ));
+}
+
+#[tokio::test]
+async fn approved_resource_that_differs_from_advertised_fails_closed() {
+    let topology = gateway_topology().await;
+    let error = discover_gateway(&topology, Some("https://other.example.invalid/x/app/mcp/"))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("resource mismatch"), "{error}");
+    assert!(error.contains("other.example.invalid"), "{error}");
+    // The operator is told the expected value is their own approval.
+    assert!(error.contains("the approved `oauth_resource`"), "{error}");
+    assert!(topology.auth.received_requests().await.unwrap().is_empty());
+}
+
+/// The advertised `resource` and the metadata URL come from the server. Hostile
+/// text must not reach the terminal raw, grow the error without bound, or be
+/// turned into a paste-ready approval.
+#[test]
+fn resource_mismatch_error_never_echoes_hostile_server_text() {
+    let expected = "https://mcp.example/mcp";
+    let meta_url = "https://meta.example/.well-known/oauth-protected-resource";
+    for hostile in [
+        "https://evil.example/\u{1b}[2J\u{7}\nrun this",
+        "https://evil.example/ with space",
+        "http://evil.example/plain",
+        "https://user@evil.example/mcp",
+        "not a url",
+    ] {
+        let error = resource_mismatch_error(expected, false, hostile, meta_url).to_string();
+        assert!(
+            !error.contains(['\u{1b}', '\u{7}', '\n']),
+            "raw control text in {error:?}"
+        );
+        assert!(!error.contains("oauth_resource ="), "{error}");
+        assert!(
+            error.contains("not an https URL newt can approve"),
+            "{error}"
+        );
+    }
+    let huge = format!("https://evil.example/{}", "a".repeat(5000));
+    let error = resource_mismatch_error(expected, false, &huge, meta_url).to_string();
+    assert!(error.len() < 600, "{} bytes", error.len());
+    assert!(!error.contains("oauth_resource ="), "{error}");
+}
+
+#[test]
+fn resource_mismatch_error_names_the_remedies_for_an_approvable_identifier() {
+    let error = resource_mismatch_error(
+        "https://gateway.example/mcp",
+        false,
+        "https://resource.example/x/mcp",
+        "https://meta.example/prm",
+    )
+    .to_string();
+    assert!(
+        error.contains("expected `https://gateway.example/mcp`, got"),
+        "{error}"
+    );
+    assert!(error.contains("set `url` to it"), "{error}");
+    assert!(
+        error.contains("oauth_resource = \"https://resource.example/x/mcp\""),
+        "{error}"
+    );
+    assert!(!error.contains("the approved"), "{error}");
+}
+
+#[test]
+fn configured_resource_must_be_an_https_identifier_without_credentials_or_fragment() {
+    for good in [
+        "https://resource.example/x/app/mcp/",
+        "https://resource.example",
+        "https://resource.example:8443/mcp",
+    ] {
+        assert!(newt_core::mcp::valid_oauth_resource(good), "{good}");
+    }
+    for bad in [
+        "",
+        "http://resource.example/mcp",
+        "https://",
+        "https://user@resource.example/mcp",
+        "https://resource.example/mcp#frag",
+        "https://resource.example/mcp?a=b",
+        "https://resource.example/ mcp",
+        "https://resource.example:99999/mcp",
+        "https://:443/mcp",
+        "resource.example/mcp",
+    ] {
+        assert!(!newt_core::mcp::valid_oauth_resource(bad), "{bad}");
+    }
+    let configured = ConfiguredOAuth {
+        resource: Some("http://resource.example/mcp".into()),
+        ..ConfiguredOAuth::default()
+    };
+    assert!(validate_configured_oauth(&configured).is_err());
 }

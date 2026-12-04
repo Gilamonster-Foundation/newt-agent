@@ -648,6 +648,7 @@ async fn probe_stdio(
             request_timeout_secs: args.timeout_secs,
             oauth_client_id: None,
             oauth_scopes: None,
+            oauth_resource: None,
             oauth_callback_port: None,
             // Operator-typed on the CLI — newt-owned, trusted config.
             trust: McpTrust::Trusted,
@@ -718,6 +719,7 @@ async fn probe_url(
         request_timeout_secs: args.timeout_secs,
         oauth_client_id: None,
         oauth_scopes: None,
+        oauth_resource: None,
         oauth_callback_port: None,
         // Operator-typed on the CLI — newt-owned, trusted config.
         trust: McpTrust::Trusted,
@@ -1093,6 +1095,7 @@ mod tests {
                 request_timeout_secs: None,
                 oauth_client_id: None,
                 oauth_scopes: None,
+                oauth_resource: None,
                 oauth_callback_port: None,
                 trust: McpTrust::Trusted,
                 origin: None,
