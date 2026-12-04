@@ -252,22 +252,19 @@ pub(crate) async fn drive(
             role: step.role.clone(),
         })
         .collect();
-    let step_roles = if all.iter().any(|s| s.role.is_some()) {
-        newt_core::agentic::shepherd::check_step_kinds(
-            &all,
+    // Checked always: a coder seat may itself be a red or green kind.
+    let step_roles = newt_core::agentic::shepherd::check_step_kinds(
+        &all,
+        deps.role_dir.as_deref(),
+        &deps.roles.coder,
+    )
+    .and_then(|()| {
+        newt_core::agentic::shepherd::read_step_roles(
+            &steps,
             deps.role_dir.as_deref(),
             &deps.roles.coder,
         )
-        .and_then(|()| {
-            newt_core::agentic::shepherd::read_step_roles(
-                &steps,
-                deps.role_dir.as_deref(),
-                &deps.roles.coder,
-            )
-        })
-    } else {
-        Ok(std::collections::BTreeMap::new())
-    };
+    });
     let step_roles = match step_roles {
         Ok(roles) => roles,
         Err(why) => {

@@ -313,6 +313,11 @@ fn bundled_roles_narrow_to_the_coder_seat() {
     )
     .unwrap();
     assert!(!roles["step-1"].profile.names_gate(PostGate::CheckFails));
+    // An operator role that names no tools gets the coder seat's, not all.
+    assert_eq!(
+        roles["step-1"].profile.tools.as_deref(),
+        Some(&["read_file".to_string(), "edit_file".to_string()][..])
+    );
 }
 
 /// Codex review of #3487: a green step in a run that did not see its red

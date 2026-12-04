@@ -1381,6 +1381,22 @@ pub fn resolve_step_roles(
     }
 }
 
+/// A step's role runs within the coder seat's tools: its own list met with
+/// the seat's, or the seat's when it names none. Selection only narrows.
+fn narrow_tools(profile: &mut RoleProfile, coder: &RoleProfile) {
+    if let Some(allowed) = &coder.tools {
+        profile.tools = Some(
+            profile
+                .tools
+                .take()
+                .unwrap_or_else(|| allowed.clone())
+                .into_iter()
+                .filter(|tool| allowed.contains(tool))
+                .collect(),
+        );
+    }
+}
+
 /// The roles of a resumed run's open steps, read once, with no rule between
 /// steps: [`check_step_kinds`] checks those over the whole plan first.
 ///
@@ -1433,16 +1449,7 @@ fn load_step_roles(
             // tools here, and its authority at the seat (`run_step`).
             profile.backend.clone_from(&coder.backend);
             profile.model.clone_from(&coder.model);
-            if let Some(allowed) = &coder.tools {
-                profile.tools = Some(
-                    profile
-                        .tools
-                        .unwrap_or_else(|| allowed.clone())
-                        .into_iter()
-                        .filter(|tool| allowed.contains(tool))
-                        .collect(),
-                );
-            }
+            narrow_tools(&mut profile, coder);
             roles.insert(
                 step_id(index),
                 StepRole {
@@ -1465,6 +1472,7 @@ fn load_step_roles(
             (Ok(mut profile), Ok(text)) => {
                 profile.backend.clone_from(&coder.backend);
                 profile.model.clone_from(&coder.model);
+                narrow_tools(&mut profile, coder);
                 let profile = profile.with_seat_gates(inherited.clone(), false);
                 roles.insert(
                     step_id(index),
@@ -2122,22 +2130,7 @@ impl ShepherdRunner {
                 );
             }
         }
-        // A check may write a lockfile the change did not have (`cargo test`
-        // in a crate with none committed). That alone leaves what it checked
-        // as it was; the tree that lands is still the one judged.
-        let unchanged = || {
-            host.change(workspace).is_ok_and(|now| {
-                now == change || {
-                    let was: std::collections::BTreeSet<&String> = change.paths.iter().collect();
-                    let is: std::collections::BTreeSet<&String> = now.paths.iter().collect();
-                    let new: Vec<&&String> = is.symmetric_difference(&was).collect();
-                    !new.is_empty()
-                        && new
-                            .iter()
-                            .all(|path| crate::role_profile::is_lockfile(path))
-                }
-            })
-        };
+        let unchanged = || host.change(workspace).is_ok_and(|now| now == change);
         let (mut failed, mut unjudged) = (None, None);
         let mut excerpts: Vec<(usize, String)> = Vec::new();
         for command in on.commands {
