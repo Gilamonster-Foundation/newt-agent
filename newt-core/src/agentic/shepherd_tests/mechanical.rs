@@ -117,3 +117,48 @@ async fn a_step_that_lists_nothing_the_tree_declares_goes_to_a_coder() {
     assert_eq!(state.calls[0], "move alpha,beta");
     assert!(!state.seats[0].2.contains("already made"));
 }
+
+/// Live: reviewers stopped good steps by asking for a shell, by deciding the
+/// edit was theirs, and by inventing a defect in a mechanically moved file.
+/// Every reviewer brief says what the job is; one for a harness move also
+/// says the code was copied byte for byte.
+#[tokio::test]
+async fn the_reviewer_is_told_its_job_and_that_a_program_made_the_move() {
+    let roster = roster();
+    let (runner, host) = runner(moving(&roster, Ok(MOVED)), &roster);
+    let mut plan = plan();
+    let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+    assert!(run.complete, "{run:?}");
+    let brief = reviewer_brief_seen(&host);
+    assert!(
+        brief.contains("You are the reviewer. A coder made this change"),
+        "{brief}"
+    );
+    assert!(
+        brief.contains("Having no edit or shell tool is never a reason"),
+        "{brief}"
+    );
+    assert!(brief.contains("copied byte for byte"), "{brief}");
+
+    // A coder's change gets the job, not the claim about a program.
+    let (runner, host) = runner_for_coder(&roster);
+    let mut plan = plan_from_steps(None, &steps(1, Some("cargo check")));
+    run_plan(&mut plan, &Caveats::top(), &runner).await;
+    let brief = reviewer_brief_seen(&host);
+    assert!(brief.contains("You are the reviewer."), "{brief}");
+    assert!(!brief.contains("copied byte for byte"), "{brief}");
+}
+
+fn runner_for_coder(roster: &Arc<Roster>) -> (ShepherdRunner, Arc<FakeHost>) {
+    runner(FakeHost::new(roster), roster)
+}
+
+fn reviewer_brief_seen(host: &FakeHost) -> String {
+    let state = host.state.lock().unwrap();
+    let (_, _, brief) = state
+        .seats
+        .iter()
+        .find(|(role, ..)| role == "reviewer")
+        .unwrap();
+    brief.clone()
+}
