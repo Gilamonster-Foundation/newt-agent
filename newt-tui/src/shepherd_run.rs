@@ -252,14 +252,14 @@ pub(crate) async fn drive(
             role: step.role.clone(),
         })
         .collect();
-    let step_roles = if steps.iter().any(|s| s.role.is_some()) {
+    let step_roles = if all.iter().any(|s| s.role.is_some()) {
         newt_core::agentic::shepherd::check_step_kinds(
             &all,
             deps.role_dir.as_deref(),
             &deps.roles.coder,
         )
         .and_then(|()| {
-            newt_core::agentic::shepherd::resolve_step_roles(
+            newt_core::agentic::shepherd::read_step_roles(
                 &steps,
                 deps.role_dir.as_deref(),
                 &deps.roles.coder,

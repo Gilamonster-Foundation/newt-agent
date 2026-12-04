@@ -448,7 +448,9 @@ pub fn operator_step_roles() -> Vec<(String, String)> {
 pub fn step_roles_in(dir: &std::path::Path) -> Vec<(String, String)> {
     let mut roles = operator_files_in(dir);
     for (name, text) in super::shepherd::BUNDLED_STEP_ROLES {
-        if roles.iter().any(|(have, _)| have == name) {
+        // An operator file of that name replaces the bundled role, described
+        // or not: never advertise one role and run another.
+        if dir.join(format!("{name}.md")).is_file() {
             continue;
         }
         if let Some(description) = crate::role_profile::RoleProfile::parse(text)

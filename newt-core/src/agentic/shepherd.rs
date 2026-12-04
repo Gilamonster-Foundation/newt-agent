@@ -1365,6 +1365,47 @@ pub fn resolve_step_roles(
     dir: Option<&std::path::Path>,
     coder: &RoleProfile,
 ) -> Result<std::collections::BTreeMap<String, StepRole>, String> {
+    let (roles, mut problems) = load_step_roles(steps, dir, coder);
+    // A step that names no role runs as the coder seat, with its gates.
+    problems.extend(step_kind_problems(steps, |index| {
+        Some(
+            roles
+                .get(&step_id(index))
+                .map_or_else(|| coder.clone(), |role| role.profile.clone()),
+        )
+    }));
+    if problems.is_empty() {
+        Ok(roles)
+    } else {
+        Err(problems.join("\n"))
+    }
+}
+
+/// The roles of a resumed run's open steps, read once, with no rule between
+/// steps: [`check_step_kinds`] checks those over the whole plan first.
+///
+/// # Errors
+/// The steps whose role does not load, one per line.
+pub fn read_step_roles(
+    steps: &[StepSpec],
+    dir: Option<&std::path::Path>,
+    coder: &RoleProfile,
+) -> Result<std::collections::BTreeMap<String, StepRole>, String> {
+    let (roles, problems) = load_step_roles(steps, dir, coder);
+    if problems.is_empty() {
+        Ok(roles)
+    } else {
+        Err(problems.join("\n"))
+    }
+}
+
+/// Each named role of `steps`, read once, and the steps whose role does not
+/// load. No rule between steps is checked here.
+fn load_step_roles(
+    steps: &[StepSpec],
+    dir: Option<&std::path::Path>,
+    coder: &RoleProfile,
+) -> (std::collections::BTreeMap<String, StepRole>, Vec<String>) {
     // A role inherits its seat's ordinary gates, never a step-kind gate.
     let inherited = coder
         .gates
@@ -1444,19 +1485,7 @@ pub fn resolve_step_roles(
             )),
         }
     }
-    // A step that names no role runs as the coder seat, with its gates.
-    problems.extend(step_kind_problems(steps, |index| {
-        Some(
-            roles
-                .get(&step_id(index))
-                .map_or_else(|| coder.clone(), |role| role.profile.clone()),
-        )
-    }));
-    if problems.is_empty() {
-        Ok(roles)
-    } else {
-        Err(problems.join("\n"))
-    }
+    (roles, problems)
 }
 
 impl ShepherdRunner {
@@ -2056,7 +2085,11 @@ impl ShepherdRunner {
                 );
             }
         }
-        if red && !files.iter().any(|f| crate::role_profile::is_test_path(f)) {
+        if red
+            && !files.iter().any(|f| {
+                crate::role_profile::is_test_path(f) && !crate::role_profile::is_lockfile(f)
+            })
+        {
             return (
                 change,
                 again(
@@ -2089,7 +2122,22 @@ impl ShepherdRunner {
                 );
             }
         }
-        let unchanged = || host.change(workspace).is_ok_and(|now| now == change);
+        // A check may write a lockfile the change did not have (`cargo test`
+        // in a crate with none committed). That alone leaves what it checked
+        // as it was; the tree that lands is still the one judged.
+        let unchanged = || {
+            host.change(workspace).is_ok_and(|now| {
+                now == change || {
+                    let was: std::collections::BTreeSet<&String> = change.paths.iter().collect();
+                    let is: std::collections::BTreeSet<&String> = now.paths.iter().collect();
+                    let new: Vec<&&String> = is.symmetric_difference(&was).collect();
+                    !new.is_empty()
+                        && new
+                            .iter()
+                            .all(|path| crate::role_profile::is_lockfile(path))
+                }
+            })
+        };
         let (mut failed, mut unjudged) = (None, None);
         let mut excerpts: Vec<(usize, String)> = Vec::new();
         for command in on.commands {
@@ -2622,16 +2670,12 @@ pub fn check_step_kinds(
     coder: &RoleProfile,
 ) -> Result<(), String> {
     let problems = step_kind_problems(steps, |index| {
-        // Alone, with a placeholder check, so only the role is read here.
-        let alone = StepSpec {
-            verify: Some(String::new()),
-            ..steps[index].clone()
-        };
+        let alone = steps[index].clone();
         Some(
-            resolve_step_roles(std::slice::from_ref(&alone), dir, coder)
-                .ok()
-                .and_then(|roles| roles.get(&step_id(0)).map(|role| role.profile.clone()))
-                .unwrap_or_else(|| coder.clone()),
+            load_step_roles(std::slice::from_ref(&alone), dir, coder)
+                .0
+                .remove(&step_id(0))
+                .map_or_else(|| coder.clone(), |role| role.profile),
         )
     });
     if problems.is_empty() {
@@ -2671,6 +2715,12 @@ fn step_kind_problems(
             }
             open_reds.push((index, verify));
         } else if role.names_gate(PostGate::TestsUnchanged) {
+            if open_reds.is_empty() {
+                problems.push(format!(
+                    "{title}: a green step makes a red step's test pass, and no red step comes \
+                     before it"
+                ));
+            }
             match verify {
                 None => problems.push(format!("{title}: a green step needs a verify command")),
                 Some(own) => {

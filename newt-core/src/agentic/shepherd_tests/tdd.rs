@@ -272,16 +272,23 @@ fn bundled_roles_narrow_to_the_coder_seat() {
     gates.post.insert(PostGate::CheckFails);
     coder.gates = Some(gates);
     let roles = resolve_step_roles(
-        &[StepSpec {
-            description: "Make it pass".into(),
-            verify: Some("cargo test".into()),
-            role: Some("tdd-green".into()),
-        }],
+        &[
+            StepSpec {
+                description: "Write the test".into(),
+                verify: Some("cargo test".into()),
+                role: Some("tdd-red".into()),
+            },
+            StepSpec {
+                description: "Make it pass".into(),
+                verify: Some("cargo test".into()),
+                role: Some("tdd-green".into()),
+            },
+        ],
         None,
         &coder,
     )
     .unwrap();
-    let green = &roles["step-1"].profile;
+    let green = &roles["step-2"].profile;
     assert!(green
         .tools
         .as_ref()
@@ -469,4 +476,56 @@ fn a_resumed_plan_is_checked_whole_and_a_gone_role_does_not_stop_it() {
     let mut replanned = plan.clone();
     replanned[2].verify = Some("cargo test b".into());
     assert!(check_step_kinds(&replanned, Some(dir.path()), &coder).is_err());
+}
+
+/// Codex review of #3487: a green step needs a red step before it, so a
+/// replan that drops or moves the landed red step cannot pair green with an
+/// unrelated check; a lockfile under `tests/` is not a test.
+#[test]
+fn a_green_step_needs_a_red_step_before_it() {
+    let spec = |description: &str, role: &str| StepSpec {
+        description: description.into(),
+        verify: Some("cargo test a".into()),
+        role: Some(role.into()),
+    };
+    let coder = Roles::bundled().coder;
+    let error = check_step_kinds(
+        &[
+            spec("Make it pass", "tdd-green"),
+            spec("Write the test", "tdd-red"),
+        ],
+        None,
+        &coder,
+    )
+    .unwrap_err();
+    assert!(error.contains("no red step comes before it"), "{error}");
+    assert!(crate::role_profile::is_test_path(
+        "tests/consumer/Cargo.lock"
+    ));
+    assert!(crate::role_profile::is_lockfile(
+        "tests/consumer/Cargo.lock"
+    ));
+}
+
+/// A resumed run whose red step already landed: the whole plan passes the
+/// rules, and the open green step's role reads on its own.
+#[test]
+fn a_resumed_green_step_reads_its_role_alone() {
+    let spec = |description: &str, role: &str| StepSpec {
+        description: description.into(),
+        verify: Some("cargo test a".into()),
+        role: Some(role.into()),
+    };
+    let coder = Roles::bundled().coder;
+    let plan = [
+        spec("Write the test", "tdd-red"),
+        spec("Make it pass", "tdd-green"),
+    ];
+    assert!(check_step_kinds(&plan, None, &coder).is_ok());
+    assert!(
+        resolve_step_roles(&plan[1..], None, &coder).is_err(),
+        "alone, green has no red"
+    );
+    let open = read_step_roles(&plan[1..], None, &coder).unwrap();
+    assert_eq!(open["step-1"].name, "tdd-green");
 }

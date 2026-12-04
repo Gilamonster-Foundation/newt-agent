@@ -84,14 +84,18 @@ pub const LOCKFILES: &[&str] = &[
     "Gemfile.lock",
 ];
 
+/// Whether `path` is a lockfile by [`LOCKFILES`].
+#[must_use]
+pub fn is_lockfile(path: &str) -> bool {
+    path.rsplit('/')
+        .next()
+        .is_some_and(|name| LOCKFILES.contains(&name))
+}
+
 /// Whether a red step may change `path`: a test file, or a lockfile.
 #[must_use]
 pub fn red_may_change(path: &str) -> bool {
-    is_test_path(path)
-        || path
-            .rsplit('/')
-            .next()
-            .is_some_and(|name| LOCKFILES.contains(&name))
+    is_test_path(path) || is_lockfile(path)
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
