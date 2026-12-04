@@ -349,6 +349,30 @@ impl WorktreeWorkspace {
         Ok((tree, diff))
     }
 
+    /// Every path the staged tree changes against the base, as git names
+    /// them: raw bytes (`-z`, so nothing is quoted), and a rename as its two
+    /// paths (`--no-renames`). Read after [`snapshot`](Self::snapshot) staged
+    /// it; no diff text is parsed, so no diff setting can hide a path.
+    ///
+    /// # Errors
+    /// When git cannot read the index.
+    pub fn changed_paths(&self) -> anyhow::Result<Vec<String>> {
+        let listed = self.git(&[
+            "diff",
+            "--cached",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            "--ignore-submodules=none",
+            &self.base_commit,
+        ])?;
+        Ok(listed
+            .split('\0')
+            .filter(|path| !path.is_empty())
+            .map(str::to_string)
+            .collect())
+    }
+
     /// Where each of `lines` stands in `tree`, a tree this worktree's
     /// [`snapshot`](Self::snapshot) named: `(path, line number, the line)`
     /// for each line that holds one of them as written. Nothing when none

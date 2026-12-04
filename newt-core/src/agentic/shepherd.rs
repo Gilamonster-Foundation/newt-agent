@@ -830,6 +830,9 @@ pub struct CheckRun {
 pub struct Change {
     pub tree: String,
     pub diff: String,
+    /// Every path the change touches, from git itself: a rename as both of
+    /// its paths. The step-kind gates read this, never the diff text.
+    pub paths: Vec<String>,
 }
 
 /// Everything a round needs from outside this process. The real host puts a
@@ -1379,12 +1382,6 @@ pub fn resolve_step_roles(
         let Some(name) = step.role.as_deref() else {
             continue;
         };
-        if let Some(why) = step_kind_check_problem(steps, index, name) {
-            problems.push(format!(
-                "{}: {why}",
-                clip(step.description.lines().next().unwrap_or_default(), 80)
-            ));
-        }
         let bundled = BUNDLED_STEP_ROLES
             .iter()
             .find(|(bundled, _)| *bundled == name)
@@ -1447,6 +1444,9 @@ pub fn resolve_step_roles(
             )),
         }
     }
+    problems.extend(step_kind_problems(steps, |index| {
+        roles.get(&step_id(index)).map(|role| role.profile.clone())
+    }));
     if problems.is_empty() {
         Ok(roles)
     } else {
@@ -1619,7 +1619,10 @@ impl ShepherdRunner {
             .verify
             .map(str::to_string)
             .or_else(|| {
-                if self.coder_for(step.id).runs_gate(PostGate::Acceptance) {
+                // A red or green step's check is its own: the repository
+                // default proves nothing about the test it is about.
+                let coder = self.coder_for(step.id);
+                if coder.runs_gate(PostGate::Acceptance) && !is_step_kind(coder) {
                     host.default_check()
                 } else {
                     None
@@ -2009,20 +2012,20 @@ impl ShepherdRunner {
         let kind = self.coder_for(step.id);
         let red = kind.names_gate(PostGate::CheckFails);
         // Both sides of a rename: moving a test away changes it.
-        let files = touched_paths(&change.diff);
+        let files = change.paths.clone();
         if red && change.diff.trim().is_empty() {
             return (
                 change,
                 again("a red step adds a failing test, and this one changed nothing".into()),
             );
         }
-        if red && on.commands.is_empty() {
+        if is_step_kind(kind) && on.commands.is_empty() {
             return (
                 change,
                 verdict(
                     VerdictKind::Blocked,
-                    "a red step needs a check that fails, and this step has none: give it a \
-                     verify command that runs the test"
+                    "a red or green step runs its own check, and none ran for this one: give \
+                     it a verify command the session may run, or approve it"
                         .into(),
                 ),
             );
@@ -2592,73 +2595,52 @@ fn reviewer_brief(
     brief
 }
 
-/// Why the red or green step at `index` cannot run as planned (#3486). A
-/// red step needs its own check, which must fail; the green step after it
-/// runs that same check, which must then pass. Fixed at approval, so a
-/// resumed run keeps it without remembering what ran.
-fn step_kind_check_problem(steps: &[StepSpec], index: usize, name: &str) -> Option<String> {
-    let verify = steps[index].verify.as_deref();
-    match name {
-        "tdd-red" if verify.is_none() => {
-            Some("a red step needs a verify command that runs its test".into())
-        }
-        "tdd-green" => {
-            let red = steps[..index]
-                .iter()
-                .rev()
-                .find(|s| s.role.as_deref() == Some("tdd-red"))
-                .and_then(|s| s.verify.as_deref());
-            match (verify, red) {
-                (None, _) => Some("a green step needs a verify command".into()),
-                (Some(own), Some(red)) if own != red => Some(format!(
-                    "a green step runs the red step's check, `{red}`, and this one runs `{own}`"
-                )),
-                _ => None,
-            }
-        }
-        _ => None,
-    }
+/// Whether a role is a red or green step kind (#3486), by its gates.
+fn is_step_kind(role: &RoleProfile) -> bool {
+    role.names_gate(PostGate::CheckFails) || role.names_gate(PostGate::TestsUnchanged)
 }
 
-/// Every path a unified diff touches, both sides of a rename or copy
-/// included, and a deleted file's old path.
-#[must_use]
-pub fn touched_paths(diff: &str) -> std::collections::BTreeSet<String> {
-    // Header lines only: a hunk's body can hold any text. A copy leaves its
-    // source as it was.
-    const SIDES: &[(&str, &str)] = &[
-        ("--- ", "a/"),
-        ("+++ ", "b/"),
-        ("rename from ", ""),
-        ("rename to ", ""),
-        ("copy to ", ""),
-    ];
-    let mut paths: std::collections::BTreeSet<String> = diff_stat(diff).0.into_iter().collect();
-    let mut header = false;
-    for line in diff.lines() {
-        if line.starts_with("diff --git ") {
-            header = true;
-        } else if line.starts_with("@@") || line.starts_with("Binary files ") {
-            header = false;
-        } else if header {
-            // git quotes an unusual name, prefix included: `--- "a/x y"`.
-            let path = SIDES.iter().find_map(|(lead, side)| {
-                let rest = line.strip_prefix(lead)?;
-                rest.strip_prefix('"').unwrap_or(rest).strip_prefix(side)
-            });
-            if let Some(path) = path {
-                paths.insert(unquote(path.trim_end()));
+/// Why the red and green steps of `steps` cannot run as planned (#3486),
+/// given each step's resolved role. A red step needs its own check, which
+/// must fail; a green step runs the check of every red step since the last
+/// green, which must then pass. Fixed at approval, so a resumed run keeps
+/// it without remembering what ran.
+fn step_kind_problems(
+    steps: &[StepSpec],
+    role_of: impl Fn(usize) -> Option<RoleProfile>,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut open_reds: Vec<(usize, Option<&str>)> = Vec::new();
+    for (index, step) in steps.iter().enumerate() {
+        let Some(role) = role_of(index) else {
+            continue;
+        };
+        let verify = step.verify.as_deref();
+        let title = clip(step.description.lines().next().unwrap_or_default(), 80);
+        if role.names_gate(PostGate::CheckFails) {
+            if verify.is_none() {
+                problems.push(format!(
+                    "{title}: a red step needs a verify command that runs its test"
+                ));
             }
+            open_reds.push((index, verify));
+        } else if role.names_gate(PostGate::TestsUnchanged) {
+            match verify {
+                None => problems.push(format!("{title}: a green step needs a verify command")),
+                Some(own) => {
+                    for (_, red) in open_reds.iter().filter(|(_, red)| *red != Some(own)) {
+                        problems.push(format!(
+                            "{title}: a green step runs the check of each red step before it, \
+                             `{}`, and this one runs `{own}`",
+                            red.unwrap_or("(none)")
+                        ));
+                    }
+                }
+            }
+            open_reds.clear();
         }
     }
-    paths
-}
-
-/// A path as git printed it, with C-style quoting removed loosely: enough to
-/// read its directories and file name.
-fn unquote(path: &str) -> String {
-    let path = path.strip_suffix('"').unwrap_or(path);
-    path.replace("\\\"", "\"").replace("\\\\", "\\")
+    problems
 }
 
 /// Files touched and lines added and removed, read from a unified diff.

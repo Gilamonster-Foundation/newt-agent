@@ -241,12 +241,30 @@ pub(crate) async fn drive(
     // run as. A role that does not load stops the run before any member
     // starts: a step never quietly runs as the default coder instead.
     // With no directory of role files only the roles newt ships resolve.
+    // Red and green steps are checked against the whole plan, done steps
+    // included: a resumed run must not drop the red step its green pairs with.
+    let all: Vec<_> = before
+        .steps
+        .iter()
+        .map(|step| newt_core::agentic::shepherd::StepSpec {
+            description: step.description.clone(),
+            verify: step.verify.clone(),
+            role: step.role.clone(),
+        })
+        .collect();
     let step_roles = if steps.iter().any(|s| s.role.is_some()) {
         newt_core::agentic::shepherd::resolve_step_roles(
-            &steps,
+            &all,
             deps.role_dir.as_deref(),
             &deps.roles.coder,
         )
+        .and_then(|_| {
+            newt_core::agentic::shepherd::resolve_step_roles(
+                &steps,
+                deps.role_dir.as_deref(),
+                &deps.roles.coder,
+            )
+        })
     } else {
         Ok(std::collections::BTreeMap::new())
     };

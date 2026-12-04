@@ -694,7 +694,10 @@ impl MemberHost for WorktreeHost {
             .get(workspace)
             .ok_or("the step's worktree is gone")?;
         let (tree, diff) = workspace.snapshot().map_err(|error| error.to_string())?;
-        Ok(Change { tree, diff })
+        let paths = workspace
+            .changed_paths()
+            .map_err(|error| error.to_string())?;
+        Ok(Change { tree, diff, paths })
     }
 
     fn find(&self, workspace: &str, tree: &str, lines: &[String]) -> Vec<(String, usize, String)> {
@@ -1263,6 +1266,52 @@ mod tests {
         assert!(
             writes.iter().any(|root| Path::new(root) == worktree),
             "{writes:?}"
+        );
+    }
+
+    /// Codex review of #3487: the paths a change touches come from git, so
+    /// a rename shows both paths and no diff setting hides one: not
+    /// `diff.noprefix`, not a quoted name, not a binary file.
+    #[test]
+    fn a_changes_paths_come_from_git_whatever_the_diff_settings() {
+        let repo = tempfile::tempdir().unwrap();
+        let git = |dir: &Path, args: &[&str]| crate::crew::git(dir, args).unwrap();
+        for args in [
+            vec!["init", "-q"],
+            vec!["config", "user.email", "t@t"],
+            vec!["config", "user.name", "t"],
+            vec!["config", "diff.noprefix", "true"],
+            vec!["config", "diff.renames", "true"],
+        ] {
+            git(repo.path(), &args);
+        }
+        std::fs::create_dir_all(repo.path().join("tests")).unwrap();
+        std::fs::write(
+            repo.path().join("tests/feature_test.rs"),
+            "#[test]\nfn t() {}\n",
+        )
+        .unwrap();
+        std::fs::write(repo.path().join("tests/a \"b\".bin"), [0u8, 1, 2]).unwrap();
+        git(repo.path(), &["add", "-A"]);
+        git(repo.path(), &["commit", "-qm", "init"]);
+        let step = WorktreeWorkspace::create(repo.path(), "t1", "HEAD", "true".into()).unwrap();
+        std::fs::create_dir_all(step.path().join("fixtures")).unwrap();
+        std::fs::rename(
+            step.path().join("tests/feature_test.rs"),
+            step.path().join("fixtures/feature.rs"),
+        )
+        .unwrap();
+        std::fs::write(step.path().join("tests/a \"b\".bin"), [3u8, 4]).unwrap();
+        step.snapshot().unwrap();
+        let mut paths = step.changed_paths().unwrap();
+        paths.sort();
+        assert_eq!(
+            paths,
+            [
+                "fixtures/feature.rs",
+                "tests/a \"b\".bin",
+                "tests/feature_test.rs"
+            ]
         );
     }
 

@@ -209,7 +209,11 @@ async fn a_red_step_with_no_check_is_blocked() {
     assert!(!run.complete);
     assert!(host.state.lock().unwrap().landed.is_empty());
     let trial = &runner.trials().0[0].node.payload;
-    assert!(trial.verdict.reasons.contains("needs a check that fails"));
+    assert!(
+        trial.verdict.reasons.contains("runs its own check"),
+        "{}",
+        trial.verdict.reasons
+    );
 }
 
 /// Codex review of #3487: at approval, a red step needs a check, and the
@@ -238,26 +242,19 @@ fn red_and_green_checks_are_fixed_at_approval() {
         spec("Make it pass", Some("cargo check"), "tdd-green"),
     ])
     .unwrap_err();
-    assert!(error.contains("runs the red step's check"), "{error}");
+    assert!(error.contains("runs the check of each red step"), "{error}");
     let error = resolve(&[spec("Write a failing test", None, "tdd-red")]).unwrap_err();
     assert!(error.contains("needs a verify command"), "{error}");
 
-    let renamed = "diff --git a/tests/feature_test.rs b/fixtures/feature.rs\n\
-                   similarity index 100%\n\
-                   rename from tests/feature_test.rs\n\
-                   rename to fixtures/feature.rs\n\
-                   diff --git a/src/lib.rs b/src/lib.rs\n\
-                   --- a/src/lib.rs\n\
-                   +++ b/src/lib.rs\n\
-                   @@ -1 +1 @@\n\
-                   --- a/src/made_up.rs\n";
-    let paths: Vec<String> = touched_paths(renamed).into_iter().collect();
-    assert_eq!(
-        paths,
-        ["fixtures/feature.rs", "src/lib.rs", "tests/feature_test.rs"]
-    );
-    let quoted = "diff --git \"a/tests/a b.rs\" \"b/tests/a b.rs\"\n--- \"a/tests/a b.rs\"\n";
-    assert!(touched_paths(quoted).contains("tests/a b.rs"));
+    // Every red step since the last green: `red(A), red(B), green(B)` leaves
+    // A's test unchecked.
+    let error = resolve(&[
+        spec("Test A", Some("cargo test a"), "tdd-red"),
+        spec("Test B", Some("cargo test b"), "tdd-red"),
+        spec("Make B pass", Some("cargo test b"), "tdd-green"),
+    ])
+    .unwrap_err();
+    assert!(error.contains("`cargo test a`"), "{error}");
 }
 
 /// Codex review of #3487: a role newt ships runs within the coder seat's
@@ -384,5 +381,39 @@ async fn a_step_role_is_narrowed_by_the_coder_seat() {
         state.seats[0].1.fs_write,
         Scope::none(),
         "the coder seat is read-only"
+    );
+}
+
+/// Codex review of #3487: a green step whose own check did not reach the
+/// run (withheld in full-auto) does not fall back to the repository default,
+/// which proves nothing about the red test.
+#[tokio::test]
+async fn a_green_step_never_runs_the_repository_default() {
+    let roster = roster();
+    let mut host = FakeHost::new(&roster);
+    host.default_check = Some("cargo check".into());
+    host.step_coders = vec![Coder::WritesFile("src/feature.rs")];
+    host.exits = vec![0];
+    let (runner, host) = runner(host, &roster);
+    let runner = runner.with_step_roles(std::collections::BTreeMap::from([(
+        "step-1".to_string(),
+        role("tdd-green"),
+    )]));
+    let mut plan = plan_from_steps(
+        None,
+        &[StepSpec {
+            description: "Make it pass".into(),
+            verify: None,
+            role: Some("tdd-green".into()),
+        }],
+    );
+    run_plan(&mut plan, &Caveats::top(), &runner).await;
+    assert!(host.state.lock().unwrap().landed.is_empty());
+    let trial = &runner.trials().0[0].node.payload;
+    assert!(trial.checks.is_empty(), "the default did not run");
+    assert!(
+        trial.verdict.reasons.contains("runs its own check"),
+        "{}",
+        trial.verdict.reasons
     );
 }

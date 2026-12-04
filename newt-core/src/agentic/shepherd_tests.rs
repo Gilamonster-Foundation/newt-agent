@@ -339,6 +339,7 @@ impl MemberHost for FakeHost {
         let diff = state.diffs[workspace].clone();
         Ok(Change {
             tree: tree_of(&diff),
+            paths: diff_stat(&diff).0,
             diff,
         })
     }
