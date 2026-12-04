@@ -479,6 +479,12 @@ fn prior_scope_for_binding(
         .map(str::to_owned)
 }
 
+/// Text the server supplied, cut to a length a message can carry. Callers print
+/// it with `{:?}`, so control characters arrive escaped.
+fn clip(text: &str) -> String {
+    text.chars().take(200).collect()
+}
+
 /// The failure for a server whose RFC 9728 metadata names a different resource
 /// than newt expects (#3489). `advertised` and `metadata_url` come from the
 /// server, so `advertised` is echoed only when it is something newt could
@@ -490,7 +496,6 @@ fn resource_mismatch_error(
     advertised: &str,
     metadata_url: &str,
 ) -> anyhow::Error {
-    let clip = |text: &str| text.chars().take(200).collect::<String>();
     let approval = if approved {
         " (the approved `oauth_resource`)"
     } else {
@@ -506,14 +511,28 @@ fn resource_mismatch_error(
             clip(advertised)
         );
     }
+    // The setting goes on the entry that defines this server: mcp.toml, or
+    // config.toml when the server is defined there.
     anyhow::anyhow!(
         "{head} `{advertised}` (metadata from {:?}). If it is the endpoint to connect to, \
          set `url` to it. If the server is reached through a gateway that names it that way, \
-         `oauth_resource = \"{advertised}\"` on this server in mcp.toml approves it: newt then \
-         asks the authorization server for that identifier and still sends the token only to \
-         this server's `url`. The server supplied that value, so confirm it with the gateway \
+         `oauth_resource = \"{advertised}\"` on this server's entry (in mcp.toml, or in \
+         config.toml where the server is defined) approves it: newt then asks the \
+         authorization server for that identifier and still sends the token only to this \
+         server's `url`. The server supplied that value, so confirm it with the gateway \
          owner first. Otherwise ask the gateway owner to advertise the URL clients use",
         clip(metadata_url)
+    )
+}
+
+/// The line a login prints when an approval is in force. The issuer comes from
+/// the server's metadata, so it is clipped and printed escaped; the approval and
+/// `url` are the operator's own and were validated.
+fn approved_resource_notice(approved: &str, issuer: &str, server_url: &str) -> String {
+    format!(
+        "Approved resource (oauth_resource): tokens issued for `{approved}` by {:?} will be \
+         sent to `{server_url}`.",
+        clip(issuer)
     )
 }
 
@@ -1522,7 +1541,8 @@ fn validate_configured_oauth(configured: &ConfiguredOAuth) -> anyhow::Result<()>
         .is_some_and(|resource| !newt_core::mcp::valid_oauth_resource(resource))
     {
         anyhow::bail!(
-            "configured OAuth resource must be an https URL without credentials, query or fragment"
+            "configured OAuth resource (`oauth_resource`) must be an https URL with a host, in \
+             visible ASCII, at most 2048 bytes, without credentials, query or fragment"
         );
     }
     if configured.callback_port == Some(0)
@@ -2082,8 +2102,8 @@ pub(crate) async fn run_oauth_flow_cancellable(
     println!("\nMCP OAuth: authorization required for `{server_name}`.");
     if let Some(approved) = &discovered.approved_resource {
         println!(
-            "Approved resource (oauth_resource): tokens issued for `{approved}` by `{issuer}` \
-             will be sent to `{server_url}`."
+            "{}",
+            approved_resource_notice(approved, &issuer, server_url)
         );
     }
     println!("Opening your browser to complete the login…\n");

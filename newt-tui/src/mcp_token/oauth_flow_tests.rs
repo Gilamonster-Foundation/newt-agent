@@ -2574,7 +2574,51 @@ fn resource_mismatch_error_names_the_remedies_for_an_approvable_identifier() {
         error.contains("confirm it with the gateway owner"),
         "{error}"
     );
+    // The setting goes where the server is defined, which may be config.toml.
+    assert!(error.contains("or in config.toml"), "{error}");
     assert!(!error.contains("the approved"), "{error}");
+}
+
+/// The metadata URL is server text too, and in the approvable branch it is
+/// printed next to a paste-ready remedy: it must arrive escaped and bounded.
+#[test]
+fn resource_mismatch_error_escapes_a_hostile_metadata_url() {
+    let expected = "https://gateway.example/mcp";
+    let advertised = "https://resource.example/x/mcp";
+    let hostile = "https://meta.example/\u{1b}[2J\u{7}\nforged line";
+    let error = resource_mismatch_error(expected, false, advertised, hostile).to_string();
+    assert!(
+        !error.contains(['\u{1b}', '\u{7}', '\n']),
+        "raw control text in {error:?}"
+    );
+    assert!(
+        error.contains("oauth_resource = \"https://resource.example/x/mcp\""),
+        "{error}"
+    );
+    let huge = format!("https://meta.example/{}", "a".repeat(5000));
+    let error = resource_mismatch_error(expected, false, advertised, &huge).to_string();
+    assert!(error.len() < 1000, "{} bytes", error.len());
+}
+
+/// The issuer in the notice comes from the server's metadata. A terminal
+/// escape, a bell or a line break in it must not reach the operator's terminal
+/// raw, and the line stays bounded.
+#[test]
+fn the_approved_resource_notice_never_prints_raw_server_text() {
+    let approved = "https://resource.example/mcp";
+    let url = "https://gateway.example/mcp";
+    let hostile = "https://evil.example/\u{1b}[2J\u{7}\nforged line";
+    let notice = approved_resource_notice(approved, hostile, url);
+    assert!(!notice.contains(['\u{1b}', '\u{7}', '\n']), "{notice:?}");
+    let huge = format!("https://evil.example/{}", "a".repeat(5000));
+    assert!(approved_resource_notice(approved, &huge, url).len() < 600);
+    // Control: an honest issuer is printed as itself, with both identifiers.
+    let notice = approved_resource_notice(approved, "https://auth.example", url);
+    assert!(notice.contains("\"https://auth.example\""), "{notice}");
+    assert!(
+        notice.contains(approved) && notice.contains(url),
+        "{notice}"
+    );
 }
 
 #[test]
@@ -2604,5 +2648,13 @@ fn configured_resource_must_be_an_https_identifier_without_credentials_or_fragme
         resource: Some("http://resource.example/mcp".into()),
         ..ConfiguredOAuth::default()
     };
-    assert!(validate_configured_oauth(&configured).is_err());
+    // The refusal names the setting and states the whole rule, so an operator
+    // does not have to find it in the source.
+    let error = validate_configured_oauth(&configured)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("`oauth_resource`"), "{error}");
+    for part in ["https URL", "host", "ASCII", "2048 bytes", "query"] {
+        assert!(error.contains(part), "{part} missing from {error}");
+    }
 }

@@ -24,7 +24,7 @@ fn installable_server_names_the_entry_and_the_catalog_it_came_from() {
 
 /// #3489: a catalog is shareable data and a project drop-in is repo-supplied,
 /// so it cannot approve the OAuth resource a login asks for; only the
-/// operator's own `mcp.toml` can.
+/// operator's own configuration can.
 #[test]
 fn installable_server_refuses_a_catalog_oauth_resource_3489() {
     let entry = &parse_catalog(
@@ -37,6 +37,10 @@ fn installable_server_refuses_a_catalog_oauth_resource_3489() {
     assert!(message.contains("`gw`"), "{message}");
     assert!(message.contains("mcp-catalog.toml"), "{message}");
     assert!(message.contains("oauth_resource"), "{message}");
+    // The remedy is something the operator can do: a refused entry cannot be
+    // installed "without" the setting, so it says to add the server by hand.
+    assert!(message.contains("newt mcp add"), "{message}");
+    assert!(!message.contains("install it without"), "{message}");
     assert!(!message.contains("resource.example"), "{message}");
     // The same entry without the setting installs.
     let plain = &parse_catalog(

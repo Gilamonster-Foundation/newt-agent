@@ -66,7 +66,9 @@ struct MetaFile {
     /// identifier a gateway-fronted server advertises in place of its URL and
     /// the operator approved (`oauth_resource`, #3489). The login stays bound
     /// to `resource`; this only changes what is asked of the authorization
-    /// server, including on refresh.
+    /// server, including on refresh. It is saved with the login, so it keeps
+    /// applying to refresh until the next login replaces it, even if the
+    /// setting is removed from the configuration meanwhile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     approved_resource: Option<String>,
     /// Authorization-server issuer selected through RFC 9728 discovery.

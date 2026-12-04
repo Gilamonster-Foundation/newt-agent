@@ -445,8 +445,10 @@ pub struct McpServerEntry {
     /// the metadata only when its `resource` equals this value exactly, and
     /// asks the authorization server for it (RFC 8707). The saved login stays
     /// bound to `url`, like any other. Unset keeps the strict default: the
-    /// advertised resource must equal `url`. Read from newt's own `mcp.toml`
-    /// only; a borrowed Claude or Codex config cannot set it.
+    /// advertised resource must equal `url`. Only newt's own configuration can
+    /// set it: an entry in `mcp.toml`, or in the user's own `config.toml`. A
+    /// borrowed Claude or Codex config cannot, and a project-level entry is
+    /// never admitted for login at all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth_resource: Option<String>,
 

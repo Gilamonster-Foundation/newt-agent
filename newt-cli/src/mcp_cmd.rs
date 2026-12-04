@@ -951,11 +951,12 @@ fn installable_server(
     }
     // `oauth_resource` decides which resource a login asks for and where the
     // token is sent. A catalog is shareable data, a project one is repo-supplied,
-    // so only the operator's own `mcp.toml` may approve one (#3489).
+    // so only the operator's own configuration may approve one (#3489).
     if server.oauth_resource.is_some() {
         bail!(
             "catalog entry `{}` (from {origin}) sets `oauth_resource`, which only your own \
-             mcp.toml may approve; install it without and add the setting after reviewing it",
+             configuration may approve; add the server yourself with `newt mcp add` and set \
+             `oauth_resource` on its entry after reviewing the value",
             chosen.name
         );
     }
