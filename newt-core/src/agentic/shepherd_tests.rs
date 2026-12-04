@@ -87,6 +87,7 @@ struct FakeState {
     /// `(role, route)` of every seat run.
     routes: Vec<(String, crate::config::BackendOverride)>,
     build_grants: Vec<Option<MemberBuildGrant>>,
+    repairs: Vec<bool>,
     kept: Vec<(String, bool)>,
     /// What the host was asked to do, in order.
     calls: Vec<String>,
@@ -167,6 +168,7 @@ impl MemberHost for FakeHost {
                 seat.brief.to_string(),
             ));
             state.build_grants.push(seat.build_grant.cloned());
+            state.repairs.push(seat.repairs_check);
             state.prompts.push(seat.profile.prompt.clone());
             state
                 .routes
@@ -2540,6 +2542,11 @@ async fn an_approved_check_runs_where_the_sessions_exec_scope_would_withhold_it(
         state.build_grants[1].is_none(),
         "the reviewer has no Build grant"
     );
+    // #3409 2a: the coder repairs its own failing check, and is told so.
+    assert_eq!(state.repairs, [true, false]);
+    assert!(state.seats[0]
+        .2
+        .starts_with("Your step's check: run `cargo check -p x` yourself before you stop"));
     // Approval of a check hands no member ordinary exec authority.
     for (_, caveats, _) in &state.seats {
         assert!(!caveats.permits_exec("cargo check -p x"));
@@ -3014,3 +3021,6 @@ mod step_roles;
 
 #[path = "shepherd_tests/tdd.rs"]
 mod tdd;
+
+#[path = "shepherd_tests/repair.rs"]
+mod repair;
