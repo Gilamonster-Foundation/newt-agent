@@ -2378,6 +2378,77 @@ async fn approved_resource_is_requested_while_the_login_stays_bound_to_the_diall
     ));
 }
 
+/// The login is a browser round trip, so it cannot be run here; what it sends
+/// and saves is built by three methods on the discovered metadata, and this
+/// reads the identifier back out of each of them. An approval is what the
+/// authorization URL and the code redemption ask for and what the saved
+/// metadata records for a refresh; the login stays bound to the dialled URL.
+/// Without one, all three name the dialled URL as before.
+#[tokio::test]
+async fn login_requests_and_saves_the_approved_resource_3489() {
+    const REDIRECT: &str = "http://127.0.0.1:3456/callback";
+    let topology = gateway_topology().await;
+    let mut discovered = discover_gateway(&topology, Some(&topology.advertised))
+        .await
+        .unwrap();
+    // The mocked authorization server is plain http on loopback, which the
+    // production URL builder refuses; its endpoint is not what is under test.
+    discovered.authorization_endpoint = "https://auth.example.test/authorize".into();
+    // What each request names for `resource`, read back from the request itself.
+    let named = |pairs: Vec<(String, String)>| {
+        pairs
+            .into_iter()
+            .find(|(key, _)| key == "resource")
+            .map(|(_, value)| value)
+    };
+    let in_authorization_url = |d: &DiscoveredOAuthMeta| {
+        let url = d
+            .authorization_url("client", REDIRECT, "challenge", "state", None)
+            .unwrap();
+        named(
+            reqwest::Url::parse(&url)
+                .unwrap()
+                .query_pairs()
+                .into_owned()
+                .collect(),
+        )
+    };
+    let in_code_redemption =
+        |d: &DiscoveredOAuthMeta| named(d.code_exchange_form("code".into(), REDIRECT, "verifier"));
+
+    let approved = Some(topology.advertised.clone());
+    assert_eq!(in_authorization_url(&discovered), approved);
+    assert_eq!(in_code_redemption(&discovered), approved);
+    // The redemption is otherwise the plain authorization-code form.
+    let plain_form: Vec<(String, String)> = [
+        ("grant_type", "authorization_code"),
+        ("code", "code"),
+        ("redirect_uri", REDIRECT),
+        ("code_verifier", "verifier"),
+        ("resource", topology.advertised.as_str()),
+    ]
+    .iter()
+    .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+    .collect();
+    assert_eq!(
+        discovered.code_exchange_form("code".into(), REDIRECT, "verifier"),
+        plain_form
+    );
+    // A refresh reads the approval back from what the login saved, and the
+    // saved login is bound to the dialled URL, not to the approved identifier.
+    let saved = discovered.saved_meta();
+    assert_eq!(saved.approved_resource, approved);
+    assert_eq!(saved.requested_resource(), topology.advertised);
+    assert!(resource_matches(&saved.resource, &topology.configured_url));
+
+    // Control: no approval, so every request names the dialled URL.
+    discovered.approved_resource = None;
+    let dialled = Some(discovered.resource.clone());
+    assert_eq!(in_authorization_url(&discovered), dialled);
+    assert_eq!(in_code_redemption(&discovered), dialled);
+    assert_eq!(discovered.saved_meta().approved_resource, None);
+}
+
 #[tokio::test]
 async fn approved_resource_that_differs_from_advertised_fails_closed() {
     let topology = gateway_topology().await;

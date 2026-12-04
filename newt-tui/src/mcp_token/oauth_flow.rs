@@ -1670,6 +1670,65 @@ fn build_authorization_url(
     Ok(url.into())
 }
 
+/// The three things a login sends or saves about the resource (#3489), each
+/// built from the discovered metadata here rather than at the call site in
+/// [`run_oauth_flow_cancellable`], so no request can name a different
+/// identifier from the others and each is testable without a browser.
+impl DiscoveredOAuthMeta {
+    /// The URL the browser is sent to: asks for `requested_resource`.
+    fn authorization_url(
+        &self,
+        client_id: &str,
+        redirect_uri: &str,
+        challenge: &str,
+        state: &str,
+        scope: Option<&str>,
+    ) -> anyhow::Result<String> {
+        build_authorization_url(
+            &self.authorization_endpoint,
+            client_id,
+            redirect_uri,
+            challenge,
+            self.requested_resource(),
+            state,
+            scope,
+        )
+    }
+
+    /// The token-endpoint form that redeems an authorization code: asks for the
+    /// same `requested_resource` the authorization URL did (RFC 8707).
+    fn code_exchange_form(
+        &self,
+        code: String,
+        redirect_uri: &str,
+        verifier: &str,
+    ) -> Vec<(String, String)> {
+        vec![
+            ("grant_type".into(), "authorization_code".into()),
+            ("code".into(), code),
+            ("redirect_uri".into(), redirect_uri.into()),
+            ("code_verifier".into(), verifier.into()),
+            ("resource".into(), self.requested_resource().into()),
+        ]
+    }
+
+    /// What a successful login saves, so a refresh reads back the approval and
+    /// asks for the same identifier. The login stays bound to `resource`.
+    fn saved_meta(&self) -> MetaFile {
+        MetaFile {
+            resource: self.resource.clone(),
+            approved_resource: self.approved_resource.clone(),
+            issuer: self.issuer.clone(),
+            authorization_endpoint: Some(self.authorization_endpoint.clone()),
+            token_endpoint: self.token_endpoint.clone(),
+            code_challenge_methods_supported: self.code_challenge_methods_supported.clone(),
+            authorization_response_iss_parameter_supported: self
+                .authorization_response_iss_parameter_supported,
+            extra: self.extra.clone(),
+        }
+    }
+}
+
 /// Run the full MCP OAuth 2.1 authorization-code + PKCE flow for `server_name`.
 ///
 /// `server_url` is the MCP endpoint URL — used for OAuth metadata discovery when
@@ -1982,20 +2041,9 @@ pub(crate) async fn run_oauth_flow_cancellable(
         policy,
     )
     .await?;
-    let auth_endpoint = discovered.authorization_endpoint.clone();
     let token_endpoint = discovered.token_endpoint.clone();
     let issuer = discovered.issuer.clone();
-    let meta = MetaFile {
-        resource: discovered.resource.clone(),
-        approved_resource: discovered.approved_resource.clone(),
-        issuer: issuer.clone(),
-        authorization_endpoint: Some(auth_endpoint.clone()),
-        token_endpoint: token_endpoint.clone(),
-        code_challenge_methods_supported: discovered.code_challenge_methods_supported.clone(),
-        authorization_response_iss_parameter_supported: discovered
-            .authorization_response_iss_parameter_supported,
-        extra: discovered.extra.clone(),
-    };
+    let meta = discovered.saved_meta();
     let callback = callback_target(&client)?;
 
     progress.enter(LoginPhase::Callback);
@@ -2020,12 +2068,10 @@ pub(crate) async fn run_oauth_flow_cancellable(
     let state = random_state()?;
 
     // ── 4. Authorization URL ──────────────────────────────────────────────
-    let auth_url = build_authorization_url(
-        &auth_endpoint,
+    let auth_url = discovered.authorization_url(
         &client.client_id,
         &redirect_uri,
         &pkce.challenge,
-        discovered.requested_resource(),
         &state,
         requested_scope.as_deref(),
     )?;
@@ -2077,13 +2123,7 @@ pub(crate) async fn run_oauth_flow_cancellable(
     let token_url =
         validate_discovery_hop_with_policy(&token_endpoint, "token endpoint", false, policy)?;
     let token_http = fenced_client_for_url_with_policy(&token_url, false, policy)?;
-    let mut token_form = vec![
-        ("grant_type".into(), "authorization_code".into()),
-        ("code".into(), code),
-        ("redirect_uri".into(), redirect_uri.clone()),
-        ("code_verifier".into(), pkce.verifier.clone()),
-        ("resource".into(), discovered.requested_resource().into()),
-    ];
+    let mut token_form = discovered.code_exchange_form(code, &redirect_uri, &pkce.verifier);
     let token_request = apply_client_authentication(
         token_http.post(token_url.clone())?,
         &client,
