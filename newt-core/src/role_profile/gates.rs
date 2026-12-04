@@ -64,6 +64,31 @@ pub fn is_test_path(path: &str) -> bool {
     TEST_PATH_MARKS.iter().any(|mark| path.contains(mark))
 }
 
+/// Lockfiles a build or test run writes by itself, as data (#3486). A red
+/// step's check may create or update one; that is not a change to the code
+/// under test. Live, `cargo test` wrote `Cargo.lock` in a crate that had
+/// none committed, and the red step was sent back for it twice.
+pub const LOCKFILES: &[&str] = &[
+    "Cargo.lock",
+    "package-lock.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+    "poetry.lock",
+    "uv.lock",
+    "go.sum",
+    "Gemfile.lock",
+];
+
+/// Whether a red step may change `path`: a test file, or a lockfile.
+#[must_use]
+pub fn red_may_change(path: &str) -> bool {
+    is_test_path(path)
+        || path
+            .rsplit('/')
+            .next()
+            .is_some_and(|name| LOCKFILES.contains(&name))
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RoleGates {

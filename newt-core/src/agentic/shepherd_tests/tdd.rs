@@ -153,6 +153,11 @@ fn test_paths_are_recognized_by_data() {
     ] {
         assert!(!crate::role_profile::is_test_path(path), "{path}");
     }
+    // Live: `cargo test` wrote Cargo.lock in the red step's worktree.
+    for path in ["Cargo.lock", "web/package-lock.json", "go.sum"] {
+        assert!(crate::role_profile::red_may_change(path), "{path}");
+    }
+    assert!(!crate::role_profile::red_may_change("src/Cargo.lock.rs"));
 }
 
 /// #3486: the shipped red and green roles resolve with no operator file.

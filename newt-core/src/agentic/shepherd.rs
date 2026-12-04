@@ -1984,7 +1984,7 @@ impl ShepherdRunner {
         if kind.names_gate(PostGate::TestFilesOnly) {
             let other: Vec<&String> = files
                 .iter()
-                .filter(|f| !crate::role_profile::is_test_path(f))
+                .filter(|f| !crate::role_profile::red_may_change(f))
                 .collect();
             if !other.is_empty() {
                 return (

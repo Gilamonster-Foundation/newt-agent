@@ -483,6 +483,27 @@ fn operator_files_in(dir: &std::path::Path) -> Vec<(String, String)> {
     roles
 }
 
+/// The role a step's text names first, when it is one of `offered` (#3486).
+/// Live, a 35B planner wrote `tdd-red: add a failing test …` in the step
+/// text and left the `role` field out, twice, with the field offered and the
+/// names listed. An offered name that opens the text, followed by a colon,
+/// is that same choice: read it.
+fn role_named_first(step: &str, offered: &[String]) -> Option<String> {
+    let (head, _) = step.split_once(':')?;
+    let head = head
+        .trim()
+        .trim_matches(|c: char| c == '`' || c == '*' || c == '[' || c == ']')
+        .to_ascii_lowercase();
+    let head = head
+        .strip_prefix("role")
+        .map_or(head.as_str(), |rest| {
+            rest.trim_start_matches([' ', '='].as_slice())
+        })
+        .trim()
+        .to_string();
+    offered.iter().find(|name| **name == head).cloned()
+}
+
 /// [`update_plan_tool_definition`] with the given step roles.
 #[must_use]
 pub fn update_plan_definition_for(roles: &[(String, String)]) -> serde_json::Value {
@@ -663,6 +684,7 @@ pub(crate) fn execute_update_plan(
             .to_string(),
         Some(items) => {
             let earlier = ledger.snapshot().steps;
+            let offered: Vec<String> = operator_step_roles().into_iter().map(|(n, _)| n).collect();
             let mut steps: Vec<Step> = items
                 .iter()
                 .filter_map(|it| {
@@ -703,7 +725,8 @@ pub(crate) fn execute_update_plan(
                         .and_then(|v| v.as_str())
                         .map(str::trim)
                         .filter(|v| !v.is_empty())
-                        .map(str::to_ascii_lowercase);
+                        .map(str::to_ascii_lowercase)
+                        .or_else(|| role_named_first(desc, &offered));
                     Some(Step {
                         description: desc.to_string(),
                         status,
@@ -825,6 +848,25 @@ mod tests {
             .map(|(n, _)| n)
             .collect();
         assert_eq!(shipped, ["tdd-green", "tdd-red"]);
+    }
+
+    /// #3486, live: the planner names the role at the head of the step text.
+    #[test]
+    fn a_role_named_at_the_head_of_the_step_text_is_read() {
+        let offered = ["tdd-green".to_string(), "tdd-red".to_string()];
+        for (text, want) in [
+            (
+                "tdd-red: add failing test in tests/count_test.rs",
+                Some("tdd-red"),
+            ),
+            ("`tdd-green`: change src/lib.rs", Some("tdd-green")),
+            ("Role tdd-red: write the test", Some("tdd-red")),
+            ("Fix: tdd-red is not a word here", None),
+            ("auditor: read the docs", None),
+            ("Write the failing test", None),
+        ] {
+            assert_eq!(role_named_first(text, &offered).as_deref(), want, "{text}");
+        }
     }
 
     /// A step's role is kept when the planner re-sends the step by the same

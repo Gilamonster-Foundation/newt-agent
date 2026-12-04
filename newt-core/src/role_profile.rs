@@ -57,7 +57,9 @@ use newt_policy::preset::CaveatProfile;
 use newt_router::Tier;
 
 mod gates;
-pub use gates::{is_test_path, PostGate, PreGate, RoleGates, TEST_PATH_MARKS};
+pub use gates::{
+    is_test_path, red_may_change, PostGate, PreGate, RoleGates, LOCKFILES, TEST_PATH_MARKS,
+};
 
 /// A parsed role profile: a system-prompt overlay plus the optional toolset /
 /// capability / router policy declared in TOML front-matter.
