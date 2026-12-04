@@ -555,7 +555,14 @@ pub fn update_plan_definition_for(roles: &[(String, String)]) -> serde_json::Val
             "description": format!(
                 "Optional: the operator role a separate coder carries out this step as. \
                  Put the role here, not in the step text. Leave it out for the default \
-                 coder. Roles: {}",
+                 coder.{} Roles: {}",
+                if names.contains(&"tdd-red") {
+                    " For a behaviour change, test first: a tdd-red step writes a test that \
+                     fails, then a tdd-green step makes it pass; give both the same verify \
+                     command, the one that runs that test."
+                } else {
+                    ""
+                },
                 listed.join("; ")
             ),
         });
@@ -779,6 +786,13 @@ mod tests {
         let text = offered["description"].as_str().unwrap();
         assert!(text.contains("auditor: Reads and reports."), "{text}");
         assert!(text.contains("not in the step text"), "{text}");
+        // #3486: with the shipped red role offered, the schema says test first.
+        let tdd = role(&update_plan_definition_for(&[(
+            "tdd-red".to_string(),
+            "Writes a failing test.".to_string(),
+        )]));
+        let text = tdd["description"].as_str().unwrap();
+        assert!(text.contains("test first: a tdd-red step"), "{text}");
     }
 
     /// Persona files without a description are personas, and the shepherd's
