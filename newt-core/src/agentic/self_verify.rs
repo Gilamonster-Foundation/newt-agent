@@ -371,27 +371,46 @@ pub fn detect_checks(entries: &[String], instruction: &str) -> Vec<VerifyCheck> 
     }
 
     if let Some(cmd) = instruction_verify_command(instruction) {
-        let marker = cmd.to_ascii_lowercase();
-        // #2374: the command runs as its last segment after the prefixes that
-        // run it unchanged, so `cd app && pytest` and `time make test` match
-        // their own runs; it takes that runner's non-run forms.
-        let runner = split_command(&cmd)
-            .iter()
-            .rev()
-            .find(|(segment, _)| !segment.is_empty())
-            .map(|(segment, _)| strip_transparent_prefix(segment).join(" "))
-            .filter(|runner| !runner.is_empty())
-            .unwrap_or_else(|| marker.clone());
-        let mut named = VerifyCheck::new(
-            format!("the command the task says to run: `{cmd}`"),
-            &[marker.as_str()],
-        )
-        .runs_as(&[runner.as_str()])
-        .except(non_runs_for(&runner.to_ascii_lowercase()));
-        named.flags_only = true;
-        checks.push(named);
+        checks.push(named_check(&cmd));
     }
     checks
+}
+
+/// A check that is exactly `cmd`, as a task names it: satisfied only by
+/// running that command (or the runner it ends with), never by a sibling.
+fn named_check(cmd: &str) -> VerifyCheck {
+    let marker = cmd.to_ascii_lowercase();
+    // #2374: the command runs as its last segment after the prefixes that
+    // run it unchanged, so `cd app && pytest` and `time make test` match
+    // their own runs; it takes that runner's non-run forms.
+    let runner = split_command(cmd)
+        .iter()
+        .rev()
+        .find(|(segment, _)| !segment.is_empty())
+        .map(|(segment, _)| strip_transparent_prefix(segment).join(" "))
+        .filter(|runner| !runner.is_empty())
+        .unwrap_or_else(|| marker.clone());
+    let mut named = VerifyCheck::new(
+        format!("the command the task says to run: `{cmd}`"),
+        &[marker.as_str()],
+    )
+    .runs_as(&[runner.as_str()])
+    .except(non_runs_for(&runner.to_ascii_lowercase()));
+    named.flags_only = true;
+    named
+}
+
+/// The member's one check, handed by its shepherd (#3409 slice 2a). When
+/// set, it is the turn's only check: nothing is guessed from the task text
+/// or the workspace, where a role prompt or another step could name a
+/// different command.
+pub const MEMBER_CHECK_ENV: &str = "NEWT_MEMBER_CHECK";
+
+fn member_check() -> Option<VerifyCheck> {
+    std::env::var(MEMBER_CHECK_ENV)
+        .ok()
+        .filter(|cmd| !cmd.trim().is_empty())
+        .map(|cmd| named_check(cmd.trim()))
 }
 
 /// Pull a verify/run command the instruction spells out in backticks near a
@@ -975,6 +994,9 @@ const NO_CHECKS: &str = "no_checks";
 /// [`detect_checks`] over a fresh [`workspace_entries`] scan, on the blocking
 /// pool. `None` when the scan task failed.
 async fn detect_off_worker(workspace: &str, task: &str) -> Option<Vec<VerifyCheck>> {
+    if let Some(check) = member_check() {
+        return Some(vec![check]);
+    }
     let (root, task) = (std::path::PathBuf::from(workspace), task.to_string());
     tokio::task::spawn_blocking(move || detect_checks(&workspace_entries(&root), &task))
         .await
