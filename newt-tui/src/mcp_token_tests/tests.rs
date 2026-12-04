@@ -190,13 +190,11 @@ fn login_for_an_approved_resource_stays_bound_to_the_dialled_url_3489() {
         AuthState::NeedsMigration
     );
     assert_eq!(state(approved), AuthState::NeedsMigration);
-    // Refresh repeats the approved identifier, not the bound URL...
+    // What the authorization server is asked for is the approved identifier (the
+    // refresh request itself is checked in
+    // `refresh_asks_for_the_approved_resource_and_keeps_the_login_bound_3489`)...
     assert_eq!(bundle.meta.requested_resource(), approved);
-    assert_eq!(
-        refresh_form("refresh-secret", bundle.meta.requested_resource())[2],
-        ("resource".to_string(), approved.to_string())
-    );
-    // ...and without an approval it repeats the bound resource, as before.
+    // ...and without an approval it is the bound resource, as before.
     bundle.meta.approved_resource = None;
     assert_eq!(bundle.meta.requested_resource(), dialled);
 }
@@ -1037,6 +1035,53 @@ fn refresh_exchange_repeats_the_bound_resource_indicator() {
             ),
         ]
     );
+}
+
+/// #3489: the refresh grant asks the authorization server for the approved
+/// identifier while the login stays bound to the URL that was dialled. This
+/// drives the real refresh against a mock token endpoint and reads what it was
+/// sent, so it fails if the refresh stops using the approval.
+#[tokio::test]
+async fn refresh_asks_for_the_approved_resource_and_keeps_the_login_bound_3489() {
+    let endpoint = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .and(wiremock::matchers::path("/token"))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": "rotated",
+                "token_type": "Bearer",
+                "expires_in": 3600
+            })),
+        )
+        .mount(&endpoint)
+        .await;
+    let approved = "https://resource.example.test/x/app/mcp/";
+    let mut bundle = bundle_with_token_endpoint("current", &format!("{}/token", endpoint.uri()));
+    let dialled = bundle.meta.resource.clone();
+    bundle.meta.approved_resource = Some(approved.into());
+
+    let refreshed = try_refresh("approved", &dialled, &bundle, &test_oauth_policy())
+        .await
+        .unwrap();
+
+    let requests = endpoint.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    // The body is form-encoded, so it reads as a query string.
+    let body = String::from_utf8(requests[0].body.clone()).unwrap();
+    let sent: BTreeMap<String, String> =
+        reqwest::Url::parse(&format!("http://form.invalid/?{body}"))
+            .unwrap()
+            .query_pairs()
+            .into_owned()
+            .collect();
+    assert_eq!(sent["grant_type"], "refresh_token");
+    assert_eq!(sent["resource"], approved);
+    // The refreshed login is still bound to the dialled URL and still carries
+    // the approval, so the next refresh asks for the same identifier.
+    assert_eq!(refreshed.token.access_token, "rotated");
+    assert_eq!(refreshed.token.resource.as_deref(), Some(dialled.as_str()));
+    assert_eq!(refreshed.meta.resource, dialled);
+    assert_eq!(refreshed.meta.approved_resource.as_deref(), Some(approved));
 }
 
 // --- #3028 follow-up: durable rejection record + typed refresh outcome -------

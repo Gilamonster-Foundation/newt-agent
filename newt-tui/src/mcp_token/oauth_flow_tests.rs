@@ -2260,14 +2260,16 @@ async fn pinned_scopes_decide_saved_dcr_client_reuse() {
 }
 
 /// #3489: a gateway fronts the MCP server. The URL the operator configures
-/// (`front`) answers 401 and points at metadata served from another origin
-/// (`meta`), whose `resource` is neither the configured URL nor on its host.
-/// A third origin is the authorization server.
+/// (`_front`) answers 401 and points at metadata served from another origin
+/// (`_meta`), whose `resource` is neither the configured URL nor on its host.
+/// A third origin is the authorization server. The first two are held only to
+/// keep them listening.
 struct GatewayTopology {
-    front: MockServer,
-    meta: MockServer,
+    _front: MockServer,
+    _meta: MockServer,
     auth: MockServer,
     configured_url: String,
+    metadata_url: String,
     advertised: String,
 }
 
@@ -2309,10 +2311,11 @@ async fn gateway_topology() -> GatewayTopology {
         .mount(&auth)
         .await;
     GatewayTopology {
-        front,
-        meta,
+        _front: front,
+        _meta: meta,
         auth,
         configured_url,
+        metadata_url,
         advertised,
     }
 }
@@ -2346,6 +2349,8 @@ async fn gateway_resource_mismatch_fails_closed_and_names_the_remedy() {
     assert!(error.contains("resource mismatch"), "{error}");
     assert!(error.contains(&topology.configured_url), "{error}");
     assert!(error.contains(&topology.advertised), "{error}");
+    // Where the claim was read, so the operator knows whom to ask.
+    assert!(error.contains(&topology.metadata_url), "{error}");
     assert!(
         error.contains(&format!("oauth_resource = \"{}\"", topology.advertised)),
         "{error}"
@@ -2354,7 +2359,6 @@ async fn gateway_resource_mismatch_fails_closed_and_names_the_remedy() {
     assert!(error.contains("set `url` to it"), "{error}");
     // Fail closed: the authorization server was never consulted.
     assert!(topology.auth.received_requests().await.unwrap().is_empty());
-    let _ = (&topology.front, &topology.meta);
 }
 
 #[tokio::test]
@@ -2372,10 +2376,6 @@ async fn approved_resource_is_requested_while_the_login_stays_bound_to_the_diall
         &discovered.resource,
         &topology.configured_url
     ));
-    assert!(!resource_matches(
-        &discovered.resource,
-        &topology.advertised
-    ));
 }
 
 #[tokio::test]
@@ -2390,6 +2390,59 @@ async fn approved_resource_that_differs_from_advertised_fails_closed() {
     // The operator is told the expected value is their own approval.
     assert!(error.contains("the approved `oauth_resource`"), "{error}");
     assert!(topology.auth.received_requests().await.unwrap().is_empty());
+}
+
+/// RFC 9728 compares the resource as a plain string. An approval that differs
+/// from what the server advertises by a trailing slash, a default port, the
+/// case of the host or an encoded slash names a different identifier, and none
+/// of them is accepted as the same one.
+#[tokio::test]
+async fn an_approved_resource_must_equal_the_advertised_one_exactly() {
+    for near_miss in [
+        "https://resource.example.invalid/x/app/mcp",
+        "https://resource.example.invalid:443/x/app/mcp/",
+        "https://Resource.Example.Invalid/x/app/mcp/",
+        "https://resource.example.invalid/x%2Fapp/mcp/",
+    ] {
+        let topology = gateway_topology().await;
+        let error = discover_gateway(&topology, Some(near_miss))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("resource mismatch"), "{near_miss}: {error}");
+        assert!(
+            topology.auth.received_requests().await.unwrap().is_empty(),
+            "{near_miss}: the authorization server was consulted"
+        );
+    }
+    // Control: the identical value passes, so the refusals above are about the
+    // difference and not about the topology.
+    let topology = gateway_topology().await;
+    discover_gateway(&topology, Some(&topology.advertised))
+        .await
+        .unwrap();
+}
+
+/// `from_entry` is the road from an operator's `mcp.toml` entry to the login, so
+/// the approved resource must survive it.
+#[test]
+fn from_entry_carries_the_approved_resource_3489() {
+    let entry = newt_core::mcp::parse_newt_mcp_toml(
+        r#"
+[[mcp_servers]]
+name = "gw"
+type = "http"
+url = "https://gateway.example.test/mcp"
+oauth_resource = "https://resource.example.test/mcp"
+"#,
+    )
+    .remove(0);
+    let configured = ConfiguredOAuth::from_entry(&entry);
+    assert_eq!(
+        configured.resource.as_deref(),
+        Some("https://resource.example.test/mcp")
+    );
+    assert!(validate_configured_oauth(&configured).is_ok());
 }
 
 /// The advertised `resource` and the metadata URL come from the server. Hostile
@@ -2439,6 +2492,15 @@ fn resource_mismatch_error_names_the_remedies_for_an_approvable_identifier() {
     assert!(error.contains("set `url` to it"), "{error}");
     assert!(
         error.contains("oauth_resource = \"https://resource.example/x/mcp\""),
+        "{error}"
+    );
+    // What approving does, and that the value is the server's own claim.
+    assert!(
+        error.contains("sends the token only to this server's `url`"),
+        "{error}"
+    );
+    assert!(
+        error.contains("confirm it with the gateway owner"),
         "{error}"
     );
     assert!(!error.contains("the approved"), "{error}");

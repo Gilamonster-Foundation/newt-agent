@@ -1409,10 +1409,6 @@ fn removed_local_settings(previous: &McpServerEntry, saved: &McpServerEntry) -> 
             previous.oauth_scopes.is_some() && saved.oauth_scopes.is_none(),
         ),
         (
-            "oauth_resource",
-            previous.oauth_resource.is_some() && saved.oauth_resource.is_none(),
-        ),
-        (
             "oauth_callback_port",
             previous.oauth_callback_port.is_some() && saved.oauth_callback_port.is_none(),
         ),

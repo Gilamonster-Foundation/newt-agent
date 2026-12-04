@@ -508,9 +508,11 @@ fn resource_mismatch_error(
     }
     anyhow::anyhow!(
         "{head} `{advertised}` (metadata from {:?}). If it is the endpoint to connect to, \
-         set `url` to it. If the server is reached through a gateway that serves it as its \
-         identifier, set `oauth_resource = \"{advertised}\"` on this server in mcp.toml to \
-         approve it. Otherwise ask the gateway owner to advertise the URL clients use",
+         set `url` to it. If the server is reached through a gateway that names it that way, \
+         `oauth_resource = \"{advertised}\"` on this server in mcp.toml approves it: newt then \
+         asks the authorization server for that identifier and still sends the token only to \
+         this server's `url`. The server supplied that value, so confirm it with the gateway \
+         owner first. Otherwise ask the gateway owner to advertise the URL clients use",
         clip(metadata_url)
     )
 }
