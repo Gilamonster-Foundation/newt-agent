@@ -1320,6 +1320,9 @@ pub struct ShepherdRunner {
     /// The role each step named, by step id, resolved at approval (#3409
     /// slice 1b). A step not listed runs as `roles.coder`.
     step_roles: std::collections::BTreeMap<String, StepRole>,
+    /// The files red steps of this run landed (#3486), which a green step
+    /// must leave as they are.
+    red_files: Mutex<std::collections::BTreeSet<String>>,
     source: Option<String>,
     base: Option<String>,
 }
@@ -1350,6 +1353,13 @@ pub struct TrialRole {
 /// # Errors
 /// Every step whose role does not load, named with the step and the reason.
 /// No member may start: the planner or the operator must correct the plan.
+/// The step roles newt ships (#3486): `(name, file text)`. An operator file
+/// of the same name replaces one.
+pub const BUNDLED_STEP_ROLES: &[(&str, &str)] = &[
+    ("tdd-red", include_str!("shepherd/tdd-red.md")),
+    ("tdd-green", include_str!("shepherd/tdd-green.md")),
+];
+
 pub fn resolve_step_roles(
     steps: &[StepSpec],
     dir: &std::path::Path,
@@ -1361,6 +1371,24 @@ pub fn resolve_step_roles(
         let Some(name) = step.role.as_deref() else {
             continue;
         };
+        let bundled = BUNDLED_STEP_ROLES
+            .iter()
+            .find(|(bundled, _)| *bundled == name)
+            .filter(|_| !dir.join(format!("{name}.md")).is_file());
+        if let Some((_, text)) = bundled {
+            let mut profile = RoleProfile::parse(text).expect("bundled step role parses");
+            profile.backend.clone_from(&coder.backend);
+            profile.model.clone_from(&coder.model);
+            roles.insert(
+                step_id(index),
+                StepRole {
+                    name: name.to_string(),
+                    profile: profile.with_seat_gates(coder.gates.clone(), false),
+                    id: RawContentId::from_content(text.as_bytes()),
+                },
+            );
+            continue;
+        }
         let text = std::fs::read_to_string(dir.join(format!("{name}.md")));
         match (RoleProfile::load_from_dir(name, dir, &mut |_| {}), text) {
             (Ok(mut profile), Ok(text)) => {
@@ -1415,6 +1443,7 @@ impl ShepherdRunner {
             still_on: None,
             approved_checks: std::collections::BTreeMap::new(),
             step_roles: std::collections::BTreeMap::new(),
+            red_files: Mutex::default(),
             source: None,
             base: None,
         }
@@ -1704,6 +1733,12 @@ impl ShepherdRunner {
                 let message = landing_text(step.task, moved_to.as_deref(), &trial.files);
                 match host.land(&workspace, &change.tree, &message, &models) {
                     Ok((branch, commit)) => {
+                        if self.coder_for(step.id).names_gate(PostGate::CheckFails) {
+                            self.red_files
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .extend(trial.files.iter().cloned());
+                        }
                         let landed = Landed { branch, commit };
                         host.remember_landing(&landed, &trial);
                         trial.landed = Some(landed);
@@ -1936,6 +1971,59 @@ impl ShepherdRunner {
                 return (change, again(lost::reason(&lost)));
             }
         }
+        // The step-kind gates (#3486), named by the step's role.
+        let kind = self.coder_for(step.id);
+        let red = kind.names_gate(PostGate::CheckFails);
+        let (files, ..) = diff_stat(&change.diff);
+        if red && change.diff.trim().is_empty() {
+            return (
+                change,
+                again("a red step adds a failing test, and this one changed nothing".into()),
+            );
+        }
+        if kind.names_gate(PostGate::TestFilesOnly) {
+            let other: Vec<&String> = files
+                .iter()
+                .filter(|f| !crate::role_profile::is_test_path(f))
+                .collect();
+            if !other.is_empty() {
+                return (
+                    change,
+                    again(format!(
+                        "this step changes only test files, and it changed: {}. Put the \
+                         test in a test file and leave the code alone: a later step makes \
+                         it pass.",
+                        other
+                            .iter()
+                            .map(|f| format!("`{f}`"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )),
+                );
+            }
+        }
+        if kind.names_gate(PostGate::TestsUnchanged) {
+            let red_files = self
+                .red_files
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let touched: Vec<&String> = files.iter().filter(|f| red_files.contains(*f)).collect();
+            if !touched.is_empty() {
+                return (
+                    change,
+                    again(format!(
+                        "this step makes the earlier red step's test pass without changing \
+                         it, and it changed: {}. Put those files back as they were and change \
+                         the code instead.",
+                        touched
+                            .iter()
+                            .map(|f| format!("`{f}`"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )),
+                );
+            }
+        }
         let unchanged = || host.change(workspace).is_ok_and(|now| now == change);
         let (mut failed, mut unjudged) = (None, None);
         for command in on.commands {
@@ -1949,7 +2037,17 @@ impl ShepherdRunner {
                     check_excerpt(&run.output).trim()
                 ));
             }
-            if run.exit != Some(0) && failed.is_none() {
+            // A red step's check proves the behaviour is missing: it must
+            // fail. Passing, the test asserts nothing new.
+            if red && run.exit == Some(0) && failed.is_none() {
+                failed = Some(format!(
+                    "`{}` passed, and a red step's check must fail: the test must show the \
+                     behaviour this plan adds is not there yet. Make the test assert that \
+                     behaviour.",
+                    quoted(command)
+                ));
+            }
+            if !red && run.exit != Some(0) && failed.is_none() {
                 failed = Some(format!(
                     "`{}` exited {}:\n{}",
                     quoted(command),
@@ -2402,7 +2500,20 @@ fn reviewer_brief(
         checks => {
             brief.push_str("Acceptance commands, run by the harness:\n");
             for check in checks {
-                brief.push_str(&format!("- `{}` exited 0\n", check.command));
+                brief.push_str(&format!(
+                    "- `{}` exited {}\n",
+                    check.command,
+                    check
+                        .exit
+                        .map_or_else(|| "without a code".to_string(), |code| code.to_string())
+                ));
+            }
+            if checks.iter().any(|check| !check.passed()) {
+                brief.push_str(
+                    "This is a red step: its check is meant to fail, because the test it adds \
+                     describes behaviour that a later step adds. Judge whether the test asserts \
+                     that behaviour.\n",
+                );
             }
         }
     }

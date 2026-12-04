@@ -12,6 +12,8 @@ use std::time::Duration;
 enum Coder {
     /// Append this text to the workspace's diff.
     Writes(&'static str),
+    /// Append a change to this file to the workspace's diff.
+    WritesFile(&'static str),
     Nothing,
     /// Its backend refuses its first request, and it ends with this.
     Refused(&'static str),
@@ -208,6 +210,19 @@ impl MemberHost for FakeHost {
                     let diff = state.diffs.get_mut(seat.workspace).unwrap();
                     diff.push_str(&header);
                     diff.push_str(text);
+                }
+                Coder::WritesFile(path) => {
+                    let mut state = self.state.lock().unwrap();
+                    let was = state.diffs[seat.workspace].clone();
+                    state
+                        .before
+                        .entry(seat.workspace.to_string())
+                        .or_default()
+                        .push(was);
+                    let diff = state.diffs.get_mut(seat.workspace).unwrap();
+                    diff.push_str(&format!(
+                        "diff --git a/{path} b/{path}\n+assert!(feature());\n"
+                    ));
                 }
                 Coder::Nothing => {}
                 Coder::Refused(why) => {
@@ -2995,3 +3010,6 @@ mod role_gates;
 
 #[path = "shepherd_tests/step_roles.rs"]
 mod step_roles;
+
+#[path = "shepherd_tests/tdd.rs"]
+mod tdd;

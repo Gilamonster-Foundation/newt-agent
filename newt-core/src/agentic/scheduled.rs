@@ -436,15 +436,33 @@ pub fn update_plan_tool_definition() -> serde_json::Value {
 /// not offered either: they are the default seats.
 #[must_use]
 pub fn operator_step_roles() -> Vec<(String, String)> {
-    let Some(dir) = crate::Config::user_config_dir().map(|d| d.join("personas")) else {
-        return Vec::new();
-    };
+    let dir = crate::Config::user_config_dir()
+        .map(|d| d.join("personas"))
+        .unwrap_or_default();
     step_roles_in(&dir)
 }
 
-/// [`operator_step_roles`] over `dir`.
+/// [`operator_step_roles`] over `dir`, with the roles newt ships (#3486)
+/// that no operator file of the same name replaces.
 #[must_use]
 pub fn step_roles_in(dir: &std::path::Path) -> Vec<(String, String)> {
+    let mut roles = operator_files_in(dir);
+    for (name, text) in super::shepherd::BUNDLED_STEP_ROLES {
+        if roles.iter().any(|(have, _)| have == name) {
+            continue;
+        }
+        if let Some(description) = crate::role_profile::RoleProfile::parse(text)
+            .ok()
+            .and_then(|profile| profile.description)
+        {
+            roles.push(((*name).to_string(), description));
+        }
+    }
+    roles.sort();
+    roles
+}
+
+fn operator_files_in(dir: &std::path::Path) -> Vec<(String, String)> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -781,11 +799,18 @@ mod tests {
         .unwrap();
         std::fs::write(dir.path().join("shepherd-coder.md"), described("The seat.")).unwrap();
         std::fs::write(dir.path().join("notes.txt"), "not a role").unwrap();
-        assert_eq!(
-            step_roles_in(dir.path()),
-            [("auditor".to_string(), "Reads and reports.".to_string())]
-        );
-        assert!(step_roles_in(&dir.path().join("absent")).is_empty());
+        let names: Vec<String> = step_roles_in(dir.path())
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect();
+        // The operator's described role, and the red and green roles newt
+        // ships (#3486); not the persona with no description, nor the seats.
+        assert_eq!(names, ["auditor", "tdd-green", "tdd-red"]);
+        let shipped: Vec<String> = step_roles_in(&dir.path().join("absent"))
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect();
+        assert_eq!(shipped, ["tdd-green", "tdd-red"]);
     }
 
     /// A step's role is kept when the planner re-sends the step by the same

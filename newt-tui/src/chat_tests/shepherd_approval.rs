@@ -687,3 +687,19 @@ fn a_shown_checklist_names_the_commands_so_the_notice_does_not_repeat_them() {
     ]);
     assert_eq!(guidance, None);
 }
+
+/// #3486: TDD is the default. A plan whose member steps include no failing
+/// test first is flagged at approval; one with a tdd-red step, or with only
+/// main-session steps, is not.
+#[test]
+fn a_plan_with_no_failing_test_first_is_flagged() {
+    use newt_core::StepStatus::{Active, Todo};
+    let mut plan = check_plan(&[(Active, Some("cargo check")), (Todo, Some("cargo test"))]);
+    let flagged = tdd_notice(&plan).expect("no red step");
+    assert!(flagged.contains("tdd-red"), "{flagged}");
+    plan.steps[0].role = Some("tdd-red".into());
+    plan.steps[1].role = Some("tdd-green".into());
+    assert_eq!(tdd_notice(&plan), None);
+    let publication = check_plan(&[(Active, Some("git push")), (Todo, Some("gh pr create"))]);
+    assert_eq!(tdd_notice(&publication), None);
+}

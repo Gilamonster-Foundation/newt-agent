@@ -57,7 +57,7 @@ use newt_policy::preset::CaveatProfile;
 use newt_router::Tier;
 
 mod gates;
-pub use gates::{PostGate, PreGate, RoleGates};
+pub use gates::{is_test_path, PostGate, PreGate, RoleGates, TEST_PATH_MARKS};
 
 /// A parsed role profile: a system-prompt overlay plus the optional toolset /
 /// capability / router policy declared in TOML front-matter.
@@ -432,6 +432,16 @@ impl RoleProfile {
             None => self.gates = bundled,
         }
         self
+    }
+
+    /// Whether the role names `gate` itself. The step-kind gates (#3486)
+    /// change what a passing step is, so a legacy role, which names none,
+    /// runs none of them.
+    #[must_use]
+    pub fn names_gate(&self, gate: PostGate) -> bool {
+        self.gates
+            .as_ref()
+            .is_some_and(|gates| gates.post.contains(&gate))
     }
 
     /// A legacy role has all of its seat's ordinary checks.

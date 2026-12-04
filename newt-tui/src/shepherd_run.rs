@@ -240,12 +240,15 @@ pub(crate) async fn drive(
     // Each named role is read once, now, and that copy is what the members
     // run as. A role that does not load stops the run before any member
     // starts: a step never quietly runs as the default coder instead.
-    let step_roles = match (&deps.role_dir, steps.iter().any(|s| s.role.is_some())) {
-        (_, false) => Ok(std::collections::BTreeMap::new()),
-        (None, true) => Err("this session has no directory of role files".to_string()),
-        (Some(dir), true) => {
-            newt_core::agentic::shepherd::resolve_step_roles(&steps, dir, &deps.roles.coder)
-        }
+    // With no directory of role files only the roles newt ships resolve.
+    let step_roles = if steps.iter().any(|s| s.role.is_some()) {
+        newt_core::agentic::shepherd::resolve_step_roles(
+            &steps,
+            &deps.role_dir.clone().unwrap_or_default(),
+            &deps.roles.coder,
+        )
+    } else {
+        Ok(std::collections::BTreeMap::new())
     };
     let step_roles = match step_roles {
         Ok(roles) => roles,

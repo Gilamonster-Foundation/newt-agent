@@ -567,6 +567,22 @@ impl ShepherdAt {
     }
 }
 
+/// #3486: TDD is the default. A plan with member steps and no failing test
+/// first is flagged to the operator at approval. A flag, not a refusal: a pure
+/// refactor or a docs step needs no failing test.
+fn tdd_notice(plan: &newt_core::PlanSnapshot) -> Option<String> {
+    let (member_steps, _) = newt_core::agentic::shepherd::split_open_steps(plan);
+    (!member_steps.is_empty()
+        && !member_steps
+            .iter()
+            .any(|step| step.role.as_deref() == Some("tdd-red")))
+    .then(|| {
+        "No step writes a failing test first. For a behaviour change, plan a tdd-red step, \
+         then a tdd-green step; a refactor or a docs change needs none."
+            .to_string()
+    })
+}
+
 /// The acceptance notice and the planner's guidance about the same open steps.
 fn plan_check_notices(
     plan: &newt_core::PlanSnapshot,
@@ -10749,6 +10765,8 @@ fn session_body(
                                                     && ledger_plan.is_some(),
                                             )
                                             .0
+                                            .into_iter()
+                                            .chain(tdd_notice(&ledger_now))
                                             {
                                                 print_newt(&line, color, verbose);
                                             }

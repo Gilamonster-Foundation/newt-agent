@@ -30,6 +30,38 @@ pub enum PostGate {
     Acceptance,
     /// Require a verdict line after review, asking once more if it is absent.
     Verdict,
+    /// A red step (#3486): the step's check must FAIL on the change, because
+    /// the change is a test of behaviour that does not exist yet.
+    CheckFails,
+    /// The change touches only test files (#3486).
+    TestFilesOnly,
+    /// The change leaves the files a red step of this run wrote untouched
+    /// (#3486): green makes the test pass, never the test easier.
+    TestsUnchanged,
+}
+
+/// Path marks of a test file, as data (#3486): a path containing any of
+/// these is a test file. Inline test modules in a source file are not
+/// recognized by path; a red step puts its test in a test file.
+pub const TEST_PATH_MARKS: &[&str] = &[
+    "tests/",
+    "_tests/",
+    "_test.rs",
+    "_tests.rs",
+    "/tests.rs",
+    "test_",
+    "_test.go",
+    ".test.",
+    ".spec.",
+    "spec/",
+    "__tests__/",
+];
+
+/// Whether `path` is a test file by [`TEST_PATH_MARKS`].
+#[must_use]
+pub fn is_test_path(path: &str) -> bool {
+    let path = format!("/{path}");
+    TEST_PATH_MARKS.iter().any(|mark| path.contains(mark))
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
