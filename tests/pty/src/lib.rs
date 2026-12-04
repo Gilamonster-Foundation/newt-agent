@@ -84,6 +84,29 @@ pub struct Pty {
     /// A real terminal drains continuously, and so does the cockpit's own
     /// reader. This makes the harness behave like the thing it stands in for.
     drained: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    /// Why the drain thread stopped, once it has (#3483). A waiter that times
+    /// out reports it, so a failure says whether the drain was still reading
+    /// (slow) or had already ended (nothing more could ever arrive).
+    drain_end: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+}
+
+/// One read of the master for the drain thread: `Ok(n)` with `n > 0` bytes,
+/// or `Err` with why the stream ended. A read interrupted by a signal is
+/// retried, not taken for the end of the stream (#3483): the drain is the
+/// only reader, and treating `EINTR` as EOF would stop it for the rest of the
+/// test while the child kept writing.
+fn drain_read(
+    mut read: impl FnMut(&mut [u8]) -> std::io::Result<usize>,
+    buf: &mut [u8],
+) -> Result<usize, String> {
+    loop {
+        match read(buf) {
+            Ok(0) => return Err("EOF".to_string()),
+            Ok(n) => return Ok(n),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error.to_string()),
+        }
+    }
 }
 
 impl Pty {
@@ -186,6 +209,8 @@ impl Pty {
             // through every consumer to buy nothing.
             let drained = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
             let sink = drained.clone();
+            let drain_end = std::sync::Arc::new(std::sync::Mutex::new(None));
+            let ended = drain_end.clone();
             // `done` fires when the reader stops, which happens only at EOF —
             // see `screen_to_eof`. Sent by dropping the sender, so it fires on
             // a panic in the reader too rather than hanging a waiter.
@@ -200,13 +225,33 @@ impl Pty {
                     // outlives it — the harness closes the master only in
                     // `Drop`, after `screen_to_eof` has joined this thread or
                     // the process is tearing down.
-                    let n = libc::read(master, buf.as_mut_ptr().cast::<libc::c_void>(), buf.len());
-                    if n <= 0 {
+                    let read = drain_read(
+                        |buf| {
+                            let n = libc::read(
+                                master,
+                                buf.as_mut_ptr().cast::<libc::c_void>(),
+                                buf.len(),
+                            );
+                            if n < 0 {
+                                Err(std::io::Error::last_os_error())
+                            } else {
+                                Ok(n as usize)
+                            }
+                        },
+                        &mut buf,
+                    );
+                    let n = match read {
+                        Ok(n) => n as isize,
                         // EOF (macOS) or EIO (Linux) once the last slave
                         // descriptor closes, and only then: every byte written
                         // before that close has already been delivered above.
-                        return;
-                    }
+                        Err(why) => {
+                            *ended
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(why);
+                            return;
+                        }
+                    };
                     // Collected BEFORE the queries are answered, so a model sees the
                     // stream up to and including the query it is answering.
                     if matches!(cursor_reply, Some(CursorReply::Model(_))) {
@@ -250,6 +295,7 @@ impl Pty {
                 master,
                 slave,
                 slave_closed: false,
+                drain_end,
                 drained,
                 reader: Some(reader),
                 reader_done,
@@ -296,6 +342,19 @@ impl Pty {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         String::from_utf8_lossy(&std::mem::take(&mut *drained)).into_owned()
+    }
+
+    /// Whether the drain thread is still reading, or why it stopped: for a
+    /// failure message (#3483).
+    pub fn drain_state(&self) -> String {
+        match &*self
+            .drain_end
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            None => "the drain is still reading".to_string(),
+            Some(why) => format!("the drain stopped: {why}"),
+        }
     }
 
     /// Wait until `needle` has been drained, then report whether it arrived.
@@ -779,6 +838,40 @@ mod tests {
 
     /// Grounds the resize fixture's emulator seam: every DSR gets one reply,
     /// including a query split between reads or following a screen() take.
+    /// A hang guard, not a measure of speed (#3483): every wait below returns
+    /// as soon as its evidence arrives, so this bounds only a run that would
+    /// otherwise never end. At 2 seconds a loaded CI runner failed a run that
+    /// was merely slow, and nobody could tell which.
+    const HANG_GUARD: Duration = Duration::from_secs(60);
+
+    /// #3483: the drain ends only at EOF; an interrupted read is retried.
+    #[test]
+    fn an_interrupted_drain_read_is_retried_not_taken_for_eof() {
+        let mut calls = 0;
+        let mut buf = [0u8; 4];
+        let read = drain_read(
+            |buf| {
+                calls += 1;
+                match calls {
+                    1 | 2 => Err(std::io::Error::from(std::io::ErrorKind::Interrupted)),
+                    _ => {
+                        buf[..2].copy_from_slice(b"ok");
+                        Ok(2)
+                    }
+                }
+            },
+            &mut buf,
+        );
+        assert_eq!(read, Ok(2));
+        assert_eq!(calls, 3);
+        assert_eq!(drain_read(|_| Ok(0), &mut buf), Err("EOF".to_string()));
+        assert!(drain_read(
+            |_| Err(std::io::Error::from_raw_os_error(libc::EIO)),
+            &mut buf
+        )
+        .is_err());
+    }
+
     #[test]
     fn cursor_replies_survive_split_drains_and_screen_takes() {
         let pty = Pty::open_with_cursor_reply(1, 1);
@@ -794,7 +887,18 @@ mod tests {
                 unsafe { libc::write(pty.slave, output.as_ptr().cast(), output.len()) },
                 output.len() as isize
             );
-            assert!(pty.wait_for_screen(output, Duration::from_secs(2)));
+            let started = Instant::now();
+            assert!(
+                pty.wait_for_screen(output, HANG_GUARD),
+                "{output:?} not drained after {:?}; {}; drained so far: {:?}",
+                started.elapsed(),
+                pty.drain_state(),
+                String::from_utf8_lossy(
+                    &pty.drained
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                )
+            );
             assert_eq!(pty.screen(), output, "replying must preserve capture");
             let mut received = Vec::new();
             while received.len() < expected.len() {
@@ -803,7 +907,14 @@ mod tests {
                     events: libc::POLLIN,
                     revents: 0,
                 };
-                assert_eq!(unsafe { libc::poll(&mut poll, 1, 2000) }, 1);
+                let guard = i32::try_from(HANG_GUARD.as_millis()).unwrap();
+                assert_eq!(
+                    unsafe { libc::poll(&mut poll, 1, guard) },
+                    1,
+                    "no cursor reply for {output:?} after {:?}; {}; received {received:?}",
+                    HANG_GUARD,
+                    pty.drain_state()
+                );
                 let mut bytes = [0u8; 64];
                 let read = unsafe { libc::read(pty.slave, bytes.as_mut_ptr().cast(), bytes.len()) };
                 assert!(read > 0);
