@@ -291,8 +291,8 @@ fn borrowed_claude_config_cannot_carry_an_oauth_resource_3489() {
 }
 
 /// `oauth_callback_path` opts one server out of newt's per-issuer callback, so
-/// like `oauth_resource` it is the operator's own `mcp.toml` to set: a borrowed
-/// config must not be able to weaken the mix-up defense for a server.
+/// like `oauth_resource` it is the operator's own configuration to set: a
+/// borrowed config must not be able to weaken the mix-up defense for a server.
 #[test]
 fn borrowed_claude_config_cannot_carry_an_oauth_callback_path() {
     let cfg = serde_json::json!({

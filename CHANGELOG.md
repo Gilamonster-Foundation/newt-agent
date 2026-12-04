@@ -298,12 +298,15 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   set `oauth_callback_path` (for example `"/callback"`) to register that path
   instead. It applies to dynamic registration only, and it gives up the
   per-issuer separation that guards against a mix-up (RFC 9700 §4.4) when the
-  server does not return `iss`, so it is read from newt's own `mcp.toml` only:
-  a borrowed Claude or Codex config cannot set it, a catalog entry that does is
-  refused at install, and an import that moves the endpoint refuses to carry it
-  over. A saved client is reused only for the path it was registered with, so
-  adding or removing the setting registers a new one. The login now says which
-  setting to try. Unset keeps the per-issuer default (#TBD).
+  server does not return `iss`, so only newt's own configuration can set it
+  (`mcp.toml`, or the user's `config.toml`): a borrowed Claude or Codex config
+  cannot, a catalog entry that sets it is refused at install, and an import
+  that moves the endpoint refuses to carry it over. A saved client is reused
+  only for the path it was registered with. Adding the setting registers a
+  client for that path; removing it registers a new one again unless the
+  server returns `iss`, in which case the saved client keeps serving. The login
+  says which setting to try, and says so when one is in force. Unset keeps the
+  per-issuer default (#TBD).
 - `newt auth` could never sign in to an MCP server behind a gateway whose
   protected-resource metadata advertises a `resource` other than the URL
   newt dials, and every such server then started as `HTTP 401`. The check that

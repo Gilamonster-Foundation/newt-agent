@@ -975,18 +975,16 @@ async fn discover_oauth_meta_within_budget_for_client(
                     let registration_supported = !portable
                         || (metadata_supports_cimd(&metadata.extra)
                             && valid_client_metadata_document_id(&client.client_id));
-                    let mixup_safe = saved_redirect_is_reusable(
-                        client,
-                        &issuer,
-                        metadata.authorization_response_iss_parameter_supported,
-                        configured.callback_path.as_deref(),
-                    );
                     issuer_compatible
                         && registration_supported
                         && client_auth_is_usable(client)
                         && dcr_registration_is_eligible(client, requested_scope.as_deref()).is_ok()
-                        && mixup_safe
-                        && callback_target(client).is_ok()
+                        && saved_redirect_is_reusable(
+                            client,
+                            &issuer,
+                            metadata.authorization_response_iss_parameter_supported,
+                            configured.callback_path.as_deref(),
+                        )
                 });
                 if allow_re_registration
                     && !stored_reusable
@@ -1155,7 +1153,14 @@ struct CallbackTarget {
     path: String,
 }
 
-fn callback_target(client: &ClientFile) -> anyhow::Result<CallbackTarget> {
+/// The loopback redirect URI a login listens on. Under a pinned callback path
+/// (`oauth_callback_path`) only a redirect on that path qualifies, so a client
+/// that carries several is served on the one registered for the pin and not on
+/// whichever usable one comes first.
+fn callback_target(
+    client: &ClientFile,
+    pinned_path: Option<&str>,
+) -> anyhow::Result<CallbackTarget> {
     if client.redirect_uris.is_empty() {
         anyhow::bail!(
             "no usable local callback redirect URI; the saved client has no registered redirect_uris"
@@ -1168,6 +1173,12 @@ fn callback_target(client: &ClientFile) -> anyhow::Result<CallbackTarget> {
             failures.push(format!("invalid URI `{candidate}`"));
             continue;
         };
+        if pinned_path.is_some_and(|path| url.path() != path) {
+            failures.push(format!(
+                "redirect `{candidate}` is not on the pinned callback path"
+            ));
+            continue;
+        }
         let raw_host = url.host_str().unwrap_or_default();
         let host = raw_host
             .strip_prefix('[')
@@ -1592,7 +1603,9 @@ fn validate_configured_oauth(configured: &ConfiguredOAuth) -> anyhow::Result<()>
     if let Some(path) = &configured.callback_path {
         if !newt_core::mcp::valid_oauth_callback_path(path) {
             anyhow::bail!(
-                "configured OAuth callback path must be an absolute path of letters, digits and `-._~` (for example `/callback`)"
+                "configured OAuth callback path (`oauth_callback_path`) must be an absolute path \
+                 of non-empty segments of letters, digits and `-._~`, none of them `.` or `..`, \
+                 at most 128 bytes (for example `/callback`)"
             );
         }
         if configured.client_id.is_some() {
@@ -1618,20 +1631,28 @@ fn client_has_redirect_path(client: &ClientFile, expected_path: &str) -> bool {
     })
 }
 
-/// Whether a saved client's redirect still suits this login. A pinned path
-/// needs a client registered for exactly that path. Otherwise the client needs
-/// the per-issuer path unless the server returns `iss` (RFC 9207), the only two
-/// things that keep one server's response from being taken for another's.
+/// Whether a saved client's redirect still suits this login: it has a callback
+/// this CLI can serve (on the pinned path when one is pinned), and that callback
+/// keeps one server's response from being taken for another's (RFC 9700 §4.4).
+/// A pin accepts losing the per-issuer path for this server. Otherwise the
+/// client needs the per-issuer path unless the server returns `iss` (RFC 9207).
+/// A portable client's redirects come from its metadata document and are shared
+/// by every issuer, so it always needs `iss`. One predicate for discovery and
+/// registration, so the two cannot disagree about a saved client.
 fn saved_redirect_is_reusable(
     client: &ClientFile,
     issuer: &str,
     iss_supported: bool,
     callback_path: Option<&str>,
 ) -> bool {
-    match callback_path {
-        Some(path) => client_has_redirect_path(client, path),
-        None => iss_supported || client_has_redirect_path(client, &issuer_callback_path(issuer)),
-    }
+    let separated = match (client_is_portable_cimd(client), callback_path) {
+        (true, _) => iss_supported,
+        (false, Some(_)) => true,
+        (false, None) => {
+            iss_supported || client_has_redirect_path(client, &issuer_callback_path(issuer))
+        }
+    };
+    separated && callback_target(client, callback_path).is_ok()
 }
 
 async fn resolve_client_registration(
@@ -1644,13 +1665,15 @@ async fn resolve_client_registration(
 ) -> anyhow::Result<(ClientFile, bool)> {
     match stored {
         Some(client) if client_is_portable_cimd(&client) => {
-            if callback_path.is_none_or(|path| client_has_redirect_path(&client, path))
-                && discovered.authorization_response_iss_parameter_supported
-                && metadata_supports_cimd(&discovered.extra)
+            if saved_redirect_is_reusable(
+                &client,
+                &discovered.issuer,
+                discovered.authorization_response_iss_parameter_supported,
+                callback_path,
+            ) && metadata_supports_cimd(&discovered.extra)
                 && valid_client_metadata_document_id(&client.client_id)
                 && client_auth_is_usable(&client)
                 && dcr_registration_is_eligible(&client, requested_scope).is_ok()
-                && callback_target(&client).is_ok()
             {
                 if let Ok(bound) = bind_client_registration(
                     client,
@@ -1683,16 +1706,13 @@ async fn resolve_client_registration(
                 metadata_supports_cimd(&discovered.extra),
             );
             if let Ok((client, migrated)) = bound {
-                let mixup_safe = saved_redirect_is_reusable(
+                if saved_redirect_is_reusable(
                     &client,
                     &discovered.issuer,
                     discovered.authorization_response_iss_parameter_supported,
                     callback_path,
-                );
-                if mixup_safe
-                    && client_auth_is_usable(&client)
+                ) && client_auth_is_usable(&client)
                     && dcr_registration_is_eligible(&client, requested_scope).is_ok()
-                    && callback_target(&client).is_ok()
                 {
                     return Ok((client, migrated));
                 }
@@ -2139,7 +2159,7 @@ pub(crate) async fn run_oauth_flow_cancellable(
     let token_endpoint = discovered.token_endpoint.clone();
     let issuer = discovered.issuer.clone();
     let meta = discovered.saved_meta();
-    let callback = callback_target(&client)?;
+    let callback = callback_target(&client, configured.callback_path.as_deref())?;
 
     progress.enter(LoginPhase::Callback);
     // Bind the callback listener NOW (before opening the browser) so the port
@@ -2184,8 +2204,8 @@ pub(crate) async fn run_oauth_flow_cancellable(
     println!("Opening your browser to complete the login…\n");
     println!("  {auth_url}\n");
     println!("(If the browser did not open, paste the URL above manually.)");
-    if let Some(hint) = callback_path_hint(server_name, configured, &client) {
-        println!("{hint}");
+    if let Some(note) = callback_path_note(server_name, configured, &client) {
+        println!("{note}");
     }
 
     // Best-effort browser open — failure is not fatal; the user can paste.
@@ -2273,21 +2293,31 @@ pub(crate) async fn run_oauth_flow_cancellable(
     Ok(())
 }
 
-/// A rejected `redirect_uri` is a page in the browser that newt never sees, so
-/// the login says what to try. Only for a dynamically registered client on the
-/// per-issuer path, the one case a pinned path changes.
-fn callback_path_hint(
+/// What a login says about the callback path. A rejected `redirect_uri` is a
+/// page in the browser that newt never sees, so a login with no path pinned
+/// says what to try. A login on a pinned path says so, because the pin gives up
+/// newt's per-issuer callback separation for this server. A static client gets
+/// nothing: a pin does not apply to it.
+fn callback_path_note(
     server_name: &str,
     configured: &ConfiguredOAuth,
     client: &ClientFile,
 ) -> Option<String> {
-    (configured.callback_path.is_none() && !client_is_static(client)).then(|| {
-        format!(
+    match configured.callback_path.as_deref() {
+        Some(path) => Some(format!(
+            "Callback path (oauth_callback_path): `{path}`. Newt's per-issuer callback \
+             separation is off for `{server_name}`; the `state` check and, when the server \
+             returns it, `iss` remain."
+        )),
+        None if client_is_static(client) => None,
+        None => Some(format!(
             "(If the browser reports `redirect_uri not allowed for this client`, this server may \
-             accept only a fixed callback path: set `oauth_callback_path` for `{server_name}` in \
-             mcp.toml, then run `newt auth {server_name}` again.)"
-        )
-    })
+             accept only a fixed callback path. `oauth_callback_path = \"/callback\"` on \
+             `{server_name}`'s entry (in mcp.toml, or in config.toml where the server is \
+             defined) registers that path instead, at the cost of newt's per-issuer callback \
+             separation; then run `newt auth {server_name}` again.)"
+        )),
+    }
 }
 
 fn check_login_cancel(cancel: Option<&std::sync::atomic::AtomicBool>) -> anyhow::Result<()> {

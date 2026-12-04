@@ -465,8 +465,9 @@ pub struct McpServerEntry {
     /// its own per issuer, which is what separates one server's response from
     /// another's when the server does not return `iss` (RFC 9700 §4.4); setting
     /// this gives that separation up for this server. Dynamic registration
-    /// only. Read from newt's own `mcp.toml` only; a borrowed Claude or Codex
-    /// config cannot set it.
+    /// only. Only newt's own configuration can set it, as for `oauth_resource`:
+    /// a borrowed Claude or Codex config cannot, and a project-level entry is
+    /// never admitted for login at all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth_callback_path: Option<String>,
 
@@ -734,9 +735,8 @@ impl ClaudeOAuth {
         entry.oauth_scopes = self.scopes;
         entry.oauth_callback_port = self.callback_port;
         // Borrowed config deserializes straight into the entry, so a flat
-        // `oauth_resource` or `oauth_callback_path` key would otherwise
-        // survive. Each approves something for newt's own `mcp.toml` only
-        // (#3489).
+        // `oauth_resource` (#3489) or `oauth_callback_path` key would otherwise
+        // survive. Each approves something for newt's own configuration only.
         entry.oauth_resource = None;
         entry.oauth_callback_path = None;
     }
