@@ -655,6 +655,11 @@ pub struct Seat<'a> {
     pub caveats: &'a Caveats,
     /// Separate operation approval; never joined into ordinary caveats.
     pub build_grant: Option<&'a MemberBuildGrant>,
+    /// The member repairs its own failing check before it stops (#3409 2a):
+    /// its host turns on the loop's result-aware verification. Only a coder
+    /// that may run its step's approved check, and never a red step, whose
+    /// check is meant to fail.
+    pub repairs_check: bool,
 }
 
 /// The `kind` of the trace line a member process ends with.
@@ -1693,6 +1698,8 @@ impl ShepherdRunner {
         // Read before this round records anything about the step: a step
         // the run never named has no place in a plan to report.
         let context = self.context(step.id);
+        let repairs_check =
+            build_grant.is_some() && !self.coder_for(step.id).names_gate(PostGate::CheckFails);
         // A move the step spells out is made by the harness, once, in place
         // of the first coder. What it leaves is judged like any attempt.
         let mut moved_to = None;
@@ -1732,7 +1739,8 @@ impl ShepherdRunner {
                 None => None,
             };
             let brief = format!(
-                "{context}{}",
+                "{}{context}{}",
+                repair_lead(&commands, repairs_check),
                 coder_brief(step, &commands, carry.as_deref(), moved_to.is_some())
             );
             let (role, (coder, stopped)) = match made {
@@ -1756,6 +1764,7 @@ impl ShepherdRunner {
                             workspace: &workspace,
                             caveats: &coder_caveats,
                             build_grant: build_grant.as_ref(),
+                            repairs_check,
                         },
                         subject,
                     )
@@ -2230,6 +2239,7 @@ impl ShepherdRunner {
                         workspace,
                         caveats: &caveats,
                         build_grant: None,
+                        repairs_check: false,
                     },
                     &subject_of(step.task),
                 )
@@ -2546,6 +2556,20 @@ fn member_run(role: &str, end: &MemberEnd, stopped: bool) -> MemberRun {
         tokens_out: end.tokens_out,
         tool_calls: end.tool_calls,
         write_calls: end.write_calls,
+    }
+}
+
+/// #3409 2a: the first line of a coder's brief when it repairs its own
+/// check. The member's verification reads the first line that names a
+/// command beside "run" as the task's check, so this one comes before the
+/// plan context, which may name other steps' commands.
+fn repair_lead(commands: &[String], repairs_check: bool) -> String {
+    match commands {
+        [command] if repairs_check => format!(
+            "Your step's check: run `{command}` yourself before you stop. If it fails, fix the \
+             cause and run it again: the step is not finished while it fails.\n\n"
+        ),
+        _ => String::new(),
     }
 }
 
