@@ -1444,8 +1444,13 @@ pub fn resolve_step_roles(
             )),
         }
     }
+    // A step that names no role runs as the coder seat, with its gates.
     problems.extend(step_kind_problems(steps, |index| {
-        roles.get(&step_id(index)).map(|role| role.profile.clone())
+        Some(
+            roles
+                .get(&step_id(index))
+                .map_or_else(|| coder.clone(), |role| role.profile.clone()),
+        )
     }));
     if problems.is_empty() {
         Ok(roles)
@@ -2051,6 +2056,15 @@ impl ShepherdRunner {
                 );
             }
         }
+        if red && !files.iter().any(|f| crate::role_profile::is_test_path(f)) {
+            return (
+                change,
+                again(
+                    "a red step adds a failing test in a test file, and this one changed none"
+                        .into(),
+                ),
+            );
+        }
         // A green step makes the red test pass by changing code: it changes
         // no test file. That needs no memory of what red landed, so it holds
         // in a resumed run too.
@@ -2593,6 +2607,38 @@ fn reviewer_brief(
         brief.push_str(&copied::evidence(copies));
     }
     brief
+}
+
+/// The red and green rules of [`resolve_step_roles`] over a whole plan, done
+/// steps included, for a resumed run. Each step's role is read on its own,
+/// and one whose file no longer loads counts as the coder seat: a role the
+/// run has finished with does not stop the steps still to run.
+///
+/// # Errors
+/// The rules a step breaks, one per line.
+pub fn check_step_kinds(
+    steps: &[StepSpec],
+    dir: Option<&std::path::Path>,
+    coder: &RoleProfile,
+) -> Result<(), String> {
+    let problems = step_kind_problems(steps, |index| {
+        // Alone, with a placeholder check, so only the role is read here.
+        let alone = StepSpec {
+            verify: Some(String::new()),
+            ..steps[index].clone()
+        };
+        Some(
+            resolve_step_roles(std::slice::from_ref(&alone), dir, coder)
+                .ok()
+                .and_then(|roles| roles.get(&step_id(0)).map(|role| role.profile.clone()))
+                .unwrap_or_else(|| coder.clone()),
+        )
+    });
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join("\n"))
+    }
 }
 
 /// Whether a role is a red or green step kind (#3486), by its gates.

@@ -1302,12 +1302,16 @@ mod tests {
         )
         .unwrap();
         std::fs::write(step.path().join("tests/a \"b\".bin"), [3u8, 4]).unwrap();
+        // A leading space belongs to the name: ` tests` is not `tests`.
+        std::fs::create_dir_all(step.path().join(" tests")).unwrap();
+        std::fs::write(step.path().join(" tests/code.rs"), "fn f() {}\n").unwrap();
         step.snapshot().unwrap();
         let mut paths = step.changed_paths().unwrap();
         paths.sort();
         assert_eq!(
             paths,
             [
+                " tests/code.rs",
                 "fixtures/feature.rs",
                 "tests/a \"b\".bin",
                 "tests/feature_test.rs"

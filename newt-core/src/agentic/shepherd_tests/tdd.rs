@@ -417,3 +417,56 @@ async fn a_green_step_never_runs_the_repository_default() {
         trial.verdict.reasons
     );
 }
+
+/// Codex review of #3487: a red step that changes only a lockfile adds no
+/// test, whatever its check says.
+#[tokio::test]
+async fn a_red_step_that_changes_only_a_lockfile_is_sent_back() {
+    let roster = roster();
+    let mut host = FakeHost::new(&roster);
+    host.step_coders = vec![Coder::WritesFile("Cargo.lock")];
+    host.exits = vec![101, 101, 101];
+    let (runner, host) = runner(host, &roster);
+    let runner = runner.with_step_roles(std::collections::BTreeMap::from([(
+        "step-1".to_string(),
+        role("tdd-red"),
+    )]));
+    let mut plan = plan_from_steps(
+        None,
+        &[StepSpec {
+            description: "Write a failing test".into(),
+            verify: Some("cargo test feature".into()),
+            role: Some("tdd-red".into()),
+        }],
+    );
+    run_plan(&mut plan, &Caveats::top(), &runner).await;
+    assert!(host.state.lock().unwrap().landed.is_empty());
+    let trial = &runner.trials().0[0].node.payload;
+    assert!(
+        trial.verdict.reasons.contains("changed none"),
+        "{}",
+        trial.verdict.reasons
+    );
+}
+
+/// Codex review of #3487: a resumed run checks the whole plan, and a done
+/// step whose role file is gone does not stop the steps still to run.
+#[test]
+fn a_resumed_plan_is_checked_whole_and_a_gone_role_does_not_stop_it() {
+    let spec = |description: &str, verify: &str, role: &str| StepSpec {
+        description: description.into(),
+        verify: Some(verify.into()),
+        role: Some(role.into()),
+    };
+    let coder = Roles::bundled().coder;
+    let dir = tempfile::tempdir().unwrap();
+    let plan = [
+        spec("Audit", "true", "auditor-gone"),
+        spec("Write the test", "cargo test a", "tdd-red"),
+        spec("Make it pass", "cargo test a", "tdd-green"),
+    ];
+    assert!(check_step_kinds(&plan, Some(dir.path()), &coder).is_ok());
+    let mut replanned = plan.clone();
+    replanned[2].verify = Some("cargo test b".into());
+    assert!(check_step_kinds(&replanned, Some(dir.path()), &coder).is_err());
+}

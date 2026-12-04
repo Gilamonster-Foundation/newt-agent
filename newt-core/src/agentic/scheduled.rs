@@ -714,11 +714,12 @@ pub(crate) fn execute_update_plan(
                     // Handed out again it starts on that commit, where the
                     // work is already present, and every attempt ends with
                     // nothing changed.
-                    let status = match kept {
-                        Some(step) if step.status == StepStatus::Done && step.result.is_some() => {
-                            StepStatus::Done
-                        }
-                        _ => status,
+                    let landed = kept
+                        .filter(|step| step.status == StepStatus::Done && step.result.is_some());
+                    let status = if landed.is_some() {
+                        StepStatus::Done
+                    } else {
+                        status
                     };
                     let role = it
                         .get("role")
@@ -726,6 +727,14 @@ pub(crate) fn execute_update_plan(
                         .map(str::trim)
                         .filter(|v| !v.is_empty())
                         .map(str::to_ascii_lowercase);
+                    // A landed step is a fact: its check and role are what
+                    // it landed under, and a later call cannot rewrite them.
+                    if let Some(step) = landed {
+                        return Some(Step {
+                            status,
+                            ..step.clone()
+                        });
+                    }
                     Some(Step {
                         description: desc.to_string(),
                         status,
@@ -898,6 +907,39 @@ mod tests {
             0,
         );
         assert_eq!(ledger.steps()[0].role.as_deref(), Some("auditor"));
+    }
+
+    /// Codex review of #3487: a step members landed keeps the check and role
+    /// it landed under; a later plan cannot pair a green step with a check
+    /// the red step never ran.
+    #[test]
+    fn a_landed_step_keeps_its_check_and_role() {
+        let ledger = SessionStepLedger::default();
+        execute_update_plan(
+            &serde_json::json!({"plan": [
+                {"step": "Write the test", "verify": "cargo test a", "role": "tdd-red"},
+                {"step": "Make it pass", "verify": "cargo test a", "role": "tdd-green"}
+            ]}),
+            &ledger,
+            false,
+            0,
+        );
+        let mut landed = ledger.snapshot();
+        landed.steps[0].status = StepStatus::Done;
+        landed.steps[0].result = Some("landed on `shepherd/1` @ abc123".to_string());
+        ledger.restore(&landed);
+        execute_update_plan(
+            &serde_json::json!({"plan": [
+                {"step": "Write the test", "verify": "cargo test b", "role": "auditor"},
+                {"step": "Make it pass", "verify": "cargo test b", "role": "tdd-green"}
+            ]}),
+            &ledger,
+            false,
+            0,
+        );
+        let red = &ledger.snapshot().steps[0];
+        assert_eq!(red.verify.as_deref(), Some("cargo test a"));
+        assert_eq!(red.role.as_deref(), Some("tdd-red"));
     }
 
     /// Codex review of #3487: a role the step already has outranks a role
