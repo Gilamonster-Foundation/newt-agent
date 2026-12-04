@@ -725,14 +725,17 @@ pub(crate) fn execute_update_plan(
                         .and_then(|v| v.as_str())
                         .map(str::trim)
                         .filter(|v| !v.is_empty())
-                        .map(str::to_ascii_lowercase)
-                        .or_else(|| role_named_first(desc, &offered));
+                        .map(str::to_ascii_lowercase);
                     Some(Step {
                         description: desc.to_string(),
                         status,
                         verify: verify.or_else(|| kept.and_then(|s| s.verify.clone())),
                         result: kept.and_then(|s| s.result.clone()),
-                        role: role.or_else(|| kept.and_then(|s| s.role.clone())),
+                        // The field, then the role the step already has,
+                        // and only then a role its text names first.
+                        role: role
+                            .or_else(|| kept.and_then(|s| s.role.clone()))
+                            .or_else(|| role_named_first(desc, &offered)),
                     })
                 })
                 .take(MAX_STEPS)
@@ -890,6 +893,27 @@ mod tests {
                 {"step": "Audit the docs", "status": "in_progress"},
                 {"step": "Write the fix"}
             ]}),
+            &ledger,
+            false,
+            0,
+        );
+        assert_eq!(ledger.steps()[0].role.as_deref(), Some("auditor"));
+    }
+
+    /// Codex review of #3487: a role the step already has outranks a role
+    /// its text names, so a status tick never swaps it.
+    #[test]
+    fn a_kept_role_outranks_a_role_named_in_the_text() {
+        let ledger = SessionStepLedger::default();
+        let step = "tdd-green: make it pass";
+        execute_update_plan(
+            &serde_json::json!({"plan": [{"step": step, "role": "auditor"}]}),
+            &ledger,
+            false,
+            0,
+        );
+        execute_update_plan(
+            &serde_json::json!({"plan": [{"step": step, "status": "in_progress"}]}),
             &ledger,
             false,
             0,

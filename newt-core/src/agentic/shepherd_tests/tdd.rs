@@ -158,6 +158,14 @@ fn test_paths_are_recognized_by_data() {
         assert!(crate::role_profile::red_may_change(path), "{path}");
     }
     assert!(!crate::role_profile::red_may_change("src/Cargo.lock.rs"));
+    // Codex review of #3487: whole components, never substrings.
+    for path in [
+        "src/contests/scoring.rs",
+        "src/latest_value.rs",
+        "src/attest.rs",
+    ] {
+        assert!(!crate::role_profile::is_test_path(path), "{path}");
+    }
 }
 
 /// #3486: the shipped red and green roles resolve with no operator file.
@@ -169,10 +177,174 @@ fn bundled_step_roles_resolve_without_an_operator_file() {
             verify: None,
             role: Some("tdd-red".into()),
         }],
-        std::path::Path::new(""),
+        None,
         &Roles::bundled().coder,
     )
     .unwrap();
     assert!(roles["step-1"].profile.names_gate(PostGate::CheckFails));
     assert!(roles["step-1"].profile.names_gate(PostGate::TestFilesOnly));
+}
+
+/// Codex review of #3487: a red step with no check cannot land on the
+/// reviewer's word alone.
+#[tokio::test]
+async fn a_red_step_with_no_check_is_blocked() {
+    let roster = roster();
+    let mut host = FakeHost::new(&roster);
+    host.step_coders = vec![Coder::WritesFile("tests/feature_test.rs")];
+    let (runner, host) = runner(host, &roster);
+    let runner = runner.with_step_roles(std::collections::BTreeMap::from([(
+        "step-1".to_string(),
+        role("tdd-red"),
+    )]));
+    let mut plan = plan_from_steps(
+        None,
+        &[StepSpec {
+            description: "Write a failing test".into(),
+            verify: None,
+            role: Some("tdd-red".into()),
+        }],
+    );
+    let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+    assert!(!run.complete);
+    assert!(host.state.lock().unwrap().landed.is_empty());
+    let trial = &runner.trials().0[0].node.payload;
+    assert!(trial.verdict.reasons.contains("needs a check that fails"));
+}
+
+/// Codex review of #3487: the green step runs the red step's check too,
+/// and renaming the red test away is a change to it.
+#[tokio::test]
+async fn green_runs_the_red_check_and_may_not_rename_the_red_test() {
+    let roster = roster();
+    let mut host = FakeHost::new(&roster);
+    host.step_coders = vec![
+        Coder::WritesFile("tests/feature_test.rs"),
+        Coder::WritesFile("src/feature.rs"),
+    ];
+    host.exits = vec![101, 0, 0];
+    let (runner, _host) = runner(host, &roster);
+    let runner = runner.with_step_roles(std::collections::BTreeMap::from([
+        ("step-1".to_string(), role("tdd-red")),
+        ("step-2".to_string(), role("tdd-green")),
+    ]));
+    let mut plan = plan_from_steps(
+        None,
+        &[
+            StepSpec {
+                description: "Write a failing test".into(),
+                verify: Some("cargo test feature".into()),
+                role: Some("tdd-red".into()),
+            },
+            StepSpec {
+                description: "Make it pass".into(),
+                verify: Some("cargo check".into()),
+                role: Some("tdd-green".into()),
+            },
+        ],
+    );
+    let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+    assert!(run.complete, "{run:?}");
+    let trials = runner.trials().0;
+    let green: Vec<&str> = trials
+        .iter()
+        .find(|t| t.node.payload.step == "step-2")
+        .unwrap()
+        .node
+        .payload
+        .checks
+        .iter()
+        .map(|c| c.command.as_str())
+        .collect();
+    assert_eq!(green, ["cargo check", "cargo test feature"]);
+
+    let renamed = "diff --git a/tests/feature_test.rs b/fixtures/feature.rs\n\
+                   similarity index 100%\n\
+                   rename from tests/feature_test.rs\n\
+                   rename to fixtures/feature.rs\n";
+    let paths = touched_paths(renamed);
+    assert!(paths.contains("tests/feature_test.rs"), "{paths:?}");
+    assert!(paths.contains("fixtures/feature.rs"), "{paths:?}");
+}
+
+/// Codex review of #3487: a role newt ships runs within the coder seat's
+/// authority and tools, and a role that inherits gates gets no step kind.
+#[test]
+fn bundled_roles_narrow_to_the_coder_seat() {
+    let mut coder = Roles::bundled().coder;
+    coder.tools = Some(vec!["read_file".into(), "edit_file".into()]);
+    coder.caveats = RoleProfile::parse(
+        "+++\nrole = \"x\"\n[caveats]\nfs_read = \"all\"\nfs_write = \"all\"\nexec = \"none\"\nnet = \"none\"\n+++\nx",
+    )
+    .unwrap()
+    .caveats;
+    let mut gates = coder.gates.clone().unwrap_or_default();
+    gates.post.insert(PostGate::CheckFails);
+    coder.gates = Some(gates);
+    let roles = resolve_step_roles(
+        &[StepSpec {
+            description: "Make it pass".into(),
+            verify: None,
+            role: Some("tdd-green".into()),
+        }],
+        None,
+        &coder,
+    )
+    .unwrap();
+    let green = &roles["step-1"].profile;
+    assert!(green
+        .tools
+        .as_ref()
+        .unwrap()
+        .iter()
+        .all(|t| t == "read_file" || t == "edit_file"));
+    assert!(!crate::agentic::shepherd::build_grant::role_allows_build(
+        green
+    ));
+    assert!(!green.names_gate(PostGate::CheckFails));
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("plain.md"), "Just a prompt.").unwrap();
+    let roles = resolve_step_roles(
+        &[StepSpec {
+            description: "Do it".into(),
+            verify: None,
+            role: Some("plain".into()),
+        }],
+        Some(dir.path()),
+        &coder,
+    )
+    .unwrap();
+    assert!(!roles["step-1"].profile.names_gate(PostGate::CheckFails));
+}
+
+/// Codex review of #3487: a green step in a run that did not see its red
+/// step land (a resumed run) may change no test file at all.
+#[tokio::test]
+async fn a_resumed_green_step_may_change_no_test_file() {
+    let roster = roster();
+    let mut host = FakeHost::new(&roster);
+    host.step_coders = vec![Coder::WritesFile("tests/feature_test.rs")];
+    host.exits = vec![0, 0, 0];
+    let (runner, host) = runner(host, &roster);
+    let runner = runner.with_step_roles(std::collections::BTreeMap::from([(
+        "step-1".to_string(),
+        role("tdd-green"),
+    )]));
+    let mut plan = plan_from_steps(
+        None,
+        &[StepSpec {
+            description: "Make it pass".into(),
+            verify: Some("cargo test feature".into()),
+            role: Some("tdd-green".into()),
+        }],
+    );
+    run_plan(&mut plan, &Caveats::top(), &runner).await;
+    assert!(host.state.lock().unwrap().landed.is_empty());
+    let trial = &runner.trials().0[0].node.payload;
+    assert!(
+        trial.verdict.reasons.contains("tests/feature_test.rs"),
+        "{}",
+        trial.verdict.reasons
+    );
 }

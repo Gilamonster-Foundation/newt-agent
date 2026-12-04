@@ -1323,6 +1323,9 @@ pub struct ShepherdRunner {
     /// The files red steps of this run landed (#3486), which a green step
     /// must leave as they are.
     red_files: Mutex<std::collections::BTreeSet<String>>,
+    /// The checks of the red steps this run landed. A green step runs them
+    /// too: its own check alone could pass while the red test still fails.
+    red_checks: Mutex<Vec<String>>,
     source: Option<String>,
     base: Option<String>,
 }
@@ -1362,9 +1365,20 @@ pub const BUNDLED_STEP_ROLES: &[(&str, &str)] = &[
 
 pub fn resolve_step_roles(
     steps: &[StepSpec],
-    dir: &std::path::Path,
+    dir: Option<&std::path::Path>,
     coder: &RoleProfile,
 ) -> Result<std::collections::BTreeMap<String, StepRole>, String> {
+    // A role inherits its seat's ordinary gates, never a step-kind gate.
+    let inherited = coder
+        .gates
+        .clone()
+        .map(crate::role_profile::RoleGates::without_step_kinds);
+    // With no directory of role files, only the roles newt ships resolve.
+    // An empty path would read role files from the working directory.
+    let operator_file = |name: &str| {
+        dir.map(|dir| dir.join(format!("{name}.md")))
+            .filter(|p| p.is_file())
+    };
     let mut roles = std::collections::BTreeMap::new();
     let mut problems = Vec::new();
     for (index, step) in steps.iter().enumerate() {
@@ -1374,27 +1388,49 @@ pub fn resolve_step_roles(
         let bundled = BUNDLED_STEP_ROLES
             .iter()
             .find(|(bundled, _)| *bundled == name)
-            .filter(|_| !dir.join(format!("{name}.md")).is_file());
+            .filter(|_| operator_file(name).is_none());
         if let Some((_, text)) = bundled {
             let mut profile = RoleProfile::parse(text).expect("bundled step role parses");
+            // A role newt ships is a kind of coder: it runs with the coder
+            // seat's authority and within its tools, never wider.
             profile.backend.clone_from(&coder.backend);
             profile.model.clone_from(&coder.model);
+            if coder.caveats.is_some() {
+                profile.caveats.clone_from(&coder.caveats);
+            }
+            if let Some(allowed) = &coder.tools {
+                profile.tools = Some(
+                    profile
+                        .tools
+                        .unwrap_or_else(|| allowed.clone())
+                        .into_iter()
+                        .filter(|tool| allowed.contains(tool))
+                        .collect(),
+                );
+            }
             roles.insert(
                 step_id(index),
                 StepRole {
                     name: name.to_string(),
-                    profile: profile.with_seat_gates(coder.gates.clone(), false),
+                    profile: profile.with_seat_gates(inherited.clone(), false),
                     id: RawContentId::from_content(text.as_bytes()),
                 },
             );
             continue;
         }
+        let Some(dir) = dir else {
+            problems.push(format!(
+                "{}: role `{name}`: there is no directory of role files",
+                clip(step.description.lines().next().unwrap_or_default(), 80)
+            ));
+            continue;
+        };
         let text = std::fs::read_to_string(dir.join(format!("{name}.md")));
         match (RoleProfile::load_from_dir(name, dir, &mut |_| {}), text) {
             (Ok(mut profile), Ok(text)) => {
                 profile.backend.clone_from(&coder.backend);
                 profile.model.clone_from(&coder.model);
-                let profile = profile.with_seat_gates(coder.gates.clone(), false);
+                let profile = profile.with_seat_gates(inherited.clone(), false);
                 roles.insert(
                     step_id(index),
                     StepRole {
@@ -1444,6 +1480,7 @@ impl ShepherdRunner {
             approved_checks: std::collections::BTreeMap::new(),
             step_roles: std::collections::BTreeMap::new(),
             red_files: Mutex::default(),
+            red_checks: Mutex::default(),
             source: None,
             base: None,
         }
@@ -1595,6 +1632,19 @@ impl ShepherdRunner {
             })
             .into_iter()
             .collect();
+        let mut commands = commands;
+        if self.coder_for(step.id).names_gate(PostGate::TestsUnchanged) {
+            for check in self
+                .red_checks
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+            {
+                if !commands.contains(check) {
+                    commands.push(check.clone());
+                }
+            }
+        }
         let coder_caveats = seat_caveats(session, self.coder_for(step.id), false);
         let build_grant = MemberBuildGrant::for_seat(
             &workspace,
@@ -1737,7 +1787,16 @@ impl ShepherdRunner {
                             self.red_files
                                 .lock()
                                 .unwrap_or_else(PoisonError::into_inner)
-                                .extend(trial.files.iter().cloned());
+                                .extend(touched_paths(&change.diff));
+                            let mut red_checks = self
+                                .red_checks
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner);
+                            for check in &commands {
+                                if !red_checks.contains(check) {
+                                    red_checks.push(check.clone());
+                                }
+                            }
                         }
                         let landed = Landed { branch, commit };
                         host.remember_landing(&landed, &trial);
@@ -1759,7 +1818,7 @@ impl ShepherdRunner {
             // A command that failed, or a reviewer that said continue, judged
             // this tree. A coder that never finished did not get it judged.
             if kind == VerdictKind::Continue
-                && (trial.members.len() > 1 || trial.checks.iter().any(|check| !check.passed()))
+                && (trial.members.len() > 1 || !trial.checks.is_empty())
             {
                 sent_back.insert(trial.tree.clone(), trial.verdict.reasons.clone());
                 standing = Some(trial.verdict.reasons.clone());
@@ -1974,11 +2033,23 @@ impl ShepherdRunner {
         // The step-kind gates (#3486), named by the step's role.
         let kind = self.coder_for(step.id);
         let red = kind.names_gate(PostGate::CheckFails);
-        let (files, ..) = diff_stat(&change.diff);
+        // Both sides of a rename: moving a test away changes it.
+        let files = touched_paths(&change.diff);
         if red && change.diff.trim().is_empty() {
             return (
                 change,
                 again("a red step adds a failing test, and this one changed nothing".into()),
+            );
+        }
+        if red && on.commands.is_empty() {
+            return (
+                change,
+                verdict(
+                    VerdictKind::Blocked,
+                    "a red step needs a check that fails, and this step has none: give it a \
+                     verify command that runs the test"
+                        .into(),
+                ),
             );
         }
         if kind.names_gate(PostGate::TestFilesOnly) {
@@ -2007,7 +2078,18 @@ impl ShepherdRunner {
                 .red_files
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            let touched: Vec<&String> = files.iter().filter(|f| red_files.contains(*f)).collect();
+            // A run resumed after its red step landed did not see that step's
+            // files: then every test file is the red step's.
+            let touched: Vec<&String> = files
+                .iter()
+                .filter(|f| {
+                    if red_files.is_empty() {
+                        crate::role_profile::is_test_path(f)
+                    } else {
+                        red_files.contains(*f)
+                    }
+                })
+                .collect();
             if !touched.is_empty() {
                 return (
                     change,
@@ -2026,6 +2108,7 @@ impl ShepherdRunner {
         }
         let unchanged = || host.change(workspace).is_ok_and(|now| now == change);
         let (mut failed, mut unjudged) = (None, None);
+        let mut excerpts: Vec<(usize, String)> = Vec::new();
         for command in on.commands {
             let run = self.command(workspace, command).await;
             // A command that gave no exit code (it was refused, its runner
@@ -2055,6 +2138,9 @@ impl ShepherdRunner {
                         .map_or("without a code".to_string(), |c| c.to_string()),
                     check_excerpt(&run.output)
                 ));
+            }
+            if run.exit != Some(0) {
+                excerpts.push((checks.len(), check_excerpt(&run.output)));
             }
             checks.push(Check {
                 // As `DenialRecord` keeps a command: what ran, redacted.
@@ -2100,7 +2186,7 @@ impl ShepherdRunner {
                 Verdict::new(VerdictKind::Complete, "nothing to change; its check passes"),
             );
         }
-        let mut brief = reviewer_brief(step, checks, &change.diff, &copies);
+        let mut brief = reviewer_brief(step, checks, &excerpts, &change.diff, &copies);
         // A change the harness's mover made was copied byte for byte. Live,
         // a reviewer of one invented a defect in it, and a coder then edited
         // a file nobody had retyped.
@@ -2482,6 +2568,7 @@ const MOVED_BY_PROGRAM: &str = "\nThe harness made this move with a program: eac
 fn reviewer_brief(
     step: &Step<'_>,
     checks: &[Check],
+    excerpts: &[(usize, String)],
     diff: &str,
     copies: &[copied::Copied],
 ) -> String {
@@ -2499,7 +2586,7 @@ fn reviewer_brief(
         [] => brief.push_str("Acceptance commands: none were set, so nothing has been run.\n"),
         checks => {
             brief.push_str("Acceptance commands, run by the harness:\n");
-            for check in checks {
+            for (index, check) in checks.iter().enumerate() {
                 brief.push_str(&format!(
                     "- `{}` exited {}\n",
                     check.command,
@@ -2507,12 +2594,18 @@ fn reviewer_brief(
                         .exit
                         .map_or_else(|| "without a code".to_string(), |code| code.to_string())
                 ));
+                // Why it failed: a red check must fail on the new test, not
+                // on a broken build or lockfile.
+                if let Some((_, excerpt)) = excerpts.iter().find(|(at, _)| *at == index) {
+                    brief.push_str(&format!("```\n{}\n```\n", excerpt.trim()));
+                }
             }
             if checks.iter().any(|check| !check.passed()) {
                 brief.push_str(
                     "This is a red step: its check is meant to fail, because the test it adds \
                      describes behaviour that a later step adds. Judge whether the test asserts \
-                     that behaviour.\n",
+                     that behaviour, and whether the output shows it failing for that reason \
+                     and not because the build or a lockfile is broken.\n",
                 );
             }
         }
@@ -2531,6 +2624,27 @@ fn reviewer_brief(
         brief.push_str(&copied::evidence(copies));
     }
     brief
+}
+
+/// Every path a unified diff touches, both sides of a rename or copy
+/// included, and a deleted file's old path.
+#[must_use]
+pub fn touched_paths(diff: &str) -> std::collections::BTreeSet<String> {
+    const SIDES: &[&str] = &[
+        "--- a/",
+        "+++ b/",
+        "rename from ",
+        "rename to ",
+        "copy from ",
+        "copy to ",
+    ];
+    let mut paths: std::collections::BTreeSet<String> = diff_stat(diff).0.into_iter().collect();
+    for line in diff.lines() {
+        if let Some(path) = SIDES.iter().find_map(|side| line.strip_prefix(side)) {
+            paths.insert(path.trim_end().to_string());
+        }
+    }
+    paths
 }
 
 /// Files touched and lines added and removed, read from a unified diff.

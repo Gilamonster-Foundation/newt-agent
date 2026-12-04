@@ -244,7 +244,7 @@ pub(crate) async fn drive(
     let step_roles = if steps.iter().any(|s| s.role.is_some()) {
         newt_core::agentic::shepherd::resolve_step_roles(
             &steps,
-            &deps.role_dir.clone().unwrap_or_default(),
+            deps.role_dir.as_deref(),
             &deps.roles.coder,
         )
     } else {
