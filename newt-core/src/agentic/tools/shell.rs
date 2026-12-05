@@ -2643,6 +2643,11 @@ fn host_shell_command_at(
 ) -> std::io::Result<tokio::process::Command> {
     use std::ffi::OsStr;
     use std::process::Stdio;
+    // #3493: a test build never hands the host shell a forge call.
+    #[cfg(test)]
+    if let Some(reason) = super::forge_guard::refusal(cmd, cwd) {
+        return Err(std::io::Error::other(reason));
+    }
     let runner = crate::ambient_brush::runner_path(executable);
     let (program, flag): (&OsStr, &str) = match route {
         ShellRoute::Cmd => (OsStr::new("cmd"), "/C"),
