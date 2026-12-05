@@ -472,15 +472,17 @@ mod tests {
         );
     }
 
-    /// #3489: `oauth_resource` is honoured only from newt's own configuration. A
-    /// project entry is `Untrusted`, and `login_one` refuses it at `admit`,
-    /// before the login starts. This test has no async runtime, so a call that
-    /// got past the gate would panic instead of returning this error.
+    /// #3489: `oauth_resource` and `oauth_callback_path` are honoured only from
+    /// newt's own configuration. A project entry is `Untrusted`, and `login_one`
+    /// refuses it at `admit`, before the login starts. This test has no async
+    /// runtime, so a call that got past the gate would panic instead of
+    /// returning this error.
     #[test]
-    fn login_one_refuses_a_project_entry_that_names_an_oauth_resource_3489() {
+    fn login_one_refuses_a_project_entry_that_names_an_oauth_approval_3489() {
         let mut entry = http("project");
         entry.trust = newt_core::mcp::McpTrust::Untrusted;
         entry.oauth_resource = Some("https://resource.example.test/mcp".into());
+        entry.oauth_callback_path = Some("/callback".into());
         let policy =
             oauth_policy_from_config(&newt_core::Config::default(), std::path::Path::new("."));
         let error = login_one(&entry, &policy).unwrap_err().to_string();

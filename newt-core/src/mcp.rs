@@ -467,8 +467,9 @@ pub struct McpServerEntry {
     /// support (RFC 9207), and setting this gives that separation up for such a
     /// server. Dynamic registration only: a static `oauth_client_id` uses its
     /// callback port and `/callback`. Only newt's own configuration can set it,
-    /// as for `oauth_resource`: a borrowed Claude or Codex config cannot, and a
-    /// project-level entry is never admitted for login at all.
+    /// as for `oauth_resource`: a borrowed Claude or Codex config cannot, and an
+    /// entry from a project file (an ambient `./newt.toml` or a project
+    /// `.newt/config.toml`) is never admitted for login at all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth_callback_path: Option<String>,
 

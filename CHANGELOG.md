@@ -301,13 +301,14 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   server does not advertise `iss` support (RFC 9207), so only newt's own
   configuration can set it (`mcp.toml`, or the user's `config.toml`): a
   borrowed Claude or Codex config cannot, a catalog entry that sets it is
-  refused at install, and an import that moves the endpoint refuses to carry
-  it over, or to add a static client ID to an entry that pins it. A saved
-  client is reused only for the path it was registered with. Adding the
-  setting registers a client for that path; removing it registers a new one
-  again unless the server advertises `iss` support, in which case the saved
-  client keeps serving. The login says which setting to try, and says so when
-  one is in force. Unset keeps the per-issuer default (#TBD).
+  refused at install, an import that would move the endpoint of an entry that
+  sets it is refused instead of sending it to the new endpoint, and an import
+  that supplies a static client ID is refused for an entry that pins it. A
+  saved client is reused only while its redirect still suits the setting:
+  adding it registers a client for that path, and removing it registers a new
+  one again unless the server advertises `iss` support, in which case the
+  saved client keeps serving. The login says which setting to try, and says so
+  when one is in force. Unset keeps the per-issuer default (#TBD).
 - `newt auth` could never sign in to an MCP server behind a gateway whose
   protected-resource metadata advertises a `resource` other than the URL
   newt dials, and every such server then started as `HTTP 401`. The check that

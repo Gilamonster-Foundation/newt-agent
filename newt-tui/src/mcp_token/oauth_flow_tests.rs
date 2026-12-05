@@ -2935,7 +2935,8 @@ async fn select_client(
 /// authorize endpoint cannot be logged in to with newt's per-issuer callback
 /// path, and `oauth_callback_path` is how an operator says so. It registers the
 /// pinned path, the saved client is reused only while the pin is unchanged, and
-/// removing the pin restores the per-issuer default.
+/// on a server that does not advertise `iss` support, removing the pin restores
+/// the per-issuer default.
 #[tokio::test]
 async fn a_pinned_callback_path_is_registered_reused_and_dropped_with_the_pin() {
     let authorization_server = MockServer::start().await;
@@ -2995,9 +2996,10 @@ fn discovered_for_reuse(issuer: &str, iss_supported: bool) -> DiscoveredOAuthMet
 }
 
 /// With no registration endpoint to fall back on, a saved client that is not
-/// reused is an error, so reuse is observable as `Ok`.
+/// reused is an error, so reuse is observable as `Ok`. The saved client serves
+/// only while its redirect still suits both the pin and the server.
 #[tokio::test]
-async fn a_saved_client_is_reused_only_for_the_callback_path_it_was_registered_with() {
+async fn a_saved_client_is_reused_only_while_its_redirect_still_suits_the_pin_and_the_server() {
     let issuer = "https://auth.example.test";
     let per_issuer = registration_redirect_uris(issuer, None);
     let fixed = vec!["http://127.0.0.1:0/callback".to_string()];

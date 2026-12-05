@@ -882,8 +882,8 @@ async fn discover_oauth_meta_within_budget(
 }
 
 /// Unpinned discovery for a saved client; the flow itself goes through
-/// `select_oauth_client`, which supplies the operator's pinned scopes and
-/// approved resource.
+/// `select_oauth_client`, which supplies the operator's pinned scopes,
+/// approved resource and callback path.
 #[cfg(test)]
 async fn discover_oauth_meta_for_client_with_policy(
     server_url: &str,

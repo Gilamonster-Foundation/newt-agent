@@ -328,9 +328,10 @@ bearerTokenEnvVar = "TOKEN"
     // misspelled/widening entries are still dropped.
     assert_eq!(names, ["good", "oauth"]);
 }
-/// A Codex config is borrowed, so it cannot carry an OAuth approval (#3489).
-/// The importer does not know the key, so it rejects the whole entry as an
-/// unknown field instead of importing it without the approval.
+/// A Codex config is borrowed, so it cannot carry an OAuth approval
+/// (`oauth_resource`, #3489) or a callback path pin (`oauth_callback_path`).
+/// The importer knows neither key, so it rejects the whole entry as an unknown
+/// field instead of importing it without the setting.
 #[test]
 fn codex_import_rejects_an_entry_that_carries_an_oauth_approval() {
     // Control: the entry without an approval imports.
@@ -351,6 +352,7 @@ fn codex_import_rejects_an_entry_that_carries_an_oauth_approval() {
         );
     };
     rejected_with("oauth_resource", "https://resource.example.test");
+    rejected_with("oauth_callback_path", "/callback");
 }
 #[test]
 fn codex_parser_drops_only_the_malformed_entry() {
