@@ -18,6 +18,7 @@ fn exact_http_hosts_are_normalized_and_deduplicated() {
             oauth_scopes: None,
             oauth_resource: None,
             oauth_callback_port: None,
+            oauth_callback_path: None,
             trust: McpTrust::Trusted,
             origin: None,
         },
@@ -41,6 +42,7 @@ fn exact_http_hosts_are_normalized_and_deduplicated() {
             oauth_scopes: None,
             oauth_resource: None,
             oauth_callback_port: None,
+            oauth_callback_path: None,
             trust: McpTrust::Trusted,
             origin: None,
         },
@@ -70,6 +72,7 @@ fn http_url_is_canonicalized_once_for_persistence_and_grants() {
         oauth_scopes: None,
         oauth_resource: None,
         oauth_callback_port: None,
+        oauth_callback_path: None,
         trust: McpTrust::Trusted,
         origin: None,
     };
@@ -105,6 +108,7 @@ fn import_url_validation_is_independent_of_network_grants_and_rejects_fragments(
             oauth_scopes: None,
             oauth_resource: None,
             oauth_callback_port: None,
+            oauth_callback_path: None,
             trust: McpTrust::Untrusted,
             origin: None,
         };

@@ -22,42 +22,62 @@ fn installable_server_names_the_entry_and_the_catalog_it_came_from() {
     assert_eq!(server.command.as_deref(), Some("ok-mcp"));
 }
 
-/// #3489: a catalog is shareable data and a project drop-in is repo-supplied,
-/// so it cannot approve the OAuth resource a login asks for; only the
-/// operator's own configuration can.
+/// A catalog is shareable data and a project drop-in is repo-supplied, so it
+/// cannot approve the OAuth resource a login asks for (`oauth_resource`, #3489)
+/// or drop a server's per-issuer callback separation (`oauth_callback_path`);
+/// only the operator's own configuration can. The refusal names only the
+/// setting that was set, never its value, and a remedy the operator can follow.
 #[test]
-fn installable_server_refuses_a_catalog_oauth_resource_3489() {
-    let entry = &parse_catalog(
-        "[[servers]]\nname = \"gw\"\ntype = \"http\"\nurl = \"https://gateway.example.test/mcp\"\n\
-         oauth_resource = \"https://resource.example.test/mcp\"\n",
-    )
-    .unwrap()[0];
+fn installable_server_refuses_a_catalog_oauth_approval() {
     let origin = CatalogOrigin::DropIn(PathBuf::from("/proj/.newt/mcp-catalog.toml"));
-    let message = installable_server(entry, &origin).unwrap_err().to_string();
-    assert!(message.contains("`gw`"), "{message}");
-    assert!(message.contains("mcp-catalog.toml"), "{message}");
-    assert!(message.contains("oauth_resource"), "{message}");
-    // The remedy is something the operator can do: a refused entry cannot be
-    // installed "without" the setting, so it names the files that approve it.
-    // `newt mcp add` is not one of them, since by default it writes the ambient
-    // project `newt.toml` first, and the refusal says such a file does not
-    // approve.
-    assert!(message.contains("mcp.toml or config.toml"), "{message}");
-    assert!(
-        message
-            .contains("newt.toml that newt picks up from the working directory is a project file"),
-        "{message}"
-    );
-    assert!(message.contains("does not approve it"), "{message}");
-    assert!(!message.contains("newt mcp add"), "{message}");
-    assert!(!message.contains("install it without"), "{message}");
-    assert!(!message.contains("resource.example"), "{message}");
-    // The same entry without the setting installs.
-    let plain = &parse_catalog(
-        "[[servers]]\nname = \"gw\"\ntype = \"http\"\nurl = \"https://gateway.example.test/mcp\"\n",
-    )
-    .unwrap()[0];
-    assert!(installable_server(plain, &origin).is_ok());
+    let entry = |setting: &str| {
+        parse_catalog(&format!(
+            "[[servers]]\nname = \"gw\"\ntype = \"http\"\n\
+             url = \"https://gateway.example.test/mcp\"\n{setting}\n"
+        ))
+        .unwrap()
+        .remove(0)
+    };
+    for (key, setting, value, other) in [
+        (
+            "oauth_resource",
+            "oauth_resource = \"https://resource.example.test/mcp\"",
+            "resource.example",
+            "oauth_callback_path",
+        ),
+        (
+            "oauth_callback_path",
+            "oauth_callback_path = \"/callback\"",
+            "/callback",
+            "oauth_resource",
+        ),
+    ] {
+        let message = installable_server(&entry(setting), &origin)
+            .unwrap_err()
+            .to_string();
+        assert!(message.contains("`gw`"), "{message}");
+        assert!(message.contains("mcp-catalog.toml"), "{message}");
+        assert!(message.contains(&format!("`{key}`")), "{message}");
+        assert!(!message.contains(other), "{message}");
+        assert!(!message.contains(value), "{message}");
+        // The remedy is something the operator can do: a refused entry cannot
+        // be installed "without" the setting, so it names the files that
+        // approve it. `newt mcp add` is not one of them, since by default it
+        // writes the ambient project `newt.toml` first, and the refusal says
+        // such a file does not approve.
+        assert!(message.contains("mcp.toml or config.toml"), "{message}");
+        assert!(
+            message.contains(
+                "newt.toml that newt picks up from the working directory is a project file"
+            ),
+            "{message}"
+        );
+        assert!(message.contains("does not approve it"), "{message}");
+        assert!(!message.contains("newt mcp add"), "{message}");
+        assert!(!message.contains("install it without"), "{message}");
+    }
+    // The same entry without either setting installs.
+    assert!(installable_server(&entry(""), &origin).is_ok());
 }
 
 #[test]

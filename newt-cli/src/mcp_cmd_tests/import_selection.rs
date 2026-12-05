@@ -41,6 +41,7 @@ fn import_sanitizer_preserves_only_safe_secret_references() {
         oauth_scopes: None,
         oauth_resource: None,
         oauth_callback_port: None,
+        oauth_callback_path: None,
         trust: McpTrust::Untrusted,
         origin: None,
     };
@@ -74,6 +75,7 @@ fn import_validator_rejects_literal_url_and_arg_credentials_without_echoing_them
             oauth_scopes: None,
             oauth_resource: None,
             oauth_callback_port: None,
+            oauth_callback_path: None,
             trust: McpTrust::Untrusted,
             origin: None,
         },
@@ -109,6 +111,7 @@ fn import_validator_rejects_literal_url_and_arg_credentials_without_echoing_them
             oauth_scopes: None,
             oauth_resource: None,
             oauth_callback_port: None,
+            oauth_callback_path: None,
             trust: McpTrust::Untrusted,
             origin: None,
         },

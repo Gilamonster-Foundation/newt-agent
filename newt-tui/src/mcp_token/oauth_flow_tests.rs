@@ -568,17 +568,17 @@ fn redirect_policy_rejects_remote_plaintext_and_selects_loopback() {
         issuer: Some("https://auth.example".into()),
         extra: BTreeMap::new(),
     };
-    assert!(callback_target(&unsafe_client).is_err());
+    assert!(callback_target(&unsafe_client, None).is_err());
     let missing_redirects = ClientFile {
         redirect_uris: Vec::new(),
         ..unsafe_client.clone()
     };
-    assert!(callback_target(&missing_redirects).is_err());
+    assert!(callback_target(&missing_redirects, None).is_err());
     let omitted_port = ClientFile {
         redirect_uris: vec!["http://127.0.0.1/callback".into()],
         ..unsafe_client.clone()
     };
-    assert!(callback_target(&omitted_port).is_err());
+    assert!(callback_target(&omitted_port, None).is_err());
 
     let client = ClientFile {
         client_id: "client".into(),
@@ -589,9 +589,39 @@ fn redirect_policy_rejects_remote_plaintext_and_selects_loopback() {
         issuer: Some("https://auth.example".into()),
         extra: BTreeMap::new(),
     };
-    let target = callback_target(&client).unwrap();
+    let target = callback_target(&client, None).unwrap();
     assert!(target.bind_addr.ip().is_loopback());
     assert_eq!(target.path, "/oauth/callback");
+}
+
+/// A client may carry several redirects. Under a pin the one registered for the
+/// pinned path is served, not whichever usable one comes first.
+#[test]
+fn callback_target_serves_the_redirect_on_the_pinned_path() {
+    let per_issuer = "http://127.0.0.1:0/callback/newt-0123456789abcdef0123456789abcdef";
+    let client = ClientFile {
+        client_id: "client".into(),
+        redirect_uris: vec![per_issuer.into(), "http://127.0.0.1:0/callback".into()],
+        issuer: Some("https://auth.example".into()),
+        extra: BTreeMap::new(),
+    };
+    assert_eq!(
+        callback_target(&client, None).unwrap().redirect_uri,
+        per_issuer,
+        "unpinned, the first usable redirect"
+    );
+    let pinned = callback_target(&client, Some("/callback")).unwrap();
+    assert_eq!(pinned.redirect_uri, "http://127.0.0.1:0/callback");
+    assert_eq!(pinned.path, "/callback");
+    let Err(refused) = callback_target(&client, Some("/other")) else {
+        panic!("a pin that no redirect is on must be refused");
+    };
+    assert!(
+        refused
+            .to_string()
+            .contains("not on the pinned callback path"),
+        "{refused}"
+    );
 }
 
 #[test]
@@ -1381,9 +1411,16 @@ async fn unsupported_cimd_client_selects_dcr_replacement() {
     .unwrap();
     assert!(discovered.registration_endpoint.is_some());
     assert!(
-        resolve_client_registration(Some(client), &discovered, None, true, &test_oauth_policy(),)
-            .await
-            .is_err(),
+        resolve_client_registration(
+            Some(client),
+            &discovered,
+            None,
+            None,
+            true,
+            &test_oauth_policy(),
+        )
+        .await
+        .is_err(),
         "the unmounted DCR endpoint proves unsupported CIMD was not reused"
     );
     authorization_server.verify().await;
@@ -1616,7 +1653,7 @@ fn confidential_cimd_registration_is_never_portable() {
     extra.insert("client_secret".into(), serde_json::json!("old-secret"));
     let client = ClientFile {
         client_id: "https://client.example/client.json".into(),
-        redirect_uris: issuer_redirect_uris("https://old-auth.example"),
+        redirect_uris: registration_redirect_uris("https://old-auth.example", None),
         issuer: Some("https://old-auth.example".into()),
         extra,
     };
@@ -1641,13 +1678,14 @@ async fn mixup_defense_uses_distinct_redirect_or_requires_issuer_response() {
     };
     let as_local = ClientFile {
         client_id: "local-client".into(),
-        redirect_uris: issuer_redirect_uris(issuer),
+        redirect_uris: registration_redirect_uris(issuer, None),
         issuer: Some(issuer.into()),
         extra: BTreeMap::new(),
     };
     assert!(resolve_client_registration(
         Some(as_local),
         &discovered,
+        None,
         None,
         false,
         &test_oauth_policy(),
@@ -1671,6 +1709,7 @@ async fn mixup_defense_uses_distinct_redirect_or_requires_issuer_response() {
         Some(portable),
         &discovered,
         None,
+        None,
         false,
         &test_oauth_policy(),
     )
@@ -1684,7 +1723,7 @@ async fn mixup_defense_uses_distinct_redirect_or_requires_issuer_response() {
 async fn legacy_client_is_safely_re_registered_with_refresh_and_scope_contract() {
     let server = MockServer::start().await;
     let issuer = server.uri();
-    let redirects = issuer_redirect_uris(&issuer);
+    let redirects = registration_redirect_uris(&issuer, None);
     Mock::given(method("POST"))
         .and(path("/register"))
         .and(body_json(serde_json::json!({
@@ -1697,7 +1736,7 @@ async fn legacy_client_is_safely_re_registered_with_refresh_and_scope_contract()
         })))
         .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
             "client_id": "new-public-client",
-            "redirect_uris": issuer_redirect_uris(&issuer),
+            "redirect_uris": registration_redirect_uris(&issuer, None),
             "token_endpoint_auth_method": "none",
             "grant_types": ["authorization_code", "refresh_token"],
             "response_types": ["code"],
@@ -1727,6 +1766,7 @@ async fn legacy_client_is_safely_re_registered_with_refresh_and_scope_contract()
         Some(legacy),
         &discovered,
         discovered.scope.as_deref(),
+        None,
         true,
         &test_oauth_policy(),
     )
@@ -1734,7 +1774,10 @@ async fn legacy_client_is_safely_re_registered_with_refresh_and_scope_contract()
     .unwrap();
     assert!(migrated);
     assert_eq!(registered.client_id, "new-public-client");
-    assert!(client_has_issuer_distinct_redirect(&registered, &issuer));
+    assert!(client_has_redirect_path(
+        &registered,
+        &issuer_callback_path(&issuer)
+    ));
     server.verify().await;
 }
 
@@ -1742,7 +1785,7 @@ async fn legacy_client_is_safely_re_registered_with_refresh_and_scope_contract()
 async fn issuer_bound_localhost_redirect_is_re_registered_before_use() {
     let server = MockServer::start().await;
     let issuer = server.uri();
-    let redirects = issuer_redirect_uris(&issuer);
+    let redirects = registration_redirect_uris(&issuer, None);
     Mock::given(method("POST"))
         .and(path("/register"))
         .and(body_json(serde_json::json!({
@@ -1754,7 +1797,7 @@ async fn issuer_bound_localhost_redirect_is_re_registered_before_use() {
         })))
         .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
             "client_id": "replacement-public-client",
-            "redirect_uris": issuer_redirect_uris(&issuer),
+            "redirect_uris": registration_redirect_uris(&issuer, None),
             "token_endpoint_auth_method": "none",
             "grant_types": ["authorization_code", "refresh_token"],
             "response_types": ["code"]
@@ -1781,14 +1824,20 @@ async fn issuer_bound_localhost_redirect_is_re_registered_before_use() {
         extra: BTreeMap::new(),
     };
 
-    let (registered, migrated) =
-        resolve_client_registration(Some(stored), &discovered, None, true, &test_oauth_policy())
-            .await
-            .unwrap();
+    let (registered, migrated) = resolve_client_registration(
+        Some(stored),
+        &discovered,
+        None,
+        None,
+        true,
+        &test_oauth_policy(),
+    )
+    .await
+    .unwrap();
 
     assert!(migrated);
     assert_eq!(registered.client_id, "replacement-public-client");
-    assert!(callback_target(&registered).is_ok());
+    assert!(callback_target(&registered, None).is_ok());
     server.verify().await;
 }
 
@@ -1800,7 +1849,7 @@ async fn issuer_mismatched_saved_client_is_re_registered_when_dcr_is_available()
         .and(path("/register"))
         .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
             "client_id": "issuer-safe-replacement",
-            "redirect_uris": issuer_redirect_uris(&issuer),
+            "redirect_uris": registration_redirect_uris(&issuer, None),
             "token_endpoint_auth_method": "none",
             "grant_types": ["authorization_code", "refresh_token"],
             "response_types": ["code"]
@@ -1827,10 +1876,16 @@ async fn issuer_mismatched_saved_client_is_re_registered_when_dcr_is_available()
         extra: BTreeMap::new(),
     };
 
-    let (registered, migrated) =
-        resolve_client_registration(Some(stored), &discovered, None, true, &test_oauth_policy())
-            .await
-            .unwrap();
+    let (registered, migrated) = resolve_client_registration(
+        Some(stored),
+        &discovered,
+        None,
+        None,
+        true,
+        &test_oauth_policy(),
+    )
+    .await
+    .unwrap();
 
     assert!(migrated);
     assert_eq!(registered.client_id, "issuer-safe-replacement");
@@ -1846,14 +1901,14 @@ async fn dcr_rejects_rfc7591_confidential_default() {
         .and(path("/register"))
         .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
             "client_id": "ambiguous-client",
-            "redirect_uris": issuer_redirect_uris(&issuer),
+            "redirect_uris": registration_redirect_uris(&issuer, None),
             "grant_types": ["authorization_code", "refresh_token"]
         })))
         .mount(&server)
         .await;
     let error = register_public_client(
         &format!("{issuer}/register"),
-        issuer_redirect_uris(&issuer),
+        registration_redirect_uris(&issuer, None),
         &issuer,
         None,
         true,
@@ -1880,7 +1935,7 @@ async fn dcr_rejects_a_response_that_omits_redirect_uris() {
         .await;
     let error = register_public_client(
         &format!("{issuer}/register"),
-        issuer_redirect_uris(&issuer),
+        registration_redirect_uris(&issuer, None),
         &issuer,
         None,
         true,
@@ -2070,7 +2125,7 @@ fn static_config(scopes: Option<&str>, callback_port: Option<u16>) -> Configured
         client_id: Some("public-client-abc123".into()),
         scopes: scopes.map(str::to_string),
         callback_port,
-        resource: None,
+        ..ConfiguredOAuth::default()
     }
 }
 
@@ -2101,7 +2156,7 @@ async fn fresh_static_client_without_dcr_reaches_authorization_url() {
     .unwrap();
     assert!(discovered.registration_endpoint.is_none());
     assert!(discovered.authorization_endpoint.ends_with("/authorize"));
-    let callback = callback_target(&client).unwrap();
+    let callback = callback_target(&client, None).unwrap();
     // The loopback fixture is plain HTTP; the URL builder (rightly) demands
     // HTTPS, so build against an HTTPS endpoint of the same shape.
     let url = build_authorization_url(
@@ -2155,7 +2210,7 @@ async fn static_client_uses_registered_localhost_callback() {
     )
     .await
     .unwrap();
-    let callback = callback_target(&client).unwrap();
+    let callback = callback_target(&client, None).unwrap();
     assert_eq!(callback.redirect_uri, "http://localhost:8080/callback");
     assert_eq!(callback.path, "/callback");
     assert_eq!(
@@ -2539,7 +2594,7 @@ async fn select_oauth_client_carries_the_approved_resource_to_discovery_3489() {
         .and(path("/register"))
         .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
             "client_id": "registered-public-client",
-            "redirect_uris": issuer_redirect_uris(&issuer),
+            "redirect_uris": registration_redirect_uris(&issuer, None),
             "token_endpoint_auth_method": "none",
             "grant_types": ["authorization_code", "refresh_token"],
             "response_types": ["code"]
@@ -2551,28 +2606,6 @@ async fn select_oauth_client_carries_the_approved_resource_to_discovery_3489() {
         .unwrap();
     assert_eq!(discovered.requested_resource(), topology.advertised);
     assert_eq!(client.client_id, "registered-public-client");
-}
-
-/// `from_entry` is the road from an operator's `mcp.toml` entry to the login, so
-/// the approved resource must survive it.
-#[test]
-fn from_entry_carries_the_approved_resource_3489() {
-    let entry = newt_core::mcp::parse_newt_mcp_toml(
-        r#"
-[[mcp_servers]]
-name = "gw"
-type = "http"
-url = "https://gateway.example.test/mcp"
-oauth_resource = "https://resource.example.test/mcp"
-"#,
-    )
-    .remove(0);
-    let configured = ConfiguredOAuth::from_entry(&entry);
-    assert_eq!(
-        configured.resource.as_deref(),
-        Some("https://resource.example.test/mcp")
-    );
-    assert!(validate_configured_oauth(&configured).is_ok());
 }
 
 /// The advertised `resource` and the metadata URL come from the server. Hostile
@@ -2809,6 +2842,11 @@ fn configured_resource_must_be_an_https_identifier_without_credentials_or_fragme
         "https://resource.example:99999/mcp",
         "https://:443/mcp",
         "resource.example/mcp",
+        // Nothing is normalized: the scheme must be written in lower case.
+        "HTTPS://resource.example/mcp",
+        // Visible ASCII only: the URL parser would percent-encode this byte, so
+        // the URL check alone would let it through.
+        "https://resource.example/caf\u{e9}",
         // Visible ASCII that RFC 3986 allows nowhere in a URI: in the
         // `oauth_resource = "..."` line an error prints, each would break the
         // TOML or change the value it names.
@@ -2845,6 +2883,496 @@ fn configured_resource_must_be_an_https_identifier_without_credentials_or_fragme
     ] {
         assert!(error.contains(part), "{part} missing from {error}");
     }
+}
+
+/// An authorization server that registers any public client it is asked for,
+/// echoing the requested `redirect_uris`, as one that checks them only at the
+/// authorize endpoint does.
+async fn registering_issuer(server: &MockServer) {
+    let issuer = server.uri();
+    Mock::given(method("GET"))
+        .and(path(RFC8414))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "issuer": issuer,
+            "authorization_endpoint": format!("{issuer}/authorize"),
+            "token_endpoint": format!("{issuer}/token"),
+            "registration_endpoint": format!("{issuer}/register"),
+            "code_challenge_methods_supported": ["S256"]
+        })))
+        .mount(server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/register"))
+        .respond_with(|request: &wiremock::Request| {
+            let requested: serde_json::Value = request.body_json().unwrap();
+            ResponseTemplate::new(201).set_body_json(serde_json::json!({
+                "client_id": "registered-public-client",
+                "redirect_uris": requested["redirect_uris"],
+                "token_endpoint_auth_method": "none",
+                "grant_types": ["authorization_code", "refresh_token"],
+                "response_types": ["code"]
+            }))
+        })
+        .mount(server)
+        .await;
+}
+
+async fn select_client(
+    resource: &str,
+    stored: Option<ClientFile>,
+    configured: &ConfiguredOAuth,
+) -> ClientFile {
+    select_oauth_client(
+        resource,
+        true,
+        stored,
+        None,
+        None,
+        configured,
+        &test_oauth_policy(),
+    )
+    .await
+    .map(|(_, client, _)| client)
+    .unwrap()
+}
+
+/// A server that checks `redirect_uri` against a fixed-path allow-list at the
+/// authorize endpoint cannot be logged in to with newt's per-issuer callback
+/// path, and `oauth_callback_path` is how an operator says so. It registers the
+/// pinned path, the saved client is reused only while the pin is unchanged, and
+/// on a server that does not advertise `iss` support, removing the pin restores
+/// the per-issuer default.
+#[tokio::test]
+async fn a_pinned_callback_path_is_registered_reused_and_dropped_with_the_pin() {
+    let authorization_server = MockServer::start().await;
+    registering_issuer(&authorization_server).await;
+    let issuer = authorization_server.uri();
+    let (_resource_server, resource) = resource_advertising(std::slice::from_ref(&issuer)).await;
+    let pinned = ConfiguredOAuth {
+        callback_path: Some("/callback".into()),
+        ..ConfiguredOAuth::default()
+    };
+
+    let client = select_client(&resource, None, &pinned).await;
+    assert_eq!(client.redirect_uris, ["http://127.0.0.1:0/callback"]);
+    assert_eq!(
+        callback_target(&client, Some("/callback")).unwrap().path,
+        "/callback"
+    );
+
+    let reused = select_client(&resource, Some(client.clone()), &pinned).await;
+    assert_eq!(reused.redirect_uris, client.redirect_uris);
+
+    let restored = select_client(&resource, Some(client), &ConfiguredOAuth::default()).await;
+    assert_eq!(
+        restored.redirect_uris,
+        registration_redirect_uris(&issuer, None)
+    );
+
+    let registrations = authorization_server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|request| request.url.path() == "/register")
+        .count();
+    assert_eq!(
+        registrations, 2,
+        "the pinned path once, the default once; the saved client was reused in between"
+    );
+}
+
+fn discovered_for_reuse(issuer: &str, iss_supported: bool) -> DiscoveredOAuthMeta {
+    DiscoveredOAuthMeta {
+        resource: "https://mcp.example.test/mcp".into(),
+        approved_resource: None,
+        issuer: issuer.into(),
+        authorization_endpoint: format!("{issuer}/authorize"),
+        token_endpoint: format!("{issuer}/token"),
+        registration_endpoint: None,
+        scope: None,
+        code_challenge_methods_supported: vec!["S256".into()],
+        authorization_response_iss_parameter_supported: iss_supported,
+        extra: BTreeMap::from([(
+            "client_id_metadata_document_supported".into(),
+            serde_json::json!(true),
+        )]),
+    }
+}
+
+/// With no registration endpoint to fall back on, a saved client that is not
+/// reused is an error, so reuse is observable as `Ok`. The saved client serves
+/// only while its redirect still suits both the pin and the server.
+#[tokio::test]
+async fn a_saved_client_is_reused_only_while_its_redirect_still_suits_the_pin_and_the_server() {
+    let issuer = "https://auth.example.test";
+    let per_issuer = registration_redirect_uris(issuer, None);
+    let fixed = vec!["http://127.0.0.1:0/callback".to_string()];
+    // A usable per-issuer redirect beside a pinned-path one this CLI cannot
+    // serve (no port): the usable one must not stand in for the pinned one.
+    let unservable_pinned = vec![
+        per_issuer[0].clone(),
+        "http://127.0.0.1/callback".to_string(),
+    ];
+    // (saved redirects, pin, server advertises `iss` support, reused)
+    let cases = [
+        (&fixed, Some("/callback"), false, true),
+        // Adding the pin re-registers, with or without `iss`.
+        (&per_issuer, Some("/callback"), false, false),
+        (&per_issuer, Some("/callback"), true, false),
+        // A different pinned path re-registers.
+        (&fixed, Some("/other"), false, false),
+        (&unservable_pinned, Some("/callback"), false, false),
+        // Removing the pin: a fixed path has no per-issuer separation, so it is
+        // reused only when the server advertises `iss` support.
+        (&fixed, None, false, false),
+        (&fixed, None, true, true),
+        (&per_issuer, None, false, true),
+    ];
+    for (redirects, pin, iss_supported, reused) in cases {
+        let saved = ClientFile {
+            client_id: "saved-client".into(),
+            redirect_uris: redirects.clone(),
+            issuer: Some(issuer.into()),
+            extra: BTreeMap::new(),
+        };
+        let result = resolve_client_registration(
+            Some(saved),
+            &discovered_for_reuse(issuer, iss_supported),
+            None,
+            pin,
+            false,
+            &test_oauth_policy(),
+        )
+        .await;
+        assert_eq!(
+            result.is_ok(),
+            reused,
+            "saved {redirects:?}, pin {pin:?}, iss {iss_supported}: {result:?}"
+        );
+    }
+}
+
+/// A portable client's redirect URIs come from its metadata document, so a pin
+/// is met only when the document already lists that path. Its redirects are
+/// shared by every issuer, so it needs `iss` with or without a pin, and
+/// discovery and registration judge it by the same rule.
+#[tokio::test]
+async fn a_pinned_callback_path_is_met_by_a_portable_client_only_for_its_own_path() {
+    let issuer = "https://auth.example.test";
+    let portable = ClientFile {
+        client_id: "https://client.example.test/client.json".into(),
+        redirect_uris: vec!["http://127.0.0.1:0/callback".into()],
+        issuer: Some(issuer.into()),
+        extra: BTreeMap::from([
+            ("registration_method".into(), serde_json::json!("cimd")),
+            (
+                "token_endpoint_auth_method".into(),
+                serde_json::json!("none"),
+            ),
+        ]),
+    };
+    // (pin, server advertises `iss` support, reused)
+    for (pin, iss_supported, reused) in [
+        (None, true, true),
+        (None, false, false),
+        (Some("/callback"), true, true),
+        (Some("/callback"), false, false),
+        (Some("/other"), true, false),
+    ] {
+        let result = resolve_client_registration(
+            Some(portable.clone()),
+            &discovered_for_reuse(issuer, iss_supported),
+            None,
+            pin,
+            false,
+            &test_oauth_policy(),
+        )
+        .await;
+        assert_eq!(
+            result.is_ok(),
+            reused,
+            "pin {pin:?}, iss {iss_supported}: {result:?}"
+        );
+    }
+}
+
+/// Whenever a saved client stops serving a pin, its replacement is registered
+/// on the pinned path: with nothing saved, with a saved issuer-bound client, and
+/// with a saved portable one. Each is a separate registration site.
+#[tokio::test]
+async fn a_replacement_client_is_registered_on_the_pinned_path_wherever_one_is_replaced() {
+    let server = MockServer::start().await;
+    registering_issuer(&server).await;
+    let issuer = server.uri();
+    let mut discovered = discovered_for_reuse(&issuer, false);
+    discovered.registration_endpoint = Some(format!("{issuer}/register"));
+    let issuer_bound = ClientFile {
+        client_id: "saved-client".into(),
+        redirect_uris: registration_redirect_uris(&issuer, None),
+        issuer: Some(issuer.clone()),
+        extra: BTreeMap::new(),
+    };
+    let portable = ClientFile {
+        client_id: "https://client.example.test/client.json".into(),
+        redirect_uris: vec!["http://127.0.0.1:0/other".into()],
+        issuer: Some(issuer.clone()),
+        extra: BTreeMap::from([
+            ("registration_method".into(), serde_json::json!("cimd")),
+            (
+                "token_endpoint_auth_method".into(),
+                serde_json::json!("none"),
+            ),
+        ]),
+    };
+    for (label, stored) in [
+        ("nothing saved", None),
+        (
+            "a saved issuer-bound client on another path",
+            Some(issuer_bound),
+        ),
+        ("a saved portable client on another path", Some(portable)),
+    ] {
+        let (client, registered) = resolve_client_registration(
+            stored,
+            &discovered,
+            None,
+            Some("/callback"),
+            true,
+            &test_oauth_policy(),
+        )
+        .await
+        .unwrap();
+        assert!(registered, "{label}");
+        assert_eq!(
+            client.redirect_uris,
+            ["http://127.0.0.1:0/callback"],
+            "{label}"
+        );
+    }
+}
+
+/// Discovery skips an authorization server whose saved client can be neither
+/// reused nor replaced there. It must judge the saved client by the rule
+/// registration uses, the pin included, or it keeps a server that registration
+/// then refuses, or skips one it would have served.
+#[tokio::test]
+async fn discovery_reads_the_pin_when_it_judges_a_saved_client() {
+    let server = MockServer::start().await;
+    let issuer = server.uri();
+    // No registration endpoint to replace a client with, and no `iss` support.
+    serve_issuer_metadata(&server, RFC8414, &format!("{issuer}/token")).await;
+    let (_resource_server, resource) = resource_advertising(std::slice::from_ref(&issuer)).await;
+    let saved = |redirect: &str| ClientFile {
+        client_id: "saved-client".into(),
+        redirect_uris: vec![redirect.into()],
+        issuer: Some(issuer.clone()),
+        extra: BTreeMap::new(),
+    };
+    let per_issuer = registration_redirect_uris(&issuer, None).remove(0);
+    let fixed = "http://127.0.0.1:0/callback";
+    let pinned = ConfiguredOAuth {
+        callback_path: Some("/callback".into()),
+        ..ConfiguredOAuth::default()
+    };
+    let unpinned = ConfiguredOAuth::default();
+    // (saved redirect, configuration, the saved client is kept)
+    for (redirect, configured, kept) in [
+        (fixed, &pinned, true),
+        (per_issuer.as_str(), &pinned, false),
+        (per_issuer.as_str(), &unpinned, true),
+        (fixed, &unpinned, false),
+    ] {
+        let label = format!("saved {redirect}, pin {:?}", configured.callback_path);
+        let result = select_oauth_client(
+            &resource,
+            true,
+            Some(saved(redirect)),
+            None,
+            None,
+            configured,
+            &test_oauth_policy(),
+        )
+        .await;
+        match result {
+            Ok((discovered, client, _)) => {
+                assert!(kept, "{label}: the saved client was kept");
+                assert_eq!(discovered.issuer, issuer, "{label}");
+                assert_eq!(client.client_id, "saved-client", "{label}");
+                assert_eq!(client.redirect_uris, [redirect], "{label}");
+            }
+            Err(error) => {
+                assert!(!kept, "{label}: the saved client was refused: {error:#}");
+                // Refused for the saved client, not for some other reason.
+                let error = format!("{error:#}");
+                for part in [
+                    "no advertised authorization server passed discovery",
+                    "saved client is not reusable",
+                ] {
+                    assert!(error.contains(part), "{label}: {part} missing from {error}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn configured_callback_path_must_be_a_plain_path_and_dynamic_only() {
+    // The bound is 128 bytes, slash included.
+    let longest = format!("/{}", "a".repeat(127));
+    for good in [
+        "/callback",
+        "/oauth/callback",
+        "/a-b_c.d~e/9",
+        longest.as_str(),
+    ] {
+        assert!(newt_core::mcp::valid_oauth_callback_path(good), "{good}");
+    }
+    let too_long = format!("/{}", "a".repeat(128));
+    for bad in [
+        "",
+        "/",
+        "callback",
+        "/callback/",
+        "//callback",
+        "/a//b",
+        "/./x",
+        "/../x",
+        "/a/..",
+        "/call back",
+        "/call?x=1",
+        "/call#x",
+        "/call%2fback",
+        "/caf\u{e9}",
+        "http://127.0.0.1/callback",
+        too_long.as_str(),
+    ] {
+        assert!(!newt_core::mcp::valid_oauth_callback_path(bad), "{bad}");
+    }
+    let malformed = ConfiguredOAuth {
+        callback_path: Some("callback".into()),
+        ..ConfiguredOAuth::default()
+    };
+    // The refusal names the setting and states the whole rule, so an operator
+    // does not have to find it in the source.
+    let error = validate_configured_oauth(&malformed)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("`oauth_callback_path`"), "{error}");
+    for part in [
+        "absolute path",
+        "non-empty segments",
+        "ASCII letters, digits and `-._~`",
+        "`.` or `..`",
+        "128 bytes",
+    ] {
+        assert!(error.contains(part), "{part} missing from {error}");
+    }
+    // A static client's callback is `oauth_callback_port` plus `/callback`.
+    let with_static_client = ConfiguredOAuth {
+        callback_path: Some("/callback".into()),
+        ..static_config(None, None)
+    };
+    let error = validate_configured_oauth(&with_static_client)
+        .unwrap_err()
+        .to_string();
+    for part in [
+        "`oauth_callback_path`",
+        "dynamic registration",
+        "`oauth_client_id`",
+        "remove one of the two",
+    ] {
+        assert!(error.contains(part), "{part} missing from {error}");
+    }
+}
+
+/// What a login says about the callback path. With none pinned, a rejected
+/// `redirect_uri` is a page in the browser that newt never sees, so it says what
+/// to try and what that costs; the trigger is no pin and a client that is not a
+/// static one. With one pinned it says so, because the pin turns per-issuer
+/// separation off. A static client gets nothing: a pin does not apply to it.
+#[test]
+fn the_callback_path_note_says_what_to_try_or_what_is_pinned() {
+    let client = |method: &str| ClientFile {
+        client_id: "registered-public-client".into(),
+        redirect_uris: registration_redirect_uris("https://auth.example.test", None),
+        issuer: Some("https://auth.example.test".into()),
+        extra: BTreeMap::from([("registration_method".into(), serde_json::json!(method))]),
+    };
+    let hint = callback_path_note("gateway", &ConfiguredOAuth::default(), &client("dcr"))
+        .expect("no pin, and a client that is not static");
+    assert!(
+        hint.contains("redirect_uri not allowed for this client"),
+        "{hint}"
+    );
+    assert!(
+        hint.contains("oauth_callback_path = \"/callback\""),
+        "{hint}"
+    );
+    assert!(hint.contains("in mcp.toml, or in config.toml"), "{hint}");
+    assert!(hint.contains("per-issuer callback separation"), "{hint}");
+    assert!(hint.contains("newt auth gateway"), "{hint}");
+    let pinned = ConfiguredOAuth {
+        callback_path: Some("/callback".into()),
+        ..ConfiguredOAuth::default()
+    };
+    let note = callback_path_note("gateway", &pinned, &client("dcr")).expect("a pin in force");
+    assert!(note.contains("`/callback`"), "{note}");
+    assert!(
+        note.contains("per-issuer callback separation is off"),
+        "{note}"
+    );
+    assert!(!note.contains("redirect_uri not allowed"), "{note}");
+    assert_eq!(
+        callback_path_note("gateway", &ConfiguredOAuth::default(), &client("static")),
+        None
+    );
+}
+
+/// `from_entry` is the only road from an operator's server entry to the login,
+/// so every pin and approval (the resource of #3489 included) must survive it.
+#[test]
+fn from_entry_carries_every_oauth_pin_an_operator_sets() {
+    let entry = newt_core::mcp::parse_newt_mcp_toml(
+        r#"
+[[mcp_servers]]
+name = "gw"
+type = "http"
+url = "https://gateway.example.test/mcp"
+oauth_client_id = "public-client-abc123"
+oauth_scopes = "files:read"
+oauth_callback_port = 8080
+oauth_resource = "https://resource.example.test/mcp"
+oauth_callback_path = "/callback"
+"#,
+    )
+    .remove(0);
+    let configured = ConfiguredOAuth::from_entry(&entry);
+    assert_eq!(
+        configured.client_id.as_deref(),
+        Some("public-client-abc123")
+    );
+    assert_eq!(configured.scopes.as_deref(), Some("files:read"));
+    assert_eq!(configured.callback_port, Some(8080));
+    assert_eq!(
+        configured.resource.as_deref(),
+        Some("https://resource.example.test/mcp")
+    );
+    assert_eq!(configured.callback_path.as_deref(), Some("/callback"));
+    // What an operator writes validates. The static client and the pin are
+    // exactly the pair the validator refuses together, so each half is checked.
+    let static_half = ConfiguredOAuth {
+        callback_path: None,
+        ..configured.clone()
+    };
+    validate_configured_oauth(&static_half).unwrap();
+    let dynamic_half = ConfiguredOAuth {
+        client_id: None,
+        callback_port: None,
+        ..configured.clone()
+    };
+    validate_configured_oauth(&dynamic_half).unwrap();
+    assert!(validate_configured_oauth(&configured).is_err());
 }
 
 /// The authorization server's unrecognised metadata keys are saved with the

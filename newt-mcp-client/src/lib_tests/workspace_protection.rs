@@ -158,6 +158,7 @@ async fn protected_stdio_refuses_before_native_process_effects() {
         oauth_scopes: None,
         oauth_resource: None,
         oauth_callback_port: None,
+        oauth_callback_path: None,
         trust: McpTrust::Trusted,
         origin: None,
     };
@@ -202,6 +203,7 @@ fn the_advisory_arm_refuses_a_protected_session_before_any_process_exists() {
         oauth_scopes: None,
         oauth_resource: None,
         oauth_callback_port: None,
+        oauth_callback_path: None,
         trust: McpTrust::Trusted,
         origin: None,
     };
