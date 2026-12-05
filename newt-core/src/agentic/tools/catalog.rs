@@ -824,6 +824,8 @@ pub(super) enum Gate {
     OperatingMode,
     /// At least one MCP server was discovered (#3036).
     Mcp,
+    /// The turn is a shepherd reviewer's (`shepherd::verdict_call`).
+    Verdict,
 }
 
 /// One built-in (non-base) tool, declared in exactly one place.
@@ -891,6 +893,12 @@ pub(super) const EXTENDED_TOOL_REGISTRY: &[ToolSpec] = &[
         name: "render_report",
         definition: render_report_tool_definition,
         gate: Gate::Always,
+    },
+    // A shepherd reviewer's verdict, typed: its reply is never read for one.
+    ToolSpec {
+        name: crate::agentic::shepherd::verdict_call::TOOL,
+        definition: crate::agentic::shepherd::verdict_call::definition,
+        gate: Gate::Verdict,
     },
     // #3036: read-only per-server MCP health, the `/mcp` table for the model.
     ToolSpec {
@@ -1128,6 +1136,7 @@ fn gate_satisfied(
         Gate::ScheduledPlanMode => with_scheduled && with_plan_mode_control,
         Gate::OperatingMode => with_operating_mode_control,
         Gate::Mcp => with_mcp,
+        Gate::Verdict => crate::agentic::shepherd::verdict_call::offered(),
     }
 }
 

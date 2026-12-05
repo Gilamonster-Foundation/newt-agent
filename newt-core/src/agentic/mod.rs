@@ -3518,6 +3518,16 @@ pub async fn chat_complete_with_prompt_and_artifacts(
                 );
             }
         }
+        // A reviewer's `submit_verdict` ends its turn once the round's calls ran.
+        if let Some(notice) = shepherd::verdict_call::ends_turn() {
+            dismiss_completed_spill(&completed_spill_renderer);
+            no_progress_gate!(@stop
+                crate::TurnEndReason::Completed, notice,
+                end_reason, solve_obs, accumulated_usage, hallucination_count, smart_harness,
+                (workspace, &caveats.fs_read, &capability_evidence, disclosure, &turn_claims, &verification),
+                |harness| harness.record_messages(&messages)?
+            );
+        }
         for message in tool_warnings {
             smart_harness::push_tool_message(
                 &mut messages,
@@ -8507,6 +8517,16 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                 );
             }
         }
+        // A reviewer's `submit_verdict` ends its turn once the round's calls ran.
+        if let Some(notice) = shepherd::verdict_call::ends_turn() {
+            dismiss_completed_spill(&completed_spill_renderer);
+            no_progress_gate!(@stop
+                crate::TurnEndReason::Completed, notice,
+                end_reason, solve_obs, accumulated_usage, hallucination_count, smart_harness,
+                (workspace, &caveats.fs_read, &capability_evidence, disclosure, &turn_claims, &verification),
+                |harness| harness.record_messages(&messages)?
+            );
+        }
         for message in tool_warnings {
             smart_harness::push_tool_message(
                 &mut messages,
@@ -11389,6 +11409,16 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                 );
             }
         }
+        // A reviewer's `submit_verdict` ends its turn once the round's calls ran.
+        if let Some(notice) = shepherd::verdict_call::ends_turn() {
+            dismiss_completed_spill(&completed_spill_renderer);
+            no_progress_gate!(@stop
+                crate::TurnEndReason::Completed, notice,
+                end_reason, solve_obs, accumulated_usage, hallucination_count, smart_harness,
+                (workspace, &caveats.fs_read, &capability_evidence, disclosure, &turn_claims, &verification),
+                |harness| harness.record_messages(&messages)?
+            );
+        }
         for message in tool_warnings {
             smart_harness::push_tool_message(
                 &mut messages,
@@ -13446,6 +13476,16 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
                     |harness| harness.record_responses_messages(instructions.as_deref(), &input)?
                 );
             }
+        }
+        // A reviewer's `submit_verdict` ends its turn once the round's calls ran.
+        if let Some(notice) = shepherd::verdict_call::ends_turn() {
+            dismiss_completed_spill(&completed_spill_renderer);
+            no_progress_gate!(@stop
+                crate::TurnEndReason::Completed, notice,
+                end_reason, solve_obs, accumulated_usage, hallucination_count, smart_harness,
+                (workspace, &caveats.fs_read, &capability_evidence, disclosure, &turn_claims, &verification),
+                |harness| harness.record_responses_messages(instructions.as_deref(), &input)?
+            );
         }
         for message in tool_warnings {
             smart_harness::push_tool_message(

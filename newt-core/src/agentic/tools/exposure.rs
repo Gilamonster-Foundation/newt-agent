@@ -73,6 +73,8 @@ const EXPOSURE_CLASSES: &[(&str, ExposureClass)] = &[
     // Any tool result can spill, before intent or recent use can promote its
     // reader. Keep recovery callable whenever its source and authority allow it.
     ("memory_fetch", ExposureClass::Kernel),
+    // Offered only to a reviewer, whose turn it ends; never evicted.
+    ("submit_verdict", ExposureClass::Kernel),
     // Recovery affordances — only meaningful when their artifact/context exists.
     ("resume_context", ExposureClass::RecoveryOnly),
     ("prompt_read", ExposureClass::RecoveryOnly),

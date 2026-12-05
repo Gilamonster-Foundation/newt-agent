@@ -102,10 +102,10 @@ fn legacy_overrides_inherit_seat_defaults_and_empty_tables_keep_the_floor() {
 
 #[tokio::test]
 async fn a_reviewer_with_optional_verdict_still_reviews_and_can_block() {
-    for (reply, complete) in [("Looks good.", true), ("VERDICT: blocked", false)] {
+    for (review, complete) in [(wrote("Looks good."), true), (gave("blocked", ""), false)] {
         let roster = roster();
         let mut host = FakeHost::new(&roster);
-        host.reviewer = vec![reply];
+        host.reviewer = vec![review];
         let (mut runner, host) = runner(host, &roster);
         runner
             .roles

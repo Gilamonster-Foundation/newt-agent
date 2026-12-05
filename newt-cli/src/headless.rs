@@ -135,6 +135,8 @@ pub struct HeadlessArgs {
     /// `--member-tools`: the tools this member's role lists (#3384). The model
     /// is shown these and no others.
     pub member_tools: Option<Vec<String>>,
+    /// `--member-verdict`: this member is a reviewer, offered `submit_verdict`.
+    pub member_verdict: bool,
     /// `--member`: this run is a shepherd member (#3370). It reports each tool
     /// call on stderr and ends its trace with one `member_end` record.
     pub member: bool,
@@ -719,6 +721,16 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
             .clone()
             .for_member(args.member_tools.as_deref(), &dc.caveats);
     }
+    // A reviewer gives its verdict only through `submit_verdict`, so no tool
+    // list may hide it.
+    let verdict_calls = (args.member && args.member_verdict)
+        .then(newt_core::agentic::shepherd::verdict_call::Calls::default);
+    if verdict_calls.is_some() {
+        if let Some(list) = &mut dc.exposure.allow_list {
+            list.push(newt_core::agentic::shepherd::verdict_call::TOOL.to_string());
+        }
+    }
+    dc.member_verdict = verdict_calls.clone();
     if let Some(path) = &args.member_build_grant {
         use content_addressable::ContentAddressable as _;
         use newt_core::agentic::shepherd::MemberBuildGrant;
@@ -1281,6 +1293,14 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
                 write_calls: write_calls as u32,
                 reply: o_opt
                     .map(|o| newt_core::agentic::model_reply_for_history(&o.reply))
+                    .unwrap_or_default(),
+                verdict_calls: verdict_calls
+                    .map(|calls| {
+                        calls
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .clone()
+                    })
                     .unwrap_or_default(),
                 error: error.clone(),
             }

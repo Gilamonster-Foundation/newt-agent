@@ -153,6 +153,8 @@ pub struct TurnDriverConfig {
     pub caveats: newt_policy::caveats::Caveats,
     /// Exact human-approved acceptance command for a shepherd member.
     pub member_build_grant: Option<super::shepherd::MemberBuildGrant>,
+    /// A shepherd reviewer's turn: offered `submit_verdict`, whose calls land here.
+    pub member_verdict: Option<super::shepherd::verdict_call::Calls>,
     /// `[tool_exposure]` policy for driven turns (#2932). Default is the
     /// identity (full catalog); `read_only` also attenuates `caveats` at the
     /// turn boundary through [`ExposureSettings::attenuate`].
@@ -257,6 +259,7 @@ impl TurnDriverConfig {
             workspace: workspace.into(),
             caveats: newt_policy::caveats::Caveats::top(),
             member_build_grant: None,
+            member_verdict: None,
             exposure: Default::default(),
             max_tool_rounds: 40,
             narration_nudge_cap: 1,
@@ -610,7 +613,10 @@ impl TurnDriver {
                     _ = cancel_rx => Err("turn cancelled".to_string()),
                     out = super::shepherd::build_grant::scope_turn(
                         config.member_build_grant.as_ref(),
-                        run_one_turn(&config, &runtime, &messages, &task),
+                        super::shepherd::verdict_call::scope_turn(
+                            config.member_verdict.clone(),
+                            run_one_turn(&config, &runtime, &messages, &task),
+                        ),
                     ) => out,
                 }
             });

@@ -4651,6 +4651,9 @@ async fn execute_authorized_tool(
             }
         }
 
+        // A shepherd reviewer's verdict; refused to any other seat.
+        "submit_verdict" => super::shepherd::verdict_call::execute(args),
+
         // #728: the GENERIC ask-the-human tool — surfaces a free-text question to
         // the operator via the SAME #263 human-interface gate (`ask_question`)
         // and returns the answer. Advertised always; `permission_gate` is `None`

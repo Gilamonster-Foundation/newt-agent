@@ -181,23 +181,26 @@ fn advertised_set_matches_all_tool_names_both_directions() {
         }
     }
     let git = Some(&newt_policy::caveats::Scope::All);
-    let all = merged_tool_definitions(
-        &DiscoveredMcp,
-        true,
-        true,
-        true,
-        git,
-        true,
-        true,
-        true,
-        true,
-        true,
-        true,
-        true,
-        true,
-        Default::default(),
-        crate::agentic::shell_dialect_sentence(false, false),
-    );
+    // A reviewer's turn, so the `Gate::Verdict` tool is on too.
+    let all = crate::agentic::shepherd::verdict_call::as_reviewer(|| {
+        merged_tool_definitions(
+            &DiscoveredMcp,
+            true,
+            true,
+            true,
+            git,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            Default::default(),
+            crate::agentic::shell_dialect_sentence(false, false),
+        )
+    });
     let advertised: std::collections::HashSet<&str> = all
         .as_array()
         .unwrap()

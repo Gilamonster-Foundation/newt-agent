@@ -459,3 +459,84 @@ mod output_budget_planning;
 
 #[path = "http_degenerate_reply.rs"]
 mod degenerate_reply;
+
+/// Serves a script like [`ScriptedOpenAi`], keeping the tool names each
+/// request offered.
+struct OfferedOpenAi {
+    script: ScriptedOpenAi,
+    offered: Arc<Mutex<Vec<Vec<String>>>>,
+}
+impl Respond for OfferedOpenAi {
+    fn respond(&self, req: &Request) -> ResponseTemplate {
+        let names = body_json(req)["tools"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|tool| tool["function"]["name"].as_str().map(str::to_string))
+            .collect();
+        self.offered.lock().unwrap().push(names);
+        self.script.respond(req)
+    }
+}
+
+/// Run a turn whose model calls `submit_verdict`, then would answer in text.
+/// Returns the requests' offered tool names and what the turn recorded.
+async fn verdict_turn(reviewer: bool) -> (Vec<Vec<String>>, Vec<serde_json::Value>) {
+    use crate::agentic::shepherd::verdict_call;
+    let _settings = default_loop_settings();
+    let server = MockServer::start().await;
+    let offered = Arc::new(Mutex::new(Vec::new()));
+    let call = |id: &str| {
+        serde_json::json!({"id": id, "type": "function", "function": {
+            "name": verdict_call::TOOL,
+            "arguments": "{\"verdict\":\"complete\",\"reason\":\"done\"}"
+        }})
+    };
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(OfferedOpenAi {
+            script: ScriptedOpenAi {
+                round: Arc::new(AtomicUsize::new(0)),
+                script: vec![
+                    serde_json::json!({"content": "", "tool_calls": [call("c1"), call("c2")]}),
+                    serde_json::json!({"content": "VERDICT: continue"}),
+                ],
+            },
+            offered: offered.clone(),
+        })
+        .mount(&server)
+        .await;
+    let (uri, messages, caveats) = (server.uri(), msgs(), Caveats::top());
+    let mut c = ctx(&uri, &messages, &caveats);
+    c.kind = BackendKind::Openai;
+    let calls = reviewer.then(verdict_call::Calls::default);
+    verdict_call::scope_turn(calls.clone(), chat_complete(c, &mut NoMcp))
+        .await
+        .expect("dispatch");
+    let recorded = calls.map(|c| c.lock().unwrap().clone()).unwrap_or_default();
+    let offered = offered.lock().unwrap().clone();
+    (offered, recorded)
+}
+
+/// A reviewer is offered `submit_verdict`; the round that calls it ends the
+/// turn, and every call that round made is recorded, so two calls are seen as
+/// two and approve nothing.
+#[tokio::test]
+async fn a_reviewers_verdict_call_ends_its_turn_and_every_call_is_kept() {
+    let (offered, recorded) = verdict_turn(true).await;
+    assert_eq!(offered.len(), 1, "no request after the verdict round");
+    assert!(offered[0].iter().any(|name| name == "submit_verdict"));
+    assert_eq!(recorded.len(), 2, "{recorded:?}");
+}
+
+/// A turn that is not a reviewer's (a coder's) is not offered the tool, and a
+/// call to it records nothing and does not end the turn.
+#[tokio::test]
+async fn a_coder_is_not_offered_submit_verdict_and_cannot_call_it() {
+    let (offered, recorded) = verdict_turn(false).await;
+    assert!(offered.len() >= 2, "the turn went on: {offered:?}");
+    assert!(offered
+        .iter()
+        .all(|names| !names.iter().any(|name| name == "submit_verdict")));
+    assert!(recorded.is_empty());
+}

@@ -41,6 +41,7 @@ pub mod build_grant;
 mod copied;
 mod lost;
 pub mod mechanical;
+pub mod verdict_call;
 pub mod verify;
 pub use build_grant::MemberBuildGrant;
 
@@ -545,146 +546,6 @@ impl Verdict {
     }
 }
 
-/// Read a reviewer's verdict, blocking when it gave no verdict line.
-fn parse_verdict(reply: &str) -> Verdict {
-    parse_verdict_line(reply).unwrap_or_else(|| {
-        Verdict::new(
-            VerdictKind::Blocked,
-            format!("the reviewer returned no verdict line\n{}", reply.trim()).trim(),
-        )
-    })
-}
-
-/// Read a reviewer's verdict from its reply, or `None` if no line gives one.
-///
-/// A verdict line is a line whose first two words are `verdict` and one of
-/// the three verdict words, a list number before them aside. Lines the reply
-/// quotes are not read: fenced blocks, block quotes and indented code. A word
-/// is a run of letters or digits of any script, so a qualifier in another
-/// language, or in numbers, is a word like any other.
-///
-/// `complete` is the one verdict that commits a change, so it is held to
-/// more. Each line that gives it holds only the two words and markdown's own
-/// marks, and the last such line closes the reply. Lines that disagree or
-/// name an unknown verdict are `blocked`: a reviewer that did not clearly
-/// approve has not approved. The same refusal rule as
-/// [`parse_adjudication_reply`](super::adjudicate::parse_adjudication_reply).
-/// `continue` and `blocked` commit nothing, so they are also read from a line
-/// that goes on to give its reason, and from the end of the closing line.
-///
-/// This reads text and has the limit of that: a reply whose closing line is
-/// a bare `VERDICT: complete` approves, whatever the line before it meant.
-#[must_use]
-fn parse_verdict_line(reply: &str) -> Option<Verdict> {
-    /// What a line may hold beside the two words and still say only its
-    /// verdict: markdown's emphasis, list and heading marks, a full stop, a
-    /// tick.
-    const MARKS: &str = ":*_`-.#✅✓✔";
-    /// What a line may consist of and still say nothing: a rule or a fence.
-    const RULE: &str = "`~-*_=";
-    fn words(line: &str) -> impl Iterator<Item = &str> {
-        line.split(|c: char| !c.is_alphanumeric())
-            .filter(|word| !word.is_empty())
-    }
-    fn kind_of(word: &str) -> Option<VerdictKind> {
-        [
-            VerdictKind::Complete,
-            VerdictKind::Continue,
-            VerdictKind::Blocked,
-        ]
-        .into_iter()
-        .find(|kind| kind.as_str().eq_ignore_ascii_case(word))
-    }
-    /// The line's verdict, and whether the line says nothing else.
-    fn said(line: &str) -> Option<(Option<VerdictKind>, bool)> {
-        let mut words = words(line).peekable();
-        if words
-            .peek()
-            .is_some_and(|word| word.bytes().all(|byte| byte.is_ascii_digit()))
-        {
-            words.next();
-        }
-        if !words.next()?.eq_ignore_ascii_case("verdict") {
-            return None;
-        }
-        let Some(kind) = words.next().and_then(kind_of) else {
-            return Some((None, false));
-        };
-        // A space between the two words: `Verdict::Complete` is quoted code.
-        let lower = line.to_lowercase();
-        let after = &lower[lower.find("verdict")? + "verdict".len()..];
-        let spaced = after[..after.find(kind.as_str())?].contains(char::is_whitespace);
-        let alone = words.next().is_none()
-            && line
-                .chars()
-                .all(|c| c.is_alphanumeric() || c.is_whitespace() || MARKS.contains(c));
-        Some((Some(kind), spaced && alone))
-    }
-    let lines: Vec<&str> = reply.lines().collect();
-    let mut fenced = false;
-    let mut verdicts = Vec::new();
-    for (index, line) in lines.iter().enumerate() {
-        let text = line.trim_start();
-        if text.starts_with("```") || text.starts_with("~~~") {
-            fenced = !fenced;
-        } else if !(fenced
-            || text.starts_with('>')
-            || line.starts_with("    ")
-            || line.starts_with('\t'))
-        {
-            verdicts.extend(said(line).map(|(kind, exact)| (index, kind, exact)));
-        }
-    }
-    // The last line that says anything. A rule or a fence mark says nothing.
-    let closing = lines.iter().rposition(|line| {
-        line.chars()
-            .any(|c| !(c.is_whitespace() || RULE.contains(c)))
-    });
-    // The planner decides what happens to a blocked step, so it is handed
-    // what the reviewer wrote along with why that was not a verdict.
-    let unclear = |why: &str| {
-        Some(Verdict::new(
-            VerdictKind::Blocked,
-            format!("{why}\n{}", reply.trim()).trim(),
-        ))
-    };
-    let Some(&(_, Some(kind), _)) = verdicts.first() else {
-        if !verdicts.is_empty() {
-            return unclear("the reviewer returned an unrecognized verdict line");
-        }
-        // "The helper was copied. VERDICT: continue": read for the two
-        // verdicts that commit nothing, and never for the one that does.
-        let closes_with = closing.and_then(|at| {
-            let mut words: Vec<&str> = words(lines[at]).collect();
-            let kind = kind_of(words.pop()?)?;
-            (words.pop()?.eq_ignore_ascii_case("verdict") && kind != VerdictKind::Complete)
-                .then_some(kind)
-        });
-        return closes_with.map(|kind| Verdict::new(kind, reply.trim()));
-    };
-    if verdicts.iter().any(|(_, other, _)| *other != Some(kind)) {
-        return unclear("the reviewer gave more than one verdict");
-    }
-    let closes = verdicts.last().map(|(at, ..)| *at) == closing;
-    if kind == VerdictKind::Complete && !(closes && verdicts.iter().all(|(.., exact)| *exact)) {
-        return unclear(
-            "the reviewer's `VERDICT: complete` was not the last thing it wrote, or its line \
-             said more than that",
-        );
-    }
-    // Everything the reviewer wrote but its bare verdict lines. A verdict
-    // line that goes on to give its reason is kept: it is the reason.
-    let reasons: Vec<&str> = lines
-        .iter()
-        .enumerate()
-        .filter(|(index, line)| {
-            !line.trim().is_empty() && !verdicts.iter().any(|(at, _, exact)| at == index && *exact)
-        })
-        .map(|(_, line)| line.trim())
-        .collect();
-    Some(Verdict::new(kind, reasons.join("\n")))
-}
-
 // ---------------------------------------------------------------------------
 // The host seam
 // ---------------------------------------------------------------------------
@@ -869,9 +730,13 @@ pub struct MemberEnd {
     pub tool_calls: u32,
     #[serde(default)]
     pub write_calls: u32,
-    /// The member's closing message. Read for a reviewer's verdict; never
+    /// The member's closing message. Never read for a verdict, and never
     /// treated as evidence that work was done.
     pub reply: String,
+    /// A reviewer's `submit_verdict` calls, arguments as written
+    /// ([`verdict_call`]). Its verdict is these and nothing else.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub verdict_calls: Vec<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -885,16 +750,43 @@ impl MemberEnd {
         line
     }
 
-    /// A reviewer's verdict. One that did not finish gave none, whatever its
-    /// reply holds: a host that ends a reviewer keeps what it had written.
+    /// A reviewer's verdict: the argument of its one `submit_verdict` call.
+    /// Its reply is never read for one, so no quoting of a verdict line can
+    /// approve. One that did not finish, made no call, more than one, or a
+    /// malformed one has not approved: `blocked`, with what was missing and
+    /// what it wrote, for the planner.
     #[must_use]
     pub fn verdict(&self) -> Verdict {
-        match &self.error {
-            Some(error) => Verdict::new(
+        #[derive(Deserialize)]
+        struct Call {
+            verdict: VerdictKind,
+            reason: String,
+        }
+        let missing = |why: String| {
+            Verdict::new(
+                VerdictKind::Blocked,
+                format!("{why}\n{}", self.reply.trim()).trim(),
+            )
+        };
+        if let Some(error) = &self.error {
+            return Verdict::new(
                 VerdictKind::Blocked,
                 format!("the reviewer did not finish: {error}"),
-            ),
-            None => parse_verdict(&self.reply),
+            );
+        }
+        let [call] = &self.verdict_calls[..] else {
+            return missing(format!(
+                "the reviewer made {} `{}` calls, not one",
+                self.verdict_calls.len(),
+                verdict_call::TOOL
+            ));
+        };
+        match Call::deserialize(call) {
+            Ok(call) => Verdict::new(call.verdict, call.reason),
+            Err(error) => missing(format!(
+                "the reviewer's `{}` call was malformed: {error}",
+                verdict_call::TOOL
+            )),
         }
     }
 
@@ -2493,10 +2385,7 @@ impl ShepherdRunner {
                     ),
                 );
             }
-            if asked_again
-                || reviewer.error.is_some()
-                || parse_verdict_line(&reviewer.reply).is_some()
-            {
+            if asked_again || reviewer.error.is_some() || !reviewer.verdict_calls.is_empty() {
                 if investigation && reviewer.end != Some(TurnEndReason::Completed) {
                     return (
                         change,
@@ -2513,14 +2402,14 @@ impl ShepherdRunner {
                     change,
                     Verdict::new(
                         VerdictKind::Complete,
-                        "review finished; the role requires no verdict line",
+                        "review finished; the role requires no verdict",
                     ),
                 );
             }
             asked_again = true;
             brief.push_str(
-                "\nThe previous reply had no verdict line; finish with a line such as \
-                 `VERDICT: complete`, `VERDICT: continue`, or `VERDICT: blocked`.",
+                "\nThe previous review made no `submit_verdict` call. Finish by calling \
+                 `submit_verdict` once, with `complete`, `continue` or `blocked` and a reason.",
             );
         }
     }

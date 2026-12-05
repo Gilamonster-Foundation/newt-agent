@@ -80,7 +80,8 @@ impl MemberHost for Host {
             tokens_out: 300,
             tool_calls: 3,
             write_calls: 1,
-            reply: "VERDICT: complete".to_string(),
+            reply: "Looks right.".to_string(),
+            verdict_calls: vec![serde_json::json!({ "verdict": "complete", "reason": "done" })],
             error: None,
         }
     }

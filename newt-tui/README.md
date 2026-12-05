@@ -70,10 +70,10 @@ that run landed.
 
 A step lands the exact tree that was judged: the repository's formatters run
 first, the acceptance commands and the reviewer see the result, and that tree
-is what is committed. A reviewer approves only with a closing line that holds
-`VERDICT: complete` and nothing else; anything less clear stops the step and
-goes to the planner with what the reviewer wrote. That is strict on purpose,
-and it means an approval that adds a reason on its line stops the step too. Neither shipped role holds
+is what is committed. A reviewer gives its verdict only by calling its
+`submit_verdict` tool once; its reply text is never read for one. No call, a
+malformed call or two calls stop the step, which goes to the planner with what
+the reviewer wrote. Neither shipped role holds
 network. To give a seat network, or any other clamp, put your own
 `shepherd-coder.md` or `shepherd-reviewer.md` in your personas directory.
 
