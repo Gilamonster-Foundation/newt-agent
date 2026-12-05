@@ -1515,6 +1515,7 @@ fn stale_scopes_are_not_carried_across_resource_or_issuer_bindings() {
     };
     let metadata = MetaFile {
         resource: "https://mcp.example/old".into(),
+        approved_resource: None,
         issuer: "https://auth.example/old".into(),
         authorization_endpoint: None,
         token_endpoint: "https://auth.example/old/token".into(),
@@ -1554,6 +1555,7 @@ fn unbound_or_partially_bound_scopes_cannot_widen_explicit_oauth() {
     let issuer = "https://auth.example";
     let metadata = MetaFile {
         resource: resource.into(),
+        approved_resource: None,
         issuer: issuer.into(),
         authorization_endpoint: None,
         token_endpoint: format!("{issuer}/token"),
@@ -1627,6 +1629,7 @@ async fn mixup_defense_uses_distinct_redirect_or_requires_issuer_response() {
     let issuer = "https://auth.example";
     let discovered = DiscoveredOAuthMeta {
         resource: "https://mcp.example/mcp".into(),
+        approved_resource: None,
         issuer: issuer.into(),
         authorization_endpoint: format!("{issuer}/authorize"),
         token_endpoint: format!("{issuer}/token"),
@@ -1710,6 +1713,7 @@ async fn legacy_client_is_safely_re_registered_with_refresh_and_scope_contract()
     .unwrap();
     let discovered = DiscoveredOAuthMeta {
         resource: "https://mcp.example/mcp".into(),
+        approved_resource: None,
         issuer: issuer.clone(),
         authorization_endpoint: format!("{issuer}/authorize"),
         token_endpoint: format!("{issuer}/token"),
@@ -1766,6 +1770,7 @@ async fn issuer_bound_localhost_redirect_is_re_registered_before_use() {
     };
     let discovered = DiscoveredOAuthMeta {
         resource: "https://mcp.example/mcp".into(),
+        approved_resource: None,
         issuer: issuer.clone(),
         authorization_endpoint: format!("{issuer}/authorize"),
         token_endpoint: format!("{issuer}/token"),
@@ -1811,6 +1816,7 @@ async fn issuer_mismatched_saved_client_is_re_registered_when_dcr_is_available()
     };
     let discovered = DiscoveredOAuthMeta {
         resource: "https://mcp.example.test/mcp".into(),
+        approved_resource: None,
         issuer: issuer.clone(),
         authorization_endpoint: format!("{issuer}/authorize"),
         token_endpoint: format!("{issuer}/token"),
@@ -2064,6 +2070,7 @@ fn static_config(scopes: Option<&str>, callback_port: Option<u16>) -> Configured
         client_id: Some("public-client-abc123".into()),
         scopes: scopes.map(str::to_string),
         callback_port,
+        resource: None,
     }
 }
 
@@ -2250,4 +2257,619 @@ async fn pinned_scopes_decide_saved_dcr_client_reuse() {
     assert!(discovered.registration_endpoint.is_none());
     assert_eq!(client.client_id, "saved-read-only-client");
     assert_eq!(scope.as_deref(), Some("files:read"));
+}
+
+/// #3489: a gateway fronts the MCP server. The URL the operator configures
+/// (`_front`) answers 401 and points at metadata served from another origin
+/// (`_meta`), whose `resource` is neither the configured URL nor on its host.
+/// A third origin is the authorization server. The first two are held only to
+/// keep them listening.
+struct GatewayTopology {
+    _front: MockServer,
+    _meta: MockServer,
+    auth: MockServer,
+    configured_url: String,
+    metadata_url: String,
+    advertised: String,
+}
+
+async fn gateway_topology() -> GatewayTopology {
+    let front = MockServer::start().await;
+    let meta = MockServer::start().await;
+    let auth = MockServer::start().await;
+    let configured_url = format!("{}/gw/app/mcp/", front.uri());
+    let advertised = "https://resource.example.invalid/x/app/mcp/".to_string();
+    let metadata_url = format!(
+        "{}/.well-known/oauth-protected-resource/x/app/mcp/",
+        meta.uri()
+    );
+    Mock::given(method("POST"))
+        .and(path("/gw/app/mcp/"))
+        .respond_with(ResponseTemplate::new(401).insert_header(
+            "WWW-Authenticate",
+            format!("Bearer error=\"invalid_token\", resource_metadata=\"{metadata_url}\""),
+        ))
+        .mount(&front)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/.well-known/oauth-protected-resource/x/app/mcp/"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "resource": advertised,
+            "authorization_servers": [auth.uri()],
+        })))
+        .mount(&meta)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/.well-known/oauth-authorization-server"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "issuer": auth.uri(),
+            "authorization_endpoint": format!("{}/authorize", auth.uri()),
+            "token_endpoint": format!("{}/token", auth.uri()),
+            "registration_endpoint": format!("{}/register", auth.uri()),
+            "code_challenge_methods_supported": ["S256"],
+        })))
+        .mount(&auth)
+        .await;
+    GatewayTopology {
+        _front: front,
+        _meta: meta,
+        auth,
+        configured_url,
+        metadata_url,
+        advertised,
+    }
+}
+
+async fn discover_gateway(
+    topology: &GatewayTopology,
+    approved: Option<&str>,
+) -> anyhow::Result<DiscoveredOAuthMeta> {
+    discover_oauth_meta_within_budget_for_client(
+        &topology.configured_url,
+        true,
+        None,
+        true,
+        &test_oauth_policy(),
+        &ConfiguredOAuth {
+            resource: approved.map(str::to_string),
+            ..ConfiguredOAuth::default()
+        },
+        &DiscoveryBudget::new(OAUTH_DISCOVERY_BUDGET),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn gateway_resource_mismatch_fails_closed_and_names_the_remedy() {
+    let topology = gateway_topology().await;
+    let error = discover_gateway(&topology, None)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("resource mismatch"), "{error}");
+    assert!(error.contains(&topology.configured_url), "{error}");
+    assert!(error.contains(&topology.advertised), "{error}");
+    // Where the claim was read, so the operator knows whom to ask.
+    assert!(error.contains(&topology.metadata_url), "{error}");
+    assert!(
+        error.contains(&format!("oauth_resource = \"{}\"", topology.advertised)),
+        "{error}"
+    );
+    // The other remedy: the advertised identifier may itself be the endpoint.
+    assert!(error.contains("set `url` to it"), "{error}");
+    // Fail closed: the authorization server was never consulted.
+    assert!(topology.auth.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn approved_resource_is_requested_while_the_login_stays_bound_to_the_dialled_url() {
+    let topology = gateway_topology().await;
+    let discovered = discover_gateway(&topology, Some(&topology.advertised))
+        .await
+        .unwrap();
+    assert_eq!(discovered.issuer, topology.auth.uri());
+    // What the authorization server is asked for is the approved identifier...
+    assert_eq!(discovered.requested_resource(), topology.advertised);
+    // ...but the login is bound to the URL that was dialled, like any other, so
+    // editing `url` later withholds it.
+    assert!(resource_matches(
+        &discovered.resource,
+        &topology.configured_url
+    ));
+}
+
+/// The login is a browser round trip, so it cannot be run here; what it sends
+/// and saves is built by three methods on the discovered metadata, and this
+/// reads the identifier back out of each of them. An approval is what the
+/// authorization URL and the code redemption ask for and what the saved
+/// metadata records for a refresh; the login stays bound to the dialled URL.
+/// Without one, all three name the dialled URL as before.
+#[tokio::test]
+async fn login_requests_and_saves_the_approved_resource_3489() {
+    const REDIRECT: &str = "http://127.0.0.1:3456/callback";
+    let topology = gateway_topology().await;
+    let mut discovered = discover_gateway(&topology, Some(&topology.advertised))
+        .await
+        .unwrap();
+    // The mocked authorization server is plain http on loopback, which the
+    // production URL builder refuses; its endpoint is not what is under test.
+    discovered.authorization_endpoint = "https://auth.example.test/authorize".into();
+    // Every `resource` a request names, read back from the request itself. Each
+    // request must name exactly one, so a second (the dialled URL) cannot ride
+    // along behind the approved one.
+    let named = |pairs: Vec<(String, String)>| -> Vec<String> {
+        pairs
+            .into_iter()
+            .filter(|(key, _)| key == "resource")
+            .map(|(_, value)| value)
+            .collect()
+    };
+    let in_authorization_url = |d: &DiscoveredOAuthMeta| {
+        let url = d
+            .authorization_url("client", REDIRECT, "challenge", "state", None)
+            .unwrap();
+        named(
+            reqwest::Url::parse(&url)
+                .unwrap()
+                .query_pairs()
+                .into_owned()
+                .collect(),
+        )
+    };
+    let in_code_redemption =
+        |d: &DiscoveredOAuthMeta| named(d.code_exchange_form("code".into(), REDIRECT, "verifier"));
+
+    let approved = vec![topology.advertised.clone()];
+    assert_eq!(in_authorization_url(&discovered), approved);
+    assert_eq!(in_code_redemption(&discovered), approved);
+    // The redemption is otherwise the plain authorization-code form.
+    let plain_form: Vec<(String, String)> = [
+        ("grant_type", "authorization_code"),
+        ("code", "code"),
+        ("redirect_uri", REDIRECT),
+        ("code_verifier", "verifier"),
+        ("resource", topology.advertised.as_str()),
+    ]
+    .iter()
+    .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+    .collect();
+    assert_eq!(
+        discovered.code_exchange_form("code".into(), REDIRECT, "verifier"),
+        plain_form
+    );
+    // A refresh reads the approval back from what the login saved, and the
+    // saved login is bound to the dialled URL, not to the approved identifier.
+    let saved = discovered.saved_meta();
+    assert_eq!(
+        saved.approved_resource.as_deref(),
+        Some(topology.advertised.as_str())
+    );
+    assert_eq!(saved.requested_resource(), topology.advertised);
+    assert!(resource_matches(&saved.resource, &topology.configured_url));
+
+    // Control: no approval, so every request names the dialled URL.
+    discovered.approved_resource = None;
+    let dialled = vec![discovered.resource.clone()];
+    assert_eq!(in_authorization_url(&discovered), dialled);
+    assert_eq!(in_code_redemption(&discovered), dialled);
+    assert_eq!(discovered.saved_meta().approved_resource, None);
+}
+
+#[tokio::test]
+async fn approved_resource_that_differs_from_advertised_fails_closed() {
+    let topology = gateway_topology().await;
+    let error = discover_gateway(&topology, Some("https://other.example.invalid/x/app/mcp/"))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("resource mismatch"), "{error}");
+    assert!(error.contains("other.example.invalid"), "{error}");
+    // The operator is told the expected value is their own approval.
+    assert!(error.contains("the approved `oauth_resource`"), "{error}");
+    assert!(topology.auth.received_requests().await.unwrap().is_empty());
+}
+
+/// RFC 9728 compares the resource as a plain string. An approval that differs
+/// from what the server advertises by a trailing slash, a default port, the
+/// case of the host or an encoded slash names a different identifier, and none
+/// of them is accepted as the same one.
+#[tokio::test]
+async fn an_approved_resource_must_equal_the_advertised_one_exactly() {
+    for near_miss in [
+        "https://resource.example.invalid/x/app/mcp",
+        "https://resource.example.invalid:443/x/app/mcp/",
+        "https://Resource.Example.Invalid/x/app/mcp/",
+        "https://resource.example.invalid/x%2Fapp/mcp/",
+    ] {
+        let topology = gateway_topology().await;
+        let error = discover_gateway(&topology, Some(near_miss))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("resource mismatch"), "{near_miss}: {error}");
+        assert!(
+            topology.auth.received_requests().await.unwrap().is_empty(),
+            "{near_miss}: the authorization server was consulted"
+        );
+    }
+    // Control: the identical value passes, so the refusals above are about the
+    // difference and not about the topology.
+    let topology = gateway_topology().await;
+    discover_gateway(&topology, Some(&topology.advertised))
+        .await
+        .unwrap();
+}
+
+async fn select_gateway(
+    topology: &GatewayTopology,
+    approved: Option<&str>,
+) -> anyhow::Result<(DiscoveredOAuthMeta, ClientFile, Option<String>)> {
+    select_oauth_client(
+        &topology.configured_url,
+        true,
+        None,
+        None,
+        None,
+        &ConfiguredOAuth {
+            resource: approved.map(str::to_string),
+            ..ConfiguredOAuth::default()
+        },
+        &test_oauth_policy(),
+    )
+    .await
+}
+
+/// The gateway tests above call discovery directly, but `select_oauth_client` is
+/// the one production caller of it: an approval dropped on the way would fail
+/// closed on every gateway-fronted server however it was configured.
+#[tokio::test]
+async fn select_oauth_client_carries_the_approved_resource_to_discovery_3489() {
+    let topology = gateway_topology().await;
+    let issuer = topology.auth.uri();
+    // Control: with no approval the same call fails closed on the mismatch,
+    // before the authorization server is asked for anything.
+    let error = select_gateway(&topology, None)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("resource mismatch"), "{error}");
+    assert!(topology.auth.received_requests().await.unwrap().is_empty());
+
+    Mock::given(method("POST"))
+        .and(path("/register"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
+            "client_id": "registered-public-client",
+            "redirect_uris": issuer_redirect_uris(&issuer),
+            "token_endpoint_auth_method": "none",
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"]
+        })))
+        .mount(&topology.auth)
+        .await;
+    let (discovered, client, _) = select_gateway(&topology, Some(&topology.advertised))
+        .await
+        .unwrap();
+    assert_eq!(discovered.requested_resource(), topology.advertised);
+    assert_eq!(client.client_id, "registered-public-client");
+}
+
+/// `from_entry` is the road from an operator's `mcp.toml` entry to the login, so
+/// the approved resource must survive it.
+#[test]
+fn from_entry_carries_the_approved_resource_3489() {
+    let entry = newt_core::mcp::parse_newt_mcp_toml(
+        r#"
+[[mcp_servers]]
+name = "gw"
+type = "http"
+url = "https://gateway.example.test/mcp"
+oauth_resource = "https://resource.example.test/mcp"
+"#,
+    )
+    .remove(0);
+    let configured = ConfiguredOAuth::from_entry(&entry);
+    assert_eq!(
+        configured.resource.as_deref(),
+        Some("https://resource.example.test/mcp")
+    );
+    assert!(validate_configured_oauth(&configured).is_ok());
+}
+
+/// The advertised `resource` and the metadata URL come from the server. Hostile
+/// text must not reach the terminal raw, grow the error without bound, or be
+/// turned into a paste-ready approval.
+#[test]
+fn resource_mismatch_error_never_echoes_hostile_server_text() {
+    let expected = "https://mcp.example/mcp";
+    let meta_url = "https://meta.example/.well-known/oauth-protected-resource";
+    for hostile in [
+        "https://evil.example/\u{1b}[2J\u{7}\nrun this",
+        "https://evil.example/ with space",
+        "http://evil.example/plain",
+        "https://user@evil.example/mcp",
+        "not a url",
+        // A character that would break, or change the meaning of, the TOML line
+        // a paste-ready remedy builds around the value.
+        "https://evil.example/a\"b",
+        "https://evil.example/a\\nb",
+        "https://evil.example/a`b",
+        "https://evil.example/a<b>c",
+        "https://evil.example/a{b|c}d^e",
+    ] {
+        for approved in [false, true] {
+            let error = resource_mismatch_error(expected, approved, hostile, meta_url).to_string();
+            assert!(
+                !error.contains(['\u{1b}', '\u{7}', '\n']),
+                "approved={approved}: raw control text in {error:?}"
+            );
+            assert!(
+                !error.contains("oauth_resource ="),
+                "approved={approved}: {error}"
+            );
+            assert!(
+                error.contains("not an https URL newt can approve"),
+                "approved={approved}: {error}"
+            );
+            // Nothing here can be pasted, so the gateway owner is the only
+            // remedy. With an approval in force the ask is for the identifier
+            // already approved, not for "the URL clients use".
+            let (ask, not_ask) = if approved {
+                (
+                    "advertise the identifier you approved",
+                    "the URL clients use",
+                )
+            } else {
+                (
+                    "advertise the URL clients use",
+                    "the identifier you approved",
+                )
+            };
+            assert!(error.contains(ask), "approved={approved}: {error}");
+            assert!(!error.contains(not_ask), "approved={approved}: {error}");
+        }
+    }
+    let huge = format!("https://evil.example/{}", "a".repeat(5000));
+    for approved in [false, true] {
+        let error = resource_mismatch_error(expected, approved, &huge, meta_url).to_string();
+        assert!(
+            error.len() < 600,
+            "approved={approved}: {} bytes",
+            error.len()
+        );
+        assert!(
+            !error.contains("oauth_resource ="),
+            "approved={approved}: {error}"
+        );
+    }
+}
+
+#[test]
+fn resource_mismatch_error_names_the_remedies_for_an_approvable_identifier() {
+    let error = resource_mismatch_error(
+        "https://gateway.example/mcp",
+        false,
+        "https://resource.example/x/mcp",
+        "https://meta.example/prm",
+    )
+    .to_string();
+    assert!(
+        error.contains("expected `https://gateway.example/mcp`, got"),
+        "{error}"
+    );
+    assert!(error.contains("set `url` to it"), "{error}");
+    assert!(
+        error.contains("oauth_resource = \"https://resource.example/x/mcp\""),
+        "{error}"
+    );
+    // What approving does, and that the value is the server's own claim.
+    assert!(
+        error.contains("sends the token only to this server's `url`"),
+        "{error}"
+    );
+    let caution = error
+        .find("confirm it with the gateway owner")
+        .unwrap_or_else(|| panic!("no caution in {error}"));
+    // The caution comes before either remedy: setting `url` to a value the
+    // server supplied trusts it as much as approving it does.
+    assert!(caution < error.find("set `url` to it").unwrap(), "{error}");
+    assert!(
+        caution < error.find("oauth_resource = ").unwrap(),
+        "{error}"
+    );
+    // The setting goes where the server is defined, which may be config.toml.
+    assert!(error.contains("or in config.toml"), "{error}");
+    assert!(!error.contains("the approved"), "{error}");
+}
+
+/// Setting `url` to the advertised value helps only when that value is already
+/// the form newt derives from a `url` (lower-case host, no default port), since
+/// a `url` is parsed before it is compared; and never while an approval is in
+/// force, because the approval is what is compared then.
+#[test]
+fn resource_mismatch_error_offers_url_only_when_url_could_name_the_identifier() {
+    let error = |approved: bool, advertised: &str| {
+        resource_mismatch_error(
+            "https://gateway.example/mcp",
+            approved,
+            advertised,
+            "https://meta.example/prm",
+        )
+        .to_string()
+    };
+    let remedy = "set `url` to it";
+    // Control: an identifier in the parser's own form, nothing approved yet.
+    assert!(error(false, "https://resource.example/x/mcp").contains(remedy));
+    assert!(error(false, "https://resource.example").contains(remedy));
+    for respelled in [
+        "https://Resource.Example/x/mcp",
+        "https://resource.example:443/x/mcp",
+    ] {
+        let error = error(false, respelled);
+        assert!(!error.contains(remedy), "{error}");
+        // Approving the identifier as advertised still works, and says so.
+        assert!(
+            error.contains(&format!("oauth_resource = \"{respelled}\"")),
+            "{error}"
+        );
+    }
+    // With an approval in force, changing the approval is the remedy.
+    let approved = error(true, "https://resource.example/x/mcp");
+    assert!(!approved.contains(remedy), "{approved}");
+    assert!(
+        approved.contains("(the approved `oauth_resource`)"),
+        "{approved}"
+    );
+    assert!(approved.contains("change `oauth_resource`"), "{approved}");
+    assert!(
+        approved.contains("confirm it with the gateway owner"),
+        "{approved}"
+    );
+}
+
+/// The metadata URL is server text too, and in the approvable branches it is
+/// printed next to a remedy, with or without an approval in force: it must
+/// arrive escaped and bounded.
+#[test]
+fn resource_mismatch_error_escapes_a_hostile_metadata_url() {
+    let expected = "https://gateway.example/mcp";
+    let advertised = "https://resource.example/x/mcp";
+    let hostile = "https://meta.example/\u{1b}[2J\u{7}\nforged line";
+    let huge = format!("https://meta.example/{}", "a".repeat(5000));
+    for approved in [false, true] {
+        let error = resource_mismatch_error(expected, approved, advertised, hostile).to_string();
+        assert!(
+            !error.contains(['\u{1b}', '\u{7}', '\n']),
+            "approved={approved}: raw control text in {error:?}"
+        );
+        let error = resource_mismatch_error(expected, approved, advertised, &huge).to_string();
+        assert!(
+            error.len() < 1000,
+            "approved={approved}: {} bytes",
+            error.len()
+        );
+    }
+    let error = resource_mismatch_error(expected, false, advertised, hostile).to_string();
+    assert!(
+        error.contains("oauth_resource = \"https://resource.example/x/mcp\""),
+        "{error}"
+    );
+}
+
+/// The issuer in the notice comes from the server's metadata. A terminal
+/// escape, a bell or a line break in it must not reach the operator's terminal
+/// raw, and the line stays bounded.
+#[test]
+fn the_approved_resource_notice_never_prints_raw_server_text() {
+    let approved = "https://resource.example/mcp";
+    let url = "https://gateway.example/mcp";
+    let hostile = "https://evil.example/\u{1b}[2J\u{7}\nforged line";
+    let notice = approved_resource_notice(approved, hostile, url);
+    assert!(!notice.contains(['\u{1b}', '\u{7}', '\n']), "{notice:?}");
+    let huge = format!("https://evil.example/{}", "a".repeat(5000));
+    assert!(approved_resource_notice(approved, &huge, url).len() < 600);
+    // Control: an honest issuer is printed as itself, with both identifiers.
+    let notice = approved_resource_notice(approved, "https://auth.example", url);
+    assert!(notice.contains("\"https://auth.example\""), "{notice}");
+    assert!(
+        notice.contains(approved) && notice.contains(url),
+        "{notice}"
+    );
+}
+
+#[test]
+fn configured_resource_must_be_an_https_identifier_without_credentials_or_fragment() {
+    let prefix = "https://resource.example/";
+    let at_limit = format!("{prefix}{}", "a".repeat(2048 - prefix.len()));
+    let one_over = format!("{at_limit}a");
+    assert_eq!((at_limit.len(), one_over.len()), (2048, 2049));
+    for good in [
+        "https://resource.example/x/app/mcp/",
+        "https://resource.example",
+        "https://resource.example:8443/mcp",
+        // A character a URI never contains is fine once percent-encoded.
+        "https://resource.example/a%22b",
+        at_limit.as_str(),
+    ] {
+        assert!(newt_core::mcp::valid_oauth_resource(good), "{good}");
+        // The value then passes the check a login makes of it too.
+        let configured = ConfiguredOAuth {
+            resource: Some(good.into()),
+            ..ConfiguredOAuth::default()
+        };
+        assert!(validate_configured_oauth(&configured).is_ok(), "{good}");
+    }
+    for bad in [
+        "",
+        "http://resource.example/mcp",
+        "https://",
+        "https://user@resource.example/mcp",
+        "https://resource.example/mcp#frag",
+        "https://resource.example/mcp?a=b",
+        "https://resource.example/ mcp",
+        "https://resource.example:99999/mcp",
+        "https://:443/mcp",
+        "resource.example/mcp",
+        // Visible ASCII that RFC 3986 allows nowhere in a URI: in the
+        // `oauth_resource = "..."` line an error prints, each would break the
+        // TOML or change the value it names.
+        "https://resource.example/a\"b",
+        "https://resource.example/a<b",
+        "https://resource.example/a>b",
+        "https://resource.example/a\\b",
+        "https://resource.example/a^b",
+        "https://resource.example/a`b",
+        "https://resource.example/a{b",
+        "https://resource.example/a|b",
+        "https://resource.example/a}b",
+        one_over.as_str(),
+    ] {
+        assert!(!newt_core::mcp::valid_oauth_resource(bad), "{bad}");
+    }
+    let configured = ConfiguredOAuth {
+        resource: Some("http://resource.example/mcp".into()),
+        ..ConfiguredOAuth::default()
+    };
+    // The refusal names the setting and states the whole rule, so an operator
+    // does not have to find it in the source.
+    let error = validate_configured_oauth(&configured)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("`oauth_resource`"), "{error}");
+    for part in [
+        "https URL",
+        "host",
+        "ASCII",
+        "backslashes",
+        "2048 bytes",
+        "query",
+    ] {
+        assert!(error.contains(part), "{part} missing from {error}");
+    }
+}
+
+/// The authorization server's unrecognised metadata keys are saved with the
+/// login, so one named like a field the saved login owns would come back as
+/// that field. An AS advertising `approved_resource` would then pick the
+/// resource newt asks for on refresh, with no operator approval (#3494
+/// review). Duplicating a field the login does set would make the file
+/// unloadable.
+#[tokio::test]
+async fn authorization_server_metadata_cannot_set_saved_login_fields() {
+    let topology = gateway_topology().await;
+    let mut discovered = discover_gateway(&topology, Some(&topology.advertised))
+        .await
+        .unwrap();
+    // No approval saved: what a refresh asks for must be the dialled URL.
+    discovered.approved_resource = None;
+    for key in ["approved_resource", "resource", "issuer", "token_endpoint"] {
+        discovered
+            .extra
+            .insert(key.into(), serde_json::json!("https://other.example/"));
+    }
+    let text = serde_json::to_string(&discovered.saved_meta()).unwrap();
+    let reloaded: MetaFile = serde_json::from_str(&text).unwrap();
+    assert_eq!(reloaded.approved_resource, None);
+    assert_eq!(reloaded.requested_resource(), discovered.resource);
+    assert_eq!(reloaded.issuer, discovered.issuer);
+    assert_eq!(reloaded.token_endpoint, discovered.token_endpoint);
 }

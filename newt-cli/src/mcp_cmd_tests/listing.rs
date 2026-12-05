@@ -22,6 +22,44 @@ fn installable_server_names_the_entry_and_the_catalog_it_came_from() {
     assert_eq!(server.command.as_deref(), Some("ok-mcp"));
 }
 
+/// #3489: a catalog is shareable data and a project drop-in is repo-supplied,
+/// so it cannot approve the OAuth resource a login asks for; only the
+/// operator's own configuration can.
+#[test]
+fn installable_server_refuses_a_catalog_oauth_resource_3489() {
+    let entry = &parse_catalog(
+        "[[servers]]\nname = \"gw\"\ntype = \"http\"\nurl = \"https://gateway.example.test/mcp\"\n\
+         oauth_resource = \"https://resource.example.test/mcp\"\n",
+    )
+    .unwrap()[0];
+    let origin = CatalogOrigin::DropIn(PathBuf::from("/proj/.newt/mcp-catalog.toml"));
+    let message = installable_server(entry, &origin).unwrap_err().to_string();
+    assert!(message.contains("`gw`"), "{message}");
+    assert!(message.contains("mcp-catalog.toml"), "{message}");
+    assert!(message.contains("oauth_resource"), "{message}");
+    // The remedy is something the operator can do: a refused entry cannot be
+    // installed "without" the setting, so it names the files that approve it.
+    // `newt mcp add` is not one of them, since by default it writes the ambient
+    // project `newt.toml` first, and the refusal says such a file does not
+    // approve.
+    assert!(message.contains("mcp.toml or config.toml"), "{message}");
+    assert!(
+        message
+            .contains("newt.toml that newt picks up from the working directory is a project file"),
+        "{message}"
+    );
+    assert!(message.contains("does not approve it"), "{message}");
+    assert!(!message.contains("newt mcp add"), "{message}");
+    assert!(!message.contains("install it without"), "{message}");
+    assert!(!message.contains("resource.example"), "{message}");
+    // The same entry without the setting installs.
+    let plain = &parse_catalog(
+        "[[servers]]\nname = \"gw\"\ntype = \"http\"\nurl = \"https://gateway.example.test/mcp\"\n",
+    )
+    .unwrap()[0];
+    assert!(installable_server(plain, &origin).is_ok());
+}
+
 #[test]
 fn merged_rows_dedup_by_precedence_and_flag_invalid() {
     let newt = vec![
