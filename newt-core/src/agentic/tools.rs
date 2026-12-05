@@ -195,10 +195,8 @@ pub(crate) fn validate_tool_call(
     name: Option<&str>,
     raw_args: &serde_json::Value,
 ) -> Result<(String, serde_json::Value), String> {
-    let name = name
-        .map(str::trim)
-        .filter(|n| !n.is_empty())
-        .ok_or_else(|| "tool call is missing a name".to_string())?;
+    let name =
+        canonical_tool_name(name).ok_or_else(|| "tool call is missing a name".to_string())?;
     let args = match raw_args {
         serde_json::Value::Null => serde_json::json!({}),
         serde_json::Value::Object(_) => raw_args.clone(),
@@ -208,6 +206,13 @@ pub(crate) fn validate_tool_call(
                 serde_json::json!({})
             } else {
                 match serde_json::from_str::<serde_json::Value>(trimmed) {
+                    // A verdict's map must not hide a repeated key.
+                    Ok(v @ serde_json::Value::Object(_))
+                        if name == super::shepherd::verdict_call::TOOL =>
+                    {
+                        super::shepherd::verdict_call::unique_keys(trimmed)?;
+                        v
+                    }
                     Ok(v @ serde_json::Value::Object(_)) => v,
                     Ok(_) => {
                         return Err(format!(
@@ -264,6 +269,11 @@ fn argv_command_line(name: &str, mut args: serde_json::Value) -> serde_json::Val
         args["command"] = serde_json::Value::String(words.join(" "));
     }
     args
+}
+
+/// The name a call dispatches as: trimmed, and absent when blank.
+pub(crate) fn canonical_tool_name(name: Option<&str>) -> Option<&str> {
+    name.map(str::trim).filter(|n| !n.is_empty())
 }
 
 /// One validated tool call, ready to dispatch.
@@ -4652,7 +4662,7 @@ async fn execute_authorized_tool(
         }
 
         // A shepherd reviewer's verdict; refused to any other seat.
-        "submit_verdict" => match super::shepherd::verdict_call::execute() {
+        "submit_verdict" => match super::shepherd::verdict_call::execute(args) {
             Ok(text) => text,
             Err(refusal) => executed((refusal, crate::ExecOutcome::Denied)),
         },

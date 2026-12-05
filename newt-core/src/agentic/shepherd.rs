@@ -733,10 +733,11 @@ pub struct MemberEnd {
     /// The member's closing message. Never read for a verdict, and never
     /// treated as evidence that work was done.
     pub reply: String,
-    /// A reviewer's `submit_verdict` calls, arguments as written
-    /// ([`verdict_call`]). Its verdict is these and nothing else.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub verdict_calls: Vec<Value>,
+    /// A reviewer's `submit_verdict` record ([`verdict_call`]): how many
+    /// calls it emitted and what the ones that ran submitted. Its verdict is
+    /// this and nothing else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict_calls: Option<verdict_call::Record>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -750,19 +751,14 @@ impl MemberEnd {
         line
     }
 
-    /// A reviewer's verdict: the argument of its one `submit_verdict` call.
-    /// Its reply is never read for one, so no quoting of a verdict line can
-    /// approve. One that did not finish, made no call, more than one, or a
-    /// malformed one has not approved: `blocked`, with what was missing and
-    /// what it wrote, for the planner.
+    /// A reviewer's verdict: what its one `submit_verdict` call submitted
+    /// when it ran. Its reply is never read for one, so no quoting of a
+    /// verdict line can approve. One that did not finish, emitted no call or
+    /// more than one, or whose call was rejected or malformed, has not
+    /// approved: `blocked`, with what was missing and what it wrote, for the
+    /// planner.
     #[must_use]
     pub fn verdict(&self) -> Verdict {
-        #[derive(Deserialize)]
-        struct Call {
-            // A string, strictly: serde would read `{"complete":null}` as a kind.
-            verdict: String,
-            reason: String,
-        }
         let missing = |why: String| {
             Verdict::new(
                 VerdictKind::Blocked,
@@ -781,33 +777,20 @@ impl MemberEnd {
                 self.end
             ));
         }
-        let [call] = &self.verdict_calls[..] else {
-            return missing(format!(
-                "the reviewer made {} `{}` calls, not one",
-                self.verdict_calls.len(),
+        let record = self.verdict_calls.clone().unwrap_or_default();
+        match (record.attempts, &record.submitted[..]) {
+            (1, [verdict_call::Submitted::Verdict { verdict, reason }]) => {
+                Verdict::new(*verdict, reason.as_str())
+            }
+            (1, [verdict_call::Submitted::Malformed]) => missing(format!(
+                "the reviewer's `{}` call was malformed",
                 verdict_call::TOOL
-            ));
-        };
-        let kind = |word: &str| {
-            [
-                VerdictKind::Complete,
-                VerdictKind::Continue,
-                VerdictKind::Blocked,
-            ]
-            .into_iter()
-            .find(|kind| kind.as_str() == word)
-        };
-        match Call::deserialize(call)
-            .map_err(|e| e.to_string())
-            .and_then(|call| {
-                kind(&call.verdict)
-                    .map(|kind| (kind, call.reason))
-                    .ok_or_else(|| format!("unknown verdict `{}`", call.verdict))
-            }) {
-            Ok((kind, reason)) => Verdict::new(kind, reason),
-            Err(error) => missing(format!(
-                "the reviewer's `{}` call was malformed: {error}",
-                verdict_call::TOOL
+            )),
+            (attempts, ran) => missing(format!(
+                "the reviewer made {attempts} `{}` calls and {} ran; only one call, run, is a \
+                 verdict",
+                verdict_call::TOOL,
+                ran.len()
             )),
         }
     }
@@ -2362,7 +2345,7 @@ impl ShepherdRunner {
             brief.push_str(MOVED_BY_PROGRAM);
         }
         let caveats = seat_caveats(on.session, &self.roles.reviewer, true);
-        let mut asked_again = false;
+        let mut first_review: Option<String> = None;
         loop {
             let (reviewer, stopped_reviewer) = self
                 .seat(
@@ -2407,16 +2390,38 @@ impl ShepherdRunner {
                     ),
                 );
             }
-            if asked_again || reviewer.error.is_some() || !reviewer.verdict_calls.is_empty() {
-                if investigation && reviewer.end != Some(TurnEndReason::Completed) {
-                    return (
-                        change,
-                        verdict(
-                            VerdictKind::Blocked,
-                            "the report review did not finish".into(),
+            let attempted = reviewer
+                .verdict_calls
+                .as_ref()
+                .is_some_and(|record| record.attempts > 0);
+            if investigation
+                && (first_review.is_some() || reviewer.error.is_some() || attempted)
+                && reviewer.end != Some(TurnEndReason::Completed)
+            {
+                return (
+                    change,
+                    verdict(
+                        VerdictKind::Blocked,
+                        "the report review did not finish".into(),
+                    ),
+                );
+            }
+            if let Some(first) = &first_review {
+                // The first review's words go to the planner too: it may
+                // have named the defect this one did not.
+                let mut verdict = reviewer.verdict();
+                if verdict.kind != VerdictKind::Complete && !first.is_empty() {
+                    verdict = Verdict::new(
+                        verdict.kind,
+                        format!(
+                            "{}\nThe first review, which made no call, wrote:\n{first}",
+                            verdict.reasons
                         ),
                     );
                 }
+                return (change, verdict);
+            }
+            if reviewer.error.is_some() || attempted {
                 return (change, reviewer.verdict());
             }
             // An optional gate is not asked again, but no call is never
@@ -2424,7 +2429,7 @@ impl ShepherdRunner {
             if !investigation && !self.roles.reviewer.runs_gate(PostGate::Verdict) {
                 return (change, reviewer.verdict());
             }
-            asked_again = true;
+            first_review = Some(reviewer.reply.trim().to_string());
             brief.push_str(
                 "\nThe previous review made no `submit_verdict` call. Finish by calling \
                  `submit_verdict` once, with `complete`, `continue` or `blocked` and a reason.",

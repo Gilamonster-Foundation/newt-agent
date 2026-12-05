@@ -2333,6 +2333,14 @@ pub async fn chat_complete_with_prompt_and_artifacts(
         );
 
         if json["done_reason"] == "length" {
+            // A capped batch is discarded, but its verdict calls were emitted.
+            shepherd::verdict_call::attempted(
+                message["tool_calls"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(shepherd::verdict_call::call_name),
+            );
             if output_recovery.retry(
                 message["tool_calls"]
                     .as_array()
@@ -3139,7 +3147,7 @@ pub async fn chat_complete_with_prompt_and_artifacts(
                 }
             })
             .collect();
-        // Every verdict call counts, whatever validation decides.
+        // Every verdict call is an attempt, whatever validation decides.
         shepherd::verdict_call::observe(&extracted);
         let validated = match tools::validate_tool_call_batch(&extracted, false) {
             Ok(v) => Some(v),
@@ -7441,6 +7449,14 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
         );
         // Discard the whole capped batch before parsing or dispatching tools.
         if generation_bounds::output_limited(&json) {
+            // A capped batch is discarded, but its verdict calls were emitted.
+            shepherd::verdict_call::attempted(
+                message["tool_calls"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(shepherd::verdict_call::call_name),
+            );
             if output_recovery.retry(
                 message["tool_calls"]
                     .as_array()
@@ -8093,7 +8109,7 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                 }
             })
             .collect();
-        // Every verdict call counts, whatever validation decides.
+        // Every verdict call is an attempt, whatever validation decides.
         shepherd::verdict_call::observe(&extracted);
         let validated = match tools::validate_tool_call_batch(&extracted, true) {
             Ok(v) => {
@@ -10342,6 +10358,13 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                 // reject a default*2 retry above it.
                 output_ceiling.map(|card| card.min(default_retry_ceiling))
             };
+            // A capped batch is discarded, but its verdict calls were emitted.
+            shepherd::verdict_call::attempted(
+                model_reply
+                    .tool_uses
+                    .iter()
+                    .map(shepherd::verdict_call::call_name),
+            );
             if output_recovery.retry(
                 !model_reply.tool_uses.is_empty() || model_reply.unfinished_tool_use,
                 &model_reply.text,
@@ -10997,7 +11020,7 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                 }
             })
             .collect();
-        // Every verdict call counts, whatever validation decides.
+        // Every verdict call is an attempt, whatever validation decides.
         shepherd::verdict_call::observe(&extracted);
         let validated = match tools::validate_tool_call_batch(&extracted, true) {
             Ok(v) => {
@@ -12746,6 +12769,15 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
             let usage = crate::responses_wire::decode_usage(&json["usage"]);
             accumulated_usage = merge_round_usage(accumulated_usage, usage);
             let partial = generation_bounds::partial_responses_text(&json);
+            // A capped batch is discarded, but its verdict calls were emitted.
+            shepherd::verdict_call::attempted(
+                json["output"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|item| item["type"] == "function_call")
+                    .map(|item| item["name"].as_str()),
+            );
             if output_recovery.retry(
                 json["output"]
                     .as_array()
@@ -13065,7 +13097,7 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
                 )
             })
             .collect();
-        // Every verdict call counts, whatever validation decides.
+        // Every verdict call is an attempt, whatever validation decides.
         shepherd::verdict_call::observe(&extracted);
         let validated = match tools::validate_tool_call_batch(&extracted, true) {
             Ok(v) => {

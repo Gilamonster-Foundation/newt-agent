@@ -81,7 +81,15 @@ impl MemberHost for Host {
             tool_calls: 3,
             write_calls: 1,
             reply: "Looks right.".to_string(),
-            verdict_calls: vec![serde_json::json!({ "verdict": "complete", "reason": "done" })],
+            verdict_calls: Some(newt_core::agentic::shepherd::verdict_call::Record {
+                attempts: 1,
+                submitted: vec![
+                    newt_core::agentic::shepherd::verdict_call::Submitted::Verdict {
+                        verdict: newt_core::agentic::shepherd::VerdictKind::Complete,
+                        reason: "done".to_string(),
+                    },
+                ],
+            }),
             error: None,
         }
     }

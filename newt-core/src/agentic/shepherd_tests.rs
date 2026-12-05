@@ -218,7 +218,7 @@ impl MemberHost for FakeHost {
         member.note("read_file src/lib.rs");
         let mut reply = self.closing.clone();
         let mut error = scripted(&self.coder_error, attempt);
-        let mut verdict_calls = Vec::new();
+        let mut verdict_calls = None;
         if seat.role == "coder" {
             let coder = if self.step_coders.is_empty() {
                 scripted(&self.coder, attempt)
@@ -279,7 +279,7 @@ impl MemberHost for FakeHost {
         } else {
             let review = scripted(&self.reviewer, attempt);
             reply = review.reply;
-            verdict_calls = review.calls;
+            verdict_calls = executed(&review.calls);
             error = scripted(&self.reviewer_error, attempt);
             if self.reviewer_writes {
                 let mut state = self.state.lock().unwrap();
@@ -1180,6 +1180,31 @@ async fn a_missing_verdict_is_asked_again_once_without_another_coder() {
     }
 }
 
+/// Regression (S8): when the fresh reviewer also makes no call, the first
+/// reviewer's finding still reaches the planner.
+#[tokio::test]
+async fn the_first_reviews_finding_survives_its_re_ask() {
+    let roster = roster();
+    let mut host = FakeHost::new(&roster);
+    host.reviewer = vec![
+        wrote("The helper is copied into lib.rs, not moved."),
+        wrote("Looks fine to me."),
+    ];
+    let (runner, host) = runner(host, &roster);
+    let runner = runner.with_attempts(1);
+    let mut plan = plan_from_steps(None, &steps(1, Some("cargo check")));
+
+    let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+
+    assert!(!run.complete, "{run:?}");
+    assert_eq!(host.roles_seen(), ["coder", "reviewer", "reviewer"]);
+    let trial = &runner.trials().0[0].node.payload;
+    assert_eq!(trial.verdict.kind, VerdictKind::Blocked);
+    for words in ["copied into lib.rs, not moved", "Looks fine to me."] {
+        assert!(trial.verdict.reasons.contains(words), "{:?}", trial.verdict);
+    }
+}
+
 /// A review that called `submit_verdict` is never asked again, whatever the
 /// call said. Only one well-formed `complete` call approves: two calls, or a
 /// malformed one, do not.
@@ -1939,11 +1964,19 @@ fn the_setting_decides_what_approval_does() {
     assert_eq!(ShepherdSetting::default(), ShepherdSetting::Ask);
 }
 
+/// The record a reviewer turn leaves when it emitted `calls` and each ran.
+fn executed(calls: &[Value]) -> Option<verdict_call::Record> {
+    (!calls.is_empty()).then(|| verdict_call::Record {
+        attempts: calls.len() as u32,
+        submitted: calls.iter().map(verdict_call::decode).collect(),
+    })
+}
+
 fn reviewed(reply: &str, calls: Vec<Value>) -> MemberEnd {
     MemberEnd {
         end: Some(TurnEndReason::Completed),
         reply: reply.to_string(),
-        verdict_calls: calls,
+        verdict_calls: executed(&calls),
         ..MemberEnd::default()
     }
 }
@@ -2206,7 +2239,9 @@ fn a_member_end_round_trips_through_its_trace_line() {
         tool_calls: 3,
         write_calls: 1,
         reply: "The helper was copied.".to_string(),
-        verdict_calls: vec![serde_json::json!({ "verdict": "continue", "reason": "copied" })],
+        verdict_calls: executed(&[
+            serde_json::json!({ "verdict": "continue", "reason": "copied" }),
+        ]),
         error: None,
     };
     let trace = format!(

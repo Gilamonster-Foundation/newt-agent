@@ -151,7 +151,7 @@ impl WorktreeHost {
                 route,
                 seat.profile.tools.as_deref(),
                 seat.build_grant.is_some(),
-                seat.role == "reviewer",
+                offers_verdict(seat.role),
             ))
             // The lifeline: held open and never written (`MemberProcess::release`).
             .stdin(Stdio::piped())
@@ -525,6 +525,11 @@ impl Drop for MemberFiles {
 
 /// The argv of one member process. `--confined` is not optional: a member is
 /// never the unconfined lane, whatever the session is.
+/// Whether a seat's member is offered `submit_verdict`: a reviewer's only.
+fn offers_verdict(role: &str) -> bool {
+    role == "reviewer"
+}
+
 fn member_argv(
     workspace: &Path,
     files: &MemberFiles,
@@ -949,14 +954,21 @@ mod tests {
     #[test]
     fn only_a_reviewer_member_is_offered_the_verdict_tool() {
         let route = BackendOverride::default();
-        let flagged = |reviewer| {
+        let flagged = |role| {
             let files = files();
-            let argv = member_argv(Path::new("/wt"), &files, &route, None, false, reviewer);
+            let argv = member_argv(
+                Path::new("/wt"),
+                &files,
+                &route,
+                None,
+                false,
+                offers_verdict(role),
+            );
             std::mem::forget(files);
             argv.iter().any(|a| a == "--member-verdict")
         };
-        assert!(flagged(true));
-        assert!(!flagged(false));
+        assert!(flagged("reviewer"));
+        assert!(!flagged("coder"));
     }
 
     /// #3384: a role's tool list rides to the member as `--member-tools`; a
@@ -1432,7 +1444,15 @@ mod tests {
             model: "m".into(),
             end: Some(TurnEndReason::Completed),
             reply: "Looks right.".into(),
-            verdict_calls: vec![serde_json::json!({ "verdict": "complete", "reason": "done" })],
+            verdict_calls: Some(newt_core::agentic::shepherd::verdict_call::Record {
+                attempts: 1,
+                submitted: vec![
+                    newt_core::agentic::shepherd::verdict_call::Submitted::Verdict {
+                        verdict: newt_core::agentic::shepherd::VerdictKind::Complete,
+                        reason: "done".to_string(),
+                    },
+                ],
+            }),
             ..MemberEnd::default()
         };
         let end = member_end(

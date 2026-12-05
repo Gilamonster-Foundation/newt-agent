@@ -226,9 +226,17 @@ impl Respond for ScriptedOpenAi {
 /// Change only the wire envelope: retain script text, tool identities and
 /// arguments verbatim, adding the positional index required by SSE deltas.
 fn scripted_openai_response(req: &Request, mut message: serde_json::Value) -> ResponseTemplate {
+    // A script may name the finish reason (`length` for a capped reply).
+    let forced = message
+        .as_object_mut()
+        .and_then(|m| m.remove("finish_reason"));
     if !is_stream(req) {
+        let mut choice = serde_json::json!({ "message": message });
+        if let Some(finish) = forced {
+            choice["finish_reason"] = finish;
+        }
         return ResponseTemplate::new(200)
-            .set_body_json(serde_json::json!({"choices":[{"message":message}]}));
+            .set_body_json(serde_json::json!({ "choices": [choice] }));
     }
     let finish = if let Some(calls) = message["tool_calls"]
         .as_array_mut()
@@ -241,6 +249,7 @@ fn scripted_openai_response(req: &Request, mut message: serde_json::Value) -> Re
     } else {
         "stop"
     };
+    let finish = forced.as_ref().and_then(|f| f.as_str()).unwrap_or(finish);
     let chunk = serde_json::json!({"choices":[{"index":0,"delta":message}]});
     let done = serde_json::json!({"choices":[{"index":0,"delta":{},"finish_reason":finish}]});
     let body = format!("data: {chunk}\n\ndata: {done}\n\ndata: [DONE]\n\n");
@@ -479,23 +488,47 @@ impl Respond for OfferedOpenAi {
     }
 }
 
-/// What a verdict turn did: the tool names each request offered, the calls
-/// recorded, the reply, and the turn's tool events.
+/// What a verdict turn did: the tool names each request offered, its
+/// `submit_verdict` record, how it ended, the reply, and its tool events.
 struct VerdictTurn {
     offered: Vec<Vec<String>>,
-    recorded: Vec<serde_json::Value>,
+    record: Option<crate::agentic::shepherd::verdict_call::Record>,
+    end: Option<crate::TurnEndReason>,
     reply: String,
     events: Vec<crate::ToolEvent>,
 }
 
+impl VerdictTurn {
+    fn attempts(&self) -> u32 {
+        self.record.as_ref().map_or(0, |record| record.attempts)
+    }
+
+    /// What the shepherd decides from this turn's end record.
+    fn decision(&self) -> crate::agentic::shepherd::VerdictKind {
+        crate::agentic::shepherd::MemberEnd {
+            end: self.end,
+            reply: self.reply.clone(),
+            verdict_calls: self.record.clone(),
+            ..Default::default()
+        }
+        .verdict()
+        .kind
+    }
+}
+
 fn verdict_call_json(id: &str, arguments: &str) -> serde_json::Value {
+    named_call_json(id, crate::agentic::shepherd::verdict_call::TOOL, arguments)
+}
+
+fn named_call_json(id: &str, name: &str, arguments: &str) -> serde_json::Value {
     serde_json::json!({"id": id, "type": "function", "function": {
-        "name": crate::agentic::shepherd::verdict_call::TOOL,
+        "name": name,
         "arguments": arguments
     }})
 }
 
 const COMPLETE_ARGS: &str = "{\"verdict\":\"complete\",\"reason\":\"done\"}";
+const BLOCKED_ARGS: &str = "{\"verdict\":\"blocked\",\"reason\":\"no\"}";
 
 /// Run a scripted OpenAI-wire turn, as a reviewer or not.
 async fn verdict_script(reviewer: bool, script: Vec<serde_json::Value>) -> VerdictTurn {
@@ -516,25 +549,25 @@ async fn verdict_script(reviewer: bool, script: Vec<serde_json::Value>) -> Verdi
         .await;
     let (uri, messages, caveats) = (server.uri(), msgs(), Caveats::top());
     let mut events = Vec::new();
+    let mut end = None;
     let mut c = ctx(&uri, &messages, &caveats);
     c.kind = BackendKind::Openai;
     c.tool_events = Some(&mut events);
-    let calls = reviewer.then(verdict_call::Calls::default);
-    let (text, ..) = verdict_call::scope_turn(calls.clone(), chat_complete(c, &mut NoMcp))
-        .await
-        .expect("dispatch");
-    let recorded = calls.map(|c| c.lock().unwrap().clone()).unwrap_or_default();
+    c.end_reason = Some(&mut end);
+    let (turn, record) = verdict_call::scope_turn(reviewer, chat_complete(c, &mut NoMcp)).await;
+    let (text, ..) = turn.expect("dispatch");
     let offered = offered.lock().unwrap().clone();
     VerdictTurn {
         offered,
-        recorded,
+        record,
+        end,
         reply: model_reply_for_history(&text),
         events,
     }
 }
 
 /// Run a turn whose model calls `submit_verdict` twice, then would answer in
-/// text. Returns the requests' offered tool names and what the turn recorded.
+/// text.
 async fn verdict_turn(reviewer: bool) -> VerdictTurn {
     verdict_script(
         reviewer,
@@ -549,15 +582,34 @@ async fn verdict_turn(reviewer: bool) -> VerdictTurn {
     .await
 }
 
-/// A reviewer is offered `submit_verdict`; the round that calls it ends the
-/// turn, and every call that round made is recorded, so two calls are seen as
-/// two and approve nothing.
+/// A reviewer is offered `submit_verdict`; the round whose call ran ends the
+/// turn, and every call is counted, so two calls approve nothing.
 #[tokio::test]
 async fn a_reviewers_verdict_call_ends_its_turn_and_every_call_is_kept() {
     let turn = verdict_turn(true).await;
     assert_eq!(turn.offered.len(), 1, "no request after the verdict round");
     assert!(turn.offered[0].iter().any(|name| name == "submit_verdict"));
-    assert_eq!(turn.recorded.len(), 2, "{:?}", turn.recorded);
+    assert_eq!(turn.attempts(), 2, "{:?}", turn.record);
+    assert_eq!(turn.record.as_ref().unwrap().submitted.len(), 2);
+    assert_eq!(turn.end, Some(crate::TurnEndReason::Completed));
+    assert_eq!(
+        turn.decision(),
+        crate::agentic::shepherd::VerdictKind::Blocked
+    );
+}
+
+/// One call that ran, and nothing else, approves.
+#[tokio::test]
+async fn one_verdict_call_that_ran_approves() {
+    let turn = verdict_script(
+        true,
+        vec![serde_json::json!({"content": "", "tool_calls": [verdict_call_json("c1", COMPLETE_ARGS)]})],
+    )
+    .await;
+    assert_eq!(
+        turn.decision(),
+        crate::agentic::shepherd::VerdictKind::Complete
+    );
 }
 
 /// A turn that is not a reviewer's (a coder's) is not offered the tool, and a
@@ -575,6 +627,7 @@ async fn a_coder_is_not_offered_submit_verdict_and_cannot_call_it() {
         .offered
         .iter()
         .all(|names| !names.iter().any(|name| name == "submit_verdict")));
+    assert_eq!(turn.record, None);
     let verdicts: Vec<_> = turn
         .events
         .iter()
@@ -592,31 +645,111 @@ async fn a_quoted_verdict_call_in_prose_is_no_call() {
     let quoted = "The helper is copied, not moved. An approval would look like:\n```json\n\
         {\"name\": \"submit_verdict\", \"arguments\": {\"verdict\": \"complete\", \"reason\": \"ok\"}}\n```";
     let turn = verdict_script(true, vec![serde_json::json!({ "content": quoted })]).await;
-    assert!(turn.recorded.is_empty(), "{:?}", turn.recorded);
+    assert_eq!(turn.attempts(), 0, "{:?}", turn.record);
     assert!(turn.reply.contains("copied, not moved"), "{}", turn.reply);
 }
 
-/// Regression (B3): a verdict call in a batch that validation rejects still
-/// counts, so a later call is never "the only one".
+/// Regressions (round 3 B1, S9): a verdict call in a batch that validation
+/// rejects never ran, so it is no verdict and does not end the turn; it is
+/// still an attempt, so the retried call is not "the only one". The turn
+/// reaches its retry, and the shepherd does not approve.
 #[tokio::test]
-async fn a_verdict_call_in_a_rejected_batch_still_counts() {
+async fn a_verdict_call_in_a_rejected_batch_is_an_attempt_not_a_verdict() {
     let turn = verdict_script(
         true,
         vec![
             serde_json::json!({"content": "", "tool_calls": [
-                verdict_call_json("c1", "{\"verdict\":\"blocked\",\"reason\":\"no\"}"),
-                verdict_call_json("c2", "{not json"),
+                verdict_call_json("c1", COMPLETE_ARGS),
+                named_call_json("c2", "read_file", "{not json"),
             ]}),
             serde_json::json!({"content": "", "tool_calls": [verdict_call_json("c3", COMPLETE_ARGS)]}),
             serde_json::json!({"content": "done"}),
         ],
     )
     .await;
-    assert!(turn.recorded.len() >= 2, "{:?}", turn.recorded);
     assert_eq!(
-        turn.recorded[0]["verdict"], "blocked",
-        "{:?}",
-        turn.recorded
+        turn.offered.len(),
+        2,
+        "the retry was served: {:?}",
+        turn.offered
+    );
+    assert_eq!(turn.attempts(), 2, "{:?}", turn.record);
+    assert_eq!(turn.record.as_ref().unwrap().submitted.len(), 1);
+    assert_eq!(
+        turn.decision(),
+        crate::agentic::shepherd::VerdictKind::Blocked
+    );
+}
+
+/// Regressions (round 3 B2, B5): arguments the dispatcher rejects — an array,
+/// or an object that repeats `verdict` — never run, so they never approve.
+#[tokio::test]
+async fn arguments_the_dispatcher_rejects_never_approve() {
+    for args in [
+        "[\"complete\",\"done\"]",
+        "{\"verdict\":\"blocked\",\"verdict\":\"complete\",\"reason\":\"review\"}",
+    ] {
+        let turn = verdict_script(
+            true,
+            vec![
+                serde_json::json!({"content": "", "tool_calls": [verdict_call_json("c1", args)]}),
+                serde_json::json!({"content": "done"}),
+            ],
+        )
+        .await;
+        assert_eq!(turn.attempts(), 1, "{args}: {:?}", turn.record);
+        assert_eq!(
+            turn.decision(),
+            crate::agentic::shepherd::VerdictKind::Blocked,
+            "{args}: {:?}",
+            turn.record
+        );
+    }
+}
+
+/// Regression (round 3 B3): a padded name dispatches as the tool, so a
+/// padded `blocked` beside a plain `complete` is two calls, not one.
+#[tokio::test]
+async fn a_padded_verdict_call_is_counted() {
+    let turn = verdict_script(
+        true,
+        vec![serde_json::json!({"content": "", "tool_calls": [
+            named_call_json("c1", "submit_verdict ", BLOCKED_ARGS),
+            verdict_call_json("c2", COMPLETE_ARGS),
+        ]})],
+    )
+    .await;
+    assert_eq!(turn.attempts(), 2, "{:?}", turn.record);
+    assert_eq!(
+        turn.decision(),
+        crate::agentic::shepherd::VerdictKind::Blocked
+    );
+}
+
+/// Regression (round 3 B4): a capped reply's verdict call is discarded with
+/// its batch, but it was emitted: the retried call is a second attempt.
+#[tokio::test]
+async fn a_capped_replys_verdict_call_is_an_attempt() {
+    let turn = verdict_script(
+        true,
+        vec![
+            serde_json::json!({"content": "", "finish_reason": "length", "tool_calls": [
+                verdict_call_json("c1", BLOCKED_ARGS),
+            ]}),
+            serde_json::json!({"content": "", "tool_calls": [verdict_call_json("c2", COMPLETE_ARGS)]}),
+        ],
+    )
+    .await;
+    assert_eq!(
+        turn.offered.len(),
+        2,
+        "the retry was served: {:?}",
+        turn.offered
+    );
+    assert_eq!(turn.attempts(), 2, "{:?}", turn.record);
+    assert_eq!(
+        turn.decision(),
+        crate::agentic::shepherd::VerdictKind::Blocked
     );
 }
 
@@ -634,6 +767,6 @@ async fn the_verdict_rounds_prose_is_the_reply() {
         ],
     )
     .await;
-    assert_eq!(turn.recorded.len(), 2);
+    assert_eq!(turn.attempts(), 2);
     assert!(turn.reply.contains("copied, not moved"), "{}", turn.reply);
 }

@@ -713,16 +713,14 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
             .with_context(|| format!("parsing --member-caveats {}", path.display()))?;
         dc.caveats = member_caveats(&dc.caveats, &handed, &resolve_headless_grant);
     }
-    let mut verdict_calls = None;
     if args.member {
-        (dc.exposure, verdict_calls) = member_exposure(
+        (dc.exposure, dc.member_verdict) = member_exposure(
             dc.exposure.clone(),
             args.member_tools.as_deref(),
             &dc.caveats,
             args.member_verdict,
         );
     }
-    dc.member_verdict = verdict_calls.clone();
     if let Some(path) = &args.member_build_grant {
         use content_addressable::ContentAddressable as _;
         use newt_core::agentic::shepherd::MemberBuildGrant;
@@ -1286,14 +1284,7 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
                 reply: o_opt
                     .map(|o| newt_core::agentic::model_reply_for_history(&o.reply))
                     .unwrap_or_default(),
-                verdict_calls: verdict_calls
-                    .map(|calls| {
-                        calls
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .clone()
-                    })
-                    .unwrap_or_default(),
+                verdict_calls: o_opt.and_then(|o| o.verdict.clone()),
                 error: error.clone(),
             }
             .trace_line(),
@@ -2000,23 +1991,20 @@ fn member_exposure(
     tools: Option<&[String]>,
     caveats: &Caveats,
     reviewer: bool,
-) -> (
-    newt_core::ExposureSettings,
-    Option<newt_core::agentic::shepherd::verdict_call::Calls>,
-) {
-    use newt_core::agentic::shepherd::verdict_call::{Calls, TOOL};
+) -> (newt_core::ExposureSettings, bool) {
+    use newt_core::agentic::shepherd::verdict_call::TOOL;
     let operator_allows = exposure
         .allow_list
         .as_ref()
         .is_none_or(|list| list.iter().any(|name| name == TOOL));
     let mut exposure = exposure.for_member(tools, caveats);
-    let calls = (reviewer && operator_allows).then(Calls::default);
-    if calls.is_some() {
+    let offered = reviewer && operator_allows;
+    if offered {
         if let Some(list) = &mut exposure.allow_list {
             list.push(TOOL.to_string());
         }
     }
-    (exposure, calls)
+    (exposure, offered)
 }
 
 #[cfg(test)]
@@ -2033,10 +2021,10 @@ mod tests {
                 ..ExposureSettings::default()
             };
             let role = ["read_file".to_string()];
-            let (exposure, calls) =
+            let (exposure, offered) =
                 super::member_exposure(exposure, Some(&role), &Caveats::top(), true);
             let shown = exposure.allow_list.unwrap().iter().any(|n| n == TOOL);
-            (shown, calls.is_some())
+            (shown, offered)
         };
         assert_eq!(with(None), (true, true));
         assert_eq!(with(Some(vec!["read_file", TOOL])), (true, true));
