@@ -1776,10 +1776,29 @@ impl DiscoveredOAuthMeta {
             code_challenge_methods_supported: self.code_challenge_methods_supported.clone(),
             authorization_response_iss_parameter_supported: self
                 .authorization_response_iss_parameter_supported,
-            extra: self.extra.clone(),
+            extra: self
+                .extra
+                .iter()
+                .filter(|(key, _)| !META_FILE_FIELDS.contains(&key.as_str()))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
         }
     }
 }
+
+/// The keys `MetaFile` defines. The authorization server's unrecognised
+/// metadata is kept in `extra`, and a key it names like one of these would be
+/// read back as that field, so the server could choose the `resource` a
+/// refresh asks for.
+const META_FILE_FIELDS: [&str; 7] = [
+    "resource",
+    "approved_resource",
+    "issuer",
+    "authorization_endpoint",
+    "token_endpoint",
+    "code_challenge_methods_supported",
+    "authorization_response_iss_parameter_supported",
+];
 
 /// Run the full MCP OAuth 2.1 authorization-code + PKCE flow for `server_name`.
 ///
