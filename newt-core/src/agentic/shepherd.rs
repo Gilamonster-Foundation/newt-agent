@@ -655,6 +655,38 @@ pub struct Seat<'a> {
     pub caveats: &'a Caveats,
     /// Separate operation approval; never joined into ordinary caveats.
     pub build_grant: Option<&'a MemberBuildGrant>,
+    /// The member repairs its own failing check before it stops (#3409 2a):
+    /// its host turns on the loop's result-aware verification. Only a coder
+    /// that may run its step's approved check, and never a red step, whose
+    /// check is meant to fail.
+    pub repair_check: Option<&'a str>,
+}
+
+/// The verification a member's own loop runs (#3409 slice 2a), as the
+/// variables its host sets: `Some` sets one, `None` removes it. A coder with
+/// a check to repair runs result-aware verification on that one command. A
+/// red step runs none: every nudge it could get says to make a check pass.
+/// Everyone else runs no result-aware verification and no handed check.
+#[must_use]
+pub fn member_verify_env(seat: &Seat<'_>) -> [(&'static str, Option<String>); 3] {
+    use super::self_verify::MEMBER_CHECK_ENV;
+    match seat.repair_check {
+        Some(check) => [
+            ("NEWT_SELF_VERIFY", Some("1".into())),
+            ("NEWT_VERIFY_OUTCOMES", Some("1".into())),
+            (MEMBER_CHECK_ENV, Some(check.to_string())),
+        ],
+        None if seat.profile.names_gate(PostGate::CheckFails) => [
+            ("NEWT_SELF_VERIFY", Some("0".into())),
+            ("NEWT_VERIFY_OUTCOMES", Some("0".into())),
+            (MEMBER_CHECK_ENV, None),
+        ],
+        None => [
+            ("NEWT_SELF_VERIFY", std::env::var("NEWT_SELF_VERIFY").ok()),
+            ("NEWT_VERIFY_OUTCOMES", Some("0".into())),
+            (MEMBER_CHECK_ENV, None),
+        ],
+    }
 }
 
 /// The `kind` of the trace line a member process ends with.
@@ -1693,6 +1725,14 @@ impl ShepherdRunner {
         // Read before this round records anything about the step: a step
         // the run never named has no place in a plan to report.
         let context = self.context(step.id);
+        // The exact command its build grant covers, never a red step's.
+        let repair_check = self
+            .approved_checks
+            .get(step.id)
+            .filter(|command| commands.contains(command))
+            .filter(|_| build_grant.is_some())
+            .filter(|_| !self.coder_for(step.id).names_gate(PostGate::CheckFails))
+            .map(String::as_str);
         // A move the step spells out is made by the harness, once, in place
         // of the first coder. What it leaves is judged like any attempt.
         let mut moved_to = None;
@@ -1732,7 +1772,8 @@ impl ShepherdRunner {
                 None => None,
             };
             let brief = format!(
-                "{context}{}",
+                "{}{context}{}",
+                repair_lead(repair_check),
                 coder_brief(step, &commands, carry.as_deref(), moved_to.is_some())
             );
             let (role, (coder, stopped)) = match made {
@@ -1756,6 +1797,7 @@ impl ShepherdRunner {
                             workspace: &workspace,
                             caveats: &coder_caveats,
                             build_grant: build_grant.as_ref(),
+                            repair_check,
                         },
                         subject,
                     )
@@ -2230,6 +2272,7 @@ impl ShepherdRunner {
                         workspace,
                         caveats: &caveats,
                         build_grant: None,
+                        repair_check: None,
                     },
                     &subject_of(step.task),
                 )
@@ -2546,6 +2589,19 @@ fn member_run(role: &str, end: &MemberEnd, stopped: bool) -> MemberRun {
         tokens_out: end.tokens_out,
         tool_calls: end.tool_calls,
         write_calls: end.write_calls,
+    }
+}
+
+/// #3409 2a: the first line of a coder's brief when it repairs its own
+/// check, telling the model. The loop itself is handed the command
+/// ([`member_verify_env`]), so no text here has to be parsed.
+fn repair_lead(check: Option<&str>) -> String {
+    match check {
+        Some(command) => format!(
+            "Your step's check: run `{command}` yourself before you stop. If it fails, fix the \
+             cause and run it again: the step is not finished while it fails.\n\n"
+        ),
+        None => String::new(),
     }
 }
 

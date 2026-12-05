@@ -177,6 +177,18 @@ mod tests {
     }
 
     #[test]
+    fn bundled_catalog_ships_qz_browser_agent_over_http() {
+        let qz = builtin_catalog()
+            .into_iter()
+            .find(|e| e.name == "qz")
+            .expect("qz ships in the bundled catalog")
+            .server();
+        assert_eq!(qz.url.as_deref(), Some("http://127.0.0.1:18765/mcp"));
+        assert_eq!(qz.transport, TransportKind::Http);
+        assert!(qz.is_valid(), "bundled entries must be installable");
+    }
+
+    #[test]
     fn parse_catalog_reads_flattened_server_fields() {
         let text = r#"
 [[servers]]

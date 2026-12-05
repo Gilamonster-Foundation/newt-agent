@@ -69,6 +69,8 @@ pub(crate) use dispatch::{execute_tool_with_collaborators, ToolCollaborators};
 pub(crate) use path_suggest::resolve_tool_path;
 use path_suggest::{artifact_locator, FileIoError};
 pub(crate) mod exposure;
+#[cfg(test)]
+pub(crate) mod forge_guard;
 mod git_words;
 mod governed_command;
 mod grep_tool;
