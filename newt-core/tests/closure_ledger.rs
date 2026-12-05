@@ -73,6 +73,7 @@ const LEDGER: &[(&str, usize)] = &[
     ("newt-policy", 100),
     ("newt-flock", 100),
     ("newt-provider-openai", 130),
+    ("newtd", 140),
     ("newt-mcp-data", 160),
     ("newt-carried-tools", 170),
     ("newt-core", 520),
