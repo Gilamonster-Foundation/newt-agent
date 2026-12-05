@@ -722,8 +722,6 @@ pub fn kill_process_group(pgid: u32) {
 }
 
 mod exec_fences;
-#[allow(unused_imports)]
-pub(crate) use exec_fences::developer_exec_twins;
 #[cfg(target_os = "macos")]
 #[allow(unused_imports)]
 pub(crate) use exec_fences::developer_tool_directory;
@@ -737,6 +735,8 @@ use exec_fences::FRAMEWORK_LAUNCHER_COMPANIONS;
 use exec_fences::{cargo_home_fetch_write_roots, toolchain_request};
 #[allow(unused_imports)]
 pub use exec_fences::{dependency_fetch_request, workspace_confined_caveats};
+#[allow(unused_imports)]
+pub(crate) use exec_fences::{developer_exec_twins, exec_grant_companions};
 
 /// Prepare a build under the existing calibrated fence. Resolve operator
 /// tool homes before replacing HOME; no shell credentials or global target /

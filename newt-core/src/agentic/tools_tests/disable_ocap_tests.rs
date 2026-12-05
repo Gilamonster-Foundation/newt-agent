@@ -2885,6 +2885,88 @@ async fn confined_python3_runs_on_macos() {
     assert!(out.contains("42"), "{out}");
 }
 
+/// Grounds `confined_exec::exec_grant_companions` against a REAL confined
+/// framework Python reached through a venv-style symlink, the `--venv` shape.
+/// A live session granted `.venv/bin/python` (linked to Homebrew's framework
+/// `python3.15`); the grant admitted the launcher, but the launcher re-spawns
+/// `Python.app/Contents/MacOS/Python`, which the kernel refused:
+/// `posix_spawn: …/Python: Undefined error: 0`. Skips, saying so, on a host
+/// with no framework Python, because there is nothing to ground there.
+#[cfg(all(target_os = "macos", feature = "confine"))]
+#[tokio::test]
+#[serial_test::serial]
+async fn confined_venv_framework_python_runs_on_macos() {
+    let Some(launcher) = host_framework_python() else {
+        eprintln!("skipped: no framework Python launcher on this host");
+        return;
+    };
+    let _l = env_lock().await;
+    let _ocap = EnvVar::unset("NEWT_DISABLE_OCAP");
+    let _full = EnvVar::unset("NEWT_FULL_ACCESS");
+    let ws = tempfile::TempDir::new().unwrap();
+    let ws_root = ws.path().canonicalize().unwrap();
+    let bin = ws_root.join(".venv/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let python = bin.join("python");
+    std::os::unix::fs::symlink(&launcher, &python).unwrap();
+    let caveats = Caveats {
+        exec: Scope::only([python.to_string_lossy().into_owned()]),
+        // Exercise the executable fence; macOS cannot admit restricted networking.
+        net: Scope::All,
+        ..caveats_no_exec(&ws_root)
+    };
+    // The absolute spelling: the leash matches the typed path against the
+    // grant, and this test grounds the KERNEL fence behind it.
+    let command = format!("{} -I -c 'print(40 + 2)'", python.display());
+    let out = run_tool(
+        "run_command",
+        serde_json::json!({ "command": command }),
+        &ws_root,
+        &caveats,
+    )
+    .await;
+    assert!(out.contains("42"), "launcher {}: {out}", launcher.display());
+}
+
+/// A framework `Versions/<v>/bin/python3.<n>` launcher whose bundle companion
+/// exists: Homebrew's, then python.org's.
+#[cfg(all(target_os = "macos", feature = "confine"))]
+fn host_framework_python() -> Option<std::path::PathBuf> {
+    let homebrew = ["/opt/homebrew/opt", "/usr/local/opt"]
+        .into_iter()
+        .filter_map(|dir| std::fs::read_dir(dir).ok())
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("python@3"))
+        .filter_map(|entry| std::fs::read_dir(entry.path().join("bin")).ok())
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        // Not `pip3.N`, `pydoc3.N` or `python3.N-config`: scripts beside the
+        // launcher in the same framework `bin`.
+        .filter(|path| {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+            name.is_some_and(|n| {
+                n.strip_prefix("python3.")
+                    .is_some_and(|minor| minor.bytes().all(|b| b.is_ascii_digit()))
+            })
+        });
+    let python_org = std::fs::read_dir("/Library/Frameworks/Python.framework/Versions")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path().join("bin/python3"));
+    homebrew.chain(python_org).find_map(|candidate| {
+        let real = candidate.canonicalize().ok()?;
+        let version = real.parent()?.parent()?;
+        let framework_launcher = real.to_string_lossy().contains(".framework/Versions/")
+            && version
+                .join("Resources/Python.app/Contents/MacOS/Python")
+                .is_file();
+        framework_launcher.then_some(real)
+    })
+}
+
 /// Grounds `git_hardening::sandbox_git_env` against a REAL confined `git`. A
 /// live ornith-1.5-35b run's `git status` died with `unable to access
 /// '~/.gitconfig': Operation not permitted`, because git read the operator's

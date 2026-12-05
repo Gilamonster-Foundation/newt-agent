@@ -3560,8 +3560,9 @@ fn dispatch_caveats_for_command(
     // a spawned shell child could enforce anyway.
     widened.net = newt_policy::caveats::spawn_net_scope(&widened.net);
     if let newt_policy::caveats::Scope::Only(exec) = &mut widened.exec {
-        let twins = crate::confined_exec::developer_exec_twins(exec.iter());
-        exec.extend(twins);
+        let mut reach = crate::confined_exec::developer_exec_twins(exec.iter());
+        reach.extend(crate::confined_exec::exec_grant_companions(exec.iter()));
+        exec.extend(reach);
     }
     if leading_program(cmd).is_some_and(crate::confined_exec::is_build_tool_exec) {
         if let newt_policy::caveats::Scope::Only(reads) = &mut widened.fs_read {
