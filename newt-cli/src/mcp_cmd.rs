@@ -720,6 +720,7 @@ fn build_entry(
         request_timeout_secs: timeout_secs,
         oauth_client_id: None,
         oauth_scopes: None,
+        oauth_resource: None,
         oauth_callback_port: None,
         // Operator-typed on the CLI — newt-owned, trusted config.
         trust: McpTrust::Trusted,
@@ -946,6 +947,22 @@ fn installable_server(
             "catalog entry `{}` (from {origin}) is not installable: a {} server requires {need}",
             chosen.name,
             server.transport.as_str()
+        );
+    }
+    // `oauth_resource` decides which resource a login asks the authorization
+    // server for. A catalog is shareable data, a project one is repo-supplied,
+    // so only the operator's own configuration may approve one (#3489). That is
+    // not wherever `newt mcp add` writes by default: it writes the ambient
+    // `newt.toml` in the working directory first, and that is a project file, so
+    // the refusal names the files that do approve.
+    if server.oauth_resource.is_some() {
+        bail!(
+            "catalog entry `{}` (from {origin}) sets `oauth_resource`, which only your own \
+             configuration may approve; add the server to your own mcp.toml or config.toml (a \
+             newt.toml that newt picks up from the working directory is a project file and \
+             does not approve it) and set `oauth_resource` on its entry after reviewing the \
+             value",
+            chosen.name
         );
     }
     Ok(server)

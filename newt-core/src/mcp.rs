@@ -439,6 +439,20 @@ pub struct McpServerEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth_scopes: Option<String>,
 
+    /// Operator-approved OAuth protected-resource identifier, for a server
+    /// behind a gateway whose RFC 9728 metadata advertises a `resource` that
+    /// differs from `url` (#3489). `newt auth` still dials `url`, but accepts
+    /// the metadata only when its `resource` equals this value exactly, and
+    /// asks the authorization server for it (RFC 8707). The saved login stays
+    /// bound to `url`, like any other. Unset keeps the strict default: the
+    /// advertised resource must equal `url`. Only newt's own configuration can
+    /// set it: an entry in `mcp.toml`, or in the user's own `config.toml`. A
+    /// borrowed Claude or Codex config cannot, and an entry from a project file
+    /// (an ambient `./newt.toml` or a project `.newt/config.toml`) is never
+    /// admitted for login at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth_resource: Option<String>,
+
     /// Fixed loopback callback port for a static client (Claude's
     /// `oauth.callbackPort`), matching a pre-registered redirect URI of the
     /// form `http://localhost:PORT/callback`.
@@ -563,6 +577,9 @@ pub(crate) fn entry_to_toml_table(
     }
     if let Some(scopes) = &entry.oauth_scopes {
         table["oauth_scopes"] = toml_edit::value(scopes);
+    }
+    if let Some(resource) = &entry.oauth_resource {
+        table["oauth_resource"] = toml_edit::value(resource);
     }
     if let Some(port) = entry.oauth_callback_port {
         table["oauth_callback_port"] = toml_edit::value(i64::from(port));
@@ -702,6 +719,10 @@ impl ClaudeOAuth {
         entry.oauth_client_id = self.client_id;
         entry.oauth_scopes = self.scopes;
         entry.oauth_callback_port = self.callback_port;
+        // Borrowed config deserializes straight into the entry, so a flat
+        // `oauth_resource` key would otherwise survive. It approves an
+        // identifier for newt's own configuration only (#3489).
+        entry.oauth_resource = None;
     }
 }
 
@@ -711,6 +732,30 @@ impl ClaudeOAuth {
 #[must_use]
 pub fn valid_oauth_client_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 256 && id.bytes().all(|byte| byte.is_ascii_graphic())
+}
+
+/// The visible ASCII characters RFC 3986 allows nowhere in a URI. A conforming
+/// identifier has none of them, and refusing them keeps the
+/// `oauth_resource = "<value>"` line a mismatch error offers valid TOML, with
+/// the value it names, whatever a server advertised.
+const NOT_URI_CHARACTERS: &[u8] = b"\"<>\\^`{|}";
+
+/// An OAuth protected-resource identifier newt will approve and send as the RFC
+/// 8707 `resource`: an `https` URL the MCP URL parser accepts
+/// ([`canonical_mcp_http_url`]: a host, no userinfo, query or fragment), in
+/// visible ASCII without a character RFC 3986 allows nowhere in a URI (a quote,
+/// a backslash, a backtick, `<`, `>`, `^`, `{`, `|` or `}`), and bounded.
+/// `newt auth` compares it with the server's metadata exactly, so nothing is
+/// normalized here, including the scheme: it must be written `https://` in
+/// lower case.
+#[must_use]
+pub fn valid_oauth_resource(resource: &str) -> bool {
+    resource.len() <= 2048
+        && resource.starts_with("https://")
+        && resource
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() && !NOT_URI_CHARACTERS.contains(&byte))
+        && canonical_mcp_http_url(resource).is_ok()
 }
 
 /// An RFC 6749 §3.3 scope string: one or more NQCHAR tokens separated by
@@ -1284,6 +1329,7 @@ pub fn parse_codex_mcp_toml(text: &str) -> Vec<McpServerEntry> {
                         request_timeout_secs: tool_timeout_sec,
                         oauth_client_id,
                         oauth_scopes: None,
+                        oauth_resource: None,
                         oauth_callback_port: None,
                         trust: McpTrust::Untrusted,
                         origin: None,
@@ -1339,6 +1385,7 @@ pub fn parse_codex_mcp_toml(text: &str) -> Vec<McpServerEntry> {
                         request_timeout_secs: tool_timeout_sec,
                         oauth_client_id: None,
                         oauth_scopes: None,
+                        oauth_resource: None,
                         oauth_callback_port: None,
                         trust: McpTrust::Untrusted,
                         origin: None,

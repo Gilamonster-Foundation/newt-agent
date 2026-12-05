@@ -84,6 +84,36 @@ oauth_callback_port = 8080
     assert_eq!(got[0].oauth_scopes.as_deref(), Some("files:read"));
     assert_eq!(got[0].oauth_callback_port, Some(8080));
 }
+/// #3489: `oauth_resource` is read from mcp.toml and survives a rewrite; an
+/// entry without it has none.
+#[test]
+fn parse_newt_mcp_toml_reads_an_approved_oauth_resource_3489() {
+    let text = r#"
+[[mcp_servers]]
+name = "gw"
+type = "http"
+url = "https://gateway.example.test/mcp/app/mcp/"
+oauth_resource = "https://resource.example.test/x/app/mcp/"
+
+[[mcp_servers]]
+name = "plain"
+type = "http"
+url = "https://plain.example.test/mcp"
+"#;
+    let got = parse_newt_mcp_toml(text);
+    assert_eq!(got.len(), 2);
+    assert_eq!(
+        got[0].oauth_resource.as_deref(),
+        Some("https://resource.example.test/x/app/mcp/")
+    );
+    assert_eq!(got[1].oauth_resource, None);
+    let persisted = crate::Config::with_mcp_server_added("", &got[0]).unwrap();
+    assert!(
+        persisted.contains("oauth_resource = \"https://resource.example.test/x/app/mcp/\""),
+        "{persisted}"
+    );
+}
+
 #[test]
 fn parse_newt_mcp_toml_reads_secret_refs_and_literals() {
     let text = r#"

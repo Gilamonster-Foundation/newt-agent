@@ -58,6 +58,7 @@ async fn headless_planner_never_spawns_an_untrusted_server() {
         request_timeout_secs: None,
         oauth_client_id: None,
         oauth_scopes: None,
+        oauth_resource: None,
         oauth_callback_port: None,
         trust: McpTrust::Untrusted,
         origin: None,

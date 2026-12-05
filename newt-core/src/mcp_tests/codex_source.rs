@@ -323,6 +323,30 @@ bearerTokenEnvVar = "TOKEN"
     // field) and the misspelled/widening entries are still dropped.
     assert_eq!(names, ["good", "oauth"]);
 }
+/// A Codex config is borrowed, so it cannot carry an OAuth approval (#3489).
+/// The importer does not know the key, so it rejects the whole entry as an
+/// unknown field instead of importing it without the approval.
+#[test]
+fn codex_import_rejects_an_entry_that_carries_an_oauth_approval() {
+    // Control: the entry without an approval imports.
+    let plain = "[mcp_servers.gw]\nurl = \"https://mcp.example.test/gw\"\n";
+    let report = parse_codex_mcp_toml_for_import(plain).unwrap();
+    assert_eq!(report.entries.len(), 1);
+    assert!(report.rejected.is_empty());
+    let rejected_with = |key: &str, value: &str| {
+        let text = format!("{plain}{key} = \"{value}\"\n");
+        let report = parse_codex_mcp_toml_for_import(&text).unwrap();
+        assert!(report.entries.is_empty(), "{key}: imported an entry");
+        assert_eq!(report.rejected.len(), 1, "{key}");
+        assert_eq!(report.rejected[0].name.as_deref(), Some("gw"), "{key}");
+        assert_eq!(
+            report.rejected[0].issue,
+            McpImportIssue::UnknownField,
+            "{key}"
+        );
+    };
+    rejected_with("oauth_resource", "https://resource.example.test");
+}
 #[test]
 fn codex_parser_drops_only_the_malformed_entry() {
     let text = r#"

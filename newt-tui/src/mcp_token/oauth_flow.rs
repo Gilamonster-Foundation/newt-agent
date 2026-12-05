@@ -479,13 +479,106 @@ fn prior_scope_for_binding(
         .map(str::to_owned)
 }
 
+/// Text the server supplied, cut to a length a message can carry. Callers print
+/// it with `{:?}`, so control characters arrive escaped.
+fn clip(text: &str) -> String {
+    text.chars().take(200).collect()
+}
+
+/// The failure for a server whose RFC 9728 metadata names a different resource
+/// than newt expects (#3489). `advertised` and `metadata_url` come from the
+/// server, so `advertised` is echoed as something to paste only when it is an
+/// identifier newt could approve (an https URL in visible ASCII, bounded, with
+/// no character that would break the pasted TOML line); any other server text
+/// is printed escaped and clipped, with nothing to paste: the only remedy is the
+/// gateway owner's. The caution that the server supplied the value comes before
+/// every remedy that trusts it.
+fn resource_mismatch_error(
+    expected: &str,
+    approved: bool,
+    advertised: &str,
+    metadata_url: &str,
+) -> anyhow::Error {
+    let approval = if approved {
+        " (the approved `oauth_resource`)"
+    } else {
+        ""
+    };
+    let head = format!(
+        "protected resource metadata resource mismatch: expected `{expected}`{approval}, got"
+    );
+    if !newt_core::mcp::valid_oauth_resource(advertised) {
+        // With an approval in force the gateway should advertise what was
+        // approved; without one, the URL clients use.
+        let ask = if approved {
+            "the identifier you approved"
+        } else {
+            "the URL clients use"
+        };
+        return anyhow::anyhow!(
+            "{head} {:?}, which is not an https URL newt can approve; ask the gateway \
+             owner to advertise {ask}",
+            clip(advertised)
+        );
+    }
+    let caution =
+        "The server supplied that value, so confirm it with the gateway owner before using it.";
+    // With an approval in force the approval is what is compared, so `url` is
+    // not the lever.
+    if approved {
+        return anyhow::anyhow!(
+            "{head} `{advertised}` (metadata from {:?}). {caution} If the gateway now names \
+             the server that way, change `oauth_resource` on this server's entry to it. \
+             Otherwise ask the gateway owner to advertise the identifier you approved",
+            clip(metadata_url)
+        );
+    }
+    // A `url` is compared in the form the URL parser gives it, so it can only
+    // spell an identifier that is already in that form.
+    let set_url = if reqwest::Url::parse(advertised)
+        .is_ok_and(|url| canonical_resource_identifier(advertised, &url) == advertised)
+    {
+        "If it is the endpoint to connect to, set `url` to it. "
+    } else {
+        ""
+    };
+    // The setting goes on the entry that defines this server: mcp.toml, or
+    // config.toml when the server is defined there.
+    anyhow::anyhow!(
+        "{head} `{advertised}` (metadata from {:?}). {caution} {set_url}If the server is \
+         reached through a gateway that names it that way, `oauth_resource = \"{advertised}\"` \
+         on this server's entry (in mcp.toml, or in config.toml where the server is defined) \
+         approves it: newt then asks the authorization server for that identifier and still \
+         sends the token only to this server's `url`. Otherwise ask the gateway owner to \
+         advertise the URL clients use",
+        clip(metadata_url)
+    )
+}
+
+/// The line a login prints when an approval is in force. The issuer comes from
+/// the server's metadata, so it is clipped and printed escaped; the approval and
+/// `url` are the operator's own and were validated.
+fn approved_resource_notice(approved: &str, issuer: &str, server_url: &str) -> String {
+    format!(
+        "Approved resource (oauth_resource): tokens issued for `{approved}` by {:?} will be \
+         sent to `{server_url}`.",
+        clip(issuer)
+    )
+}
+
 async fn fetch_protected_resource_meta(
     resource_url: &str,
+    approved_resource: Option<&str>,
     allow_test_loopback_http: bool,
     policy: &OAuthHopPolicy,
 ) -> anyhow::Result<(Option<ProtectedResourceMeta>, Option<String>)> {
     let resource = validate_resource_url(resource_url, allow_test_loopback_http)?;
-    let canonical_resource = canonical_resource_identifier(resource_url, &resource);
+    // The server is dialled at `resource_url`; the identifier its metadata must
+    // carry is the operator-approved one when set (#3489), else that URL.
+    let canonical_resource = match approved_resource {
+        Some(approved) => approved.to_string(),
+        None => canonical_resource_identifier(resource_url, &resource),
+    };
     if !allow_test_loopback_http {
         validate_discovery_hop_with_policy(resource.as_str(), "protected resource", false, policy)?;
     }
@@ -593,11 +686,12 @@ async fn fetch_protected_resource_meta(
         // been canonicalized once by URL parsing; do not apply further URL
         // equivalence (default-port elision, trailing-slash changes, etc.).
         if metadata.resource != canonical_resource {
-            anyhow::bail!(
-                "protected resource metadata resource mismatch: expected `{}`, got `{}`",
-                canonical_resource,
-                metadata.resource
-            );
+            return Err(resource_mismatch_error(
+                &canonical_resource,
+                approved_resource.is_some(),
+                &metadata.resource,
+                &metadata_url,
+            ));
         }
         if metadata.authorization_servers.is_empty() {
             anyhow::bail!("protected resource metadata has no authorization_servers");
@@ -781,14 +875,15 @@ async fn discover_oauth_meta_within_budget(
         None,
         false,
         &OAuthHopPolicy::new(&newt_core::Scope::All),
-        None,
+        &ConfiguredOAuth::default(),
         budget,
     )
     .await
 }
 
 /// Unpinned discovery for a saved client; the flow itself goes through
-/// `select_oauth_client`, which supplies any pinned scopes.
+/// `select_oauth_client`, which supplies the operator's pinned scopes and
+/// approved resource.
 #[cfg(test)]
 async fn discover_oauth_meta_for_client_with_policy(
     server_url: &str,
@@ -803,7 +898,7 @@ async fn discover_oauth_meta_for_client_with_policy(
         client,
         allow_re_registration,
         policy,
-        None,
+        &ConfiguredOAuth::default(),
         &DiscoveryBudget::new(OAUTH_DISCOVERY_BUDGET),
     )
     .await
@@ -815,7 +910,7 @@ async fn discover_oauth_meta_within_budget_for_client(
     client: Option<&ClientFile>,
     allow_re_registration: bool,
     policy: &OAuthHopPolicy,
-    pinned_scope: Option<&str>,
+    configured: &ConfiguredOAuth,
     budget: &DiscoveryBudget,
 ) -> anyhow::Result<DiscoveredOAuthMeta> {
     let resource = validate_resource_url(server_url, allow_test_loopback_http)?;
@@ -823,7 +918,12 @@ async fn discover_oauth_meta_within_budget_for_client(
     let (protected, challenge_scope) = budget
         .bound(
             "protected resource metadata discovery",
-            fetch_protected_resource_meta(server_url, allow_test_loopback_http, policy),
+            fetch_protected_resource_meta(
+                server_url,
+                configured.resource.as_deref(),
+                allow_test_loopback_http,
+                policy,
+            ),
         )
         .await?;
     let protected = protected.ok_or_else(|| {
@@ -836,7 +936,7 @@ async fn discover_oauth_meta_within_budget_for_client(
     )?;
     // Pinned scopes (Claude's `oauth.scopes`) are the request, so they — not
     // the resource's advertisement — decide whether a saved client is reusable.
-    let requested_scope = pinned_scope.map(str::to_string).or_else(|| {
+    let requested_scope = configured.scopes.clone().or_else(|| {
         challenge_scope.clone().or_else(|| {
             (!protected.scopes_supported.is_empty()).then(|| protected.scopes_supported.join(" "))
         })
@@ -904,6 +1004,7 @@ async fn discover_oauth_meta_within_budget_for_client(
     };
     Ok(DiscoveredOAuthMeta {
         resource: canonical_resource,
+        approved_resource: configured.resource.clone(),
         issuer,
         authorization_endpoint: metadata.authorization_endpoint,
         token_endpoint: metadata.token_endpoint,
@@ -1465,6 +1566,17 @@ fn validate_configured_oauth(configured: &ConfiguredOAuth) -> anyhow::Result<()>
     {
         anyhow::bail!("configured OAuth scopes are not an RFC 6749 scope string");
     }
+    if configured
+        .resource
+        .as_deref()
+        .is_some_and(|resource| !newt_core::mcp::valid_oauth_resource(resource))
+    {
+        anyhow::bail!(
+            "configured OAuth resource (`oauth_resource`) must be an https URL with a host, in \
+             visible ASCII without quotes, backslashes, backticks, angle or curly brackets, `^` \
+             or `|`, at most 2048 bytes, without credentials, query or fragment"
+        );
+    }
     if configured.callback_port == Some(0)
         || (configured.callback_port.is_some() && configured.client_id.is_none())
     {
@@ -1610,6 +1722,84 @@ fn build_authorization_url(
     Ok(url.into())
 }
 
+/// The three things a login sends or saves about the resource (#3489), each
+/// built from the discovered metadata here rather than at the call site in
+/// [`run_oauth_flow_cancellable`], so no request can name a different
+/// identifier from the others and each is testable without a browser.
+impl DiscoveredOAuthMeta {
+    /// The URL the browser is sent to: asks for `requested_resource`.
+    fn authorization_url(
+        &self,
+        client_id: &str,
+        redirect_uri: &str,
+        challenge: &str,
+        state: &str,
+        scope: Option<&str>,
+    ) -> anyhow::Result<String> {
+        build_authorization_url(
+            &self.authorization_endpoint,
+            client_id,
+            redirect_uri,
+            challenge,
+            self.requested_resource(),
+            state,
+            scope,
+        )
+    }
+
+    /// The token-endpoint form that redeems an authorization code: asks for the
+    /// same `requested_resource` the authorization URL did (RFC 8707).
+    fn code_exchange_form(
+        &self,
+        code: String,
+        redirect_uri: &str,
+        verifier: &str,
+    ) -> Vec<(String, String)> {
+        vec![
+            ("grant_type".into(), "authorization_code".into()),
+            ("code".into(), code),
+            ("redirect_uri".into(), redirect_uri.into()),
+            ("code_verifier".into(), verifier.into()),
+            ("resource".into(), self.requested_resource().into()),
+        ]
+    }
+
+    /// What a successful login saves, so a refresh reads back the approval and
+    /// asks for the same identifier. The login stays bound to `resource`.
+    fn saved_meta(&self) -> MetaFile {
+        MetaFile {
+            resource: self.resource.clone(),
+            approved_resource: self.approved_resource.clone(),
+            issuer: self.issuer.clone(),
+            authorization_endpoint: Some(self.authorization_endpoint.clone()),
+            token_endpoint: self.token_endpoint.clone(),
+            code_challenge_methods_supported: self.code_challenge_methods_supported.clone(),
+            authorization_response_iss_parameter_supported: self
+                .authorization_response_iss_parameter_supported,
+            extra: self
+                .extra
+                .iter()
+                .filter(|(key, _)| !META_FILE_FIELDS.contains(&key.as_str()))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+        }
+    }
+}
+
+/// The keys `MetaFile` defines. The authorization server's unrecognised
+/// metadata is kept in `extra`, and a key it names like one of these would be
+/// read back as that field, so the server could choose the `resource` a
+/// refresh asks for.
+const META_FILE_FIELDS: [&str; 7] = [
+    "resource",
+    "approved_resource",
+    "issuer",
+    "authorization_endpoint",
+    "token_endpoint",
+    "code_challenge_methods_supported",
+    "authorization_response_iss_parameter_supported",
+];
+
 /// Run the full MCP OAuth 2.1 authorization-code + PKCE flow for `server_name`.
 ///
 /// `server_url` is the MCP endpoint URL — used for OAuth metadata discovery when
@@ -1749,6 +1939,10 @@ pub struct ConfiguredOAuth {
     pub scopes: Option<String>,
     /// Fixed port of the static client's registered loopback callback.
     pub callback_port: Option<u16>,
+    /// Approved protected-resource identifier when the server's metadata
+    /// advertises a `resource` other than its URL (#3489). The metadata must
+    /// still equal it exactly.
+    pub resource: Option<String>,
 }
 
 impl ConfiguredOAuth {
@@ -1757,6 +1951,7 @@ impl ConfiguredOAuth {
             client_id: entry.oauth_client_id.clone(),
             scopes: entry.oauth_scopes.clone(),
             callback_port: entry.oauth_callback_port,
+            resource: entry.oauth_resource.clone(),
         }
     }
 }
@@ -1792,7 +1987,7 @@ async fn select_oauth_client(
         discovery_client,
         !is_static,
         policy,
-        configured.scopes.as_deref(),
+        configured,
         &DiscoveryBudget::new(OAUTH_DISCOVERY_BUDGET),
     )
     .await?;
@@ -1917,19 +2112,9 @@ pub(crate) async fn run_oauth_flow_cancellable(
         policy,
     )
     .await?;
-    let auth_endpoint = discovered.authorization_endpoint.clone();
     let token_endpoint = discovered.token_endpoint.clone();
     let issuer = discovered.issuer.clone();
-    let meta = MetaFile {
-        resource: discovered.resource.clone(),
-        issuer: issuer.clone(),
-        authorization_endpoint: Some(auth_endpoint.clone()),
-        token_endpoint: token_endpoint.clone(),
-        code_challenge_methods_supported: discovered.code_challenge_methods_supported.clone(),
-        authorization_response_iss_parameter_supported: discovered
-            .authorization_response_iss_parameter_supported,
-        extra: discovered.extra.clone(),
-    };
+    let meta = discovered.saved_meta();
     let callback = callback_target(&client)?;
 
     progress.enter(LoginPhase::Callback);
@@ -1954,12 +2139,10 @@ pub(crate) async fn run_oauth_flow_cancellable(
     let state = random_state()?;
 
     // ── 4. Authorization URL ──────────────────────────────────────────────
-    let auth_url = build_authorization_url(
-        &auth_endpoint,
+    let auth_url = discovered.authorization_url(
         &client.client_id,
         &redirect_uri,
         &pkce.challenge,
-        &discovered.resource,
         &state,
         requested_scope.as_deref(),
     )?;
@@ -1968,6 +2151,12 @@ pub(crate) async fn run_oauth_flow_cancellable(
 
     // ── 5. Open browser ───────────────────────────────────────────────────
     println!("\nMCP OAuth: authorization required for `{server_name}`.");
+    if let Some(approved) = &discovered.approved_resource {
+        println!(
+            "{}",
+            approved_resource_notice(approved, &issuer, server_url)
+        );
+    }
     println!("Opening your browser to complete the login…\n");
     println!("  {auth_url}\n");
     println!("(If the browser did not open, paste the URL above manually.)");
@@ -2005,13 +2194,7 @@ pub(crate) async fn run_oauth_flow_cancellable(
     let token_url =
         validate_discovery_hop_with_policy(&token_endpoint, "token endpoint", false, policy)?;
     let token_http = fenced_client_for_url_with_policy(&token_url, false, policy)?;
-    let mut token_form = vec![
-        ("grant_type".into(), "authorization_code".into()),
-        ("code".into(), code),
-        ("redirect_uri".into(), redirect_uri.clone()),
-        ("code_verifier".into(), pkce.verifier.clone()),
-        ("resource".into(), discovered.resource.clone()),
-    ];
+    let mut token_form = discovered.code_exchange_form(code, &redirect_uri, &pkce.verifier);
     let token_request = apply_client_authentication(
         token_http.post(token_url.clone())?,
         &client,

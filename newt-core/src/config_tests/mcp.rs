@@ -146,6 +146,7 @@ fn with_mcp_server_merged_updates_imported_fields_and_keeps_local_fields() {
         request_timeout_secs: None,
         oauth_client_id: None,
         oauth_scopes: None,
+        oauth_resource: None,
         oauth_callback_port: None,
         trust: crate::mcp::McpTrust::Untrusted,
         origin: None,
@@ -658,6 +659,39 @@ fn with_mcp_server_merged_refuses_to_carry_oauth_settings_to_a_moved_endpoint() 
         (supplied.oauth_scopes, supplied.oauth_callback_port),
         (None, None)
     );
+}
+
+#[test]
+fn with_mcp_server_merged_refuses_to_carry_an_oauth_resource_approval_to_a_moved_endpoint_3489() {
+    // #3489: `oauth_resource` approves the identifier the OLD endpoint's
+    // metadata advertises. No import format can supply it, so a moved endpoint
+    // must not inherit it, and the refusal can only offer removing it.
+    let text = "[[mcp_servers]]\nname = \"review\"\ntype = \"http\"\nurl = \"https://old.example.test/mcp\"\noauth_resource = \"https://resource.example.test/mcp\"\n";
+    let at = |url: &str| -> crate::mcp::McpServerEntry {
+        toml::from_str(&format!(
+            "name = \"review\"\ntype = \"http\"\nurl = \"{url}\"\n"
+        ))
+        .unwrap()
+    };
+    let provided = ["type", "url"].into_iter().collect();
+
+    let error =
+        Config::with_mcp_server_merged(text, &at("https://new.example.test/mcp"), &provided)
+            .unwrap_err()
+            .to_string();
+    assert!(error.contains("1 local OAuth setting(s)"), "{error}");
+    assert!(
+        error.contains("refusing to send them to the new endpoint"),
+        "{error}"
+    );
+    assert!(!error.contains("Supply"), "{error}");
+    assert!(!error.contains("resource.example"), "{error}");
+
+    // The same endpoint, respelled, keeps the approval.
+    let respelled =
+        Config::with_mcp_server_merged(text, &at("https://OLD.example.test/mcp"), &provided)
+            .unwrap();
+    assert!(respelled.contains("oauth_resource"), "{respelled}");
 }
 
 #[test]
@@ -1417,6 +1451,7 @@ command = \"modulex-mcp\"
         request_timeout_secs: Some(120),
         oauth_client_id: None,
         oauth_scopes: None,
+        oauth_resource: None,
         oauth_callback_port: None,
         trust: crate::mcp::McpTrust::Trusted,
         origin: None,
@@ -1463,6 +1498,7 @@ fn with_mcp_server_added_creates_section_in_empty_text() {
         request_timeout_secs: None,
         oauth_client_id: None,
         oauth_scopes: None,
+        oauth_resource: None,
         oauth_callback_port: None,
         trust: crate::mcp::McpTrust::Trusted,
         origin: None,
@@ -1489,6 +1525,7 @@ fn with_mcp_server_added_writes_sse_transport_and_url() {
         request_timeout_secs: None,
         oauth_client_id: None,
         oauth_scopes: None,
+        oauth_resource: None,
         oauth_callback_port: None,
         trust: crate::mcp::McpTrust::Trusted,
         origin: None,
@@ -1518,6 +1555,7 @@ fn with_mcp_server_added_rejects_duplicates_and_invalid_entries() {
         request_timeout_secs: None,
         oauth_client_id: None,
         oauth_scopes: None,
+        oauth_resource: None,
         oauth_callback_port: None,
         trust: crate::mcp::McpTrust::Trusted,
         origin: None,
@@ -1660,6 +1698,7 @@ fn mcp_writer_error_branches_are_loud() {
         request_timeout_secs: None,
         oauth_client_id: None,
         oauth_scopes: None,
+        oauth_resource: None,
         oauth_callback_port: None,
         trust: crate::mcp::McpTrust::Trusted,
         origin: None,
@@ -1678,6 +1717,7 @@ fn mcp_writer_error_branches_are_loud() {
         request_timeout_secs: Some(u64::MAX),
         oauth_client_id: None,
         oauth_scopes: None,
+        oauth_resource: None,
         oauth_callback_port: None,
         ..entry
     };
