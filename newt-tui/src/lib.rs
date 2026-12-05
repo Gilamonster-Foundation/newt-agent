@@ -3017,23 +3017,42 @@ async fn summarize_attempt(
     chat_url: &str,
     body: &serde_json::Value,
     api_key: &Option<String>,
-    openai: bool,
+    kind: newt_core::BackendKind,
 ) -> anyhow::Result<(String, Option<newt_core::TokenUsage>)> {
-    let mut req = client.post(chat_url).json(body);
-    if let Some(key) = api_key {
-        req = req.bearer_auth(key);
-    }
-    let resp = req.send().await?;
+    use newt_core::agentic::anthropic_wire;
+    use newt_core::BackendKind;
+    let req = client.post(chat_url);
+    let req = match (kind, api_key) {
+        (BackendKind::Anthropic, _) => anthropic_wire::headers(req, api_key.as_deref()),
+        (_, Some(key)) => req.bearer_auth(key),
+        (_, None) => req,
+    };
+    let resp = req.json(body).send().await?;
     if !resp.status().is_success() {
         anyhow::bail!("summarizer endpoint {}", resp.status());
     }
     let bytes = resp.bytes().await?;
-    let json = if openai {
-        newt_core::agentic::openai_sse::decode_response(&bytes)?
-    } else {
-        newt_inference::local::decode_ollama_stream(&bytes)?
+    let json = match kind {
+        BackendKind::Openai => newt_core::agentic::openai_sse::decode_response(&bytes)?,
+        BackendKind::Ollama => newt_inference::local::decode_ollama_stream(&bytes)?,
+        BackendKind::Anthropic => {
+            let mut acc = anthropic_wire::SseAccumulator::new();
+            acc.feed(&String::from_utf8_lossy(&bytes));
+            let round = acc.finish();
+            if let Some(error) = round.error {
+                anyhow::bail!("summarizer stream error: {error}");
+            }
+            if round.text.trim().is_empty() {
+                anyhow::bail!(
+                    "summarizer returned empty content (stop_reason={:?})",
+                    round.stop_reason
+                );
+            }
+            return Ok((round.text, round.usage));
+        }
+        BackendKind::Embedded => anyhow::bail!("the embedded summarizer has no HTTP wire"),
     };
-    extract_summary(&json, openai)
+    extract_summary(&json, kind == BackendKind::Openai)
 }
 
 /// Extract the summary text from a chat response, robust to THINKING models.
@@ -3075,21 +3094,28 @@ mod summarizer_extract_tests;
 async fn summarize_one_model(
     url: &str,
     model: &str,
-    openai: bool,
+    kind: newt_core::BackendKind,
     prompt: &str,
     opts: &SummarizerOpts,
     api_key: &Option<String>,
 ) -> anyhow::Result<(String, Option<newt_core::TokenUsage>)> {
-    let chat_url = if openai {
-        format!("{}/v1/chat/completions", url.trim_end_matches('/'))
-    } else {
-        format!("{}/api/chat", url.trim_end_matches('/'))
+    use newt_core::agentic::anthropic_wire;
+    use newt_core::BackendKind;
+    // Exhaustive on purpose: a kind that falls into another kind's branch is
+    // how an Anthropic primary once POSTed to `/api/chat` and 404'd every
+    // compaction and every decision adjudication.
+    let base = url.trim_end_matches('/');
+    let chat_url = match kind {
+        BackendKind::Openai => format!("{base}/v1/chat/completions"),
+        BackendKind::Ollama => format!("{base}/api/chat"),
+        BackendKind::Anthropic => anthropic_wire::messages_url(base),
+        BackendKind::Embedded => anyhow::bail!("the embedded summarizer has no HTTP wire"),
     };
     // Step 24.1 (#559): for Ollama, warm the model under a generous timeout
     // BEFORE the short-timeout summary request, so a cold reload is absorbed
     // here instead of blowing the summary timeout. Best-effort: warm errors are
     // ignored (the real request surfaces a hard failure).
-    if !openai {
+    if kind == BackendKind::Ollama {
         let warm_url = format!("{}/api/generate", url.trim_end_matches('/'));
         let warm_body = serde_json::json!({
             "model": model,
@@ -3110,13 +3136,23 @@ async fn summarize_one_model(
     // No `tools` key => the model cannot emit tool calls. Ollama also gets
     // `keep_alive` (mirroring the main loop) so the summary request doesn't
     // reset the model's residency to Ollama's default.
-    let body = if openai {
+    let messages = [serde_json::json!({"role": "user", "content": prompt})];
+    let body = if kind == BackendKind::Openai {
         serde_json::json!({
             "model": model,
-            "messages": [{"role": "user", "content": prompt}],
+            "messages": messages,
             "stream": true,
             "stream_options": {"include_usage": true},
         })
+    } else if kind == BackendKind::Anthropic {
+        anthropic_wire::build_messages_body(
+            model,
+            anthropic_wire::default_max_tokens(),
+            None,
+            &messages,
+            None,
+            true,
+        )
     } else {
         // `think: false` — a summary is a direct extraction task, not a
         // reasoning one. A thinking model (emits_thinking) otherwise returns a
@@ -3174,7 +3210,7 @@ async fn summarize_one_model(
             * newt_inference::local::STREAM_TOTAL_TIMEOUT_MULTIPLIER;
         let attempt_result = tokio::time::timeout(
             total,
-            summarize_attempt(&client, &chat_url, &body, api_key, openai),
+            summarize_attempt(&client, &chat_url, &body, api_key, kind),
         )
         .await
         .unwrap_or_else(|_| {
@@ -3209,9 +3245,8 @@ fn make_loop_summarizer(
         let model = model.clone();
         let api_key = api_key.clone();
         let opts = opts.clone();
-        let openai = kind == newt_core::BackendKind::Openai;
         Box::pin(async move {
-            match summarize_one_model(&url, &model, openai, &prompt, &opts, &api_key).await {
+            match summarize_one_model(&url, &model, kind, &prompt, &opts, &api_key).await {
                 Ok(s) => Ok(s),
                 // Step 24.3 (#559): the primary model's attempts all failed — try
                 // an explicitly configured fallback model once (a rung above the
@@ -3226,7 +3261,7 @@ fn make_loop_summarizer(
                                 newt_core::tty::Sink::Stdout,
                                 opts.color,
                             );
-                            summarize_one_model(&url, &fb, openai, &prompt, &opts, &api_key)
+                            summarize_one_model(&url, &fb, kind, &prompt, &opts, &api_key)
                                 .await
                                 .map_err(|fallback_err| {
                                     anyhow::anyhow!(

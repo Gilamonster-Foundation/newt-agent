@@ -8672,19 +8672,6 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
 // dispatch/decode seams differ: URL, headers (`x-api-key`, never bearer),
 // request body, the `AnthropicRound` decode, and native SSE streaming.
 
-/// Anthropic auth headers: `x-api-key` when a non-empty key is configured
-/// (NEVER bearer auth on this wire) plus the pinned `anthropic-version`.
-fn anthropic_headers(
-    req: reqwest::RequestBuilder,
-    api_key: Option<&str>,
-) -> reqwest::RequestBuilder {
-    let req = match api_key.filter(|k| !k.is_empty()) {
-        Some(key) => req.header("x-api-key", key),
-        None => req,
-    };
-    req.header("anthropic-version", crate::backend_probe::ANTHROPIC_VERSION)
-}
-
 /// Per-turn dispatch context for the Anthropic loop, bundled so
 /// [`anthropic_dispatch_round`] keeps a reviewable signature.
 struct AnthropicDispatch<'a> {
@@ -8739,7 +8726,7 @@ async fn anthropic_dispatch_round(
             with_backoff_notify_error(
                 d.retry,
                 || async {
-                    let req = anthropic_headers(d.client.post(d.messages_url), d.api_key);
+                    let req = anthropic_wire::headers(d.client.post(d.messages_url), d.api_key);
                     let req = match d.smart_harness {
                         Some(harness) => req
                             .header(reqwest::header::CONTENT_TYPE, "application/json")
@@ -8781,8 +8768,9 @@ async fn anthropic_dispatch_round(
             with_backoff_notify_error(
                 d.retry,
                 || async {
-                    let req = anthropic_headers(d.stream_client.post(d.messages_url), d.api_key)
-                        .json(body);
+                    let req =
+                        anthropic_wire::headers(d.stream_client.post(d.messages_url), d.api_key)
+                            .json(body);
                     let (resp, attempt) =
                         attempt_capture::send(attempts, "primary", req, "stream request failed")
                             .await?;
@@ -9033,7 +9021,7 @@ async fn final_summary_anthropic(
     cap.finish(
         messages_url,
         attempts,
-        || async { Ok(anthropic_headers(client.post(messages_url), api_key).json(&body)) },
+        || async { Ok(anthropic_wire::headers(client.post(messages_url), api_key).json(&body)) },
         "inference endpoint",
         estimate_value_tokens(&body, cap.estimation),
         |json| {

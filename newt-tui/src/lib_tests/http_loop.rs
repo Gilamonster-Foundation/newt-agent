@@ -650,3 +650,86 @@ async fn summarizing_provider_delegates_through_loop_summarizer() {
     assert!(record.contains("WIRE SUMMARY"));
     assert!(record.contains(newt_core::agentic::SUMMARY_END_MARKER));
 }
+
+/// An Anthropic primary must summarize over its own wire. The summarizer once
+/// sent every non-OpenAI kind down the Ollama branch, so an Anthropic session
+/// POSTed to `<endpoint>/api/chat`, got a 404, and every compaction degraded to
+/// the static marker while every decision adjudication fell back to asking the
+/// operator. The mock answers ONLY `/v1/messages` with the `x-api-key` and
+/// `anthropic-version` headers, so the old routing fails here with a 404.
+#[tokio::test(flavor = "multi_thread")]
+async fn loop_summarizer_speaks_the_anthropic_messages_wire() {
+    use std::sync::{Arc, Mutex};
+    use wiremock::matchers::header;
+    use wiremock::{Request, Respond};
+
+    struct Capture {
+        body: Arc<Mutex<Option<serde_json::Value>>>,
+    }
+    impl Respond for Capture {
+        fn respond(&self, req: &Request) -> ResponseTemplate {
+            *self.body.lock().unwrap() = serde_json::from_slice(&req.body).ok();
+            let frames: String = [
+                serde_json::json!({"type": "message_start",
+                    "message": {"model": "claude-x", "usage": {"input_tokens": 11}}}),
+                serde_json::json!({"type": "content_block_start", "index": 0,
+                    "content_block": {"type": "text"}}),
+                serde_json::json!({"type": "content_block_delta", "index": 0,
+                    "delta": {"type": "text_delta", "text": "SUM"}}),
+                serde_json::json!({"type": "content_block_stop", "index": 0}),
+                serde_json::json!({"type": "message_delta",
+                    "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 2}}),
+                serde_json::json!({"type": "message_stop"}),
+            ]
+            .iter()
+            .map(|frame| format!("data: {frame}\n\n"))
+            .collect();
+            ResponseTemplate::new(200).set_body_raw(frames, "text/event-stream")
+        }
+    }
+
+    let server = MockServer::start().await;
+    let body = Arc::new(Mutex::new(None));
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .and(header("x-api-key", "sk-ant-test"))
+        .and(header(
+            "anthropic-version",
+            newt_core::backend_probe::ANTHROPIC_VERSION,
+        ))
+        .respond_with(Capture { body: body.clone() })
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let s = make_loop_summarizer(
+        server.uri(),
+        "claude-x".into(),
+        newt_core::BackendKind::Anthropic,
+        Some("sk-ant-test".into()),
+        None,
+        SummarizerOpts::default(),
+    );
+    let (out, usage) = s("summarize the middle".into()).await.unwrap();
+    assert_eq!(out, "SUM");
+    let usage = usage.expect("the stream's usage is reported");
+    assert_eq!((usage.input_tokens, usage.output_tokens), (11, 2));
+    let captured = body.lock().unwrap().clone().expect("request captured");
+    assert_eq!(captured["model"], "claude-x");
+    assert_eq!(
+        captured["stream"], true,
+        "the summary request must stream so timeout_secs bounds frame gaps"
+    );
+    assert!(
+        captured["max_tokens"].as_u64().is_some(),
+        "the Messages API requires max_tokens"
+    );
+    assert_eq!(
+        captured["messages"][0]["content"], "summarize the middle",
+        "{captured}"
+    );
+    assert!(
+        captured.get("tools").is_none(),
+        "summarizer stays tools-disabled"
+    );
+}

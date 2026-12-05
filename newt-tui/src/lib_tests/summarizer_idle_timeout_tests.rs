@@ -198,7 +198,7 @@ async fn ollama_stream_running_past_timeout_secs_succeeds() {
     let result = drive(summarize_one_model(
         &url,
         "m",
-        false,
+        newt_core::BackendKind::Ollama,
         "prompt",
         &opts(),
         &None,
@@ -216,7 +216,7 @@ async fn openai_stream_running_past_timeout_secs_succeeds() {
     let result = drive(summarize_one_model(
         &url,
         "m",
-        true,
+        newt_core::BackendKind::Openai,
         "prompt",
         &opts(),
         &None,
@@ -234,7 +234,7 @@ async fn ollama_stream_stalled_mid_stream_fails_on_idle_bound() {
     let err = drive(summarize_one_model(
         &url,
         "m",
-        false,
+        newt_core::BackendKind::Ollama,
         "prompt",
         &opts(),
         &None,
@@ -254,7 +254,7 @@ async fn openai_stream_stalled_mid_stream_fails_on_idle_bound() {
     let err = drive(summarize_one_model(
         &url,
         "m",
-        true,
+        newt_core::BackendKind::Openai,
         "prompt",
         &opts(),
         &None,
@@ -274,7 +274,7 @@ async fn steady_stream_past_five_times_the_bound_hits_the_total_backstop() {
     let err = drive(summarize_one_model(
         &url,
         "m",
-        false,
+        newt_core::BackendKind::Ollama,
         "prompt",
         &opts(),
         &None,
@@ -293,7 +293,7 @@ async fn openai_steady_stream_past_five_times_the_bound_hits_the_total_backstop(
     let err = drive(summarize_one_model(
         &url,
         "m",
-        true,
+        newt_core::BackendKind::Openai,
         "prompt",
         &opts(),
         &None,

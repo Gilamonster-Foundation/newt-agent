@@ -38,6 +38,18 @@ pub fn messages_url(base: &str) -> String {
     format!("{}/v1/messages", base.trim_end_matches('/'))
 }
 
+/// Anthropic auth headers: `x-api-key` when a non-empty key is configured
+/// (NEVER bearer auth on this wire) plus the pinned `anthropic-version`. The
+/// one copy every `/v1/messages` caller uses: the agentic loop, the simple
+/// transport, and the summarizer.
+pub fn headers(req: reqwest::RequestBuilder, api_key: Option<&str>) -> reqwest::RequestBuilder {
+    let req = match api_key.filter(|k| !k.is_empty()) {
+        Some(key) => req.header("x-api-key", key),
+        None => req,
+    };
+    req.header("anthropic-version", crate::backend_probe::ANTHROPIC_VERSION)
+}
+
 /// Render the canonical transcript through the same codec used by frame replay.
 pub fn anthropic_wire_messages(
     messages: &[serde_json::Value],
