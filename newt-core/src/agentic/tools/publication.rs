@@ -99,6 +99,8 @@ mod tests {
         std::fs::write(&gh, "#!/bin/sh\nprintf '%s\\n' \"$*\" > gh-args\n").unwrap();
         std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o700)).unwrap();
         let _paths = EnvVar::set("NEWT_EXEC_PATHS", bin.to_str().unwrap());
+        // The `gh` first on PATH is the inert recorder above.
+        let _inert_gh = crate::agentic::tools::forge_guard::OptIn::inert_forge_fixture();
         for args in [
             vec!["init", "-q", "-b", "topic"],
             vec!["init", "--bare", "-q", remote.to_str().unwrap()],
