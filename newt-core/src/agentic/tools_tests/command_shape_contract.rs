@@ -249,6 +249,7 @@ async fn check(row: Row) {
         Some(bin.clone()),
         "the inert gh fixture must win ambient PATH lookup"
     );
+    let _inert_gh = crate::agentic::tools::forge_guard::OptIn::inert_forge_fixture();
     let _bypass = EnvVar::set(
         "NEWT_DISABLE_OCAP",
         if row.mode == Mode::Plain { "1" } else { "0" },
