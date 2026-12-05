@@ -65,6 +65,11 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   trials are still written.
 - `newt plan <file> --execute --shepherd` runs a plan file the same way from a
   plain terminal: a coder and a reviewer member per leaf in place of a crew.
+  A seat that names no backend runs the backend the command selects
+  (`NEWT_PROVIDER`, `default_backend` or its `--backend-*` flags), on an
+  exported `NEWT_DGX_MODEL` or that backend's own model. A selection
+  `newt headless` refuses, or one with no model, stops the command before any
+  member starts; each member resolves the backend's card itself.
 - `update_plan` accepts an optional `verify` command per step and an optional
   `shepherd` request for the whole plan. Under `ask` the request is shown on
   the `shepherd` answer and changes nothing else. The plan block shows a step's
@@ -82,18 +87,50 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 - Shepherd roles are role profiles, `shepherd-coder.md` and
   `shepherd-reviewer.md`, shipped inside `newt-core` and each replaceable by a
   file of the same name in the operator's personas directory, with its own
-  `model` or `backend`. Neither shipped role holds network, whatever the
-  session holds: a member works unattended. It is one line of each role file
-  (`[caveats] net = "none"`), so a role file of your own decides otherwise.
+  `backend`, and a `model` on it or not. Neither shipped role holds network,
+  whatever the session holds: a member works unattended. It is one line of
+  each role file (`[caveats] net = "none"`), so a role file of your own
+  decides otherwise.
 - **A backend and model per shepherd seat** (#3370).
   `/settings shepherd-coder` and `/settings shepherd-reviewer` take
-  `backend=<name>`, `model=<id>` or both (`reset` releases the seat), and
-  `[tui] shepherd_coder` / `shepherd_reviewer` hold the durable form. A seat
-  that names nothing runs on the session's backend and model. A seat on its
-  own backend uses that backend's model unless it names one. A backend the
-  config does not define is refused when set, and members are not offered
-  while a seat names one. Each trial already records the model every member
-  ran on, so pairings can be compared on your own work.
+  `backend=<name>`, with `model=<id>` or without (`reset` releases the seat),
+  and `[tui] shepherd_coder` / `shepherd_reviewer` hold the durable form. A
+  seat that names nothing runs on the backend and model the session is
+  running when the run starts, however it chose them (`/backends`, `/model`,
+  the model it adopted, the wire-kind row, the Codex `OPENAI_*` environment or
+  the `--backend-*` flags). A member resolves the config the session did, so
+  a backend the session chose from the config is told by name, with the
+  session's model, wire kind and API, and the session's own `--backend-*`
+  flags where they shaped it; its endpoint, key source and card are read from
+  the config. A backend the config does not declare is told by its endpoint,
+  with its key named by the variable it is read from, never the key itself.
+  A seat on its own backend is told it the same way, with the session's flags
+  where they shaped it. Members are not offered while such a seat follows a
+  session with no model of its own, whose backend a member would know by a
+  name the config gives another backend, or whose undeclared endpoint carries
+  a credential in its userinfo or a query value the redactor hides; nor while
+  the session's flags name no backend and say more than a model, or bind a
+  card to another model than the member's. A seat on its own backend uses
+  that backend's model unless it names one. A
+  model is named with its backend: the session can move to a backend that
+  does not serve a seat's model, so a seat never takes one from the session
+  and the other from its setting. A backend the config does not define, or a
+  model named with no backend, is refused when set, and members are not
+  offered while a seat names one. Each trial already records the model every
+  member ran on, so pairings can be compared on your own work.
+- **A picker for each shepherd seat** (#3370). On a terminal,
+  `/settings shepherd-coder` or `/settings shepherd-reviewer` alone lists
+  `session` (what the session runs) and each configured backend a member can
+  run, then the models the chosen backend serves, without load or unload.
+  Enter on a seat's row in `/settings` opens it once `/settings` closes. When
+  the models cannot be listed, type a model id, or press Enter for the
+  backend's own model when it declares one. A pick a member could not start
+  on, as a run would settle it now, is refused and the seat left as it was.
+  `session` can also be typed, in any case: it follows the session's backend
+  and model over `[tui]` and the role file until `reset`. A pick lasts for
+  this session and is receipted like any `/settings` change; a seat with
+  nothing set shows `role file`. The durable form is `[tui]`'s entry, which
+  has no `session`: a seat follows the session there by naming nothing.
 - **A shepherd run reports itself** (#3370). Each step outcome is a committed
   line (`✓ step 2 of 3 landed on … @ sha`, `step 2 of 3: attempt 1 of 3 not
   accepted: why`, `✗ step 2 of 3 stopped: why`). The `main` row says what the
@@ -167,6 +204,18 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 
 ### Changed
 
+- With `[tui] mouse_viewport` on, the cockpit selects text itself (#3474).
+  A drag over the transcript on the screen highlights a selection, and the
+  release copies its plain text: through `pbcopy` in a local macOS session,
+  and through OSC 52 elsewhere and over SSH. As the pointer moves, the
+  excerpt a click would fold or unfold is highlighted. A click now acts on
+  release, so a press that becomes a drag folds nothing.
+- `[tui] mouse_viewport` stays **off** by default, and the cockpit now says
+  so: when it is off, the session's opening rows name the setting, and
+  `/help spill` lists it. While it is on, the cockpit reports the mouse for the
+  whole session, so the terminal cannot select text without a modifier such as
+  Shift. Turn it on with `mouse_viewport = true` under `[tui]` or with
+  `NEWT_MOUSE=1`.
 - The workspace version is 0.9.0.
 - A spill excerpt still on the screen unfolds where it sits, into a scrolling
   window with a scrollbar, and folds back to the same rows. F4 unfolds and
@@ -246,6 +295,13 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   runner failed, or it was killed) was treated as a failed check, so the coder
   was sent back to fix something no coder could, to the retry limit. The step
   now stops after that one run and says the command could not be run.
+- A coder whose backend refused its request, as with a 404 for a model the
+  backend does not serve, was replaced, so the step spent every attempt on the
+  same refusal. A coder refused before it called any tool, with a
+  client-error status the retry policy treats as final (not a 408, a 429 or a
+  context overflow), now stops its step at once, naming what the seat is set
+  to and the error. A coder that failed any other way, or that the host ended
+  at its deadline, is still replaced (#3370).
 - Shepherd members were offered, and `newt plan --execute --shepherd` started,
   on a host with no kernel fence (Windows today), where every acceptance
   command is refused. Members are not offered there and the command says why.

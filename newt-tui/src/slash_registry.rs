@@ -594,7 +594,9 @@ pub(crate) const COMMANDS: &[SlashCommand] = &[
         Receipt::Journal,
         Surface::Native,
     ),
-    // #3370: the backend and model each shepherd seat runs on. Field rows.
+    // #3370: the backend and model each shepherd seat runs on. Field rows; on
+    // a rich TTY `/settings shepherd-<seat>` alone opens the picker, and typed
+    // with a value it is one write.
     cmd_on(
         "shepherd-coder",
         &[],
@@ -1125,7 +1127,7 @@ pub(crate) fn fallthrough_message(token: &str) -> String {
 /// `#[path = "…"] mod x;` declarations. A skipper that assumed a block
 /// scanned to the next `{` anywhere and ate ~760 lines of production.
 #[cfg(test)]
-fn production(text: &str) -> String {
+pub(crate) fn production(text: &str) -> String {
     let lines: Vec<&str> = text.split('\n').collect();
     let mut out = Vec::new();
     let mut i = 0;

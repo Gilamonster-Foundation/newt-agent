@@ -176,33 +176,50 @@ fn discover_models(edit: &BackendEdit) -> Result<Vec<crate::config_panel::ModelC
         api_key_file: edit.api_key_file.clone(),
         ..Default::default()
     };
-    let key = config
+    crate::models_panel::snapshot(&choice_for(&config)?)
+        .map(|(models, _)| models)
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// The route a request for a backend's model list goes on: its own endpoint
+/// and declared model, its declared wire kind (probed, for up to 10 s, only
+/// when it declares none), and its key, resolved in this process for that
+/// request and kept in the returned choice only.
+///
+/// # Errors
+/// A key source that cannot be read, or a probe that fails.
+pub(crate) fn choice_for(
+    backend: &newt_core::config::BackendConfig,
+) -> Result<crate::BackendChoice, String> {
+    let key = backend
         .resolve_api_key_detailed()
         .map_err(|e| e.to_string())?;
-    let kind = match edit.kind {
+    let kind = match backend.kind {
         Some(kind) => kind,
         None => tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async {
                 let client = reqwest::Client::builder()
                     .timeout(std::time::Duration::from_secs(10))
                     .build()?;
-                newt_core::backend_probe::detect_endpoint(&client, &edit.endpoint, key.as_deref())
-                    .await
-                    .map(|p| p.kind)
+                newt_core::backend_probe::detect_endpoint(
+                    &client,
+                    &backend.endpoint,
+                    key.as_deref(),
+                )
+                .await
+                .map(|p| p.kind)
             })
         })
         .map_err(|e| format!("{e:#}"))?,
     };
     let mut choice = crate::BackendChoice::synthesized(
-        &edit.name,
-        edit.endpoint.clone(),
+        &backend.name,
+        backend.endpoint.clone(),
         kind,
-        edit.model.clone(),
+        backend.model.clone(),
     );
     choice.api_key = key;
-    crate::models_panel::snapshot(&choice)
-        .map(|(models, _)| models)
-        .map_err(|e| format!("{e:#}"))
+    Ok(choice)
 }
 
 #[cfg(test)]
@@ -236,5 +253,24 @@ mod tests {
             chat.contains("backend_chooser::choose("),
             "chat.rs opens the chooser through the one entry point"
         );
+    }
+
+    /// #3370: a listing route is the definition's own. Its kind is declared,
+    /// so nothing is probed, and it names no key source, so nothing is read.
+    #[test]
+    fn a_listing_route_is_the_definitions_own() {
+        let choice = super::choice_for(&newt_core::config::BackendConfig {
+            name: "dgx".into(),
+            endpoint: "http://h:1".into(),
+            kind: Some(newt_core::BackendKind::Openai),
+            model: Some("m".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(choice.name, "dgx");
+        assert_eq!(choice.url, "http://h:1");
+        assert_eq!(choice.kind, newt_core::BackendKind::Openai);
+        assert_eq!(choice.active_model.as_deref(), Some("m"));
+        assert_eq!(choice.api_key, None);
     }
 }

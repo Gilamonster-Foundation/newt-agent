@@ -1,6 +1,7 @@
 //! Checked, deliberately narrow Rust free-function extraction (#2724).
 mod extract;
 mod files;
+pub(crate) mod items;
 mod library;
 mod transaction;
 

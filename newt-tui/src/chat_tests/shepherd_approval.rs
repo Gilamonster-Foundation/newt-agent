@@ -102,7 +102,7 @@ fn publication_notice_names_main_steps_and_only_shows_member_checks() {
     ]);
     plan.steps[1].description = "Push branch, open PR".into();
     plan.steps[2].description = "Merge the PR when green".into();
-    let (notice, guidance) = plan_check_notices(&plan, None, None, false);
+    let (notice, guidance) = plan_check_notices(&plan, None, None, false, false);
     assert_eq!(notice, [
         "If members carry out this plan, the harness runs these acceptance commands, on the build lane and without network:",
         "  step-1: \"cargo check\"",
@@ -121,26 +121,26 @@ fn all_publication_uses_ordinary_approved_implementation() {
         ShepherdSetting::Ask,
         ShepherdSetting::Off,
     ] {
-        for continuing in [false, true] {
-            let states = ConversationModeStates::default();
-            let mut gate = Gate::answering("yes");
-            let shepherd = ShepherdAt::for_plan(setting, &plan, continuing);
-            assert_eq!(shepherd.at, AtApproval::Implement);
-            let effects = approve(
-                &mut gate,
-                &states,
-                PlanEntry::ModelDuringAct,
-                false,
-                shepherd,
-            );
-            assert!(effects.shepherd.is_none(), "no member run is queued");
-            assert!(!states.plan.is_plan_mode());
-            let (_, origin) = effects
-                .queued
-                .expect("ordinary implementation")
-                .into_input();
-            assert!(implements_approved_plan(&origin));
-        }
+        // With a stopped run that landed part of the plan, the same plan is
+        // the next test's subject.
+        let states = ConversationModeStates::default();
+        let mut gate = Gate::answering("yes");
+        let shepherd = ShepherdAt::for_plan(setting, &plan, false);
+        assert_eq!(shepherd.at, AtApproval::Implement);
+        let effects = approve(
+            &mut gate,
+            &states,
+            PlanEntry::ModelDuringAct,
+            false,
+            shepherd,
+        );
+        assert!(effects.shepherd.is_none(), "no member run is queued");
+        assert!(!states.plan.is_plan_mode());
+        let (_, origin) = effects
+            .queued
+            .expect("ordinary implementation")
+            .into_input();
+        assert!(implements_approved_plan(&origin));
     }
     let mut mixed = plan;
     mixed.steps[0].verify = Some("cargo check".into());
@@ -150,11 +150,45 @@ fn all_publication_uses_ordinary_approved_implementation() {
     );
 }
 
+/// #3370, live: a run stopped after a step landed, and the plan approved next
+/// had only publication left. Approved the ordinary way, the stopped run was
+/// forgotten and the session had no worktree for what landed. It goes through
+/// the run instead, exactly as a continuation with member steps does.
+#[test]
+fn publication_left_after_a_stopped_run_still_goes_through_the_run() {
+    use newt_core::config::ShepherdSetting;
+    use newt_core::StepStatus::{Active, Todo};
+    let plan = check_plan(&[(Active, Some("git push")), (Todo, Some("gh pr create"))]);
+    for setting in [
+        ShepherdSetting::On,
+        ShepherdSetting::Ask,
+        ShepherdSetting::Off,
+    ] {
+        assert_eq!(
+            ShepherdAt::for_plan(setting, &plan, true).at,
+            setting.continuing(),
+            "{setting}"
+        );
+    }
+    let states = ConversationModeStates::default();
+    let mut gate = Gate::answering("yes");
+    let shepherd = ShepherdAt::for_plan(ShepherdSetting::On, &plan, true);
+    assert_eq!(shepherd.at, AtApproval::Shepherd);
+    let effects = approve(
+        &mut gate,
+        &states,
+        PlanEntry::ModelDuringAct,
+        false,
+        shepherd,
+    );
+    assert!(effects.shepherd.is_some(), "the run is queued");
+}
+
 #[test]
 fn check_notice_all_checked_keeps_the_existing_text() {
     use newt_core::StepStatus::{Active, Todo};
     let plan = check_plan(&[(Active, Some("cargo check")), (Todo, Some("cargo test"))]);
-    let (notice, guidance) = plan_check_notices(&plan, None, None, false);
+    let (notice, guidance) = plan_check_notices(&plan, None, None, false, false);
     assert_eq!(notice, [
         "If members carry out this plan, the harness runs these acceptance commands, on the build lane and without network:",
         "  step-1: \"cargo check\"",
@@ -167,7 +201,7 @@ fn check_notice_all_checked_keeps_the_existing_text() {
 fn check_notice_some_unchecked_names_them_to_operator_and_planner() {
     use newt_core::StepStatus::{Active, Todo};
     let plan = check_plan(&[(Active, Some("cargo check")), (Todo, None)]);
-    let (notice, guidance) = plan_check_notices(&plan, None, None, false);
+    let (notice, guidance) = plan_check_notices(&plan, None, None, false, false);
     assert_eq!(notice[1], "  step-1: \"cargo check\"");
     assert_eq!(
         notice.last().unwrap(),
@@ -182,7 +216,7 @@ fn check_notice_some_unchecked_names_them_to_operator_and_planner() {
 fn check_notice_none_checked_still_warns() {
     use newt_core::StepStatus::{Active, Todo};
     let plan = check_plan(&[(Active, None), (Todo, None)]);
-    let (notice, guidance) = plan_check_notices(&plan, None, None, false);
+    let (notice, guidance) = plan_check_notices(&plan, None, None, false, false);
     assert_eq!(
         notice,
         ["No acceptance command for step-1, step-2; only the reviewer will check these steps."]
@@ -193,24 +227,83 @@ fn check_notice_none_checked_still_warns() {
 }
 
 #[test]
+fn resumed_plan_offers_and_dispatches_the_same_unfiltered_check() {
+    use newt_core::agentic::shepherd::{approved_checks, split_open_steps};
+    use newt_core::StepStatus::{Active, Done};
+
+    let mut plan = check_plan(&[
+        (Done, Some("old-check | tail -5")),
+        (Active, Some("cargo check 2>&1 | tail -40")),
+    ]);
+    assert!(plan.prepare_verify_commands());
+    assert!(!plan.prepare_verify_commands());
+    assert_eq!(plan.steps[0].verify.as_deref(), Some("old-check | tail -5"));
+    let (notice, guidance) = plan_check_notices(&plan, None, None, true, false);
+    assert!(notice
+        .iter()
+        .any(|line| line.trim() == r#"step-2: "cargo check 2>&1""#));
+    assert_eq!(guidance, None);
+    let (members, _) = split_open_steps(&plan);
+    assert_eq!(approved_checks(&members)["step-1"], "cargo check 2>&1");
+}
+
+#[test]
+fn approval_flags_verify_commands_that_hide_failure_or_leave_the_worktree() {
+    use newt_core::StepStatus::{Done, Todo};
+    let plan = check_plan(&[
+        (Done, Some("cd <worktree> && cargo test")),
+        (Todo, Some("cargo check 2>&1 | tail -40")),
+        (Todo, Some("cd <workspace> && cargo test")),
+        (Todo, Some("printf '%s' '| head'")),
+        (Todo, Some("cd crates/parser && cargo test")),
+    ]);
+    for shown in [true, false] {
+        let (notice, guidance) = plan_check_notices(&plan, None, None, true, shown);
+        let warnings = notice
+            .iter()
+            .filter(|line| line.starts_with("Check step-"))
+            .collect::<Vec<_>>();
+        assert_eq!(warnings.len(), 2, "{notice:?}");
+        assert!(warnings[0].contains("step-2") && warnings[0].contains("exit status"));
+        assert!(warnings[1].contains("step-3") && warnings[1].contains("worktree"));
+        assert!(warnings[0].contains("\"| tail\""));
+        assert!(warnings[1].contains("\"cd <workspace>\""));
+        let advice = guidance.unwrap();
+        assert!(advice.contains("update_plan"));
+        assert!(warnings.iter().all(|line| advice.contains(line.as_str())));
+    }
+}
+
+#[test]
 fn check_notice_default_check_covers_missing_commands() {
     use newt_core::StepStatus::{Active, Todo};
     let plan = check_plan(&[(Active, Some("cargo check")), (Todo, None)]);
-    let (notice, guidance) = plan_check_notices(&plan, Some("cargo test"), None, false);
-    assert_eq!(notice.len(), 2, "only the existing explicit command notice");
+    let (notice, guidance) = plan_check_notices(&plan, Some("cargo test"), None, false, false);
+    assert_eq!(
+        notice.last().unwrap(),
+        "Repository default for step-2: \"cargo test\""
+    );
     assert_eq!(guidance, None);
     let plan = check_plan(&[(Active, None), (Todo, None)]);
     assert_eq!(
-        plan_check_notices(&plan, Some("cargo test"), None, false),
-        (vec![], None)
+        plan_check_notices(&plan, Some("cargo test"), None, false, false),
+        (
+            vec!["Repository default for step-1, step-2: \"cargo test\"".into()],
+            None
+        )
     );
+    let coder = newt_core::RoleProfile::parse("+++\n[gates]\npost = []\n+++\nCode.").unwrap();
+    let (notice, guidance) =
+        plan_check_notices(&plan, Some("cargo test"), Some(&coder), true, true);
+    assert!(notice[0].starts_with("No acceptance command for step-1, step-2"));
+    assert!(guidance.is_some());
 }
 
 #[test]
 fn check_notice_labels_match_plan_numbers_even_after_done_steps() {
     use newt_core::StepStatus::{Active, Done, Todo};
     let plan = check_plan(&[(Done, None), (Active, Some("cargo check")), (Todo, None)]);
-    let (notice, guidance) = plan_check_notices(&plan, None, None, false);
+    let (notice, guidance) = plan_check_notices(&plan, None, None, false, false);
     assert_eq!(notice[1], "  step-2: \"cargo check\"");
     assert_eq!(
         notice.last().unwrap(),
@@ -220,11 +313,11 @@ fn check_notice_labels_match_plan_numbers_even_after_done_steps() {
         .unwrap()
         .contains("Steps step-3 have no verify command"));
     assert_eq!(
-        plan_check_notices(&check_plan(&[(Done, None)]), None, None, false),
+        plan_check_notices(&check_plan(&[(Done, None)]), None, None, false, false),
         (vec![], None)
     );
     assert_eq!(
-        plan_check_notices(&check_plan(&[]), None, None, false),
+        plan_check_notices(&check_plan(&[]), None, None, false, false),
         (vec![], None)
     );
 }
@@ -233,6 +326,8 @@ fn check_notice_labels_match_plan_numbers_even_after_done_steps() {
 fn check_notice_build_approval_matches_the_grant_source() {
     use newt_core::StepStatus::{Active, Done, Todo};
     let roles = newt_core::agentic::shepherd::Roles::bundled();
+    let mut coder_without_build = roles.coder.clone();
+    coder_without_build.tools = Some(vec!["read_file".into()]);
     let build_notice =
         newt_core::agentic::shepherd::build_grant::approval_notice(&roles.coder, true, true)
             .unwrap();
@@ -263,14 +358,15 @@ fn check_notice_build_approval_matches_the_grant_source() {
         (vec![], None, false),
     ] {
         let plan = check_plan(&steps);
-        let original = plan_check_notices(&plan, default_check, None, false);
+        let original = plan_check_notices(&plan, default_check, None, false, false);
         for human in [true, false] {
             for (coder, allows_build) in [
                 (Some(&roles.coder), true),
-                (Some(&roles.reviewer), false),
+                (Some(&coder_without_build), false),
                 (None, false),
             ] {
-                let (notice, guidance) = plan_check_notices(&plan, default_check, coder, human);
+                let (notice, guidance) =
+                    plan_check_notices(&plan, default_check, coder, human, false);
                 let mut expected = original.0.clone();
                 if has_approved_command && human && allows_build {
                     expected.push(build_notice.to_owned());
@@ -579,4 +675,47 @@ fn only_the_approval_seeded_turn_is_an_implementing_approved_one() {
         !states.plan.implementing_approved_plan(),
         "a plan recorded in the finished-run turn must still be asked about"
     );
+}
+
+#[test]
+fn a_shown_checklist_names_the_commands_so_the_notice_does_not_repeat_them() {
+    use newt_core::StepStatus::{Active, Todo};
+    let plan = check_plan(&[(Active, Some("cargo check")), (Todo, Some("cargo test"))]);
+    let (notice, guidance) = plan_check_notices(&plan, None, None, false, true);
+    assert_eq!(notice, [
+        "If members carry out this plan, the harness runs each step's verify command, on the build lane and without network.",
+    ]);
+    assert_eq!(guidance, None);
+}
+
+/// #3486: TDD is the default. A plan whose member steps include no failing
+/// test first is flagged at approval; one with a tdd-red step, or with only
+/// main-session steps, is not.
+#[test]
+fn a_plan_with_no_failing_test_first_is_flagged() {
+    use newt_core::StepStatus::{Active, Todo};
+    let mut plan = check_plan(&[(Active, Some("cargo check")), (Todo, Some("cargo test"))]);
+    let flagged = tdd_notice(&plan).expect("no red step");
+    assert!(flagged.contains("tdd-red"), "{flagged}");
+    plan.steps[0].role = Some("tdd-red".into());
+    plan.steps[1].role = Some("tdd-green".into());
+    assert_eq!(tdd_notice(&plan), None);
+    let publication = check_plan(&[(Active, Some("git push")), (Todo, Some("gh pr create"))]);
+    assert_eq!(tdd_notice(&publication), None);
+}
+
+/// Codex review of #3487: a red or green step with no verify command of its
+/// own will not run, default check or not, and approval says so.
+#[test]
+fn a_red_step_with_no_check_is_named_at_approval() {
+    use newt_core::StepStatus::{Active, Todo};
+    let mut plan = check_plan(&[(Active, None), (Todo, None)]);
+    plan.steps[0].role = Some("tdd-red".into());
+    let (notice, _) = plan_check_notices(&plan, Some("cargo check"), None, false, false);
+    let text = notice.join("\n");
+    assert!(
+        text.contains("red or green step step-1: it will not run"),
+        "{text}"
+    );
+    assert!(text.contains("Repository default for step-2"), "{text}");
 }

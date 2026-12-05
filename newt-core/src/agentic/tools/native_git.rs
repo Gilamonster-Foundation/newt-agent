@@ -436,12 +436,19 @@ pub(super) async fn execute_governed_push(
         plan.branch.as_str(),
         plan.oid.as_str(),
     );
+    let hook_wall = pre_push_wall(wall);
     let result = match after_pre_push(
-        run_pre_push(&plan, cwd, caveats, gate, &held, pre_push_wall(wall)).await,
+        run_pre_push(&plan, cwd, caveats, gate, &held, hook_wall).await,
         || run_staged_push(&plan, caveats, &held),
     ) {
         Ok(result) => result,
-        Err(error) => return pre_push_refused(&command, plan.dry_run, target, refusal, error),
+        Err((mut message, outcome)) => {
+            if let Some(advice) = own_guard_advice(outcome, hook_wall) {
+                message.push('\n');
+                message.push_str(&advice);
+            }
+            return pre_push_refused(&command, plan.dry_run, target, refusal, (message, outcome));
+        }
     };
     if let (Some(slot), Ok(outcome)) = (observed, &result) {
         let _ = slot.set(outcome.clone());
@@ -517,14 +524,38 @@ tokio::task_local! {
     pub(in crate::agentic) static PUSH_FIXTURE: PushFixture;
 }
 
-/// The pre-push hook's time limit: the build budget, never less. An explicit
-/// `timeout_secs` on the push is capped at `RunCommandBudget::MAX_SECS`
-/// (300 s), so a model that asked for the longest time it was offered got a
-/// SHORTER hook than one that asked for nothing, and the push was refused
-/// every time the hook needed longer. A hang guard still applies to ordinary
-/// builds; a push is not shortened by it.
+/// The pre-push hook's time limit. An explicit per-call hang guard is kept:
+/// `timeout_secs: 1` ends a hook that hangs after one second (the real-tier
+/// contract, `native_git_broker_pipeline/pre_push.rs`). The one exception is a
+/// request at the cap. `timeout_secs` cannot exceed
+/// `RunCommandBudget::MAX_SECS`, so a model that asks for the longest time it
+/// is offered is asking for time, not for a guard, and used to get a SHORTER
+/// hook than one that asked for nothing. That request gets the build budget.
+/// What a push is told when its own `timeout_secs` ended the hook. Live, a
+/// model set 120 seconds on a push whose hook builds from cold; told only
+/// "Configured command deadline expired", it tried 290, was refused again, and
+/// the session stopped. The hook had not failed, and the remedy is to ask for
+/// no time limit at all, which nothing said. `None` when the hook ran out the
+/// whole build budget, or was refused for any other reason.
+fn own_guard_advice(outcome: crate::ExecOutcome, hook_wall: std::time::Duration) -> Option<String> {
+    let budget = super::shell::LIFECYCLE_BUILD_TIMEOUT;
+    (outcome == crate::ExecOutcome::TimedOut && hook_wall < budget).then(|| {
+        format!(
+            "The hook did not fail: this push's own timeout_secs ({} s) ended it before it \
+             finished. Run the same push again without timeout_secs, and the hook has up to {} \
+             minutes.",
+            hook_wall.as_secs(),
+            budget.as_secs() / 60
+        )
+    })
+}
+
 fn pre_push_wall(command_wall: std::time::Duration) -> std::time::Duration {
-    command_wall.max(super::shell::LIFECYCLE_BUILD_TIMEOUT)
+    if command_wall >= std::time::Duration::from_secs(crate::RunCommandBudget::MAX_SECS) {
+        command_wall.max(super::shell::LIFECYCLE_BUILD_TIMEOUT)
+    } else {
+        command_wall
+    }
 }
 
 async fn run_pre_push(
@@ -910,7 +941,8 @@ fn run_staged_push(
 /// different destination. Planning resolves both branches independently.
 struct GovernedPrCreate {
     title: String,
-    body: String,
+    /// None asks for the shepherd's prepared body (`--fill`).
+    body: Option<String>,
     requested_base: Option<String>,
     requested_head: Option<String>,
 }
@@ -928,8 +960,17 @@ fn parse_governed_pr_create(argv: &[String]) -> Result<GovernedPrCreate, &'stati
     }
     let (mut title, mut body, mut requested_base, mut requested_head) = (None, None, None, None);
     let mut i = 3;
+    let mut fill = false;
     while i < argv.len() {
         let word = argv[i].as_str();
+        if word == "--fill" {
+            if fill {
+                return Err("duplicate gh pr create flags are unsupported");
+            }
+            fill = true;
+            i += 1;
+            continue;
+        }
         let (flag, inline_value) = match word.split_once('=') {
             Some((f, v)) if f.starts_with("--") => (f, Some(v)),
             _ => (word, None),
@@ -939,7 +980,7 @@ fn parse_governed_pr_create(argv: &[String]) -> Result<GovernedPrCreate, &'stati
             "--body" | "-b" => (&mut body, "--body is required with a value"),
             "--base" => (&mut requested_base, "--base requires a branch value"),
             "--head" => (&mut requested_head, "--head requires a branch value"),
-            _ => return Err("unsupported gh pr create flag; only --title, --body, --base and --head are supported"),
+            _ => return Err("unsupported gh pr create flag; supported flags are --title, --body, --fill, --base and --head"),
         };
         if slot.is_some() {
             return Err("duplicate gh pr create flags are unsupported");
@@ -956,7 +997,7 @@ fn parse_governed_pr_create(argv: &[String]) -> Result<GovernedPrCreate, &'stati
                     .filter(|value| {
                         !matches!(
                             *value,
-                            "--title" | "-t" | "--body" | "-b" | "--base" | "--head"
+                            "--title" | "-t" | "--body" | "-b" | "--base" | "--head" | "--fill"
                         )
                     })
                     .ok_or(requirement)?
@@ -968,7 +1009,9 @@ fn parse_governed_pr_create(argv: &[String]) -> Result<GovernedPrCreate, &'stati
     let title = title
         .filter(|value| !value.trim().is_empty())
         .ok_or("--title is required with a nonempty value")?;
-    let body = body.ok_or("--body is required with a value")?;
+    if body.is_none() && !fill {
+        return Err("--body is required with a value (or use --fill on a shepherd task)");
+    }
     Ok(GovernedPrCreate {
         title,
         body,
@@ -1015,7 +1058,15 @@ pub(super) fn execute_session_pr_create(
     }
     let result = (|| {
         let held = crate::git_staging::HeldRoots::bind(&caveats.fs_read)?;
-        let plan = plan_governed_pr_create(source, cwd, caveats, gate, &held)?;
+        let plan = plan_governed_pr_create(
+            source,
+            cwd,
+            caveats,
+            gate,
+            &held,
+            task.as_ref()
+                .map(|(session, path)| (*session, path.as_path())),
+        )?;
         let outcome = run_staged_pr_create(&plan)?;
         if let Some((session, task)) = task {
             session.record_broker_create(&task, &plan.repo, &plan.head, &outcome);
@@ -1105,6 +1156,7 @@ fn plan_governed_pr_create(
     caveats: &Caveats,
     gate: &mut Option<&mut dyn PermissionGate>,
     held: &crate::git_staging::HeldRoots,
+    task: Option<(&crate::worktree_adoption::WorktreeSession, &Path)>,
 ) -> Result<GovernedPrCreatePlan, crate::git_staging::Refusal> {
     use crate::git_staging as staging;
     staging::preflight_availability(caveats).map_err(|e| e.to_string())?;
@@ -1176,11 +1228,36 @@ fn plan_governed_pr_create(
         ));
     }
 
+    let repo = format!("{owner}/{name}");
+    let body = match request.body {
+        Some(body) => body,
+        None => {
+            let missing = || {
+                syntax_refusal(
+                    "no matching shepherd draft for the pushed branch; use an explicit --body",
+                )
+            };
+            let (session, path) = task.ok_or_else(missing)?;
+            let oid = staging::read_branch_oid(&git_dir, &head, held)
+                .or_else(|_| staging::read_branch_oid(&common_dir, &head, held))?;
+            session
+                .pushed_shepherd_body(path, &repo, &base, &head, &oid)
+                .ok_or_else(missing)?
+        }
+    };
+    let preview = body
+        .split('\n')
+        .map(|line| format!("  {line:?}"))
+        .collect::<Vec<_>>()
+        .join("\n");
     ensure_net_granted(
         caveats,
         gate,
         &host,
-        &format!("open a PR on {owner}/{name}"),
+        &format!(
+            "open a PR on {repo}\nTitle: {:?}\nBody:\n{preview}",
+            request.title
+        ),
     )
     .map_err(|detail| {
         staging::Refusal::from(detail).with_reason(
@@ -1189,11 +1266,11 @@ fn plan_governed_pr_create(
     })?;
 
     Ok(GovernedPrCreatePlan {
-        repo: format!("{owner}/{name}"),
+        repo,
         base,
         head,
         title: request.title,
-        body: request.body,
+        body,
         tools,
     })
 }
@@ -1623,6 +1700,35 @@ mod tests {
                 assert!(!shown.contains("lines hidden"), "{shown}");
             }
         }
+    }
+
+    /// #3435, live: a push with `timeout_secs: 120` was refused, the model
+    /// tried 290 and was refused again, and the session stopped. A push whose
+    /// own guard ended the hook is told so, and told what to do.
+    #[test]
+    fn a_push_ended_by_its_own_timeout_is_told_to_push_without_one() {
+        use std::time::Duration;
+        let budget = super::super::shell::LIFECYCLE_BUILD_TIMEOUT;
+        for guard in [120, 290] {
+            let advice = own_guard_advice(crate::ExecOutcome::TimedOut, Duration::from_secs(guard))
+                .expect("the model's own guard ended the hook");
+            assert!(
+                advice.contains(&format!("timeout_secs ({guard} s)")),
+                "{advice}"
+            );
+            assert!(advice.contains("again without timeout_secs"), "{advice}");
+            assert!(
+                advice.contains(&format!("{} minutes", budget.as_secs() / 60)),
+                "{advice}"
+            );
+        }
+        // A hook that used the whole build budget was not ended by the model.
+        assert_eq!(own_guard_advice(crate::ExecOutcome::TimedOut, budget), None);
+        // Nor is any other refusal a matter of time.
+        assert_eq!(
+            own_guard_advice(crate::ExecOutcome::Denied, Duration::from_secs(120)),
+            None
+        );
     }
 
     #[test]
@@ -2885,13 +2991,12 @@ mod tests {
 /// broker's own request) and every F6 sink against the actual processes.
 #[cfg(all(test, unix))]
 mod governed_push_tests {
-    /// #3370: an explicit `timeout_secs` on a governed push must not shorten
-    /// the pre-push hook. In a live run the model passed the largest value
-    /// the tool offers (300); three pushes in a row were refused with
-    /// "configured command deadline expired" and the branch never reached the
-    /// remote, while the same push with no `timeout_secs` had succeeded.
+    /// #3370: asking for the longest time the tool offers must not shorten
+    /// the pre-push hook. In a live run the model passed 300; three pushes in
+    /// a row were refused with "configured command deadline expired", while
+    /// the same push with no `timeout_secs` had succeeded.
     #[test]
-    fn an_explicit_timeout_does_not_shorten_the_pre_push_hook() {
+    fn a_request_at_the_cap_gets_the_build_budget() {
         use crate::agentic::tools::shell::{build_wall, LIFECYCLE_BUILD_TIMEOUT};
         let budget = crate::RunCommandBudget::default();
         let asked_for_the_most = build_wall(Some(crate::RunCommandBudget::MAX_SECS), budget);
@@ -2907,6 +3012,22 @@ mod governed_push_tests {
             super::pre_push_wall(build_wall(None, budget)),
             LIFECYCLE_BUILD_TIMEOUT
         );
+    }
+
+    /// The first version of that fix gave every push the build budget, and
+    /// the real-tier contract "an explicit per-call hang guard still owns the
+    /// broker and hook descendants" went red on main: a hook that slept 30 s
+    /// under `timeout_secs: 1` was no longer ended. A guard below the cap is
+    /// kept exactly.
+    #[test]
+    fn an_explicit_hang_guard_below_the_cap_is_kept() {
+        use crate::agentic::tools::shell::build_wall;
+        let budget = crate::RunCommandBudget::default();
+        for secs in [1, 30, crate::RunCommandBudget::MAX_SECS - 1] {
+            let guard = build_wall(Some(secs), budget);
+            assert_eq!(guard, std::time::Duration::from_secs(secs));
+            assert_eq!(super::pre_push_wall(guard), guard, "{secs} s");
+        }
     }
 
     use super::super::git_words::{needs_pr_create_broker, needs_push_broker};
@@ -3391,7 +3512,7 @@ mod governed_push_tests {
     ) -> Result<GovernedPrCreatePlan, String> {
         let held =
             crate::git_staging::HeldRoots::bind(&caveats.fs_read).map_err(|e| e.to_string())?;
-        plan_governed_pr_create(source, cwd, caveats, gate, &held).map_err(|e| e.to_string())
+        plan_governed_pr_create(source, cwd, caveats, gate, &held, None).map_err(|e| e.to_string())
     }
 
     fn capture_log<T>(f: impl FnOnce() -> T) -> (T, String) {

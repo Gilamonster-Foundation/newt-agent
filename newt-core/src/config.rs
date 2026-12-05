@@ -98,6 +98,13 @@ use context::default_input_ceiling_pct;
 use layering::{array_merge_strategy, base_is_ambient_newt_toml, mark_project_mcp_untrusted};
 use presentation::{default_spill_lines, default_time_marker_secs, default_tool_output_lines};
 use redact::{redact_arg_secrets, redact_url_secrets};
+
+/// Whether `url` carries a credential: userinfo, or a query value under a
+/// key that names one. What [`Config::to_redacted_toml`] would hide.
+#[must_use]
+pub fn url_carries_secrets(url: &str) -> bool {
+    redact_url_secrets(url) != url
+}
 pub use self_edit::{backup_path, ConfigEdit};
 pub use shell::{
     confined_default_engine, full_access_default_engine, mcp_stdio_env_passthrough,
@@ -548,11 +555,14 @@ pub struct TuiConfig {
     #[serde(default)]
     pub no_splash: bool,
 
-    /// Opt into the mouse-driven spill-viewport tier (#1303): wheel/click scroll
-    /// and editor-mode-aware keys on the live-spill viewport. Default **off**; it
-    /// only ever activates on top of `live_spill_capable()` on an interactive
-    /// stdin+stdout TTY (a strict superset gate), and the mouse code is
-    /// compile-time-stripped from the lean/wyvern build.
+    /// The mouse-driven spill-viewport tier (#1303): a click folds or unfolds a
+    /// spill excerpt, the wheel scrolls an open one, and the live-spill
+    /// viewport takes wheel/click scroll. Default **off** (operator decision,
+    /// 2026-12-03): while it is on the cockpit holds the mouse for the whole
+    /// session, and the terminal's own text selection stops working. The
+    /// cockpit advertises the setting instead. It only ever activates on top
+    /// of `live_spill_capable()` on an interactive stdin+stdout TTY, and the
+    /// mouse code is compile-time-stripped from the lean/wyvern build.
     #[serde(default)]
     pub mouse_viewport: bool,
 
@@ -654,8 +664,8 @@ pub struct TuiConfig {
     /// Omitted ⇒ the session's own backend and model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shepherd_coder: Option<SeatModel>,
-    /// The same for the reviewer seat. Naming a different model, or a
-    /// different backend, here is how a second model reviews the first's work.
+    /// The same for the reviewer seat. Naming a backend and a model on it
+    /// here is how a second model reviews the first's work.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shepherd_reviewer: Option<SeatModel>,
     /// Coder attempts per step before the step goes back to the planner.
@@ -1179,7 +1189,7 @@ fn pin_requested_selection(
     let Some(over) = over.filter(|o| !o.is_empty()) else {
         return;
     };
-    if over.endpoint.is_some() || over.model_path.is_some() || over.name.is_some() {
+    if over.pins_a_backend() {
         if let Some(target) = requested_slot.and_then(|i| cfg.backends.get(i)) {
             cfg.default_backend = Some(target.name.clone());
         }
@@ -1197,6 +1207,8 @@ fn pin_requested_selection(
 pub struct ResolvedConfig {
     config: Config,
     receipts: Vec<BackendResolutionReceipt>,
+    /// The `--backend-*` request this resolution applied, as it was said.
+    request: Option<BackendOverride>,
 }
 
 /// One backend of a [`ResolvedConfig`]: the slot index, the effective
@@ -1244,7 +1256,11 @@ impl ResolvedConfig {
                 binding: crate::model_card::CardBindingSeed::from_backend(b),
             })
             .collect();
-        Self { config, receipts }
+        Self {
+            config,
+            receipts,
+            request: None,
+        }
     }
 
     /// Test-support (doc-hidden, the `test_guard` precedent): run the
@@ -1266,10 +1282,14 @@ impl ResolvedConfig {
             assembly.merge_dir(dir)?;
         }
         let default_backend = config.default_backend.clone();
-        let _slot = assembly.apply_request(over, default_backend.as_deref())?;
+        let _slot = assembly.apply_request(over.clone(), default_backend.as_deref())?;
         let (backends, receipts) = assembly.finish();
         config.backends = backends;
-        Ok(Self { config, receipts })
+        Ok(Self {
+            config,
+            receipts,
+            request: over,
+        })
     }
 
     /// Publish this resolution's process-global settings —
@@ -1284,6 +1304,68 @@ impl ResolvedConfig {
     #[must_use]
     pub fn receipts(&self) -> &[BackendResolutionReceipt] {
         &self.receipts
+    }
+
+    /// What a member process resolving this same config is told to run
+    /// `backend` on: its name and `model`, and this resolution's
+    /// `--backend-*` request again where that request shaped the backend.
+    /// Everything the config declares about it (endpoint, key source, card,
+    /// serving, …) the member reads there itself. A declared card said back
+    /// as a request would rebind it to whatever model the member is told.
+    ///
+    /// # Errors
+    /// A request a member could not be told as this resolution has it: it
+    /// says more than a model and names no backend, so it lands on whichever
+    /// is selected when it is applied, and the backend it shaped here need
+    /// not be the one the session's own choice was made from; its card is
+    /// bound to another
+    /// model than `model`, so the member would bind it where this process
+    /// does not; or its endpoint carries a credential, which a member's
+    /// command line would show.
+    pub fn member_route(
+        &self,
+        backend: &ResolvedBackend<'_>,
+        model: Option<String>,
+    ) -> std::result::Result<BackendOverride, String> {
+        let request = backend.receipt.request.as_ref().and(self.request.clone());
+        let request = request.unwrap_or_default();
+        let said_back = BackendOverride {
+            model: None,
+            ..request.clone()
+        };
+        if !said_back.is_empty() && !request.pins_a_backend() {
+            return Err(format!(
+                "`--backend-*` flags that name no backend shaped `{}`, and they move to \
+                 whichever backend is selected: name the one they are for with \
+                 `--backend-name`",
+                backend.backend.name
+            ));
+        }
+        let bound = backend.receipt.binding.bound_model.as_deref();
+        if let Some(card) = request
+            .card
+            .as_deref()
+            .filter(|_| model.as_deref() != bound)
+        {
+            return Err(format!(
+                "`--backend-card {card}` is bound to `{}`, not `{}`, and a member told both \
+                 would bind it to the model it runs",
+                bound.unwrap_or("no model"),
+                model.as_deref().unwrap_or("no model"),
+            ));
+        }
+        if request.endpoint.as_deref().is_some_and(url_carries_secrets) {
+            return Err(
+                "`--backend-endpoint` carries a credential, which a member's command line \
+                 would show"
+                    .to_string(),
+            );
+        }
+        Ok(BackendOverride {
+            name: Some(backend.backend.name.clone()),
+            model,
+            ..request
+        })
     }
 
     /// The backend at `slot`, with its receipt.
@@ -1773,6 +1855,7 @@ impl Config {
         Ok(ResolvedConfig {
             config: cfg,
             receipts,
+            request: over,
         })
     }
 
@@ -1822,6 +1905,7 @@ impl Config {
         Ok(ResolvedConfig {
             config: self,
             receipts,
+            request: over,
         })
     }
 

@@ -2116,6 +2116,9 @@ mod tests {
             .error
             .expect("the failed dispatch is carried on the outcome");
         assert!(err.contains("Ollama 404"), "historical wording kept: {err}");
+        // #3370: a shepherd reads this text as a refusal, so a coder that ends
+        // with it before calling a tool stops its step.
+        assert!(crate::retry::is_refusal(&err), "{err}");
         assert_eq!(o.error_class, Some(ErrorClass::Model));
     }
 

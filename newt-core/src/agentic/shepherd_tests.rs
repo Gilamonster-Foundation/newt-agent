@@ -12,7 +12,11 @@ use std::time::Duration;
 enum Coder {
     /// Append this text to the workspace's diff.
     Writes(&'static str),
+    /// Append a change to this file to the workspace's diff.
+    WritesFile(&'static str),
     Nothing,
+    /// Its backend refuses its first request, and it ends with this.
+    Refused(&'static str),
     /// Take back what the coder before it wrote.
     UndoesLast,
     /// The operator presses stop on this member while it runs.
@@ -50,6 +54,8 @@ struct FakeHost {
     closing: String,
     /// Where lines stand in the tree, as a search of it finds them.
     found: Vec<(String, usize, String)>,
+    /// What a step's MOVE does here: the diff it leaves, or why it is refused.
+    moves: Option<Result<&'static str, &'static str>>,
     state: Mutex<FakeState>,
 }
 
@@ -67,6 +73,8 @@ enum Checking {
 
 #[derive(Default)]
 struct FakeState {
+    /// The prompt of the profile each seat ran as, in order.
+    prompts: Vec<String>,
     diffs: HashMap<String, String>,
     /// Each workspace's diff as it was before each coder wrote.
     before: HashMap<String, Vec<String>>,
@@ -76,12 +84,17 @@ struct FakeState {
     opened: u32,
     /// `(role, caveats, brief)` of every seat run.
     seats: Vec<(String, Caveats, String)>,
+    /// `(role, route)` of every seat run.
+    routes: Vec<(String, crate::config::BackendOverride)>,
     build_grants: Vec<Option<MemberBuildGrant>>,
+    repairs: Vec<bool>,
+    verify_env: Vec<[(&'static str, Option<String>); 3]>,
     kept: Vec<(String, bool)>,
     /// What the host was asked to do, in order.
     calls: Vec<String>,
     /// The tree each landing was handed.
     landed: Vec<String>,
+    messages: Vec<String>,
 }
 
 /// The fake's tree id: a function of the staged content and nothing else.
@@ -108,6 +121,7 @@ impl FakeHost {
             default_check: None,
             closing: "done".to_string(),
             found: Vec::new(),
+            moves: None,
             state: Mutex::default(),
         }
     }
@@ -134,6 +148,18 @@ impl MemberHost for FakeHost {
         state.diffs.insert(handle.clone(), String::new());
         Ok(handle)
     }
+    fn move_items(&self, workspace: &str, mv: &mechanical::Move) -> Result<Option<String>, String> {
+        let mut state = self.state.lock().unwrap();
+        state.calls.push(format!("move {}", mv.items.join(",")));
+        let Some(moves) = self.moves else {
+            return Ok(None);
+        };
+        let diff = moves?;
+        // The move stands in for the first coder, so it is the first attempt.
+        *state.attempts.entry(workspace.to_string()).or_default() += 1;
+        state.diffs.get_mut(workspace).unwrap().push_str(diff);
+        Ok(Some(format!("src/probe/{}.rs", mv.module)))
+    }
     async fn run(&self, seat: Seat<'_>, member: &mut Member) -> MemberEnd {
         let attempt = {
             let mut state = self.state.lock().unwrap();
@@ -143,6 +169,12 @@ impl MemberHost for FakeHost {
                 seat.brief.to_string(),
             ));
             state.build_grants.push(seat.build_grant.cloned());
+            state.repairs.push(seat.repair_check.is_some());
+            state.verify_env.push(member_verify_env(&seat));
+            state.prompts.push(seat.profile.prompt.clone());
+            state
+                .routes
+                .push((seat.role.to_string(), seat.route.clone()));
             let runs = if seat.role == "coder" {
                 &mut state.attempts
             } else {
@@ -183,7 +215,26 @@ impl MemberHost for FakeHost {
                     diff.push_str(&header);
                     diff.push_str(text);
                 }
+                Coder::WritesFile(path) => {
+                    let mut state = self.state.lock().unwrap();
+                    let was = state.diffs[seat.workspace].clone();
+                    state
+                        .before
+                        .entry(seat.workspace.to_string())
+                        .or_default()
+                        .push(was);
+                    let diff = state.diffs.get_mut(seat.workspace).unwrap();
+                    diff.push_str(&format!(
+                        "diff --git a/{path} b/{path}\n+assert!(feature());\n"
+                    ));
+                }
                 Coder::Nothing => {}
+                Coder::Refused(why) => {
+                    return MemberEnd {
+                        error: Some(why.to_string()),
+                        ..MemberEnd::default()
+                    }
+                }
                 Coder::UndoesLast => {
                     let mut state = self.state.lock().unwrap();
                     let was = state.before.get_mut(seat.workspace).unwrap().pop().unwrap();
@@ -292,6 +343,7 @@ impl MemberHost for FakeHost {
         let diff = state.diffs[workspace].clone();
         Ok(Change {
             tree: tree_of(&diff),
+            paths: diff_stat(&diff).0,
             diff,
         })
     }
@@ -311,13 +363,14 @@ impl MemberHost for FakeHost {
         &self,
         workspace: &str,
         tree: &str,
-        _subject: &str,
+        subject: &str,
         _models: &[String],
     ) -> Result<(String, String), String> {
         {
             let mut state = self.state.lock().unwrap();
             state.calls.push("land".to_string());
             state.landed.push(tree.to_string());
+            state.messages.push(subject.to_string());
         }
         let n = workspace
             .trim_start_matches("wt")
@@ -352,6 +405,7 @@ fn runner(host: FakeHost, roster: &Arc<Roster>) -> (ShepherdRunner, Arc<FakeHost
         Roles::bundled(),
         Arc::clone(roster),
         Presence::Prompt,
+        SeatRoutes::default(),
     );
     (runner, host)
 }
@@ -359,6 +413,7 @@ fn runner(host: FakeHost, roster: &Arc<Roster>) -> (ShepherdRunner, Arc<FakeHost
 fn steps(n: usize, verify: Option<&str>) -> Vec<StepSpec> {
     (1..=n)
         .map(|i| StepSpec {
+            role: None,
             description: format!("Extract module {i}"),
             verify: verify.map(str::to_string),
         })
@@ -520,6 +575,7 @@ async fn a_copy_in_a_step_that_moves_nothing_is_shown_to_its_reviewer() {
     let roster = roster();
     let (runner, host) = runner(copying_host(&roster), &roster);
     let step = StepSpec {
+        role: None,
         description: "Add a narration helper".to_string(),
         verify: Some("cargo check".to_string()),
     };
@@ -1052,6 +1108,41 @@ async fn a_coder_that_did_not_finish_is_replaced_and_its_change_is_not_judged() 
     );
     let replacement = host.state.lock().unwrap().seats[1].2.clone();
     assert!(replacement.contains("did not finish"), "{replacement}");
+}
+
+/// A coder its backend refused made no attempt. The same launch would be
+/// refused the same way, so the step stops at once and says what the seat
+/// names. Live: a backend answered 404 for a seat's model, and three coders
+/// each spent an attempt on it.
+#[tokio::test]
+async fn a_coder_seat_that_could_not_start_stops_its_step_without_another_coder() {
+    let roster = roster();
+    let mut host = FakeHost::new(&roster);
+    host.coder = vec![Coder::Refused("Ollama 404 Not Found: model not found")];
+    let host = Arc::new(host);
+    let mut roles = Roles::bundled();
+    roles.coder.backend = Some("hosted".to_string());
+    roles.coder.model = Some("ornith".to_string());
+    let runner = ShepherdRunner::new(
+        Arc::clone(&host) as Arc<dyn MemberHost>,
+        roles,
+        Arc::clone(&roster),
+        Presence::Prompt,
+        SeatRoutes::default(),
+    );
+    let mut plan = plan_from_steps(None, &steps(1, None));
+
+    let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+
+    assert_eq!(host.roles_seen(), ["coder"], "{run:?}");
+    let (lines, _) = runner.trials();
+    let verdict = &lines[0].node.payload.verdict;
+    assert_eq!(verdict.kind, VerdictKind::Blocked);
+    assert_eq!(
+        verdict.reasons,
+        "the coder seat (backend=hosted model=ornith) could not start: \
+         Ollama 404 Not Found: model not found"
+    );
 }
 
 /// A change that was sent back stays sent back until it changes. A coder
@@ -1602,6 +1693,69 @@ async fn a_read_only_session_and_an_unpermitted_command_are_refused() {
     assert!(host.roles_seen().is_empty(), "nothing ran");
 }
 
+/// #3370: a member is told its route on its seat, settled from the
+/// session's config before the run is made. A seat that names no backend
+/// runs on the session's route, whole; one that names its own runs on that
+/// backend, never on the session's model.
+#[tokio::test]
+async fn each_member_runs_on_its_seats_route() {
+    use crate::config::BackendOverride;
+    let roster = roster();
+    let host = Arc::new(FakeHost::new(&roster));
+    let mut roles = Roles::bundled();
+    assert!(roles.follows_the_session(), "the bundled seats follow");
+    roles.reviewer.backend = Some("hosted".to_string());
+    assert!(roles.follows_the_session(), "the coder still follows");
+    let mut own = roles.clone();
+    own.coder.backend = Some("hosted".to_string());
+    assert!(!own.follows_the_session());
+    let session = BackendOverride {
+        name: Some("dgx".to_string()),
+        endpoint: Some("http://router:8080".to_string()),
+        model: Some("adopted".to_string()),
+        api_key_env: Some("DGX_KEY".to_string()),
+        ..BackendOverride::default()
+    };
+    let cfg = crate::ResolvedConfig::unrequested(crate::Config {
+        backends: vec![crate::BackendConfig {
+            name: "hosted".into(),
+            endpoint: "http://hosted:1".into(),
+            model: Some("big".into()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    let routes = roles.routes(&cfg, &session).unwrap();
+    let mut gone = roles.clone();
+    gone.reviewer.backend = Some("gone".to_string());
+    assert!(gone
+        .routes(&cfg, &session)
+        .unwrap_err()
+        .starts_with("shepherd-reviewer: backend `gone`"));
+    let runner = ShepherdRunner::new(
+        Arc::clone(&host) as Arc<dyn MemberHost>,
+        roles,
+        Arc::clone(&roster),
+        Presence::Prompt,
+        routes,
+    );
+    let mut plan = plan_from_steps(None, &steps(1, Some("cargo check")));
+    run_plan(&mut plan, &Caveats::top(), &runner).await;
+
+    let hosted = BackendOverride {
+        name: Some("hosted".to_string()),
+        model: Some("big".to_string()),
+        ..BackendOverride::default()
+    };
+    assert_eq!(
+        host.state.lock().unwrap().routes,
+        vec![
+            ("coder".to_string(), session),
+            ("reviewer".to_string(), hosted)
+        ]
+    );
+}
+
 #[tokio::test]
 async fn a_run_without_a_human_gesture_starts_no_member() {
     let roster = roster();
@@ -1611,6 +1765,7 @@ async fn a_run_without_a_human_gesture_starts_no_member() {
         Roles::bundled(),
         Arc::clone(&roster),
         Presence::None,
+        SeatRoutes::default(),
     );
     let args = serde_json::json!({ "task": "do it" });
     let denied = runner.dispatch("crew", &args, &Caveats::top()).await;
@@ -1906,7 +2061,7 @@ proptest! {
         files in proptest::collection::vec("[a-z/]{1,60}", 0..40),
         cap in 200usize..2_000,
     ) {
-        let trial = Trial {
+        let trial = Trial { role: None,
             schema: TRIAL_SCHEMA_V1.to_string(),
             step: "step-1".to_string(),
             attempt: 1,
@@ -2005,12 +2160,36 @@ fn a_member_end_round_trips_through_its_trace_line() {
     assert_eq!(MemberEnd::from_trace(""), None);
 }
 
+/// A seat could not start only when its backend refused the member before it
+/// called a tool. Any other failure may not repeat, and the member is replaced.
+#[test]
+fn only_a_refusal_before_any_tool_call_means_the_seat_could_not_start() {
+    let end = |error: &str, tool_calls| MemberEnd {
+        error: Some(error.to_string()),
+        tool_calls,
+        ..MemberEnd::default()
+    };
+    let refused = "Ollama 404 Not Found: model not found";
+    assert!(end(refused, 0).never_started());
+    assert!(!end(refused, 1).never_started());
+    for error in [
+        "Ollama 503 Service Unavailable: busy",
+        "vLLM returned 429: slow down",
+        "OpenAI stream ended before [DONE]",
+        "ended by the host at its deadline",
+    ] {
+        assert!(!end(error, 0).never_started(), "{error}");
+    }
+    assert!(!MemberEnd::default().never_started());
+}
+
 fn ledger(steps: &[(&str, StepStatus, Option<&str>)]) -> PlanSnapshot {
     PlanSnapshot {
         steps: steps
             .iter()
             .map(
                 |(description, status, verify)| crate::agentic::scheduled::Step {
+                    role: None,
                     result: None,
                     description: (*description).to_string(),
                     status: *status,
@@ -2051,6 +2230,7 @@ fn publication_steps_split_the_three_live_plans() {
         assert_eq!(
             members,
             [StepSpec {
+                role: None,
                 description: "Implement the fix".into(),
                 verify: Some("cargo check".into())
             }]
@@ -2139,10 +2319,12 @@ fn without_publication_the_member_plan_and_finished_text_are_unchanged() {
     ]);
     let expected = vec![
         StepSpec {
+            role: None,
             description: "Extract a.rs".into(),
             verify: Some("cargo check".into()),
         },
         StepSpec {
+            role: None,
             description: "Extract b.rs".into(),
             verify: None,
         },
@@ -2362,6 +2544,11 @@ async fn an_approved_check_runs_where_the_sessions_exec_scope_would_withhold_it(
         state.build_grants[1].is_none(),
         "the reviewer has no Build grant"
     );
+    // #3409 2a: the coder repairs its own failing check, and is told so.
+    assert_eq!(state.repairs, [true, false]);
+    assert!(state.seats[0]
+        .2
+        .starts_with("Your step's check: run `cargo check -p x` yourself before you stop"));
     // Approval of a check hands no member ordinary exec authority.
     for (_, caveats, _) in &state.seats {
         assert!(!caveats.permits_exec("cargo check -p x"));
@@ -2417,30 +2604,40 @@ async fn a_reviewers_row_ends_with_its_verdict() {
 /// the body, so nothing is lost. A task that already fits is not repeated.
 #[test]
 fn a_long_task_lands_under_a_bounded_subject_with_the_task_as_body() {
-    assert_eq!(landing_text("Add the flag"), "Add the flag");
+    assert_eq!(landing_text("Add the flag", None, &[]), "Add the flag");
     let long = format!("Move {} into its own file", "x".repeat(200));
-    let text = landing_text(&long);
+    let text = landing_text(&long, None, &[]);
     let (subject, body) = text.split_once("\n\n").expect("subject, blank line, body");
     assert_eq!(subject.chars().count(), SUBJECT_CAP);
     assert!(subject.ends_with('…'));
     assert_eq!(body, long);
-    let two = landing_text("Short subject\nand a second line");
+    let two = landing_text("Short subject\nand a second line", None, &[]);
     assert_eq!(two, "Short subject\n\nShort subject\nand a second line");
+    // A coder may replace a previously moved file. The title then describes
+    // the accepted diff, never the obsolete destination or a clipped plan.
+    assert_eq!(
+        landing_text(&long, Some("src/gone.rs"), &["src/parser.rs".into()])
+            .lines()
+            .next(),
+        Some("Update parser.rs")
+    );
 }
 
-/// A seat's setting is two optional axes. The forms an operator types parse
-/// to them and print back as typed, and anything else is refused with the
-/// form, so a typo is never read as "follow the session".
+/// A seat's setting is a backend, with a model on it or without. The forms
+/// an operator types parse to them and print back as typed, and anything
+/// else is refused with the form, so a typo is never read as "follow the
+/// session": only `session` is.
 #[test]
 fn a_seats_backend_and_model_parse_and_print_as_typed() {
     use crate::config::SeatModel;
     let seat = |backend, model| SeatModel::new(backend, model);
     for (text, parsed) in [
         ("backend=hosted", seat(Some("hosted"), None)),
+        // A model alone parses: `check` refuses it, with the form that names both.
         ("model=org/big:v2", seat(None, Some("org/big:v2"))),
         (
-            "backend=hosted model=big",
-            seat(Some("hosted"), Some("big")),
+            "backend=hosted model=org/big:v2",
+            seat(Some("hosted"), Some("org/big:v2")),
         ),
     ] {
         assert_eq!(SeatModel::parse(text), Ok(parsed.clone()));
@@ -2450,22 +2647,35 @@ fn a_seats_backend_and_model_parse_and_print_as_typed() {
         SeatModel::parse("  model=big   backend=hosted "),
         Ok(seat(Some("hosted"), Some("big")))
     );
-    for refused in ["", "hosted", "backend=", "tier=fast", "model=a model=b"] {
+    for refused in [
+        "",
+        "hosted",
+        "backend=",
+        "tier=fast",
+        "model=a model=b",
+        "sesion",
+        "session backend=hosted",
+        "session=x",
+    ] {
         assert!(SeatModel::parse(refused).is_err(), "{refused:?}");
     }
     assert_eq!(SeatModel::default().to_string(), "session");
     assert!(SeatModel::default().follows_session());
+    // `session` is a value too, so every form `/settings` shows parses back.
+    assert_eq!(SeatModel::parse(" Session "), Ok(SeatModel::default()));
 }
 
 /// One source names the seat, whole: the session's override, else the
-/// config's entry, else the role file's own front-matter. A seat on its own
-/// backend never picks up the session's model, which belongs to another.
+/// config's entry, else the role file's own front-matter. A model stays with
+/// its backend: a seat on its own backend never picks up the session's
+/// model, and a seat with no backend runs the session's backend and model,
+/// both, never a model of its own on the session's backend.
 #[test]
-fn a_seat_is_named_by_one_source_and_never_borrows_the_sessions_model_across_backends() {
+fn a_seat_is_named_by_one_source_and_a_model_never_crosses_to_another_backend() {
     use crate::config::SeatModel;
     let seat = |backend, model| SeatModel::new(backend, model);
     let configured = seat(Some("hosted"), Some("big"));
-    let role_file = seat(None, Some("from-the-role-file"));
+    let role_file = seat(Some("from-the-role-file"), None);
 
     let resolve = |over: Option<&str>, cfg: Option<&SeatModel>| {
         SeatModel::resolve(over, cfg, &role_file).unwrap()
@@ -2473,23 +2683,105 @@ fn a_seat_is_named_by_one_source_and_never_borrows_the_sessions_model_across_bac
     assert_eq!(resolve(None, None), role_file);
     assert_eq!(resolve(None, Some(&configured)), configured);
     assert_eq!(resolve(None, Some(&SeatModel::default())), role_file);
-    // The override replaces the configured seat whole: its model is not
-    // paired with the configured backend.
+    // The override replaces the configured seat whole: its backend is not
+    // paired with the configured model.
     assert_eq!(
-        resolve(Some("model=small"), Some(&configured)),
-        seat(None, Some("small"))
+        resolve(Some("backend=other"), Some(&configured)),
+        seat(Some("other"), None)
     );
     assert!(SeatModel::resolve(Some("small"), None, &role_file).is_err());
-
-    let session = seat(Some("dgx"), Some("nemotron"));
-    assert_eq!(SeatModel::default().over(&session), session);
+    // An override of `session` follows the session over both other sources.
     assert_eq!(
-        seat(None, Some("qwen")).over(&session),
-        seat(Some("dgx"), Some("qwen"))
+        resolve(Some("session"), Some(&configured)),
+        SeatModel::default()
+    );
+    assert_eq!(resolve(Some("session"), None), SeatModel::default());
+
+    // Over the whole route the session runs on: a seat that names nothing
+    // takes it whole, and a seat on its own backend takes none of it. Its
+    // own backend runs its own model unless the seat names one.
+    use crate::config::BackendOverride;
+    let session = BackendOverride {
+        name: Some("dgx".into()),
+        endpoint: Some("http://router:8080".into()),
+        model: Some("nemotron".into()),
+        kind: Some(crate::config::BackendKind::Ollama),
+        api: Some(crate::config::OpenAiApi::ChatCompletions),
+        api_key_env: Some("DGX_KEY".into()),
+        ..Default::default()
+    };
+    let base = crate::Config {
+        backends: vec![crate::BackendConfig {
+            name: "hosted".into(),
+            endpoint: "http://hosted:1".into(),
+            model: Some("declared".into()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let cfg = crate::ResolvedConfig::unrequested(base.clone());
+    let own = |backend: &str, model: &str| BackendOverride {
+        name: Some(backend.into()),
+        model: Some(model.into()),
+        ..Default::default()
+    };
+    let route = |seat: SeatModel, cfg: &crate::ResolvedConfig| seat.route(cfg, &session);
+    assert_eq!(route(SeatModel::default(), &cfg), Ok(session.clone()));
+    assert_eq!(route(seat(None, Some("qwen")), &cfg), Ok(session.clone()));
+    assert_eq!(
+        route(seat(Some("hosted"), None), &cfg),
+        Ok(own("hosted", "declared"))
     );
     assert_eq!(
-        seat(Some("hosted"), None).over(&session),
-        seat(Some("hosted"), None)
+        route(seat(Some("hosted"), Some("big")), &cfg),
+        Ok(own("hosted", "big"))
+    );
+    assert!(route(seat(Some("gone"), None), &cfg)
+        .unwrap_err()
+        .contains("`gone` is not configured"));
+    // The session's own `--backend-*` request that reshaped that backend
+    // reaches its member too: told the name alone, it would resolve the
+    // backend the config declares, somewhere else.
+    let moved = BackendOverride {
+        name: Some("hosted".into()),
+        endpoint: Some("http://new:8000".into()),
+        ..Default::default()
+    };
+    let cfg = crate::ResolvedConfig::assemble_for_test(base, &[], Some(moved.clone())).unwrap();
+    assert_eq!(
+        route(seat(Some("hosted"), Some("big")), &cfg),
+        Ok(BackendOverride {
+            model: Some("big".into()),
+            ..moved
+        })
+    );
+}
+
+/// A seat follows the session whole or names its own backend. A model named
+/// with no backend is refused, whichever source wrote it, with the form that
+/// names both. Live: a coder seat naming only a model its home backend
+/// serves was asked of the hosted backend the planner had moved to, and
+/// every attempt of the step ended in that backend's 404.
+#[test]
+fn a_seat_naming_a_model_and_no_backend_is_refused_with_the_form_that_names_both() {
+    use crate::config::SeatModel;
+    let cfg = crate::Config::default();
+    assert_eq!(SeatModel::default().check(&cfg), Ok(()));
+    assert_eq!(SeatModel::new(Some("ollama"), None).check(&cfg), Ok(()));
+    assert_eq!(
+        SeatModel::new(Some("ollama"), Some("ornith")).check(&cfg),
+        Ok(())
+    );
+    let problem = SeatModel::new(None, Some("ornith"))
+        .check(&cfg)
+        .unwrap_err();
+    assert!(
+        problem.starts_with("`model=ornith` names no backend"),
+        "{problem}"
+    );
+    assert!(
+        problem.contains("`backend=<name> model=ornith` (configured: ollama)"),
+        "{problem}"
     );
 }
 
@@ -2500,7 +2792,6 @@ fn a_seat_is_named_by_one_source_and_never_borrows_the_sessions_model_across_bac
 fn a_seat_on_an_unconfigured_backend_is_refused_with_the_configured_names() {
     use crate::config::SeatModel;
     let cfg = crate::Config::default();
-    assert_eq!(SeatModel::new(None, Some("any")).check(&cfg), Ok(()));
     let problem = SeatModel::new(Some("hosted"), None)
         .check(&cfg)
         .unwrap_err();
@@ -2720,3 +3011,18 @@ fn a_publication_verify_with_a_placeholder_is_still_the_main_sessions() {
         "cargo check -p <crate> --tests"
     )));
 }
+
+#[path = "shepherd_tests/mechanical.rs"]
+mod mechanical_steps;
+
+#[path = "shepherd_tests/roles.rs"]
+mod role_gates;
+
+#[path = "shepherd_tests/step_roles.rs"]
+mod step_roles;
+
+#[path = "shepherd_tests/tdd.rs"]
+mod tdd;
+
+#[path = "shepherd_tests/repair.rs"]
+mod repair;

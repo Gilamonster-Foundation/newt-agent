@@ -55,7 +55,7 @@ mod dispatch;
 pub(super) mod file_capture;
 mod file_change;
 #[cfg(all(feature = "ast", feature = "confine"))]
-mod move_from;
+pub(crate) mod move_from;
 mod navigation;
 mod parse_check;
 mod path_suggest;

@@ -109,16 +109,64 @@ fn views(mcp: &Mcp, report: &newt_core::mcp::McpDiscoveryReport) -> Vec<ServerVi
     views
 }
 
+/// What the panel and a bulk-login row say about a failed operation. A failed
+/// login names the phase it stood in (#3448): fifteen different failures used
+/// to read as one sentence, and an operator could not tell a missing network
+/// approval from a refused code from a server that would not reconnect.
 fn failure_message(error: &anyhow::Error) -> String {
+    let phase = error.downcast_ref::<crate::mcp_token::LoginPhase>();
+    match (phase, failure_reason(error)) {
+        (_, Some(reason)) if reason == CANCELLED => reason,
+        (Some(phase), Some(reason)) => format!("{phase}: {reason}"),
+        (Some(phase), None) => format!(
+            "{phase}: not classified · `newt auth <server>` in a shell shows the full error"
+        ),
+        (None, Some(reason)) => reason,
+        (None, None) => {
+            "Operation failed. Check server configuration, authentication, and OCAP grants.".into()
+        }
+    }
+}
+
+const CANCELLED: &str = "Cancelled";
+
+/// The safe, specific reason for a failure, when one is known.
+fn failure_reason(error: &anyhow::Error) -> Option<String> {
     // No arbitrary transport body, credential-bearing URL, or child stderr is
     // copied into the panel. Typed protocol/network errors remain actionable.
     // A host-grant cause wins over the 401 it explains: an approval, not a
     // login, recovers a refresh blocked by the net grant.
     if let Some(required) = error.downcast_ref::<newt_mcp_client::HttpNetGrantRequired>() {
-        return format!("OCAP network approval needed for {}", required.host);
+        return Some(format!(
+            "OCAP network approval needed for {}",
+            required.host
+        ));
+    }
+    if error
+        .downcast_ref::<crate::mcp_token::StaticClientNeedsIssuerParameter>()
+        .is_some()
+    {
+        // A protocol capability of the issuer: no local grant supplies it.
+        return Some(
+            "the issuer does not send the RFC 9207 `iss` parameter that a pre-registered \
+             client on the shared callback needs · use a client registered with its own \
+             callback, or an issuer that supports it"
+                .into(),
+        );
+    }
+    if let Some(refused) = error.downcast_ref::<crate::mcp_token::TokenExchangeRefused>() {
+        return Some(format!(
+            "the token endpoint refused the code: HTTP {}{}",
+            refused.status.as_u16(),
+            refused
+                .code
+                .as_ref()
+                .map(|code| format!(" · OAuth error `{code}`"))
+                .unwrap_or_default()
+        ));
     }
     if let Some(status) = newt_mcp_client::http_error_status(error) {
-        return format!(
+        return Some(format!(
             "HTTP {status}{}",
             if status == 401 {
                 format!(
@@ -128,39 +176,38 @@ fn failure_message(error: &anyhow::Error) -> String {
             } else {
                 " · connection failed".into()
             }
-        );
+        ));
     }
     // A dead refresh grant: the token endpoint answered `invalid_grant`.
     if error
         .downcast_ref::<crate::mcp_token::OAuthGrantRejected>()
         .is_some()
     {
-        return format!(
+        return Some(format!(
             "Saved login was rejected (invalid_grant) · {}",
             crate::mcp::LOGIN_REMEDIATION
-        );
+        ));
     }
-    let reason = error.to_string();
-    if reason.contains("cancelled") {
-        return "Cancelled".into();
-    }
-    if reason.contains("closed the connection during initialize") {
-        return "Server exited during initialization; check its runtime and filesystem grants."
-            .into();
-    }
-    if reason.contains("disabled") {
-        return "Server is disabled in configuration.".into();
-    }
-    if reason.contains("not admitted") || reason.contains("untrusted") {
-        return "Configuration is not admitted; review and import it before connecting.".into();
-    }
-    if reason.contains("Authorization reference") {
-        return "Login is managed by the configured Authorization reference.".into();
-    }
-    if reason.contains("disconnected") {
-        return "Server is disconnected; choose Reconnect first.".into();
-    }
-    "Operation failed. Check server configuration, authentication, and OCAP grants.".into()
+    // The whole chain, so a phase laid over an error does not hide it; and
+    // without backticks, which the transport puts around a method name
+    // (#3447: "during `initialize`" was never matched).
+    let reason = format!("{error:#}").replace('`', "");
+    let known = if reason.contains("cancelled") {
+        CANCELLED
+    } else if reason.contains("closed the connection during initialize") {
+        "Server exited during initialization; check its runtime and filesystem grants."
+    } else if reason.contains("disabled") {
+        "Server is disabled in configuration."
+    } else if reason.contains("not admitted") || reason.contains("untrusted") {
+        "Configuration is not admitted; review and import it before connecting."
+    } else if reason.contains("Authorization reference") {
+        "Login is managed by the configured Authorization reference."
+    } else if reason.contains("disconnected") {
+        "Server is disconnected; choose Reconnect first."
+    } else {
+        return None;
+    };
+    Some(known.into())
 }
 
 fn confirm_login(
@@ -344,14 +391,25 @@ where
         tokio::task::block_in_place(|| {
             context.runtime.block_on(async {
                 if kind == ActionKind::Login && entry.transport == TransportKind::Http {
-                    mcp.login_http(
-                        entry,
-                        (caveats, hosts),
-                        insecure,
-                        Some(&mut grant_net),
-                        context.cancel.clone(),
-                    )
-                    .await
+                    let outcome = mcp
+                        .login_http(
+                            entry,
+                            (caveats, hosts),
+                            insecure,
+                            Some(&mut grant_net),
+                            context.cancel.clone(),
+                        )
+                        .await;
+                    // What the model is shown about this server afterwards is
+                    // what the operator was shown (#3449).
+                    mcp.record_login(
+                        &entry.name,
+                        match &outcome {
+                            Ok(_) => "signed in".to_string(),
+                            Err(error) => failure_message(error),
+                        },
+                    );
+                    outcome
                 } else {
                     let result = until_cancelled(&context.cancel, async {
                         if kind == ActionKind::Test {
@@ -503,6 +561,106 @@ mod tests {
         assert_eq!(
             failure_message(&invalid_grant),
             "Saved login was rejected (invalid_grant) · choose Login, or run /mcp login-all"
+        );
+    }
+
+    /// #3448: one bulk login with five different failures and a success. Each
+    /// row names its phase and a reason an operator can act on, a network
+    /// approval is not a rejected credential, a cancel is neither, a login
+    /// that was saved but would not reconnect says so, and the totals hold.
+    #[test]
+    fn each_failed_login_row_names_its_phase_and_reason_3448() {
+        use crate::mcp_token::LoginPhase;
+        let failures: Vec<(&str, anyhow::Error)> = vec![
+            (
+                "wiki",
+                anyhow::Error::new(crate::mcp_token::StaticClientNeedsIssuerParameter {
+                    issuer: "https://issuer.example.test".into(),
+                })
+                .context(LoginPhase::Discovery),
+            ),
+            (
+                "tickets",
+                anyhow::Error::new(newt_mcp_client::HttpNetGrantRequired {
+                    host: "auth.example.test".into(),
+                    private: false,
+                })
+                .context(LoginPhase::Discovery),
+            ),
+            (
+                "mail",
+                anyhow::Error::new(crate::mcp_token::TokenExchangeRefused {
+                    status: reqwest::StatusCode::BAD_REQUEST,
+                    code: Some("invalid_grant".into()),
+                })
+                .context(LoginPhase::TokenExchange),
+            ),
+            (
+                "metrics",
+                anyhow::Error::new(newt_mcp_client::HttpStatusError::new(
+                    401,
+                    "Unauthorized",
+                    "",
+                ))
+                .context(LoginPhase::Reconnect),
+            ),
+            (
+                "paging",
+                anyhow::anyhow!("secret-bearing detail https://auth.example.test/?code=abc")
+                    .context(LoginPhase::Callback),
+            ),
+            (
+                "calendar",
+                anyhow::anyhow!("MCP login cancelled").context(LoginPhase::Callback),
+            ),
+        ];
+        let mut targets: Vec<McpServerEntry> = failures
+            .iter()
+            .map(|(name, _)| crate::auth_command::test_http_entry(name))
+            .collect();
+        targets.insert(2, crate::auth_command::test_http_entry("drive"));
+        let mut lines = Vec::new();
+        let outcome = crate::auth_command::login_all(
+            &targets,
+            |entry| match failures.iter().find(|(name, _)| *name == entry.name) {
+                Some((_, error)) => Err(failure_message(error)),
+                None => Ok(()),
+            },
+            &|| false,
+            &mut |line| lines.push(line.to_string()),
+        );
+        assert!(outcome.is_err());
+        assert_eq!(
+            lines,
+            [
+                "  ✗  wiki  discovery and client registration: the issuer does not send the RFC \
+                 9207 `iss` parameter that a pre-registered client on the shared callback needs \
+                 · use a client registered with its own callback, or an issuer that supports it",
+                "  ✗  tickets  discovery and client registration: OCAP network approval needed \
+                 for auth.example.test",
+                "  ✓  drive",
+                "  ✗  mail  token exchange: the token endpoint refused the code: HTTP 400 · \
+                 OAuth error `invalid_grant`",
+                "  ✗  metrics  login saved, reconnect: HTTP 401 · login required or credential \
+                 rejected · choose Login, or run /mcp login-all",
+                // An unknown cause shows no part of its text.
+                "  ✗  paging  browser authorization: not classified · `newt auth <server>` in a \
+                 shell shows the full error",
+                "  ✗  calendar  Cancelled",
+                "signed in to 1 of 7 server(s); 6 failed",
+            ]
+        );
+    }
+
+    /// #3447: the transport quotes the method name, and the panel's check for
+    /// a server that exited during `initialize` never matched it.
+    #[test]
+    fn a_server_that_exits_during_initialize_is_named_3447() {
+        let eof = anyhow::anyhow!("server closed the connection during `initialize`")
+            .context("MCP server `example-stdio`");
+        assert_eq!(
+            failure_message(&eof),
+            "Server exited during initialization; check its runtime and filesystem grants."
         );
     }
 

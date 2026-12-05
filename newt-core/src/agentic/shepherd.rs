@@ -32,13 +32,16 @@ use super::roster::{Member, MemberState, Roster, StepState};
 use super::scheduled::{PlanSnapshot, StepStatus};
 use crate::event_journal::{Journal, JournalLine};
 use crate::plan::{CaveatPolicy, Plan, Subtask, SubtaskStatus};
-use crate::role_profile::RoleProfile;
+use crate::role_profile::{PostGate, PreGate, RoleProfile};
 use crate::{Caveats, Scope, TurnEndReason};
 use newt_policy::preset::ScopeSpec;
 use newt_policy::CaveatsExt;
 
 pub mod build_grant;
 mod copied;
+mod lost;
+pub mod mechanical;
+pub mod verify;
 pub use build_grant::MemberBuildGrant;
 
 /// Schema tag of a [`Trial`].
@@ -73,6 +76,8 @@ pub use crate::config::{AtApproval, ShepherdSetting};
 pub struct StepSpec {
     pub description: String,
     pub verify: Option<String>,
+    /// The operator role the step names, if any (#3409 slice 1b).
+    pub role: Option<String>,
 }
 
 /// Lower approved steps into the canonical [`Plan`] the executor drives: one
@@ -226,6 +231,7 @@ pub fn split_open_steps(plan: &PlanSnapshot) -> (Vec<StepSpec>, Vec<usize>) {
             members.push(StepSpec {
                 description: step.description.clone(),
                 verify: step.verify.clone(),
+                role: step.role.clone(),
             });
         }
     }
@@ -370,7 +376,10 @@ pub fn finished_turn(
     worktree: Option<&str>,
     remaining: &PlanSnapshot,
 ) -> String {
-    if landed == 0 {
+    // Nothing landed and there is nowhere to work: the steps only checked.
+    // With a worktree and nothing landed, an earlier run landed the work and
+    // this one continued it (see below).
+    if landed == 0 && worktree.is_none() {
         let open: Vec<_> = remaining
             .steps
             .iter()
@@ -412,10 +421,17 @@ pub fn finished_turn(
         .filter(|(_, step)| step.status != StepStatus::Done)
         .map(|(index, step)| format!("{}. {}", index + 1, step.description))
         .collect();
+    // A run that continued a stopped one and landed nothing more still has
+    // that run's work to act on.
+    let landed = if landed == 0 {
+        "What the earlier, stopped run landed is".to_string()
+    } else {
+        format!("{landed} step(s) landed")
+    };
     if !open.is_empty() {
         return format!(
             "{} Your plan was approved, and separate agents carried out every \
-             member step. {landed} step(s) landed on `{branch}`. {where_} The remaining steps of \
+             member step. {landed} on `{branch}`. {where_} The remaining steps of \
              that approved plan are the main session's to do now, {place}:\n\n{}\n\n\
              Mark each step done with update_plan when it is complete. These steps are already \
              approved; a new multi-step plan still needs approval.",
@@ -425,7 +441,7 @@ pub fn finished_turn(
     }
     format!(
         "{} Your plan was approved, and separate agents carried out every \
-         step. {landed} step(s) landed on `{branch}`. {where_} If the operator's request asked \
+         step. {landed} on `{branch}`. {where_} If the operator's request asked \
          for anything after these steps, do that now, {place}. If it asked for nothing more, \
          say what landed and stop.",
         super::PLAN_APPROVAL_PREFIX,
@@ -629,12 +645,48 @@ pub struct Seat<'a> {
     /// `coder` or `reviewer`: the seat, whatever profile fills it.
     pub role: &'a str,
     pub profile: &'a RoleProfile,
+    /// What the member runs on, said whole: the backend the seat names, with
+    /// its model or that backend's own, or, for a seat that names none, the
+    /// session's route ([`Roles::routes`]).
+    pub route: &'a crate::config::BackendOverride,
     pub brief: &'a str,
     pub workspace: &'a str,
     /// Already met with the session's caveats and the seat's clamp.
     pub caveats: &'a Caveats,
     /// Separate operation approval; never joined into ordinary caveats.
     pub build_grant: Option<&'a MemberBuildGrant>,
+    /// The member repairs its own failing check before it stops (#3409 2a):
+    /// its host turns on the loop's result-aware verification. Only a coder
+    /// that may run its step's approved check, and never a red step, whose
+    /// check is meant to fail.
+    pub repair_check: Option<&'a str>,
+}
+
+/// The verification a member's own loop runs (#3409 slice 2a), as the
+/// variables its host sets: `Some` sets one, `None` removes it. A coder with
+/// a check to repair runs result-aware verification on that one command. A
+/// red step runs none: every nudge it could get says to make a check pass.
+/// Everyone else runs no result-aware verification and no handed check.
+#[must_use]
+pub fn member_verify_env(seat: &Seat<'_>) -> [(&'static str, Option<String>); 3] {
+    use super::self_verify::MEMBER_CHECK_ENV;
+    match seat.repair_check {
+        Some(check) => [
+            ("NEWT_SELF_VERIFY", Some("1".into())),
+            ("NEWT_VERIFY_OUTCOMES", Some("1".into())),
+            (MEMBER_CHECK_ENV, Some(check.to_string())),
+        ],
+        None if seat.profile.names_gate(PostGate::CheckFails) => [
+            ("NEWT_SELF_VERIFY", Some("0".into())),
+            ("NEWT_VERIFY_OUTCOMES", Some("0".into())),
+            (MEMBER_CHECK_ENV, None),
+        ],
+        None => [
+            ("NEWT_SELF_VERIFY", std::env::var("NEWT_SELF_VERIFY").ok()),
+            ("NEWT_VERIFY_OUTCOMES", Some("0".into())),
+            (MEMBER_CHECK_ENV, None),
+        ],
+    }
 }
 
 /// The `kind` of the trace line a member process ends with.
@@ -767,6 +819,19 @@ impl MemberEnd {
         }
     }
 
+    /// Did its backend refuse it ([`crate::retry::is_refusal`]) before it
+    /// called a tool? Then the seat could not start, and a member launched the
+    /// same way would be refused the same way. A transient failure, a context
+    /// overflow, a reply that was cut or could not be read, and the host's
+    /// deadline are no refusal: that member is replaced. A member that died
+    /// without a record is judged on the calls its host counted and the last
+    /// lines it printed, which the host's reason quotes. A member the operator
+    /// stopped is never asked: its step stops.
+    #[must_use]
+    pub fn never_started(&self) -> bool {
+        self.tool_calls == 0 && self.error.as_deref().is_some_and(crate::retry::is_refusal)
+    }
+
     /// Read the member's end from its trace (JSON lines). `None` when the
     /// process wrote no end line, which means it did not finish.
     #[must_use]
@@ -797,6 +862,9 @@ pub struct CheckRun {
 pub struct Change {
     pub tree: String,
     pub diff: String,
+    /// Every path the change touches, from git itself: a rename as both of
+    /// its paths. The step-kind gates read this, never the diff text.
+    pub paths: Vec<String>,
 }
 
 /// Everything a round needs from outside this process. The real host puts a
@@ -861,6 +929,13 @@ pub trait MemberHost: Send + Sync {
     ) -> Result<(String, String), String>;
     /// Merge landed branches onto `base_ref`. Returns `(branch, commit)`.
     fn consolidate(&self, base_ref: &str, branches: &[String]) -> Result<(String, String), String>;
+    /// Keep the check results for this landing across stopped and resumed runs.
+    fn remember_landing(&self, _landed: &Landed, _trial: &Trial) {}
+
+    /// A PR body derived from commits reachable on the completed branch.
+    fn publication(&self, _branch: &str) -> Option<crate::worktree_adoption::ShepherdDraft> {
+        None
+    }
     /// The session's one worktree for what a run landed: at `rev`, with
     /// `branch` checked out when given and detached otherwise. It replaces
     /// the one an earlier run made, so a session holds at most one. Returns
@@ -876,6 +951,29 @@ pub trait MemberHost: Send + Sync {
         _branch: Option<&str>,
     ) -> Result<(String, Option<String>), String> {
         Err("this host cannot make one".to_string())
+    }
+    /// Carry out a move the step names ([`mechanical::directive`]) on the
+    /// files of `workspace`, by program. Returns the file it made, or `None`
+    /// when this is not a move the host can make at all (it has no parser,
+    /// or the step lists nothing the tree declares): a coder then does the
+    /// step.
+    ///
+    /// # Errors
+    /// Why a move the step does name was refused. The workspace is then as
+    /// it was, and the step stops there: a coder asked to make the same move
+    /// by hand retypes the code.
+    fn move_items(
+        &self,
+        _workspace: &str,
+        _mv: &mechanical::Move,
+    ) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    /// A branch whose tip is `commit`: the branch the step that made that
+    /// commit landed on. It is how a run that continues a stopped one, and
+    /// lands nothing more itself, still finds what there is to publish.
+    fn branch_at(&self, _commit: &str) -> Option<String> {
+        None
     }
     /// Release the workspace. `keep` leaves its files for a rescue.
     fn close(&self, workspace: &str, keep: bool);
@@ -947,6 +1045,10 @@ pub struct Trial {
     /// A complete trial with no landing passed its checks on the unchanged tree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub landed: Option<Landed>,
+    /// The operator role the coder ran as, when the step named one (#3409
+    /// slice 1b). Absent for the default coder, so earlier lines keep their ids.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<TrialRole>,
 }
 
 impl Trial {
@@ -1114,8 +1216,16 @@ pub fn replay(lines: &[JournalLine<Trial>]) -> Vec<(String, SubtaskStatus)> {
 // The runner
 // ---------------------------------------------------------------------------
 
+/// What each seat's member runs on, settled from the session's config
+/// ([`Roles::routes`]): the `--backend-*` route a member is started with.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SeatRoutes {
+    pub coder: crate::config::BackendOverride,
+    pub reviewer: crate::config::BackendOverride,
+}
+
 /// The two seats of a round. Each is a [`RoleProfile`], so a role is a file:
-/// its prompt, its authority clamp and, optionally, its own model.
+/// its prompt, its authority clamp and, optionally, its own backend and model.
 #[derive(Debug, Clone)]
 pub struct Roles {
     pub coder: RoleProfile,
@@ -1152,8 +1262,9 @@ impl Roles {
     /// `/settings` overrides, over the role file's own front-matter).
     ///
     /// # Errors
-    /// A seat naming a backend the config does not define. The caller must
-    /// not start members: a seat is never quietly run on another model.
+    /// A seat naming a backend the config does not define, or a model with
+    /// no backend. The caller must not start members: a seat is never quietly
+    /// run on another model.
     pub fn seated(cfg: &crate::Config) -> Result<(Self, Vec<String>), String> {
         use crate::config::{seat_model, SeatModel, ShepherdSeat};
         let (mut roles, problems) = Self::of_operator();
@@ -1169,6 +1280,36 @@ impl Roles {
         Ok((roles, problems))
     }
 
+    /// Whether a seat names no backend, and so runs on the session's route:
+    /// only then is there a route to settle, or to refuse.
+    #[must_use]
+    pub fn follows_the_session(&self) -> bool {
+        self.coder.backend.is_none() || self.reviewer.backend.is_none()
+    }
+
+    /// What each seat's member runs on, as `cfg` resolved it: a seat's own
+    /// backend, or `session` for a seat that names none
+    /// ([`SeatModel::route`](crate::config::SeatModel::route)).
+    ///
+    /// # Errors
+    /// A seat a member could not be told as `cfg` has it, named. No member
+    /// starts.
+    pub fn routes(
+        &self,
+        cfg: &crate::ResolvedConfig,
+        session: &crate::config::BackendOverride,
+    ) -> Result<SeatRoutes, String> {
+        let route = |name: &str, profile: &RoleProfile| {
+            crate::config::SeatModel::new(profile.backend.as_deref(), profile.model.as_deref())
+                .route(cfg, session)
+                .map_err(|why| format!("shepherd-{name}: {why}"))
+        };
+        Ok(SeatRoutes {
+            coder: route("coder", &self.coder)?,
+            reviewer: route("reviewer", &self.reviewer)?,
+        })
+    }
+
     /// The bundled roles, each replaced by `<dir>/shepherd-<role>.md` when the
     /// operator has written one. A file that does not load is reported and
     /// the bundled role is used, so a typo cannot leave a seat empty.
@@ -1182,10 +1323,13 @@ impl Roles {
             if !dir.join(format!("{name}.md")).is_file() {
                 return bundled;
             }
-            RoleProfile::load_from_dir(name, dir, report).unwrap_or_else(|error| {
-                problems.push(format!("{name}: {error}; using the bundled role"));
-                bundled
-            })
+            match RoleProfile::load_from_dir(name, dir, report) {
+                Ok(profile) => profile.with_seat_gates(bundled.gates, name == "shepherd-reviewer"),
+                Err(error) => {
+                    problems.push(format!("{name}: {error}; using the bundled role"));
+                    bundled
+                }
+            }
         };
         let bundled = Self::bundled();
         let roles = Self {
@@ -1200,26 +1344,203 @@ impl Roles {
 pub struct ShepherdRunner {
     host: Arc<dyn MemberHost>,
     roles: Roles,
+    /// What each seat's member runs on ([`Seat::route`]).
+    routes: SeatRoutes,
     attempts: u32,
     established: Presence,
     roster: Arc<Roster>,
     log: Mutex<TrialLog>,
     still_on: Option<Box<dyn Fn() -> bool + Send + Sync>>,
     approved_checks: std::collections::BTreeMap<String, String>,
+    /// The role each step named, by step id, resolved at approval (#3409
+    /// slice 1b). A step not listed runs as `roles.coder`.
+    step_roles: std::collections::BTreeMap<String, StepRole>,
     source: Option<String>,
     base: Option<String>,
 }
 
+/// An operator role a step runs as (#3409 slice 1b), resolved once from the
+/// role file when the plan was approved: a file changed after approval does
+/// not change the member.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StepRole {
+    pub name: String,
+    pub profile: RoleProfile,
+    /// Identity of the role file's text as approved.
+    pub id: RawContentId,
+}
+
+/// What a trial records of the role its coder ran as.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrialRole {
+    pub name: String,
+    pub profile: RawContentId,
+}
+
+/// Resolve the role each member step names, keyed by the step id
+/// [`plan_from_steps`] gives it. Each role file is read once, here, from
+/// `dir`. The role takes the coder seat's backend and model and keeps the
+/// coder's floor of gates.
+///
+/// # Errors
+/// Every step whose role does not load, named with the step and the reason.
+/// No member may start: the planner or the operator must correct the plan.
+/// The step roles newt ships (#3486): `(name, file text)`. An operator file
+/// of the same name replaces one.
+pub const BUNDLED_STEP_ROLES: &[(&str, &str)] = &[
+    ("tdd-red", include_str!("shepherd/tdd-red.md")),
+    ("tdd-green", include_str!("shepherd/tdd-green.md")),
+];
+
+pub fn resolve_step_roles(
+    steps: &[StepSpec],
+    dir: Option<&std::path::Path>,
+    coder: &RoleProfile,
+) -> Result<std::collections::BTreeMap<String, StepRole>, String> {
+    let (roles, mut problems) = load_step_roles(steps, dir, coder);
+    // A step that names no role runs as the coder seat, with its gates.
+    problems.extend(step_kind_problems(steps, |index| {
+        Some(
+            roles
+                .get(&step_id(index))
+                .map_or_else(|| coder.clone(), |role| role.profile.clone()),
+        )
+    }));
+    if problems.is_empty() {
+        Ok(roles)
+    } else {
+        Err(problems.join("\n"))
+    }
+}
+
+/// A step's role runs within the coder seat's tools: its own list met with
+/// the seat's, or the seat's when it names none. Selection only narrows.
+fn narrow_tools(profile: &mut RoleProfile, coder: &RoleProfile) {
+    if let Some(allowed) = &coder.tools {
+        profile.tools = Some(
+            profile
+                .tools
+                .take()
+                .unwrap_or_else(|| allowed.clone())
+                .into_iter()
+                .filter(|tool| allowed.contains(tool))
+                .collect(),
+        );
+    }
+}
+
+/// The roles of a resumed run's open steps, read once, with no rule between
+/// steps: [`check_step_kinds`] checks those over the whole plan first.
+///
+/// # Errors
+/// The steps whose role does not load, one per line.
+pub fn read_step_roles(
+    steps: &[StepSpec],
+    dir: Option<&std::path::Path>,
+    coder: &RoleProfile,
+) -> Result<std::collections::BTreeMap<String, StepRole>, String> {
+    let (roles, problems) = load_step_roles(steps, dir, coder);
+    if problems.is_empty() {
+        Ok(roles)
+    } else {
+        Err(problems.join("\n"))
+    }
+}
+
+/// Each named role of `steps`, read once, and the steps whose role does not
+/// load. No rule between steps is checked here.
+fn load_step_roles(
+    steps: &[StepSpec],
+    dir: Option<&std::path::Path>,
+    coder: &RoleProfile,
+) -> (std::collections::BTreeMap<String, StepRole>, Vec<String>) {
+    // A role inherits its seat's ordinary gates, never a step-kind gate.
+    let inherited = coder
+        .gates
+        .clone()
+        .map(crate::role_profile::RoleGates::without_step_kinds);
+    // With no directory of role files, only the roles newt ships resolve.
+    // An empty path would read role files from the working directory.
+    let operator_file = |name: &str| {
+        dir.map(|dir| dir.join(format!("{name}.md")))
+            .filter(|p| p.is_file())
+    };
+    let mut roles = std::collections::BTreeMap::new();
+    let mut problems = Vec::new();
+    for (index, step) in steps.iter().enumerate() {
+        let Some(name) = step.role.as_deref() else {
+            continue;
+        };
+        let bundled = BUNDLED_STEP_ROLES
+            .iter()
+            .find(|(bundled, _)| *bundled == name)
+            .filter(|_| operator_file(name).is_none());
+        if let Some((_, text)) = bundled {
+            let mut profile = RoleProfile::parse(text).expect("bundled step role parses");
+            // A role newt ships is a kind of coder: within the coder seat's
+            // tools here, and its authority at the seat (`run_step`).
+            profile.backend.clone_from(&coder.backend);
+            profile.model.clone_from(&coder.model);
+            narrow_tools(&mut profile, coder);
+            roles.insert(
+                step_id(index),
+                StepRole {
+                    name: name.to_string(),
+                    profile: profile.with_seat_gates(inherited.clone(), false),
+                    id: RawContentId::from_content(text.as_bytes()),
+                },
+            );
+            continue;
+        }
+        let Some(dir) = dir else {
+            problems.push(format!(
+                "{}: role `{name}`: there is no directory of role files",
+                clip(step.description.lines().next().unwrap_or_default(), 80)
+            ));
+            continue;
+        };
+        let text = std::fs::read_to_string(dir.join(format!("{name}.md")));
+        match (RoleProfile::load_from_dir(name, dir, &mut |_| {}), text) {
+            (Ok(mut profile), Ok(text)) => {
+                profile.backend.clone_from(&coder.backend);
+                profile.model.clone_from(&coder.model);
+                narrow_tools(&mut profile, coder);
+                let profile = profile.with_seat_gates(inherited.clone(), false);
+                roles.insert(
+                    step_id(index),
+                    StepRole {
+                        name: name.to_string(),
+                        profile,
+                        id: RawContentId::from_content(text.as_bytes()),
+                    },
+                );
+            }
+            (Err(error), _) => problems.push(format!(
+                "{}: role `{name}`: {error}",
+                clip(step.description.lines().next().unwrap_or_default(), 80)
+            )),
+            (_, Err(error)) => problems.push(format!(
+                "{}: role `{name}`: {error}",
+                clip(step.description.lines().next().unwrap_or_default(), 80)
+            )),
+        }
+    }
+    (roles, problems)
+}
+
 impl ShepherdRunner {
     /// `established` is the human gesture this run rides: plan approval.
+    /// `routes` is what each seat's member runs on ([`Roles::routes`]).
     #[must_use]
     pub fn new(
         host: Arc<dyn MemberHost>,
         roles: Roles,
         roster: Arc<Roster>,
         established: Presence,
+        routes: SeatRoutes,
     ) -> Self {
         Self {
+            routes,
             host,
             roles,
             attempts: DEFAULT_ATTEMPTS,
@@ -1228,9 +1549,25 @@ impl ShepherdRunner {
             log: Mutex::default(),
             still_on: None,
             approved_checks: std::collections::BTreeMap::new(),
+            step_roles: std::collections::BTreeMap::new(),
             source: None,
             base: None,
         }
+    }
+
+    /// The roles steps named, as [`resolve_step_roles`] resolved them.
+    #[must_use]
+    pub fn with_step_roles(mut self, roles: std::collections::BTreeMap<String, StepRole>) -> Self {
+        self.step_roles = roles;
+        self
+    }
+
+    /// The profile a step's coder runs as: the role the step named, or the
+    /// coder seat.
+    fn coder_for(&self, step: &str) -> &RoleProfile {
+        self.step_roles
+            .get(step)
+            .map_or(&self.roles.coder, |role| &role.profile)
     }
 
     /// Where a step with no step before it starts, when that is not the
@@ -1355,22 +1692,50 @@ impl ShepherdRunner {
         let commands: Vec<String> = step
             .verify
             .map(str::to_string)
-            .or_else(|| host.default_check())
+            .or_else(|| {
+                // A red or green step's check is its own: the repository
+                // default proves nothing about the test it is about.
+                let coder = self.coder_for(step.id);
+                if coder.runs_gate(PostGate::Acceptance) && !is_step_kind(coder) {
+                    host.default_check()
+                } else {
+                    None
+                }
+            })
             .into_iter()
             .collect();
-        let coder_caveats = seat_caveats(session, &self.roles.coder, false);
+        // A step's role only narrows: the coder seat's clamp and read-only
+        // gate hold for it too.
+        let coder_caveats = seat_caveats(
+            &seat_caveats(session, &self.roles.coder, false),
+            self.coder_for(step.id),
+            false,
+        );
         let build_grant = MemberBuildGrant::for_seat(
             &workspace,
-            &self.roles.coder,
+            self.coder_for(step.id),
             false,
             self.approved_checks
                 .get(step.id)
                 .filter(|command| commands.contains(command))
                 .map(String::as_str),
-        );
+        )
+        // The coder seat may build too: a step's role never adds authority.
+        .filter(|_| build_grant::role_allows_build(&self.roles.coder));
         // Read before this round records anything about the step: a step
         // the run never named has no place in a plan to report.
         let context = self.context(step.id);
+        // The exact command its build grant covers, never a red step's.
+        let repair_check = self
+            .approved_checks
+            .get(step.id)
+            .filter(|command| commands.contains(command))
+            .filter(|_| build_grant.is_some())
+            .filter(|_| !self.coder_for(step.id).names_gate(PostGate::CheckFails))
+            .map(String::as_str);
+        // A move the step spells out is made by the harness, once, in place
+        // of the first coder. What it leaves is judged like any attempt.
+        let mut moved_to = None;
         let mut carry: Option<String> = None;
         // Every tree this round judged and sent back, with why, and the most
         // recent of those reasons: the objection that still stands.
@@ -1394,24 +1759,52 @@ impl ShepherdRunner {
                     of: self.attempts,
                 },
             );
+            let made = match mechanical::directive(step.task).filter(|_| attempt == 1) {
+                Some(mv) => match host.move_items(&workspace, &mv) {
+                    Ok(made) => made.map(|made| (mv, made)),
+                    Err(error) => {
+                        host.close(&workspace, false);
+                        let why = format!("the harness could not make the step's move: {error}");
+                        self.stop_step(step.id, &why);
+                        return Err(format!("step: {}\n{why}", clip(subject, 160)));
+                    }
+                },
+                None => None,
+            };
             let brief = format!(
-                "{context}{}",
-                coder_brief(step, &commands, carry.as_deref())
+                "{}{context}{}",
+                repair_lead(repair_check),
+                coder_brief(step, &commands, carry.as_deref(), moved_to.is_some())
             );
-            let (coder, stopped) = self
-                .seat(
-                    Seat {
-                        role: "coder",
-                        profile: &self.roles.coder,
-                        brief: &brief,
-                        workspace: &workspace,
-                        caveats: &coder_caveats,
-                        build_grant: build_grant.as_ref(),
-                    },
-                    subject,
-                )
-                .await;
-            let mut members = vec![member_run("coder", &coder, stopped)];
+            let (role, (coder, stopped)) = match made {
+                Some((mv, made)) => {
+                    self.roster.announce(format!(
+                        "{}: the harness moved {} into `{made}`",
+                        self.roster.place(step.id),
+                        mv.items.join(", ")
+                    ));
+                    moved_to = Some(made);
+                    ("harness", (MemberEnd::default(), false))
+                }
+                None => (
+                    "coder",
+                    self.seat(
+                        Seat {
+                            role: "coder",
+                            profile: self.coder_for(step.id),
+                            route: &self.routes.coder,
+                            brief: &brief,
+                            workspace: &workspace,
+                            caveats: &coder_caveats,
+                            build_grant: build_grant.as_ref(),
+                            repair_check,
+                        },
+                        subject,
+                    )
+                    .await,
+                ),
+            };
+            let mut members = vec![member_run(role, &coder, stopped)];
             let mut checks = Vec::new();
             let (change, verdict) = if stopped {
                 (
@@ -1450,6 +1843,10 @@ impl ShepherdRunner {
                 members,
                 verdict,
                 landed: None,
+                role: self.step_roles.get(step.id).map(|role| TrialRole {
+                    name: role.name.clone(),
+                    profile: role.id,
+                }),
             };
             let mut land_error = None;
             if trial.verdict.kind == VerdictKind::Complete && !change.diff.trim().is_empty() {
@@ -1460,8 +1857,13 @@ impl ShepherdRunner {
                     .filter(|m| m.role == "coder")
                     .map(|m| m.model.clone())
                     .collect();
-                match host.land(&workspace, &change.tree, &landing_text(step.task), &models) {
-                    Ok((branch, commit)) => trial.landed = Some(Landed { branch, commit }),
+                let message = landing_text(step.task, moved_to.as_deref(), &trial.files);
+                match host.land(&workspace, &change.tree, &message, &models) {
+                    Ok((branch, commit)) => {
+                        let landed = Landed { branch, commit };
+                        host.remember_landing(&landed, &trial);
+                        trial.landed = Some(landed);
+                    }
                     Err(error) => {
                         trial.verdict = Verdict::new(
                             VerdictKind::Blocked,
@@ -1478,7 +1880,7 @@ impl ShepherdRunner {
             // A command that failed, or a reviewer that said continue, judged
             // this tree. A coder that never finished did not get it judged.
             if kind == VerdictKind::Continue
-                && (trial.members.len() > 1 || trial.checks.iter().any(|check| !check.passed()))
+                && (trial.members.len() > 1 || !trial.checks.is_empty())
             {
                 sent_back.insert(trial.tree.clone(), trial.verdict.reasons.clone());
                 standing = Some(trial.verdict.reasons.clone());
@@ -1597,6 +1999,18 @@ impl ShepherdRunner {
                 ))
             })
         };
+        if let Some(error) = on.coder.error.as_ref().filter(|_| on.coder.never_started()) {
+            let coder = self.coder_for(step.id);
+            let seat =
+                crate::config::SeatModel::new(coder.backend.as_deref(), coder.model.as_deref());
+            return (
+                left,
+                verdict(
+                    VerdictKind::Blocked,
+                    format!("the coder seat ({seat}) could not start: {error}"),
+                ),
+            );
+        }
         if let Some(error) = &on.coder.error {
             // Its change may be half made, and nothing says otherwise.
             return (
@@ -1616,7 +2030,12 @@ impl ShepherdRunner {
                 return (left, verdict);
             }
             // Formatted before it is judged, so what is judged is what lands.
-            for command in host.formatters(workspace) {
+            let formatters = if self.coder_for(step.id).runs_gate(PostGate::Format) {
+                host.formatters(workspace)
+            } else {
+                Vec::new()
+            };
+            for command in formatters {
                 if self.command(workspace, &command).await.exit != Some(0) {
                     self.roster.announce(format!(
                         "{}: the formatter `{command}` did not run cleanly; the change is judged \
@@ -1650,7 +2069,11 @@ impl ShepherdRunner {
         // build only what is declared, and a new file nothing declares
         // passed them, live, as a reviewer passed the copy. A step that does
         // not say it moves code shows it to the reviewer instead.
-        let searched = copied::searched(&change.diff);
+        let searched = if self.coder_for(step.id).runs_gate(PostGate::MovedNotCopied) {
+            copied::searched(&change.diff)
+        } else {
+            Vec::new()
+        };
         let copies = if searched.is_empty() {
             Vec::new()
         } else {
@@ -1659,8 +2082,99 @@ impl ShepherdRunner {
         if !copies.is_empty() && copied::moves_code(step.task) {
             return (change, again(copied::reason(&copies)));
         }
+        // A move takes only the code it names. A line it removes and adds
+        // nowhere was deleted, and no command sees a test module that is no
+        // longer declared: fewer tests still compile.
+        if self.coder_for(step.id).runs_gate(PostGate::NoLostLines) && copied::moves_code(step.task)
+        {
+            let lost = lost::lost(&change.diff);
+            if !lost.is_empty() {
+                return (change, again(lost::reason(&lost)));
+            }
+        }
+        // The step-kind gates (#3486), named by the step's role.
+        let kind = self.coder_for(step.id);
+        let red = kind.names_gate(PostGate::CheckFails);
+        // Both sides of a rename: moving a test away changes it.
+        let files = change.paths.clone();
+        if red && change.diff.trim().is_empty() {
+            return (
+                change,
+                again("a red step adds a failing test, and this one changed nothing".into()),
+            );
+        }
+        if is_step_kind(kind) && on.commands.is_empty() {
+            return (
+                change,
+                verdict(
+                    VerdictKind::Blocked,
+                    "a red or green step runs its own check, and none ran for this one: give \
+                     it a verify command the session may run, or approve it"
+                        .into(),
+                ),
+            );
+        }
+        if kind.names_gate(PostGate::TestFilesOnly) {
+            let other: Vec<&String> = files
+                .iter()
+                .filter(|f| !crate::role_profile::red_may_change(f))
+                .collect();
+            if !other.is_empty() {
+                return (
+                    change,
+                    again(format!(
+                        "this step changes only test files, and it changed: {}. Put the \
+                         test in a test file and leave the code alone: a later step makes \
+                         it pass.",
+                        other
+                            .iter()
+                            .map(|f| format!("`{f}`"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )),
+                );
+            }
+        }
+        if red
+            && !files.iter().any(|f| {
+                crate::role_profile::is_test_path(f) && !crate::role_profile::is_lockfile(f)
+            })
+        {
+            return (
+                change,
+                again(
+                    "a red step adds a failing test in a test file, and this one changed none"
+                        .into(),
+                ),
+            );
+        }
+        // A green step makes the red test pass by changing code: it changes
+        // no test file. That needs no memory of what red landed, so it holds
+        // in a resumed run too.
+        if kind.names_gate(PostGate::TestsUnchanged) {
+            let touched: Vec<&String> = files
+                .iter()
+                .filter(|f| crate::role_profile::is_test_path(f))
+                .collect();
+            if !touched.is_empty() {
+                return (
+                    change,
+                    again(format!(
+                        "this step makes the earlier red step's test pass without changing \
+                         any test, and it changed: {}. Put those files back as they were and \
+                         change the code instead.",
+                        touched
+                            .iter()
+                            .map(|f| format!("`{f}`"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )),
+                );
+            }
+        }
         let unchanged = || host.change(workspace).is_ok_and(|now| now == change);
         let (mut failed, mut unjudged) = (None, None);
+        let mut excerpts: Vec<(usize, String)> = Vec::new();
         for command in on.commands {
             let run = self.command(workspace, command).await;
             // A command that gave no exit code (it was refused, its runner
@@ -1672,7 +2186,17 @@ impl ShepherdRunner {
                     check_excerpt(&run.output).trim()
                 ));
             }
-            if run.exit != Some(0) && failed.is_none() {
+            // A red step's check proves the behaviour is missing: it must
+            // fail. Passing, the test asserts nothing new.
+            if red && run.exit == Some(0) && failed.is_none() {
+                failed = Some(format!(
+                    "`{}` passed, and a red step's check must fail: the test must show the \
+                     behaviour this plan adds is not there yet. Make the test assert that \
+                     behaviour.",
+                    quoted(command)
+                ));
+            }
+            if !red && run.exit != Some(0) && failed.is_none() {
                 failed = Some(format!(
                     "`{}` exited {}:\n{}",
                     quoted(command),
@@ -1680,6 +2204,9 @@ impl ShepherdRunner {
                         .map_or("without a code".to_string(), |c| c.to_string()),
                     check_excerpt(&run.output)
                 ));
+            }
+            if run.exit != Some(0) {
+                excerpts.push((checks.len(), check_excerpt(&run.output)));
             }
             checks.push(Check {
                 // As `DenialRecord` keeps a command: what ran, redacted.
@@ -1725,7 +2252,13 @@ impl ShepherdRunner {
                 Verdict::new(VerdictKind::Complete, "nothing to change; its check passes"),
             );
         }
-        let mut brief = reviewer_brief(step, checks, &change.diff, &copies);
+        let mut brief = reviewer_brief(step, checks, &excerpts, &change.diff, &copies);
+        // A change the harness's mover made was copied byte for byte. Live,
+        // a reviewer of one invented a defect in it, and a coder then edited
+        // a file nobody had retyped.
+        if members.iter().any(|member| member.role == "harness") {
+            brief.push_str(MOVED_BY_PROGRAM);
+        }
         let caveats = seat_caveats(on.session, &self.roles.reviewer, true);
         let mut asked_again = false;
         loop {
@@ -1734,10 +2267,12 @@ impl ShepherdRunner {
                     Seat {
                         role: "reviewer",
                         profile: &self.roles.reviewer,
+                        route: &self.routes.reviewer,
                         brief: &brief,
                         workspace,
                         caveats: &caveats,
                         build_grant: None,
+                        repair_check: None,
                     },
                     &subject_of(step.task),
                 )
@@ -1774,6 +2309,15 @@ impl ShepherdRunner {
                 || parse_verdict_line(&reviewer.reply).is_some()
             {
                 return (change, reviewer.verdict());
+            }
+            if !self.roles.reviewer.runs_gate(PostGate::Verdict) {
+                return (
+                    change,
+                    Verdict::new(
+                        VerdictKind::Complete,
+                        "review finished; the role requires no verdict line",
+                    ),
+                );
             }
             asked_again = true;
             brief.push_str(
@@ -2021,7 +2565,12 @@ pub fn seat_caveats(session: &Caveats, profile: &RoleProfile, review: bool) -> C
         Some(clamp) => session.meet(&clamp.to_caveats()),
         None => session.clone(),
     };
-    if review {
+    if review
+        || profile
+            .gates
+            .as_ref()
+            .is_some_and(|gates| gates.pre.contains(&PreGate::ReadOnly))
+    {
         caveats = caveats.meet(&Caveats {
             fs_write: Scope::none(),
             ..Caveats::top()
@@ -2043,7 +2592,20 @@ fn member_run(role: &str, end: &MemberEnd, stopped: bool) -> MemberRun {
     }
 }
 
-fn coder_brief(step: &Step<'_>, commands: &[String], carry: Option<&str>) -> String {
+/// #3409 2a: the first line of a coder's brief when it repairs its own
+/// check, telling the model. The loop itself is handed the command
+/// ([`member_verify_env`]), so no text here has to be parsed.
+fn repair_lead(check: Option<&str>) -> String {
+    match check {
+        Some(command) => format!(
+            "Your step's check: run `{command}` yourself before you stop. If it fails, fix the \
+             cause and run it again: the step is not finished while it fails.\n\n"
+        ),
+        None => String::new(),
+    }
+}
+
+fn coder_brief(step: &Step<'_>, commands: &[String], carry: Option<&str>, moved: bool) -> String {
     let mut brief = format!("Step: {}\n\nBase: {}\n", step.task.trim(), step.base);
     if !step.scope.is_empty() {
         brief.push_str(&format!("Change only: {}\n", step.scope.join(", ")));
@@ -2057,7 +2619,15 @@ fn coder_brief(step: &Step<'_>, commands: &[String], carry: Option<&str>) -> Str
             }
         }
     }
-    if let Some(reasons) = carry.filter(|r| !r.trim().is_empty()) {
+    if let Some(reasons) = carry.filter(|r| moved && !r.trim().is_empty()) {
+        brief.push_str(&format!(
+            "\nThe harness has already made this step's move with a program: the items stand in \
+             the new module exactly as they were written. Do not move, retype or put back any \
+             code. Change only what this failure names, which is usually an import or a \
+             visibility.\n{}\n",
+            clip(reasons.trim(), CARRY_CAP)
+        ));
+    } else if let Some(reasons) = carry.filter(|r| !r.trim().is_empty()) {
         brief.push_str(&format!(
             "\nThe previous attempt was not accepted. Its changes are still in this \
              worktree; fix them. If it removed or broke far more than the step asked \
@@ -2069,20 +2639,54 @@ fn coder_brief(step: &Step<'_>, commands: &[String], carry: Option<&str>) -> Str
     brief
 }
 
+/// Added to the reviewer's brief when the harness's mover made the change.
+const MOVED_BY_PROGRAM: &str = "\nThe harness made this move with a program: each item was copied \
+    byte for byte, with its comments, and wired into its new module. Do not ask for changes \
+    to the moved code itself. Judge whether the step names the right items and the new \
+    module follows a real seam.\n";
+
 fn reviewer_brief(
     step: &Step<'_>,
     checks: &[Check],
+    excerpts: &[(usize, String)],
     diff: &str,
     copies: &[copied::Copied],
 ) -> String {
     let (files, added, removed) = diff_stat(diff);
     let mut brief = format!("Step: {}\n\n", step.task.trim());
+    // Live, reviewers stopped good steps by asking for a shell, or by
+    // deciding the edit was theirs to make. Say what the job is, here, where
+    // the step is.
+    brief.push_str(
+        "You are the reviewer. A coder made this change; you judge it and change nothing. You \
+         need no shell: the harness has run the acceptance commands, and their results are \
+         below. Having no edit or shell tool is never a reason to say `continue` or `blocked`.\n\n",
+    );
     match checks {
         [] => brief.push_str("Acceptance commands: none were set, so nothing has been run.\n"),
         checks => {
             brief.push_str("Acceptance commands, run by the harness:\n");
-            for check in checks {
-                brief.push_str(&format!("- `{}` exited 0\n", check.command));
+            for (index, check) in checks.iter().enumerate() {
+                brief.push_str(&format!(
+                    "- `{}` exited {}\n",
+                    check.command,
+                    check
+                        .exit
+                        .map_or_else(|| "without a code".to_string(), |code| code.to_string())
+                ));
+                // Why it failed: a red check must fail on the new test, not
+                // on a broken build or lockfile.
+                if let Some((_, excerpt)) = excerpts.iter().find(|(at, _)| *at == index) {
+                    brief.push_str(&format!("```\n{}\n```\n", excerpt.trim()));
+                }
+            }
+            if checks.iter().any(|check| !check.passed()) {
+                brief.push_str(
+                    "This is a red step: its check is meant to fail, because the test it adds \
+                     describes behaviour that a later step adds. Judge whether the test asserts \
+                     that behaviour, and whether the output shows it failing for that reason \
+                     and not because the build or a lockfile is broken.\n",
+                );
             }
         }
     }
@@ -2100,6 +2704,88 @@ fn reviewer_brief(
         brief.push_str(&copied::evidence(copies));
     }
     brief
+}
+
+/// The red and green rules of [`resolve_step_roles`] over a whole plan, done
+/// steps included, for a resumed run. Each step's role is read on its own,
+/// and one whose file no longer loads counts as the coder seat: a role the
+/// run has finished with does not stop the steps still to run.
+///
+/// # Errors
+/// The rules a step breaks, one per line.
+pub fn check_step_kinds(
+    steps: &[StepSpec],
+    dir: Option<&std::path::Path>,
+    coder: &RoleProfile,
+) -> Result<(), String> {
+    let problems = step_kind_problems(steps, |index| {
+        let alone = steps[index].clone();
+        Some(
+            load_step_roles(std::slice::from_ref(&alone), dir, coder)
+                .0
+                .remove(&step_id(0))
+                .map_or_else(|| coder.clone(), |role| role.profile),
+        )
+    });
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join("\n"))
+    }
+}
+
+/// Whether a role is a red or green step kind (#3486), by its gates.
+fn is_step_kind(role: &RoleProfile) -> bool {
+    role.names_gate(PostGate::CheckFails) || role.names_gate(PostGate::TestsUnchanged)
+}
+
+/// Why the red and green steps of `steps` cannot run as planned (#3486),
+/// given each step's resolved role. A red step needs its own check, which
+/// must fail; a green step runs the check of every red step since the last
+/// green, which must then pass. Fixed at approval, so a resumed run keeps
+/// it without remembering what ran.
+fn step_kind_problems(
+    steps: &[StepSpec],
+    role_of: impl Fn(usize) -> Option<RoleProfile>,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut open_reds: Vec<(usize, Option<&str>)> = Vec::new();
+    for (index, step) in steps.iter().enumerate() {
+        let Some(role) = role_of(index) else {
+            continue;
+        };
+        let verify = step.verify.as_deref();
+        let title = clip(step.description.lines().next().unwrap_or_default(), 80);
+        if role.names_gate(PostGate::CheckFails) {
+            if verify.is_none() {
+                problems.push(format!(
+                    "{title}: a red step needs a verify command that runs its test"
+                ));
+            }
+            open_reds.push((index, verify));
+        } else if role.names_gate(PostGate::TestsUnchanged) {
+            if open_reds.is_empty() {
+                problems.push(format!(
+                    "{title}: a green step makes a red step's test pass, and no red step comes \
+                     before it"
+                ));
+            }
+            match verify {
+                None => problems.push(format!("{title}: a green step needs a verify command")),
+                Some(own) => {
+                    for (_, red) in open_reds.iter().filter(|(_, red)| *red != Some(own)) {
+                        problems.push(format!(
+                            "{title}: a green step runs the check of each red step before it, \
+                             `{}`, and this one runs `{own}`",
+                            red.unwrap_or("(none)")
+                        ));
+                    }
+                }
+            }
+            open_reds.clear();
+        }
+    }
+    problems
 }
 
 /// Files touched and lines added and removed, read from a unified diff.
@@ -2132,8 +2818,36 @@ fn subject_of(task: &str) -> String {
 
 /// What an accepted step is committed under: its subject, then the whole task
 /// as the body whenever the subject does not already say all of it.
-fn landing_text(task: &str) -> String {
-    let (subject, task) = (subject_of(task), task.trim());
+fn landing_text(task: &str, moved_to: Option<&str>, files: &[String]) -> String {
+    let task = task.trim();
+    let subject = moved_to
+        .map(|path| path.replace(std::path::MAIN_SEPARATOR, "/"))
+        .filter(|path| files.contains(path))
+        .and_then(|path| {
+            let mut components = path.rsplit('/');
+            let file = components.next()?;
+            let module = components
+                .next()
+                .map_or_else(|| file.to_string(), |dir| format!("{dir}/{file}"));
+            Some(format!("Extract {module}"))
+        })
+        .filter(|subject| {
+            subject.chars().count() <= SUBJECT_CAP && !subject.chars().any(char::is_control)
+        })
+        .unwrap_or_else(|| {
+            let subject = subject_of(task);
+            if !subject.ends_with('…') || files.is_empty() {
+                return subject;
+            }
+            if let [path] = files {
+                let name = path.rsplit('/').next().unwrap_or(path);
+                let title = format!("Update {name}");
+                if title.chars().count() <= SUBJECT_CAP && !title.chars().any(char::is_control) {
+                    return title;
+                }
+            }
+            format!("Update {} changed file(s)", files.len())
+        });
     if subject == task {
         subject
     } else {

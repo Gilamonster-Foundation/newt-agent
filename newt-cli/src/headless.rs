@@ -1333,7 +1333,7 @@ fn resolve_profile(path: &std::path::Path) -> Result<newt_core::ResolvedConfig> 
 /// fallback the operator did not select: an unknown name, a
 /// destination-less backend, and a provider (which `headless` cannot drive)
 /// are each their own actionable error, not a cue to pick something else.
-fn pick_backend(
+pub(crate) fn pick_backend(
     resolved: &newt_core::ResolvedConfig,
 ) -> anyhow::Result<newt_core::ResolvedBackend<'_>> {
     use newt_core::config::{SelectedBackend, SelectionOutcome};
@@ -1343,7 +1343,7 @@ fn pick_backend(
             // fully routable — but `newt headless` only instantiates the HTTP
             // turn driver, and an empty endpoint would fall into the Ollama
             // loop against nothing. Refuse typed instead.
-            if backend.endpoint.is_empty() || backend.kind == Some(BackendKind::Embedded) {
+            if !backend.is_http() {
                 anyhow::bail!(
                     "backend `{}` is an embedded (model_path) backend — `newt headless` \
                      drives HTTP backends only; select an HTTP backend, or give this \

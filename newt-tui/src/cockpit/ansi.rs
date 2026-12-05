@@ -344,6 +344,22 @@ pub(crate) fn visible_width(row: &[u8]) -> usize {
         .sum()
 }
 
+/// The characters of a row as the terminal shows them, each with its width,
+/// styling dropped: what a selection over the row copies (#3474).
+#[cfg(feature = "live-spill")]
+pub(crate) fn plain_cells(row: &[u8]) -> Vec<(char, usize)> {
+    let (tokens, _) = scan(row);
+    tokens
+        .iter()
+        .filter_map(|t| match t {
+            Token::Text(t) => Some(String::from_utf8_lossy(t).into_owned()),
+            _ => None,
+        })
+        .flat_map(|t| t.chars().collect::<Vec<_>>())
+        .map(|ch| (ch, newt_core::tty::ch_width(ch)))
+        .collect()
+}
+
 /// The longest prefix of `row` whose visible width is ≤ `cols`, keeping every
 /// SGR sequence that precedes the cut so styling stays balanced.
 pub(crate) fn clip_to_width(row: &[u8], cols: usize) -> Row {
@@ -790,6 +806,15 @@ mod tests {
         let clipped = clip_to_width(&row, 7);
         assert_eq!(clipped, b"\x1b[1mhello \x1b[0m".to_vec());
         assert_eq!(visible_width(&clipped), 6);
+    }
+
+    #[cfg(feature = "live-spill")]
+    #[test]
+    fn plain_cells_drop_styling_and_keep_widths() {
+        assert_eq!(
+            plain_cells(b"\x1b[1ma\x1b[0m\xe4\xbd\xa0b"),
+            vec![('a', 1), ('你', 2), ('b', 1)]
+        );
     }
 
     #[test]

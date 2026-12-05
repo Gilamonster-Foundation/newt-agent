@@ -548,7 +548,14 @@ impl ShepherdAt {
     ) -> Self {
         let (members, main) = newt_core::agentic::shepherd::split_open_steps(plan);
         Self {
-            at: if members.is_empty() {
+            // A plan with nothing for members is implemented in the ordinary
+            // way, unless a stopped run landed part of it: then even a plan
+            // with only "push and open a pull request" left goes through the
+            // run, which is what gives the session a worktree on the branch
+            // that work landed on. Approved the ordinary way, live, the
+            // session had no such place and rebuilt the landed change by hand
+            // in the operator's checkout.
+            at: if members.is_empty() && !continuing {
                 newt_core::config::AtApproval::Implement
             } else if continuing {
                 setting.continuing()
@@ -560,14 +567,35 @@ impl ShepherdAt {
     }
 }
 
+/// #3486: TDD is the default. A plan with member steps and no failing test
+/// first is flagged to the operator at approval. A flag, not a refusal: a pure
+/// refactor or a docs step needs no failing test.
+fn tdd_notice(plan: &newt_core::PlanSnapshot) -> Option<String> {
+    let (member_steps, _) = newt_core::agentic::shepherd::split_open_steps(plan);
+    (!member_steps.is_empty()
+        && !member_steps
+            .iter()
+            .any(|step| step.role.as_deref() == Some("tdd-red")))
+    .then(|| {
+        "No step writes a failing test first. For a behaviour change, plan a tdd-red step, \
+         then a tdd-green step; a refactor or a docs change needs none."
+            .to_string()
+    })
+}
+
 /// The acceptance notice and the planner's guidance about the same open steps.
 fn plan_check_notices(
     plan: &newt_core::PlanSnapshot,
     default_check: Option<&str>,
     coder: Option<&newt_core::role_profile::RoleProfile>,
     human: bool,
+    commands_shown: bool,
 ) -> (Vec<String>, Option<String>) {
+    use newt_core::agentic::shepherd::verify::{warnings, VerifyWarning};
     use newt_core::agentic::shepherd::{approved_checks, build_grant};
+    use newt_core::role_profile::PostGate;
+    let default_check =
+        default_check.filter(|_| coder.is_none_or(|role| role.runs_gate(PostGate::Acceptance)));
     let (member_steps, main_steps) = newt_core::agentic::shepherd::split_open_steps(plan);
     let steps: std::collections::BTreeMap<_, _> = plan
         .steps
@@ -578,17 +606,66 @@ fn plan_check_notices(
         })
         .map(|(index, step)| (format!("step-{}", index + 1), step.verify.as_deref()))
         .collect();
+    // A red or green step does not run without its own check (#3486).
+    let step_kind: std::collections::BTreeSet<String> = plan
+        .steps
+        .iter()
+        .enumerate()
+        .filter(|(_, step)| matches!(step.role.as_deref(), Some("tdd-red" | "tdd-green")))
+        .map(|(index, _)| format!("step-{}", index + 1))
+        .collect();
+    let mut verify_warnings = Vec::new();
+    for (step, command) in &steps {
+        if let Some(check) = command.or(default_check) {
+            for warning in warnings(check) {
+                verify_warnings.push(match warning {
+                    VerifyWarning::MaskedExit(text) => format!(
+                        "Check {step}: {text:?} can hide a failed check's exit status. Run the check directly."
+                    ),
+                    VerifyWarning::LeavesWorktree(text) => format!(
+                        "Check {step}: {text:?} can fail or check a different checkout. Use a path relative to the step's worktree."
+                    ),
+                });
+            }
+        }
+    }
     let mut notice = Vec::new();
     let mut unchecked = Vec::new();
+    let mut uses_default = Vec::new();
+    let mut kinds = Vec::new();
     for (step, command) in steps {
+        if command.is_none() && step_kind.contains(&step) {
+            kinds.push(step);
+            continue;
+        }
         if let Some(command) = command {
             if notice.is_empty() {
-                notice.push("If members carry out this plan, the harness runs these acceptance commands, on the build lane and without network:".to_string());
+                notice.push(if commands_shown {
+                    "If members carry out this plan, the harness runs each step's verify command, on the build lane and without network.".to_string()
+                } else {
+                    "If members carry out this plan, the harness runs these acceptance commands, on the build lane and without network:".to_string()
+                });
             }
-            notice.push(format!("  {step}: {command:?}"));
+            if !commands_shown {
+                notice.push(format!("  {step}: {command:?}"));
+            }
         } else if default_check.is_none() {
             unchecked.push(step);
+        } else {
+            uses_default.push(step);
         }
+    }
+    if let Some(command) = default_check.filter(|_| !uses_default.is_empty()) {
+        notice.push(format!(
+            "Repository default for {}: {command:?}",
+            uses_default.join(", ")
+        ));
+    }
+    if !kinds.is_empty() {
+        notice.push(format!(
+            "No verify command for red or green step {}: it will not run without one.",
+            kinds.join(", ")
+        ));
     }
     let guidance = (!unchecked.is_empty()).then(|| {
         let steps = unchecked.join(", ");
@@ -597,6 +674,19 @@ fn plan_check_notices(
         ));
         format!("Steps {steps} have no verify command and no default check; use update_plan with a verify command per step to fix this.")
     });
+    let guidance = if verify_warnings.is_empty() {
+        guidance
+    } else {
+        let advice = format!(
+            "{} Use update_plan to revise the affected verify commands.",
+            verify_warnings.join(" ")
+        );
+        notice.extend(verify_warnings);
+        Some(match guidance {
+            Some(missing) => format!("{missing} {advice}"),
+            None => advice,
+        })
+    };
     if let Some(coder) = coder {
         // Use the runner's approved-command map, not notice text or the host's
         // default check. Blank commands cannot mint a MemberBuildGrant either.
@@ -1097,12 +1187,19 @@ fn attribute_carried_plan_clamp(
 }
 
 /// #3384: a planner whose approved plan members will carry out (or be offered)
-/// is told so on its card. Both seats must be able to start, the same test the
-/// approval question applies before it offers members.
-fn announce_plan_handoff(intake: &mut newt_core::agentic::PromptIntake, cfg: &newt_core::Config) {
+/// is told so on its card. The session must have a member host, and both
+/// seats must be able to start on their routes: the same test the approval
+/// question applies before it offers members.
+fn announce_plan_handoff(
+    intake: &mut newt_core::agentic::PromptIntake,
+    host: Option<&crate::ShepherdHost>,
+    cfg: &newt_core::ResolvedConfig,
+    choice: &crate::BackendChoice,
+) {
     intake.announce_plan_handoff(
-        newt_core::config::shepherd_setting(cfg).hands_plans_to_members()
-            && newt_core::agentic::shepherd::Roles::seated(cfg).is_ok(),
+        host.is_some()
+            && newt_core::config::shepherd_setting(cfg).hands_plans_to_members()
+            && crate::shepherd_run::seated_on(cfg, choice).is_ok(),
     );
 }
 
@@ -3898,14 +3995,16 @@ fn session_body(
         // #3370: run the members of an approved plan here, in place of reading
         // input. The run leaves the planner exactly one bounded turn.
         // A seat that cannot start (it names a backend the config does not
-        // define) starts no members at all. Approval checks the same thing
-        // before offering, so this is the setting having changed since.
+        // define, or a model with no backend), or a route a member could
+        // not run, starts no members at all. Approval checks the same
+        // things before offering, so this is the setting or the session
+        // having changed since.
         let seated = pending_shepherd
             .as_ref()
-            .map(|_| newt_core::agentic::shepherd::Roles::seated(&cfg));
+            .map(|_| crate::shepherd_run::seated_on(&cfg, &choice));
         if let Some(Err(problem)) = &seated {
             print_newt(
-                &format!("{problem} — the plan was not handed to members; fix the setting and approve the plan again."),
+                &format!("{problem} — the plan was not handed to members; fix it and approve the plan again."),
                 color,
                 verbose,
             );
@@ -3916,7 +4015,7 @@ fn session_body(
                     .set_stopped_run(Some(crate::shepherd_run::Stopped { tip: Some(tip) }));
             }
         }
-        if let (Some(start), Some(host), Some(Ok((roles, problems)))) =
+        if let (Some(start), Some(host), Some(Ok((roles, problems, routes)))) =
             (pending_shepherd.take(), shepherd_host.as_ref(), seated)
         {
             let run_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -3944,6 +4043,7 @@ fn session_body(
                 retain: Some(&keep_log),
                 host: std::sync::Arc::clone(host),
                 roles,
+                role_dir: newt_core::Config::user_config_dir().map(|dir| dir.join("personas")),
                 roster: &roster,
                 ledger: &step_ledger,
                 attempts: tui.shepherd_attempts,
@@ -3954,6 +4054,9 @@ fn session_body(
                 checks_approved: start.checks_approved,
                 base: start.base.clone(),
                 task_worktree: tui.shepherd_worktree,
+                // Each seat's member starts on its own backend, or on what
+                // the session runs now.
+                routes,
                 still_on: Box::new(move || {
                     std::env::var(newt_core::config::SHEPHERD_ENV)
                         .ok()
@@ -3963,7 +4066,7 @@ fn session_body(
                         != newt_core::config::ShepherdSetting::Off
                 }),
             };
-            let end = tokio::task::block_in_place(|| {
+            let mut end = tokio::task::block_in_place(|| {
                 rt.block_on(crate::shepherd_run::drive(
                     deps,
                     &start.caveats,
@@ -3978,6 +4081,19 @@ fn session_body(
             // the one the publication brokers key on.
             if let Some((path, branch)) = &end.task_worktree {
                 worktree_session.record_task_worktree(path, branch);
+                if let Some(draft) = host.publication(branch) {
+                    if let Some(then) = &mut end.then {
+                        if authority.ocap_disabled() {
+                            then.push_str(
+                                "\nIf opening a PR for this revision, use this prepared body:\n\n",
+                            );
+                            then.push_str(&draft.body);
+                        } else {
+                            then.push_str(" If opening a PR, use `gh pr create --title '<title>' --fill` in the task worktree. The harness has prepared the body from the committed diff and recorded checks.");
+                        }
+                    }
+                    worktree_session.record_shepherd_draft(path, branch, draft);
+                }
             }
             match end.consult {
                 // A step stopped: the planner is handed one bounded turn and
@@ -6076,7 +6192,7 @@ fn session_body(
                                         active_operating_mode,
                                         plan_active,
                                     );
-                                    announce_plan_handoff(&mut intake, &cfg);
+                                    announce_plan_handoff(&mut intake, shepherd_host.as_ref(), &cfg, &choice);
                                     let disposition = intake.disposition();
                                     let turn_components = cfg.prompt_components().unwrap_or_default();
                                     let ws_state =
@@ -7721,6 +7837,24 @@ fn session_body(
                             }
                         }};
                     }
+                    // #3370: the shepherd seat picker. It writes the seat
+                    // through the receipted settings path itself; a run reads
+                    // the seat when it starts, and the session's own backend
+                    // and model are not touched, so nothing here re-resolves.
+                    #[cfg(feature = "rich-tui")]
+                    macro_rules! manage_seat {
+                        ($field:expr) => {{
+                            for line in crate::seat_picker::run(
+                                $field,
+                                &cfg,
+                                &choice,
+                                &ask_surface,
+                                &mut |rows: u16| surface.open_panel(PanelMode::Inline(rows)),
+                            ) {
+                                print_newt(&line, color, verbose);
+                            }
+                        }};
+                    }
                     // #2933: the system prompt component checklist. Like the tools
                     // panel it REPORTS a choice; each change is one `on|off <id>`
                     // through the receipted settings path, then `cfg` is
@@ -7787,6 +7921,17 @@ fn session_body(
                         println!();
                         continue;
                     }
+                    // A bare seat opens its picker; with a value it is the
+                    // typed setting, below.
+                    #[cfg(feature = "rich-tui")]
+                    if let Some(field) = crate::seat_picker::requested(panel_tokens.as_slice())
+                        .filter(|_| std::io::IsTerminal::is_terminal(&std::io::stdout()))
+                    {
+                        manage_seat!(field);
+                        surface.save_history();
+                        println!();
+                        continue;
+                    }
                     #[cfg(feature = "rich-tui")]
                     if panel_tokens.as_slice() == ["settings"]
                         && std::io::IsTerminal::is_terminal(&std::io::stdout())
@@ -7820,7 +7965,7 @@ fn session_body(
                             let mut walked_to_permissions = false;
                             let mut walked_to_workspaces = false;
                             let mut walked_to_mcp = false;
-                            let mut walked_to_tools = false;
+                            let mut walked_to_picker = None;
                             let window = surface
                                 .open_panel(PanelMode::Inline(settings_panel::panel_height()));
                             // #2009 PR13: the Audit section's rows. The fs read
@@ -7851,8 +7996,12 @@ fn session_body(
                                             walked_to_mcp = true;
                                             (lines, model)
                                         }
-                                        settings_panel::Outcome::OpenTools { lines, model } => {
-                                            walked_to_tools = true;
+                                        settings_panel::Outcome::OpenPicker {
+                                            field,
+                                            lines,
+                                            model,
+                                        } => {
+                                            walked_to_picker = Some(field);
                                             (lines, model)
                                         }
                                         settings_panel::Outcome::OpenPermissions {
@@ -7908,8 +8057,37 @@ fn session_body(
                                 }
                             }
                             reresolve(&mut cfg, color, verbose);
-                            if walked_to_tools {
-                                manage_tools!();
+                            if let Some(field) = walked_to_picker {
+                                if field == crate::settings_form::Field::Tools {
+                                    manage_tools!();
+                                } else {
+                                    // The panel may have just picked the
+                                    // session's model: the seat picker offers
+                                    // and checks the session as it runs now,
+                                    // and the family profile follows it, as
+                                    // after `/psyche`'s pick. A model pick
+                                    // cannot move the URL, so the DGX
+                                    // re-probe is skipped, as it is there.
+                                    let _ = refresh_backend(
+                                        &cfg,
+                                        &mut choice,
+                                        &mut inf_url,
+                                        &mut inf_model,
+                                        &mut inf_kind,
+                                        &mut inf_key,
+                                        &mut inf_context_window,
+                                        color,
+                                        verbose,
+                                    );
+                                    repick_active_profile(
+                                        &cfg,
+                                        &choice,
+                                        &mut active_profile,
+                                        color,
+                                        verbose,
+                                    );
+                                    manage_seat!(field);
+                                }
                                 initial_section = Some('s');
                                 continue;
                             }
@@ -8770,7 +8948,12 @@ fn session_body(
                         active_operating_mode,
                         conversation_mode_states.plan.is_active(),
                     );
-                    announce_plan_handoff(&mut prompt_intake, &cfg);
+                    announce_plan_handoff(
+                        &mut prompt_intake,
+                        shepherd_host.as_ref(),
+                        &cfg,
+                        &choice,
+                    );
                     // Plan-before-act: the implementing turn an approval
                     // seeded carries the operator's decision, so the
                     // executor must not ask about the same plan again when
@@ -9485,12 +9668,13 @@ fn session_body(
                         .flatten();
                     if let (Some(plan), Some(host)) = (&mut plan, &shepherd_host) {
                         if newt_core::config::shepherd_setting(&cfg).hands_plans_to_members()
-                            && newt_core::agentic::shepherd::Roles::seated(&cfg).is_ok()
+                            && crate::shepherd_run::seated_on(&cfg, &choice).is_ok()
                         {
                             if let Some(guidance) = plan_check_notices(
                                 &newt_core::StepLedger::snapshot(&step_ledger),
                                 host.default_check().as_deref(),
                                 None,
+                                false,
                                 false,
                             )
                             .1
@@ -10482,7 +10666,8 @@ fn session_body(
                                     // #3370: while a stopped shepherd run waits on the
                                     // planner, any revision of the open steps is a plan
                                     // the operator has not approved yet.
-                                    let ledger_now = newt_core::StepLedger::snapshot(&step_ledger);
+                                    let mut ledger_now =
+                                        newt_core::StepLedger::snapshot(&step_ledger);
                                     let submitted_a_plan = turn_tool_events
                                         .iter()
                                         .any(|e| e.tool == "update_plan" && e.ok);
@@ -10499,7 +10684,6 @@ fn session_body(
                                             conversation_mode_states.stopped_run().is_some(),
                                             &ledger_now,
                                         );
-                                    let ledger_plan = newt_core::plan_block(&step_ledger);
                                     let approval_due = plan_approval_due(
                                         turn_disposition,
                                         plan_state.is_plan_mode(),
@@ -10507,6 +10691,12 @@ fn session_body(
                                         presented_draft,
                                         set_plan_this_turn,
                                     );
+                                    // A resumed proposal may predate verify normalization.
+                                    // Persist the same commands the operator will see and dispatch.
+                                    if approval_due && ledger_now.prepare_verify_commands() {
+                                        newt_core::StepLedger::restore(&step_ledger, &ledger_now);
+                                    }
+                                    let ledger_plan = newt_core::plan_block(&step_ledger);
                                     // The operator answers about a plan they can
                                     // see: when a question follows and no draft
                                     // was presented, the ledger's own block is
@@ -10520,9 +10710,18 @@ fn session_body(
                                                 "the plan was not re-submitted this turn; it is unchanged."
                                             );
                                         }
-                                        if let Some(block) = ledger_plan.as_deref() {
-                                            print!("{}", newt_core::agentic::REPLY_MARKER);
-                                            println!("{block}");
+                                        if ledger_plan.is_some() {
+                                            let cols = crossterm::terminal::size()
+                                                .map(|(c, _)| c as usize)
+                                                .unwrap_or(80)
+                                                .max(20);
+                                            let _ = newt_core::agentic::write_plan_checklist(
+                                                &mut std::io::stdout(),
+                                                &ledger_now,
+                                                cols,
+                                                workspace,
+                                                color,
+                                            );
                                         }
                                     }
                                     if approval_due {
@@ -10544,15 +10743,13 @@ fn session_body(
                                                 newt_core::config::AtApproval::Implement;
                                         }
                                         // Members are offered only when both
-                                        // seats can start. The operator is
-                                        // told why they are not, before the
+                                        // seats can start on their routes. The
+                                        // operator is told why they are not, before the
                                         // question, and the plain approval
                                         // stays available.
                                         let member_roles = (shepherd_at.at
                                             != newt_core::config::AtApproval::Implement)
-                                            .then(|| {
-                                                newt_core::agentic::shepherd::Roles::seated(&cfg)
-                                            });
+                                            .then(|| crate::shepherd_run::seated_on(&cfg, &choice));
                                         if let Some(Err(problem)) = &member_roles {
                                             print_newt(
                                                     &format!("{problem} — members are not offered for this plan."),
@@ -10574,14 +10771,21 @@ fn session_body(
                                             let coder = member_roles
                                                 .as_ref()
                                                 .and_then(|roles| roles.as_ref().ok())
-                                                .map(|(roles, _)| &roles.coder);
+                                                .map(|(roles, ..)| &roles.coder);
                                             for line in plan_check_notices(
                                                 &ledger_now,
                                                 default_check.as_deref(),
                                                 coder,
                                                 active_operating_mode != OperatingMode::FullAuto,
+                                                // The checklist above names each
+                                                // command, exactly, under its step.
+                                                approval_due
+                                                    && !presented_draft
+                                                    && ledger_plan.is_some(),
                                             )
                                             .0
+                                            .into_iter()
+                                            .chain(tdd_notice(&ledger_now))
                                             {
                                                 print_newt(&line, color, verbose);
                                             }

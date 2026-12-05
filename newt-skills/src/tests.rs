@@ -185,6 +185,47 @@ mod mocked {
         assert_eq!(skills[0].name, "good");
     }
 
+    /// `newt skills install --recursive`: every skill folder in a tree is
+    /// found, whatever its depth, and nothing else is.
+    #[test]
+    fn find_skill_dirs_walks_the_whole_tree() {
+        let root = Path::new("/tree");
+        let fs = MemFs::new()
+            .dir(root.join("team"))
+            .dir(root.join("team").join("ops"))
+            .skill(
+                &root.join("team").join("ops"),
+                "deploy",
+                skill_md("deploy", "Ship"),
+            )
+            .skill(&root.join("team"), "review", skill_md("review", "Read"))
+            .skill(root, "top", skill_md("top", "First level"))
+            // A folder inside a skill belongs to that skill.
+            .skill(&root.join("top"), "inner", skill_md("inner", "Not a skill"))
+            // Hidden trees and plain folders hold no skill.
+            .skill(&root.join(".git"), "hook", skill_md("hook", "Hidden"))
+            .dir(root.join("notes"))
+            .file(root.join("notes").join("README.md"), "text");
+
+        let found = crate::find_skill_dirs_in(&fs, root, crate::MAX_FIND_DEPTH);
+        assert_eq!(
+            found,
+            [
+                root.join("team").join("ops").join("deploy"),
+                root.join("team").join("review"),
+                root.join("top"),
+            ]
+        );
+        // The root may itself be one skill.
+        assert_eq!(
+            crate::find_skill_dirs_in(&fs, &root.join("top"), crate::MAX_FIND_DEPTH),
+            [root.join("top")]
+        );
+        // A missing root, and a tree deeper than the bound, yield nothing.
+        assert!(crate::find_skill_dirs_in(&fs, Path::new("/nope"), 4).is_empty());
+        assert!(crate::find_skill_dirs_in(&fs, root, 1).len() < found.len());
+    }
+
     #[test]
     fn discover_skips_hidden_directories() {
         // Regression: a dot-directory (e.g. `.git`, macOS junk) must not surface

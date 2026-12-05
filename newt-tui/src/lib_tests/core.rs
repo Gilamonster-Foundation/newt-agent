@@ -1249,12 +1249,23 @@ fn mouse_tier_requires_optin_and_a_supported_interactive_terminal() {
     )); // TERM=dumb
 }
 
-// #1303: the opt-in reads from `[tui] mouse_viewport`, default off.
+// #1303: the setting reads from `[tui] mouse_viewport`. It defaults to off,
+// with no `[tui]` section and with one that does not name it, because while it
+// is on the cockpit holds the mouse for the whole session and the terminal
+// cannot select text.
 #[cfg(feature = "live-spill")]
 #[test]
-fn mouse_viewport_optin_reads_from_config_default_off() {
+fn mouse_viewport_reads_from_config_default_off() {
     let empty = newt_core::Config::default();
-    assert!(!mouse_viewport(&empty), "default is off");
+    assert!(
+        !mouse_viewport(&empty),
+        "default is off with no [tui] section"
+    );
+    let unnamed: newt_core::TuiConfig = toml::from_str("no_splash = true").unwrap();
+    assert!(
+        !unnamed.mouse_viewport,
+        "default is off when [tui] omits it"
+    );
     let opted_in = newt_core::Config {
         tui: Some(newt_core::TuiConfig {
             mouse_viewport: true,

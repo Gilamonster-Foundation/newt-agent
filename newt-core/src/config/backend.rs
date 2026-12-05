@@ -543,6 +543,14 @@ impl BackendConfig {
         self.kind.map(BackendKind::label).unwrap_or("auto")
     }
 
+    /// Whether this backend is spoken to over HTTP: it has an endpoint and is
+    /// not [`BackendKind::Embedded`]. Chat and `newt headless`, and so every
+    /// shepherd member, drive HTTP backends only.
+    #[must_use]
+    pub fn is_http(&self) -> bool {
+        !self.endpoint.is_empty() && self.kind != Some(BackendKind::Embedded)
+    }
+
     /// Resolve this backend's bearer token, if any.
     ///
     /// Checks [`api_key_env`](Self::api_key_env) first (environment
@@ -1458,7 +1466,10 @@ impl BackendAssembly {
         self.requested = true;
         let has_destination = over.endpoint.is_some() || over.model_path.is_some();
         if has_destination {
-            let name = over.name.clone().unwrap_or_else(|| "cli".to_string());
+            let name = over
+                .name
+                .clone()
+                .unwrap_or_else(|| BackendOverride::DEFAULT_NAME.to_string());
             let kept = match self.find(&name) {
                 NameMatch::Unique(i) => self.slots.swap_remove(i),
                 NameMatch::Missing => AssemblySlot::declared(BackendConfig {
@@ -1727,12 +1738,23 @@ pub struct BackendOverride {
 }
 
 impl BackendOverride {
+    /// The name a request with a destination takes when it names none.
+    pub const DEFAULT_NAME: &'static str = "cli";
+
     /// True when no `--backend-*` flag was set (the common case) — [`apply`] is
     /// then a no-op.
     ///
     /// [`apply`]: Self::apply
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// Whether this request lands on one backend at every resolution: it
+    /// names one, or a destination of its own. A request that names neither
+    /// lands on whichever backend is selected when it is applied.
+    #[must_use]
+    pub fn pins_a_backend(&self) -> bool {
+        self.endpoint.is_some() || self.model_path.is_some() || self.name.is_some()
     }
 
     /// Apply to a resolved config — the INFALLIBLE compatibility surface:

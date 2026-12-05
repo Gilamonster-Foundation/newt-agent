@@ -497,6 +497,39 @@ fn discover_in(fs: &dyn SkillFs, skills_dir: &Path) -> Vec<Skill> {
     skills
 }
 
+/// How deep [`find_skill_dirs`] looks. A bound, because a symlink that points
+/// back up its own tree would otherwise be followed without end.
+const MAX_FIND_DEPTH: usize = 16;
+
+/// Every skill folder under `root`, at any depth: each directory that holds a
+/// `SKILL.md`, `root` itself included. Sorted by path. Hidden entries are
+/// skipped, and a skill folder is not searched for more skills: what is inside
+/// it belongs to that skill.
+#[must_use]
+pub fn find_skill_dirs(root: impl AsRef<Path>) -> Vec<PathBuf> {
+    find_skill_dirs_in(&OsFs, root.as_ref(), MAX_FIND_DEPTH)
+}
+
+fn find_skill_dirs_in(fs: &dyn SkillFs, dir: &Path, depth: usize) -> Vec<PathBuf> {
+    if fs.is_file(&dir.join("SKILL.md")) {
+        return vec![dir.to_path_buf()];
+    }
+    let Ok(mut names) = fs.read_dir_names(dir) else {
+        return Vec::new();
+    };
+    if depth == 0 {
+        return Vec::new();
+    }
+    names.sort();
+    names
+        .into_iter()
+        .filter(|name| !is_hidden(name))
+        .map(|name| dir.join(name))
+        .filter(|child| fs.is_dir(child))
+        .flat_map(|child| find_skill_dirs_in(fs, &child, depth - 1))
+        .collect()
+}
+
 /// List the bundled sibling files of a skill (regular files in `dir` except
 /// `SKILL.md` and hidden dotfiles), sorted for determinism.
 fn bundled_files_in(fs: &dyn SkillFs, dir: &Path) -> Vec<PathBuf> {

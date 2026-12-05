@@ -56,6 +56,12 @@ use crate::initiative::Initiative;
 use newt_policy::preset::CaveatProfile;
 use newt_router::Tier;
 
+mod gates;
+pub use gates::{
+    is_lockfile, is_test_path, red_may_change, PostGate, PreGate, RoleGates, LOCKFILES, TEST_DIRS,
+    TEST_DIR_SUFFIXES, TEST_FILE_NAMES, TEST_FILE_PARTS, TEST_FILE_PREFIXES, TEST_FILE_SUFFIXES,
+};
+
 /// A parsed role profile: a system-prompt overlay plus the optional toolset /
 /// capability / router policy declared in TOML front-matter.
 ///
@@ -71,6 +77,10 @@ pub struct RoleProfile {
     /// Declared role name (e.g. `"dragon-rider"`, `"worker"`). Independent of
     /// the persona file's stem, so a file can name the role it embodies.
     pub role: Option<String>,
+    /// One line for an operator choosing a role.
+    pub description: Option<String>,
+    /// Omission inherits the gates for the seat this profile occupies.
+    pub gates: Option<RoleGates>,
     /// Preferred tools for an interactive persona; `None` means no preference.
     /// Dedicated worker/server entrypoints may apply this as a role boundary.
     pub tools: Option<Vec<String>>,
@@ -391,6 +401,8 @@ impl std::str::FromStr for Cognition {
 struct FrontMatter {
     #[serde(default)]
     role: Option<String>,
+    description: Option<String>,
+    gates: Option<RoleGates>,
     #[serde(default)]
     tools: Option<Vec<String>>,
     #[serde(default)]
@@ -416,6 +428,33 @@ struct FrontMatter {
 }
 
 impl RoleProfile {
+    /// Bind an override, including a prompt-only role file, to its actual seat.
+    pub(crate) fn with_seat_gates(mut self, bundled: Option<RoleGates>, reviewer: bool) -> Self {
+        match &mut self.gates {
+            Some(gates) => gates.include_floor(reviewer),
+            None => self.gates = bundled,
+        }
+        self
+    }
+
+    /// Whether the role names `gate` itself. The step-kind gates (#3486)
+    /// change what a passing step is, so a legacy role, which names none,
+    /// runs none of them.
+    #[must_use]
+    pub fn names_gate(&self, gate: PostGate) -> bool {
+        self.gates
+            .as_ref()
+            .is_some_and(|gates| gates.post.contains(&gate))
+    }
+
+    /// A legacy role has all of its seat's ordinary checks.
+    #[must_use]
+    pub fn runs_gate(&self, gate: PostGate) -> bool {
+        self.gates
+            .as_ref()
+            .is_none_or(|gates| gates.post.contains(&gate))
+    }
+
     /// Parse a role-profile `.md` file's full text into a [`RoleProfile`].
     ///
     /// If the text begins with a `+++` fence line, everything up to the closing
@@ -445,11 +484,21 @@ impl RoleProfile {
                 ..Self::default()
             });
         };
-        let fm: FrontMatter = toml::from_str(fm_text)
+        let mut fm: FrontMatter = toml::from_str(fm_text)
             .map_err(|e| anyhow::anyhow!("invalid role-profile front-matter: {e}"))?;
+        Self::validate_description(fm.description.as_deref())?;
+        if let (Some(role), Some(gates)) = (fm.role.as_deref(), &mut fm.gates) {
+            match role {
+                "shepherd-coder" => gates.include_floor(false),
+                "shepherd-reviewer" => gates.include_floor(true),
+                _ => {}
+            }
+        }
         Ok(Self {
             prompt: body,
             role: fm.role,
+            description: fm.description,
+            gates: fm.gates,
             tools: fm.tools,
             skills: fm.skills,
             caveats: fm.caveats,
@@ -473,8 +522,11 @@ impl RoleProfile {
     /// Returns an error if the front-matter cannot be serialized as TOML or
     /// would exceed the envelope limit or contain a closing-fence line.
     pub fn to_markdown(&self) -> anyhow::Result<String> {
+        Self::validate_description(self.description.as_deref())?;
         let front_matter = FrontMatter {
             role: self.role.clone(),
+            description: self.description.clone(),
+            gates: self.gates.clone(),
             tools: self.tools.clone(),
             skills: self.skills.clone(),
             caveats: self.caveats.clone(),
@@ -500,6 +552,8 @@ impl RoleProfile {
     #[must_use]
     pub fn is_role_bound(&self) -> bool {
         self.role.is_some()
+            || self.description.is_some()
+            || self.gates.is_some()
             || self.tools.is_some()
             || self.skills.is_some()
             || self.caveats.is_some()
@@ -511,6 +565,17 @@ impl RoleProfile {
             || self.initiative.is_some()
             || self.crew.is_some()
             || self.personality.is_some()
+    }
+
+    fn validate_description(description: Option<&str>) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            description.is_none_or(|text| !text.trim().is_empty()
+                && !text
+                    .chars()
+                    .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))),
+            "role description must be one nonempty line"
+        );
+        Ok(())
     }
 
     /// Load a named persona `.md` file from `dir` (#1021 PR 5.2 — the
@@ -560,6 +625,30 @@ impl RoleProfile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn named_gates_and_description_survive_editing_a_role() {
+        let input = "+++\ndescription = 'Reviews a change'\n[gates]\npre = ['read-only']\npost = ['verdict']\n+++\nRead the diff.";
+        let parsed = RoleProfile::parse(input).unwrap();
+        let saved = parsed.to_markdown().unwrap();
+        assert!(saved.contains("Reviews a change"), "{saved}");
+        assert!(
+            saved.contains("read-only") && saved.contains("verdict"),
+            "{saved}"
+        );
+        assert_eq!(RoleProfile::parse(&saved).unwrap(), parsed);
+    }
+
+    #[test]
+    fn named_gates_reject_unknown_words_and_multiline_descriptions() {
+        let bad = "+++\n[gates]\npost = ['acceptence']\n+++\nDo the work.";
+        let why = RoleProfile::parse(bad).unwrap_err().to_string();
+        assert!(
+            why.contains("acceptence") && why.contains("acceptance"),
+            "{why}"
+        );
+        assert!(RoleProfile::parse("+++\ndescription = \"two\\nlines\"\n+++\nPrompt").is_err());
+    }
     use crate::{CountBound, Scope};
 
     /// The shipped personas must preserve the old explicit persona nudge.

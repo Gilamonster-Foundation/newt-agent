@@ -18,6 +18,7 @@ fn roster() -> Arc<Roster> {
 /// A host whose coder writes one line and whose reviewer accepts it. With
 /// `hang`, the coder instead waits for a stop, which is how a test holds a
 /// member running without a clock.
+#[derive(Default)]
 struct Host {
     hang: bool,
     no_change: Vec<usize>,
@@ -32,6 +33,8 @@ struct Host {
     task_error: Option<&'static str>,
     /// An earlier worktree the host kept because it holds changes.
     task_kept: Option<&'static str>,
+    /// `(role, route)` of every member started.
+    routes: Mutex<Vec<(String, BackendOverride)>>,
 }
 
 #[async_trait]
@@ -46,6 +49,10 @@ impl MemberHost for Host {
         Ok((diffs.len() - 1).to_string())
     }
     async fn run(&self, seat: Seat<'_>, member: &mut Member) -> MemberEnd {
+        self.routes
+            .lock()
+            .unwrap()
+            .push((seat.role.to_string(), seat.route.clone()));
         if seat.role == "coder" {
             if self.hang {
                 member.stopped().await;
@@ -80,6 +87,7 @@ impl MemberHost for Host {
         let diff = self.diffs.lock().unwrap()[workspace.parse::<usize>().unwrap()].clone();
         Ok(Change {
             tree: format!("tree:{diff}"),
+            paths: newt_core::agentic::shepherd::diff_stat(&diff).0,
             diff,
         })
     }
@@ -113,6 +121,12 @@ impl MemberHost for Host {
             self.task_kept.map(str::to_string),
         ))
     }
+    fn branch_at(&self, commit: &str) -> Option<String> {
+        // As `land` names them: commit `c<n>` is the tip of `shepherd/<n>`.
+        commit
+            .strip_prefix('c')
+            .map(|workspace| format!("shepherd/{workspace}"))
+    }
     fn close(&self, _: &str, _: bool) {}
 }
 
@@ -144,8 +158,10 @@ fn deps<'a>(
             tasks: Mutex::default(),
             task_error: None,
             task_kept: None,
+            routes: Mutex::default(),
         }),
         roles: Roles::bundled(),
+        role_dir: None,
         roster,
         ledger,
         attempts: Some(1),
@@ -156,6 +172,7 @@ fn deps<'a>(
         retain: None,
         base: None,
         task_worktree: false,
+        routes: SeatRoutes::default(),
     }
 }
 
@@ -343,6 +360,35 @@ async fn turning_the_setting_off_stops_the_run_at_the_next_step() {
     assert_eq!(after.steps[1].status, StepStatus::Active);
 }
 
+/// #3370: each member of a run starts on the route the session settled for
+/// its seat ([`seated_on`]), the coder's and the reviewer's apart.
+#[tokio::test(start_paused = true)]
+async fn each_member_of_a_run_starts_on_the_route_handed_to_the_run() {
+    let roster = roster();
+    let ledger = ledger(&[("Extract a.rs", StepStatus::Todo)]);
+    let cancel = AtomicBool::new(false);
+    let host = Arc::new(Host::default());
+    let mut deps = deps(false, &roster, &ledger, &cancel);
+    deps.host = Arc::clone(&host) as Arc<dyn MemberHost>;
+    let route = |name: &str, model: &str| BackendOverride {
+        name: Some(name.into()),
+        model: Some(model.into()),
+        ..BackendOverride::default()
+    };
+    deps.routes = SeatRoutes {
+        coder: route("dgx", "adopted"),
+        reviewer: route("hosted", "big"),
+    };
+    drive(deps, &Caveats::top(), &mut |_| {}).await;
+    assert_eq!(
+        *host.routes.lock().unwrap(),
+        [
+            ("coder".to_string(), route("dgx", "adopted")),
+            ("reviewer".to_string(), route("hosted", "big"))
+        ]
+    );
+}
+
 /// A run never switches the checkout, so the checkout does not hold what
 /// members landed. A run approved after one stopped therefore starts from
 /// the stopped run's last landed commit, and what it lands descends from it.
@@ -364,6 +410,7 @@ async fn a_run_that_continues_a_stopped_one_starts_from_what_that_one_landed() {
         tasks: Mutex::default(),
         task_error: None,
         task_kept: None,
+        routes: Mutex::default(),
     });
     let on_host = |host: &Arc<Host>| {
         let mut deps = deps(false, &roster, &ledger, &cancel);
@@ -423,6 +470,7 @@ async fn a_continuation_starts_from_the_checkout_once_the_checkout_holds_the_tip
         tasks: Mutex::default(),
         task_error: None,
         task_kept: None,
+        routes: Mutex::default(),
     });
     let mut deps = deps(false, &roster, &ledger, &cancel);
     deps.host = Arc::clone(&host) as Arc<dyn MemberHost>;
@@ -663,6 +711,7 @@ fn new_host(task_error: Option<&'static str>) -> Arc<Host> {
         tasks: Mutex::default(),
         task_error,
         task_kept: None,
+        routes: Mutex::default(),
     })
 }
 
@@ -867,6 +916,72 @@ async fn a_continued_run_ends_with_one_worktree_at_the_final_tip() {
     );
 }
 
+/// #3370, live: a run stopped after one step landed; the plan was approved
+/// again with only "push and open a pull request" left. That run had no
+/// member step, so it landed nothing, the session was told "nothing changed"
+/// and given no worktree, and it rebuilt the landed change by hand in the
+/// operator's checkout. What the stopped run landed is what there is to
+/// publish: the session gets a worktree on that branch and is told so.
+#[tokio::test(start_paused = true)]
+async fn a_continuation_with_only_publication_left_publishes_what_the_stopped_run_landed() {
+    let roster = roster();
+    let ledger = ledger(&[
+        ("Extract a.rs", StepStatus::Active),
+        ("Extract b.rs", StepStatus::Todo),
+    ]);
+    let cancel = AtomicBool::new(false);
+    let host = new_host(None);
+    let mut first = on_host(&host, true, &roster, &ledger, &cancel);
+    stop_after_first(&mut first);
+    let stopped = drive(first, &Caveats::top(), &mut |_| {}).await;
+    assert_eq!(stopped.tip.as_deref(), Some("c0"));
+
+    // The planner's revised plan: the landed step done, publication left.
+    let mut done = Step::new("Extract a.rs", StepStatus::Done);
+    done.result = Some("landed".to_string());
+    ledger.restore(&PlanSnapshot {
+        steps: vec![
+            done,
+            Step::new(
+                "Push the branch and open one pull request",
+                StepStatus::Active,
+            ),
+        ],
+        ..PlanSnapshot::default()
+    });
+    let mut second = on_host(&host, true, &roster, &ledger, &cancel);
+    second.base = stopped.tip;
+    let ended = drive(second, &Caveats::top(), &mut |_| {}).await;
+
+    assert_eq!(ended.consult, None);
+    // No member was seated, and the worktree is on the stopped run's branch.
+    assert_eq!(host.opened.lock().unwrap().len(), 1);
+    assert_eq!(
+        host.tasks.lock().unwrap().last().unwrap(),
+        &("shepherd/0".to_string(), Some("shepherd/0".to_string()))
+    );
+    let (path, branch) = ended.task_worktree.expect("a place to publish from");
+    assert_eq!(branch, "shepherd/0");
+    let then = ended.then.expect("the main session's turn");
+    assert!(
+        then.contains("What the earlier, stopped run landed is on `shepherd/0`"),
+        "{then}"
+    );
+    assert!(then.contains(&*path.to_string_lossy()), "{then}");
+    assert!(
+        then.contains("Push the branch and open one pull request"),
+        "{then}"
+    );
+    assert!(!then.contains("nothing changed"), "{then}");
+    assert!(
+        ended.notice.starts_with(
+            "shepherd: nothing more landed. What the stopped run landed is on `shepherd/0`"
+        ),
+        "{}",
+        ended.notice
+    );
+}
+
 /// An earlier worktree with uncommitted changes is left where it is, and the
 /// notice for the new run (and the planner's turn, when stopped) says so.
 #[tokio::test(start_paused = true)]
@@ -1052,4 +1167,291 @@ async fn no_change_steps_finish_with_honest_counts_and_a_main_session_turn() {
             assert_eq!(*host.opened.lock().unwrap(), ["HEAD", "c0"]);
         }
     }
+}
+
+/// A seat that names no backend starts on what the session runs, however the
+/// session chose it: a backend it chose from the config by that backend's
+/// name, with the session's own flags where they shaped it, and one it did
+/// not by its endpoint. A route a member could not run is refused, never
+/// replaced, and a key travels only as where it is read from.
+#[test]
+fn a_seat_that_names_no_backend_starts_on_the_route_the_session_runs() {
+    use newt_core::config::BackendConfig;
+    use newt_core::{BackendKind, OpenAiApi, ResolvedConfig};
+    let follows = Roles::bundled();
+    let config = |backends: Vec<BackendConfig>| newt_core::Config {
+        backends,
+        ..Default::default()
+    };
+    let dgx = BackendConfig {
+        name: "dgx".into(),
+        endpoint: "http://router:8080".into(),
+        model: Some("declared".into()),
+        api_key_file: Some("/vault/token".into()),
+        card: Some("declared-card".into()),
+        ..Default::default()
+    };
+    let cfg = ResolvedConfig::unrequested(config(vec![dgx.clone()]));
+    let choice = |name: &str, url: &str, model: Option<&str>| {
+        crate::BackendChoice::synthesized(
+            name,
+            url.into(),
+            BackendKind::Openai,
+            model.map(str::to_string),
+        )
+    };
+    let declared = |name: &str, url: &str, model: Option<&str>| crate::BackendChoice {
+        declared: true,
+        ..choice(name, url, model)
+    };
+    // A configured backend: its name, the model the session drives and its
+    // live wire. The endpoint, key file and card the member reads from the
+    // same config, so the declared card is not rebound to `adopted`.
+    let mut configured = declared("dgx", "http://router:8080", Some("adopted"));
+    configured.api = OpenAiApi::Responses;
+    assert_eq!(
+        session_route(&follows, &cfg, &configured),
+        Ok(BackendOverride {
+            name: Some("dgx".into()),
+            model: Some("adopted".into()),
+            kind: Some(BackendKind::Openai),
+            api: Some(OpenAiApi::Responses),
+            ..BackendOverride::default()
+        })
+    );
+    // The session's own `--backend-*` flags shaped it: they reach the member,
+    // and a card they bound to another model than the session runs is
+    // refused rather than rebound.
+    let flagged = |flags: BackendOverride| {
+        ResolvedConfig::assemble_for_test(config(vec![dgx.clone()]), &[], Some(flags)).unwrap()
+    };
+    let keyed = flagged(BackendOverride {
+        name: Some("dgx".into()),
+        api_key_env: Some("DGX_KEY".into()),
+        ..BackendOverride::default()
+    });
+    let route = session_route(&follows, &keyed, &configured).unwrap();
+    assert_eq!(route.api_key_env.as_deref(), Some("DGX_KEY"));
+    let carded = flagged(BackendOverride {
+        name: Some("dgx".into()),
+        card: Some("rebound".into()),
+        ..BackendOverride::default()
+    });
+    let refused = session_route(&follows, &carded, &configured).unwrap_err();
+    assert!(
+        refused.starts_with("shepherd: `--backend-card rebound`"),
+        "{refused}"
+    );
+    // A fallback the session made up (the legacy variables, `[dgx]`,
+    // localhost) has no name and no key: told where it is, the member calls
+    // it `cli`.
+    let fallback = choice("", "http://localhost:11434", Some("small"));
+    let route = session_route(&follows, &cfg, &fallback).unwrap();
+    assert_eq!(
+        (route.name, route.endpoint.as_deref(), route.api_key_env),
+        (None, Some("http://localhost:11434"), None)
+    );
+    // The Codex environment: its key by the variable it is read from.
+    let codex = crate::codex_env::codex_env_backend(
+        Some("http://compat:8000/v1"),
+        Some("the-key-itself"),
+        Some("gpt"),
+        None,
+        true,
+    )
+    .unwrap();
+    let route = session_route(&follows, &cfg, &codex).unwrap();
+    assert_eq!(route.name.as_deref(), Some("openai-env"));
+    assert_eq!(route.api_key_env.as_deref(), Some("OPENAI_API_KEY"));
+    assert!(!format!("{route:?}").contains("the-key-itself"));
+    // A configured backend that shares the Codex name keeps its own key:
+    // its member is never told to send OPENAI_API_KEY there. And a Codex
+    // session is never told by a name this config gives its own backend,
+    // even at the same endpoint: that backend's key is not the session's.
+    let named_alike = ResolvedConfig::unrequested(config(vec![BackendConfig {
+        name: "openai-env".into(),
+        endpoint: "http://compat:8000".into(),
+        api_key_file: Some("/vault/lab".into()),
+        ..Default::default()
+    }]));
+    let lab = declared("openai-env", "http://compat:8000", Some("m"));
+    let route = session_route(&follows, &named_alike, &lab).unwrap();
+    assert_eq!((route.api_key_env, route.endpoint), (None, None));
+    let refused = session_route(&follows, &named_alike, &codex).unwrap_err();
+    assert!(
+        refused.contains("`openai-env`, which this config declares for a backend of its own"),
+        "{refused}"
+    );
+    // A choice made from a backend the config has since dropped is told by
+    // its endpoint, and with no key: its key was that backend's, not Codex's.
+    let dropped = declared("openai-env", "http://compat:8000", Some("m"));
+    let route = session_route(&follows, &cfg, &dropped).unwrap();
+    assert_eq!(
+        (route.endpoint.as_deref(), route.api_key_env),
+        (Some("http://compat:8000"), None)
+    );
+    // An endpoint the config does not declare that carries a credential is
+    // refused, without repeating it: a member's command line would show it.
+    let secret = choice("", "https://svc:s3cret@proxy.example", Some("m"));
+    let refused = session_route(&follows, &cfg, &secret).unwrap_err();
+    assert!(
+        refused.contains("credential") && !refused.contains("s3cret"),
+        "{refused}"
+    );
+    // The server picks the session's model: refused, saying how to name one.
+    let picks = declared("dgx", "http://router:8080", None);
+    let refused = session_route(&follows, &cfg, &picks).unwrap_err();
+    assert!(
+        refused.contains("/model") && refused.contains("/settings shepherd-"),
+        "{refused}"
+    );
+    // One seat on its own backend: the other still follows, and is still
+    // refused a route it cannot run.
+    let mut mixed = Roles::bundled();
+    mixed.coder.backend = Some("dgx".into());
+    assert_eq!(
+        session_route(&mixed, &cfg, &configured),
+        session_route(&follows, &cfg, &configured)
+    );
+    assert!(session_route(&mixed, &cfg, &picks).is_err());
+    // Both seats on their own backends: nothing follows, nothing is refused.
+    let mut own = mixed;
+    own.reviewer.backend = Some("dgx".into());
+    assert_eq!(
+        session_route(&own, &cfg, &picks),
+        Ok(BackendOverride::default())
+    );
+    // A name this config gives another endpoint is refused: the member would
+    // take that backend's key there.
+    let elsewhere = declared("dgx", "http://other:9000", Some("m"));
+    let refused = session_route(&follows, &cfg, &elsewhere).unwrap_err();
+    assert!(
+        refused.contains("`dgx`, which this config declares at another endpoint"),
+        "{refused}"
+    );
+    let defines_cli = ResolvedConfig::unrequested(config(vec![BackendConfig {
+        name: "cli".into(),
+        endpoint: "http://other:9000".into(),
+        ..Default::default()
+    }]));
+    let refused = session_route(&follows, &defines_cli, &fallback).unwrap_err();
+    assert!(refused.contains("`cli`"), "{refused}");
+}
+
+/// #3370: a seat's own backend is told as the session's config has it, the
+/// session's own flags included where they shaped that backend; every seat
+/// is settled before any member starts, and one that cannot be is named.
+#[test]
+fn each_seat_is_settled_before_a_run_and_one_that_cannot_be_is_named() {
+    use newt_core::config::BackendConfig;
+    use newt_core::{BackendKind, ResolvedConfig};
+    let declared = |name: &str, endpoint: &str| BackendConfig {
+        name: name.into(),
+        endpoint: endpoint.into(),
+        model: Some(format!("{name}-model")),
+        ..Default::default()
+    };
+    let base = newt_core::Config {
+        backends: vec![
+            declared("dgx", "http://router:8080"),
+            declared("hosted", "http://hosted:1"),
+        ],
+        ..Default::default()
+    };
+    // The session moved `hosted` with its own flags: the reviewer, seated
+    // there, is told the move too, so it does not resolve the declared one.
+    let moved = BackendOverride {
+        name: Some("hosted".into()),
+        endpoint: Some("http://moved:2".into()),
+        ..BackendOverride::default()
+    };
+    let cfg = ResolvedConfig::assemble_for_test(base, &[], Some(moved.clone())).unwrap();
+    let choice = crate::BackendChoice {
+        declared: true,
+        ..crate::BackendChoice::synthesized(
+            "dgx",
+            "http://router:8080".into(),
+            BackendKind::Openai,
+            Some("adopted".into()),
+        )
+    };
+    let mut roles = Roles::bundled();
+    roles.reviewer.backend = Some("hosted".into());
+    let routes = seat_routes(&roles, &cfg, &choice).unwrap();
+    assert_eq!(Ok(routes.coder), follow_route(&cfg, &choice));
+    assert_eq!(
+        routes.reviewer,
+        BackendOverride {
+            model: Some("hosted-model".into()),
+            ..moved
+        }
+    );
+    roles.coder.backend = Some("gone".into());
+    let refused = seat_routes(&roles, &cfg, &choice).unwrap_err();
+    assert!(
+        refused.starts_with("shepherd-coder: backend `gone`"),
+        "{refused}"
+    );
+}
+
+/// Every gate on handing a plan to members asks the session route too: the
+/// planner's card, its plan guidance, approval and the run's start. A gate
+/// on the seats alone would promise members that approval then refuses.
+/// Read through `slash_registry::production`: chat.rs keeps test items
+/// between its production ones, so a cut at the first one drops most of it.
+#[test]
+fn every_gate_on_members_asks_for_the_session_route() {
+    let chat = crate::slash_registry::production(include_str!("chat.rs"));
+    assert!(
+        !chat.contains("Roles::seated("),
+        "a gate on the seats alone"
+    );
+    assert_eq!(chat.matches("shepherd_run::seated_on(").count(), 4);
+}
+
+/// #3409 slice 1b: a step that names a role the session cannot use stops the
+/// run before any member starts, and the planner is told which step and why.
+/// It never quietly runs as the default coder. A finished step before it
+/// does not shift which step the role belongs to.
+#[tokio::test(start_paused = true)]
+async fn a_role_that_cannot_be_used_starts_no_member() {
+    let roster = roster();
+    let mut done = Step::new("Read the code", StepStatus::Done);
+    done.result = Some("landed".to_string());
+    let mut audit = Step::new("Audit the docs", StepStatus::Active);
+    audit.role = Some("ghost".to_string());
+    let ledger = SessionStepLedger::default();
+    ledger.restore(&PlanSnapshot {
+        steps: vec![done, audit],
+        ..PlanSnapshot::default()
+    });
+    let cancel = AtomicBool::new(false);
+    let host = new_host(None);
+    let dir = std::env::temp_dir().join(format!("newt-no-roles-{}", std::process::id()));
+    for role_dir in [None, Some(dir)] {
+        let mut deps = on_host(&host, true, &roster, &ledger, &cancel);
+        deps.role_dir = role_dir;
+        let mut said = Vec::new();
+        let ended = drive(deps, &Caveats::top(), &mut |line| said.push(line)).await;
+        assert!(host.opened.lock().unwrap().is_empty(), "no member started");
+        let consult = ended.consult.expect("the planner is told");
+        assert!(
+            consult.contains("A step names a role that cannot be used"),
+            "{consult}"
+        );
+        assert!(
+            ended.notice.starts_with("shepherd: no member started"),
+            "{}",
+            ended.notice
+        );
+        assert_eq!(ended.then, None);
+    }
+    let dir = std::env::temp_dir().join(format!("newt-no-roles-{}", std::process::id()));
+    let mut deps = on_host(&host, true, &roster, &ledger, &cancel);
+    deps.role_dir = Some(dir);
+    let ended = drive(deps, &Caveats::top(), &mut |_| {}).await;
+    assert!(ended
+        .consult
+        .unwrap()
+        .contains("Audit the docs: role `ghost`"));
 }

@@ -610,7 +610,11 @@ The model and noninteractive surfaces cannot approve changes in this editor."
 
 While a tool is active, Up/Down scroll retained output. Space or Enter toggles
 the boundary: ⧉ expands up to the terminal's safe capacity; ▣ collapses it.
-Completed bodies are memory-only and bounded; older IDs can expire."
+Completed bodies are memory-only and bounded; older IDs can expire.
+
+With [tui] mouse_viewport = true (or NEWT_MOUSE=1), a click folds or unfolds
+an excerpt and the wheel scrolls an open one. It is off by default: while it is
+on, newt holds the mouse and the terminal stops selecting text."
         }
         "config" => {
             "\

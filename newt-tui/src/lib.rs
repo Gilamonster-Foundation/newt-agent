@@ -254,6 +254,10 @@ mod backend_panel;
 // — in ONE place, now that `/backends` is not its only caller.
 #[cfg(feature = "rich-tui")]
 mod backend_chooser;
+/// The shepherd seat picker (#3370): a backend, then a model it serves, for
+/// one seat, this session.
+#[cfg(feature = "rich-tui")]
+mod seat_picker;
 #[cfg(feature = "rich-tui")]
 mod vi;
 // #2005: the Esc / Ctrl-C precedence table (`assets/esc_ladder.toml`) plus the
@@ -3945,6 +3949,10 @@ pub(crate) struct BackendChoice {
     /// Managed mode — lets adoption prefer a warm model on a Shared box.
     pub(crate) managed: Option<newt_core::ManagedMode>,
     pub(crate) api_key: Option<String>,
+    /// Made from the backend the config declares as `name`, not synthesized
+    /// (the Codex environment, the legacy variables, a server the startup
+    /// picker found): only then is a member told it by that name.
+    pub(crate) declared: bool,
     /// The embedded artifact path, when this backend routes to a local
     /// model file instead of an endpoint — the other destination axis.
     pub(crate) model_path: Option<String>,
@@ -4012,6 +4020,7 @@ impl BackendChoice {
             configured_api: None,
             managed: None,
             api_key: None,
+            declared: false,
             model_path: None,
             active_model: active_model.filter(|m| !m.trim().is_empty()),
             adopted_serving: None,
@@ -4929,7 +4938,7 @@ pub(crate) fn resolve_backend_choice(
         // judged on the FLATTENED, core-normalized view, never a stale
         // declared kind — is a typed refusal, exactly as in solve. No
         // silent fallback to another backend, no empty-URL HTTP session.
-        if b.endpoint.is_empty() || b.kind == Some(newt_core::BackendKind::Embedded) {
+        if !b.is_http() {
             return Err(format!(
                 "backend `{}` is an embedded (model_path) backend — chat drives HTTP \
                  backends only; select an HTTP backend (/backends), or serve the \
@@ -4998,6 +5007,7 @@ pub(crate) fn resolve_backend_choice(
             configured_api: request.and_then(|r| r.api).or(receipt.declaration.api),
             managed: receipt.declaration.managed,
             api_key: b.resolve_api_key(),
+            declared: true,
             model_path: b.model_path.clone(),
             // The route starts at the EFFECTIVE view (session override >
             // flattened model, which already carries the probe-cached
@@ -5078,7 +5088,7 @@ pub(crate) fn resolve_backend_choice(
     //     explicit OPENAI_BASE_URL is a deliberate redirect and always wins.
     {
         let base = std::env::var("OPENAI_BASE_URL").ok();
-        let key = std::env::var("OPENAI_API_KEY").ok();
+        let key = std::env::var(codex_env::KEY_ENV).ok();
         let model = std::env::var("OPENAI_MODEL").ok();
         if let Some(choice) = codex_env_backend(
             base.as_deref(),
@@ -5089,7 +5099,7 @@ pub(crate) fn resolve_backend_choice(
         ) {
             let detected = [
                 base.as_ref().map(|_| "OPENAI_BASE_URL"),
-                key.as_ref().map(|_| "OPENAI_API_KEY"),
+                key.as_ref().map(|_| codex_env::KEY_ENV),
                 model.as_ref().map(|_| "OPENAI_MODEL"),
             ]
             .into_iter()
@@ -5458,16 +5468,15 @@ struct Persona {
 
 impl Persona {
     fn description(&self) -> String {
-        self.prompt
-            .lines()
-            .map(str::trim)
-            .find(|line| !line.is_empty())
-            .unwrap_or("")
-            .trim_start_matches('#')
-            .trim()
-            .chars()
-            .take(96)
-            .collect()
+        let description = self.profile.description.as_deref().unwrap_or_else(|| {
+            self.prompt
+                .lines()
+                .map(str::trim)
+                .find(|line| !line.is_empty())
+                .unwrap_or("")
+                .trim_start_matches('#')
+        });
+        description.trim().chars().take(96).collect()
     }
 }
 
@@ -8838,7 +8847,7 @@ fn live_spill_capable_for(
     ) == SpillEligibility::Available
 }
 
-/// #1303: the mouse-tier opt-in — config-first (`[tui] mouse_viewport`, default
+/// #1303: the mouse-tier setting — config-first (`[tui] mouse_viewport`, default
 /// false) with a `NEWT_MOUSE` env override (the `NEWT_*` convention, and the
 /// seam the acceptance test uses to force the opt-in on while proving the TTY
 /// gate still refuses). Mirrors [`spill_lines`]; the config field is always

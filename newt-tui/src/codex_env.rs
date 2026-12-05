@@ -106,6 +106,12 @@ pub(crate) fn codex_env_allowed(detected: &str) -> bool {
     }) == CodexEnvDecision::UseIt
 }
 
+/// The name the Codex-environment backend goes by.
+pub(crate) const NAME: &str = "openai-env";
+/// The variable its key is read from: what a session reads and what a
+/// member is told to read, never the key itself.
+pub(crate) const KEY_ENV: &str = "OPENAI_API_KEY";
+
 /// Codex-parity environment resolution, pure for the mocked test tier: given
 /// the raw `OPENAI_BASE_URL` / `OPENAI_API_KEY` / `OPENAI_MODEL` values,
 /// synthesize an OpenAI-kind [`BackendChoice`] or decline.
@@ -142,7 +148,7 @@ pub(crate) fn codex_env_backend(
         // The env-supplied model is an operator REQUEST (an explicitly
         // selected identity), and the initial route until adoption decides.
         requested_model: requested.clone(),
-        ..BackendChoice::synthesized("openai-env", url, newt_core::BackendKind::Openai, requested)
+        ..BackendChoice::synthesized(NAME, url, newt_core::BackendKind::Openai, requested)
     })
 }
 

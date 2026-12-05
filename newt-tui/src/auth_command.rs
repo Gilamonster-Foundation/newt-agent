@@ -239,6 +239,28 @@ pub fn run_auth(server_name: Option<&str>, all: bool) -> anyhow::Result<()> {
     }
 }
 
+/// An admitted HTTP server entry with no credential, for tests of the login paths.
+#[cfg(test)]
+pub(crate) fn test_http_entry(name: &str) -> newt_core::mcp::McpServerEntry {
+    newt_core::mcp::McpServerEntry {
+        enabled: true,
+        name: name.into(),
+        transport: newt_core::mcp::TransportKind::Http,
+        command: None,
+        args: Vec::new(),
+        env: std::collections::BTreeMap::new(),
+        url: Some(format!("https://{name}.example.test/mcp")),
+        headers: std::collections::BTreeMap::new(),
+        login_argv: Vec::new(),
+        request_timeout_secs: None,
+        oauth_client_id: None,
+        oauth_scopes: None,
+        oauth_callback_port: None,
+        trust: newt_core::mcp::McpTrust::Trusted,
+        origin: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -291,25 +313,7 @@ mod tests {
         assert!(!policy.permits_host("other.example.test"));
     }
 
-    fn http(name: &str) -> newt_core::mcp::McpServerEntry {
-        newt_core::mcp::McpServerEntry {
-            enabled: true,
-            name: name.into(),
-            transport: newt_core::mcp::TransportKind::Http,
-            command: None,
-            args: Vec::new(),
-            env: std::collections::BTreeMap::new(),
-            url: Some(format!("https://{name}.example.test/mcp")),
-            headers: std::collections::BTreeMap::new(),
-            login_argv: Vec::new(),
-            request_timeout_secs: None,
-            oauth_client_id: None,
-            oauth_scopes: None,
-            oauth_callback_port: None,
-            trust: newt_core::mcp::McpTrust::Trusted,
-            origin: None,
-        }
-    }
+    use super::test_http_entry as http;
 
     /// #3028: only admitted HTTP servers with no configured header/env
     /// credential and no valid saved login are signed in, in discovery order.

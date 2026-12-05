@@ -121,7 +121,9 @@ use diagnostics::{
 use diagnostics::present_synthetic_tool_result;
 mod driver;
 mod file_change_display;
+mod plan_display;
 pub use file_change_display::{file_change_style, write_file_change_row, FileChangePresentation};
+pub use plan_display::{plan_checklist, write_plan_checklist};
 #[cfg(feature = "markdown-syntect")]
 mod syntax_foreground;
 // Step 25.1 (#568): Markdown → ANSI rendering of assistant output. Behind the

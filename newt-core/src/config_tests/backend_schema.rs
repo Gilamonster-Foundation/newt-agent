@@ -174,6 +174,27 @@ fn backend_model_is_optional_and_read_via_effective_model() {
     assert_eq!(empty.effective_model(), None);
 }
 
+/// #3370: the one rule for "an HTTP driver can talk to this backend". Chat,
+/// `newt headless` (so every shepherd member) and the seat picker all ask it.
+#[test]
+fn a_member_runs_only_an_http_backend() {
+    let at = |endpoint: &str, kind| BackendConfig {
+        endpoint: endpoint.to_string(),
+        kind,
+        ..BackendConfig::default()
+    };
+    for kind in [
+        None,
+        Some(BackendKind::Ollama),
+        Some(BackendKind::Openai),
+        Some(BackendKind::Anthropic),
+    ] {
+        assert!(at("http://h:1", kind).is_http(), "{kind:?}");
+        assert!(!at("", kind).is_http(), "{kind:?} with no endpoint");
+    }
+    assert!(!at("http://h:1", Some(BackendKind::Embedded)).is_http());
+}
+
 /// Serde compatibility: a `Config` never serializes receipt state, and
 /// an OLD drop-in body carrying `record = "operator_v1"` (plus keys newt
 /// does not model) still loads as a `BackendConfig`.

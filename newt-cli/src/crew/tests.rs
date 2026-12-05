@@ -150,7 +150,7 @@ fn worktree_read_is_confined_to_the_worktree() {
 fn parse_authored_plan_maps_json_to_a_default_deny_plan() {
     // Tolerates fences/prose; maps deps/verify; authority is NOT model-granted.
     let raw = "Sure! ```json\n{\"goal\":\"g\",\"subtasks\":[\
-        {\"id\":\"a\",\"instruction\":\"do a\",\"verify\":\"just check\"},\
+        {\"id\":\"a\",\"instruction\":\"do a\",\"verify\":\"just check | head -n 2\"},\
         {\"id\":\"b\",\"instruction\":\"do b\",\"deps\":[\"a\"]}]}\n``` (done)";
     let plan = parse_authored_plan(raw).expect("parsed a plan");
     assert_eq!(plan.goal.as_deref(), Some("g"));

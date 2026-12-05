@@ -176,6 +176,7 @@ are **never merged**. The losing copy is **shadowed**, not silently dropped:
 |--------------------------------------|--------------------------------------------------------|
 | `newt skills list`                   | list skills across the search path (+ shadow warnings) |
 | `newt skills install <path> [--into <dir>]` | bring a local skill folder onto the path (default: first dir) |
+| `newt skills install -r <dir> [--into <dir>]` | install every skill folder found under `<dir>`, at any depth |
 | `newt skills share <name> --to <dir> [--from <dir>]` | copy a skill into another dir |
 
 `list` and discovery solve the **read** side — once a directory is on the path,
