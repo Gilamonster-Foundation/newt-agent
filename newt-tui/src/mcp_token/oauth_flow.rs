@@ -490,8 +490,9 @@ fn clip(text: &str) -> String {
 /// server, so `advertised` is echoed as something to paste only when it is an
 /// identifier newt could approve (an https URL in visible ASCII, bounded, with
 /// no character that would break the pasted TOML line); any other server text
-/// is printed escaped and clipped, with no remedy. The caution that the server
-/// supplied the value comes before every remedy, since each one trusts it.
+/// is printed escaped and clipped, with nothing to paste: the only remedy is the
+/// gateway owner's. The caution that the server supplied the value comes before
+/// every remedy that trusts it.
 fn resource_mismatch_error(
     expected: &str,
     approved: bool,
@@ -507,9 +508,16 @@ fn resource_mismatch_error(
         "protected resource metadata resource mismatch: expected `{expected}`{approval}, got"
     );
     if !newt_core::mcp::valid_oauth_resource(advertised) {
+        // With an approval in force the gateway should advertise what was
+        // approved; without one, the URL clients use.
+        let ask = if approved {
+            "the identifier you approved"
+        } else {
+            "the URL clients use"
+        };
         return anyhow::anyhow!(
             "{head} {:?}, which is not an https URL newt can approve; ask the gateway \
-             owner to advertise the URL clients use",
+             owner to advertise {ask}",
             clip(advertised)
         );
     }
@@ -874,7 +882,8 @@ async fn discover_oauth_meta_within_budget(
 }
 
 /// Unpinned discovery for a saved client; the flow itself goes through
-/// `select_oauth_client`, which supplies any pinned scopes.
+/// `select_oauth_client`, which supplies the operator's pinned scopes and
+/// approved resource.
 #[cfg(test)]
 async fn discover_oauth_meta_for_client_with_policy(
     server_url: &str,

@@ -303,9 +303,10 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   server for it (RFC 8707), at login and on every refresh. The saved login
   stays bound to the URL newt dials, so editing `url` still withholds it. Only
   newt's own configuration can set it (`mcp.toml`, or the user's `config.toml`):
-  a borrowed Claude or Codex config cannot, a project-level entry is never
-  admitted for login, and a catalog entry that sets it is refused at install.
-  A saved approval keeps applying to refresh until the next login replaces it.
+  a borrowed Claude or Codex config cannot, an entry from a project file (an
+  ambient `./newt.toml` or a project `.newt/config.toml`) is never admitted for
+  login, and a catalog entry that sets it is refused at install. A saved
+  approval keeps applying to refresh until the next login replaces it.
   Unset keeps the strict default (#3489).
 - An acceptance command that gave no exit code (refused before it ran, its
   runner failed, or it was killed) was treated as a failed check, so the coder

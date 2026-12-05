@@ -2596,21 +2596,51 @@ fn resource_mismatch_error_never_echoes_hostile_server_text() {
         "https://evil.example/a<b>c",
         "https://evil.example/a{b|c}d^e",
     ] {
-        let error = resource_mismatch_error(expected, false, hostile, meta_url).to_string();
-        assert!(
-            !error.contains(['\u{1b}', '\u{7}', '\n']),
-            "raw control text in {error:?}"
-        );
-        assert!(!error.contains("oauth_resource ="), "{error}");
-        assert!(
-            error.contains("not an https URL newt can approve"),
-            "{error}"
-        );
+        for approved in [false, true] {
+            let error = resource_mismatch_error(expected, approved, hostile, meta_url).to_string();
+            assert!(
+                !error.contains(['\u{1b}', '\u{7}', '\n']),
+                "approved={approved}: raw control text in {error:?}"
+            );
+            assert!(
+                !error.contains("oauth_resource ="),
+                "approved={approved}: {error}"
+            );
+            assert!(
+                error.contains("not an https URL newt can approve"),
+                "approved={approved}: {error}"
+            );
+            // Nothing here can be pasted, so the gateway owner is the only
+            // remedy. With an approval in force the ask is for the identifier
+            // already approved, not for "the URL clients use".
+            let (ask, not_ask) = if approved {
+                (
+                    "advertise the identifier you approved",
+                    "the URL clients use",
+                )
+            } else {
+                (
+                    "advertise the URL clients use",
+                    "the identifier you approved",
+                )
+            };
+            assert!(error.contains(ask), "approved={approved}: {error}");
+            assert!(!error.contains(not_ask), "approved={approved}: {error}");
+        }
     }
     let huge = format!("https://evil.example/{}", "a".repeat(5000));
-    let error = resource_mismatch_error(expected, false, &huge, meta_url).to_string();
-    assert!(error.len() < 600, "{} bytes", error.len());
-    assert!(!error.contains("oauth_resource ="), "{error}");
+    for approved in [false, true] {
+        let error = resource_mismatch_error(expected, approved, &huge, meta_url).to_string();
+        assert!(
+            error.len() < 600,
+            "approved={approved}: {} bytes",
+            error.len()
+        );
+        assert!(
+            !error.contains("oauth_resource ="),
+            "approved={approved}: {error}"
+        );
+    }
 }
 
 #[test]

@@ -39,13 +39,16 @@ fn installable_server_refuses_a_catalog_oauth_resource_3489() {
     assert!(message.contains("oauth_resource"), "{message}");
     // The remedy is something the operator can do: a refused entry cannot be
     // installed "without" the setting, so it names the files that approve it.
-    // `newt mcp add` is not one of them, since it writes a project `newt.toml`
-    // first, and the refusal says that file never approves.
+    // `newt mcp add` is not one of them, since by default it writes the ambient
+    // project `newt.toml` first, and the refusal says such a file does not
+    // approve.
     assert!(message.contains("mcp.toml or config.toml"), "{message}");
     assert!(
-        message.contains("newt.toml in the working directory is a project file"),
+        message
+            .contains("newt.toml that newt picks up from the working directory is a project file"),
         "{message}"
     );
+    assert!(message.contains("does not approve it"), "{message}");
     assert!(!message.contains("newt mcp add"), "{message}");
     assert!(!message.contains("install it without"), "{message}");
     assert!(!message.contains("resource.example"), "{message}");

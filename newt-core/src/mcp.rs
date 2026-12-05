@@ -447,8 +447,9 @@ pub struct McpServerEntry {
     /// bound to `url`, like any other. Unset keeps the strict default: the
     /// advertised resource must equal `url`. Only newt's own configuration can
     /// set it: an entry in `mcp.toml`, or in the user's own `config.toml`. A
-    /// borrowed Claude or Codex config cannot, and a project-level entry is
-    /// never admitted for login at all.
+    /// borrowed Claude or Codex config cannot, and an entry from a project file
+    /// (an ambient `./newt.toml` or a project `.newt/config.toml`) is never
+    /// admitted for login at all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth_resource: Option<String>,
 
@@ -745,7 +746,8 @@ const NOT_URI_CHARACTERS: &[u8] = b"\"<>\\^`{|}";
 /// visible ASCII without a character RFC 3986 allows nowhere in a URI (a quote,
 /// a backslash, a backtick, `<`, `>`, `^`, `{`, `|` or `}`), and bounded.
 /// `newt auth` compares it with the server's metadata exactly, so nothing is
-/// normalized here.
+/// normalized here, including the scheme: it must be written `https://` in
+/// lower case.
 #[must_use]
 pub fn valid_oauth_resource(resource: &str) -> bool {
     resource.len() <= 2048
