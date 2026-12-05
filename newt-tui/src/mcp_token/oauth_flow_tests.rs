@@ -3374,3 +3374,30 @@ oauth_callback_path = "/callback"
     validate_configured_oauth(&dynamic_half).unwrap();
     assert!(validate_configured_oauth(&configured).is_err());
 }
+
+/// The authorization server's unrecognised metadata keys are saved with the
+/// login, so one named like a field the saved login owns would come back as
+/// that field. An AS advertising `approved_resource` would then pick the
+/// resource newt asks for on refresh, with no operator approval (#3494
+/// review). Duplicating a field the login does set would make the file
+/// unloadable.
+#[tokio::test]
+async fn authorization_server_metadata_cannot_set_saved_login_fields() {
+    let topology = gateway_topology().await;
+    let mut discovered = discover_gateway(&topology, Some(&topology.advertised))
+        .await
+        .unwrap();
+    // No approval saved: what a refresh asks for must be the dialled URL.
+    discovered.approved_resource = None;
+    for key in ["approved_resource", "resource", "issuer", "token_endpoint"] {
+        discovered
+            .extra
+            .insert(key.into(), serde_json::json!("https://other.example/"));
+    }
+    let text = serde_json::to_string(&discovered.saved_meta()).unwrap();
+    let reloaded: MetaFile = serde_json::from_str(&text).unwrap();
+    assert_eq!(reloaded.approved_resource, None);
+    assert_eq!(reloaded.requested_resource(), discovered.resource);
+    assert_eq!(reloaded.issuer, discovered.issuer);
+    assert_eq!(reloaded.token_endpoint, discovered.token_endpoint);
+}
