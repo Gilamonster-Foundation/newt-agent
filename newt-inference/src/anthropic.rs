@@ -14,7 +14,6 @@
 
 use async_trait::async_trait;
 use newt_core::agentic::anthropic_wire;
-use newt_core::backend_probe::ANTHROPIC_VERSION;
 use newt_router::Tier;
 
 use crate::backend::{ChatReply, ChatRequest, InferenceBackend};
@@ -117,15 +116,8 @@ impl AnthropicBackend {
         );
 
         let url = anthropic_wire::messages_url(&self.endpoint);
-        let mut rb = self
-            .client
-            .post(&url)
-            .header("anthropic-version", ANTHROPIC_VERSION)
-            .json(&body);
-        if let Some(key) = &self.api_key {
-            rb = rb.header("x-api-key", key);
-        }
-        let resp = rb
+        let resp = anthropic_wire::headers(self.client.post(&url), self.api_key.as_deref())
+            .json(&body)
             .send()
             .await
             .map_err(|e| anyhow::anyhow!("Anthropic request failed: {e}"))?;
@@ -187,6 +179,7 @@ impl InferenceBackend for AnthropicBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use newt_core::backend_probe::ANTHROPIC_VERSION;
     use wiremock::matchers::{body_partial_json, header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
