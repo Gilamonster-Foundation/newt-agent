@@ -102,7 +102,17 @@ fn legacy_overrides_inherit_seat_defaults_and_empty_tables_keep_the_floor() {
 
 #[tokio::test]
 async fn a_reviewer_with_optional_verdict_still_reviews_and_can_block() {
-    for (review, complete) in [(wrote("Looks good."), true), (gave("blocked", ""), false)] {
+    // Regression (B2): with the gate optional, a reviewer that made no call
+    // has still not approved, and a legacy `VERDICT: blocked` stops the step.
+    for (review, complete) in [
+        (gave("complete", "done"), true),
+        (wrote("Looks good."), false),
+        (
+            wrote("The helper is copied, not moved.\nVERDICT: blocked"),
+            false,
+        ),
+        (gave("blocked", ""), false),
+    ] {
         let roster = roster();
         let mut host = FakeHost::new(&roster);
         host.reviewer = vec![review];

@@ -713,22 +713,14 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
             .with_context(|| format!("parsing --member-caveats {}", path.display()))?;
         dc.caveats = member_caveats(&dc.caveats, &handed, &resolve_headless_grant);
     }
+    let mut verdict_calls = None;
     if args.member {
-        // #3384: a member is shown what its role lists, and no write tool
-        // when its authority denies every write.
-        dc.exposure = dc
-            .exposure
-            .clone()
-            .for_member(args.member_tools.as_deref(), &dc.caveats);
-    }
-    // A reviewer gives its verdict only through `submit_verdict`, so no tool
-    // list may hide it.
-    let verdict_calls = (args.member && args.member_verdict)
-        .then(newt_core::agentic::shepherd::verdict_call::Calls::default);
-    if verdict_calls.is_some() {
-        if let Some(list) = &mut dc.exposure.allow_list {
-            list.push(newt_core::agentic::shepherd::verdict_call::TOOL.to_string());
-        }
+        (dc.exposure, verdict_calls) = member_exposure(
+            dc.exposure.clone(),
+            args.member_tools.as_deref(),
+            &dc.caveats,
+            args.member_verdict,
+        );
     }
     dc.member_verdict = verdict_calls.clone();
     if let Some(path) = &args.member_build_grant {
@@ -1999,8 +1991,58 @@ fn commits_since(
         .map(|commits| commits.into_iter().map(|c| c.id).collect())
 }
 
+/// #3384: a member is shown what its role lists, and no write tool when its
+/// authority denies every write. A reviewer gives its verdict only through
+/// `submit_verdict`, so its role's list does not hide it; the operator's own
+/// list does: a reviewer it leaves without the tool can approve nothing.
+fn member_exposure(
+    exposure: newt_core::ExposureSettings,
+    tools: Option<&[String]>,
+    caveats: &Caveats,
+    reviewer: bool,
+) -> (
+    newt_core::ExposureSettings,
+    Option<newt_core::agentic::shepherd::verdict_call::Calls>,
+) {
+    use newt_core::agentic::shepherd::verdict_call::{Calls, TOOL};
+    let operator_allows = exposure
+        .allow_list
+        .as_ref()
+        .is_none_or(|list| list.iter().any(|name| name == TOOL));
+    let mut exposure = exposure.for_member(tools, caveats);
+    let calls = (reviewer && operator_allows).then(Calls::default);
+    if calls.is_some() {
+        if let Some(list) = &mut exposure.allow_list {
+            list.push(TOOL.to_string());
+        }
+    }
+    (exposure, calls)
+}
+
 #[cfg(test)]
 mod tests {
+    /// Regression (S5): the operator's tool list wins over a reviewer's need
+    /// for `submit_verdict`; a role's list does not hide it.
+    #[test]
+    fn a_reviewer_gets_submit_verdict_only_if_the_operator_allows_it() {
+        use newt_core::agentic::shepherd::verdict_call::TOOL;
+        use newt_core::ExposureSettings;
+        let with = |operator: Option<Vec<&str>>| {
+            let exposure = ExposureSettings {
+                allow_list: operator.map(|l| l.into_iter().map(String::from).collect()),
+                ..ExposureSettings::default()
+            };
+            let role = ["read_file".to_string()];
+            let (exposure, calls) =
+                super::member_exposure(exposure, Some(&role), &Caveats::top(), true);
+            let shown = exposure.allow_list.unwrap().iter().any(|n| n == TOOL);
+            (shown, calls.is_some())
+        };
+        assert_eq!(with(None), (true, true));
+        assert_eq!(with(Some(vec!["read_file", TOOL])), (true, true));
+        assert_eq!(with(Some(vec!["read_file"])), (false, false));
+    }
+
     use super::*;
     use newt_core::config::BackendConfig;
     #[cfg(unix)]

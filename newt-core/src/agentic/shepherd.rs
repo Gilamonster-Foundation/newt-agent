@@ -759,7 +759,8 @@ impl MemberEnd {
     pub fn verdict(&self) -> Verdict {
         #[derive(Deserialize)]
         struct Call {
-            verdict: VerdictKind,
+            // A string, strictly: serde would read `{"complete":null}` as a kind.
+            verdict: String,
             reason: String,
         }
         let missing = |why: String| {
@@ -774,6 +775,12 @@ impl MemberEnd {
                 format!("the reviewer did not finish: {error}"),
             );
         }
+        if self.end != Some(TurnEndReason::Completed) {
+            return missing(format!(
+                "the reviewer did not finish: its turn ended {:?}",
+                self.end
+            ));
+        }
         let [call] = &self.verdict_calls[..] else {
             return missing(format!(
                 "the reviewer made {} `{}` calls, not one",
@@ -781,8 +788,23 @@ impl MemberEnd {
                 verdict_call::TOOL
             ));
         };
-        match Call::deserialize(call) {
-            Ok(call) => Verdict::new(call.verdict, call.reason),
+        let kind = |word: &str| {
+            [
+                VerdictKind::Complete,
+                VerdictKind::Continue,
+                VerdictKind::Blocked,
+            ]
+            .into_iter()
+            .find(|kind| kind.as_str() == word)
+        };
+        match Call::deserialize(call)
+            .map_err(|e| e.to_string())
+            .and_then(|call| {
+                kind(&call.verdict)
+                    .map(|kind| (kind, call.reason))
+                    .ok_or_else(|| format!("unknown verdict `{}`", call.verdict))
+            }) {
+            Ok((kind, reason)) => Verdict::new(kind, reason),
             Err(error) => missing(format!(
                 "the reviewer's `{}` call was malformed: {error}",
                 verdict_call::TOOL
@@ -2397,14 +2419,10 @@ impl ShepherdRunner {
                 }
                 return (change, reviewer.verdict());
             }
+            // An optional gate is not asked again, but no call is never
+            // approval: the reviewer's words go to the planner, blocked.
             if !investigation && !self.roles.reviewer.runs_gate(PostGate::Verdict) {
-                return (
-                    change,
-                    Verdict::new(
-                        VerdictKind::Complete,
-                        "review finished; the role requires no verdict",
-                    ),
-                );
+                return (change, reviewer.verdict());
             }
             asked_again = true;
             brief.push_str(

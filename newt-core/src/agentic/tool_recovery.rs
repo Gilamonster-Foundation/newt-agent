@@ -326,6 +326,12 @@ pub fn recover_tool_calls(content: &str) -> Recovery {
         shaped |= recover_json(content, &mut calls);
         dialect = (!calls.is_empty()).then_some(ToolCallDialect::BareJson);
     }
+    // A verdict is never read from prose: a reviewer quoting an example call
+    // while it objects has made no call.
+    calls.retain(|call| call["function"]["name"] != super::shepherd::verdict_call::TOOL);
+    if calls.is_empty() {
+        dialect = None;
+    }
     Recovery {
         calls,
         tool_shaped: shaped,

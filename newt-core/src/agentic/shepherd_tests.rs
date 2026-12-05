@@ -1941,6 +1941,7 @@ fn the_setting_decides_what_approval_does() {
 
 fn reviewed(reply: &str, calls: Vec<Value>) -> MemberEnd {
     MemberEnd {
+        end: Some(TurnEndReason::Completed),
         reply: reply.to_string(),
         verdict_calls: calls,
         ..MemberEnd::default()
@@ -1996,6 +1997,33 @@ fn a_verdict_call_decides_whatever_the_reply_says() {
         ..reviewed("", vec![call("complete")])
     };
     assert_eq!(unfinished.verdict().kind, VerdictKind::Blocked);
+}
+
+/// Regression (B4): the verdict is read strictly from a string. Serde's
+/// externally tagged form `{"complete":null}` is not `complete`.
+#[test]
+fn a_verdict_that_is_not_a_string_never_approves() {
+    let call = serde_json::json!({ "verdict": { "complete": null }, "reason": "x" });
+    let verdict = reviewed("Looks right.", vec![call]).verdict();
+    assert_eq!(verdict.kind, VerdictKind::Blocked, "{verdict:?}");
+}
+
+/// Regression (S7): an end record that did not finish approves nothing,
+/// though it reports no error and holds one `complete` call.
+#[test]
+fn an_unfinished_end_never_approves() {
+    let call = serde_json::json!({ "verdict": "complete", "reason": "done" });
+    for end in [
+        None,
+        Some(TurnEndReason::Cancelled),
+        Some(TurnEndReason::RoundCap),
+    ] {
+        let review = MemberEnd {
+            end,
+            ..reviewed("", vec![call.clone()])
+        };
+        assert_eq!(review.verdict().kind, VerdictKind::Blocked, "{end:?}");
+    }
 }
 
 #[test]

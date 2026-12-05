@@ -960,8 +960,16 @@ macro_rules! no_progress_gate {
     };
     (@stop $reason:expr, $notice:expr, $end_reason:expr, $solve_obs:expr, $usage:expr, $halluc:expr,
         $smart:expr, ($workspace:expr, $read:expr, $evidence:expr, $disclosure:expr, $claims:expr, $verification:expr), |$h:ident| $record:expr
+    ) => {
+        no_progress_gate!(@stop_reply $reason, FinalReply::harness($notice),
+            $end_reason, $solve_obs, $usage, $halluc, $smart,
+            ($workspace, $read, $evidence, $disclosure, $claims, $verification), |$h| $record)
+    };
+    // As `@stop`, ending with `$reply` (a [`FinalReply`]) instead of a bare notice.
+    (@stop_reply $reason:expr, $reply:expr, $end_reason:expr, $solve_obs:expr, $usage:expr, $halluc:expr,
+        $smart:expr, ($workspace:expr, $read:expr, $evidence:expr, $disclosure:expr, $claims:expr, $verification:expr), |$h:ident| $record:expr
     ) => {{
-        let notice = finalize_final_text(FinalReply::harness($notice), $workspace, $read, $evidence, $disclosure, $claims, $verification);
+        let notice = finalize_final_text($reply, $workspace, $read, $evidence, $disclosure, $claims, $verification);
         if let Some($h) = $smart {
             $record;
             $h.outcome($reason, &notice)?;
@@ -3131,6 +3139,8 @@ pub async fn chat_complete_with_prompt_and_artifacts(
                 }
             })
             .collect();
+        // Every verdict call counts, whatever validation decides.
+        shepherd::verdict_call::observe(&extracted);
         let validated = match tools::validate_tool_call_batch(&extracted, false) {
             Ok(v) => Some(v),
             // This wire carries no ids (`require_call_id = false`), so the batch
@@ -3519,10 +3529,10 @@ pub async fn chat_complete_with_prompt_and_artifacts(
             }
         }
         // A reviewer's `submit_verdict` ends its turn once the round's calls ran.
-        if let Some(notice) = shepherd::verdict_call::ends_turn() {
+        if let Some(reply) = shepherd::verdict_call::ends_turn(&probe_content) {
             dismiss_completed_spill(&completed_spill_renderer);
-            no_progress_gate!(@stop
-                crate::TurnEndReason::Completed, notice,
+            no_progress_gate!(@stop_reply
+                crate::TurnEndReason::Completed, reply,
                 end_reason, solve_obs, accumulated_usage, hallucination_count, smart_harness,
                 (workspace, &caveats.fs_read, &capability_evidence, disclosure, &turn_claims, &verification),
                 |harness| harness.record_messages(&messages)?
@@ -8083,6 +8093,8 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                 }
             })
             .collect();
+        // Every verdict call counts, whatever validation decides.
+        shepherd::verdict_call::observe(&extracted);
         let validated = match tools::validate_tool_call_batch(&extracted, true) {
             Ok(v) => {
                 uncorrelatable_batches = 0;
@@ -8518,10 +8530,10 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
             }
         }
         // A reviewer's `submit_verdict` ends its turn once the round's calls ran.
-        if let Some(notice) = shepherd::verdict_call::ends_turn() {
+        if let Some(reply) = shepherd::verdict_call::ends_turn(&oa_content) {
             dismiss_completed_spill(&completed_spill_renderer);
-            no_progress_gate!(@stop
-                crate::TurnEndReason::Completed, notice,
+            no_progress_gate!(@stop_reply
+                crate::TurnEndReason::Completed, reply,
                 end_reason, solve_obs, accumulated_usage, hallucination_count, smart_harness,
                 (workspace, &caveats.fs_read, &capability_evidence, disclosure, &turn_claims, &verification),
                 |harness| harness.record_messages(&messages)?
@@ -10985,6 +10997,8 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                 }
             })
             .collect();
+        // Every verdict call counts, whatever validation decides.
+        shepherd::verdict_call::observe(&extracted);
         let validated = match tools::validate_tool_call_batch(&extracted, true) {
             Ok(v) => {
                 uncorrelatable_batches = 0;
@@ -11410,10 +11424,10 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
             }
         }
         // A reviewer's `submit_verdict` ends its turn once the round's calls ran.
-        if let Some(notice) = shepherd::verdict_call::ends_turn() {
+        if let Some(reply) = shepherd::verdict_call::ends_turn(&oa_content) {
             dismiss_completed_spill(&completed_spill_renderer);
-            no_progress_gate!(@stop
-                crate::TurnEndReason::Completed, notice,
+            no_progress_gate!(@stop_reply
+                crate::TurnEndReason::Completed, reply,
                 end_reason, solve_obs, accumulated_usage, hallucination_count, smart_harness,
                 (workspace, &caveats.fs_read, &capability_evidence, disclosure, &turn_claims, &verification),
                 |harness| harness.record_messages(&messages)?
@@ -13051,6 +13065,8 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
                 )
             })
             .collect();
+        // Every verdict call counts, whatever validation decides.
+        shepherd::verdict_call::observe(&extracted);
         let validated = match tools::validate_tool_call_batch(&extracted, true) {
             Ok(v) => {
                 uncorrelatable_batches = 0;
@@ -13478,10 +13494,10 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
             }
         }
         // A reviewer's `submit_verdict` ends its turn once the round's calls ran.
-        if let Some(notice) = shepherd::verdict_call::ends_turn() {
+        if let Some(reply) = shepherd::verdict_call::ends_turn(&text) {
             dismiss_completed_spill(&completed_spill_renderer);
-            no_progress_gate!(@stop
-                crate::TurnEndReason::Completed, notice,
+            no_progress_gate!(@stop_reply
+                crate::TurnEndReason::Completed, reply,
                 end_reason, solve_obs, accumulated_usage, hallucination_count, smart_harness,
                 (workspace, &caveats.fs_read, &capability_evidence, disclosure, &turn_claims, &verification),
                 |harness| harness.record_responses_messages(instructions.as_deref(), &input)?
