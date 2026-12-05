@@ -38,15 +38,17 @@ fn installable_server_refuses_a_catalog_oauth_approval() {
         .unwrap()
         .remove(0)
     };
-    for (key, setting, other) in [
+    for (key, setting, value, other) in [
         (
             "oauth_resource",
             "oauth_resource = \"https://resource.example.test/mcp\"",
+            "resource.example",
             "oauth_callback_path",
         ),
         (
             "oauth_callback_path",
             "oauth_callback_path = \"/callback\"",
+            "/callback",
             "oauth_resource",
         ),
     ] {
@@ -57,7 +59,7 @@ fn installable_server_refuses_a_catalog_oauth_approval() {
         assert!(message.contains("mcp-catalog.toml"), "{message}");
         assert!(message.contains(&format!("`{key}`")), "{message}");
         assert!(!message.contains(other), "{message}");
-        assert!(!message.contains("resource.example"), "{message}");
+        assert!(!message.contains(value), "{message}");
         // The remedy is something the operator can do: a refused entry cannot
         // be installed "without" the setting, so it names the files that
         // approve it. `newt mcp add` is not one of them, since by default it
