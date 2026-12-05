@@ -308,7 +308,7 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   adding it registers a client for that path, and removing it registers a new
   one again unless the server advertises `iss` support, in which case the
   saved client keeps serving. The login says which setting to try, and says so
-  when one is in force. Unset keeps the per-issuer default (#TBD).
+  when one is in force. Unset keeps the per-issuer default (#3491).
 - `newt auth` could never sign in to an MCP server behind a gateway whose
   protected-resource metadata advertises a `resource` other than the URL
   newt dials, and every such server then started as `HTTP 401`. The check that
