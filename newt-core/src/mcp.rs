@@ -462,12 +462,13 @@ pub struct McpServerEntry {
     /// Fixed path of the loopback callback newt registers for this server, for
     /// an authorization server that checks `redirect_uri` against fixed paths
     /// at its authorize endpoint (`/callback`). Unset, newt registers a path of
-    /// its own per issuer, which is what separates one server's response from
-    /// another's when the server does not return `iss` (RFC 9700 §4.4); setting
-    /// this gives that separation up for this server. Dynamic registration
-    /// only. Only newt's own configuration can set it, as for `oauth_resource`:
-    /// a borrowed Claude or Codex config cannot, and a project-level entry is
-    /// never admitted for login at all.
+    /// its own per issuer. That path is what tells one server's response from
+    /// another's (RFC 9700 §4.4) when the server does not advertise `iss`
+    /// support (RFC 9207), and setting this gives that separation up for such a
+    /// server. Dynamic registration only: a static `oauth_client_id` uses its
+    /// callback port and `/callback`. Only newt's own configuration can set it,
+    /// as for `oauth_resource`: a borrowed Claude or Codex config cannot, and a
+    /// project-level entry is never admitted for login at all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth_callback_path: Option<String>,
 

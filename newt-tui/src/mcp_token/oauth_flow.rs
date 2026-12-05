@@ -1604,13 +1604,15 @@ fn validate_configured_oauth(configured: &ConfiguredOAuth) -> anyhow::Result<()>
         if !newt_core::mcp::valid_oauth_callback_path(path) {
             anyhow::bail!(
                 "configured OAuth callback path (`oauth_callback_path`) must be an absolute path \
-                 of non-empty segments of letters, digits and `-._~`, none of them `.` or `..`, \
-                 at most 128 bytes (for example `/callback`)"
+                 of non-empty segments of ASCII letters, digits and `-._~`, none of them `.` or \
+                 `..`, at most 128 bytes (for example `/callback`)"
             );
         }
         if configured.client_id.is_some() {
             anyhow::bail!(
-                "configured OAuth callback path applies only to dynamic registration; a static client ID uses its callback port and `/callback`"
+                "configured OAuth callback path (`oauth_callback_path`) applies only to dynamic \
+                 registration, and a static client ID (`oauth_client_id`) uses its callback port \
+                 and `/callback`; remove one of the two"
             );
         }
     }
@@ -1635,10 +1637,13 @@ fn client_has_redirect_path(client: &ClientFile, expected_path: &str) -> bool {
 /// this CLI can serve (on the pinned path when one is pinned), and that callback
 /// keeps one server's response from being taken for another's (RFC 9700 §4.4).
 /// A pin accepts losing the per-issuer path for this server. Otherwise the
-/// client needs the per-issuer path unless the server returns `iss` (RFC 9207).
-/// A portable client's redirects come from its metadata document and are shared
-/// by every issuer, so it always needs `iss`. One predicate for discovery and
-/// registration, so the two cannot disagree about a saved client.
+/// client needs the per-issuer path unless the server advertises `iss` support
+/// (RFC 9207). A portable client's redirects come from its metadata document
+/// and are shared by every issuer, so it always needs `iss`. Discovery and
+/// registration share this one predicate, so the two cannot disagree about
+/// whether a saved client's redirect suits this login. The rest of what a saved
+/// client must satisfy (`client_auth_is_usable`, `dcr_registration_is_eligible`)
+/// is checked beside it at both sites.
 fn saved_redirect_is_reusable(
     client: &ClientFile,
     issuer: &str,

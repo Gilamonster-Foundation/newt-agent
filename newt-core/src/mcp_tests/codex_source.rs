@@ -309,6 +309,10 @@ oauth_client_id = "client"
 url = "https://mcp.example.test/oauth-resource"
 oauth_resource = "https://resource.example.test"
 
+[mcp_servers.oauth-callback-path]
+url = "https://mcp.example.test/oauth-callback-path"
+oauth_callback_path = "/callback"
+
 [mcp_servers.wrong-case]
 url = "https://mcp.example.test/case"
 bearerTokenEnvVar = "TOKEN"
@@ -319,8 +323,9 @@ bearerTokenEnvVar = "TOKEN"
         .map(|server| server.name)
         .collect();
     // `oauth_client_id` is now a supported field (static public-client ID),
-    // so the `oauth` entry survives; `oauth-resource` (unknown `oauth_resource`
-    // field) and the misspelled/widening entries are still dropped.
+    // so the `oauth` entry survives; `oauth-resource` and `oauth-callback-path`
+    // (unknown fields: each approval is newt's own configuration to set) and the
+    // misspelled/widening entries are still dropped.
     assert_eq!(names, ["good", "oauth"]);
 }
 /// A Codex config is borrowed, so it cannot carry an OAuth approval (#3489).

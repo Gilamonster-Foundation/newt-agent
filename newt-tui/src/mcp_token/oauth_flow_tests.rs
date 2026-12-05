@@ -3007,7 +3007,7 @@ async fn a_saved_client_is_reused_only_for_the_callback_path_it_was_registered_w
         per_issuer[0].clone(),
         "http://127.0.0.1/callback".to_string(),
     ];
-    // (saved redirects, pin, server returns `iss`, reused)
+    // (saved redirects, pin, server advertises `iss` support, reused)
     let cases = [
         (&fixed, Some("/callback"), false, true),
         // Adding the pin re-registers, with or without `iss`.
@@ -3017,7 +3017,7 @@ async fn a_saved_client_is_reused_only_for_the_callback_path_it_was_registered_w
         (&fixed, Some("/other"), false, false),
         (&unservable_pinned, Some("/callback"), false, false),
         // Removing the pin: a fixed path has no per-issuer separation, so it is
-        // reused only when the server returns `iss`.
+        // reused only when the server advertises `iss` support.
         (&fixed, None, false, false),
         (&fixed, None, true, true),
         (&per_issuer, None, false, true),
@@ -3065,7 +3065,7 @@ async fn a_pinned_callback_path_is_met_by_a_portable_client_only_for_its_own_pat
             ),
         ]),
     };
-    // (pin, server returns `iss`, reused)
+    // (pin, server advertises `iss` support, reused)
     for (pin, iss_supported, reused) in [
         (None, true, true),
         (None, false, false),
@@ -3153,17 +3153,8 @@ async fn a_replacement_client_is_registered_on_the_pinned_path_wherever_one_is_r
 async fn discovery_reads_the_pin_when_it_judges_a_saved_client() {
     let server = MockServer::start().await;
     let issuer = server.uri();
-    // No registration endpoint to replace a client with, and no `iss`.
-    Mock::given(method("GET"))
-        .and(path(RFC8414))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "issuer": issuer,
-            "authorization_endpoint": format!("{issuer}/authorize"),
-            "token_endpoint": format!("{issuer}/token"),
-            "code_challenge_methods_supported": ["S256"]
-        })))
-        .mount(&server)
-        .await;
+    // No registration endpoint to replace a client with, and no `iss` support.
+    serve_issuer_metadata(&server, RFC8414, &format!("{issuer}/token")).await;
     let (_resource_server, resource) = resource_advertising(std::slice::from_ref(&issuer)).await;
     let saved = |redirect: &str| ClientFile {
         client_id: "saved-client".into(),
@@ -3185,6 +3176,7 @@ async fn discovery_reads_the_pin_when_it_judges_a_saved_client() {
         (per_issuer.as_str(), &unpinned, true),
         (fixed, &unpinned, false),
     ] {
+        let label = format!("saved {redirect}, pin {:?}", configured.callback_path);
         let result = select_oauth_client(
             &resource,
             true,
@@ -3195,22 +3187,41 @@ async fn discovery_reads_the_pin_when_it_judges_a_saved_client() {
             &test_oauth_policy(),
         )
         .await;
-        assert_eq!(
-            result.is_ok(),
-            kept,
-            "saved {redirect}, pin {:?}: {:?}",
-            configured.callback_path,
-            result.as_ref().err()
-        );
+        match result {
+            Ok((discovered, client, _)) => {
+                assert!(kept, "{label}: the saved client was kept");
+                assert_eq!(discovered.issuer, issuer, "{label}");
+                assert_eq!(client.client_id, "saved-client", "{label}");
+                assert_eq!(client.redirect_uris, [redirect], "{label}");
+            }
+            Err(error) => {
+                assert!(!kept, "{label}: the saved client was refused: {error:#}");
+                // Refused for the saved client, not for some other reason.
+                let error = format!("{error:#}");
+                for part in [
+                    "no advertised authorization server passed discovery",
+                    "saved client is not reusable",
+                ] {
+                    assert!(error.contains(part), "{label}: {part} missing from {error}");
+                }
+            }
+        }
     }
 }
 
 #[test]
 fn configured_callback_path_must_be_a_plain_path_and_dynamic_only() {
-    for good in ["/callback", "/oauth/callback", "/a-b_c.d~e/9"] {
+    // The bound is 128 bytes, slash included.
+    let longest = format!("/{}", "a".repeat(127));
+    for good in [
+        "/callback",
+        "/oauth/callback",
+        "/a-b_c.d~e/9",
+        longest.as_str(),
+    ] {
         assert!(newt_core::mcp::valid_oauth_callback_path(good), "{good}");
     }
-    let too_long = format!("/{}", "a".repeat(200));
+    let too_long = format!("/{}", "a".repeat(128));
     for bad in [
         "",
         "/",
@@ -3244,6 +3255,7 @@ fn configured_callback_path_must_be_a_plain_path_and_dynamic_only() {
     for part in [
         "absolute path",
         "non-empty segments",
+        "ASCII letters, digits and `-._~`",
         "`.` or `..`",
         "128 bytes",
     ] {
@@ -3257,7 +3269,14 @@ fn configured_callback_path_must_be_a_plain_path_and_dynamic_only() {
     let error = validate_configured_oauth(&with_static_client)
         .unwrap_err()
         .to_string();
-    assert!(error.contains("dynamic"), "{error}");
+    for part in [
+        "`oauth_callback_path`",
+        "dynamic registration",
+        "`oauth_client_id`",
+        "remove one of the two",
+    ] {
+        assert!(error.contains(part), "{part} missing from {error}");
+    }
 }
 
 /// What a login says about the callback path. With none pinned, a rejected
@@ -3333,4 +3352,18 @@ oauth_callback_path = "/callback"
         Some("https://resource.example.test/mcp")
     );
     assert_eq!(configured.callback_path.as_deref(), Some("/callback"));
+    // What an operator writes validates. The static client and the pin are
+    // exactly the pair the validator refuses together, so each half is checked.
+    let static_half = ConfiguredOAuth {
+        callback_path: None,
+        ..configured.clone()
+    };
+    validate_configured_oauth(&static_half).unwrap();
+    let dynamic_half = ConfiguredOAuth {
+        client_id: None,
+        callback_port: None,
+        ..configured.clone()
+    };
+    validate_configured_oauth(&dynamic_half).unwrap();
+    assert!(validate_configured_oauth(&configured).is_err());
 }
