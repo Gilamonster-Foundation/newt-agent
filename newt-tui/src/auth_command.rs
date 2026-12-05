@@ -255,7 +255,9 @@ pub(crate) fn test_http_entry(name: &str) -> newt_core::mcp::McpServerEntry {
         request_timeout_secs: None,
         oauth_client_id: None,
         oauth_scopes: None,
+        oauth_resource: None,
         oauth_callback_port: None,
+        oauth_callback_path: None,
         trust: newt_core::mcp::McpTrust::Trusted,
         origin: None,
     }
@@ -468,5 +470,29 @@ mod tests {
             classify_readiness(&entries[0], &|_| Some("k".into()), &|_| false),
             McpReadiness::Authenticated
         );
+    }
+
+    /// #3489: `oauth_resource` and `oauth_callback_path` are honoured only from
+    /// newt's own configuration. A project entry is `Untrusted`, and `login_one`
+    /// refuses it at `admit`, before the login starts. This test has no async
+    /// runtime, so a call that got past the gate would panic instead of
+    /// returning this error.
+    #[test]
+    fn login_one_refuses_a_project_entry_that_names_an_oauth_approval_3489() {
+        let mut entry = http("project");
+        entry.trust = newt_core::mcp::McpTrust::Untrusted;
+        entry.oauth_resource = Some("https://resource.example.test/mcp".into());
+        entry.oauth_callback_path = Some("/callback".into());
+        let policy =
+            oauth_policy_from_config(&newt_core::Config::default(), std::path::Path::new("."));
+        let error = login_one(&entry, &policy).unwrap_err().to_string();
+        assert!(
+            error.contains("Server `project` is not admitted for authentication"),
+            "{error}"
+        );
+        // Control: the same entry from newt's own configuration passes the
+        // gate, so the refusal above is the trust marker and nothing else.
+        entry.trust = newt_core::mcp::McpTrust::Trusted;
+        assert!(newt_core::mcp::admit(&entry).is_ok());
     }
 }

@@ -27,7 +27,9 @@ fn http_entry(url: String, headers: BTreeMap<String, SecretValue>) -> McpServerE
         request_timeout_secs: None,
         oauth_client_id: None,
         oauth_scopes: None,
+        oauth_resource: None,
         oauth_callback_port: None,
+        oauth_callback_path: None,
         trust: newt_core::mcp::McpTrust::Trusted,
         origin: None,
     }

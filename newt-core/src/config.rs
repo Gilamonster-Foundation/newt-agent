@@ -2568,13 +2568,15 @@ impl Config {
         let fresh = crate::mcp::entry_to_toml_table(entry, None)?;
         let sourced = |key: &str| fresh.contains_key(key) || provided.contains(key);
         // Local settings the source leaves alone would follow a moved
-        // destination: headers, and a static OAuth client with its pinned
-        // scopes and callback port (registered with the old authorization
-        // server), to a new endpoint; env, and argv written for the old
-        // program (a credential flag included), to a different one. The
-        // program is the whole argv, since a launcher such as `npx` picks it
-        // by its args. A refusal says to supply a kept setting in the source
-        // only when every import format has a field for it.
+        // destination: headers, a static OAuth client with its pinned scopes
+        // and callback port (registered with the old authorization server),
+        // an approved OAuth resource or a pinned callback path (each the
+        // operator's decision about the old gateway or server), to a new
+        // endpoint; env, and argv written for the old program (a credential
+        // flag included), to a different one. The program is the whole argv,
+        // since a launcher such as `npx` picks it by its args. A refusal says
+        // to supply a kept setting in the source only when every import format
+        // has a field for it.
         let mut suppliable = true;
         let mut kept = |key: &str, count: usize| {
             if sourced(key) || count == 0 {
@@ -2607,9 +2609,14 @@ impl Config {
                     (
                         kept("oauth_client_id", previous.oauth_client_id.iter().count())
                             + kept("oauth_scopes", previous.oauth_scopes.iter().count())
+                            + kept("oauth_resource", previous.oauth_resource.iter().count())
                             + kept(
                                 "oauth_callback_port",
                                 previous.oauth_callback_port.iter().count(),
+                            )
+                            + kept(
+                                "oauth_callback_path",
+                                previous.oauth_callback_path.iter().count(),
                             ),
                         "OAuth setting(s)",
                     ),
@@ -2631,6 +2638,16 @@ impl Config {
                 "MCP server `{}` would change its {destination} while keeping {} the source does not provide; refusing to send them to the new {destination}. {remedy} from the existing entry, then re-run the import",
                 entry.name,
                 carried.join(" and ")
+            )));
+        }
+        // A pinned callback path is for dynamic registration only, and login
+        // refuses a static client beside one. The pin is never the source's to
+        // change, so a source that supplies a client ID would leave the entry
+        // unable to sign in; say so here rather than at the next `newt auth`.
+        if entry.oauth_client_id.is_some() && previous.oauth_callback_path.is_some() {
+            return Err(NewtError::Config(format!(
+                "MCP server `{}` pins `oauth_callback_path`, which applies only to dynamic registration, and the source supplies a static `oauth_client_id`. Remove `oauth_callback_path` from the existing entry, then re-run the import",
+                entry.name
             )));
         }
         // The source decides what it spelled out, what the entry renders, and

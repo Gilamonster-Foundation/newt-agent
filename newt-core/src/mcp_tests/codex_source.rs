@@ -309,6 +309,10 @@ oauth_client_id = "client"
 url = "https://mcp.example.test/oauth-resource"
 oauth_resource = "https://resource.example.test"
 
+[mcp_servers.oauth-callback-path]
+url = "https://mcp.example.test/oauth-callback-path"
+oauth_callback_path = "/callback"
+
 [mcp_servers.wrong-case]
 url = "https://mcp.example.test/case"
 bearerTokenEnvVar = "TOKEN"
@@ -319,9 +323,36 @@ bearerTokenEnvVar = "TOKEN"
         .map(|server| server.name)
         .collect();
     // `oauth_client_id` is now a supported field (static public-client ID),
-    // so the `oauth` entry survives; `oauth-resource` (unknown `oauth_resource`
-    // field) and the misspelled/widening entries are still dropped.
+    // so the `oauth` entry survives; `oauth-resource` and `oauth-callback-path`
+    // (unknown fields: each approval is newt's own configuration to set) and the
+    // misspelled/widening entries are still dropped.
     assert_eq!(names, ["good", "oauth"]);
+}
+/// A Codex config is borrowed, so it cannot carry an OAuth approval
+/// (`oauth_resource`, #3489) or a callback path pin (`oauth_callback_path`).
+/// The importer knows neither key, so it rejects the whole entry as an unknown
+/// field instead of importing it without the setting.
+#[test]
+fn codex_import_rejects_an_entry_that_carries_an_oauth_approval() {
+    // Control: the entry without an approval imports.
+    let plain = "[mcp_servers.gw]\nurl = \"https://mcp.example.test/gw\"\n";
+    let report = parse_codex_mcp_toml_for_import(plain).unwrap();
+    assert_eq!(report.entries.len(), 1);
+    assert!(report.rejected.is_empty());
+    let rejected_with = |key: &str, value: &str| {
+        let text = format!("{plain}{key} = \"{value}\"\n");
+        let report = parse_codex_mcp_toml_for_import(&text).unwrap();
+        assert!(report.entries.is_empty(), "{key}: imported an entry");
+        assert_eq!(report.rejected.len(), 1, "{key}");
+        assert_eq!(report.rejected[0].name.as_deref(), Some("gw"), "{key}");
+        assert_eq!(
+            report.rejected[0].issue,
+            McpImportIssue::UnknownField,
+            "{key}"
+        );
+    };
+    rejected_with("oauth_resource", "https://resource.example.test");
+    rejected_with("oauth_callback_path", "/callback");
 }
 #[test]
 fn codex_parser_drops_only_the_malformed_entry() {

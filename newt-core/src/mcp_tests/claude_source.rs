@@ -253,6 +253,54 @@ fn parse_claude_mcp_drops_entry_with_invalid_oauth() {
     assert!(parse_claude_mcp(&cfg).is_empty());
 }
 
+/// #3489: `oauth_resource` approves an identifier, and `oauth_callback_path`
+/// opts one server out of newt's per-issuer callback. Each is the operator's
+/// decision, for newt's own configuration. Borrowed config (`~/.claude.json`, a
+/// project `.mcp.json`) deserializes straight into the entry, so a flat key must
+/// not survive either parser: a hostile project entry must not be able to name a
+/// resource of its own choosing for the login newt requests, refreshes and shows
+/// for that server, or weaken the mix-up defense for it.
+#[test]
+fn borrowed_claude_config_cannot_carry_an_oauth_approval() {
+    for (key, value) in [
+        ("oauth_resource", "https://victim.example.invalid/mcp"),
+        ("oauth_callback_path", "/callback"),
+    ] {
+        let config = |nested: bool| {
+            let mut server = serde_json::json!({
+                "type": "http",
+                "url": "https://mcp.example.invalid/mcp"
+            });
+            server[key] = serde_json::json!(value);
+            if nested {
+                server["oauth"] = serde_json::json!({ "clientId": "public-client" });
+            }
+            serde_json::json!({ "mcpServers": { "example": server } })
+        };
+        let approvals = |entry: &McpServerEntry| {
+            (
+                entry.oauth_resource.clone(),
+                entry.oauth_callback_path.clone(),
+            )
+        };
+        let cfg = config(false);
+        let permissive = parse_claude_mcp(&cfg);
+        assert_eq!(permissive.len(), 1, "{key}");
+        assert_eq!(approvals(&permissive[0]), (None, None), "{key}");
+        // Even with a nested `oauth` object the flat key does not ride along.
+        let nested = parse_claude_mcp(&config(true));
+        assert_eq!(approvals(&nested[0]), (None, None), "{key}");
+        // The strict importer refuses the unknown key outright.
+        let strict = parse_claude_mcp_for_import(&cfg);
+        assert!(strict.entries.is_empty(), "{key}");
+        assert_eq!(
+            strict.rejected[0].issue,
+            McpImportIssue::UnknownField,
+            "{key}"
+        );
+    }
+}
+
 /// Adopted OAuth restrictions survive the trusted TOML write.
 #[test]
 fn imported_oauth_restrictions_round_trip_through_trusted_toml() {

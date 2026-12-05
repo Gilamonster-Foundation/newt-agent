@@ -81,6 +81,7 @@ fn auth_status_requires_resource_and_issuer_binding() {
     };
     let meta = MetaFile {
         resource: "https://mcp.example/team-a".into(),
+        approved_resource: None,
         issuer: "https://auth.example".into(),
         authorization_endpoint: Some("https://auth.example/authorize".into()),
         token_endpoint: "https://auth.example/token".into(),
@@ -161,6 +162,62 @@ fn auth_status_requires_resource_and_issuer_binding() {
     );
 }
 
+/// #3489: a login minted for an operator-approved `oauth_resource` is bound to
+/// the URL that was dialled, like any other: valid for it, withheld for any
+/// other URL. The approved identifier is only what is asked of the
+/// authorization server, on refresh as at login, so it is never a key to the
+/// login and editing `url` cannot carry the login to another server.
+#[test]
+fn login_for_an_approved_resource_stays_bound_to_the_dialled_url_3489() {
+    let approved = "https://resource.example.test/x/app/mcp/";
+    let dialled = "https://gateway.example.test/gw/app/mcp/";
+    let mut bundle = credential_test_bundle("approved-login", false);
+    bundle.meta.resource = dialled.into();
+    bundle.meta.approved_resource = Some(approved.into());
+    bundle.token.resource = Some(dialled.into());
+    let state = |resource: &str| {
+        classify_auth_state(
+            resource,
+            Some(&bundle.token),
+            Some(&bundle.meta),
+            Some(&bundle.client),
+            1_000.0,
+        )
+    };
+    assert_eq!(state(dialled), AuthState::Valid);
+    assert_eq!(
+        state("https://elsewhere.example.test/gw/app/mcp/"),
+        AuthState::NeedsMigration
+    );
+    assert_eq!(state(approved), AuthState::NeedsMigration);
+    // What the authorization server is asked for is the approved identifier (the
+    // refresh request itself is checked in
+    // `refresh_asks_for_the_approved_resource_and_keeps_the_login_bound_3489`)...
+    assert_eq!(bundle.meta.requested_resource(), approved);
+    // ...and without an approval it is the bound resource, as before.
+    bundle.meta.approved_resource = None;
+    assert_eq!(bundle.meta.requested_resource(), dialled);
+}
+
+/// The approved identifier is additive in the saved metadata: a file written
+/// before it (or by another client) still loads, and a login minted without
+/// one writes nothing new.
+#[test]
+fn approved_resource_in_saved_meta_is_optional_and_omitted_when_unset_3489() {
+    let legacy = r#"{"resource":"https://mcp.example.test/mcp","issuer":"https://auth.example.test","token_endpoint":"https://auth.example.test/token"}"#;
+    let mut meta: MetaFile = serde_json::from_str(legacy).unwrap();
+    assert_eq!(meta.approved_resource, None);
+    assert!(!serde_json::to_string(&meta)
+        .unwrap()
+        .contains("approved_resource"));
+    meta.approved_resource = Some("https://resource.example.test/mcp".into());
+    let back: MetaFile = serde_json::from_str(&serde_json::to_string(&meta).unwrap()).unwrap();
+    assert_eq!(
+        back.approved_resource.as_deref(),
+        Some("https://resource.example.test/mcp")
+    );
+}
+
 /// #3038 review: the load-time auth pass treats a saved login the connect
 /// path can use without a browser as an auth path. A bound, expired token with
 /// a refresh token classifies `Expired` and is usable (connect refreshes it);
@@ -171,6 +228,7 @@ fn a_refreshable_expired_login_is_an_auth_path_and_a_rejected_one_is_not_3038() 
     let resource = "https://mcp.example/team-a";
     let meta = MetaFile {
         resource: resource.into(),
+        approved_resource: None,
         issuer: "https://auth.example".into(),
         authorization_endpoint: Some("https://auth.example/authorize".into()),
         token_endpoint: "https://auth.example/token".into(),
@@ -391,6 +449,7 @@ fn credential_test_bundle(access_token: &str, legacy_unbound: bool) -> Credentia
         },
         meta: MetaFile {
             resource: resource.into(),
+            approved_resource: None,
             issuer: issuer.into(),
             authorization_endpoint: Some(format!("{issuer}/authorize")),
             token_endpoint: format!("{issuer}/token"),
@@ -976,6 +1035,60 @@ fn refresh_exchange_repeats_the_bound_resource_indicator() {
             ),
         ]
     );
+}
+
+/// #3489: the refresh grant asks the authorization server for the approved
+/// identifier while the login stays bound to the URL that was dialled. This
+/// drives the real refresh against a mock token endpoint and reads what it was
+/// sent, so it fails if the refresh stops using the approval.
+#[tokio::test]
+async fn refresh_asks_for_the_approved_resource_and_keeps_the_login_bound_3489() {
+    let endpoint = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .and(wiremock::matchers::path("/token"))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": "rotated",
+                "token_type": "Bearer",
+                "expires_in": 3600
+            })),
+        )
+        .mount(&endpoint)
+        .await;
+    let approved = "https://resource.example.test/x/app/mcp/";
+    let mut bundle = bundle_with_token_endpoint("current", &format!("{}/token", endpoint.uri()));
+    let dialled = bundle.meta.resource.clone();
+    bundle.meta.approved_resource = Some(approved.into());
+
+    let refreshed = try_refresh("approved", &dialled, &bundle, &test_oauth_policy())
+        .await
+        .unwrap();
+
+    let requests = endpoint.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    // The body is form-encoded, so it reads as a query string. Every pair is
+    // kept, since a map would hide a repeated key and the form must name
+    // exactly one `resource`.
+    let body = String::from_utf8(requests[0].body.clone()).unwrap();
+    let sent: Vec<(String, String)> = reqwest::Url::parse(&format!("http://form.invalid/?{body}"))
+        .unwrap()
+        .query_pairs()
+        .into_owned()
+        .collect();
+    let values = |key: &str| -> Vec<&str> {
+        sent.iter()
+            .filter(|(name, _)| name == key)
+            .map(|(_, value)| value.as_str())
+            .collect()
+    };
+    assert_eq!(values("grant_type"), ["refresh_token"]);
+    assert_eq!(values("resource"), [approved]);
+    // The refreshed login is still bound to the dialled URL and still carries
+    // the approval, so the next refresh asks for the same identifier.
+    assert_eq!(refreshed.token.access_token, "rotated");
+    assert_eq!(refreshed.token.resource.as_deref(), Some(dialled.as_str()));
+    assert_eq!(refreshed.meta.resource, dialled);
+    assert_eq!(refreshed.meta.approved_resource.as_deref(), Some(approved));
 }
 
 // --- #3028 follow-up: durable rejection record + typed refresh outcome -------

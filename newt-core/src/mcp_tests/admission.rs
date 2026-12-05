@@ -13,7 +13,9 @@ fn admit_denies_untrusted_and_disabled_admits_trusted() {
     let untrusted = McpServerEntry {
         oauth_client_id: None,
         oauth_scopes: None,
+        oauth_resource: None,
         oauth_callback_port: None,
+        oauth_callback_path: None,
         trust: McpTrust::Untrusted,
         ..stdio("evil", "/bin/sh")
     };
@@ -26,7 +28,9 @@ fn admit_denies_untrusted_and_disabled_admits_trusted() {
     let untrusted_http = McpServerEntry {
         oauth_client_id: None,
         oauth_scopes: None,
+        oauth_resource: None,
         oauth_callback_port: None,
+        oauth_callback_path: None,
         trust: McpTrust::Untrusted,
         transport: TransportKind::Http,
         command: None,
@@ -53,7 +57,9 @@ fn untrusted_from(name: &str, origin: Option<McpOrigin>) -> String {
     let entry = McpServerEntry {
         oauth_client_id: None,
         oauth_scopes: None,
+        oauth_resource: None,
         oauth_callback_port: None,
+        oauth_callback_path: None,
         trust: McpTrust::Untrusted,
         origin,
         ..stdio(name, "/bin/sh")

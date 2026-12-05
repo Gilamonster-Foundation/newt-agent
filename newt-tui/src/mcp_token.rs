@@ -56,12 +56,23 @@ struct TokenFile {
 /// The subset of `<name>.meta.json` we need for auth.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 struct MetaFile {
-    /// Exact MCP resource identifier this token was requested for. A token is
-    /// never loaded for a config entry whose URL differs from this value.
-    /// Legacy Hermes metadata omitted it; the empty default remains unusable
-    /// until `newt auth` rediscovers and binds the protected resource.
+    /// Exact MCP resource identifier this login is bound to: the one derived
+    /// from the URL that was dialled. A token is never loaded for a config entry
+    /// whose URL differs from this value. It is also what the authorization
+    /// server was asked for, unless `approved_resource` says otherwise. Legacy
+    /// Hermes metadata omitted it; the empty default remains unusable until
+    /// `newt auth` rediscovers and binds the protected resource.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     resource: String,
+    /// The RFC 8707 `resource` to request when it is not `resource`: the
+    /// identifier a gateway-fronted server advertises in place of its URL and
+    /// the operator approved (`oauth_resource`, #3489). The login stays bound
+    /// to `resource`; this only changes what is asked of the authorization
+    /// server, including on refresh. It is saved with the login, so it keeps
+    /// applying to refresh until the next login replaces it, even if the
+    /// setting is removed from the configuration meanwhile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    approved_resource: Option<String>,
     /// Authorization-server issuer selected through RFC 9728 discovery.
     issuer: String,
     #[serde(default)]
@@ -73,6 +84,14 @@ struct MetaFile {
     authorization_response_iss_parameter_supported: bool,
     #[serde(flatten)]
     extra: BTreeMap<String, serde_json::Value>,
+}
+
+impl MetaFile {
+    /// The RFC 8707 `resource` to repeat on refresh: the approved identifier
+    /// when the login was minted for one, else the bound resource.
+    fn requested_resource(&self) -> &str {
+        self.approved_resource.as_deref().unwrap_or(&self.resource)
+    }
 }
 
 /// The subset of `<name>.client.json` we need.
@@ -503,7 +522,11 @@ struct ProtectedResourceMeta {
 /// Validated OAuth metadata plus the protected resource it applies to.
 #[derive(Debug)]
 struct DiscoveredOAuthMeta {
+    /// The URL the server was dialled at, canonical: what the login is bound to.
     resource: String,
+    /// The operator-approved identifier the server's metadata advertised in
+    /// place of `resource` (`oauth_resource`, #3489): what is requested.
+    approved_resource: Option<String>,
     issuer: String,
     authorization_endpoint: String,
     token_endpoint: String,
@@ -512,6 +535,14 @@ struct DiscoveredOAuthMeta {
     code_challenge_methods_supported: Vec<String>,
     authorization_response_iss_parameter_supported: bool,
     extra: BTreeMap<String, serde_json::Value>,
+}
+
+impl DiscoveredOAuthMeta {
+    /// The RFC 8707 `resource` to ask the authorization server for: the approved
+    /// identifier when there is one, else the URL the login is bound to.
+    fn requested_resource(&self) -> &str {
+        self.approved_resource.as_deref().unwrap_or(&self.resource)
+    }
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -1515,7 +1546,7 @@ async fn try_refresh(
 
     let http = fenced_client_for_url_with_policy(&token_endpoint, cfg!(test), policy)?;
 
-    let mut form = refresh_form(refresh_token, &meta.resource);
+    let mut form = refresh_form(refresh_token, meta.requested_resource());
     let request = apply_client_authentication(http.post(token_endpoint.clone())?, reg, &mut form)?;
     let resp = request
         .form(&form)

@@ -22,7 +22,9 @@ async fn stdio_spawn_does_not_leak_secret_env() {
         request_timeout_secs: None,
         oauth_client_id: None,
         oauth_scopes: None,
+        oauth_resource: None,
         oauth_callback_port: None,
+        oauth_callback_path: None,
         trust: newt_core::mcp::McpTrust::Trusted,
         origin: None,
     };
@@ -86,7 +88,9 @@ async fn stdio_timezone_preserves_parent_and_server_override() {
         login_argv: Vec::new(),
         oauth_client_id: None,
         oauth_scopes: None,
+        oauth_resource: None,
         oauth_callback_port: None,
+        oauth_callback_path: None,
         trust: newt_core::mcp::McpTrust::Trusted,
         origin: None,
     };
@@ -180,7 +184,9 @@ async fn lean_stdio_spawn_does_not_inherit_an_ambient_descriptor() {
         request_timeout_secs: None,
         oauth_client_id: None,
         oauth_scopes: None,
+        oauth_resource: None,
         oauth_callback_port: None,
+        oauth_callback_path: None,
         trust: newt_core::mcp::McpTrust::Trusted,
         origin: None,
     };
@@ -240,7 +246,9 @@ async fn stdio_spawn_under_net_none_does_not_l3_bound_refuse() {
         request_timeout_secs: None,
         oauth_client_id: None,
         oauth_scopes: None,
+        oauth_resource: None,
         oauth_callback_port: None,
+        oauth_callback_path: None,
         trust: newt_core::mcp::McpTrust::Trusted,
         origin: None,
     };
@@ -285,7 +293,9 @@ async fn stdio_spawn_under_a_host_scoped_net_grant_is_narrowed_and_not_l3_bound_
         request_timeout_secs: None,
         oauth_client_id: None,
         oauth_scopes: None,
+        oauth_resource: None,
         oauth_callback_port: None,
+        oauth_callback_path: None,
         trust: newt_core::mcp::McpTrust::Trusted,
         origin: None,
     };
@@ -334,7 +344,9 @@ async fn stdio_spawn_under_net_none_is_admitted_with_net_kernel_on_seatbelt() {
         request_timeout_secs: None,
         oauth_client_id: None,
         oauth_scopes: None,
+        oauth_resource: None,
         oauth_callback_port: None,
+        oauth_callback_path: None,
         trust: newt_core::mcp::McpTrust::Trusted,
         origin: None,
     };

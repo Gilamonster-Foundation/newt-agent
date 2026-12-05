@@ -291,6 +291,41 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 
 ### Fixed
 
+- `newt auth` could not sign in to a server whose authorization server only
+  accepts a fixed callback path. Newt registers a callback path of its own per
+  issuer, the browser answered `redirect_uri not allowed for this client`, and
+  newt kept waiting for a callback that could never arrive. A server entry may
+  set `oauth_callback_path` (for example `"/callback"`) to register that path
+  instead. It applies to dynamic registration only, and it gives up the
+  per-issuer separation that guards against a mix-up (RFC 9700 §4.4) when the
+  server does not advertise `iss` support (RFC 9207), so only newt's own
+  configuration can set it (`mcp.toml`, or the user's `config.toml`): a
+  borrowed Claude or Codex config cannot, a catalog entry that sets it is
+  refused at install, an import that would move the endpoint of an entry that
+  sets it is refused instead of sending it to the new endpoint, and an import
+  that supplies a static client ID is refused for an entry that pins it. A
+  saved client is reused only while its redirect still suits the setting:
+  adding it registers a client for that path, and removing it registers a new
+  one again unless the server advertises `iss` support, in which case the
+  saved client keeps serving. The login says which setting to try, and says so
+  when one is in force. Unset keeps the per-issuer default (#3491).
+- `newt auth` could never sign in to an MCP server behind a gateway whose
+  protected-resource metadata advertises a `resource` other than the URL
+  newt dials, and every such server then started as `HTTP 401`. The check that
+  refuses a mismatch is right (RFC 9728 uses exact identity, and it is what
+  stops a server naming someone else's resource), but the refusal gave the
+  operator nothing to do. It now names both identifiers, the metadata URL and
+  the remedies. A server entry may set `oauth_resource` to approve the
+  advertised identifier: newt still dials `url`, accepts the metadata only
+  when its `resource` equals that value exactly, and asks the authorization
+  server for it (RFC 8707), at login and on every refresh. The saved login
+  stays bound to the URL newt dials, so editing `url` still withholds it. Only
+  newt's own configuration can set it (`mcp.toml`, or the user's `config.toml`):
+  a borrowed Claude or Codex config cannot, an entry from a project file (an
+  ambient `./newt.toml` or a project `.newt/config.toml`) is never admitted for
+  login, and a catalog entry that sets it is refused at install. A saved
+  approval keeps applying to refresh until the next login replaces it.
+  Unset keeps the strict default (#3489).
 - An acceptance command that gave no exit code (refused before it ran, its
   runner failed, or it was killed) was treated as a failed check, so the coder
   was sent back to fix something no coder could, to the retry limit. The step
