@@ -253,7 +253,16 @@ fn capped_progress_is_persistable_without_duplicate_notices_and_resumes_its_obje
 #[test]
 fn the_failed_turn_footer_phrase_resumes_the_failed_objective() {
     let failed = ctx();
-    assert!(failed_turn_footer().contains("`continue`"));
+    for footer in [
+        failed_turn_footer("inference endpoint 503 Service Unavailable", None),
+        failed_turn_footer("inference endpoint 400 Bad Request: bad", None),
+        failed_turn_footer(
+            "inference endpoint 402 Payment Required",
+            Some(&newt_core::provider_preset::BillingRefusal::default()),
+        ),
+    ] {
+        assert!(footer.contains("`continue`"), "{footer}");
+    }
     assert!(newt_core::classifiers::is_bare_continuation("continue"));
     match upgrade_origin_for_interrupted_objective(
         ModelInputOrigin::Operator,
@@ -616,4 +625,38 @@ fn observed_report_restored_plan_has_harness_voice() {
     assert!(note.content.contains("Harness-restored plan"));
     assert!(note.content.contains("agent-maintained, advisory"));
     assert_eq!(messages.last().unwrap().content, "continue");
+}
+
+/// A billing refusal names the provider and where to pay, and says a retry
+/// cannot help; a bare `continue` alone was the advice that bought the same
+/// error twice in a live session.
+#[test]
+fn a_billing_refusal_footer_names_where_to_pay_and_that_retry_cannot_help() {
+    let billing = newt_core::provider_preset::BillingRefusal {
+        provider: Some("Anthropic".into()),
+        billing_url: Some("https://console.anthropic.com/settings/billing".into()),
+    };
+    let footer = failed_turn_footer("inference endpoint 400 Bad Request: …", Some(&billing));
+    assert!(
+        footer.contains("Anthropic refused this request for billing"),
+        "{footer}"
+    );
+    assert!(
+        footer.contains("https://console.anthropic.com/settings/billing"),
+        "{footer}"
+    );
+    assert!(footer.contains("/backends"), "{footer}");
+}
+
+/// Twins: a refusal says the same request will be refused again; a transient
+/// failure keeps the plain retry offer.
+#[test]
+fn only_a_refusal_footer_warns_that_retry_cannot_help() {
+    let refused = failed_turn_footer("inference endpoint 400 Bad Request: bad", None);
+    assert!(
+        refused.contains("will refuse the same one again"),
+        "{refused}"
+    );
+    let transient = failed_turn_footer("inference endpoint 503 Service Unavailable", None);
+    assert!(!transient.contains("refuse"), "{transient}");
 }

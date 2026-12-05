@@ -252,8 +252,33 @@ fn messages_with_plan(
     messages
 }
 
-fn failed_turn_footer() -> &'static str {
-    "✗ This objective is still pending. Reply `continue` to retry it."
+/// The footer under a failed turn's error. The objective stays pending in
+/// every case; what changes is whether retrying can help. A refusal (a 4xx the
+/// same request will get again) and above all a billing refusal must not
+/// invite a bare `continue`, which only buys the same error.
+fn failed_turn_footer(
+    error: &str,
+    billing: Option<&newt_core::provider_preset::BillingRefusal>,
+) -> String {
+    const RESUME: &str = "This objective is still pending: reply `continue` to retry it";
+    if let Some(billing) = billing {
+        let who = billing.provider.as_deref().unwrap_or("The backend");
+        let pay = billing
+            .billing_url
+            .as_deref()
+            .map_or(String::new(), |url| format!(" Add credits at {url}, or"));
+        return format!(
+            "✗ {who} refused this request for billing, and will refuse every retry until \
+             that is fixed.{pay} switch backend with /backends. {RESUME} after that."
+        );
+    }
+    if newt_core::retry::is_refusal(error) {
+        return format!(
+            "✗ The backend refused this request and will refuse the same one again. \
+             Fix the cause above or switch backend with /backends. {RESUME} after that."
+        );
+    }
+    format!("✗ {RESUME}.")
 }
 
 fn round_cap_pause_footer() -> &'static str {
@@ -11237,12 +11262,22 @@ fn session_body(
                                 }
                             }
                             Err(e) => {
+                                let error = format!("{e:#}");
                                 print_newt(&format!("error: {e}"), color, verbose);
                                 // #2334: a failed turn did not finish its
                                 // objective; keep it resumable, and say how.
                                 interrupted_objective = active_prompt_context.clone();
                                 if interrupted_objective.is_some() {
-                                    print_newt(failed_turn_footer(), color, verbose);
+                                    let billing = newt_core::provider_preset::billing_refusal(
+                                        &newt_core::provider_preset::resolve_presets(),
+                                        &inf_url,
+                                        &error,
+                                    );
+                                    print_newt(
+                                        &failed_turn_footer(&error, billing.as_ref()),
+                                        color,
+                                        verbose,
+                                    );
                                 }
                                 // #1963: `turn_tool_events`/`turn_phantom_reaches`
                                 // still hold whatever earlier rounds actually did
