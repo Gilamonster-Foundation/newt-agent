@@ -12,3 +12,14 @@ name = "scrybe"
 description = "Scrybe Markdown editor — document tools over MCP"
 command = "scrybe-mcp-server"
 args = ["stdio"]
+
+# qz-browser-agent: drives your own logged-in Chrome. Prereq: install the
+# Chrome extension and run `npx qz-browser-agent@latest connect` once to pair.
+# `qz mcp` prints the URL; 18765 is its preferred port, so edit `url` if the
+# service chose another. Tasks run long, hence the larger timeout.
+[[servers]]
+name = "qz"
+description = "qz-browser-agent — drive your own logged-in Chrome over MCP"
+type = "http"
+url = "http://127.0.0.1:18765/mcp"
+request_timeout_secs = 300
