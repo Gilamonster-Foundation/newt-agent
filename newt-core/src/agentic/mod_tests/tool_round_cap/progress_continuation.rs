@@ -121,12 +121,51 @@ async fn governed_merge_refusal_stops_only_for_the_same_pr_head_and_reason() {
     }
 }
 
+/// #3493: both scripts still reach their brokers when the process environment
+/// turns the OCAP bypass on, as a sibling test can at any moment.
+#[cfg(feature = "confine")]
+#[tokio::test(start_paused = true)]
+#[serial_test::serial(anthropic_loop_env)]
+async fn governed_refusal_scripts_ignore_a_live_ocap_bypass() {
+    let _lock = tools::disable_ocap_tests::env_lock().await;
+    let _bypass = tools::disable_ocap_tests::EnvVar::set("NEWT_DISABLE_OCAP", "1");
+    let _env = crate::agentic::anthropic_loop_tests::test_env(false);
+    let (_, end) = tools::native_git::gh_merge::MERGE_FIXTURE
+        .scope(
+            std::cell::RefCell::new([(7, "head-a", true), (7, "head-a", true)].into_iter()),
+            scripted_publication(
+                ["gh pr merge 7", "cd .", "gh pr merge 7"],
+                "operator did not approve squash merge",
+                true,
+            ),
+        )
+        .await;
+    assert_eq!(end, Some(crate::TurnEndReason::RepeatedMergeRefusal));
+    let (_, end) = tools::native_git::PUSH_FIXTURE
+        .scope(
+            std::cell::RefCell::new(
+                vec![("commit-a", "task", false), ("commit-a", "task", false)].into_iter(),
+            ),
+            scripted_publication(
+                ["git push origin task", "cd .", "git push origin"],
+                display::PRE_PUSH_REFUSAL,
+                true,
+            ),
+        )
+        .await;
+    assert_eq!(end, Some(crate::TurnEndReason::RepeatedPushRefusal));
+}
+
 #[cfg(feature = "confine")]
 async fn scripted_publication(
     commands: [&str; 3],
     refusal: &str,
     stop: bool,
 ) -> (String, Option<crate::TurnEndReason>) {
+    // #3493: these scripts test the governed brokers, so pin the confined mode
+    // on this thread. Live `NEWT_DISABLE_OCAP`, which sibling tests flip under
+    // another lock, would otherwise route the commands past both brokers.
+    let _confined = crate::launch_authority::ScopedAuthority::new(false, false);
     let server = MockServer::start().await;
     let calls = Arc::new(AtomicUsize::new(0));
     Mock::given(method("POST"))
@@ -174,17 +213,31 @@ async fn scripted_publication(
     };
     drop(turn);
     let requests = server.received_requests().await.unwrap();
-    assert!(String::from_utf8_lossy(&requests[2].body).contains(refusal));
+    // #3493: a failure names what each request carried and what each fixture holds.
+    let pushes = tools::native_git::PUSH_FIXTURE
+        .try_with(|calls| calls.borrow().len())
+        .unwrap_or(0);
+    let merges = tools::native_git::gh_merge::MERGE_FIXTURE
+        .try_with(|calls| calls.borrow().len())
+        .unwrap_or(0);
+    let seen = || {
+        let shape: Vec<_> = requests
+            .iter()
+            .map(|r| String::from_utf8_lossy(&r.body).contains(refusal))
+            .collect();
+        format!("refusal per request={shape:?} fixtures left: push={pushes} merge={merges} answer={answer:?}")
+    };
     assert!(
-        tools::native_git::PUSH_FIXTURE
-            .try_with(|calls| calls.borrow().len())
-            .unwrap_or(0)
-            == 0
-            && tools::native_git::gh_merge::MERGE_FIXTURE
-                .try_with(|calls| calls.borrow().len())
-                .unwrap_or(0)
-                == 0,
-        "both attempts must reach their broker",
+        requests
+            .get(2)
+            .is_some_and(|r| String::from_utf8_lossy(&r.body).contains(refusal)),
+        "requests[2] lacks the refusal: {}",
+        seen()
+    );
+    assert!(
+        pushes == 0 && merges == 0,
+        "both attempts must reach their broker: {}",
+        seen()
     );
     assert_eq!(events.len(), 3, "{answer}");
     if stop {
