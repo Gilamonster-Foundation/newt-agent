@@ -2842,6 +2842,11 @@ fn configured_resource_must_be_an_https_identifier_without_credentials_or_fragme
         "https://resource.example:99999/mcp",
         "https://:443/mcp",
         "resource.example/mcp",
+        // Nothing is normalized: the scheme must be written in lower case.
+        "HTTPS://resource.example/mcp",
+        // Visible ASCII only: the URL parser would percent-encode this byte, so
+        // the URL check alone would let it through.
+        "https://resource.example/caf\u{e9}",
         // Visible ASCII that RFC 3986 allows nowhere in a URI: in the
         // `oauth_resource = "..."` line an error prints, each would break the
         // TOML or change the value it names.
