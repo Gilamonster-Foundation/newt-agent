@@ -3,6 +3,7 @@
 **Date:** 2026-10-28
 **Status:** suggestion (not implemented)
 **Tags:** mcp, timeout, startup, diagnostics, ocap
+**Line references:** checked against main `43f8278e` on 2026-12-05
 
 > **Thesis.** Newt uses a single timeout — `McpServerEntry::request_timeout_secs`,
 > resolved by `newt_mcp_client::resolve_timeout` — for **both** the `initialize`
@@ -20,13 +21,13 @@
 
 - `finish_connect` wraps `conn.initialize()` in `tokio::time::timeout(timeout, …)`
   where `timeout = resolve_timeout(entry)` — the **same** duration used for every
-  `tools/call` (`newt-mcp-client/src/lib.rs:2150`).
+  `tools/call` (`newt-mcp-client/src/lib.rs:2240`).
 - `resolve_timeout` maps `request_timeout_secs` → `[1s, 600s]`, else
-  `DEFAULT_REQUEST_TIMEOUT` = **20s** (`newt-mcp-client/src/lib.rs:97,109`).
+  `DEFAULT_REQUEST_TIMEOUT` = **20s** (`newt-mcp-client/src/lib.rs:112,124`).
 - There is **no** `startup_timeout_secs` field on `McpServerEntry`
-  (`newt-core/src/mcp.rs:524`). The Codex TOML parser explicitly drops any entry
+  (`newt-core/src/mcp.rs:372`). The Codex TOML parser explicitly drops any entry
   carrying `startup_timeout_sec` because Newt "cannot preserve its failure
-  contract" (`newt-core/src/mcp.rs:1234`).
+  contract" (`newt-core/src/mcp.rs:1221`).
 - When `initialize` times out, the error is opaque: `"initializing MCP server
   `<name>`"` / `"timed out awaiting `initialize` response"`. It names neither the
   resolved timeout, nor whether the child emitted *any* output before the
@@ -91,11 +92,11 @@ into two actionable ones.
 
 | Concern | Location |
 |---|---|
-| Per-request timeout default (20s) | `newt-mcp-client/src/lib.rs:97` |
-| Timeout resolver / clamp | `newt-mcp-client/src/lib.rs:109` `resolve_timeout` |
-| `initialize` + `tools/list` under one timeout | `newt-mcp-client/src/lib.rs:2150` `finish_connect` |
-| `McpServerEntry` (no startup field) | `newt-core/src/mcp.rs:524` |
-| Codex parser rejects `startup_timeout_sec` | `newt-core/src/mcp.rs:1234` |
+| Per-request timeout default (20s) | `newt-mcp-client/src/lib.rs:112` |
+| Timeout resolver / clamp | `newt-mcp-client/src/lib.rs:124` `resolve_timeout` |
+| `initialize` + `tools/list` under one timeout | `newt-mcp-client/src/lib.rs:2240` `finish_connect` |
+| `McpServerEntry` (no startup field) | `newt-core/src/mcp.rs:372` |
+| Codex parser rejects `startup_timeout_sec` | `newt-core/src/mcp.rs:1221` |
 
 ---
 
