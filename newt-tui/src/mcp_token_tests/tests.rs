@@ -1066,16 +1066,23 @@ async fn refresh_asks_for_the_approved_resource_and_keeps_the_login_bound_3489()
 
     let requests = endpoint.received_requests().await.unwrap();
     assert_eq!(requests.len(), 1);
-    // The body is form-encoded, so it reads as a query string.
+    // The body is form-encoded, so it reads as a query string. Every pair is
+    // kept, since a map would hide a repeated key and the form must name
+    // exactly one `resource`.
     let body = String::from_utf8(requests[0].body.clone()).unwrap();
-    let sent: BTreeMap<String, String> =
-        reqwest::Url::parse(&format!("http://form.invalid/?{body}"))
-            .unwrap()
-            .query_pairs()
-            .into_owned()
-            .collect();
-    assert_eq!(sent["grant_type"], "refresh_token");
-    assert_eq!(sent["resource"], approved);
+    let sent: Vec<(String, String)> = reqwest::Url::parse(&format!("http://form.invalid/?{body}"))
+        .unwrap()
+        .query_pairs()
+        .into_owned()
+        .collect();
+    let values = |key: &str| -> Vec<&str> {
+        sent.iter()
+            .filter(|(name, _)| name == key)
+            .map(|(_, value)| value.as_str())
+            .collect()
+    };
+    assert_eq!(values("grant_type"), ["refresh_token"]);
+    assert_eq!(values("resource"), [approved]);
     // The refreshed login is still bound to the dialled URL and still carries
     // the approval, so the next refresh asks for the same identifier.
     assert_eq!(refreshed.token.access_token, "rotated");

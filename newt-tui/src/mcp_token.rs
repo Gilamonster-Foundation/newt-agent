@@ -56,10 +56,12 @@ struct TokenFile {
 /// The subset of `<name>.meta.json` we need for auth.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 struct MetaFile {
-    /// Exact MCP resource identifier this token was requested for. A token is
-    /// never loaded for a config entry whose URL differs from this value.
-    /// Legacy Hermes metadata omitted it; the empty default remains unusable
-    /// until `newt auth` rediscovers and binds the protected resource.
+    /// Exact MCP resource identifier this login is bound to: the one derived
+    /// from the URL that was dialled. A token is never loaded for a config entry
+    /// whose URL differs from this value. It is also what the authorization
+    /// server was asked for, unless `approved_resource` says otherwise. Legacy
+    /// Hermes metadata omitted it; the empty default remains unusable until
+    /// `newt auth` rediscovers and binds the protected resource.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     resource: String,
     /// The RFC 8707 `resource` to request when it is not `resource`: the

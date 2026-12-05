@@ -720,7 +720,7 @@ impl ClaudeOAuth {
         entry.oauth_callback_port = self.callback_port;
         // Borrowed config deserializes straight into the entry, so a flat
         // `oauth_resource` key would otherwise survive. It approves an
-        // identifier for newt's own `mcp.toml` only (#3489).
+        // identifier for newt's own configuration only (#3489).
         entry.oauth_resource = None;
     }
 }
@@ -733,16 +733,26 @@ pub fn valid_oauth_client_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 256 && id.bytes().all(|byte| byte.is_ascii_graphic())
 }
 
+/// The visible ASCII characters RFC 3986 allows nowhere in a URI. A conforming
+/// identifier has none of them, and refusing them keeps the
+/// `oauth_resource = "<value>"` line a mismatch error offers valid TOML, with
+/// the value it names, whatever a server advertised.
+const NOT_URI_CHARACTERS: &[u8] = b"\"<>\\^`{|}";
+
 /// An OAuth protected-resource identifier newt will approve and send as the RFC
 /// 8707 `resource`: an `https` URL the MCP URL parser accepts
 /// ([`canonical_mcp_http_url`]: a host, no userinfo, query or fragment), in
-/// visible ASCII and bounded. `newt auth` compares it with the server's
-/// metadata exactly, so nothing is normalized here.
+/// visible ASCII without a character RFC 3986 allows nowhere in a URI (a quote,
+/// a backslash, a backtick, `<`, `>`, `^`, `{`, `|` or `}`), and bounded.
+/// `newt auth` compares it with the server's metadata exactly, so nothing is
+/// normalized here.
 #[must_use]
 pub fn valid_oauth_resource(resource: &str) -> bool {
     resource.len() <= 2048
         && resource.starts_with("https://")
-        && resource.bytes().all(|byte| byte.is_ascii_graphic())
+        && resource
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() && !NOT_URI_CHARACTERS.contains(&byte))
         && canonical_mcp_http_url(resource).is_ok()
 }
 

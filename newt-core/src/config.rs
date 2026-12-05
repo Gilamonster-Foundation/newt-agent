@@ -2568,9 +2568,10 @@ impl Config {
         let fresh = crate::mcp::entry_to_toml_table(entry, None)?;
         let sourced = |key: &str| fresh.contains_key(key) || provided.contains(key);
         // Local settings the source leaves alone would follow a moved
-        // destination: headers, and a static OAuth client with its pinned
-        // scopes and callback port (registered with the old authorization
-        // server), to a new endpoint; env, and argv written for the old
+        // destination: headers, a static OAuth client with its pinned scopes
+        // and callback port (registered with the old authorization server),
+        // and an approved OAuth resource (the identifier the old gateway
+        // advertises), to a new endpoint; env, and argv written for the old
         // program (a credential flag included), to a different one. The
         // program is the whole argv, since a launcher such as `npx` picks it
         // by its args. A refusal says to supply a kept setting in the source

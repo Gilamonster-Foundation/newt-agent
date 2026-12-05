@@ -253,7 +253,7 @@ fn parse_claude_mcp_drops_entry_with_invalid_oauth() {
     assert!(parse_claude_mcp(&cfg).is_empty());
 }
 
-/// #3489: `oauth_resource` approves an identifier for newt's OWN `mcp.toml`.
+/// #3489: `oauth_resource` approves an identifier for newt's own configuration.
 /// Borrowed config (`~/.claude.json`, a project `.mcp.json`) deserializes
 /// straight into the entry, so a flat key must not survive either parser: a
 /// hostile project entry must not be able to name a resource of its own choosing

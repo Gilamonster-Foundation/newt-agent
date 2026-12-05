@@ -487,9 +487,11 @@ fn clip(text: &str) -> String {
 
 /// The failure for a server whose RFC 9728 metadata names a different resource
 /// than newt expects (#3489). `advertised` and `metadata_url` come from the
-/// server, so `advertised` is echoed only when it is something newt could
-/// approve (visible ASCII, bounded) and the remedy is offered only then; any
-/// other server text is printed escaped and clipped.
+/// server, so `advertised` is echoed as something to paste only when it is an
+/// identifier newt could approve (an https URL in visible ASCII, bounded, with
+/// no character that would break the pasted TOML line); any other server text
+/// is printed escaped and clipped, with no remedy. The caution that the server
+/// supplied the value comes before every remedy, since each one trusts it.
 fn resource_mismatch_error(
     expected: &str,
     approved: bool,
@@ -511,16 +513,36 @@ fn resource_mismatch_error(
             clip(advertised)
         );
     }
+    let caution =
+        "The server supplied that value, so confirm it with the gateway owner before using it.";
+    // With an approval in force the approval is what is compared, so `url` is
+    // not the lever.
+    if approved {
+        return anyhow::anyhow!(
+            "{head} `{advertised}` (metadata from {:?}). {caution} If the gateway now names \
+             the server that way, change `oauth_resource` on this server's entry to it. \
+             Otherwise ask the gateway owner to advertise the identifier you approved",
+            clip(metadata_url)
+        );
+    }
+    // A `url` is compared in the form the URL parser gives it, so it can only
+    // spell an identifier that is already in that form.
+    let set_url = if reqwest::Url::parse(advertised)
+        .is_ok_and(|url| canonical_resource_identifier(advertised, &url) == advertised)
+    {
+        "If it is the endpoint to connect to, set `url` to it. "
+    } else {
+        ""
+    };
     // The setting goes on the entry that defines this server: mcp.toml, or
     // config.toml when the server is defined there.
     anyhow::anyhow!(
-        "{head} `{advertised}` (metadata from {:?}). If it is the endpoint to connect to, \
-         set `url` to it. If the server is reached through a gateway that names it that way, \
-         `oauth_resource = \"{advertised}\"` on this server's entry (in mcp.toml, or in \
-         config.toml where the server is defined) approves it: newt then asks the \
-         authorization server for that identifier and still sends the token only to this \
-         server's `url`. The server supplied that value, so confirm it with the gateway \
-         owner first. Otherwise ask the gateway owner to advertise the URL clients use",
+        "{head} `{advertised}` (metadata from {:?}). {caution} {set_url}If the server is \
+         reached through a gateway that names it that way, `oauth_resource = \"{advertised}\"` \
+         on this server's entry (in mcp.toml, or in config.toml where the server is defined) \
+         approves it: newt then asks the authorization server for that identifier and still \
+         sends the token only to this server's `url`. Otherwise ask the gateway owner to \
+         advertise the URL clients use",
         clip(metadata_url)
     )
 }
@@ -1542,7 +1564,8 @@ fn validate_configured_oauth(configured: &ConfiguredOAuth) -> anyhow::Result<()>
     {
         anyhow::bail!(
             "configured OAuth resource (`oauth_resource`) must be an https URL with a host, in \
-             visible ASCII, at most 2048 bytes, without credentials, query or fragment"
+             visible ASCII without quotes, backslashes, backticks, angle or curly brackets, `^` \
+             or `|`, at most 2048 bytes, without credentials, query or fragment"
         );
     }
     if configured.callback_port == Some(0)
