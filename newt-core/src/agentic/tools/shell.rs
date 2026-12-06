@@ -3911,6 +3911,7 @@ pub(super) fn names_a_missing_program(
 }
 
 /// [`exec_denial_requests`] with the filesystem injected.
+#[cfg(any(test, feature = "confine"))]
 pub(super) fn exec_denial_requests_with(
     envelope: &serde_json::Value,
     is_file: impl Fn(&std::path::Path) -> bool,
