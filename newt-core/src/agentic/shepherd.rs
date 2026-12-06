@@ -689,6 +689,33 @@ fn parse_verdict_line(reply: &str) -> Option<Verdict> {
 // The host seam
 // ---------------------------------------------------------------------------
 
+/// Handed to a TUI-approved member so a fresh config read cannot silently
+/// retarget a backend that still has the same name.
+pub const MEMBER_DESTINATION_ENV: &str = "NEWT_SHEPHERD_MEMBER_DESTINATION";
+
+/// A comparison token for the selected backend, endpoint and model. The
+/// endpoint itself is never written to the member's diagnostics or environment.
+pub fn member_destination_id(name: &str, endpoint: &str, model: Option<&str>) -> String {
+    let bytes = serde_json::to_vec(&(name, endpoint, model)).expect("strings serialize");
+    crate::drift_cache::content_hash(&bytes).to_string()
+}
+
+/// Redact credential-shaped text, registered session secrets and endpoint
+/// tokens before displaying route or configuration errors on a surface.
+pub fn redact_seat_diagnostic(text: &str) -> String {
+    let text = crate::redact::redact_secrets(text);
+    text.split_whitespace()
+        .map(|word| {
+            if word.contains("://") {
+                "[endpoint omitted]".to_string()
+            } else {
+                word.chars().filter(|ch| !ch.is_control()).collect()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// One member to run: which seat, as whom, on what, with what authority.
 #[derive(Debug, Clone, Copy)]
 pub struct Seat<'a> {
@@ -699,6 +726,8 @@ pub struct Seat<'a> {
     /// its model or that backend's own, or, for a seat that names none, the
     /// session's route ([`Roles::routes`]).
     pub route: &'a crate::config::BackendOverride,
+    /// The approved member destination, when the TUI captured one.
+    pub destination: Option<&'a str>,
     pub brief: &'a str,
     pub workspace: &'a str,
     /// Already met with the session's caveats and the seat's clamp.
@@ -1283,6 +1312,8 @@ pub fn replay(lines: &[JournalLine<Trial>]) -> Vec<(String, SubtaskStatus)> {
 pub struct SeatRoutes {
     pub coder: crate::config::BackendOverride,
     pub reviewer: crate::config::BackendOverride,
+    /// Coder and reviewer destination identifiers from TUI plan approval.
+    pub destinations: [Option<String>; 2],
 }
 
 /// The two seats of a round. Each is a [`RoleProfile`], so a role is a file:
@@ -1368,6 +1399,7 @@ impl Roles {
         Ok(SeatRoutes {
             coder: route("coder", &self.coder)?,
             reviewer: route("reviewer", &self.reviewer)?,
+            destinations: [None, None],
         })
     }
 
@@ -1887,6 +1919,7 @@ impl ShepherdRunner {
                             role: "coder",
                             profile: self.coder_for(step.id),
                             route: &self.routes.coder,
+                            destination: self.routes.destinations[0].as_deref(),
                             brief: &brief,
                             workspace: &workspace,
                             caveats: &coder_caveats,
@@ -2423,6 +2456,7 @@ impl ShepherdRunner {
                         role: "reviewer",
                         profile: &self.roles.reviewer,
                         route: &self.routes.reviewer,
+                        destination: self.routes.destinations[1].as_deref(),
                         brief: &brief,
                         workspace,
                         caveats: &caveats,

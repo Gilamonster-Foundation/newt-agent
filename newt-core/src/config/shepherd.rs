@@ -202,9 +202,7 @@ impl SeatModel {
         }
         let mut seat = Self::default();
         for word in text.split_whitespace() {
-            let (key, value) = word
-                .split_once('=')
-                .ok_or_else(|| format!("`{word}`: {FORM}"))?;
+            let (key, value) = word.split_once('=').ok_or_else(|| FORM.to_string())?;
             let slot = match key {
                 "backend" => &mut seat.backend,
                 "model" => &mut seat.model,

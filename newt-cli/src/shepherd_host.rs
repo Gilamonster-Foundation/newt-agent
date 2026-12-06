@@ -168,6 +168,12 @@ impl WorktreeHost {
         if let Some(backend) = &route.name {
             command.env("NEWT_PROVIDER", backend);
         }
+        let destination_env = newt_core::agentic::shepherd::MEMBER_DESTINATION_ENV;
+        if let Some(destination) = seat.destination {
+            command.env(destination_env, destination);
+        } else {
+            command.env_remove(destination_env);
+        }
         match &route.model {
             Some(model) => command.env("NEWT_DGX_MODEL", model),
             None => command.env_remove("NEWT_DGX_MODEL"),

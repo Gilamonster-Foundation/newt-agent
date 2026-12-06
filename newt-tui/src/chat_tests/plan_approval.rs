@@ -1038,3 +1038,302 @@ fn an_operator_mode_plan_card_keeps_the_session_mode_attribution() {
     assert!(card.contains("a session mode the operator set"), "{card}");
     assert!(!card.contains("awaiting the operator's approval"), "{card}");
 }
+
+#[cfg(feature = "rich-tui")]
+fn repair_approval_route(
+    answers: impl IntoIterator<Item = HumanQuestionOutcome>,
+    needs_edit: bool,
+) -> PlanApprovalRoute {
+    use crate::shepherd_run::SeatValidation;
+    use newt_core::config::SeatModel;
+    use std::cell::{Cell, RefCell};
+
+    let answers = RefCell::new(answers.into_iter());
+    let fixed = Cell::new(false);
+    let ask = |_: &newt_core::interaction_surface::SurfaceInteraction| {
+        answers.borrow_mut().next().expect("repair prompt")
+    };
+    crate::seat_picker::repair_loop(
+        || {
+            let settled = needs_edit && fixed.get();
+            SeatValidation {
+                seats: [
+                    settled
+                        .then(SeatModel::default)
+                        .ok_or_else(|| "choose coder backend".into()),
+                    Ok(SeatModel::default()),
+                ],
+                crew: settled
+                    .then(|| {
+                        let route = |name: &str| newt_core::config::BackendOverride {
+                            name: Some(name.into()),
+                            model: Some(format!("{name}-model")),
+                            ..Default::default()
+                        };
+                        (
+                            newt_core::agentic::shepherd::Roles::bundled(),
+                            Vec::new(),
+                            newt_core::agentic::shepherd::SeatRoutes {
+                                coder: route("approved-coder"),
+                                reviewer: route("approved-reviewer"),
+                                destinations: [
+                                    Some("coder-destination".into()),
+                                    Some("reviewer-destination".into()),
+                                ],
+                            },
+                        )
+                    })
+                    .ok_or_else(|| "coder cannot start".into()),
+            }
+        },
+        &ask,
+        |field| {
+            assert_eq!(field, crate::settings_form::Field::ShepherdCoder);
+            fixed.set(true);
+            vec!["Coder updated".into()]
+        },
+    )
+    .into()
+}
+
+#[cfg(feature = "rich-tui")]
+fn awaiting_crew<'a>(
+    states: &'a ConversationModeStates,
+    parent: &'a newt_core::TurnPromptContext,
+) -> PlanApprovalRequest<'a> {
+    PlanApprovalRequest {
+        states,
+        entry: PlanEntry::ModelDuringAct,
+        parent: Some(parent),
+        seed: PlanApprovalSeed {
+            exit_guidance: "GUIDANCE",
+            ledger_plan: None,
+        },
+        auto_approve: false,
+        shepherd: ShepherdAt {
+            at: newt_core::config::AtApproval::Shepherd,
+            requested: true,
+        },
+    }
+}
+
+#[cfg(feature = "rich-tui")]
+#[test]
+fn cancelled_repair_preserves_the_presented_plan_and_stopped_crew_until_real_approval() {
+    let states = ConversationModeStates::default();
+    let parent = objective("extract parser");
+    let shown = presented_plan(&states, &parent, "# approved candidate");
+    let stopped = crate::shepherd_run::Stopped {
+        checkout: Some(("/ws".into(), "approved-anchor".into())),
+        tip: Some("landed".into()),
+    };
+    states.set_stopped_run(Some(stopped.clone()));
+    let mut gate = ScriptedGate::new([]);
+    let (effects, start) = finish_plan_approval(
+        Some(&mut gate),
+        awaiting_crew(&states, &parent),
+        repair_approval_route([HumanQuestionOutcome::Cancelled], false),
+        || panic!("cancellation cannot resolve a checkout"),
+        || panic!("cancellation cannot derive acting authority"),
+    );
+    assert!(gate.asked.is_empty());
+    assert!(effects.queued.is_none() && start.is_none() && !effects.switch_to_dev);
+    assert!(states.plan.is_plan_mode());
+    assert_eq!(states.stopped_run(), Some(stopped.clone()));
+
+    let mut gate = ScriptedGate::new([answer("n")]);
+    let (effects, start) = finish_plan_approval(
+        Some(&mut gate),
+        awaiting_crew(&states, &parent),
+        repair_approval_route([answer("1"), answer("3")], true),
+        || Ok(crate::shepherd_run::approved_test_checkout()),
+        || panic!("validating repaired seats does not confer acting authority"),
+    );
+    assert_eq!(gate.asked.len(), 1);
+    assert!(effects.queued.is_none() && start.is_none());
+    assert!(states.plan.is_plan_mode());
+    assert_eq!(states.stopped_run(), Some(stopped));
+
+    let mut gate = ScriptedGate::new([answer("y")]);
+    let (effects, start) = finish_plan_approval(
+        Some(&mut gate),
+        awaiting_crew(&states, &parent),
+        repair_approval_route([answer("1"), answer("3")], true),
+        || Ok(crate::shepherd_run::approved_test_checkout()),
+        newt_core::Caveats::top,
+    );
+    let start = start.expect("explicitly approved crew");
+    assert!(effects.queued.is_none() && states.plan.is_plan_mode());
+    assert!(start.checks_approved);
+    assert_eq!(start.base.as_deref(), Some("landed"));
+    assert_eq!(start.checkout.anchor, "approved-anchor");
+    assert_eq!(start.checkout.start, "approved-start");
+    assert!(states.stopped_run().is_none());
+    assert_eq!(
+        start.parent.active().root_prompt_id(),
+        parent.active().root_prompt_id()
+    );
+    let snapshot = &start.seated.2;
+    assert_eq!(snapshot.coder.name.as_deref(), Some("approved-coder"));
+    assert_eq!(
+        snapshot.reviewer.model.as_deref(),
+        Some("approved-reviewer-model")
+    );
+    assert_eq!(
+        snapshot.destinations[0].as_deref(),
+        Some("coder-destination")
+    );
+    let retained = states
+        .plan_draft
+        .take_approved(parent.active().root_prompt_id())
+        .unwrap();
+    assert_eq!(retained.draft.markdown, shown.draft.markdown);
+    assert_eq!(retained.draft.revision, shown.draft.revision);
+}
+
+#[cfg(feature = "rich-tui")]
+#[test]
+fn choosing_this_session_still_requires_approval_to_issue_a_continuation() {
+    let states = ConversationModeStates::default();
+    let prompts = newt_core::agentic::SessionPromptStore::default();
+    let parent = prompts
+        .begin_prompt(
+            "conv-1",
+            newt_core::NewPrompt::operator("repair transport", "repair transport"),
+        )
+        .unwrap();
+    let shown = presented_plan(&states, &parent, "# transport plan");
+    let stopped = crate::shepherd_run::Stopped {
+        checkout: Some(("/ws".into(), "approved-anchor".into())),
+        tip: Some("landed".into()),
+    };
+    states.set_stopped_run(Some(stopped.clone()));
+    let mut gate = ScriptedGate::new([HumanQuestionOutcome::Cancelled]);
+    let (effects, start) = finish_plan_approval(
+        Some(&mut gate),
+        awaiting_crew(&states, &parent),
+        repair_approval_route([answer("3")], false),
+        || panic!("fallback cannot resolve a crew checkout"),
+        || panic!("fallback cannot launch a crew"),
+    );
+    assert_eq!(gate.asked.len(), 1);
+    assert!(effects.queued.is_none() && start.is_none());
+    assert!(states.plan.is_plan_mode());
+    assert_eq!(states.stopped_run(), Some(stopped));
+
+    let mut gate = ScriptedGate::new([answer("y")]);
+    let (effects, start) = finish_plan_approval(
+        Some(&mut gate),
+        awaiting_crew(&states, &parent),
+        repair_approval_route([answer("3")], false),
+        || panic!("solo approval cannot resolve a crew checkout"),
+        || panic!("solo approval cannot launch a crew"),
+    );
+    assert!(start.is_none() && states.stopped_run().is_none());
+    assert!(!states.plan.is_plan_mode());
+    let (ReadOutcome::Line(line), origin) = effects.queued.expect("separate approval").into_input()
+    else {
+        panic!("implementation continuation");
+    };
+    assert!(line.contains(&shown.draft.markdown));
+    let continuation = begin_model_prompt(
+        PromptIngress {
+            durable: None,
+            ephemeral: &prompts,
+        },
+        "conv-1",
+        "plan approval",
+        None,
+        line.as_bytes(),
+        line.as_bytes(),
+        &origin,
+    )
+    .unwrap();
+    assert_eq!(
+        continuation.active().root_prompt_id(),
+        parent.active().root_prompt_id()
+    );
+    assert!(continuation
+        .submitted_prompt()
+        .receipt()
+        .raw_text_utf8()
+        .unwrap()
+        .contains(&shown.draft.markdown));
+
+    let ModelInputOrigin::HarnessPlanApproval {
+        parent: origin_parent,
+        turn: HarnessPlanTurn::Implement,
+    } = origin
+    else {
+        panic!("expected an approval continuation");
+    };
+    assert_eq!(
+        origin_parent.active().root_prompt_id(),
+        parent.active().root_prompt_id()
+    );
+    assert!(states
+        .plan_draft
+        .take_approved(parent.active().root_prompt_id())
+        .is_none());
+}
+
+#[cfg(feature = "rich-tui")]
+#[test]
+fn full_auto_crew_keeps_its_standing_approval_without_a_human_check_receipt() {
+    let states = ConversationModeStates::default();
+    let parent = objective("automatic crew");
+    presented_plan(&states, &parent, "# automatic plan");
+    let mut request = awaiting_crew(&states, &parent);
+    request.auto_approve = true;
+    let mut gate = ScriptedGate::new([]);
+    let (effects, start) = finish_plan_approval(
+        Some(&mut gate),
+        request,
+        PlanApprovalRoute::Crew(Box::new((
+            newt_core::agentic::shepherd::Roles::bundled(),
+            Vec::new(),
+            newt_core::agentic::shepherd::SeatRoutes::default(),
+        ))),
+        || Ok(crate::shepherd_run::approved_test_checkout()),
+        newt_core::Caveats::top,
+    );
+    assert!(gate.asked.is_empty());
+    assert!(effects.queued.is_none() && states.plan.is_plan_mode());
+    assert!(!start.expect("standing crew approval").checks_approved);
+}
+
+#[cfg(feature = "rich-tui")]
+#[test]
+fn repaired_seats_still_need_a_resolved_checkout_before_crew_approval() {
+    use newt_core::config::AtApproval;
+
+    for at in [AtApproval::Shepherd, AtApproval::Offer] {
+        let states = ConversationModeStates::default();
+        let parent = objective("review the pull request");
+        presented_plan(&states, &parent, "# investigate");
+        let mut request = awaiting_crew(&states, &parent);
+        request.shepherd.at = at;
+        let mut gate = ScriptedGate::new((at == AtApproval::Offer).then(|| answer("n")));
+        let (effects, start) = finish_plan_approval(
+            Some(&mut gate),
+            request,
+            repair_approval_route([answer("1"), answer("3")], true),
+            || Err("the PR head is not available locally".into()),
+            || panic!("a crew without a resolved checkout cannot act"),
+        );
+        assert!(start.is_none() && states.plan.is_plan_mode());
+        if at == AtApproval::Offer {
+            assert_eq!(gate.asked, ["Approve this plan? [Y/n/discuss] "]);
+            assert!(effects.queued.is_none());
+        } else {
+            assert!(gate.asked.is_empty());
+            let turn = effects.queued.expect("one checkout clarification");
+            assert_eq!(turn.kind, PlanTurnKind::ShepherdReturn);
+            assert_eq!(
+                turn.parent.active().root_prompt_id(),
+                parent.active().root_prompt_id()
+            );
+            assert!(turn.text.contains("the PR head is not available locally"));
+        }
+    }
+}
