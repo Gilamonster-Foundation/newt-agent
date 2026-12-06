@@ -12,6 +12,15 @@ pub(in crate::agentic::tools) struct GovernedCommand {
 
 impl GovernedCommand {
     pub fn parse(source: &str) -> Result<Self, &'static str> {
+        Self::parse_source(source, true)
+    }
+
+    #[cfg(feature = "confine")]
+    pub fn parse_standalone(source: &str) -> Result<Self, &'static str> {
+        Self::parse_source(source, false)
+    }
+
+    fn parse_source(source: &str, allow_wrappers: bool) -> Result<Self, &'static str> {
         let inspection = inspect_shell(source).map_err(|_| "unsupported command shell syntax")?;
         if !inspection.constructs.is_empty() {
             return Err("command wrappers cannot contain substitutions or arithmetic");
@@ -27,6 +36,9 @@ impl GovernedCommand {
                 return Err("command wrappers cannot execute descendants");
             }
             if index > 0 {
+                if !allow_wrappers {
+                    return Err("expected a standalone command");
+                }
                 let separator = if command.program.as_deref() == Some("head")
                     && result.head.is_none()
                     && result.echo.is_empty()
@@ -56,7 +68,7 @@ impl GovernedCommand {
                     .ok_or("environment assignments and prefix redirects are unsupported")?;
             }
             let redirect = words.trim();
-            if !(redirect.is_empty() || index == 0 && redirect == "2>&1") {
+            if !(redirect.is_empty() || allow_wrappers && index == 0 && redirect == "2>&1") {
                 return Err("command wrappers may only redirect stderr to stdout (2>&1)");
             }
             if index == 0 {

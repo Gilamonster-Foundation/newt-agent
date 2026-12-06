@@ -4937,6 +4937,11 @@ async fn execute_authorized_tool(
                     }
                     return host_return(executed((text, outcome)));
                 }
+                if git_words::needs_issue_create_broker(cmd) {
+                    return host_return(executed(native_git::gh_issue::execute(
+                        cmd, workspace, cwd, caveats, &mut permission_gate, worktree_session,
+                    ).await));
+                }
                 if crate::shell_inspect::inspect_shell(cmd).is_ok_and(|inspection| {
                     native_git::gh_read::has_unsupported_gh(&inspection)
                 }) {

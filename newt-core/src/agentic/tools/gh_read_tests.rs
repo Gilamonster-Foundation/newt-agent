@@ -930,3 +930,31 @@ async fn gh_checks_plain_output_is_byte_for_byte_unchanged_and_flags_stay_refuse
         assert_eq!(probe.confined.load(Ordering::SeqCst), 0);
     }
 }
+
+#[tokio::test]
+async fn gh_issue_create_is_routed_to_its_broker_and_never_runs_a_shell_wrapper() {
+    for (command, hint) in [
+        (
+            "gh issue create --title t --body b | tail -5",
+            "expected a standalone command",
+        ),
+        (
+            "gh issue create --title t --body \"$(echo data)\"",
+            "cannot contain substitutions",
+        ),
+        (
+            "gh issue create --title t --body-file draft.md",
+            "supported options are --title, --body and --repo",
+        ),
+    ] {
+        let probe = Probe::default();
+        let out = dispatch(command, &granted(), &probe, &mut Gate::default()).await;
+        assert!(out.contains(hint), "{command}: {out}");
+        assert!(
+            out.contains("from the workspace root or its active task worktree"),
+            "{out}"
+        );
+        assert_eq!(probe.host.load(Ordering::SeqCst), 0, "{command}");
+        assert_eq!(probe.confined.load(Ordering::SeqCst), 0, "{command}");
+    }
+}
