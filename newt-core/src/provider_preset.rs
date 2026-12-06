@@ -89,6 +89,14 @@ pub struct ProviderPreset {
     /// Carried for Hermes fidelity; not yet consumed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_max_tokens: Option<u32>,
+    /// Where the operator adds credits — named when a request is refused
+    /// for billing (see [`billing_refusal`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub billing_url: Option<String>,
+    /// Phrases (case-insensitive) in a refusal that mean the account cannot
+    /// pay, for a provider that does not say so with a `402`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub billing_markers: Vec<String>,
 }
 
 // Model: GPT-5 | Harness: Codex | Operator: Shawn Hartsock | Time: 13:18 EDT | Date: 2026-08-12
@@ -437,31 +445,49 @@ fn preset(r: Row) -> ProviderPreset {
     }
 }
 
+/// Attach a provider's billing page and the refusal phrases that mean its
+/// account cannot pay.
+fn with_billing(mut p: ProviderPreset, url: &str, markers: &[&str]) -> ProviderPreset {
+    p.billing_url = Some(url.to_string());
+    p.billing_markers = markers.iter().map(|m| m.to_string()).collect();
+    p
+}
+
 /// The built-in roster — pure data, overridable per-name by drop-ins.
 /// Every row speaks a wire newt has; excluded providers are listed in the
 /// module docs with reasons.
 pub fn builtin_presets() -> Vec<ProviderPreset> {
     vec![
-        preset(Row {
-            name: "openai",
-            display: "OpenAI",
-            blurb: "Hosted GPT family — OpenAI's own API",
-            base_url: "https://api.openai.com/v1",
-            mode: ApiMode::ChatCompletions,
-            env: &["OPENAI_API_KEY"],
-            models: &["gpt-5.2"],
-            keys_at: "https://platform.openai.com/api-keys",
-        }),
-        preset(Row {
-            name: "anthropic",
-            display: "Anthropic",
-            blurb: "Claude family — native /v1/messages wire",
-            base_url: "https://api.anthropic.com",
-            mode: ApiMode::AnthropicMessages,
-            env: &["ANTHROPIC_API_KEY"],
-            models: &["claude-sonnet-4-5"],
-            keys_at: "https://console.anthropic.com/settings/keys",
-        }),
+        with_billing(
+            preset(Row {
+                name: "openai",
+                display: "OpenAI",
+                blurb: "Hosted GPT family — OpenAI's own API",
+                base_url: "https://api.openai.com/v1",
+                mode: ApiMode::ChatCompletions,
+                env: &["OPENAI_API_KEY"],
+                models: &["gpt-5.2"],
+                keys_at: "https://platform.openai.com/api-keys",
+            }),
+            "https://platform.openai.com/settings/organization/billing/overview",
+            &["insufficient_quota"],
+        ),
+        with_billing(
+            preset(Row {
+                name: "anthropic",
+                display: "Anthropic",
+                blurb: "Claude family — native /v1/messages wire",
+                base_url: "https://api.anthropic.com",
+                mode: ApiMode::AnthropicMessages,
+                env: &["ANTHROPIC_API_KEY"],
+                models: &["claude-sonnet-4-5"],
+                keys_at: "https://console.anthropic.com/settings/keys",
+            }),
+            // A depleted prepaid balance arrives as a 400 invalid_request_error,
+            // not the documented 402 billing_error: only the body says so.
+            "https://console.anthropic.com/settings/billing",
+            &["credit balance is too low", "billing_error"],
+        ),
         preset(Row {
             name: "ollama-cloud",
             display: "Ollama Cloud",
@@ -472,16 +498,20 @@ pub fn builtin_presets() -> Vec<ProviderPreset> {
             models: &["gpt-oss:120b"],
             keys_at: "https://ollama.com/settings/keys",
         }),
-        preset(Row {
-            name: "openrouter",
-            display: "OpenRouter",
-            blurb: "One key, 200+ models across providers",
-            base_url: "https://openrouter.ai/api/v1",
-            mode: ApiMode::ChatCompletions,
-            env: &["OPENROUTER_API_KEY"],
-            models: &["openrouter/auto"],
-            keys_at: "https://openrouter.ai/settings/keys",
-        }),
+        with_billing(
+            preset(Row {
+                name: "openrouter",
+                display: "OpenRouter",
+                blurb: "One key, 200+ models across providers",
+                base_url: "https://openrouter.ai/api/v1",
+                mode: ApiMode::ChatCompletions,
+                env: &["OPENROUTER_API_KEY"],
+                models: &["openrouter/auto"],
+                keys_at: "https://openrouter.ai/settings/keys",
+            }),
+            "https://openrouter.ai/settings/credits",
+            &[],
+        ),
         preset(Row {
             name: "nvidia-nim",
             display: "NVIDIA NIM",
@@ -533,6 +563,59 @@ pub fn builtin_presets() -> Vec<ProviderPreset> {
             keys_at: "https://venice.ai/settings/api",
         }),
     ]
+}
+
+// ---------------------------------------------------------------------------
+// Billing refusals
+// ---------------------------------------------------------------------------
+
+/// A request the backend refused because the account cannot pay. Retrying
+/// gets the same answer until the operator pays or switches backend.
+/// `provider`/`billing_url` are `None` for an endpoint no preset knows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BillingRefusal {
+    pub provider: Option<String>,
+    pub billing_url: Option<String>,
+}
+
+/// The preset serving `endpoint`, matched on scheme-default-aware host and
+/// port, so `localhost:11434` (Ollama) is not `localhost:1234` (LM Studio).
+pub fn preset_for_endpoint<'a>(
+    presets: &'a [ProviderPreset],
+    endpoint: &str,
+) -> Option<&'a ProviderPreset> {
+    let origin = |url: &str| {
+        let url = reqwest::Url::parse(url).ok()?;
+        Some((
+            url.host_str()?.to_ascii_lowercase(),
+            url.port_or_known_default(),
+        ))
+    };
+    let want = origin(endpoint)?;
+    presets
+        .iter()
+        .find(|p| origin(&p.base_url).as_ref() == Some(&want))
+}
+
+/// Is `error` a billing refusal from `endpoint`? A `402` always is (HTTP
+/// semantics); otherwise only a billing marker of the endpoint's OWN preset
+/// counts, so one provider's wording never misreads another's error.
+pub fn billing_refusal(
+    presets: &[ProviderPreset],
+    endpoint: &str,
+    error: &str,
+) -> Option<BillingRefusal> {
+    let preset = preset_for_endpoint(presets, endpoint);
+    let lower = error.to_lowercase();
+    let marked = preset.is_some_and(|p| {
+        p.billing_markers
+            .iter()
+            .any(|m| lower.contains(&m.to_lowercase()))
+    });
+    (marked || crate::retry::status_code_in(error) == Some(402)).then(|| BillingRefusal {
+        provider: preset.map(|p| p.label().to_string()),
+        billing_url: preset.and_then(|p| p.billing_url.clone()),
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -821,6 +904,89 @@ pub fn resolve_presets() -> Vec<ProviderPreset> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // --- billing refusals ---
+
+    /// The refusal an out-of-credit Anthropic account returned in a live
+    /// session: a 400 `invalid_request_error`, NOT the documented 402
+    /// `billing_error`, so only the body says it is about billing.
+    const ANTHROPIC_NO_CREDIT: &str = r#"inference endpoint 400 Bad Request: {"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits."},"request_id":"req_x"}"#;
+
+    #[test]
+    fn an_out_of_credit_400_is_a_billing_refusal_naming_where_to_pay() {
+        let refusal = billing_refusal(
+            &builtin_presets(),
+            "https://api.anthropic.com",
+            ANTHROPIC_NO_CREDIT,
+        )
+        .expect("the credit-balance body marks a billing refusal");
+        assert_eq!(refusal.provider.as_deref(), Some("Anthropic"));
+        assert_eq!(
+            refusal.billing_url.as_deref(),
+            Some("https://console.anthropic.com/settings/billing")
+        );
+    }
+
+    /// 402 is billing by HTTP semantics, for any provider and for an endpoint
+    /// no preset knows.
+    #[test]
+    fn a_402_is_a_billing_refusal_with_or_without_a_preset() {
+        let presets = builtin_presets();
+        let msg = "inference endpoint 402 Payment Required: insufficient credits";
+        let known = billing_refusal(&presets, "https://openrouter.ai/api", msg).unwrap();
+        assert_eq!(known.provider.as_deref(), Some("OpenRouter"));
+        assert_eq!(
+            known.billing_url.as_deref(),
+            Some("https://openrouter.ai/settings/credits")
+        );
+        let unknown = billing_refusal(&presets, "http://gateway.example:8000", msg).unwrap();
+        assert_eq!(unknown, BillingRefusal::default());
+    }
+
+    /// Twins: a non-billing refusal, and a marker phrase from ANOTHER
+    /// provider, are not billing. Markers are scoped to the endpoint's preset.
+    #[test]
+    fn a_billing_marker_only_counts_for_its_own_provider() {
+        let presets = builtin_presets();
+        let bad_request =
+            r#"inference endpoint 400 Bad Request: {"error":{"message":"max_tokens: too large"}}"#;
+        assert_eq!(
+            billing_refusal(&presets, "https://api.anthropic.com", bad_request),
+            None
+        );
+        assert_eq!(
+            billing_refusal(&presets, "http://localhost:11434", ANTHROPIC_NO_CREDIT),
+            None,
+            "a local Ollama never reports an Anthropic balance"
+        );
+    }
+
+    /// Billing knowledge is data: a drop-in adds a provider's markers and URL
+    /// without code.
+    #[test]
+    fn a_drop_in_supplies_billing_markers_and_url() {
+        let presets = parse_preset_file(
+            "acme",
+            "toml",
+            r#"
+base_url = "https://api.acme.example/v1"
+api_mode = "chat_completions"
+billing_url = "https://acme.example/billing"
+billing_markers = ["Out Of Tokens"]
+"#,
+        )
+        .unwrap();
+        let refusal = billing_refusal(
+            &presets,
+            "https://api.acme.example",
+            "inference endpoint 403 Forbidden: out of tokens",
+        )
+        .unwrap();
+        assert_eq!(
+            refusal.billing_url.as_deref(),
+            Some("https://acme.example/billing")
+        );
+    }
 
     // --- roster invariants ---
 

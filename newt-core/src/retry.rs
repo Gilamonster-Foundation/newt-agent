@@ -107,7 +107,7 @@ pub fn is_refusal(msg: &str) -> bool {
 /// code's canonical reason phrase (`StatusCode` displays `"503 Service
 /// Unavailable"`), so a count in prose (`returned 500 bytes`, `context 500
 /// tokens`) is never read as a status.
-fn status_code_in(msg: &str) -> Option<u16> {
+pub(crate) fn status_code_in(msg: &str) -> Option<u16> {
     const MARKERS: &[&str] = &["returned ", "inference endpoint "];
     const LEADING: &[&str] = &["Ollama "];
     MARKERS
