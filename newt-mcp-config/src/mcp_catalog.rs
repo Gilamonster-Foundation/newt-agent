@@ -11,7 +11,7 @@
 
 use serde::Deserialize;
 
-use crate::error::{NewtError, Result};
+use crate::error::{Error, Result};
 use crate::mcp::McpServerEntry;
 
 const BUNDLED_CATALOG: &str = include_str!("mcp_catalog/default.toml");
@@ -59,7 +59,7 @@ struct McpCatalog {
 /// worse than failing. Missing `[[servers]]` is an empty catalog, not an error.
 pub fn parse_catalog(text: &str) -> Result<Vec<McpCatalogEntry>> {
     let catalog: McpCatalog = toml::from_str(text)
-        .map_err(|e| NewtError::Config(format!("MCP catalog is not valid TOML: {e}")))?;
+        .map_err(|e| Error::Config(format!("MCP catalog is not valid TOML: {e}")))?;
     Ok(catalog.servers)
 }
 
@@ -121,7 +121,7 @@ pub fn with_catalog_entry(
     crate::mcp::validate_entry_for_write(server)?;
     let mut doc = text
         .parse::<toml_edit::DocumentMut>()
-        .map_err(|e| NewtError::Config(format!("MCP catalog is not valid TOML: {e}")))?;
+        .map_err(|e| Error::Config(format!("MCP catalog is not valid TOML: {e}")))?;
     let servers = doc
         .as_table_mut()
         .entry("servers")
@@ -130,7 +130,7 @@ pub fn with_catalog_entry(
         ));
     let arr = servers
         .as_array_of_tables_mut()
-        .ok_or_else(|| NewtError::Config("[[servers]] is not an array of tables".to_string()))?;
+        .ok_or_else(|| Error::Config("[[servers]] is not an array of tables".to_string()))?;
     // An absent description stays an absent key — never `description = ""`.
     let table =
         crate::mcp::entry_to_toml_table(server, Some(description).filter(|d| !d.is_empty()))?;

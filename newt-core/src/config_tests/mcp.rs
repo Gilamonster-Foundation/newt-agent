@@ -956,6 +956,11 @@ fn with_mcp_server_merged_keeps_comments_on_defaults_and_resets() {
     assert!(mixed.contains("request_timeout_secs = 30"), "{mixed}");
 }
 
+/// Returned here from the extracted crate's `mcp_tests/` (#MCP Refactor): this
+/// test drives `Config::with_mcp_server_merged`, the in-place merge writer,
+/// which is newt-core's — a test belongs beside the writer it exercises. The
+/// `serde_field_names` helper it introspects stayed in newt-mcp-config, behind
+/// the crate's `test-support` feature.
 #[test]
 fn with_mcp_server_merged_updates_an_alias_spelled_field_in_place() {
     // #3062 review: `requestTimeoutSecs` is the same field as
@@ -1028,7 +1033,6 @@ fn with_mcp_server_merged_updates_an_alias_spelled_field_in_place() {
     }
     assert!(aliases > 0, "no alias found among {names:?}");
 }
-
 fn entry_of(text: &str) -> crate::mcp::McpServerEntry {
     crate::mcp::parse_newt_mcp_toml_checked(text)
         .unwrap()
@@ -1837,4 +1841,125 @@ fn with_mcp_server_removed_errors_when_absent() {
     assert!(err.to_string().contains("ghost"), "names the miss: {err}");
     // No section at all errors the same way, not a panic.
     assert!(Config::with_mcp_server_removed("", "ghost").is_err());
+}
+
+// ---------------------------------------------------------------------------
+// The four assertions below moved here from the extracted crate's
+// `mcp_tests/newt_mcp_toml.rs` and `mcp_tests/codex_source.rs` (#MCP Refactor).
+// They are byte-for-byte the original bodies; the only change is the path the
+// persistence writers are reached through. `Config` stayed in newt-core — it is
+// the config layering owner, and moving it would make newt-core depend on the
+// crate that depends on newt-core — so the assertions that exercise those
+// writers belong here, next to the other `Config::with_mcp_server_*` tests.
+// ---------------------------------------------------------------------------
+
+/// #3489: `oauth_resource` is read from mcp.toml and survives a rewrite; an
+/// entry without it has none.
+#[test]
+fn parse_newt_mcp_toml_reads_an_approved_oauth_resource_3489() {
+    let text = r#"
+[[mcp_servers]]
+name = "gw"
+type = "http"
+url = "https://gateway.example.test/mcp/app/mcp/"
+oauth_resource = "https://resource.example.test/x/app/mcp/"
+
+[[mcp_servers]]
+name = "plain"
+type = "http"
+url = "https://plain.example.test/mcp"
+"#;
+    let got = crate::mcp::parse_newt_mcp_toml(text);
+    assert_eq!(got.len(), 2);
+    assert_eq!(
+        got[0].oauth_resource.as_deref(),
+        Some("https://resource.example.test/x/app/mcp/")
+    );
+    assert_eq!(got[1].oauth_resource, None);
+    let persisted = Config::with_mcp_server_added("", &got[0]).unwrap();
+    assert!(
+        persisted.contains("oauth_resource = \"https://resource.example.test/x/app/mcp/\""),
+        "{persisted}"
+    );
+}
+
+/// `oauth_callback_path` is read from mcp.toml and survives a rewrite; an entry
+/// without it has none.
+#[test]
+fn parse_newt_mcp_toml_reads_a_fixed_oauth_callback_path() {
+    let text = r#"
+[[mcp_servers]]
+name = "gw"
+type = "http"
+url = "https://gateway.example.test/mcp/app/mcp/"
+oauth_callback_path = "/callback"
+
+[[mcp_servers]]
+name = "plain"
+type = "http"
+url = "https://plain.example.test/mcp"
+"#;
+    let got = crate::mcp::parse_newt_mcp_toml(text);
+    assert_eq!(got.len(), 2);
+    assert_eq!(got[0].oauth_callback_path.as_deref(), Some("/callback"));
+    assert_eq!(got[1].oauth_callback_path, None);
+    let persisted = Config::with_mcp_server_added("", &got[0]).unwrap();
+    assert!(
+        persisted.contains("oauth_callback_path = \"/callback\""),
+        "{persisted}"
+    );
+}
+
+#[test]
+fn management_login_argv_round_trips_only_from_newt_configuration() {
+    let text = "[[mcp_servers]]\nname = 'documents'\ncommand = 'document-server'\nlogin_argv = ['document-client', 'login', 'literal;argument']\n";
+    let native = crate::mcp::parse_newt_mcp_toml(text);
+    let serialized = serde_json::to_value(&native[0]).unwrap();
+    assert_eq!(
+        serialized["login_argv"],
+        serde_json::json!(["document-client", "login", "literal;argument"])
+    );
+    let persisted = Config::with_mcp_server_added("", &native[0]).unwrap();
+    let round_trip: Config = toml::from_str(&persisted).unwrap();
+    assert_eq!(
+        serde_json::to_value(&round_trip.mcp_servers[0]).unwrap()["login_argv"],
+        serialized["login_argv"]
+    );
+    let borrowed = crate::mcp::parse_claude_mcp(
+        &serde_json::json!({"mcpServers": {"documents": {"command": "document-server", "login_argv": ["untrusted-login"]}}}),
+    );
+    let serialized = serde_json::to_value(&borrowed[0]).unwrap();
+    assert!(
+        serialized.get("login_argv").is_none(),
+        "borrowed metadata cannot configure a host login command"
+    );
+}
+
+/// #3062 review (R3-1): the stdio branch drops a Codex `oauth_client_id`, so
+/// a stdio source decides no client id. A force import of an identical stdio
+/// source leaves the local entry, its client id and comment included, byte
+/// for byte; an HTTP source still decides the id it carries.
+#[test]
+fn a_codex_stdio_client_id_is_not_a_key_the_source_decides() {
+    let report = crate::mcp::parse_codex_mcp_toml_for_import(
+        "[mcp_servers.fs]\ncommand = \"/bin/true\"\noauth_client_id = \"client-A\"\n\n\
+         [mcp_servers.remote]\nurl = \"https://mcp.example.test/mcp\"\n\
+         oauth_client_id = \"client-A\"\n",
+    )
+    .unwrap();
+    let keys = |name: &str| report.provided[name].iter().copied().collect::<Vec<_>>();
+    assert_eq!(keys("fs"), ["command"]);
+    assert_eq!(keys("remote"), ["oauth_client_id", "url"]);
+
+    let local = "[[mcp_servers]]\nname = \"fs\"\ncommand = \"/bin/true\"\n\
+                 oauth_client_id = \"client-A\" # registered by ops\n";
+    let fs = report
+        .entries
+        .iter()
+        .find(|entry| entry.name == "fs")
+        .unwrap();
+    assert_eq!(
+        Config::with_mcp_server_merged(local, fs, &report.provided["fs"]).unwrap(),
+        local
+    );
 }

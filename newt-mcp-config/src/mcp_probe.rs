@@ -11,7 +11,7 @@
 
 use serde::Deserialize;
 
-use crate::error::{NewtError, Result};
+use crate::error::{Error, Result};
 
 const BUNDLED_RULES: &str = include_str!("mcp_probe/default.toml");
 
@@ -30,7 +30,7 @@ pub struct ProbeRules {
 /// typo'd rules file errors instead of quietly probing with nothing.
 pub fn parse_probe_rules(text: &str) -> Result<ProbeRules> {
     toml::from_str(text)
-        .map_err(|e| NewtError::Config(format!("MCP probe rules are not valid TOML: {e}")))
+        .map_err(|e| Error::Config(format!("MCP probe rules are not valid TOML: {e}")))
 }
 
 /// The rules bundled into the binary. Guarded by a unit test, so the

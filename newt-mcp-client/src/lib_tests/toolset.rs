@@ -22,7 +22,7 @@ fn http_test_entry(url: String) -> McpServerEntry {
         oauth_resource: None,
         oauth_callback_port: None,
         oauth_callback_path: None,
-        trust: newt_core::mcp::McpTrust::Trusted,
+        trust: newt_mcp_config::mcp::McpTrust::Trusted,
         origin: None,
     }
 }
@@ -254,7 +254,7 @@ async fn headless_toolset_reconnects_and_replays_once_after_session_404() {
 
     let entry = http_test_entry(format!("{}/mcp", server.uri()));
     let caveats = Caveats::top();
-    let admitted = newt_core::mcp::admit(&entry).unwrap();
+    let admitted = newt_mcp_config::mcp::admit(&entry).unwrap();
     let connected = connect_http(&admitted, &caveats).await.unwrap();
     let mut toolset = McpToolset {
         servers: vec![ToolsetServer {
@@ -295,10 +295,13 @@ async fn headless_recovers_404_then_replay_401_with_configured_authorization() {
     let mut entry = http_test_entry(format!("{}/mcp", server.uri()));
     entry.headers.insert(
         "Authorization".into(),
-        newt_core::mcp::SecretValue::literal(format!("Bearer ${{file:{}}}", secret_path.display())),
+        newt_mcp_config::mcp::SecretValue::literal(format!(
+            "Bearer ${{file:{}}}",
+            secret_path.display()
+        )),
     );
     let caveats = Caveats::top();
-    let admitted = newt_core::mcp::admit(&entry).unwrap();
+    let admitted = newt_mcp_config::mcp::admit(&entry).unwrap();
     let connected = connect_http(&admitted, &caveats).await.unwrap();
     let mut toolset = McpToolset {
         servers: vec![ToolsetServer {
@@ -354,10 +357,13 @@ async fn headless_toolset_reresolves_file_authorization_after_401() {
     let mut entry = http_test_entry(format!("{}/mcp", server.uri()));
     entry.headers.insert(
         "Authorization".into(),
-        newt_core::mcp::SecretValue::literal(format!("Bearer ${{file:{}}}", secret_path.display())),
+        newt_mcp_config::mcp::SecretValue::literal(format!(
+            "Bearer ${{file:{}}}",
+            secret_path.display()
+        )),
     );
     let caveats = Caveats::top();
-    let admitted = newt_core::mcp::admit(&entry).unwrap();
+    let admitted = newt_mcp_config::mcp::admit(&entry).unwrap();
     let connected = connect_http(&admitted, &caveats).await.unwrap();
     std::fs::write(&secret_path, "new-secret\n").unwrap();
     let mut toolset = McpToolset {

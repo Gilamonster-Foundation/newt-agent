@@ -53,7 +53,7 @@ carries the PyO3 / maturin / release / coverage template):
    in-memory SQLite, mock kernel).
 2. **`newt-mcp-data`** — a thin stdio MCP server binary wrapping `newt-data`,
    mirroring `newt-mcp-server`. The agent gets the tools through the existing,
-   tested MCP discovery→connect→route chain (`newt-core/src/mcp.rs` →
+   tested MCP discovery→connect→route chain (`newt-mcp-config/src/mcp.rs` →
    `newt-tui/src/mcp.rs` → `newt-core/src/agentic/mcp.rs`) — **zero newt-core /
    newt-tui / agentic-loop changes**, one `[[mcp_servers]]` config line.
 3. **`newt_data` PyO3 submodule** — registered through the existing

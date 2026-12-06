@@ -21,8 +21,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use crate::agent_identity::{Secret, SecretRef};
-use crate::error::{NewtError, Result};
+use crate::error::{Error, Result};
+use crate::secrets::{Secret, SecretRef};
 
 /// Which transport an MCP server speaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -119,7 +119,7 @@ pub fn resolve_secret_under_trust(value: &SecretValue, trust: McpTrust) -> Resul
         McpTrust::Trusted => value.resolve(),
         McpTrust::Untrusted => match value {
             SecretValue::Literal(s) => Ok(Secret::new(s.clone())),
-            SecretValue::Ref(_) => Err(NewtError::Config(
+            SecretValue::Ref(_) => Err(Error::Config(
                 "a discovered (untrusted) MCP config source (a project `.mcp.json` or \
                  `~/.claude.json`) may not use a `{ env | file | cmd }` secret reference — \
                  only newt-owned config (`config.toml`, `~/.newt/mcp.toml`) may name a command \
@@ -348,7 +348,7 @@ impl SecretValue {
         match self {
             Self::Literal(s) => Ok(Secret::new(interpolate(s)?)),
             Self::Ref(r) => r.resolve()?.ok_or_else(|| {
-                NewtError::Config(
+                Error::Config(
                     "MCP secret reference resolved to nothing (missing env var, empty file, \
                      or empty command output)"
                         .to_string(),
@@ -526,9 +526,9 @@ impl McpServerEntry {
 /// `[[mcp_servers]]` writer and the catalog's `[[servers]]` writer. An empty
 /// name can never be addressed again; an entry failing [`McpServerEntry::is_valid`]
 /// could never connect.
-pub(crate) fn validate_entry_for_write(entry: &McpServerEntry) -> crate::error::Result<()> {
+pub fn validate_entry_for_write(entry: &McpServerEntry) -> crate::error::Result<()> {
     if entry.name.trim().is_empty() {
-        return Err(crate::error::NewtError::Config(
+        return Err(crate::error::Error::Config(
             "MCP server name cannot be empty".to_string(),
         ));
     }
@@ -537,7 +537,7 @@ pub(crate) fn validate_entry_for_write(entry: &McpServerEntry) -> crate::error::
             TransportKind::Stdio => "a `command`",
             TransportKind::Sse | TransportKind::Http => "a `url`",
         };
-        return Err(crate::error::NewtError::Config(format!(
+        return Err(crate::error::Error::Config(format!(
             "a {} MCP server requires {need}",
             entry.transport.as_str()
         )));
@@ -548,7 +548,7 @@ pub(crate) fn validate_entry_for_write(entry: &McpServerEntry) -> crate::error::
 /// Render an entry as a `toml_edit` table — the shape both writers append.
 /// `description` (the catalog form) lands right after `name`. Defaults stay
 /// implicit (no `enabled = true`, no `type = "stdio"`) so files stay minimal.
-pub(crate) fn entry_to_toml_table(
+pub fn entry_to_toml_table(
     entry: &McpServerEntry,
     description: Option<&str>,
 ) -> crate::error::Result<toml_edit::Table> {
@@ -583,7 +583,7 @@ pub(crate) fn entry_to_toml_table(
     }
     if let Some(secs) = entry.request_timeout_secs {
         table["request_timeout_secs"] = toml_edit::value(i64::try_from(secs).map_err(|_| {
-            crate::error::NewtError::Config(format!("request timeout {secs}s is out of range"))
+            crate::error::Error::Config(format!("request timeout {secs}s is out of range"))
         })?);
     }
     if let Some(client_id) = &entry.oauth_client_id {
@@ -607,7 +607,8 @@ pub(crate) fn entry_to_toml_table(
 /// The written form of a default [`entry_to_toml_table`] leaves out, so a local
 /// value reset to it can be overwritten in place with its comment kept. `None`
 /// for an optional field, whose only default is absence.
-pub(crate) fn implicit_default(key: &str) -> Option<toml_edit::Value> {
+#[allow(dead_code)]
+pub fn implicit_default(key: &str) -> Option<toml_edit::Value> {
     match key {
         "enabled" => Some(true.into()),
         "type" => Some(TransportKind::Stdio.as_str().into()),
@@ -895,7 +896,8 @@ fn import_field_supported(fields: &[ImportField], field: &str) -> bool {
 
 /// Whether every import source format has a field that sets the newt `key`,
 /// so advice to supply it in the source can be followed whatever the source.
-pub(crate) fn every_import_format_sets(key: &str) -> bool {
+#[allow(dead_code)]
+pub fn every_import_format_sets(key: &str) -> bool {
     [CLAUDE_IMPORT_FIELDS, CODEX_IMPORT_FIELDS]
         .iter()
         .all(|fields| fields.iter().any(|(_, keys)| keys.contains(&key)))
@@ -932,10 +934,7 @@ impl McpConfigError {
     /// The 1-based line and column in `text` where a parser error `span`
     /// starts; the position quotes nothing from the file. A leading BOM,
     /// which the parser skips and an editor hides, is not a column.
-    pub(crate) fn position(
-        text: &str,
-        span: Option<std::ops::Range<usize>>,
-    ) -> Option<(usize, usize)> {
+    pub fn position(text: &str, span: Option<std::ops::Range<usize>>) -> Option<(usize, usize)> {
         let before = text.get(..span?.start)?;
         let before = before.strip_prefix('\u{feff}').unwrap_or(before);
         let line_start = before.rfind('\n').map_or(0, |newline| newline + 1);
@@ -1021,7 +1020,7 @@ pub struct CanonicalMcpHttpUrl {
 pub fn canonical_mcp_http_url(
     raw: &str,
 ) -> std::result::Result<CanonicalMcpHttpUrl, McpHttpUrlIssue> {
-    let parsed = reqwest::Url::parse(raw).map_err(|_| McpHttpUrlIssue::Invalid)?;
+    let parsed = url::Url::parse(raw).map_err(|_| McpHttpUrlIssue::Invalid)?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err(McpHttpUrlIssue::UnsupportedScheme);
     }
@@ -1941,8 +1940,13 @@ pub fn discover_report_with_namespace_mode(
 
 /// Every name serde accepts for a field of `T`, aliases included, read from
 /// the derive itself, so a test can hold a hand-kept field list to it.
-#[cfg(test)]
-pub(crate) fn serde_field_names<T: serde::de::DeserializeOwned>() -> &'static [&'static str] {
+///
+/// Gated behind `test-support` rather than `#[cfg(test)]`: the assertion that
+/// consumes it drives `Config::with_mcp_server_merged`, which stayed in
+/// newt-core, so the test lives there while the helper it checks lives here
+/// (#MCP Refactor). `cfg(test)` would make it invisible across that boundary.
+#[cfg(any(test, feature = "test-support"))]
+pub fn serde_field_names<T: serde::de::DeserializeOwned>() -> &'static [&'static str] {
     use serde::de::{Error, Visitor};
     struct Names(std::cell::Cell<&'static [&'static str]>);
     impl<'de> serde::Deserializer<'de> for &Names {

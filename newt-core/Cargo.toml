@@ -113,6 +113,11 @@ agent-harness.workspace = true
 anyhow.workspace = true
 dunce.workspace = true
 async-trait.workspace = true
+# `test-support` exposes `serde_field_names` (a derive-introspection helper) so
+# `config_tests/mcp.rs` can hold a hand-kept field list to the serde derive;
+# dev-only in effect, declared here because [dev-dependencies] inherits this
+# section's features (#MCP Refactor).
+newt-mcp-config = { workspace = true, features = ["test-support"] }
 # Step 13.2: Diffy computes the observed delta; NewtUI owns its shared model
 # and Markdown projection. Core keeps terminal/renderer features disabled.
 diffy.workspace = true

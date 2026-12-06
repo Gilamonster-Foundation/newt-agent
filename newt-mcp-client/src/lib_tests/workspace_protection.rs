@@ -129,7 +129,7 @@ fn lawful_prepared_stdio_preserves_each_other_authority_axis() {
 #[tokio::test]
 #[ignore = "real confined stdio subprocess; filesystem integration tier"]
 async fn protected_stdio_refuses_before_native_process_effects() {
-    use newt_core::mcp::{McpServerEntry, McpTrust, TransportKind};
+    use newt_mcp_config::mcp::{McpServerEntry, McpTrust, TransportKind};
     let mut f = Fixture::new();
     f.base.net = Scope::All;
     let alias = f.protected.join("server");
@@ -162,7 +162,7 @@ async fn protected_stdio_refuses_before_native_process_effects() {
         trust: McpTrust::Trusted,
         origin: None,
     };
-    let admitted = newt_core::mcp::admit(&entry).unwrap();
+    let admitted = newt_mcp_config::mcp::admit(&entry).unwrap();
     assert!(
         StdioTransport::spawn_with_protection(&admitted, &f.base, Some(&f.guard)).is_err(),
         "protected executable aliases must be refused before spawning"
@@ -184,7 +184,7 @@ async fn protected_stdio_refuses_before_native_process_effects() {
 #[cfg(not(all(unix, feature = "confine")))]
 #[test]
 fn the_advisory_arm_refuses_a_protected_session_before_any_process_exists() {
-    use newt_core::mcp::{McpServerEntry, McpTrust, TransportKind};
+    use newt_mcp_config::mcp::{McpServerEntry, McpTrust, TransportKind};
     // Resolving the guarded path reads the filesystem and creates nothing: it is never made.
     let guard =
         WorkspaceProtection::new(&[std::env::temp_dir().join("newt-advisory-guard")], &[]).unwrap();
@@ -207,7 +207,7 @@ fn the_advisory_arm_refuses_a_protected_session_before_any_process_exists() {
         trust: McpTrust::Trusted,
         origin: None,
     };
-    let admitted = newt_core::mcp::admit(&entry).unwrap();
+    let admitted = newt_mcp_config::mcp::admit(&entry).unwrap();
     let error =
         match StdioTransport::spawn_with_protection(&admitted, &Caveats::top(), Some(&guard)) {
             Ok(_) => panic!("a protected session must be refused by the advisory transport"),

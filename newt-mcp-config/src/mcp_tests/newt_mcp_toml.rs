@@ -1,30 +1,4 @@
 use super::*;
-
-#[test]
-fn management_login_argv_round_trips_only_from_newt_configuration() {
-    let text = "[[mcp_servers]]\nname = 'documents'\ncommand = 'document-server'\nlogin_argv = ['document-client', 'login', 'literal;argument']\n";
-    let native = parse_newt_mcp_toml(text);
-    let serialized = serde_json::to_value(&native[0]).unwrap();
-    assert_eq!(
-        serialized["login_argv"],
-        serde_json::json!(["document-client", "login", "literal;argument"])
-    );
-    let persisted = crate::Config::with_mcp_server_added("", &native[0]).unwrap();
-    let round_trip: crate::Config = toml::from_str(&persisted).unwrap();
-    assert_eq!(
-        serde_json::to_value(&round_trip.mcp_servers[0]).unwrap()["login_argv"],
-        serialized["login_argv"]
-    );
-    let borrowed = parse_claude_mcp(
-        &serde_json::json!({"mcpServers": {"documents": {"command": "document-server", "login_argv": ["untrusted-login"]}}}),
-    );
-    let serialized = serde_json::to_value(&borrowed[0]).unwrap();
-    assert!(
-        serialized.get("login_argv").is_none(),
-        "borrowed metadata cannot configure a host login command"
-    );
-}
-
 #[test]
 fn management_login_argv_requires_an_enabled_trusted_stdio_entry() {
     let mut entry: McpServerEntry = toml::from_str("name = 'documents'\ncommand = 'document-server'\nlogin_argv = ['document-client', 'login']\n").unwrap();
@@ -83,62 +57,6 @@ oauth_callback_port = 8080
     );
     assert_eq!(got[0].oauth_scopes.as_deref(), Some("files:read"));
     assert_eq!(got[0].oauth_callback_port, Some(8080));
-}
-/// #3489: `oauth_resource` is read from mcp.toml and survives a rewrite; an
-/// entry without it has none.
-#[test]
-fn parse_newt_mcp_toml_reads_an_approved_oauth_resource_3489() {
-    let text = r#"
-[[mcp_servers]]
-name = "gw"
-type = "http"
-url = "https://gateway.example.test/mcp/app/mcp/"
-oauth_resource = "https://resource.example.test/x/app/mcp/"
-
-[[mcp_servers]]
-name = "plain"
-type = "http"
-url = "https://plain.example.test/mcp"
-"#;
-    let got = parse_newt_mcp_toml(text);
-    assert_eq!(got.len(), 2);
-    assert_eq!(
-        got[0].oauth_resource.as_deref(),
-        Some("https://resource.example.test/x/app/mcp/")
-    );
-    assert_eq!(got[1].oauth_resource, None);
-    let persisted = crate::Config::with_mcp_server_added("", &got[0]).unwrap();
-    assert!(
-        persisted.contains("oauth_resource = \"https://resource.example.test/x/app/mcp/\""),
-        "{persisted}"
-    );
-}
-
-/// `oauth_callback_path` is read from mcp.toml and survives a rewrite; an entry
-/// without it has none.
-#[test]
-fn parse_newt_mcp_toml_reads_a_fixed_oauth_callback_path() {
-    let text = r#"
-[[mcp_servers]]
-name = "gw"
-type = "http"
-url = "https://gateway.example.test/mcp/app/mcp/"
-oauth_callback_path = "/callback"
-
-[[mcp_servers]]
-name = "plain"
-type = "http"
-url = "https://plain.example.test/mcp"
-"#;
-    let got = parse_newt_mcp_toml(text);
-    assert_eq!(got.len(), 2);
-    assert_eq!(got[0].oauth_callback_path.as_deref(), Some("/callback"));
-    assert_eq!(got[1].oauth_callback_path, None);
-    let persisted = crate::Config::with_mcp_server_added("", &got[0]).unwrap();
-    assert!(
-        persisted.contains("oauth_callback_path = \"/callback\""),
-        "{persisted}"
-    );
 }
 
 #[test]

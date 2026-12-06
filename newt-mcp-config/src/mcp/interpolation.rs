@@ -109,7 +109,7 @@ where
         let Some(end) = after.find('}') else {
             // Redaction-safe: reference the shape of the error, NEVER the value
             // (which may carry literal secret material before the stray `${`).
-            return Err(NewtError::Config(
+            return Err(Error::Config(
                 "unterminated `${` in an MCP env/header value (missing closing `}`)".to_string(),
             ));
         };
@@ -134,7 +134,7 @@ where
 pub(super) fn resolve_token_live(token: &InterpToken) -> Result<String> {
     match token.to_secret_ref().resolve()? {
         Some(secret) => Ok(secret.expose().to_string()),
-        None => Err(NewtError::Config(format!(
+        None => Err(Error::Config(format!(
             "{} resolved to nothing (missing env var, empty file, or empty command output)",
             token.describe()
         ))),

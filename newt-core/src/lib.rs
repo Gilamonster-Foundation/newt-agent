@@ -93,9 +93,14 @@ pub mod lifecycle;
 /// Generic agent lifecycle events — the seam integrations subscribe to.
 pub mod loop_watch;
 pub mod markup;
-pub mod mcp;
-pub mod mcp_catalog;
-pub mod mcp_probe;
+/// MCP config surface — moved to the `newt-mcp-config` crate; re-exported
+/// here so existing `newt_core::mcp::*` consumers keep compiling. The three
+/// modules are re-exported individually (not the crate alias) because
+/// `newt-mcp-config`'s lib.rs glob-re-exports `mcp::*`, which would collide
+/// with a crate-level `pub use newt_mcp_config as mcp;`.
+pub use newt_mcp_config::mcp;
+pub use newt_mcp_config::mcp_catalog;
+pub use newt_mcp_config::mcp_probe;
 pub mod memory;
 pub mod meter;
 pub mod metrics;

@@ -29,7 +29,7 @@
 //! * [`newt_interaction::SecretRef`] — the PROTOCOL's opaque handle, what a
 //!   `ControlValue::Secret` carries on the wire.
 //! * `newt_core::SecretRef` — the EXISTING `{env|file|cmd}` scheme with
-//!   `resolve()`, which `newt-core/src/mcp.rs` calls "the existing `SecretRef`
+//!   `resolve()`, which `newt-mcp-config/src/mcp.rs` calls "the existing `SecretRef`
 //!   secret-by-reference scheme".
 //!
 //! No vault was invented for this slice, because one already exists and the

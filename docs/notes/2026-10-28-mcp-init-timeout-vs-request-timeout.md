@@ -25,9 +25,9 @@
 - `resolve_timeout` maps `request_timeout_secs` → `[1s, 600s]`, else
   `DEFAULT_REQUEST_TIMEOUT` = **20s** (`newt-mcp-client/src/lib.rs:112,124`).
 - There is **no** `startup_timeout_secs` field on `McpServerEntry`
-  (`newt-core/src/mcp.rs:372`). The Codex TOML parser explicitly drops any entry
+  (`newt-mcp-config/src/mcp.rs:372`). The Codex TOML parser explicitly drops any entry
   carrying `startup_timeout_sec` because Newt "cannot preserve its failure
-  contract" (`newt-core/src/mcp.rs:1221`).
+  contract" (`newt-mcp-config/src/mcp.rs:1221`).
 - When `initialize` times out, the error is opaque: `"initializing MCP server
   `<name>`"` / `"timed out awaiting `initialize` response"`. It names neither the
   resolved timeout, nor whether the child emitted *any* output before the
@@ -95,8 +95,8 @@ into two actionable ones.
 | Per-request timeout default (20s) | `newt-mcp-client/src/lib.rs:112` |
 | Timeout resolver / clamp | `newt-mcp-client/src/lib.rs:124` `resolve_timeout` |
 | `initialize` + `tools/list` under one timeout | `newt-mcp-client/src/lib.rs:2240` `finish_connect` |
-| `McpServerEntry` (no startup field) | `newt-core/src/mcp.rs:372` |
-| Codex parser rejects `startup_timeout_sec` | `newt-core/src/mcp.rs:1221` |
+| `McpServerEntry` (no startup field) | `newt-mcp-config/src/mcp.rs:372` |
+| Codex parser rejects `startup_timeout_sec` | `newt-mcp-config/src/mcp.rs:1221` |
 
 ---
 
