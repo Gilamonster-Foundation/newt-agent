@@ -407,33 +407,32 @@ impl<W: Write> Screen<W> {
     }
 
     /// The wheel over screen row `y`: scroll the open frame there.
-    pub(super) fn fold_wheel(&mut self, y: u16, delta: isize) -> io::Result<()> {
+    /// `false` when no open frame is there: the wheel was meant for the
+    /// terminal's own history.
+    pub(super) fn fold_wheel(&mut self, y: u16, delta: isize) -> io::Result<bool> {
         let frames = self.frames();
         let over = frames.iter().find_map(|frame| match frame.kind {
             Kind::Open(n) if (frame.y..frame.y + frame.height).contains(&y) => Some(n),
             _ => None,
         });
-        if let Some(n) = over {
-            if self.open[n].window.scroll(delta) {
-                self.repaint(n)?;
-            }
+        let Some(n) = over else {
+            return Ok(false);
+        };
+        if self.open[n].window.scroll(delta) {
+            self.repaint(n)?;
         }
-        Ok(())
+        Ok(true)
     }
 }
 
 impl Presenter {
-    /// Take mouse reports for the session, on the `[tui] mouse_viewport`
-    /// opt-in: a press folds or unfolds the excerpt under it and the wheel
-    /// scrolls an open one. Off by default, because a terminal that reports
-    /// the mouse no longer selects text or scrolls its own history with it.
-    /// While it is off, the session's opening rows name the setting, so the
-    /// click can still be found.
+    /// Take mouse reports for the session, on `[tui] mouse_viewport` (on by
+    /// default): a click folds or unfolds the excerpt under it, the wheel
+    /// scrolls an open one, and a drag selects text, because a terminal that
+    /// reports the mouse no longer selects text itself.
     pub(crate) fn capture_mouse(&mut self, on: bool) -> io::Result<()> {
         use crate::mouse::{MouseCaptureGuard, MouseSink};
-        if let Some(row) = mouse_hint(on) {
-            self.screen.insert_rows(vec![row.to_vec()])?;
-        }
+        self.mouse_handed_back = false;
         self.mouse = match on {
             true => Some(MouseCaptureGuard::enable_hover(MouseSink::Tty(
                 self.screen.tty.try_clone()?,
@@ -524,10 +523,39 @@ impl Presenter {
                 Release::Copy(text) => self.copy(&text),
                 Release::Nothing => Ok(()),
             },
-            MouseEventKind::ScrollUp => self.screen.fold_wheel(mouse.row, -3),
-            MouseEventKind::ScrollDown => self.screen.fold_wheel(mouse.row, 3),
+            MouseEventKind::ScrollUp => match self.screen.fold_wheel(mouse.row, -3)? {
+                true => Ok(()),
+                false => self.hand_back_mouse(),
+            },
+            MouseEventKind::ScrollDown => self.screen.fold_wheel(mouse.row, 3).map(drop),
             _ => Ok(()),
         }
+    }
+
+    /// A wheel-up over no open window is the operator reaching for the
+    /// terminal's history, which only the terminal can scroll: give it the
+    /// mouse, so the next wheel turns scroll it. The keyboard takes the mouse
+    /// back ([`Self::take_mouse_back`]). The cockpit cannot scroll that history
+    /// itself; the alternative, a cockpit that draws its own scrollback, is
+    /// #3509.
+    fn hand_back_mouse(&mut self) -> io::Result<()> {
+        if self.mouse.is_none() {
+            return Ok(());
+        }
+        self.screen.unpaint_pointer()?;
+        self.screen.forget_pointer();
+        self.mouse = None;
+        self.mouse_handed_back = true;
+        Ok(())
+    }
+
+    /// A key or a paste after the wheel handed the mouse back: the operator is
+    /// at the prompt again, so the cockpit takes the mouse back.
+    pub(super) fn take_mouse_back(&mut self) -> io::Result<()> {
+        if self.mouse_handed_back {
+            self.capture_mouse(true)?;
+        }
+        Ok(())
     }
 
     /// Put a selection on the operator's clipboard.
@@ -557,15 +585,6 @@ fn pbcopy(text: &str) -> io::Result<()> {
     }
     let _ = child.wait();
     Ok(())
-}
-
-/// The opening row that advertises `[tui] mouse_viewport` while it is off.
-/// Nothing while it is on: the click then works, and the excerpt markers say so.
-fn mouse_hint(on: bool) -> Option<&'static [u8]> {
-    (!on).then_some(
-        b"A click opens a spill with [tui] mouse_viewport = true or NEWT_MOUSE=1 \
-(the terminal then stops selecting text)" as &[u8],
-    )
 }
 
 #[cfg(test)]
@@ -820,12 +839,18 @@ mod tests {
         assert!(screen.open.is_empty(), "the tool header is not the excerpt");
         screen.fold_click(2, &lines).unwrap();
         assert!(screen.fold_focused(), "a press on the marker row opens it");
-        screen.fold_wheel(8, 3).unwrap();
+        assert!(
+            !screen.fold_wheel(8, 3).unwrap(),
+            "over no open window: the wheel is the terminal's"
+        );
         assert!(
             Vt::replay(&log, 40, 12).screen()[2].starts_with("  1 "),
             "not over it"
         );
-        screen.fold_wheel(4, 3).unwrap();
+        assert!(
+            screen.fold_wheel(4, 3).unwrap(),
+            "over the window: it scrolls"
+        );
         assert_eq!(
             Vt::replay(&log, 40, 12).screen()[2],
             format!("{:<38}░", "  4")
@@ -881,13 +906,5 @@ mod tests {
         assert!(!screen.fold_focused() && !screen.blur().unwrap());
         screen.fold_all().unwrap();
         assert_eq!(Vt::replay(&log, 40, 30).history(), rows);
-    }
-
-    #[test]
-    fn the_opening_rows_name_the_mouse_setting_only_while_it_is_off() {
-        let hint = String::from_utf8(super::mouse_hint(false).unwrap().to_vec()).unwrap();
-        assert!(hint.contains("[tui] mouse_viewport = true"), "{hint}");
-        assert!(hint.contains("NEWT_MOUSE=1"), "{hint}");
-        assert_eq!(super::mouse_hint(true), None);
     }
 }

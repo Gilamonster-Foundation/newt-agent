@@ -1949,7 +1949,7 @@ pub(crate) trait InputSurface {
         _archive: std::sync::Arc<crate::completed_spill::CompletedSpillArchive>,
     ) {
     }
-    /// The `[tui] mouse_viewport` opt-in, for a terminal owner that answers
+    /// The `[tui] mouse_viewport` setting, for a terminal owner that answers
     /// the mouse at the prompt (the cockpit: a press folds or unfolds a spill
     /// excerpt on the screen). Every other surface ignores it.
     #[cfg(feature = "live-spill")]

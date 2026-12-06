@@ -624,7 +624,7 @@ pub fn spill_summary() -> bool {
 /// above: seeded per turn where the guard is taken, read at the marker site.
 ///
 /// It exists so a fold marker cannot promise a click on a surface where nothing
-/// is listening for one. Default off, which is also the config default.
+/// is listening for one. Off until a surface that took the guard says so.
 static MOUSE_RECOVERY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Record whether mouse capture is live, from the surface that took the guard.

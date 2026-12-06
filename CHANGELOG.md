@@ -210,12 +210,12 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   and through OSC 52 elsewhere and over SSH. As the pointer moves, the
   excerpt a click would fold or unfold is highlighted. A click now acts on
   release, so a press that becomes a drag folds nothing.
-- `[tui] mouse_viewport` stays **off** by default, and the cockpit now says
-  so: when it is off, the session's opening rows name the setting, and
-  `/help spill` lists it. While it is on, the cockpit reports the mouse for the
-  whole session, so the terminal cannot select text without a modifier such as
-  Shift. Turn it on with `mouse_viewport = true` under `[tui]` or with
-  `NEWT_MOUSE=1`.
+- `[tui] mouse_viewport` defaults to **on**: a click folds or unfolds a spill
+  excerpt, the excerpt under the pointer is highlighted, and a drag selects
+  and copies text inside the cockpit. Set `mouse_viewport = false` under
+  `[tui]`, or start newt with `NEWT_MOUSE=0`, to give the mouse back to the
+  terminal. A wheel-up over no open spill window hands the mouse to the
+  terminal so the wheel scrolls its history; the next key takes it back.
 - The workspace version is 0.9.0.
 - A spill excerpt still on the screen unfolds where it sits, into a scrolling
   window with a scrollbar, and folds back to the same rows. F4 unfolds and
