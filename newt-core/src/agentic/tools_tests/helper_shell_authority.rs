@@ -870,9 +870,13 @@ fn the_banner_interpreter_matches_this_platforms_route() {
 /// A bare name is still promptable, since it is resolved at exec time.
 #[test]
 fn a_denied_path_with_no_program_is_not_promptable() {
+    #[cfg(windows)]
+    let target = r"C:\ws\[python3.13,--version]";
+    #[cfg(not(windows))]
+    let target = "/ws/[/opt/homebrew/bin/python3.13,--version]";
+
     let missing = serde_json::json!({
-        "denials": [{"kind": "exec",
-            "target": "/ws/[/opt/homebrew/bin/python3.13,--version]", "reason": "r"}]
+        "denials": [{"kind": "exec", "target": target, "reason": "r"}]
     });
     assert!(exec_denial_requests_with(&missing, |_| false).is_none());
     assert!(
