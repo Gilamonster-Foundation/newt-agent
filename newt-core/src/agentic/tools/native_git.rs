@@ -398,6 +398,7 @@ pub(super) async fn execute_governed_push(
             &command,
             false,
             ("owner", "repo", branch, oid),
+            cwd,
             refusal,
             error,
         );
@@ -448,7 +449,14 @@ pub(super) async fn execute_governed_push(
                 message.push('\n');
                 message.push_str(&advice);
             }
-            return pre_push_refused(&command, plan.dry_run, target, refusal, (message, outcome));
+            return pre_push_refused(
+                &command,
+                plan.dry_run,
+                target,
+                &plan.worktree,
+                refusal,
+                (message, outcome),
+            );
         }
     };
     if let (Some(slot), Ok(outcome)) = (observed, &result) {
@@ -457,7 +465,7 @@ pub(super) async fn execute_governed_push(
     let outcome = match &result {
         Err(error) => {
             if let Some(reason) = error.safe_reason {
-                record_push_refusal(refusal, plan.dry_run, target, reason);
+                record_push_refusal(refusal, plan.dry_run, target, None, reason);
             }
             Denied
         }
@@ -474,6 +482,7 @@ fn pre_push_refused(
     command: &GovernedCommand,
     dry_run: bool,
     target: (&str, &str, &str, &str),
+    worktree: &Path,
     refusal: Option<&std::sync::OnceLock<Option<crate::agentic::PublicationRefusal>>>,
     (message, outcome): (String, crate::ExecOutcome),
 ) -> (String, crate::ExecOutcome) {
@@ -485,7 +494,7 @@ fn pre_push_refused(
         crate::ExecOutcome::Unavailable => "pre-push hook refused: hook execution unavailable",
         _ => "pre-push hook refused",
     };
-    record_push_refusal(refusal, dry_run, target, reason);
+    record_push_refusal(refusal, dry_run, target, Some(worktree), reason);
     (command.render(message, false), outcome)
 }
 
@@ -493,6 +502,7 @@ fn record_push_refusal(
     slot: Option<&std::sync::OnceLock<Option<crate::agentic::PublicationRefusal>>>,
     dry_run: bool,
     (owner, repo, branch, oid): (&str, &str, &str, &str),
+    worktree: Option<&Path>,
     reason: &'static str,
 ) {
     if let Some(slot) = slot {
@@ -503,6 +513,8 @@ fn record_push_refusal(
         };
         // The verified plan pins the commit and remote ref. Neither the
         // model's argv nor untrusted hook output proves refusal identity.
+        // Staging acts on the pinned commit. A local hook also depends on
+        // the discovered worktree, which can move without changing that pin.
         let _ = slot.set(crate::agentic::PublicationRefusal::new(
             operation,
             (
@@ -510,6 +522,7 @@ fn record_push_refusal(
                 repo.to_ascii_lowercase(),
                 branch,
                 oid,
+                worktree.map(|root| root.as_os_str().as_encoded_bytes()),
             ),
             reason,
             crate::TurnEndReason::RepeatedPushRefusal,
@@ -567,7 +580,7 @@ async fn run_pre_push(
     held: &crate::git_staging::HeldRoots,
     wall: std::time::Duration,
 ) -> agent_bridle::ToolResult<serde_json::Value> {
-    let (root, _, _) = crate::git_staging::discover_worktree(cwd, held)
+    let (root, common, admin) = crate::git_staging::discover_worktree(cwd, held)
         .map_err(|error| agent_bridle::ToolError::denied(error.to_string()))?;
     let (root, cwd) = super::build_shell::build_directory(&root.to_string_lossy(), cwd, caveats)
         .map_err(|(reason, _)| agent_bridle::ToolError::denied(reason))?;
@@ -587,6 +600,18 @@ async fn run_pre_push(
     )
     .with_operator_toolchains(&caveats.fs_write)
     .map_err(|e| agent_bridle::ToolError::denied(e.to_string()))?;
+    // Planning uses the session's read roots. A build only inherits external
+    // Git metadata bound at bootstrap/adoption. A parent session can otherwise
+    // plan a sibling checkout's push and then fail Git's first repository probe.
+    let reads = request.spawn_caveats(&[]).fs_read;
+    if [common, admin]
+        .iter()
+        .any(|dir| !newt_policy::caveats::covers_path(&reads, &dir.to_string_lossy()))
+    {
+        return Err(agent_bridle::ToolError::denied(
+            "the pre-push build cannot read the checkout's Git metadata; start Newt in the linked worktree and retry; no hook ran",
+        ));
+    }
     if !super::build_authorized(
         &root,
         &cmd,
@@ -622,6 +647,7 @@ fn after_pre_push<T>(
             let status = match outcome {
                 crate::ExecOutcome::TimedOut => " Configured command deadline expired.",
                 crate::ExecOutcome::Denied => " Confined execution denied.",
+                crate::ExecOutcome::Failed => " To diagnose this, preserve the original hook and test it in an isolated fixture.",
                 _ => "",
             };
             let output = shell_envelope_output(&envelope, usize::MAX, false, false, None, None);
@@ -638,8 +664,10 @@ fn after_pre_push<T>(
     };
     // #3295: bound bytes as well as lines before exempting this diagnostic
     // from folding; a single long hook line must not flood the transcript.
-    let tail =
-        super::OutputTrim::Tail(6).apply(crate::agentic::tail_on_char_boundary(&output, 2_048), "");
+    let tail = super::OutputTrim::Tail(6).apply(
+        crate::agentic::tail_on_char_boundary(&output, 2_048 - status.len()),
+        "",
+    );
     Err((
         format!(
             "{}{status}\n{tail}",
@@ -764,7 +792,7 @@ fn plan_governed_push(
     let tools =
         staging::TrustedTools::authenticate(staging::TrustContext::bind(&caveats.fs_write)?)?;
     // Administrative dirs by file reads beneath the held read roots.
-    let (common_dir, git_dir) = staging::discover_git_dirs(cwd, held)?;
+    let (worktree, common_dir, git_dir) = staging::discover_worktree(cwd, held)?;
 
     let branch = staging::read_head_branch(&git_dir, held)?;
     if staging::is_default_branch(&common_dir, &branch, held) {
@@ -831,6 +859,7 @@ fn plan_governed_push(
         branch,
         oid,
         source_repo: common_dir,
+        worktree,
         tools,
     })
 }
@@ -852,6 +881,8 @@ struct GovernedPushPlan {
     oid: String,
     /// The workspace REPOSITORY (common dir) the confined copy reads from.
     source_repo: PathBuf,
+    /// The root containing this checkout's hook, independent of the requested subdirectory.
+    worktree: PathBuf,
     tools: crate::git_staging::TrustedTools,
 }
 
@@ -1692,6 +1723,7 @@ mod tests {
             let (output, _) =
                 after_pre_push(Ok(hook), || panic!("refused hook staged")).unwrap_err();
             assert!(output.contains(diagnostic), "model diagnostic: {output}");
+            assert!(output.contains("preserve the original hook"), "{output}");
             for summary in [false, true] {
                 let mut display =
                     crate::agentic::display::ToolDisplay::new(Vec::new(), false, 80, 3, summary);
@@ -3567,6 +3599,60 @@ mod governed_push_tests {
             assert_eq!(plan.branch, "linked");
             assert_eq!(gate.requests.len(), 1);
         }
+    }
+
+    /// The local hook executes in the resolved worktree, even when two pushes
+    /// address the same remote ref and commit from different checkout paths.
+    #[tokio::test]
+    async fn pre_push_refusal_follows_the_worktree_when_a_checkout_moves() {
+        let _env = BrokerEnv::new();
+        let repo = repo_on_feature_branch();
+        let temp = tempdir();
+        let first = temp.path().join("first");
+        let moved = temp.path().join("moved");
+        // Keep both the administrative directory and the object ID unchanged.
+        git(
+            repo.path(),
+            &["worktree", "add", "-qb", "linked", first.to_str().unwrap()],
+        );
+        std::fs::create_dir(first.join("sub")).unwrap();
+        let caveats = read_only(&[repo.path(), temp.path()]);
+        let refusal = |cwd: PathBuf| {
+            let caveats = &caveats;
+            async move {
+                let slot = std::sync::OnceLock::new();
+                let (text, _) = super::execute_governed_push(
+                    "git push --dry-run",
+                    &cwd,
+                    caveats,
+                    &mut None,
+                    None,
+                    Some(&slot),
+                    std::time::Duration::from_secs(10),
+                )
+                .await;
+                assert!(
+                    text.contains("the pre-push build cannot read the checkout's Git metadata"),
+                    "{text}"
+                );
+                slot.into_inner().flatten().expect("pre-push refusal")
+            }
+        };
+        let root = refusal(first.clone()).await;
+        assert!(root == refusal(first.join("sub")).await);
+        git(
+            repo.path(),
+            &[
+                "worktree",
+                "move",
+                first.to_str().unwrap(),
+                moved.to_str().unwrap(),
+            ],
+        );
+        assert!(
+            root != refusal(moved).await,
+            "a different local hook context must permit a retry"
+        );
     }
 
     #[test]

@@ -479,6 +479,9 @@ fn parse_cd_path(s: &str) -> (String, &str) {
 ///   elsewhere is still a "read" candidate (harmless unless it coincidentally
 ///   equals the write target, which the review judged not worth chasing).
 pub(super) fn same_file_redirect_refusal(cmd: &str, cwd: &str) -> Option<String> {
+    if let Some(refusal) = failed_backup_redirect(cmd, cwd) {
+        return Some(refusal);
+    }
     let tokens = tokenize(cmd);
     let mut start = 0usize;
     for (idx, tok) in tokens.iter().enumerate() {
@@ -735,6 +738,83 @@ fn check_pipeline_redirects(tokens: &[RedirectToken], cmd: &str, cwd: &str) -> O
                     )
                 })
         })
+}
+
+/// A literal backup immediately followed by an overwrite must succeed before
+/// the shell opens the source for writing. Brush owns the command boundaries:
+/// comments, quoted text, and here-document payloads do not create commands.
+fn failed_backup_redirect(cmd: &str, cwd: &str) -> Option<String> {
+    use crate::shell_inspect::static_shell_word;
+    use brush_parser::ast::{
+        Command, CommandPrefixOrSuffixItem as Item, IoFileRedirectKind as Kind,
+        IoFileRedirectTarget::Filename, IoRedirect, PipelineOperator,
+    };
+
+    if !cmd.contains("cp")
+        || !cmd.contains('>')
+        || cmd.len() > crate::shell_inspect::MAX_SOURCE_BYTES
+    {
+        return None;
+    }
+    let options = brush_parser::ParserOptions::default();
+    let program = brush_parser::Parser::new(std::io::Cursor::new(cmd.as_bytes()), &options)
+        .parse_program()
+        .ok()?;
+    let path =
+        |name: &str| newt_policy::caveats::lexically_normalize(&resolve_exec_cwd(cwd, Some(name)));
+    let source_of_backup = |pipeline: &brush_parser::ast::Pipeline| {
+        let [Command::Simple(command)] = pipeline.seq.as_slice() else {
+            return None;
+        };
+        let cp = static_shell_word(command.word_or_name.as_ref()?, &options).ok()?;
+        if std::path::Path::new(&cp).file_name()? != "cp" || pipeline.bang {
+            return None;
+        }
+        let [Item::Word(source), Item::Word(_)] = command.suffix.as_ref()?.0.as_slice() else {
+            return None;
+        };
+        static_shell_word(source, &options)
+            .ok()
+            .filter(|s| !s.is_empty() && !s.starts_with('-'))
+            .map(|s| path(&s))
+    };
+    let output_path = |item: &Item| {
+        let Item::IoRedirect(
+            IoRedirect::File(_, Kind::Write | Kind::Clobber | Kind::Append, Filename(target))
+            | IoRedirect::OutputAndError(target, _),
+        ) = item
+        else {
+            return None;
+        };
+        static_shell_word(target, &options)
+            .ok()
+            .filter(|s| !s.is_empty())
+    };
+    let mut previous_source = None;
+    for list in program.complete_commands.iter().flat_map(|list| &list.0) {
+        for (index, (operator, pipeline)) in list.0.iter().enumerate() {
+            let prior = std::mem::replace(&mut previous_source, source_of_backup(pipeline));
+            let Some(source) = prior.filter(|_| index == 0 || operator == PipelineOperator::Or)
+            else {
+                continue;
+            };
+            for stage in &pipeline.seq {
+                let Command::Simple(command) = stage else {
+                    continue;
+                };
+                let prefix = command.prefix.iter().flat_map(|prefix| &prefix.0);
+                let suffix = command.suffix.iter().flat_map(|suffix| &suffix.0);
+                if let Some(target) = prefix
+                    .chain(suffix)
+                    .filter_map(output_path)
+                    .find(|t| path(t) == source)
+                {
+                    return Some(format!("error: '{target}' can be overwritten after its backup fails. Connect the copy to the overwrite with &&."));
+                }
+            }
+        }
+    }
+    None
 }
 
 #[cfg(any(test, feature = "confine"))]
