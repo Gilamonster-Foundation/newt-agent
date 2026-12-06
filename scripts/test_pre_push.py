@@ -224,13 +224,36 @@ class PrePushTests(unittest.TestCase):
             'while [ "$1" != python ]; do shift; done; shift; command python3 "$@"; }\n'
             "export -f python3 uv"
         )
+        uv_log = Path(str(self.log) + ".uv")
+        for offline in ("false", "true"):
+            with self.subTest(offline=offline):
+                self.env["CARGO_NET_OFFLINE"] = offline
+                uv_log.unlink(missing_ok=True)
+                result, calls = self.hook(local, base, setup)
+                uv_calls = uv_log.read_text().splitlines()
+                self.assertEqual(len(uv_calls), 3 if offline == "true" else 2, uv_calls)
+                self.assertTrue(all("--with pyyaml" in line for line in uv_calls), uv_calls)
+                self.assertTrue(all(("--offline" in line) == (offline == "true") for line in uv_calls))
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("crate-c' is publishable but missing", result.stdout)
+                self.assertNotIn("newt toolchain admit", result.stderr)
+                self.assertEqual(calls, [], "release refusal must precede expensive build gates")
+
+    def test_offline_publish_check_names_missing_runtime_on_cold_cache(self):
+        base, local, _ = self.release_matrix_omission()
+        self.env["CARGO_NET_OFFLINE"] = "true"
+        setup = (
+            'python3() { [ "$2" = "import tomllib, yaml" ] && return 1; command python3 "$@"; }\n'
+            'uv() { printf "%s\\n" "$*" >> "$PRE_PUSH_TEST_LOG.uv"; return 1; }\n'
+            "export -f python3 uv"
+        )
         result, calls = self.hook(local, base, setup)
-        uv_calls = Path(str(self.log) + ".uv").read_text().splitlines()
-        self.assertEqual(len(uv_calls), 2, uv_calls)
-        self.assertTrue(all("--with pyyaml" in line for line in uv_calls), uv_calls)
-        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("crate-c' is publishable but missing", result.stdout)
-        self.assertEqual(calls, [], "release refusal must precede expensive build gates")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(calls, [])
+        args = Path(str(self.log) + ".uv").read_text()
+        self.assertIn("--offline", args)
+        self.assertIn("--no-config", args)
+        self.assertIn("newt toolchain admit", result.stderr)
 
     def test_publish_check_names_the_requirement_when_python3_and_uv_both_lack_it(self):
         """#3153: with neither a capable python3 nor uv the hook stops with one
