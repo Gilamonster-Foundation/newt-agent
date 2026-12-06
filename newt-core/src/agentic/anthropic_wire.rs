@@ -127,8 +127,10 @@ pub struct AnthropicRound {
     /// "function":{"name","arguments":<object>}}`) so the loop's extractor,
     /// batch validation, and history replay work unchanged.
     pub tool_uses: Vec<serde_json::Value>,
-    /// A capped stream ended inside a tool block; its arguments stay discarded.
-    pub unfinished_tool_use: bool,
+    /// Named blocks that never closed. Their arguments cannot be dispatched.
+    pub unfinished_tool_uses: Vec<String>,
+    /// A whole JSON reply or an observed SSE `message_stop`.
+    pub message_stopped: bool,
     /// `end_turn` | `tool_use` | `max_tokens` | `refusal` | `stop_sequence`
     /// | `pause_turn`.
     pub stop_reason: Option<String>,
@@ -139,6 +141,22 @@ pub struct AnthropicRound {
     /// A mid-stream `error` event's rendering (streaming only) — the round
     /// may still carry partial text (#640 recovery policy).
     pub error: Option<String>,
+}
+
+impl AnthropicRound {
+    /// A reviewer may dispatch a finished tool batch, return a finished answer,
+    /// or let the existing output-limit and refusal handlers consume the round.
+    pub(super) fn reviewable(&self) -> bool {
+        self.message_stopped
+            && match self.stop_reason.as_deref() {
+                Some("max_tokens" | "refusal") => true,
+                Some("tool_use") => self.unfinished_tool_uses.is_empty(),
+                Some("end_turn" | "stop_sequence") => {
+                    self.tool_uses.is_empty() && self.unfinished_tool_uses.is_empty()
+                }
+                _ => false,
+            }
+    }
 }
 
 /// Internal-shape tool call from decoded tool_use parts.
@@ -165,6 +183,7 @@ pub fn anthropic_usage(usage: &serde_json::Value) -> Option<crate::TokenUsage> {
 /// fabricated reply.
 pub fn parse_messages_reply(json: &serde_json::Value) -> AnthropicRound {
     let mut round = AnthropicRound {
+        message_stopped: true,
         stop_reason: json["stop_reason"].as_str().map(str::to_string),
         usage: anthropic_usage(&json["usage"]),
         model: json["model"].as_str().map(str::to_string),
@@ -279,11 +298,11 @@ impl SseAccumulator {
                 _ => None,
             };
         }
-        self.round.unfinished_tool_use = self.round.stop_reason.as_deref() == Some("max_tokens")
-            && self
-                .open
-                .values()
-                .any(|block| matches!(block, OpenBlock::ToolUse { .. }));
+        for block in self.open.into_values() {
+            if let OpenBlock::ToolUse { name, .. } = block {
+                self.round.unfinished_tool_uses.push(name);
+            }
+        }
         self.round
     }
 
@@ -332,7 +351,9 @@ impl SseAccumulator {
                     Some("thinking") => OpenBlock::Thinking,
                     _ => OpenBlock::Text,
                 };
-                self.open.insert(index, open);
+                if let Some(OpenBlock::ToolUse { name, .. }) = self.open.insert(index, open) {
+                    self.round.unfinished_tool_uses.push(name);
+                }
             }
             Some("content_block_delta") => {
                 let Some(index) = json["index"].as_u64() else {
@@ -379,6 +400,11 @@ impl SseAccumulator {
                     // decoder inventing arguments.
                     let input: serde_json::Value = if partial.trim().is_empty() {
                         serde_json::json!({})
+                    } else if super::tools::canonical_tool_name(Some(&name))
+                        == Some(super::shepherd::verdict_call::TOOL)
+                    {
+                        // The validator needs the original bytes to detect duplicate keys.
+                        serde_json::Value::String(partial)
                     } else {
                         serde_json::from_str(&partial).unwrap_or(serde_json::Value::String(partial))
                     };
@@ -397,6 +423,7 @@ impl SseAccumulator {
                 }
             }
             Some("message_stop") => {
+                self.round.message_stopped = true;
                 self.done = true;
             }
             Some("error") => {

@@ -205,14 +205,12 @@ pub(crate) fn validate_tool_call(
             if trimmed.is_empty() {
                 serde_json::json!({})
             } else {
-                match serde_json::from_str::<serde_json::Value>(trimmed) {
-                    // A verdict's map must not hide a repeated key.
-                    Ok(v @ serde_json::Value::Object(_))
-                        if name == super::shepherd::verdict_call::TOOL =>
-                    {
-                        super::shepherd::verdict_call::unique_keys(trimmed)?;
-                        v
-                    }
+                let parsed = if name == super::shepherd::verdict_call::TOOL {
+                    super::shepherd::verdict_call::unique_json(trimmed.as_bytes())
+                } else {
+                    serde_json::from_str(trimmed)
+                };
+                match parsed {
                     Ok(v @ serde_json::Value::Object(_)) => v,
                     Ok(_) => {
                         return Err(format!(
@@ -4133,8 +4131,14 @@ async fn execute_authorized_tool(
     // A known deferred schema is promoted through the existing exposure
     // controller. Promotion does not execute the call or grant permission;
     // the retry must pass the same dispatch checks and remote gate below.
-    if let Some(message) = hidden_tools.and_then(|hidden| hidden.promote(name).message(name)) {
-        return host_return(message);
+    if let Some(promotion) = hidden_tools.map(|hidden| hidden.promote(name)) {
+        if let Some(message) = promotion.message(name) {
+            return host_return(if promotion == exposure::Promotion::OperatorHidden {
+                executed((message, crate::ExecOutcome::Denied))
+            } else {
+                message
+            });
+        }
     }
 
     if remote_call {

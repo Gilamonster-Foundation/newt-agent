@@ -10,7 +10,6 @@
 //! and the call dispatched. Only a submission can approve, and only when it is
 //! the turn's one attempt. The turn ends once a submission ran.
 
-use std::collections::HashSet;
 use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -101,44 +100,93 @@ pub(crate) fn attempted<'a>(names: impl IntoIterator<Item = Option<&'a str>>) {
     }
 }
 
+/// A whole reply's `message`, at receipt: count its calls before anything can
+/// retry or discard the reply, then refuse a reviewer's calls unless an
+/// assistant message carries them in a reply that finished.
+pub(crate) fn received(message: &Value, finished: bool) -> anyhow::Result<()> {
+    let calls = message["tool_calls"]
+        .as_array()
+        .filter(|calls| !calls.is_empty());
+    attempted(calls.into_iter().flatten().map(call_name));
+    anyhow::ensure!(
+        !offered() || calls.is_none() || (finished && message["role"] == "assistant"),
+        "reviewer tool calls require a finished assistant message"
+    );
+    Ok(())
+}
+
 /// [`attempted`] over a round's extracted `(id, name, arguments)` calls.
 pub(crate) fn observe(round: &[(Option<&str>, Option<&str>, &Value)]) {
     attempted(round.iter().map(|(_, name, _)| *name));
 }
 
-/// Reject a raw arguments string whose object repeats a key. A JSON map keeps
-/// only the last value, so `{"verdict":"blocked","verdict":"complete"}` would
-/// otherwise read as `complete`.
-pub(crate) fn unique_keys(text: &str) -> Result<(), String> {
-    struct Unique;
+/// Decode the original JSON before a map can erase an earlier key. The same
+/// decoder handles string arguments and object arguments nested in a response.
+pub(crate) fn unique_json(bytes: &[u8]) -> serde_json::Result<Value> {
+    struct Unique(Value);
     impl<'de> Deserialize<'de> for Unique {
         fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
             struct Keys;
             impl<'de> serde::de::Visitor<'de> for Keys {
                 type Value = Unique;
                 fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                    f.write_str("an object")
+                    f.write_str("JSON with unique object keys")
+                }
+                fn visit_unit<E>(self) -> Result<Unique, E> {
+                    Ok(Unique(Value::Null))
+                }
+                fn visit_bool<E>(self, v: bool) -> Result<Unique, E> {
+                    Ok(Unique(v.into()))
+                }
+                fn visit_i64<E>(self, v: i64) -> Result<Unique, E> {
+                    Ok(Unique(v.into()))
+                }
+                fn visit_u64<E>(self, v: u64) -> Result<Unique, E> {
+                    Ok(Unique(v.into()))
+                }
+                fn visit_f64<E>(self, v: f64) -> Result<Unique, E> {
+                    Ok(Unique(v.into()))
+                }
+                fn visit_str<E>(self, v: &str) -> Result<Unique, E> {
+                    Ok(Unique(v.into()))
+                }
+                fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                    self,
+                    mut seq: A,
+                ) -> Result<Unique, A::Error> {
+                    let mut items = Vec::new();
+                    while let Some(Unique(item)) = seq.next_element()? {
+                        items.push(item);
+                    }
+                    Ok(Unique(Value::Array(items)))
                 }
                 fn visit_map<A: serde::de::MapAccess<'de>>(
                     self,
                     mut map: A,
                 ) -> Result<Unique, A::Error> {
-                    let mut seen = HashSet::new();
-                    while let Some(key) = map.next_key::<String>()? {
-                        map.next_value::<serde::de::IgnoredAny>()?;
-                        if !seen.insert(key.clone()) {
-                            return Err(serde::de::Error::custom(format!("duplicate key `{key}`")));
+                    let mut fields = serde_json::Map::new();
+                    while let Some((key, Unique(value))) = map.next_entry()? {
+                        if fields.insert(key, value).is_some() {
+                            return Err(serde::de::Error::custom("duplicate JSON object key"));
                         }
                     }
-                    Ok(Unique)
+                    Ok(Unique(Value::Object(fields)))
                 }
             }
-            d.deserialize_map(Keys)
+            d.deserialize_any(Keys)
         }
     }
-    serde_json::from_str::<Unique>(text)
-        .map(|_| ())
-        .map_err(|e| format!("tool '{TOOL}' arguments are ambiguous: {e}"))
+    serde_json::from_slice::<Unique>(bytes).map(|unique| unique.0)
+}
+
+/// Whole JSON from a reviewer must still prove its object arguments are
+/// unambiguous. Other turns keep their provider's ordinary JSON semantics.
+pub(crate) fn response_json(bytes: &[u8]) -> anyhow::Result<Value> {
+    if offered() {
+        Ok(unique_json(bytes)?)
+    } else {
+        Ok(serde_json::from_slice(bytes)?)
+    }
 }
 
 /// Decode a call's arguments strictly: an object with exactly `verdict`, one
@@ -303,20 +351,28 @@ mod tests {
         ] {
             assert_eq!(decode(&args), Submitted::Malformed, "{args}");
         }
-        let line = serde_json::to_string(&Record {
-            attempts: 1,
-            submitted: vec![Submitted::Malformed],
-        })
-        .unwrap();
-        assert!(!line.contains("hunter2"), "{line}");
+    }
+
+    #[tokio::test]
+    async fn a_malformed_verdict_never_persists_its_extra_fields() {
+        let ((), record) = scope_turn(true, async {
+            attempted([Some(TOOL)]);
+            execute(&json!({"verdict":"complete","reason":"done","password":"synthetic-extra-field-marker"})).unwrap();
+        }).await;
+        let record = record.unwrap();
+        let line = serde_json::to_string(&record).unwrap();
+        assert!(!line.contains("synthetic-extra-field-marker"), "{line}");
+        assert_eq!(record.submitted, [Submitted::Malformed]);
     }
 
     /// Regression (B5): a repeated key is rejected, not resolved to its last
     /// value.
     #[test]
     fn a_repeated_key_is_rejected() {
-        assert!(unique_keys(r#"{"verdict":"blocked","verdict":"complete","reason":"r"}"#).is_err());
-        assert!(unique_keys(r#"{"verdict":"blocked","reason":"r"}"#).is_ok());
+        assert!(
+            unique_json(br#"{"verdict":"blocked","verdict":"complete","reason":"r"}"#).is_err()
+        );
+        assert!(unique_json(br#"{"verdict":"blocked","reason":"r"}"#).is_ok());
     }
 
     /// Regression: a credential quoted in a reason is redacted before the

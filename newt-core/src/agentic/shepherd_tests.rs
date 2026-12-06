@@ -1188,7 +1188,7 @@ async fn the_first_reviews_finding_survives_its_re_ask() {
     let mut host = FakeHost::new(&roster);
     host.reviewer = vec![
         wrote("The helper is copied into lib.rs, not moved."),
-        wrote("Looks fine to me."),
+        wrote(format!("Looks fine to me. {}", "測".repeat(REASONS_CAP))),
     ];
     let (runner, host) = runner(host, &roster);
     let runner = runner.with_attempts(1);
@@ -1202,6 +1202,26 @@ async fn the_first_reviews_finding_survives_its_re_ask() {
     assert_eq!(trial.verdict.kind, VerdictKind::Blocked);
     for words in ["copied into lib.rs, not moved", "Looks fine to me."] {
         assert!(trial.verdict.reasons.contains(words), "{:?}", trial.verdict);
+        assert!(
+            run.failed.as_ref().unwrap().contains(words),
+            "{:?}",
+            run.failed
+        );
+    }
+}
+
+#[test]
+fn duplicate_verdict_findings_reach_the_planner() {
+    let calls = vec![
+        serde_json::json!({"verdict": "continue", "reason": "the helper was copied"}),
+        serde_json::json!({"verdict": "blocked", "reason": "choose the owner"}),
+    ];
+    for reply in ["", "the implementation also lost its documentation"] {
+        let verdict = reviewed(reply, calls.clone()).verdict();
+        assert_eq!(verdict.kind, VerdictKind::Blocked);
+        for finding in ["the helper was copied", "choose the owner", reply] {
+            assert!(verdict.reasons.contains(finding), "{verdict:?}");
+        }
     }
 }
 
@@ -2011,7 +2031,7 @@ fn a_verdict_call_decides_whatever_the_reply_says() {
     let call = |kind: &str| json!({ "verdict": kind, "reason": "the reason" });
     let complete = reviewed("VERDICT: continue", vec![call("complete")]).verdict();
     assert_eq!(complete.kind, VerdictKind::Complete);
-    assert_eq!(complete.reasons, "the reason");
+    assert_eq!(complete.reasons, "the reason\nVERDICT: continue");
     for reply in SMUGGLED {
         let verdict = reviewed(reply, vec![call("continue")]).verdict();
         assert_eq!(verdict.kind, VerdictKind::Continue, "{reply:?}");

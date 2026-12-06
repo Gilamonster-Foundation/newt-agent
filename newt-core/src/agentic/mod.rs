@@ -1941,6 +1941,10 @@ pub async fn chat_complete_with_prompt_and_artifacts(
                                     attempt_capture::failed(attempt.as_ref(), error);
                                 })?;
                             attempt_capture::complete(attempt.as_ref(), ollama_usage(&json));
+                            shepherd::verdict_call::received(
+                                &json["message"],
+                                json["done"] == true,
+                            )?;
                             Ok(json)
                         },
                         |attempt, delay, error| {
@@ -2332,15 +2336,8 @@ pub async fn chat_complete_with_prompt_and_artifacts(
             emits_leading_reasoning,
         );
 
+        // Its verdict calls were already counted when the reply was received.
         if json["done_reason"] == "length" {
-            // A capped batch is discarded, but its verdict calls were emitted.
-            shepherd::verdict_call::attempted(
-                message["tool_calls"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(shepherd::verdict_call::call_name),
-            );
             if output_recovery.retry(
                 message["tool_calls"]
                     .as_array()
@@ -3147,8 +3144,7 @@ pub async fn chat_complete_with_prompt_and_artifacts(
                 }
             })
             .collect();
-        // Every verdict call is an attempt, whatever validation decides.
-        shepherd::verdict_call::observe(&extracted);
+        // Verdict attempts were counted when the reply was received.
         let validated = match tools::validate_tool_call_batch(&extracted, false) {
             Ok(v) => Some(v),
             // This wire carries no ids (`require_call_id = false`), so the batch
@@ -3266,7 +3262,7 @@ pub async fn chat_complete_with_prompt_and_artifacts(
                     &completed_spill_renderer,
                 );
                 if let Some(rec) = tool_events.as_deref_mut() {
-                    rec.push(crate::ToolEvent::from_call(name, &args, false, Some(0)));
+                    rec.push(repeat_calls.steer_event(name, &args));
                 }
                 smart_harness::push_tool_resolution(
                     &mut messages,
@@ -3726,6 +3722,9 @@ enum RepeatMemo {
         /// rechecked after a confirmed grant. This does not infer authority
         /// or a failure's cause from native stderr.
         retry_after_grant: bool,
+        /// The call was refused, not run: a short-circuited repeat is the same
+        /// refusal and is logged as denied too.
+        denied: bool,
     },
     NoResult {
         reason: String,
@@ -3863,6 +3862,18 @@ impl RepeatCallGuard {
         format!("{name}\u{1}{args}")
     }
 
+    /// Ledger event for a short-circuited repeat: never executed (duration 0),
+    /// and denied when the memoized call was refused rather than run.
+    fn steer_event(&self, name: &str, args: &serde_json::Value) -> crate::ToolEvent {
+        let mut event = crate::ToolEvent::from_call(name, args, false, Some(0));
+        if let Some(RepeatMemo::Failure { denied: true, .. }) =
+            self.repeat_memos.get(&Self::key(name, args))
+        {
+            event.execution = Some(crate::ExecOutcome::Denied);
+        }
+        event
+    }
+
     /// Steering message if this exact `(name, args)` already produced a memoized
     /// outcome that should not be repeated this run, else `None` (let it execute).
     fn repeat_steer(&self, name: &str, args: &serde_json::Value) -> Option<String> {
@@ -3969,6 +3980,7 @@ impl RepeatCallGuard {
             let lower = result.to_ascii_lowercase();
             return Some(RepeatMemo::Failure {
                 first_line: first_line(result),
+                denied: execution == Some(crate::ExecOutcome::Denied),
                 retry_after_grant: CONFINEMENT_DENIAL_NEEDLES
                     .iter()
                     .any(|needle| lower.contains(needle))
@@ -7448,15 +7460,8 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
             color,
         );
         // Discard the whole capped batch before parsing or dispatching tools.
+        // Its verdict calls were already counted when the response was decoded.
         if generation_bounds::output_limited(&json) {
-            // A capped batch is discarded, but its verdict calls were emitted.
-            shepherd::verdict_call::attempted(
-                message["tool_calls"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(shepherd::verdict_call::call_name),
-            );
             if output_recovery.retry(
                 message["tool_calls"]
                     .as_array()
@@ -8109,8 +8114,7 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                 }
             })
             .collect();
-        // Every verdict call is an attempt, whatever validation decides.
-        shepherd::verdict_call::observe(&extracted);
+        // Verdict attempts were counted at decode, before any retry.
         let validated = match tools::validate_tool_call_batch(&extracted, true) {
             Ok(v) => {
                 uncorrelatable_batches = 0;
@@ -8279,7 +8283,7 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                     &completed_spill_renderer,
                 );
                 if let Some(rec) = tool_events.as_deref_mut() {
-                    rec.push(crate::ToolEvent::from_call(name, &args, false, Some(0)));
+                    rec.push(repeat_calls.steer_event(name, &args));
                 }
                 smart_harness::push_tool_resolution(
                     &mut messages,
@@ -8743,6 +8747,23 @@ struct AnthropicDispatch<'a> {
     retain: Option<&'a std::sync::Arc<dyn CompletedSpillRenderer>>,
 }
 
+/// Count each named block at receipt, including discarded blocks, before any
+/// transport, pause or output-limit retry can replace this response.
+fn observe_anthropic_calls(round: &anthropic_wire::AnthropicRound) {
+    shepherd::verdict_call::attempted(
+        round
+            .tool_uses
+            .iter()
+            .map(shepherd::verdict_call::call_name)
+            .chain(
+                round
+                    .unfinished_tool_uses
+                    .iter()
+                    .map(|name| Some(name.as_str())),
+            ),
+    );
+}
+
 /// One `/v1/messages` dispatch → one decoded [`anthropic_wire::AnthropicRound`].
 ///
 /// `stream:false`: the whole exchange (send + status + JSON body) sits in the
@@ -8799,6 +8820,7 @@ async fn anthropic_dispatch_round(
             None => Ok(None),
             Some(Ok((json, attempt))) => {
                 let round = anthropic_wire::parse_messages_reply(&json);
+                observe_anthropic_calls(&round);
                 attempt_capture::complete(attempt.as_ref(), round.usage);
                 Ok(Some((round, false)))
             }
@@ -8974,14 +8996,15 @@ async fn anthropic_dispatch_round(
         if started && md.is_none() {
             println!();
         }
-        let done = acc.is_done();
-        let round = acc.finish();
+        let mut round = acc.finish();
+        observe_anthropic_calls(&round);
 
         // #640 mid-stream-break policy (mirrors the Ollama path): a stream
         // `error` event or a transport break after visible output keeps the
         // partial text with a notice; before any visible output it converts
         // to the retryable error shape and this round is re-issued.
         let break_error = round.error.clone().or(transport_break);
+        round.message_stopped &= !interrupted && break_error.is_none();
         // #2313: an interrupt is cancelled; otherwise ok only for a stream that
         // reached `message_stop` with no error, and a cut stream or an error
         // event is failed. Reported usage attaches either way.
@@ -8989,7 +9012,7 @@ async fn anthropic_dispatch_round(
             attempt.as_ref(),
             if interrupted {
                 crate::attempts::AttemptState::Cancelled
-            } else if done && break_error.is_none() {
+            } else if round.message_stopped {
                 crate::attempts::AttemptState::Ok
             } else {
                 crate::attempts::AttemptState::Failed
@@ -9910,7 +9933,10 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                     // `pause_turn`: the server paused a long turn; re-dispatch
                     // the SAME history once — bounded so a façade that always
                     // pauses cannot spin the loop.
-                    if reply.stop_reason.as_deref() == Some("pause_turn") && !pause_turn_retried {
+                    if reply.message_stopped
+                        && reply.stop_reason.as_deref() == Some("pause_turn")
+                        && !pause_turn_retried
+                    {
                         pause_turn_retried = true;
                         // #2313: the paused reply generated tokens the turn pays for.
                         accumulated_usage = merge_round_usage(accumulated_usage, reply.usage);
@@ -10225,6 +10251,16 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
             }
         }
 
+        if shepherd::verdict_call::offered() && !model_reply.reviewable() {
+            let reply = FinalReply::from(model_reply.text)
+                .with_notice("The reviewer response did not finish normally.".to_string());
+            no_progress_gate!(@stop_reply
+                crate::TurnEndReason::Failed, reply,
+                end_reason, solve_obs, accumulated_usage, hallucination_count, smart_harness,
+                (workspace, &caveats.fs_read, &capability_evidence, disclosure, &turn_claims, &verification),
+                |harness| harness.record_messages(&messages)?
+            );
+        }
         if model_reply.stop_reason.as_deref() == Some("max_tokens") {
             // Mirrors the OpenAI path's `reasoning_overflow_signature`, with the
             // condition adapted to this wire's length stop: `max_tokens` with no
@@ -10237,7 +10273,7 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
             let reasoning_overflow = model_reply.text.is_empty()
                 && reasoning_text.is_some()
                 && model_reply.tool_uses.is_empty()
-                && !model_reply.unfinished_tool_use;
+                && model_reply.unfinished_tool_uses.is_empty();
             if reasoning_overflow {
                 let has_round_budget = workflow_runtime.has_next_round(
                     round,
@@ -10358,15 +10394,8 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                 // reject a default*2 retry above it.
                 output_ceiling.map(|card| card.min(default_retry_ceiling))
             };
-            // A capped batch is discarded, but its verdict calls were emitted.
-            shepherd::verdict_call::attempted(
-                model_reply
-                    .tool_uses
-                    .iter()
-                    .map(shepherd::verdict_call::call_name),
-            );
             if output_recovery.retry(
-                !model_reply.tool_uses.is_empty() || model_reply.unfinished_tool_use,
+                !model_reply.tool_uses.is_empty() || !model_reply.unfinished_tool_uses.is_empty(),
                 &model_reply.text,
                 Some(max_tokens),
                 output_limit_recovery::window_clamp(
@@ -11020,8 +11049,6 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                 }
             })
             .collect();
-        // Every verdict call is an attempt, whatever validation decides.
-        shepherd::verdict_call::observe(&extracted);
         let validated = match tools::validate_tool_call_batch(&extracted, true) {
             Ok(v) => {
                 uncorrelatable_batches = 0;
@@ -11186,7 +11213,7 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                     &completed_spill_renderer,
                 );
                 if let Some(rec) = tool_events.as_deref_mut() {
-                    rec.push(crate::ToolEvent::from_call(name, &args, false, Some(0)));
+                    rec.push(repeat_calls.steer_event(name, &args));
                 }
                 smart_harness::push_tool_resolution(
                     &mut messages,
@@ -11790,7 +11817,7 @@ async fn dispatch_responses_json<'a>(
             print_retry_indicator(attempt, retry.max_retries, delay, error, color);
         },
         smart_harness.map(|(h, _)| h),
-        |bytes| Ok(serde_json::from_slice(bytes)?),
+        shepherd::verdict_call::response_json,
     )
     .await
 }
@@ -13250,7 +13277,7 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
                     &completed_spill_renderer,
                 );
                 if let Some(rec) = tool_events.as_deref_mut() {
-                    rec.push(crate::ToolEvent::from_call(name, &args, false, Some(0)));
+                    rec.push(repeat_calls.steer_event(name, &args));
                 }
                 smart_harness::push_tool_resolution(
                     &mut input,

@@ -75,11 +75,25 @@ pub(crate) fn decode_response_reporting_usage(
         ),
     };
     if body.trim_start().starts_with(['{', '[']) {
-        let json: serde_json::Value = serde_json::from_str(body)?;
+        let json = super::shepherd::verdict_call::response_json(body.as_bytes())?;
         return if response::is_error(&json) {
             Err(response::provider_error(&json))
         } else {
+            let choice = &json["choices"][0];
+            let message = &choice["message"];
+            // Counted at receipt, as the stream path does, before any check.
+            super::shepherd::verdict_call::received(
+                message,
+                matches!(
+                    choice["finish_reason"].as_str(),
+                    Some("tool_calls" | "length")
+                ),
+            )?;
             anyhow::ensure!(invalid_utf8.is_none(), "OpenAI response has invalid UTF-8");
+            anyhow::ensure!(
+                message["role"].is_null() || message["role"] == "assistant",
+                "OpenAI response has a non-assistant message role"
+            );
             Ok(json)
         };
     }

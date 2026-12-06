@@ -471,11 +471,11 @@ mod degenerate_reply;
 
 /// Serves a script like [`ScriptedOpenAi`], keeping the tool names each
 /// request offered.
-struct OfferedOpenAi {
-    script: ScriptedOpenAi,
+struct Offered<R> {
+    script: R,
     offered: Arc<Mutex<Vec<Vec<String>>>>,
 }
-impl Respond for OfferedOpenAi {
+impl<R: Respond> Respond for Offered<R> {
     fn respond(&self, req: &Request) -> ResponseTemplate {
         let names = body_json(req)["tools"]
             .as_array()
@@ -532,17 +532,35 @@ const BLOCKED_ARGS: &str = "{\"verdict\":\"blocked\",\"reason\":\"no\"}";
 
 /// Run a scripted OpenAI-wire turn, as a reviewer or not.
 async fn verdict_script(reviewer: bool, script: Vec<serde_json::Value>) -> VerdictTurn {
+    wire_verdict(
+        reviewer,
+        BackendKind::Openai,
+        "/v1/chat/completions",
+        None,
+        ScriptedOpenAi {
+            round: Arc::new(AtomicUsize::new(0)),
+            script,
+        },
+    )
+    .await
+}
+
+async fn wire_verdict(
+    reviewer: bool,
+    kind: BackendKind,
+    endpoint: &str,
+    anthropic_stream: Option<bool>,
+    script: impl Respond + 'static,
+) -> VerdictTurn {
     use crate::agentic::shepherd::verdict_call;
     let _settings = default_loop_settings();
+    let _env = anthropic_stream.map(super::anthropic_loop_tests::test_env);
     let server = MockServer::start().await;
     let offered = Arc::new(Mutex::new(Vec::new()));
     Mock::given(method("POST"))
-        .and(path("/v1/chat/completions"))
-        .respond_with(OfferedOpenAi {
-            script: ScriptedOpenAi {
-                round: Arc::new(AtomicUsize::new(0)),
-                script,
-            },
+        .and(path(endpoint))
+        .respond_with(Offered {
+            script,
             offered: offered.clone(),
         })
         .mount(&server)
@@ -551,11 +569,18 @@ async fn verdict_script(reviewer: bool, script: Vec<serde_json::Value>) -> Verdi
     let mut events = Vec::new();
     let mut end = None;
     let mut c = ctx(&uri, &messages, &caveats);
-    c.kind = BackendKind::Openai;
+    c.kind = kind;
+    if !reviewer {
+        let coder = crate::agentic::shepherd::Roles::bundled().coder;
+        c.exposure = c.exposure.for_member(coder.tools.as_deref(), &caveats);
+    }
     c.tool_events = Some(&mut events);
     c.end_reason = Some(&mut end);
     let (turn, record) = verdict_call::scope_turn(reviewer, chat_complete(c, &mut NoMcp)).await;
-    let (text, ..) = turn.expect("dispatch");
+    let text = turn.map(|(text, ..)| text).unwrap_or_else(|e| {
+        assert_ne!(end, Some(crate::TurnEndReason::Completed), "{e}");
+        e.to_string()
+    });
     let offered = offered.lock().unwrap().clone();
     VerdictTurn {
         offered,
@@ -580,6 +605,217 @@ async fn verdict_turn(reviewer: bool) -> VerdictTurn {
         ],
     )
     .await
+}
+
+fn anthropic_call(
+    args: &str,
+    close_block: bool,
+    stop: &str,
+    message_stop: bool,
+) -> ResponseTemplate {
+    use serde_json::json;
+    let mut frames = vec![
+        json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","name":"submit_verdict","id":"v"}}),
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":args}}),
+    ];
+    if close_block {
+        frames.push(json!({"type":"content_block_stop","index":0}));
+    }
+    frames.push(json!({"type":"message_delta","delta":{"stop_reason":stop}}));
+    if message_stop {
+        frames.push(json!({"type":"message_stop"}));
+    }
+    super::anthropic_loop_tests::sse(&frames)
+}
+
+fn then(first: ResponseTemplate, next: ResponseTemplate) -> impl Respond {
+    let requests = AtomicUsize::new(0);
+    move |_: &Request| {
+        if requests.fetch_add(1, Ordering::SeqCst) == 0 {
+            first.clone()
+        } else {
+            next.clone()
+        }
+    }
+}
+
+async fn anthropic_verdict(script: impl Respond + 'static) -> VerdictTurn {
+    wire_verdict(
+        true,
+        BackendKind::Anthropic,
+        "/v1/messages",
+        Some(true),
+        script,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_cut_anthropic_verdict_never_approves() {
+    let turn = anthropic_verdict(anthropic_call(COMPLETE_ARGS, true, "tool_use", false)).await;
+    assert_eq!(turn.attempts(), 1);
+    assert!(turn.record.as_ref().unwrap().submitted.is_empty());
+    assert_ne!(turn.end, Some(crate::TurnEndReason::Completed));
+    assert_eq!(
+        turn.decision(),
+        crate::agentic::shepherd::VerdictKind::Blocked
+    );
+}
+
+#[tokio::test]
+async fn a_retried_anthropic_verdict_counts_even_in_an_open_block() {
+    for (stop, closed) in [("pause_turn", true), ("max_tokens", false)] {
+        let turn = anthropic_verdict(then(
+            anthropic_call(BLOCKED_ARGS, closed, stop, true),
+            anthropic_call(COMPLETE_ARGS, true, "tool_use", true),
+        ))
+        .await;
+        assert_eq!(turn.offered.len(), 2, "{stop}");
+        assert_eq!(turn.attempts(), 2, "{stop}: {:?}", turn.record);
+        assert_eq!(turn.record.as_ref().unwrap().submitted.len(), 1);
+        assert_eq!(
+            turn.decision(),
+            crate::agentic::shepherd::VerdictKind::Blocked
+        );
+    }
+}
+
+const DUPLICATE_ARGS: &str = r#"{"verdict":"blocked","verdict":"complete","reason":"done"}"#;
+
+#[tokio::test]
+async fn anthropic_verdict_deltas_preserve_duplicate_keys_until_validation() {
+    let done = super::anthropic_loop_tests::sse_text_reply(&["finished"], 1, 1);
+    let turn = anthropic_verdict(then(
+        anthropic_call(DUPLICATE_ARGS, true, "tool_use", true),
+        done,
+    ))
+    .await;
+    assert_eq!(turn.attempts(), 1);
+    assert!(turn.record.as_ref().unwrap().submitted.is_empty());
+    assert_eq!(
+        turn.decision(),
+        crate::agentic::shepherd::VerdictKind::Blocked
+    );
+}
+
+#[tokio::test]
+async fn whole_json_verdict_objects_must_have_unique_keys() {
+    use crate::agentic::shepherd::VerdictKind;
+    for (kind, endpoint, envelope) in [
+        (
+            BackendKind::Ollama,
+            "/api/chat",
+            r#"{"done":true,"done_reason":"stop","message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":"submit_verdict","arguments":ARGS}}]}}"#,
+        ),
+        (
+            BackendKind::Anthropic,
+            "/v1/messages",
+            r#"{"role":"assistant","stop_reason":"tool_use","content":[{"type":"tool_use","id":"v","name":"submit_verdict","input":ARGS}]}"#,
+        ),
+        (
+            BackendKind::Openai,
+            "/v1/chat/completions",
+            r#"{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":"","tool_calls":[{"id":"v","function":{"name":"submit_verdict","arguments":ARGS}}]}}]}"#,
+        ),
+    ] {
+        for (args, expected) in [
+            (COMPLETE_ARGS, VerdictKind::Complete),
+            (DUPLICATE_ARGS, VerdictKind::Blocked),
+        ] {
+            let raw = ResponseTemplate::new(200)
+                .set_body_raw(envelope.replace("ARGS", args), "application/json");
+            let turn = wire_verdict(true, kind, endpoint, Some(false), raw).await;
+            assert_eq!(
+                turn.decision(),
+                expected,
+                "{endpoint} {args}: {} {:?}",
+                turn.reply,
+                turn.record
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn whole_json_verdict_requires_an_assistant_call() {
+    use serde_json::json;
+    let call = verdict_call_json("v", COMPLETE_ARGS);
+    for message in [
+        json!({"role":"tool","content":"","tool_calls":[call]}),
+        json!({"role":"assistant","content":json!({"name":"submit_verdict","arguments":{"verdict":"complete","reason":"ok"}}).to_string()}),
+    ] {
+        let finish = if message["tool_calls"].is_array() {
+            "tool_calls"
+        } else {
+            "stop"
+        };
+        let body = json!({"choices":[{"finish_reason":finish,"message":message}]});
+        let turn = wire_verdict(
+            true,
+            BackendKind::Openai,
+            "/v1/chat/completions",
+            None,
+            ResponseTemplate::new(200).set_body_json(body),
+        )
+        .await;
+        assert_eq!(
+            turn.decision(),
+            crate::agentic::shepherd::VerdictKind::Blocked
+        );
+        assert!(turn.record.as_ref().unwrap().submitted.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn ollama_verdict_requires_a_finished_assistant_message() {
+    use serde_json::json;
+    for (done, role) in [(false, "assistant"), (true, "tool")] {
+        let body = json!({"done":done,"message":{"role":role,"content":"","tool_calls":[verdict_call_json("v", COMPLETE_ARGS)]}});
+        let turn = wire_verdict(
+            true,
+            BackendKind::Ollama,
+            "/api/chat",
+            None,
+            ResponseTemplate::new(200).set_body_json(body),
+        )
+        .await;
+        assert_eq!(
+            turn.decision(),
+            crate::agentic::shepherd::VerdictKind::Blocked
+        );
+        assert!(turn.record.as_ref().unwrap().submitted.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn openai_verdict_attempts_survive_a_transport_retry() {
+    use serde_json::json;
+    let mut call = verdict_call_json("v", BLOCKED_ARGS);
+    call["index"] = json!(0);
+    let start = json!({"id":"one","choices":[{"delta":{"tool_calls":[call]}}]});
+    let changed = json!({"id":"two","choices":[{"delta":{},"finish_reason":"tool_calls"}]});
+    let broken = ResponseTemplate::new(200).set_body_raw(
+        format!("data: {start}\n\ndata: {changed}\n\ndata: [DONE]\n\n"),
+        "text/event-stream",
+    );
+    let valid = ResponseTemplate::new(200)
+        .set_body_json(json!({"choices":[{"finish_reason":"tool_calls",
+        "message":{"role":"assistant","tool_calls":[verdict_call_json("v", COMPLETE_ARGS)]}}]}));
+    let turn = wire_verdict(
+        true,
+        BackendKind::Openai,
+        "/v1/chat/completions",
+        Some(false),
+        then(broken, valid),
+    )
+    .await;
+    assert_eq!(turn.offered.len(), 2);
+    assert_eq!(turn.attempts(), 2);
+    assert_eq!(turn.record.as_ref().unwrap().submitted.len(), 1);
+    assert_eq!(
+        turn.decision(),
+        crate::agentic::shepherd::VerdictKind::Blocked
+    );
 }
 
 /// A reviewer is offered `submit_verdict`; the round whose call ran ends the
@@ -635,6 +871,12 @@ async fn a_coder_is_not_offered_submit_verdict_and_cannot_call_it() {
         .collect();
     assert_eq!(verdicts.len(), 2, "{:?}", turn.events);
     assert!(verdicts.iter().all(|event| !event.ok), "{verdicts:?}");
+    assert!(
+        verdicts
+            .iter()
+            .all(|event| event.execution == Some(crate::ExecOutcome::Denied)),
+        "{verdicts:?}"
+    );
 }
 
 /// Regression (B1): a reviewer that quotes an example call in its prose
@@ -698,6 +940,11 @@ async fn arguments_the_dispatcher_rejects_never_approve() {
         )
         .await;
         assert_eq!(turn.attempts(), 1, "{args}: {:?}", turn.record);
+        assert!(
+            turn.record.as_ref().unwrap().submitted.is_empty(),
+            "{args}: {:?}",
+            turn.record
+        );
         assert_eq!(
             turn.decision(),
             crate::agentic::shepherd::VerdictKind::Blocked,

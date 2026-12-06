@@ -533,6 +533,31 @@ pub struct Verdict {
 }
 
 impl Verdict {
+    /// Keep room at the front of the planner's bounded summary for each
+    /// contributor. The final finding can use the rest of the durable budget.
+    fn review<'a>(kind: VerdictKind, findings: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut notes = Vec::new();
+        for note in findings
+            .into_iter()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if !notes.contains(&note) {
+                notes.push(note);
+            }
+        }
+        let mut reasons = String::new();
+        if let Some((last, earlier)) = notes.split_last() {
+            let share = RETURN_CAP / (2 * notes.len());
+            for note in earlier {
+                reasons.push_str(&clip(&crate::redact::redact_secrets(note), share));
+                reasons.push('\n');
+            }
+            reasons.push_str(last);
+        }
+        Self::new(kind, reasons)
+    }
+
     /// The one place a verdict's words are set. They are a command's output, a
     /// model's reply, a dying member's last lines or a git error, and they go
     /// to a durable record, to the next coder and to `main`: so credential
@@ -759,17 +784,10 @@ impl MemberEnd {
     /// planner.
     #[must_use]
     pub fn verdict(&self) -> Verdict {
-        let missing = |why: String| {
-            Verdict::new(
-                VerdictKind::Blocked,
-                format!("{why}\n{}", self.reply.trim()).trim(),
-            )
-        };
+        let missing =
+            |why: String| Verdict::review(VerdictKind::Blocked, [why.as_str(), &self.reply]);
         if let Some(error) = &self.error {
-            return Verdict::new(
-                VerdictKind::Blocked,
-                format!("the reviewer did not finish: {error}"),
-            );
+            return missing(format!("the reviewer did not finish: {error}"));
         }
         if self.end != Some(TurnEndReason::Completed) {
             return missing(format!(
@@ -780,18 +798,28 @@ impl MemberEnd {
         let record = self.verdict_calls.clone().unwrap_or_default();
         match (record.attempts, &record.submitted[..]) {
             (1, [verdict_call::Submitted::Verdict { verdict, reason }]) => {
-                Verdict::new(*verdict, reason.as_str())
+                Verdict::review(*verdict, [reason.as_str(), &self.reply])
             }
             (1, [verdict_call::Submitted::Malformed]) => missing(format!(
                 "the reviewer's `{}` call was malformed",
                 verdict_call::TOOL
             )),
-            (attempts, ran) => missing(format!(
-                "the reviewer made {attempts} `{}` calls and {} ran; only one call, run, is a \
-                 verdict",
-                verdict_call::TOOL,
-                ran.len()
-            )),
+            (attempts, ran) => {
+                let why = format!(
+                    "the reviewer made {attempts} `{}` calls and {} ran; only one call, run, is a verdict",
+                    verdict_call::TOOL, ran.len()
+                );
+                let findings = ran.iter().filter_map(|submission| match submission {
+                    verdict_call::Submitted::Verdict { reason, .. } => Some(reason.as_str()),
+                    verdict_call::Submitted::Malformed => None,
+                });
+                Verdict::review(
+                    VerdictKind::Blocked,
+                    std::iter::once(why.as_str())
+                        .chain(findings)
+                        .chain([self.reply.as_str()]),
+                )
+            }
         }
     }
 
@@ -2410,14 +2438,9 @@ impl ShepherdRunner {
                 // The first review's words go to the planner too: it may
                 // have named the defect this one did not.
                 let mut verdict = reviewer.verdict();
-                if verdict.kind != VerdictKind::Complete && !first.is_empty() {
-                    verdict = Verdict::new(
-                        verdict.kind,
-                        format!(
-                            "{}\nThe first review, which made no call, wrote:\n{first}",
-                            verdict.reasons
-                        ),
-                    );
+                if !first.is_empty() {
+                    let finding = format!("The first review, which made no call, wrote:\n{first}");
+                    verdict = Verdict::review(verdict.kind, [finding.as_str(), &verdict.reasons]);
                 }
                 return (change, verdict);
             }

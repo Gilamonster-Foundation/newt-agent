@@ -142,6 +142,11 @@ impl StrictResponse {
     /// `cut`: the body ended before `[DONE]` with every complete line sound, so
     /// a torn last line or character is the cut's doing (#2318).
     pub(super) fn finish(self, round: OpenAiStreamRound, cut: bool) -> anyhow::Result<Value> {
+        // Every named call is an attempt at receipt, before any rejection
+        // below can send this response to a retry.
+        crate::agentic::shepherd::verdict_call::attempted(
+            self.calls.values().map(|call| Some(call.name.as_str())),
+        );
         // A complete observed error is stronger evidence than a cut stream or
         // an unrelated malformed frame that preceded the server's rejection.
         if let Some(error) = self.provider_error {

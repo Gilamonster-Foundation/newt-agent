@@ -1310,9 +1310,12 @@ pub(crate) async fn response(
     harness: Option<&SmartHarness>,
     prefix: &str,
 ) -> anyhow::Result<Value> {
-    response_with_decoder(response, harness, prefix, |bytes| {
-        Ok(serde_json::from_slice(bytes)?)
-    })
+    response_with_decoder(
+        response,
+        harness,
+        prefix,
+        super::shepherd::verdict_call::response_json,
+    )
     .await
 }
 
