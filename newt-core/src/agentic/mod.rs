@@ -8753,16 +8753,19 @@ struct AnthropicDispatch<'a> {
 /// read error, so its calls are counted before any retry can replace it.
 fn ollama_reply(bytes: &[u8]) -> anyhow::Result<serde_json::Value> {
     let json = shepherd::verdict_call::response_json(bytes)?;
-    shepherd::verdict_call::message_receipt(&json["message"], json["done"] == true).confirm()?;
+    // A provider error in the body outranks the reply beside it.
+    let finished = json["done"] == true && json["error"].is_null();
+    shepherd::verdict_call::message_receipt(&json["message"], finished).confirm()?;
     Ok(json)
 }
 
 /// [`ollama_reply`] for a whole `/v1/messages` body.
 fn anthropic_reply(bytes: &[u8]) -> anyhow::Result<serde_json::Value> {
     let json = shepherd::verdict_call::response_json(bytes)?;
-    anthropic_wire::parse_messages_reply(&json)
-        .receipt()
-        .confirm()?;
+    let round = anthropic_wire::parse_messages_reply(&json);
+    let mut receipt = round.receipt();
+    receipt.finished &= json["error"].is_null();
+    receipt.confirm()?;
     Ok(json)
 }
 

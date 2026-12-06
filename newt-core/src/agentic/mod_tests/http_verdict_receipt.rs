@@ -161,16 +161,18 @@ async fn raw_server(responses: Vec<String>) -> (String, tokio::task::JoinHandle<
 /// A 200 whose body decodes whole but whose connection closes before the
 /// advertised length: a retryable read error after the verdict was received.
 fn cut_after(body: &str) -> String {
-    format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len() + 64
-    )
+    http(body, "application/json", 64)
 }
 
 fn whole(body: &str) -> String {
+    http(body, "application/json", 0)
+}
+
+/// A 200 that advertises `missing` more bytes than it sends, then closes.
+fn http(body: &str, mime: &str, missing: usize) -> String {
     format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
+        "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len() + missing
     )
 }
 
@@ -346,4 +348,205 @@ async fn a_malformed_submission_is_a_failed_tool_event() {
     assert_eq!(verdicts.len(), 1, "{:?}", turn.events);
     assert!(!verdicts[0].ok, "{verdicts:?}");
     assert_eq!(turn.decision(), VerdictKind::Blocked);
+}
+
+/// Round 6 B3: the connection breaks inside a reviewer's `blocked` reply (a
+/// whole-JSON body before its closing brace; a stream inside the frame that
+/// names the tool), and the retry says `complete`. The cut reply may have held
+/// a verdict, so the retry is never the turn's only attempt.
+#[tokio::test]
+async fn a_retry_after_a_cut_reviewer_reply_never_approves() {
+    let ollama = |args: &str| {
+        format!(
+            r#"{{"done":true,"done_reason":"stop","message":{{"role":"assistant","content":"","tool_calls":[{{"function":{{"name":"submit_verdict","arguments":{args}}}}}]}}}}"#
+        )
+    };
+    let anthropic = |args: &str| {
+        format!(
+            r#"{{"role":"assistant","stop_reason":"tool_use","content":[{{"type":"tool_use","id":"v","name":"submit_verdict","input":{args}}}]}}"#
+        )
+    };
+    let openai = |args: &str| {
+        json!({"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant",
+            "tool_calls":[verdict_call_json("v", args)]}}]})
+        .to_string()
+    };
+    let responses = |args: &str| responses_call(args, Some("completed"), "completed").to_string();
+    let wires: [Wire; 4] = [
+        (BackendKind::Ollama, None, false, &ollama),
+        (BackendKind::Anthropic, Some(false), false, &anthropic),
+        (BackendKind::Openai, None, false, &openai),
+        (BackendKind::Openai, None, true, &responses),
+    ];
+    let mut cases = Vec::new();
+    for (kind, anthropic_stream, on_responses, body) in wires {
+        let blocked = body(BLOCKED_ARGS);
+        // Everything but the closing brace.
+        let cut = cut_after(&blocked[..blocked.len() - 1]);
+        cases.push((
+            kind,
+            anthropic_stream,
+            on_responses,
+            cut,
+            whole(&body(COMPLETE_ARGS)),
+        ));
+    }
+    // Streams cut inside the frame that names the tool.
+    let anthropic_sse = |frames: &[serde_json::Value]| -> String {
+        frames.iter().map(|f| format!("data: {f}\n\n")).collect()
+    };
+    let frames = anthropic_frames(Some("assistant"));
+    let named = anthropic_sse(&frames[..2]);
+    let torn = &named[..named.len() - 6];
+    cases.push((
+        BackendKind::Anthropic,
+        Some(true),
+        false,
+        http(torn, "text/event-stream", 64),
+        http(&anthropic_sse(&frames), "text/event-stream", 0),
+    ));
+    let mut call = verdict_call_json("v", BLOCKED_ARGS);
+    call["index"] = json!(0);
+    let named = format!(
+        "data: {}\n\n",
+        json!({"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[call]}}]})
+    );
+    cases.push((
+        BackendKind::Openai,
+        None,
+        false,
+        http(&named[..named.len() - 6], "text/event-stream", 64),
+        whole(&openai(COMPLETE_ARGS)),
+    ));
+    let mut approved = Vec::new();
+    for (kind, anthropic_stream, on_responses, cut, retry) in cases {
+        let (uri, server) = raw_server(vec![cut, retry]).await;
+        let turn = verdict_at(true, kind, &uri, anthropic_stream, on_responses).await;
+        server.abort();
+        if turn.decision() == VerdictKind::Complete {
+            approved.push(format!(
+                "{kind:?} stream {anthropic_stream:?} responses {on_responses}"
+            ));
+        }
+    }
+    assert!(approved.is_empty(), "approved after a cut: {approved:?}");
+}
+
+/// Round 6 B6: a provider error in the body outranks the verdict beside it,
+/// on every whole-JSON wire that can carry both.
+#[tokio::test]
+async fn a_provider_error_beside_a_verdict_never_approves() {
+    let ollama = json!({"done":true,"done_reason":"stop","error":"model crashed",
+        "message":{"role":"assistant","content":"","tool_calls":[
+            {"function":{"name":"submit_verdict","arguments":{"verdict":"complete","reason":"done"}}}]}});
+    let anthropic = json!({"role":"assistant","stop_reason":"tool_use",
+        "error":{"type":"overloaded_error","message":"overloaded"},
+        "content":[{"type":"tool_use","id":"v","name":"submit_verdict",
+            "input":{"verdict":"complete","reason":"done"}}]});
+    let mut responses = responses_call(COMPLETE_ARGS, Some("completed"), "completed");
+    responses["error"] = json!({"code":"server_error","message":"boom"});
+    let mut submitted = Vec::new();
+    for (kind, endpoint, body) in [
+        (BackendKind::Ollama, "/api/chat", ollama),
+        (BackendKind::Anthropic, "/v1/messages", anthropic),
+        (BackendKind::Openai, "/v1/responses", responses),
+    ] {
+        let turn = wire_verdict(
+            true,
+            kind,
+            endpoint,
+            Some(false),
+            ResponseTemplate::new(200).set_body_json(body),
+        )
+        .await;
+        if !turn.record.as_ref().unwrap().submitted.is_empty()
+            || turn.decision() == VerdictKind::Complete
+        {
+            submitted.push(endpoint);
+        }
+    }
+    assert!(
+        submitted.is_empty(),
+        "a verdict ran beside an error: {submitted:?}"
+    );
+}
+
+/// Round 6 S7: an output cap that cuts an ordinary evidence read keeps the
+/// budget-recovery path; the reviewer is asked again and its verdict counts.
+#[tokio::test]
+async fn a_capped_evidence_read_is_recovered_not_refused() {
+    let read = |status: &str| {
+        json!({"type":"function_call","call_id":"r","name":"read_file",
+            "arguments":"{\"path\":\"src/li","status":status})
+    };
+    let capped_responses = json!({"status":"incomplete",
+        "incomplete_details":{"reason":"max_output_tokens"},"output":[read("in_progress")]});
+    let capped_anthropic = json!({"role":"assistant","stop_reason":"max_tokens","content":[
+        {"type":"tool_use","id":"r","name":"read_file","input":{"path":"src/lib.rs"}}]});
+    let mut refused = Vec::new();
+    let done_anthropic = json!({"role":"assistant","stop_reason":"tool_use","content":[
+        {"type":"tool_use","id":"v","name":"submit_verdict",
+            "input":{"verdict":"complete","reason":"done"}}]});
+    for (kind, endpoint, capped, done) in [
+        (
+            BackendKind::Openai,
+            "/v1/responses",
+            capped_responses,
+            responses_call(COMPLETE_ARGS, Some("completed"), "completed"),
+        ),
+        (
+            BackendKind::Anthropic,
+            "/v1/messages",
+            capped_anthropic,
+            done_anthropic,
+        ),
+    ] {
+        let turn = wire_verdict(
+            true,
+            kind,
+            endpoint,
+            Some(false),
+            then(
+                ResponseTemplate::new(200).set_body_json(capped),
+                ResponseTemplate::new(200).set_body_json(done),
+            ),
+        )
+        .await;
+        if turn.offered.len() != 2 || turn.decision() != VerdictKind::Complete {
+            refused.push(format!(
+                "{endpoint}: {} requests: {}",
+                turn.offered.len(),
+                turn.reply
+            ));
+        }
+    }
+    assert!(refused.is_empty(), "{refused:#?}");
+}
+
+/// Round 6 S8: the control for the Responses cases above. One completed call
+/// is one submission and approves.
+#[tokio::test]
+async fn one_completed_responses_call_approves() {
+    let turn = wire_verdict(
+        true,
+        BackendKind::Openai,
+        "/v1/responses",
+        None,
+        ResponseTemplate::new(200).set_body_json(responses_call(
+            COMPLETE_ARGS,
+            Some("completed"),
+            "completed",
+        )),
+    )
+    .await;
+    let record = turn.record.clone().unwrap();
+    assert_eq!(record.attempts, 1);
+    assert_eq!(
+        record.submitted,
+        [crate::agentic::shepherd::verdict_call::Submitted::Verdict {
+            verdict: VerdictKind::Complete,
+            reason: "done".to_string(),
+        }]
+    );
+    assert_eq!(turn.decision(), VerdictKind::Complete);
 }

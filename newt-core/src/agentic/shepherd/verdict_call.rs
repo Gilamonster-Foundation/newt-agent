@@ -111,8 +111,8 @@ pub(crate) fn call_name(call: &Value) -> Option<&str> {
 
 /// Count the `submit_verdict` calls among the names a model emitted, before
 /// anything validates, dispatches or discards them. Names are canonicalised
-/// as the dispatcher does, so a padded name counts too.
-pub(crate) fn attempted<'a>(names: impl IntoIterator<Item = Option<&'a str>>) {
+/// as the dispatcher does, so a padded name counts too. Returns how many.
+pub(crate) fn attempted<'a>(names: impl IntoIterator<Item = Option<&'a str>>) -> usize {
     let n = names
         .into_iter()
         .filter(|name| super::super::tools::canonical_tool_name(*name) == Some(TOOL))
@@ -120,6 +120,7 @@ pub(crate) fn attempted<'a>(names: impl IntoIterator<Item = Option<&'a str>>) {
     if n > 0 {
         with_record(|record| record.attempts += n as u32);
     }
+    n
 }
 
 /// What a wire observed of one response, described at receipt. Only fields
@@ -142,8 +143,10 @@ pub(crate) struct Receipt<'a> {
 impl Receipt<'_> {
     /// Count the calls as attempts, before anything can retry or discard the
     /// response, and confirm the turn's calls only if every proof is present.
-    /// A reviewer's unconfirmed calls are refused (`Err`); in any case the
-    /// executor records nothing from them.
+    /// A reviewer's unconfirmed response carrying a verdict call is refused
+    /// (`Err`); one carrying only other calls (an evidence read cut at the
+    /// output cap) is left to the loop's own recovery. In any case the
+    /// executor records nothing from an unconfirmed response.
     pub(crate) fn confirm(self) -> anyhow::Result<()> {
         let Self {
             calls,
@@ -153,11 +156,11 @@ impl Receipt<'_> {
             trailing,
         } = self;
         let any = !calls.is_empty();
-        attempted(calls);
+        let verdicts = attempted(calls);
         let confirmed = any && assistant && finished && !refusal && !trailing;
         let offered = with_turn(|turn| turn.confirmed = confirmed).is_some();
         anyhow::ensure!(
-            !offered || !any || confirmed,
+            !offered || verdicts == 0 || confirmed,
             "reviewer tool calls require a finished assistant response with no refusal \
              and nothing after its end (assistant: {assistant}, finished: {finished}, \
              refusal: {refusal}, trailing events: {trailing})"
@@ -243,9 +246,19 @@ pub(crate) fn unique_json(bytes: &[u8]) -> serde_json::Result<Value> {
 
 /// Whole JSON from a reviewer must still prove its object arguments are
 /// unambiguous. Other turns keep their provider's ordinary JSON semantics.
+///
+/// A reviewer's JSON that ends early (a body or a stream frame cut by the
+/// transport) may have held a verdict call this decode cannot see, so it
+/// counts as one attempt: a retry is then never the turn's only attempt, and
+/// the turn is blocked.
 pub(crate) fn response_json(bytes: &[u8]) -> anyhow::Result<Value> {
     if offered() {
-        Ok(unique_json(bytes)?)
+        Ok(unique_json(bytes).inspect_err(|error| {
+            // Nothing received is no part of a call.
+            if error.is_eof() && !bytes.trim_ascii().is_empty() {
+                with_record(|record| record.attempts += 1);
+            }
+        })?)
     } else {
         Ok(serde_json::from_slice(bytes)?)
     }
@@ -454,6 +467,18 @@ mod tests {
         let line = serde_json::to_string(&record).unwrap();
         assert!(!line.contains("synthetic-extra-field-marker"), "{line}");
         assert_eq!(record.submitted, [Submitted::Malformed]);
+    }
+
+    /// Regression (round 6 B3): a reviewer's JSON cut before its end may
+    /// have held a call, so it is an attempt; an empty body held nothing.
+    #[tokio::test]
+    async fn a_cut_reply_is_an_attempt_and_an_empty_one_is_not() {
+        let ((), record) = scope_turn(true, async {
+            assert!(response_json(b" ").is_err());
+            assert!(response_json(br#"{"message":{"tool_calls":[{"name":"submit_ver"#).is_err());
+        })
+        .await;
+        assert_eq!(record.unwrap().attempts, 1);
     }
 
     /// Regression (B5): a repeated key is rejected, not resolved to its last
