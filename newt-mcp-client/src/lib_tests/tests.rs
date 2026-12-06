@@ -363,7 +363,7 @@ fn private_http_entry(url: String) -> McpServerEntry {
         oauth_resource: None,
         oauth_callback_port: None,
         oauth_callback_path: None,
-        trust: newt_core::mcp::McpTrust::Trusted,
+        trust: newt_mcp_config::mcp::McpTrust::Trusted,
         origin: None,
     }
 }
@@ -372,7 +372,7 @@ fn private_http_entry(url: String) -> McpServerEntry {
 fn durable_net_grants_survive_permission_modes() {
     let host = "review.internal.example";
     let entry = private_http_entry(format!("https://{host}/mcp"));
-    let admitted = newt_core::mcp::admit(&entry).unwrap();
+    let admitted = newt_mcp_config::mcp::admit(&entry).unwrap();
     let resolver =
         |_host: &str, port: u16| Ok(vec![std::net::SocketAddr::from(([10, 0, 0, 42], port))]);
     for (preset, hosts) in [
@@ -405,7 +405,7 @@ fn durable_net_grants_survive_permission_modes() {
 #[test]
 fn ungranted_private_dns_answer_fails_before_dial() {
     let entry = private_http_entry("http://review.internal.example:8443/mcp".to_string());
-    let admitted = newt_core::mcp::admit(&entry).expect("trusted entry admits");
+    let admitted = newt_mcp_config::mcp::admit(&entry).expect("trusted entry admits");
     let resolver =
         |_host: &str, port: u16| Ok(vec![std::net::SocketAddr::from(([10, 0, 0, 42], port))]);
     let error = match HttpTransport::connect_with_runtime_bearer_and_resolver(
@@ -430,7 +430,7 @@ fn forbidden_dns_answers_do_not_offer_a_private_host_grant() {
     use std::net::{IpAddr, Ipv4Addr};
 
     let entry = private_http_entry("https://review.internal.example/mcp".into());
-    let admitted = newt_core::mcp::admit(&entry).unwrap();
+    let admitted = newt_mcp_config::mcp::admit(&entry).unwrap();
     for ip in [
         IpAddr::V4(Ipv4Addr::new(169, 254, 1, 1)),
         IpAddr::V4(Ipv4Addr::new(100, 64, 0, 1)),
@@ -459,7 +459,7 @@ fn forbidden_dns_answers_do_not_offer_a_private_host_grant() {
 fn retained_private_names_cannot_widen_an_attenuated_scope() {
     let host = "review.internal.example";
     let entry = private_http_entry(format!("https://{host}/mcp"));
-    let admitted = newt_core::mcp::admit(&entry).unwrap();
+    let admitted = newt_mcp_config::mcp::admit(&entry).unwrap();
     let resolver = |_host: &str, _port: u16| -> std::io::Result<Vec<std::net::SocketAddr>> {
         panic!("an attenuated host must be denied before DNS")
     };
@@ -490,7 +490,7 @@ fn public_host_outside_scope_fails_before_dns() {
     use newt_policy::caveats::Scope;
 
     let entry = private_http_entry("https://public.example/mcp".to_string());
-    let admitted = newt_core::mcp::admit(&entry).expect("trusted entry admits");
+    let admitted = newt_mcp_config::mcp::admit(&entry).expect("trusted entry admits");
     let resolver = |_host: &str, _port: u16| -> std::io::Result<Vec<std::net::SocketAddr>> {
         panic!("out-of-scope host must fail before DNS")
     };
@@ -520,7 +520,7 @@ fn localhost_must_resolve_only_to_loopback_even_when_explicitly_granted() {
     use newt_policy::caveats::Scope;
 
     let entry = private_http_entry("http://localhost:8443/mcp".to_string());
-    let admitted = newt_core::mcp::admit(&entry).expect("trusted entry admits");
+    let admitted = newt_mcp_config::mcp::admit(&entry).expect("trusted entry admits");
     let explicitly_granted = Caveats {
         net: Scope::only(["localhost".to_string()]),
         ..Caveats::top()
@@ -552,7 +552,7 @@ fn resolver_cannot_pivot_the_pinned_origin_to_another_port() {
     use newt_policy::caveats::Scope;
 
     let entry = private_http_entry("http://review.internal.example:8443/mcp".to_string());
-    let admitted = newt_core::mcp::admit(&entry).expect("trusted entry admits");
+    let admitted = newt_mcp_config::mcp::admit(&entry).expect("trusted entry admits");
     let caveats = Caveats {
         net: Scope::only(["review.internal.example".to_string()]),
         ..Caveats::top()
@@ -585,7 +585,7 @@ fn unsafe_http_url_shapes_fail_before_dns() {
         "https://review.internal.example/mcp#fragment",
     ] {
         let entry = private_http_entry(url.to_string());
-        let admitted = newt_core::mcp::admit(&entry).expect("trusted entry admits");
+        let admitted = newt_mcp_config::mcp::admit(&entry).expect("trusted entry admits");
         assert!(
             HttpTransport::connect_with_runtime_bearer_and_resolver(
                 &admitted,
@@ -672,7 +672,7 @@ async fn exact_private_hostname_grant_pins_dns_for_full_mcp_lifecycle() {
     let server_url = reqwest::Url::parse(&server.uri()).expect("wiremock URL");
     let server_port = server_url.port().expect("wiremock has an explicit port");
     let entry = private_http_entry(format!("http://{private_host}:{server_port}/mcp"));
-    let admitted = newt_core::mcp::admit(&entry).expect("trusted entry admits");
+    let admitted = newt_mcp_config::mcp::admit(&entry).expect("trusted entry admits");
     for net in [Scope::only([private_host.to_string()]), Scope::All] {
         let caveats = Caveats {
             net,

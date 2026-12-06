@@ -730,13 +730,13 @@ fn assemble_env_grants_with(
 /// value is wrapped in `Secret` at every hop and exposed only into the grant map
 /// — never logged, never written back to config, never placed in newt's own env.
 fn resolve_entry_secrets(
-    map: &BTreeMap<String, newt_core::mcp::SecretValue>,
-    trust: newt_core::mcp::McpTrust,
+    map: &BTreeMap<String, newt_mcp_config::mcp::SecretValue>,
+    trust: newt_mcp_config::mcp::McpTrust,
     server: &str,
 ) -> Result<BTreeMap<String, String>> {
     map.iter()
         .map(|(k, v)| {
-            let secret = newt_core::mcp::resolve_secret_under_trust(v, trust)
+            let secret = newt_mcp_config::mcp::resolve_secret_under_trust(v, trust)
                 .with_context(|| format!("MCP server `{server}`: resolving `{k}`"))?;
             Ok((k.clone(), secret.expose().to_string()))
         })
@@ -1018,18 +1018,21 @@ impl StdioTransport {
     /// exec admission-check, the OS sandbox, and fails closed if a restricted fs
     /// axis cannot be kernel-enforced. `stderr` is discarded so server logging
     /// cannot corrupt the JSON-RPC stream.
-    pub fn spawn(admitted: &newt_core::mcp::AdmittedServer<'_>, caveats: &Caveats) -> Result<Self> {
+    pub fn spawn(
+        admitted: &newt_mcp_config::mcp::AdmittedServer<'_>,
+        caveats: &Caveats,
+    ) -> Result<Self> {
         Self::spawn_with_protection(admitted, caveats, None)
     }
 
     /// Confined stdio startup with immutable operator-resource admission.
     pub fn spawn_with_protection(
-        admitted: &newt_core::mcp::AdmittedServer<'_>,
+        admitted: &newt_mcp_config::mcp::AdmittedServer<'_>,
         caveats: &Caveats,
         protection: Option<&newt_core::workspace_protection::WorkspaceProtection>,
     ) -> Result<Self> {
         // Admission is a compile-time precondition of a spawn: the only way to
-        // hold an `AdmittedServer` is a successful `newt_core::mcp::admit`, so a
+        // hold an `AdmittedServer` is a successful `newt_mcp_config::mcp::admit`, so a
         // disabled or untrusted entry cannot reach this constructor (the witness
         // is unforgeable — private field). #1562 / step-1.2.
         let entry = admitted.entry();
@@ -1106,14 +1109,17 @@ impl StdioTransport {
     /// sandbox — the confined `spawn_tokio` primitive needs a Unix host and the
     /// `confine` feature. `caveats` is accepted for signature parity and to keep
     /// the boundary explicit; it does not kernel-confine here.
-    pub fn spawn(admitted: &newt_core::mcp::AdmittedServer<'_>, caveats: &Caveats) -> Result<Self> {
+    pub fn spawn(
+        admitted: &newt_mcp_config::mcp::AdmittedServer<'_>,
+        caveats: &Caveats,
+    ) -> Result<Self> {
         Self::spawn_with_protection(admitted, caveats, None)
     }
 
     /// Protected sessions require a native confinement mechanism; the legacy
     /// advisory transport remains available only without this guard.
     pub fn spawn_with_protection(
-        admitted: &newt_core::mcp::AdmittedServer<'_>,
+        admitted: &newt_mcp_config::mcp::AdmittedServer<'_>,
         caveats: &Caveats,
         protection: Option<&newt_core::workspace_protection::WorkspaceProtection>,
     ) -> Result<Self> {
@@ -1765,14 +1771,14 @@ impl HttpTransport {
     /// destinations. Without `confine` there is no proxy, and every grant uses
     /// that client.
     pub fn connect(
-        admitted: &newt_core::mcp::AdmittedServer<'_>,
+        admitted: &newt_mcp_config::mcp::AdmittedServer<'_>,
         caveats: &Caveats,
     ) -> Result<Self> {
         Self::connect_with_runtime_bearer(admitted, caveats, None, false, &[])
     }
 
     fn connect_with_runtime_bearer(
-        admitted: &newt_core::mcp::AdmittedServer<'_>,
+        admitted: &newt_mcp_config::mcp::AdmittedServer<'_>,
         caveats: &Caveats,
         runtime_bearer: Option<&str>,
         allow_insecure_authorization: bool,
@@ -1789,7 +1795,7 @@ impl HttpTransport {
     }
 
     fn connect_with_runtime_bearer_and_resolver(
-        admitted: &newt_core::mcp::AdmittedServer<'_>,
+        admitted: &newt_mcp_config::mcp::AdmittedServer<'_>,
         caveats: &Caveats,
         runtime_bearer: Option<&str>,
         allow_insecure_authorization: bool,
@@ -1802,7 +1808,7 @@ impl HttpTransport {
             .url
             .clone()
             .ok_or_else(|| anyhow!("http MCP server `{}` has no url", entry.name))?;
-        let canonical = newt_core::mcp::canonical_mcp_http_url(&raw_url)
+        let canonical = newt_mcp_config::mcp::canonical_mcp_http_url(&raw_url)
             .map_err(|issue| anyhow!("MCP server `{}` has {issue}", entry.name))?;
         let url = canonical.url;
         let parsed_url = reqwest::Url::parse(&url)
@@ -1847,7 +1853,7 @@ impl HttpTransport {
                 reqwest::header::HeaderName::from_bytes(key.as_bytes()).with_context(|| {
                     format!("MCP server `{}`: invalid header name `{key}`", entry.name)
                 })?;
-            if newt_core::mcp::is_transport_owned_mcp_header(name.as_str()) {
+            if newt_mcp_config::mcp::is_transport_owned_mcp_header(name.as_str()) {
                 return Err(anyhow!(
                     "MCP server `{}`: `{key}` is transport-owned and cannot be configured",
                     entry.name
@@ -1969,10 +1975,10 @@ fn valid_mcp_session_id(value: &str) -> bool {
     !value.is_empty() && value.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
 }
 
-fn authorization_value_is_reference(value: &newt_core::mcp::SecretValue) -> bool {
+fn authorization_value_is_reference(value: &newt_mcp_config::mcp::SecretValue) -> bool {
     match value {
-        newt_core::mcp::SecretValue::Ref(_) => true,
-        newt_core::mcp::SecretValue::Literal(value) => {
+        newt_mcp_config::mcp::SecretValue::Ref(_) => true,
+        newt_mcp_config::mcp::SecretValue::Literal(value) => {
             let candidate = value
                 .trim()
                 .strip_prefix("Bearer ")
@@ -2259,7 +2265,7 @@ async fn finish_connect(
 /// `confine` feature, advisory without it), initialize, list tools. With `confine` the
 /// child runs inside the session's OCAP boundary — see [`StdioTransport::spawn`].
 pub async fn connect_stdio(
-    admitted: &newt_core::mcp::AdmittedServer<'_>,
+    admitted: &newt_mcp_config::mcp::AdmittedServer<'_>,
     caveats: &Caveats,
 ) -> Result<ConnectedServer> {
     connect_stdio_with_protection(admitted, caveats, None).await
@@ -2269,7 +2275,7 @@ pub async fn connect_stdio(
 /// The configured executable and actual sandbox substrate are validated before
 /// environment references are resolved or a child is spawned.
 pub async fn connect_stdio_with_protection(
-    admitted: &newt_core::mcp::AdmittedServer<'_>,
+    admitted: &newt_mcp_config::mcp::AdmittedServer<'_>,
     caveats: &Caveats,
     protection: Option<&newt_core::workspace_protection::WorkspaceProtection>,
 ) -> Result<ConnectedServer> {
@@ -2307,7 +2313,7 @@ pub async fn connect_stdio_with_protection(
 /// subject to the per-host allow-list — not just the one connect-time host check
 /// (#1156). A non-granted host is refused per-call.
 pub async fn connect_http(
-    admitted: &newt_core::mcp::AdmittedServer<'_>,
+    admitted: &newt_mcp_config::mcp::AdmittedServer<'_>,
     caveats: &Caveats,
 ) -> Result<ConnectedServer> {
     connect_http_with_runtime_bearer(admitted, caveats, None, false, &[]).await
@@ -2317,7 +2323,7 @@ pub async fn connect_http(
 /// than persisted in the discovered configuration. The final boolean is the
 /// caller's explicit policy decision for credential-bearing non-loopback HTTP.
 pub async fn connect_http_with_runtime_bearer(
-    admitted: &newt_core::mcp::AdmittedServer<'_>,
+    admitted: &newt_mcp_config::mcp::AdmittedServer<'_>,
     caveats: &Caveats,
     bearer: Option<&str>,
     allow_insecure_authorization: bool,
@@ -2376,12 +2382,12 @@ pub fn split_namespaced(qualified: &str) -> Option<(&str, &str)> {
 // a persisted-login convenience with no headless-server analogue). A headless
 // caller that needs auth sets an explicit `Authorization` header on the
 // server's config entry (`McpServerEntry::headers`, already resolved by
-// `newt_core::mcp::discover`); the insecure-transport WARNING behavior below
+// `newt_mcp_config::mcp::discover`); the insecure-transport WARNING behavior below
 // is preserved regardless, since that's a real security signal, not a UX nicety.
 
 /// Apply or skip the hyphen→underscore normalisation for a server name.
 fn server_prefix(name: &str, sanitize: bool) -> String {
-    newt_core::mcp::runtime_server_prefix(name, sanitize)
+    newt_mcp_config::mcp::runtime_server_prefix(name, sanitize)
 }
 
 /// Best-effort `(scheme, host)` from a URL — lowercased, port/userinfo/path
@@ -2456,7 +2462,7 @@ struct ToolsetServer {
 }
 
 async fn reconnect_toolset_http(state: &ToolsetHttpReconnectState) -> Result<ConnectedServer> {
-    let admitted = newt_core::mcp::admit(&state.entry)
+    let admitted = newt_mcp_config::mcp::admit(&state.entry)
         .map_err(|denied| anyhow!("MCP reconnect was no longer admitted: {denied}"))?;
     connect_http_with_runtime_bearer(
         &admitted,
@@ -2506,7 +2512,7 @@ impl McpToolset {
     ) -> Self {
         let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
         let mcp_toml = newt_core::Config::user_config_dir().map(|d| d.join("mcp.toml"));
-        let entries = newt_core::mcp::discover_with_namespace_mode(
+        let entries = newt_mcp_config::mcp::discover_with_namespace_mode(
             cfg_servers,
             mcp_toml.as_deref(),
             home.as_deref(),
@@ -2533,7 +2539,7 @@ impl McpToolset {
         explicit_net_hosts: &[String],
         warn: &mut (dyn FnMut(&str) + Send),
     ) -> Self {
-        for warning in newt_core::mcp::missing_auth_warnings(entries, &|_| false) {
+        for warning in newt_mcp_config::mcp::missing_auth_warnings(entries, &|_| false) {
             warn(&warning);
         }
         let mut servers = Vec::new();
@@ -2544,7 +2550,7 @@ impl McpToolset {
             // `~/.claude.json` / project overlay) or disabled server is refused
             // here — before any spawn or dial — closing the previous gap where
             // this planner (unlike the TUI) connected every discovered entry.
-            let admitted = match newt_core::mcp::admit(entry) {
+            let admitted = match newt_mcp_config::mcp::admit(entry) {
                 Ok(a) => a,
                 Err(denied) => {
                     tracing::warn!("MCP server {:?} not admitted: {denied}", entry.name);

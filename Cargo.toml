@@ -13,6 +13,7 @@ members = [
     "newt-mcp-server",
     "newt-mcp-data",
     "newt-mcp-client",
+    "newt-mcp-config",
     "newt-cli",
     "newt-coder",
     "newt-identity",
@@ -56,6 +57,7 @@ default-members = [
     "newt-mcp-server",
     "newt-mcp-data",
     "newt-mcp-client",
+    "newt-mcp-config",
     "newt-cli",
     "newt-coder",
     "newt-identity",
@@ -429,6 +431,7 @@ newt-acp-worker   = { path = "newt-acp-worker",   version = "=0.9.0" }
 newt-mcp-server   = { path = "newt-mcp-server",   version = "=0.9.0" }
 newt-mcp-data     = { path = "newt-mcp-data",     version = "=0.9.0" }
 newt-mcp-client   = { path = "newt-mcp-client",   version = "=0.9.0" }
+newt-mcp-config   = { path = "newt-mcp-config",   version = "=0.9.0" }
 newt-coder        = { path = "newt-coder",        version = "=0.9.0" }
 newt-identity     = { path = "newt-identity",     version = "=0.9.0" }
 newt-tuner        = { path = "crates/newt-tuner", version = "=0.9.0" }

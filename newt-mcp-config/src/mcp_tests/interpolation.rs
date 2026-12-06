@@ -115,7 +115,7 @@ fn interpolate_missing_reference_fails_loudly_not_empty() {
     // A token that the resolver can't satisfy propagates as an error — a
     // missing env var must fail the spawn, never become a silent empty.
     let err = interpolate_with("${env:MISSING}", |_| {
-        Err(NewtError::Config("environment variable not set".into()))
+        Err(Error::Config("environment variable not set".into()))
     })
     .unwrap_err();
     assert!(format!("{err}").contains("not set"));

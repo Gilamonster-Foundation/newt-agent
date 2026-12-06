@@ -1,5 +1,5 @@
 use super::*;
-use newt_core::mcp::{McpServerEntry, TransportKind};
+use newt_mcp_config::mcp::{McpServerEntry, TransportKind};
 
 #[cfg(feature = "confine")]
 #[tokio::test]
@@ -133,7 +133,7 @@ fn resolve_env_grants_includes_the_entry_env() {
         args: vec![],
         env: BTreeMap::from([(
             "MCP_SERVER_ONLY".to_string(),
-            newt_core::mcp::SecretValue::literal("v"),
+            newt_mcp_config::mcp::SecretValue::literal("v"),
         )]),
         url: None,
         headers: BTreeMap::new(),
@@ -144,7 +144,7 @@ fn resolve_env_grants_includes_the_entry_env() {
         oauth_resource: None,
         oauth_callback_port: None,
         oauth_callback_path: None,
-        trust: newt_core::mcp::McpTrust::Trusted,
+        trust: newt_mcp_config::mcp::McpTrust::Trusted,
         origin: None,
     };
     let grants = resolve_env_grants(&entry).unwrap();
@@ -164,7 +164,7 @@ fn untrusted_env_literal_reaches_the_child_verbatim_never_executed() {
     // at the child as literal text — the resolver / a subprocess is never
     // reached (this branch structurally cannot execute a command), so no
     // side effect can occur. Pure: no fs / env / subprocess.
-    use newt_core::mcp::{McpTrust, SecretValue};
+    use newt_mcp_config::mcp::{McpTrust, SecretValue};
     let map = BTreeMap::from([(
         "Y".to_string(),
         SecretValue::literal("${cmd:touch /tmp/newt-1301-unit-should-not-exist}"),
@@ -182,7 +182,7 @@ fn untrusted_env_structured_cmd_ref_is_rejected() {
     // An untrusted source must never name a command to run. The rejection
     // names the offending server.
     use newt_core::agent_identity::SecretRef;
-    use newt_core::mcp::{McpTrust, SecretValue};
+    use newt_mcp_config::mcp::{McpTrust, SecretValue};
     let map = BTreeMap::from([(
         "Y".to_string(),
         SecretValue::Ref(SecretRef {
@@ -201,7 +201,7 @@ fn trusted_env_literal_without_token_resolves_verbatim() {
     // The trusted path still resolves; a token-free literal is a pure
     // pass-through (the token-bearing Vault `${cmd:…}` trusted path is
     // proven end-to-end in the integration tier).
-    use newt_core::mcp::{McpTrust, SecretValue};
+    use newt_mcp_config::mcp::{McpTrust, SecretValue};
     let map = BTreeMap::from([("K".to_string(), SecretValue::literal("plain"))]);
     let got = resolve_entry_secrets(&map, McpTrust::Trusted, "owned").unwrap();
     assert_eq!(got.get("K").map(String::as_str), Some("plain"));

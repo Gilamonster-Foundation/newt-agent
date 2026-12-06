@@ -1,5 +1,5 @@
 use super::*;
-use newt_core::mcp::{McpServerEntry, TransportKind};
+use newt_mcp_config::mcp::{McpServerEntry, TransportKind};
 
 // A real subprocess is the ONLY way to observe env leakage (this is the
 // security boundary, not mockable logic) — kept out of the mocked unit
@@ -25,13 +25,13 @@ async fn stdio_spawn_does_not_leak_secret_env() {
         oauth_resource: None,
         oauth_callback_port: None,
         oauth_callback_path: None,
-        trust: newt_core::mcp::McpTrust::Trusted,
+        trust: newt_mcp_config::mcp::McpTrust::Trusted,
         origin: None,
     };
     // top() = advisory leash: `sh` is permitted (exec unrestricted) and the
     // env is still scrubbed to the explicit grants, so this validates the
     // confined path's env isolation without a fail-closed on a restricted axis.
-    let admitted = newt_core::mcp::admit(&entry).expect("trusted test entry admits");
+    let admitted = newt_mcp_config::mcp::admit(&entry).expect("trusted test entry admits");
     let mut t = StdioTransport::spawn(&admitted, &Caveats::top()).expect("spawn");
     let mut leaked = false;
     let mut saw_path = false;
@@ -91,7 +91,7 @@ async fn stdio_timezone_preserves_parent_and_server_override() {
         oauth_resource: None,
         oauth_callback_port: None,
         oauth_callback_path: None,
-        trust: newt_core::mcp::McpTrust::Trusted,
+        trust: newt_mcp_config::mcp::McpTrust::Trusted,
         origin: None,
     };
     for (parent, override_value, expected) in [
@@ -106,11 +106,12 @@ async fn stdio_timezone_preserves_parent_and_server_override() {
         }
         entry.env.clear();
         if let Some(timezone) = override_value {
-            entry
-                .env
-                .insert("TZ".into(), newt_core::mcp::SecretValue::literal(timezone));
+            entry.env.insert(
+                "TZ".into(),
+                newt_mcp_config::mcp::SecretValue::literal(timezone),
+            );
         }
-        let admitted = newt_core::mcp::admit(&entry).unwrap();
+        let admitted = newt_mcp_config::mcp::admit(&entry).unwrap();
         let caveats = Caveats {
             fs_write: newt_policy::caveats::Scope::none(),
             ..Caveats::top()
@@ -187,10 +188,10 @@ async fn lean_stdio_spawn_does_not_inherit_an_ambient_descriptor() {
         oauth_resource: None,
         oauth_callback_port: None,
         oauth_callback_path: None,
-        trust: newt_core::mcp::McpTrust::Trusted,
+        trust: newt_mcp_config::mcp::McpTrust::Trusted,
         origin: None,
     };
-    let admitted = newt_core::mcp::admit(&entry).expect("trusted test entry admits");
+    let admitted = newt_mcp_config::mcp::admit(&entry).expect("trusted test entry admits");
     let mut transport = StdioTransport::spawn(&admitted, &Caveats::top()).expect("spawn");
     let mut listed = Vec::new();
     while let Some(line) = tokio::time::timeout(
@@ -249,10 +250,10 @@ async fn stdio_spawn_under_net_none_does_not_l3_bound_refuse() {
         oauth_resource: None,
         oauth_callback_port: None,
         oauth_callback_path: None,
-        trust: newt_core::mcp::McpTrust::Trusted,
+        trust: newt_mcp_config::mcp::McpTrust::Trusted,
         origin: None,
     };
-    let admitted = newt_core::mcp::admit(&entry).unwrap();
+    let admitted = newt_mcp_config::mcp::admit(&entry).unwrap();
     let caveats = Caveats {
         net: newt_policy::caveats::Scope::none(),
         ..Caveats::top()
@@ -296,10 +297,10 @@ async fn stdio_spawn_under_a_host_scoped_net_grant_is_narrowed_and_not_l3_bound_
         oauth_resource: None,
         oauth_callback_port: None,
         oauth_callback_path: None,
-        trust: newt_core::mcp::McpTrust::Trusted,
+        trust: newt_mcp_config::mcp::McpTrust::Trusted,
         origin: None,
     };
-    let admitted = newt_core::mcp::admit(&entry).unwrap();
+    let admitted = newt_mcp_config::mcp::admit(&entry).unwrap();
     let caveats = Caveats {
         net: newt_policy::caveats::Scope::only(["api.github.com".to_string()]),
         ..Caveats::top()
@@ -347,10 +348,10 @@ async fn stdio_spawn_under_net_none_is_admitted_with_net_kernel_on_seatbelt() {
         oauth_resource: None,
         oauth_callback_port: None,
         oauth_callback_path: None,
-        trust: newt_core::mcp::McpTrust::Trusted,
+        trust: newt_mcp_config::mcp::McpTrust::Trusted,
         origin: None,
     };
-    let admitted = newt_core::mcp::admit(&entry).unwrap();
+    let admitted = newt_mcp_config::mcp::admit(&entry).unwrap();
     for session_net in [Scope::none(), Scope::only(["api.github.com".to_string()])] {
         let caveats = Caveats {
             net: session_net.clone(),
