@@ -23,19 +23,7 @@ pub(crate) fn developer_exec_twins<'a>(exec: impl IntoIterator<Item = &'a String
             .filter_map(|twin| twin.canonicalize().ok())
             .filter(|twin| twin.is_file())
             .flat_map(|twin| {
-                // A framework build's `Versions/<v>/bin/<name>` is itself a
-                // launcher that re-spawns a companion inside its bundle.
-                let companions: Vec<PathBuf> = twin
-                    .parent()
-                    .and_then(Path::parent)
-                    .map(|version| {
-                        FRAMEWORK_LAUNCHER_COMPANIONS
-                            .iter()
-                            .map(|relative| version.join(relative))
-                            .filter(|companion| companion.is_file())
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let companions = launcher_companions(&twin, |path| path.is_file());
                 std::iter::once(twin).chain(companions)
             })
             .map(|path| path.to_string_lossy().into_owned())
@@ -48,9 +36,64 @@ pub(crate) fn developer_exec_twins<'a>(exec: impl IntoIterator<Item = &'a String
 /// What a macOS framework launcher (`<Name>.framework/Versions/<v>/bin/<tool>`)
 /// re-spawns, relative to its `Versions/<v>` directory. Python's framework build
 /// runs its interpreter from an app bundle so it gets a bundle identity.
-#[cfg(target_os = "macos")]
-pub(super) const FRAMEWORK_LAUNCHER_COMPANIONS: &[&str] =
-    &["Resources/Python.app/Contents/MacOS/Python"];
+#[cfg(any(all(test, unix), target_os = "macos"))]
+const FRAMEWORK_LAUNCHER_COMPANIONS: &[&str] = &["Resources/Python.app/Contents/MacOS/Python"];
+
+/// The companions a framework launcher at `real` (already canonical) re-spawns:
+/// a `Versions/<v>/bin/<tool>` launches its bundle's binary, which the kernel
+/// fence must admit too, or the granted launcher dies in `posix_spawn`.
+/// `is_file` is the filesystem, given so the rule is testable without one.
+#[cfg(any(all(test, unix), target_os = "macos"))]
+fn launcher_companions(real: &Path, is_file: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
+    real.parent()
+        .and_then(Path::parent)
+        .map(|version| {
+            FRAMEWORK_LAUNCHER_COMPANIONS
+                .iter()
+                .map(|relative| version.join(relative))
+                .filter(|companion| is_file(companion))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// [`launcher_companions`] of every ABSOLUTE exec grant, through its symlinks.
+///
+/// A venv's `bin/python` (every `--venv` grant is absolute) links to a Homebrew
+/// or python.org framework launcher. agent-bridle admits the resolved launcher,
+/// but the launcher re-spawns `Python.app/Contents/MacOS/Python`, which nothing
+/// admitted, so the venv's interpreter failed with `posix_spawn: …/Python:
+/// Undefined error: 0` while the grant said yes. Bare names are left to
+/// [`developer_exec_twins`]; relative grants are not resolved, because they
+/// resolve against the model-writable working directory.
+#[cfg(any(all(test, unix), all(feature = "confine", target_os = "macos")))]
+fn absolute_grant_companions<'a>(
+    exec: impl IntoIterator<Item = &'a String>,
+    canonicalize: impl Fn(&Path) -> std::io::Result<PathBuf>,
+    is_file: impl Fn(&Path) -> bool,
+) -> Vec<String> {
+    exec.into_iter()
+        .map(Path::new)
+        .filter(|grant| grant.is_absolute())
+        .filter_map(|grant| canonicalize(grant).ok())
+        .flat_map(|real| launcher_companions(&real, &is_file))
+        .map(|companion| companion.to_string_lossy().into_owned())
+        .collect()
+}
+
+/// The binaries the granted absolute execs re-spawn on this host. Empty off
+/// macOS: only a macOS framework launcher re-spawns a bundle binary.
+#[cfg(any(test, feature = "confine"))]
+#[must_use]
+pub(crate) fn exec_grant_companions<'a>(exec: impl IntoIterator<Item = &'a String>) -> Vec<String> {
+    #[cfg(target_os = "macos")]
+    return absolute_grant_companions(exec, Path::canonicalize, Path::is_file);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = exec;
+        Vec::new()
+    }
+}
 
 /// The system's selected toolchain, resolved once without repository env/cwd.
 #[cfg(target_os = "macos")]
@@ -206,4 +249,56 @@ pub(super) fn toolchain_request(
         request = request.env("PATH", path.to_string_lossy());
     }
     request.with_build_git_reads(workspace)
+}
+
+// The fixtures use macOS absolute paths, which require Unix path semantics.
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    const VENV_PYTHON: &str = "/ws/.venv/bin/python";
+    const LAUNCHER: &str =
+        "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/bin/python3.15";
+    const COMPANION: &str = "/opt/homebrew/Cellar/python@3.15/3.15.2/Frameworks/Python.framework/Versions/3.15/Resources/Python.app/Contents/MacOS/Python";
+
+    /// The live failure: a `--venv` grant of `.venv/bin/python` links to
+    /// Homebrew's framework launcher, which re-spawns its bundle binary.
+    fn host(path: &Path) -> std::io::Result<PathBuf> {
+        match path.to_str() {
+            Some(VENV_PYTHON) => Ok(PathBuf::from(LAUNCHER)),
+            Some(other) if other.starts_with('/') => Ok(PathBuf::from(other)),
+            _ => Err(std::io::ErrorKind::NotFound.into()),
+        }
+    }
+
+    #[test]
+    fn a_venv_grant_admits_the_framework_launchers_companion() {
+        let grants = [VENV_PYTHON.to_string()];
+        let companions = absolute_grant_companions(&grants, host, |p| p == Path::new(COMPANION));
+        assert_eq!(companions, [COMPANION]);
+    }
+
+    /// Twins: a plain (non-framework) interpreter has no bundle companion on
+    /// disk; a bare name is `developer_exec_twins`' job; a relative grant would
+    /// resolve against the model-writable cwd; an unresolvable grant admits
+    /// nothing. Each gains no companion even when every path "is a file".
+    #[test]
+    fn only_a_resolved_absolute_framework_launcher_gains_a_companion() {
+        let grants = [VENV_PYTHON.to_string()];
+        assert!(absolute_grant_companions(&grants, host, |_| false).is_empty());
+        let unresolvable = |p: &Path| {
+            if p == Path::new("/missing/python") {
+                Err(std::io::ErrorKind::NotFound.into())
+            } else {
+                host(p)
+            }
+        };
+        for grant in ["python3", ".venv/bin/python", "/missing/python"] {
+            let grants = [grant.to_string()];
+            assert!(
+                absolute_grant_companions(&grants, unresolvable, |_| true).is_empty(),
+                "{grant}"
+            );
+        }
+    }
 }

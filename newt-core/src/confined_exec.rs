@@ -727,12 +727,11 @@ pub(crate) use exec_fences::developer_exec_twins;
 #[cfg(target_os = "macos")]
 #[allow(unused_imports)]
 pub(crate) use exec_fences::developer_tool_directory;
+#[cfg(any(test, feature = "confine"))]
+pub(crate) use exec_fences::exec_grant_companions;
 #[cfg(target_os = "macos")]
 #[allow(unused_imports)]
 pub(crate) use exec_fences::selected_developer_directory;
-#[cfg(target_os = "macos")]
-#[allow(unused_imports)]
-use exec_fences::FRAMEWORK_LAUNCHER_COMPANIONS;
 #[allow(unused_imports)]
 use exec_fences::{cargo_home_fetch_write_roots, toolchain_request};
 #[allow(unused_imports)]
