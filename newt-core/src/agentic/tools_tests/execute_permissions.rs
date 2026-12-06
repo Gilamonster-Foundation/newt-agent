@@ -2242,7 +2242,7 @@ async fn broker_bearing_exec_denial_does_not_auto_replay_a_compound_command() {
 
     let out = shell::exec_confined_command_with_broker(
         &format!(
-            "/bin/echo x >> {} && /bin/git commit -m m",
+            "/bin/echo x >> {} && /usr/bin/git commit -m m",
             marker.display()
         ),
         &ws.path().to_string_lossy(),
@@ -2292,7 +2292,7 @@ async fn broker_bearing_exec_denial_does_not_auto_replay_a_compound_command() {
 /// replay-safe) must bind into the model's OWN reissue of the IDENTICAL
 /// command before that reissue dispatches — not merely sit in the queue,
 /// get re-consulted, and get re-queued every single time with no forward
-/// progress (the reported symptom). First call: denied on `/bin/true`
+/// progress (the reported symptom). First call: denied on `/usr/bin/true`
 /// (compound, not replay-safe), grant queued, no replay. SECOND call — the
 /// model's reissue of the SAME command — must succeed in ONE dispatch with
 /// NO new gate consultation: `apply_pending_once` binds the queued grant
@@ -2409,9 +2409,9 @@ async fn pending_once_grant_binds_into_the_models_reissue_of_the_same_command() 
         };
         let mut display =
             crate::agentic::display::ToolDisplay::new(Vec::new(), false, 80, 3, false);
-        let cmd = format!("/bin/echo x >> {} && /bin/true", marker.display());
+        let cmd = format!("/bin/echo x >> {} && /usr/bin/true", marker.display());
 
-        // ── CALL 1: denied on /bin/true — not replay-safe, grant queued ────────
+        // ── CALL 1: denied on /usr/bin/true — not replay-safe, grant queued ────────
         let retry_authorized = std::sync::OnceLock::new();
         let first = shell::exec_confined_command_with_broker(
             &cmd,
@@ -2550,7 +2550,7 @@ async fn pending_once_grant_binds_into_the_models_reissue_of_the_same_command() 
 }
 
 /// #2689/#2681 round 3 (P1 measured red 2): the inverse shape — the denied
-/// spawn is SECOND (`/bin/true`) and the FIRST stage is the one with the
+/// spawn is SECOND (`/usr/bin/true`) and the FIRST stage is the one with the
 /// real effect (`git commit`). Same reasoning as the test above: agent-
 /// bridle's admission refuses the WHOLE source atomically before either
 /// stage runs, so the repository has no commit beyond its initial one when
@@ -2595,7 +2595,7 @@ async fn broker_bearing_commit_denial_does_not_auto_replay_a_compound_command() 
         "setup: a fresh repository has no commit yet (an unborn HEAD)"
     );
 
-    // `/bin/git` is pre-authorized; `/bin/true` (the second, denied stage) is not.
+    // `/bin/git` is pre-authorized; `/usr/bin/true` (the second, denied stage) is not.
     let denied = Caveats {
         exec: Scope::only(["/bin/git".to_string()]),
         #[cfg(target_os = "macos")]
@@ -2608,7 +2608,7 @@ async fn broker_bearing_commit_denial_does_not_auto_replay_a_compound_command() 
         std::sync::Arc::new(NoopBroker);
 
     let out = shell::exec_confined_command_with_broker(
-        "/bin/git commit --allow-empty -m m && /bin/true",
+        "/bin/git commit --allow-empty -m m && /usr/bin/true",
         &ws.path().to_string_lossy(),
         &ws.path().to_string_lossy(),
         false,
@@ -2634,7 +2634,7 @@ async fn broker_bearing_commit_denial_does_not_auto_replay_a_compound_command() 
     assert_eq!(
         gate.asks.len(),
         1,
-        "the denial on `/bin/true` must still consult the gate exactly once: {}",
+        "the denial on `/usr/bin/true` must still consult the gate exactly once: {}",
         out.0
     );
     assert!(

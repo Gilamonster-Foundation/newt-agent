@@ -361,7 +361,7 @@ fn exec_denial_requests_lifts_only_pure_exec_envelopes() {
             {"kind": "exec", "target": "node", "reason": "exec node denied"}
         ]
     });
-    let reqs = exec_denial_requests(&exec_only).expect("promptable");
+    let reqs = exec_denial_requests_with(&exec_only, |_| true).expect("promptable");
     assert_eq!(reqs.len(), 2);
     assert_eq!(reqs[0].tool, "run_command");
     assert_eq!(reqs[0].kind, DenialKind::Exec);
@@ -435,7 +435,10 @@ fn exact_executable_grants_preserve_interpreter_prompt_and_recovery_target() {
     let envelope = serde_json::json!({"denials": [{
         "kind": "exec", "target": target, "reason": "interpreter denied"
     }]});
-    assert_eq!(exec_denial_requests(&envelope).unwrap()[0].target, target);
+    assert_eq!(
+        exec_denial_requests_with(&envelope, |_| true).unwrap()[0].target,
+        target
+    );
     assert!(
         denied_run_command_result(&envelope, false).contains(&format!("target=\"{target}\"")),
         "recovery must request the same exact executable"
@@ -859,4 +862,25 @@ fn the_banner_interpreter_matches_this_platforms_route() {
         text.contains("unix-only") && !text.contains("/bin/sh"),
         "Windows must name Brush/cmd, not a unix shell: {text}"
     );
+}
+
+/// A denied exec of a path where no program exists is never promptable: the
+/// grant could not make it run, and an approval of it was saved to the signed
+/// store as `/ws/[/opt/homebrew/bin/python3.13,--version]` in a live session.
+/// A bare name is still promptable, since it is resolved at exec time.
+#[test]
+fn a_denied_path_with_no_program_is_not_promptable() {
+    let missing = serde_json::json!({
+        "denials": [{"kind": "exec",
+            "target": "/ws/[/opt/homebrew/bin/python3.13,--version]", "reason": "r"}]
+    });
+    assert!(exec_denial_requests_with(&missing, |_| false).is_none());
+    assert!(
+        exec_denial_requests_with(&missing, |_| true).is_some(),
+        "twin: present"
+    );
+    let bare = serde_json::json!({
+        "denials": [{"kind": "exec", "target": "python3", "reason": "r"}]
+    });
+    assert!(exec_denial_requests_with(&bare, |_| false).is_some());
 }

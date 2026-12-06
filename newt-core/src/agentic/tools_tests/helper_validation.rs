@@ -299,3 +299,53 @@ fn the_re_ask_names_the_validators_reason() {
         "no false claim for duplicates: {text}"
     );
 }
+
+// --- run_command argv (the model's first instinct, made to work) ---
+
+/// A live kimi-k3 session sent `run_command` an argv. The shell lexed
+/// `["/opt/homebrew/bin/python3.13","--version"]` into ONE word,
+/// `[/opt/homebrew/bin/python3.13,--version]`, and the operator was asked to
+/// grant exec of that nonexistent path. An argv, as an array or as a string
+/// holding one, now means the command line it spells.
+#[test]
+fn a_run_command_argv_becomes_its_quoted_command_line() {
+    for raw in [
+        serde_json::json!({"command": ["/opt/homebrew/bin/python3.13", "--version"]}),
+        serde_json::json!({"command": "[\"/opt/homebrew/bin/python3.13\",\"--version\"]"}),
+        serde_json::json!({"command": " [\"/opt/homebrew/bin/python3.13\", \"--version\"] "}),
+    ] {
+        let (_, args) = validate_tool_call(Some("run_command"), &raw).expect("valid");
+        assert_eq!(
+            args["command"], "/opt/homebrew/bin/python3.13 --version",
+            "{raw}"
+        );
+    }
+    // Words that need quoting keep their boundaries; a shell alias gets the
+    // same treatment, and other arguments are untouched.
+    let (_, args) = validate_tool_call(
+        Some("bash"),
+        &serde_json::json!({"command": ["python3", "-c", "print('a b')"], "cwd": "src"}),
+    )
+    .expect("valid");
+    assert_eq!(args["command"], r#"python3 -c 'print('\''a b'\'')'"#);
+    assert_eq!(args["cwd"], "src");
+}
+
+/// Twins: a real shell command that merely starts with `[`, an array with a
+/// non-string element, an empty array, and another tool's array argument all
+/// pass through untouched.
+#[test]
+fn only_a_run_command_argv_of_strings_is_rewritten() {
+    for command in [
+        serde_json::json!("[ -f x ] && echo yes"),
+        serde_json::json!(["ls", 3]),
+        serde_json::json!([]),
+    ] {
+        let raw = serde_json::json!({ "command": command });
+        let (_, args) = validate_tool_call(Some("run_command"), &raw).expect("valid");
+        assert_eq!(args["command"], command);
+    }
+    let raw = serde_json::json!({"command": ["a", "b"]});
+    let (_, args) = validate_tool_call(Some("write_file"), &raw).expect("valid");
+    assert_eq!(args["command"], serde_json::json!(["a", "b"]));
+}
