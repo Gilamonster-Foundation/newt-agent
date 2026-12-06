@@ -555,6 +555,89 @@ async fn a_retry_that_received_nothing_still_approves() {
     assert_eq!(turn.decision(), VerdictKind::Complete, "{:?}", turn.record);
 }
 
+/// A 429 with an error body, as an honest provider sends when it rate-limits.
+fn rate_limited() -> String {
+    let body = r#"{"error":{"type":"rate_limit_error","message":"slow down"}}"#;
+    format!(
+        "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+/// Round 7b: no wire reads calls from a non-2xx body, so a 429 body then a
+/// retried, valid `complete` approves on every wire.
+#[tokio::test]
+async fn a_rate_limit_body_then_a_retry_still_approves() {
+    let ollama = format!(
+        r#"{{"done":true,"done_reason":"stop","message":{{"role":"assistant","content":"","tool_calls":[{{"function":{{"name":"submit_verdict","arguments":{COMPLETE_ARGS}}}}}]}}}}"#
+    );
+    let anthropic = format!(
+        r#"{{"role":"assistant","stop_reason":"tool_use","content":[{{"type":"tool_use","id":"v","name":"submit_verdict","input":{COMPLETE_ARGS}}}]}}"#
+    );
+    let anthropic_sse: String = anthropic_frames(Some("assistant"))
+        .iter()
+        .map(|f| format!("data: {f}\n\n"))
+        .collect();
+    let cases = [
+        (BackendKind::Ollama, None, false, whole(&ollama)),
+        (
+            BackendKind::Anthropic,
+            Some(false),
+            false,
+            whole(&anthropic),
+        ),
+        (
+            BackendKind::Anthropic,
+            Some(true),
+            false,
+            http(&anthropic_sse, "text/event-stream", 0),
+        ),
+        (
+            BackendKind::Openai,
+            None,
+            false,
+            whole(&openai_whole(COMPLETE_ARGS)),
+        ),
+        (
+            BackendKind::Openai,
+            None,
+            true,
+            whole(&responses_call(COMPLETE_ARGS, Some("completed"), "completed").to_string()),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (kind, anthropic_stream, on_responses, retry) in cases {
+        let (uri, server, served) = raw_server(vec![rate_limited(), retry]).await;
+        let turn = verdict_at(true, kind, &uri, anthropic_stream, on_responses).await;
+        server.abort();
+        let served = served.load(Ordering::SeqCst);
+        let decision = turn.decision();
+        if served != 2 || decision != VerdictKind::Complete {
+            wrong.push(format!(
+                "{kind:?} stream {anthropic_stream:?} responses {on_responses}: \
+                 {served} requests, decision {decision:?}, {:?}",
+                turn.record
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Round 7b control: a 2xx body cut mid-way, then retried, still blocks.
+#[tokio::test]
+async fn a_cut_success_body_then_a_retry_still_blocks() {
+    let blocked = openai_whole(BLOCKED_ARGS);
+    let wrong = retried_turn(
+        BackendKind::Openai,
+        None,
+        false,
+        cut_after(&blocked[..blocked.len() / 2]),
+        whole(&openai_whole(COMPLETE_ARGS)),
+    )
+    .await;
+    assert_eq!(wrong, None);
+}
+
 /// Round 6 B6: a provider error in the body outranks the verdict beside it,
 /// on every whole-JSON wire that can carry both.
 #[tokio::test]

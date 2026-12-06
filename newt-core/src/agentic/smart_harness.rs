@@ -1376,7 +1376,8 @@ pub(crate) async fn response_with_decoder(
     let status = response.status();
     let mut observation = ResponseObservation::new(harness);
     let read = super::generation_bounds::read(response, &mut observation.bytes).await;
-    if !observation.bytes.is_empty() {
+    // Only a 2xx body can carry a verdict: no wire reads calls from an error body.
+    if status.is_success() && !observation.bytes.is_empty() {
         super::shepherd::verdict_call::response_received();
     }
     let bytes = observation.finish()?;

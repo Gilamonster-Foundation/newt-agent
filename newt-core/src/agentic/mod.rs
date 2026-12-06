@@ -8862,10 +8862,8 @@ async fn anthropic_dispatch_round(
                             .await?;
                     if !resp.status().is_success() {
                         let status = resp.status();
+                        // An error body carries no verdict, so it is not marked received.
                         let (bytes, read_error) = crate::retry::read_response_bytes(resp).await;
-                        if !bytes.is_empty() {
-                            shepherd::verdict_call::response_received();
-                        }
                         let text = String::from_utf8_lossy(&bytes);
                         let read_diagnostic = read_error
                             .map(|error| format!("; response body read failed: {error}"))
