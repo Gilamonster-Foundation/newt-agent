@@ -5,6 +5,7 @@
 pub(super) mod fetch;
 #[cfg(unix)]
 mod gh_http;
+pub(super) mod gh_issue;
 pub(in crate::agentic) mod gh_merge;
 pub(super) mod gh_read;
 mod push_failure;

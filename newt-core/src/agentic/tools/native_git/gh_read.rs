@@ -18,7 +18,7 @@ pub(crate) const PENDING_HINT: &str =
     "Some checks are still pending. Add --watch to this command to wait for them in one call; do not poll.";
 const WATCH_LIMIT: Duration = Duration::from_secs(40 * 60);
 
-pub(in crate::agentic::tools) const UNAVAILABLE: &str = "refused: this gh verb is not available to this session; use standalone `gh pr create` with the task worktree as cwd, `gh pr checks <n>` and `gh pr view <n>` to inspect a PR, or `gh pr merge <n>` to request a governed squash merge of this session's PR.";
+pub(in crate::agentic::tools) const UNAVAILABLE: &str = "refused: this gh verb is not available to this session; use standalone `gh pr create` with the task worktree as cwd, `gh pr checks <n>` and `gh pr view <n>` to inspect a PR, or `gh pr merge <n>` to request a governed squash merge of this session's PR. To request issue publication, use standalone `gh issue create --title '<title>' --body '<body>'` from the workspace root or its active task worktree.";
 
 /// Known gh calls with no governed route, including calls delegated to a
 /// shell child. This is routing guidance, not a new confinement boundary.
