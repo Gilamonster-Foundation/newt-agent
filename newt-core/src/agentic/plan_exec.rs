@@ -47,6 +47,9 @@ pub struct PlanRun {
 /// Keeping this parser beside the plan executor lets the existing rendered
 /// runner contract carry Git artifacts without introducing another wire type.
 fn landed_artifact(report: &str) -> Option<(String, String)> {
+    if report.starts_with(super::shepherd::FINDINGS_PREFIX) {
+        return None;
+    }
     let marker = "LANDED on branch `";
     let start = report.find(marker)? + marker.len();
     let rest = &report[start..];

@@ -1511,13 +1511,17 @@ fn fetch_repo_context(dir: &Path) -> String {
 /// GitHub issue/PR references in `goal`: `(owner, repo, kind, number)` for each
 /// `github.com/<owner>/<repo>/(issues|pull)/<n>` URL. Tolerant of trailing
 /// punctuation on the number and of the URL sitting in surrounding prose.
-fn github_refs(goal: &str) -> Vec<(String, String, String, String)> {
+pub(crate) fn github_refs(goal: &str) -> Vec<(String, String, String, String)> {
     let mut refs = Vec::new();
-    for token in goal.split_whitespace() {
-        let Some(idx) = token.find("github.com/") else {
+    for token in goal.split(|c: char| c.is_whitespace() || "([]<>`".contains(c)) {
+        let Some(path) = token
+            .strip_prefix("https://github.com/")
+            .or_else(|| token.strip_prefix("http://github.com/"))
+            .or_else(|| token.strip_prefix("github.com/"))
+        else {
             continue;
         };
-        let parts: Vec<&str> = token[idx + "github.com/".len()..].split('/').collect();
+        let parts: Vec<&str> = path.split('/').collect();
         if parts.len() < 4 {
             continue;
         }

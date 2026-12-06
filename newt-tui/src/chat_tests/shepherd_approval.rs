@@ -695,13 +695,13 @@ fn a_shown_checklist_names_the_commands_so_the_notice_does_not_repeat_them() {
 fn a_plan_with_no_failing_test_first_is_flagged() {
     use newt_core::StepStatus::{Active, Todo};
     let mut plan = check_plan(&[(Active, Some("cargo check")), (Todo, Some("cargo test"))]);
-    let flagged = tdd_notice(&plan).expect("no red step");
+    let flagged = tdd_notice(&plan, None).expect("no red step");
     assert!(flagged.contains("tdd-red"), "{flagged}");
     plan.steps[0].role = Some("tdd-red".into());
     plan.steps[1].role = Some("tdd-green".into());
-    assert_eq!(tdd_notice(&plan), None);
+    assert_eq!(tdd_notice(&plan, None), None);
     let publication = check_plan(&[(Active, Some("git push")), (Todo, Some("gh pr create"))]);
-    assert_eq!(tdd_notice(&publication), None);
+    assert_eq!(tdd_notice(&publication, None), None);
 }
 
 /// Codex review of #3487: a red or green step with no verify command of its
@@ -718,4 +718,20 @@ fn a_red_step_with_no_check_is_named_at_approval() {
         "{text}"
     );
     assert!(text.contains("Repository default for step-2"), "{text}");
+}
+
+#[test]
+fn investigation_approval_names_the_report_and_omits_the_default_build() {
+    let mut plan = check_plan(&[(newt_core::StepStatus::Active, None)]);
+    plan.steps[0].description = "Inspect the failing job".into();
+    for role in [None, Some("investigate".to_owned())] {
+        plan.steps[0].role = role;
+        let (notice, guidance) = plan_check_notices(&plan, Some("cargo test"), None, true, false);
+        assert!(notice
+            .iter()
+            .any(|line| line.contains("review the findings")));
+        assert!(!notice.iter().any(|line| line.contains("cargo test")));
+        assert_eq!(guidance, None);
+        assert_eq!(tdd_notice(&plan, None), None);
+    }
 }

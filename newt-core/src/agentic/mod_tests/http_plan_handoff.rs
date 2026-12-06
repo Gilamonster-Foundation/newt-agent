@@ -4,6 +4,8 @@ use super::*;
 async fn pending_plan_final_answer_nudges_before_handoff() {
     let ledger = SessionStepLedger::default();
     ledger.restore(&PlanSnapshot {
+        cwd: None,
+        base_ref: None,
         shepherd: false,
         target: None,
         steps: vec![
@@ -63,6 +65,8 @@ async fn pending_plan_final_answer_nudges_before_handoff() {
 async fn findings_summary_with_stale_plan_nudges_update_plan_then_continues() {
     let ledger = SessionStepLedger::default();
     ledger.restore(&PlanSnapshot {
+        cwd: None,
+        base_ref: None,
         shepherd: false,
         target: None,
         steps: vec![
@@ -162,6 +166,8 @@ However, I've reached the tool-round limit and cannot make these edits now.";
 async fn completed_plan_final_answer_is_accepted() {
     let ledger = SessionStepLedger::default();
     ledger.restore(&PlanSnapshot {
+        cwd: None,
+        base_ref: None,
         shepherd: false,
         target: None,
         steps: vec![Step {
@@ -187,6 +193,8 @@ async fn completed_plan_final_answer_is_accepted() {
 async fn continuing_with_active_step_after_plan_nudge_gets_action_nudge() {
     let ledger = SessionStepLedger::default();
     ledger.restore(&PlanSnapshot {
+        cwd: None,
+        base_ref: None,
         shepherd: false,
         target: None,
         steps: vec![

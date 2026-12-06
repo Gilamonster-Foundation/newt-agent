@@ -557,6 +557,38 @@ struct PlanApprovalEffects {
     shepherd: Option<Box<newt_core::TurnPromptContext>>,
 }
 
+/// Return an unresolved checkout to the planner once. Repeated failure leaves
+/// the original plan pending so the operator can correct the selection.
+fn unresolved_plan_checkout(
+    states: &ConversationModeStates,
+    parent: Option<&newt_core::TurnPromptContext>,
+    why: &str,
+) -> PlanApprovalEffects {
+    use newt_core::agentic::PlanModeControl as _;
+    if let Err(error) = states.plan.set_plan_mode(true) {
+        return PlanApprovalEffects {
+            notice: format!("Shepherd checkout unresolved. {why} Plan mode failed. {error}"),
+            ..Default::default()
+        };
+    }
+    let first = states.stopped_run().is_none();
+    if first {
+        states.set_stopped_run(Some(crate::shepherd_run::Stopped::default()));
+    }
+    let mut effects = PlanApprovalEffects {
+        notice: format!("Shepherd checkout unresolved. {why}"),
+        ..Default::default()
+    };
+    if first {
+        effects.queued = parent.map(|parent| PendingPlanTurn {
+            parent: Box::new(parent.clone()),
+            text: format!("Resolve the intended checkout before resubmitting the plan. {why}"),
+            kind: PlanTurnKind::ShepherdReturn,
+        });
+    }
+    effects
+}
+
 /// #3370: what the `shepherd` setting adds to one approval question.
 #[derive(Debug, Clone, Copy)]
 struct ShepherdAt {
@@ -592,12 +624,32 @@ impl ShepherdAt {
     }
 }
 
+fn report_members(
+    steps: &[newt_core::agentic::shepherd::StepSpec],
+    coder: Option<&newt_core::role_profile::RoleProfile>,
+) -> std::collections::BTreeSet<usize> {
+    use newt_core::agentic::shepherd::{findings_steps, Roles};
+    let default;
+    let coder = match coder {
+        Some(coder) => coder,
+        None => {
+            default = Roles::bundled();
+            &default.coder
+        }
+    };
+    let dir = newt_core::Config::user_config_dir().map(|dir| dir.join("personas"));
+    findings_steps(steps, dir.as_deref(), coder)
+}
+
 /// #3486: TDD is the default. A plan with member steps and no failing test
 /// first is flagged to the operator at approval. A flag, not a refusal: a pure
 /// refactor or a docs step needs no failing test.
-fn tdd_notice(plan: &newt_core::PlanSnapshot) -> Option<String> {
+fn tdd_notice(
+    plan: &newt_core::PlanSnapshot,
+    coder: Option<&newt_core::role_profile::RoleProfile>,
+) -> Option<String> {
     let (member_steps, _) = newt_core::agentic::shepherd::split_open_steps(plan);
-    (!member_steps.is_empty()
+    (report_members(&member_steps, coder).len() < member_steps.len()
         && !member_steps
             .iter()
             .any(|step| step.role.as_deref() == Some("tdd-red")))
@@ -616,12 +668,13 @@ fn plan_check_notices(
     human: bool,
     commands_shown: bool,
 ) -> (Vec<String>, Option<String>) {
+    use newt_core::agentic::shepherd::build_grant;
     use newt_core::agentic::shepherd::verify::{warnings, VerifyWarning};
-    use newt_core::agentic::shepherd::{approved_checks, build_grant};
     use newt_core::role_profile::PostGate;
     let default_check =
         default_check.filter(|_| coder.is_none_or(|role| role.runs_gate(PostGate::Acceptance)));
     let (member_steps, main_steps) = newt_core::agentic::shepherd::split_open_steps(plan);
+    let reports = report_members(&member_steps, coder);
     let steps: std::collections::BTreeMap<_, _> = plan
         .steps
         .iter()
@@ -629,7 +682,13 @@ fn plan_check_notices(
         .filter(|(index, step)| {
             step.status != newt_core::StepStatus::Done && !main_steps.contains(index)
         })
-        .map(|(index, step)| (format!("step-{}", index + 1), step.verify.as_deref()))
+        .enumerate()
+        .map(|(member, (index, step))| {
+            (
+                format!("step-{}", index + 1),
+                (step.verify.as_deref(), reports.contains(&member)),
+            )
+        })
         .collect();
     // A red or green step does not run without its own check (#3486).
     let step_kind: std::collections::BTreeSet<String> = plan
@@ -640,8 +699,8 @@ fn plan_check_notices(
         .map(|(index, _)| format!("step-{}", index + 1))
         .collect();
     let mut verify_warnings = Vec::new();
-    for (step, command) in &steps {
-        if let Some(check) = command.or(default_check) {
+    for (step, (command, report)) in &steps {
+        if let Some(check) = command.or(default_check.filter(|_| !report)) {
             for warning in warnings(check) {
                 verify_warnings.push(match warning {
                     VerifyWarning::MaskedExit(text) => format!(
@@ -658,7 +717,17 @@ fn plan_check_notices(
     let mut unchecked = Vec::new();
     let mut uses_default = Vec::new();
     let mut kinds = Vec::new();
-    for (step, command) in steps {
+    let has_checks = steps
+        .values()
+        .any(|(command, report)| !report && command.is_some_and(|c| !c.trim().is_empty()));
+    let mut report_steps = Vec::new();
+    for (step, (command, report)) in steps {
+        if report {
+            report_steps.push(step.clone());
+            if command.is_none() {
+                continue;
+            }
+        }
         if command.is_none() && step_kind.contains(&step) {
             kinds.push(step);
             continue;
@@ -679,6 +748,12 @@ fn plan_check_notices(
         } else {
             uses_default.push(step);
         }
+    }
+    if !report_steps.is_empty() {
+        notice.push(format!(
+            "Members will investigate {} read-only and review the findings before passing them on.",
+            report_steps.join(", ")
+        ));
     }
     if let Some(command) = default_check.filter(|_| !uses_default.is_empty()) {
         notice.push(format!(
@@ -713,11 +788,6 @@ fn plan_check_notices(
         })
     };
     if let Some(coder) = coder {
-        // Use the runner's approved-command map, not notice text or the host's
-        // default check. Blank commands cannot mint a MemberBuildGrant either.
-        let has_checks = approved_checks(&member_steps)
-            .values()
-            .any(|command| !command.trim().is_empty());
         if let Some(line) = build_grant::approval_notice(coder, human, has_checks) {
             notice.push(line.to_owned());
         }
@@ -3822,6 +3892,7 @@ fn session_body(
     let mut pending_plan_turn: Option<PendingPlanTurn> = None;
     // #3370: a shepherd run the approval hook queued, where a finished or
     // stopped run stands, and the roster its members are listed on.
+    let mut last_member_host: Option<crate::ShepherdHost> = None;
     let mut pending_shepherd: Option<crate::shepherd_run::ShepherdStart> = None;
     let roster = newt_core::agentic::roster::Roster::monotonic();
     surface.set_agents(roster.clone());
@@ -4035,14 +4106,27 @@ fn session_body(
             );
             // Approval took the stopped run this one was to continue. The
             // run did not start, so that one is still what waits.
-            if let Some(tip) = pending_shepherd.take().and_then(|start| start.base) {
-                conversation_mode_states
-                    .set_stopped_run(Some(crate::shepherd_run::Stopped { tip: Some(tip) }));
+            if let Some(start) = pending_shepherd.take() {
+                conversation_mode_states.set_stopped_run(Some(crate::shepherd_run::Stopped {
+                    tip: start.base,
+                    checkout: Some((start.checkout.host.root(), start.checkout.anchor)),
+                }));
             }
         }
-        if let (Some(start), Some(host), Some(Ok((roles, problems, routes)))) =
-            (pending_shepherd.take(), shepherd_host.as_ref(), seated)
+        if let (Some(start), Some(Ok((roles, problems, routes)))) =
+            (pending_shepherd.take(), seated)
         {
+            let crate::shepherd_run::ApprovedCheckout {
+                host,
+                anchor,
+                start: commit,
+            } = start.checkout;
+            // The host retains landing checks and the last task worktree across
+            // attempts. A new plan for this repository uses those same records.
+            let host = last_member_host
+                .filter(|last| last.root() == host.root())
+                .unwrap_or(host);
+            last_member_host = Some(host.clone());
             let run_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             // The surface treats the run as a turn: Esc and Ctrl-C trip
             // `run_cancel`, which the run relays to every member as a stop.
@@ -4066,7 +4150,8 @@ fn session_body(
             let keep_log = |_: &str| None::<String>;
             let deps = crate::shepherd_run::ShepherdDeps {
                 retain: Some(&keep_log),
-                host: std::sync::Arc::clone(host),
+                host: std::sync::Arc::clone(&host),
+                start_commit: Some(commit),
                 roles,
                 role_dir: newt_core::Config::user_config_dir().map(|dir| dir.join("personas")),
                 roster: &roster,
@@ -4105,7 +4190,11 @@ fn session_body(
             // A run that landed every step leaves a worktree on its branch:
             // the one the publication brokers key on.
             if let Some((path, branch)) = &end.task_worktree {
-                worktree_session.record_task_worktree(path, branch);
+                worktree_session.record_shepherd_worktree(
+                    path,
+                    branch,
+                    std::path::Path::new(&host.root()),
+                );
                 if let Some(draft) = host.publication(branch) {
                     if let Some(then) = &mut end.then {
                         if authority.ocap_disabled() {
@@ -4124,8 +4213,10 @@ fn session_body(
                 // A step stopped: the planner is handed one bounded turn and
                 // stays read-only until a revised plan is approved.
                 Some(text) => {
-                    conversation_mode_states
-                        .set_stopped_run(Some(crate::shepherd_run::Stopped { tip: end.tip }));
+                    conversation_mode_states.set_stopped_run(Some(crate::shepherd_run::Stopped {
+                        tip: end.tip,
+                        checkout: Some((host.root(), anchor)),
+                    }));
                     pending_plan_turn = Some(PendingPlanTurn {
                         text,
                         parent: start.parent,
@@ -10810,47 +10901,102 @@ fn session_body(
                                             )
                                             .0
                                             .into_iter()
-                                            .chain(tdd_notice(&ledger_now))
+                                            .chain(tdd_notice(&ledger_now, coder))
                                             {
                                                 print_newt(&line, color, verbose);
                                             }
                                         }
-                                        let mut effects = run_plan_approval_with(
-                                            permission_gate.as_mut().map(|g| {
-                                                g as &mut dyn newt_policy::permissions::PermissionGate
-                                            }),
-                                            entry,
-                                            plan_state,
-                                            &conversation_mode_states.plan_draft,
-                                            active_prompt_context.as_ref(),
-                                            // `_turn_binding` is still held here, so
-                                            // this reads the initiative the turn
-                                            // captured, not a dial moved since.
-                                            PlanApprovalSeed {
-                                                exit_guidance:
-                                                    &newt_core::agentic::exit_plan_mode_result(
-                                                        newt_core::initiative::effective_initiative(
-                                                        ),
-                                                    ),
-                                                ledger_plan: ledger_plan.as_deref(),
-                                            },
-                                            active_operating_mode == OperatingMode::FullAuto,
-                                            shepherd_at,
+                                        let member_caveats = meet_persona_caveats(
+                                            effective_caveats(
+                                                &recalled_caveats,
+                                                turn_posture.as_ref(),
+                                            ),
+                                            active_persona.as_ref(),
                                         );
-                                        if let Some(parent) = effects.shepherd.take() {
+                                        let mut checkout = if shepherd_at.at
+                                            != newt_core::config::AtApproval::Implement
+                                        {
+                                            shepherd_host
+                                                .as_ref()
+                                                .zip(active_prompt_context.as_ref())
+                                                .map(|(host, parent)| {
+                                                    let cwd = worktree_session.task_root(
+                                                        std::path::Path::new(workspace),
+                                                    )?;
+                                                    crate::shepherd_run::checkout_for_approval(
+                                                        host.clone(),
+                                                        cwd.as_deref().unwrap_or(&session_cwd),
+                                                        &ledger_now,
+                                                        parent,
+                                                        &member_caveats,
+                                                        conversation_mode_states
+                                                            .stopped_run()
+                                                            .as_ref(),
+                                                    )
+                                                })
+                                        } else {
+                                            None
+                                        };
+                                        if shepherd_at.at == newt_core::config::AtApproval::Offer {
+                                            if let Some(Err(why)) = &checkout {
+                                                print_newt(&format!("Shepherd checkout unresolved. {why} Main-session approval is available."), color, verbose);
+                                                shepherd_at.at =
+                                                    newt_core::config::AtApproval::Implement;
+                                                checkout = None;
+                                            }
+                                        }
+                                        if let Some(Ok(bound)) = &checkout {
+                                            print_newt(
+                                                &format!(
+                                                    "Member checkout: {} @ {}",
+                                                    bound.host.root(),
+                                                    bound.start
+                                                ),
+                                                color,
+                                                verbose,
+                                            );
+                                        }
+                                        let mut effects = if let Some(Err(why)) = &checkout {
+                                            unresolved_plan_checkout(
+                                                &conversation_mode_states,
+                                                active_prompt_context.as_ref(),
+                                                why,
+                                            )
+                                        } else {
+                                            run_plan_approval_with(
+                                                permission_gate.as_mut().map(|g| {
+                                                    g as &mut dyn newt_policy::permissions::PermissionGate
+                                                }),
+                                                entry,
+                                                plan_state,
+                                                &conversation_mode_states.plan_draft,
+                                                active_prompt_context.as_ref(),
+                                                // `_turn_binding` is still held here, so
+                                                // this reads the initiative the turn
+                                                // captured, not a dial moved since.
+                                                PlanApprovalSeed {
+                                                    exit_guidance:
+                                                        &newt_core::agentic::exit_plan_mode_result(
+                                                            newt_core::initiative::effective_initiative(
+                                                            ),
+                                                        ),
+                                                    ledger_plan: ledger_plan.as_deref(),
+                                                },
+                                                active_operating_mode == OperatingMode::FullAuto,
+                                                shepherd_at,
+                                            )
+                                        };
+                                        if let (Some(parent), Some(Ok(checkout))) =
+                                            (effects.shepherd.take(), checkout)
+                                        {
                                             // The members act with the session's own
                                             // authority for acting, not this plan
                                             // turn's read-only clamp.
                                             pending_shepherd =
                                                 Some(crate::shepherd_run::ShepherdStart {
                                                     parent,
-                                                    caveats: meet_persona_caveats(
-                                                        effective_caveats(
-                                                            &recalled_caveats,
-                                                            turn_posture.as_ref(),
-                                                        ),
-                                                        active_persona.as_ref(),
-                                                    ),
+                                                    checkout,
+                                                    caveats: member_caveats,
                                                     entry,
                                                     // Only a person's own answer
                                                     // approves the commands shown.

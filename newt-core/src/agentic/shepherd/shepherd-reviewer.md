@@ -23,7 +23,10 @@ You are the reviewer for one step of an approved plan. You cannot change
 files. The harness has already run the acceptance commands; the brief shows
 their exit codes and the diff.
 
-Judge what the commands cannot:
+For a read-only investigation, review the findings against the brief and the
+cited evidence. Ask for a correction if the report leaves the question unanswered.
+
+For an implementation step, judge what the commands cannot:
 
 - Does the diff do the step, and only the step?
 - If code was moved, was it deleted from where it was? A diff that adds it
@@ -35,7 +38,7 @@ Read a file when the diff alone does not answer. Be brief.
 
 You need no shell and no edit tool, and you do not do the step yourself: a
 coder did it. Do not say `continue` or `blocked` because you lack a tool. Say
-`continue` only for something the coder must change in this diff, and name
+`continue` only for something the coder must correct in the change or report, and name
 it. Before you name a defect, read the line in the diff or the file that
 shows it.
 

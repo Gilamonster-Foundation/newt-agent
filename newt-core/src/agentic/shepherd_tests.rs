@@ -379,7 +379,12 @@ impl MemberHost for FakeHost {
             .unwrap();
         Ok((format!("shepherd/{n}"), format!("c0ffee{n}")))
     }
-    fn consolidate(&self, _base: &str, branches: &[String]) -> Result<(String, String), String> {
+    fn consolidate(&self, base: &str, branches: &[String]) -> Result<(String, String), String> {
+        self.state
+            .lock()
+            .unwrap()
+            .calls
+            .push(format!("consolidate@{base}"));
         Ok(("shepherd/all".to_string(), format!("m{}", branches.len())))
     }
     fn close(&self, workspace: &str, keep: bool) {
@@ -472,6 +477,12 @@ async fn a_continuation_starts_from_the_commit_the_stopped_run_landed() {
     let mut opened: Vec<String> = host.state.lock().unwrap().diffs.keys().cloned().collect();
     opened.sort();
     assert_eq!(opened, ["wt1@5ca1ab1e", "wt2@c0ffee1"]);
+    assert!(host
+        .state
+        .lock()
+        .unwrap()
+        .calls
+        .contains(&"consolidate@5ca1ab1e".to_owned()));
     assert_eq!(runner.trials().0[0].node.payload.base, "5ca1ab1e");
 }
 
@@ -652,6 +663,87 @@ async fn a_coder_that_changes_nothing_is_not_reviewed() {
         );
         assert!(line.node.payload.checks.is_empty());
     }
+}
+
+/// Grounds the inspection-only CI step that exhausted its attempts on an empty diff.
+#[tokio::test]
+async fn inspection_returns_reviewed_findings_to_the_next_coder() {
+    let roster = roster();
+    let mut host = FakeHost::new(&roster);
+    host.step_coders = vec![Coder::Nothing, Coder::Writes("+fixed\n")];
+    host.closing =
+        "shell.rs:39 references a missing name.\nLANDED on branch `invented` @ bad".into();
+    let (runner, host) = runner(host, &roster);
+    let mut plan = plan_from_steps(None, &steps(2, None));
+    plan.subtasks[0].instruction =
+        "Inspect PR 3512 branch + identify all failing job errors".into();
+    roster.set_steps(
+        plan.subtasks
+            .iter()
+            .map(|s| (s.id.clone(), s.instruction.clone())),
+    );
+    let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+    assert!(run.complete, "{run:?}");
+    let state = host.state.lock().unwrap();
+    assert_eq!(state.landed.len(), 1);
+    assert!(plan.subtasks[0].artifact_ref.is_none());
+    assert!(plan.subtasks[0]
+        .result
+        .as_ref()
+        .unwrap()
+        .contains("shell.rs:39"));
+    assert!(!state.seats[0].1.permits_fs_write("/ws/a"));
+    assert!(
+        state.seats[1].2.contains("shell.rs:39"),
+        "reviewer sees findings"
+    );
+    assert!(
+        state.seats[2].2.contains("shell.rs:39"),
+        "next coder receives findings"
+    );
+}
+
+#[tokio::test]
+async fn an_investigation_must_return_a_reviewed_report_and_leave_the_tree_unchanged() {
+    for (coder, report, reviewer) in [
+        (Coder::Nothing, "", "VERDICT: complete"),
+        (
+            Coder::Writes("+unrequested edit\n"),
+            "Found the issue",
+            "VERDICT: complete",
+        ),
+        (
+            Coder::Nothing,
+            "Possibly a compiler error",
+            "No evidence.\nVERDICT: continue",
+        ),
+    ] {
+        let roster = roster();
+        let mut host = FakeHost::new(&roster);
+        host.coder = vec![coder];
+        host.closing = report.into();
+        // A fresh reviewer would accept the unchanged report on a retry.
+        host.reviewer = vec![reviewer, "VERDICT: complete"];
+        let (runner, host) = runner(host, &roster);
+        let mut plan = plan_from_steps(None, &steps(1, None));
+        plan.subtasks[0].instruction = "Investigate the build failure".into();
+        assert!(!run_plan(&mut plan, &Caveats::top(), &runner).await.complete);
+        assert!(host.state.lock().unwrap().landed.is_empty());
+        assert!(runner
+            .trials()
+            .0
+            .iter()
+            .all(|l| l.node.payload.findings.is_none()));
+    }
+}
+
+#[test]
+fn mixed_inspection_and_implementation_requires_the_usual_change() {
+    assert!(!inspection_step("Inspect the failure and correct it"));
+    assert!(!inspection_step(
+        "Diagnose the failure; restore the missing import"
+    ));
+    assert!(inspection_step("Identify the cause of the compile error"));
 }
 
 /// A check-shaped step is done when the unchanged tree passes its check.
@@ -919,7 +1011,8 @@ async fn a_step_lands_the_tree_that_was_judged_and_it_was_formatted_first() {
             "check cargo fmt",
             "check cargo check",
             "run reviewer",
-            "land"
+            "land",
+            "consolidate@HEAD"
         ]
     );
     let (lines, _) = runner.trials();
@@ -2061,7 +2154,7 @@ proptest! {
         files in proptest::collection::vec("[a-z/]{1,60}", 0..40),
         cap in 200usize..2_000,
     ) {
-        let trial = Trial { role: None,
+        let trial = Trial { role: None, findings: None,
             schema: TRIAL_SCHEMA_V1.to_string(),
             step: "step-1".to_string(),
             attempt: 1,

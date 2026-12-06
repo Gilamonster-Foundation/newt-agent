@@ -19,6 +19,8 @@ pub enum PreGate {
 pub enum PostGate {
     /// Require a changed tree for a commit. Required even if omitted.
     NonemptyChange,
+    /// A read-only investigation returns findings for a reviewer to assess.
+    Findings,
     /// Run the repository's formatters before reading the change.
     Format,
     /// Check that items moved to a new file no longer stand in the old one.
@@ -108,6 +110,7 @@ pub struct RoleGates {
 /// The gates that change what a passing step is (#3486). Only a role that
 /// names one runs it; a role that inherits its seat's gates never does.
 pub const STEP_KIND_GATES: &[PostGate] = &[
+    PostGate::Findings,
     PostGate::CheckFails,
     PostGate::TestFilesOnly,
     PostGate::TestsUnchanged,

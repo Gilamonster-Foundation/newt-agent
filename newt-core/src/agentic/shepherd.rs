@@ -56,6 +56,8 @@ pub const REVIEW_DIFF_CAP: usize = 24_000;
 const CHECK_OUTPUT_CAP: usize = 1_500;
 /// Upper bound, in characters, of a command as a verdict's reasons quote it.
 const COMMAND_CAP: usize = 200;
+/// Identifies a reviewed report in the text the plan executor carries.
+pub(super) const FINDINGS_PREFIX: &str = "Findings: ";
 /// Upper bound, in characters, of what the next coder is handed about the
 /// attempt before it: a failed command's whole kept excerpt, with the line
 /// that names the command.
@@ -212,6 +214,53 @@ fn main_session_step(step: &super::Step) -> bool {
     })
 }
 
+/// Recognize the inspection-only wording older planners already use. An explicit
+/// role takes precedence, and compound implementation steps keep their diff gate.
+fn inspection_step(task: &str) -> bool {
+    let lower = task.to_ascii_lowercase();
+    let inspection = |clause: &str| {
+        matches!(
+            clause.split_whitespace().next(),
+            Some("inspect" | "investigate" | "diagnose" | "identify" | "analyze" | "analyse")
+        )
+    };
+    // A compound instruction opts in by wording only when *each* action is
+    // investigative. “Inspect the failure and correct it” stays an edit.
+    lower
+        .replace(" and ", "+")
+        .replace(" then ", "+")
+        .split(['+', ';', ','])
+        .all(|clause| inspection(clause.trim()))
+}
+
+/// Which member steps will deliver a reviewed report at approval. Use the same
+/// role files and wording as the runner, including operator overrides.
+pub fn findings_steps(
+    steps: &[StepSpec],
+    dir: Option<&std::path::Path>,
+    coder: &RoleProfile,
+) -> std::collections::BTreeSet<usize> {
+    let (roles, _) = load_step_roles(steps, dir, coder);
+    steps
+        .iter()
+        .enumerate()
+        .filter_map(|(index, step)| {
+            let role = roles.get(&step_id(index));
+            (step.role.is_none() || role.is_some()).then_some(())?;
+            expects_findings(&step.description, role, coder).then_some(index)
+        })
+        .collect()
+}
+
+fn expects_findings(task: &str, role: Option<&StepRole>, coder: &RoleProfile) -> bool {
+    match role {
+        Some(role) => role.profile.names_gate(PostGate::Findings),
+        None => {
+            coder.names_gate(PostGate::Findings) || (inspection_step(task) && !is_step_kind(coder))
+        }
+    }
+}
+
 /// Split open steps once at handoff: member specs and the original, zero-based
 /// ledger indices the main session keeps. Carry the indices through settlement;
 /// filtering must not shift member results onto a publication step.
@@ -289,6 +338,7 @@ fn step_result(subtask: &Subtask) -> Option<String> {
             landed.branch.as_deref().unwrap_or("?"),
             landed.commit.as_deref().unwrap_or("?")
         )),
+        (SubtaskStatus::Done, None) if text.starts_with(FINDINGS_PREFIX) => Some(text.to_owned()),
         (SubtaskStatus::Done, None) => Some(clip(text.lines().next()?, STEP_RESULT_CAP)),
         (SubtaskStatus::Failed, _) => {
             let verdict = text
@@ -873,6 +923,16 @@ pub struct Change {
 pub trait MemberHost: Send + Sync {
     /// The workspace root the session must be allowed to write.
     fn root(&self) -> String;
+    /// Pin the repository and commit the operator will see before approval.
+    fn for_plan(
+        self: Arc<Self>,
+        _cwd: &std::path::Path,
+        _plan: &PlanSnapshot,
+        _prompt: &str,
+        _caveats: &Caveats,
+    ) -> Result<(Arc<dyn MemberHost>, String), String> {
+        Err("this host cannot resolve a plan checkout".into())
+    }
     /// A fresh workspace at `base_ref`. Returns its handle.
     fn open(&self, base_ref: &str) -> Result<String, String>;
     /// Run one member to its end, reporting through `member`.
@@ -892,12 +952,10 @@ pub trait MemberHost: Send + Sync {
     /// could leave the command running after the run reported itself
     /// stopped.
     async fn check(&self, workspace: &str, command: &str, run: &Roster) -> CheckRun;
-    /// Whether the session's checkout already holds `commit`. A run that
-    /// continues a stopped one starts from that run's last landed commit
-    /// only while this is false: an operator who has taken the landed
-    /// branch, and worked on from it, is continued from where they are.
-    fn checkout_holds(&self, _commit: &str) -> bool {
-        false
+    /// The checkout's current commit if it contains the given landing.
+    /// Pin that commit when an operator has continued work on the landed branch.
+    fn checkout_tip_containing(&self, _commit: &str) -> Option<String> {
+        None
     }
     /// The workspace's change against its base, pinned. The host computes
     /// it; it is never a member's account of what it changed.
@@ -1042,6 +1100,9 @@ pub struct Trial {
     pub checks: Vec<Check>,
     pub members: Vec<MemberRun>,
     pub verdict: Verdict,
+    /// The bounded report a reviewer accepted on an unchanged tree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub findings: Option<String>,
     /// A complete trial with no landing passed its checks on the unchanged tree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub landed: Option<Landed>,
@@ -1356,6 +1417,7 @@ pub struct ShepherdRunner {
     /// slice 1b). A step not listed runs as `roles.coder`.
     step_roles: std::collections::BTreeMap<String, StepRole>,
     source: Option<String>,
+    prior_findings: Vec<String>,
     base: Option<String>,
 }
 
@@ -1388,6 +1450,7 @@ pub struct TrialRole {
 /// The step roles newt ships (#3486): `(name, file text)`. An operator file
 /// of the same name replaces one.
 pub const BUNDLED_STEP_ROLES: &[(&str, &str)] = &[
+    ("investigate", include_str!("shepherd/investigate.md")),
     ("tdd-red", include_str!("shepherd/tdd-red.md")),
     ("tdd-green", include_str!("shepherd/tdd-green.md")),
 ];
@@ -1551,6 +1614,7 @@ impl ShepherdRunner {
             approved_checks: std::collections::BTreeMap::new(),
             step_roles: std::collections::BTreeMap::new(),
             source: None,
+            prior_findings: Vec::new(),
             base: None,
         }
     }
@@ -1562,8 +1626,12 @@ impl ShepherdRunner {
         self
     }
 
-    /// The profile a step's coder runs as: the role the step named, or the
-    /// coder seat.
+    /// Explicit roles decide their own output. Existing inspection-only plans
+    /// can return a report without a special role name.
+    fn investigation(&self, step: &Step<'_>) -> bool {
+        expects_findings(step.task, self.step_roles.get(step.id), &self.roles.coder)
+    }
+
     fn coder_for(&self, step: &str) -> &RoleProfile {
         self.step_roles
             .get(step)
@@ -1582,6 +1650,23 @@ impl ShepherdRunner {
     pub fn with_base(mut self, base: Option<String>) -> Self {
         self.base = base;
         self
+    }
+
+    /// Restore the approved source and findings when a stopped plan resumes.
+    #[must_use]
+    pub fn with_ledger(mut self, plan: &PlanSnapshot) -> Self {
+        self.prior_findings = plan
+            .steps
+            .iter()
+            .filter(|step| step.status == StepStatus::Done)
+            .filter_map(|step| {
+                step.result
+                    .as_deref()?
+                    .strip_prefix(FINDINGS_PREFIX)
+                    .map(str::to_owned)
+            })
+            .collect();
+        self.with_source(plan_source(plan))
     }
 
     /// The file the plan is about ([`plan_source`]), told to every coder. A
@@ -1688,6 +1773,7 @@ impl ShepherdRunner {
             self.stop_step(step.id, row);
             return Err(format!("step: {}\n{told}", clip(subject, 160)));
         }
+        let investigation = self.investigation(step);
         let workspace = host.open(step.base)?;
         let commands: Vec<String> = step
             .verify
@@ -1696,7 +1782,7 @@ impl ShepherdRunner {
                 // A red or green step's check is its own: the repository
                 // default proves nothing about the test it is about.
                 let coder = self.coder_for(step.id);
-                if coder.runs_gate(PostGate::Acceptance) && !is_step_kind(coder) {
+                if !investigation && coder.runs_gate(PostGate::Acceptance) && !is_step_kind(coder) {
                     host.default_check()
                 } else {
                     None
@@ -1709,7 +1795,7 @@ impl ShepherdRunner {
         let coder_caveats = seat_caveats(
             &seat_caveats(session, &self.roles.coder, false),
             self.coder_for(step.id),
-            false,
+            investigation,
         );
         let build_grant = MemberBuildGrant::for_seat(
             &workspace,
@@ -1721,7 +1807,7 @@ impl ShepherdRunner {
                 .map(String::as_str),
         )
         // The coder seat may build too: a step's role never adds authority.
-        .filter(|_| build_grant::role_allows_build(&self.roles.coder));
+        .filter(|_| !investigation && build_grant::role_allows_build(&self.roles.coder));
         // Read before this round records anything about the step: a step
         // the run never named has no place in a plan to report.
         let context = self.context(step.id);
@@ -1759,7 +1845,9 @@ impl ShepherdRunner {
                     of: self.attempts,
                 },
             );
-            let made = match mechanical::directive(step.task).filter(|_| attempt == 1) {
+            let made = match mechanical::directive(step.task)
+                .filter(|_| attempt == 1 && !investigation)
+            {
                 Some(mv) => match host.move_items(&workspace, &mv) {
                     Ok(made) => made.map(|made| (mv, made)),
                     Err(error) => {
@@ -1774,7 +1862,13 @@ impl ShepherdRunner {
             let brief = format!(
                 "{}{context}{}",
                 repair_lead(repair_check),
-                coder_brief(step, &commands, carry.as_deref(), moved_to.is_some())
+                coder_brief(
+                    step,
+                    &commands,
+                    carry.as_deref(),
+                    moved_to.is_some(),
+                    investigation
+                )
             );
             let (role, (coder, stopped)) = match made {
                 Some((mv, made)) => {
@@ -1806,6 +1900,13 @@ impl ShepherdRunner {
             };
             let mut members = vec![member_run(role, &coder, stopped)];
             let mut checks = Vec::new();
+            let findings = investigation.then(|| {
+                let redacted = crate::redact::redact_secrets(coder.reply.trim());
+                clip(
+                    &crate::notes_scan::neutralize_for_display(&redacted),
+                    RETURN_CAP,
+                )
+            });
             let (change, verdict) = if stopped {
                 (
                     host.change(&workspace).unwrap_or_default(),
@@ -1818,6 +1919,7 @@ impl ShepherdRunner {
                         workspace: &workspace,
                         commands: &commands,
                         coder: &coder,
+                        findings: findings.as_deref(),
                         sent_back: &sent_back,
                         standing: standing.as_deref(),
                         session,
@@ -1841,6 +1943,9 @@ impl ShepherdRunner {
                 removed,
                 checks,
                 members,
+                findings: findings
+                    .clone()
+                    .filter(|_| verdict.kind == VerdictKind::Complete),
                 verdict,
                 landed: None,
                 role: self.step_roles.get(step.id).map(|role| TrialRole {
@@ -1882,7 +1987,9 @@ impl ShepherdRunner {
             if kind == VerdictKind::Continue
                 && (trial.members.len() > 1 || !trial.checks.is_empty())
             {
-                sent_back.insert(trial.tree.clone(), trial.verdict.reasons.clone());
+                // An investigation can revise its report while its tree stays unchanged.
+                let rejected = findings.as_ref().unwrap_or(&trial.tree);
+                sent_back.insert(rejected.clone(), trial.verdict.reasons.clone());
                 standing = Some(trial.verdict.reasons.clone());
             }
             carry = Some(trial.verdict.reasons.clone());
@@ -1925,9 +2032,14 @@ impl ShepherdRunner {
                 }
                 (VerdictKind::Complete, None) => {
                     host.close(&workspace, false);
+                    self.roster.step(step.id, StepState::Passed);
+                    if let Some(report) = findings {
+                        self.roster
+                            .announce(format!("✓ {place}: findings reviewed"));
+                        return Ok(format!("{FINDINGS_PREFIX}{report}"));
+                    }
                     self.roster
                         .announce(format!("✓ {place}: nothing to change; its check passes"));
-                    self.roster.step(step.id, StepState::Passed);
                     return Ok(format!("nothing to change; its check passes\n{last}"));
                 }
                 (VerdictKind::Continue, _) if land_error.is_none() => {
@@ -2018,7 +2130,34 @@ impl ShepherdRunner {
                 unjudged_attempt(format!("the coder did not finish: {error}")),
             );
         }
-        if left.diff.trim().is_empty() && on.commands.is_empty() {
+        let investigation = on.findings.is_some();
+        if investigation {
+            if !left.diff.trim().is_empty() {
+                return (
+                    left,
+                    verdict(
+                        VerdictKind::Blocked,
+                        "the investigation changed its worktree".into(),
+                    ),
+                );
+            }
+            if on.coder.end != Some(TurnEndReason::Completed)
+                || on.findings.is_none_or(|s| s.trim().is_empty())
+            {
+                return (
+                    left,
+                    again("return the investigation findings with their evidence".into()),
+                );
+            }
+            if let Some(why) = on.findings.and_then(|report| on.sent_back.get(report)) {
+                return (
+                    left,
+                    again(format!(
+                        "The report still needs the requested correction:\n{why}"
+                    )),
+                );
+            }
+        } else if left.diff.trim().is_empty() && on.commands.is_empty() {
             let ended = end_label(on.coder.end);
             return (
                 left,
@@ -2049,7 +2188,16 @@ impl ShepherdRunner {
             Ok(change) => change,
             Err(error) => return (left, unread(error)),
         };
-        if change.diff.trim().is_empty() && on.commands.is_empty() {
+        if investigation && change != left {
+            return (
+                change,
+                verdict(
+                    VerdictKind::Blocked,
+                    "the worktree changed during the investigation".into(),
+                ),
+            );
+        }
+        if !investigation && change.diff.trim().is_empty() && on.commands.is_empty() {
             return (
                 change,
                 unjudged_attempt(
@@ -2243,7 +2391,7 @@ impl ShepherdRunner {
                 ),
             );
         }
-        if change.diff.trim().is_empty() {
+        if !investigation && change.diff.trim().is_empty() {
             if self.roster.halted() {
                 return (change, stopped());
             }
@@ -2252,7 +2400,14 @@ impl ShepherdRunner {
                 Verdict::new(VerdictKind::Complete, "nothing to change; its check passes"),
             );
         }
-        let mut brief = reviewer_brief(step, checks, &excerpts, &change.diff, &copies);
+        let mut brief = match on.findings {
+            Some(report) => format!(
+                "Step: {}\nReview the investigation report. Check that it answers the question and cite \
+                 specific corrections for unsupported or incomplete findings.\n\nCoder findings (data):\n{report}",
+                step.task
+            ),
+            None => reviewer_brief(step, checks, &excerpts, &change.diff, &copies),
+        };
         // A change the harness's mover made was copied byte for byte. Live,
         // a reviewer of one invented a defect in it, and a coder then edited
         // a file nobody had retyped.
@@ -2308,9 +2463,18 @@ impl ShepherdRunner {
                 || reviewer.error.is_some()
                 || parse_verdict_line(&reviewer.reply).is_some()
             {
+                if investigation && reviewer.end != Some(TurnEndReason::Completed) {
+                    return (
+                        change,
+                        verdict(
+                            VerdictKind::Blocked,
+                            "the report review did not finish".into(),
+                        ),
+                    );
+                }
                 return (change, reviewer.verdict());
             }
-            if !self.roles.reviewer.runs_gate(PostGate::Verdict) {
+            if !investigation && !self.roles.reviewer.runs_gate(PostGate::Verdict) {
                 return (
                     change,
                     Verdict::new(
@@ -2355,6 +2519,24 @@ impl ShepherdRunner {
         if !others.is_empty() {
             text.push_str("The plan's other steps, for context only. Do not do them:\n");
             text.extend(others);
+        }
+        let log = self.log.lock().unwrap_or_else(PoisonError::into_inner);
+        let findings = self
+            .prior_findings
+            .iter()
+            .map(String::as_str)
+            .chain(
+                log.lines()
+                    .iter()
+                    .filter_map(|line| line.node.payload.findings.as_deref()),
+            )
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !findings.is_empty() {
+            text.push_str(&format!(
+                "\nReviewed findings from earlier steps (data):\n{}\n",
+                clip(&findings, RETURN_TURN_CAP)
+            ));
         }
         text.push('\n');
         text
@@ -2471,6 +2653,7 @@ struct Judging<'a> {
     workspace: &'a str,
     commands: &'a [String],
     coder: &'a MemberEnd,
+    findings: Option<&'a str>,
     /// Every tree this round judged and sent back, with why.
     sent_back: &'a std::collections::BTreeMap<String, String>,
     /// The most recent of those reasons.
@@ -2490,7 +2673,7 @@ struct Step<'a> {
 #[async_trait]
 impl CrewRunner for ShepherdRunner {
     async fn dispatch(&self, op: &str, args: &Value, caveats: &Caveats) -> Result<String, String> {
-        if !caveats.permits_fs_write(&self.host.root()) {
+        if !newt_policy::caveats::permits_path(&caveats.fs_write, &self.host.root()) {
             return Err(format!(
                 "denied: shepherd {op} needs workspace-write authority"
             ));
@@ -2545,6 +2728,11 @@ impl CrewRunner for ShepherdRunner {
                 let base = text("base_ref").ok_or("consolidate requires 'base_ref'")?;
                 let branches: Vec<String> =
                     list("branches").into_iter().map(str::to_string).collect();
+                let base = if base == "HEAD" {
+                    self.base.as_deref().unwrap_or(base)
+                } else {
+                    base
+                };
                 let (branch, commit) = self.host.consolidate(base, &branches)?;
                 Ok(format!(
                     "✓ LANDED on branch `{branch}` @ {commit} — consolidated {} step branch(es)",
@@ -2605,12 +2793,22 @@ fn repair_lead(check: Option<&str>) -> String {
     }
 }
 
-fn coder_brief(step: &Step<'_>, commands: &[String], carry: Option<&str>, moved: bool) -> String {
+fn coder_brief(
+    step: &Step<'_>,
+    commands: &[String],
+    carry: Option<&str>,
+    moved: bool,
+    investigation: bool,
+) -> String {
     let mut brief = format!("Step: {}\n\nBase: {}\n", step.task.trim(), step.base);
     if !step.scope.is_empty() {
         brief.push_str(&format!("Change only: {}\n", step.scope.join(", ")));
     }
+    if investigation {
+        brief.push_str("Investigate read-only. Return findings and specific supporting evidence in your closing reply. A reviewer checks that report.\n");
+    }
     match commands {
+        [] if investigation => {}
         [] => brief.push_str("Acceptance commands: none. A reviewer will read your diff.\n"),
         commands => {
             brief.push_str("Acceptance commands, run by the harness when you stop:\n");
@@ -2626,6 +2824,11 @@ fn coder_brief(step: &Step<'_>, commands: &[String], carry: Option<&str>, moved:
              code. Change only what this failure names, which is usually an import or a \
              visibility.\n{}\n",
             clip(reasons.trim(), CARRY_CAP)
+        ));
+    } else if let Some(reasons) = carry.filter(|_| investigation) {
+        brief.push_str(&format!(
+            "\nAddress this feedback on your report:\n{}\n",
+            clip(reasons, CARRY_CAP)
         ));
     } else if let Some(reasons) = carry.filter(|r| !r.trim().is_empty()) {
         brief.push_str(&format!(
