@@ -36,15 +36,14 @@ pub(crate) fn developer_exec_twins<'a>(exec: impl IntoIterator<Item = &'a String
 /// What a macOS framework launcher (`<Name>.framework/Versions/<v>/bin/<tool>`)
 /// re-spawns, relative to its `Versions/<v>` directory. Python's framework build
 /// runs its interpreter from an app bundle so it gets a bundle identity.
-#[cfg(any(test, target_os = "macos"))]
-pub(super) const FRAMEWORK_LAUNCHER_COMPANIONS: &[&str] =
-    &["Resources/Python.app/Contents/MacOS/Python"];
+#[cfg(any(all(test, unix), target_os = "macos"))]
+const FRAMEWORK_LAUNCHER_COMPANIONS: &[&str] = &["Resources/Python.app/Contents/MacOS/Python"];
 
 /// The companions a framework launcher at `real` (already canonical) re-spawns:
 /// a `Versions/<v>/bin/<tool>` launches its bundle's binary, which the kernel
 /// fence must admit too, or the granted launcher dies in `posix_spawn`.
 /// `is_file` is the filesystem, given so the rule is testable without one.
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(any(all(test, unix), target_os = "macos"))]
 fn launcher_companions(real: &Path, is_file: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
     real.parent()
         .and_then(Path::parent)
@@ -67,7 +66,7 @@ fn launcher_companions(real: &Path, is_file: impl Fn(&Path) -> bool) -> Vec<Path
 /// Undefined error: 0` while the grant said yes. Bare names are left to
 /// [`developer_exec_twins`]; relative grants are not resolved, because they
 /// resolve against the model-writable working directory.
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(any(all(test, unix), all(feature = "confine", target_os = "macos")))]
 fn absolute_grant_companions<'a>(
     exec: impl IntoIterator<Item = &'a String>,
     canonicalize: impl Fn(&Path) -> std::io::Result<PathBuf>,
@@ -84,6 +83,7 @@ fn absolute_grant_companions<'a>(
 
 /// The binaries the granted absolute execs re-spawn on this host. Empty off
 /// macOS: only a macOS framework launcher re-spawns a bundle binary.
+#[cfg(any(test, feature = "confine"))]
 #[must_use]
 pub(crate) fn exec_grant_companions<'a>(exec: impl IntoIterator<Item = &'a String>) -> Vec<String> {
     #[cfg(target_os = "macos")]
@@ -251,7 +251,8 @@ pub(super) fn toolchain_request(
     request.with_build_git_reads(workspace)
 }
 
-#[cfg(test)]
+// The fixtures use macOS absolute paths, which require Unix path semantics.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
