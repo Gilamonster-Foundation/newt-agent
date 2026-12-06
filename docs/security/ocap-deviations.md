@@ -1450,6 +1450,17 @@ itself before the prompt; it does not turn those privileges into a standing
 grant or claim atomic check enforcement. After an ambiguous failure or timeout,
 inspect the PR before retrying; an in-flight forge mutation may have landed.
 
+### Governed GitHub issue creation
+
+A standalone `gh issue create --title '<title>' --body '<body>'` can publish
+to the literal GitHub `origin` of the workspace root or its active task
+worktree. `--repo` only asserts that destination. Newt presents the repository,
+title, and body for one-time operator approval before reading the trusted
+GitHub credential. The broker makes one direct HTTPS POST to GitHub's issue
+endpoint with redirects and transport retries disabled. It returns the issue
+number and URL only after validating a creation receipt for that repository.
+If the response is lost or invalid, check GitHub before retrying.
+
 ### Native commit cancellation: lease shutdown is not tree completion (#2686)
 
 **Open residual, operator-accepted 2026-10-04; completion contract tracked

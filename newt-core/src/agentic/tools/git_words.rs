@@ -189,6 +189,10 @@ pub(super) fn needs_pr_merge_broker(source: &str) -> bool {
     gh_command_in(source, |kind, verb| kind == "pr" && verb == "merge")
 }
 
+pub(super) fn needs_issue_create_broker(source: &str) -> bool {
+    gh_command_in(source, |kind, verb| kind == "issue" && verb == "create")
+}
+
 fn gh_command_in(source: &str, matches: fn(&str, &str) -> bool) -> bool {
     fn contains(inspection: &ShellInspection, matches: fn(&str, &str) -> bool) -> bool {
         inspection.commands.iter().any(|command| {

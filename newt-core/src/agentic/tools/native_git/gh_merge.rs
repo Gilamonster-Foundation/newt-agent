@@ -91,7 +91,11 @@ pub(in crate::agentic::tools) async fn execute(
         };
         perform(
             pull,
-            async |argv| bounded_gh(&tools, stage.path(), argv).await,
+            async |argv| {
+                bounded_gh(&tools, stage.path(), argv)
+                    .await
+                    .map_err(|(reason, _)| reason)
+            },
             |question| {
                 gate.as_deref_mut()
                     .is_some_and(|gate| confirm(gate, &question))
@@ -131,7 +135,7 @@ tokio::task_local! {
     pub(in crate::agentic) static MERGE_FIXTURE: std::cell::RefCell<std::array::IntoIter<MergeFixture, 2>>;
 }
 
-fn confirm(gate: &mut dyn PermissionGate, question: &str) -> bool {
+pub(super) fn confirm(gate: &mut dyn PermissionGate, question: &str) -> bool {
     use newt_interaction::SemanticRole;
     // Blank submission defaults to the first choice, never to approval.
     let options = [
@@ -284,39 +288,43 @@ async fn perform(
     .ok_or("forge did not return a valid merge commit")
 }
 
-async fn bounded_gh(
+pub(super) async fn bounded_gh(
     tools: &staging::TrustedTools,
     cwd: &Path,
     argv: Vec<String>,
-) -> Result<Vec<u8>, &'static str> {
+) -> Result<Vec<u8>, (&'static str, ExecOutcome)> {
     use tokio::io::AsyncReadExt;
     const LIMIT: u64 = 256 * 1024;
-    let mut command = tools.gh(argv).map_err(|_| "trusted gh is unavailable")?;
+    let mut command = tools
+        .gh(argv)
+        .map_err(|_| ("trusted gh is unavailable", ExecOutcome::Unavailable))?;
     command.current_dir(cwd).stderr(std::process::Stdio::null());
     let mut command = tokio::process::Command::from(command);
     command.kill_on_drop(true);
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
-        let mut child = command.spawn().map_err(|_| "could not start trusted gh")?;
+        let mut child = command
+            .spawn()
+            .map_err(|_| ("could not start trusted gh", ExecOutcome::Unavailable))?;
         let mut stdout = child
             .stdout
             .take()
-            .ok_or("missing forge response stream")?
+            .ok_or(("missing forge response stream", ExecOutcome::Failed))?
             .take(LIMIT + 1);
         let mut bytes = Vec::new();
         stdout
             .read_to_end(&mut bytes)
             .await
-            .map_err(|_| "could not read forge response")?;
+            .map_err(|_| ("could not read forge response", ExecOutcome::Failed))?;
         if bytes.len() as u64 > LIMIT {
-            return Err("forge response exceeds the size limit");
+            return Err(("forge response exceeds the size limit", ExecOutcome::Failed));
         }
         if !child.wait().await.is_ok_and(|status| status.success()) {
-            return Err("forge did not accept the request");
+            return Err(("forge did not accept the request", ExecOutcome::Failed));
         }
         Ok(bytes)
     })
     .await
-    .map_err(|_| "forge request deadline expired")?
+    .map_err(|_| ("forge request deadline expired", ExecOutcome::TimedOut))?
 }
 
 #[cfg(test)]
