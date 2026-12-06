@@ -18,7 +18,7 @@ use newt_core::agentic::shepherd::{
     ShepherdRunner,
 };
 use newt_core::agentic::{PlanRun, Presence, StepLedger};
-use newt_core::config::BackendOverride;
+use newt_core::config::{seat_model, BackendOverride, SeatModel, ShepherdSeat};
 use newt_core::plan::{Plan, SubtaskStatus};
 use newt_core::Caveats;
 
@@ -37,6 +37,8 @@ pub(crate) struct ShepherdStart {
     pub checks_approved: bool,
     /// See [`Stopped::tip`]: where this run starts, when it continues one.
     pub base: Option<String>,
+    /// Exact seats and routes shown at approval and carried to launch.
+    pub seated: Box<SeatedRoles>,
 }
 
 /// A run that stopped at a step and is waiting on the planner.
@@ -103,6 +105,8 @@ pub(crate) struct ShepherdDeps<'a> {
 /// be kept.
 pub(crate) type KeepLog<'a> = &'a dyn Fn(&str) -> Option<String>;
 
+pub(crate) type SeatedRoles = (Roles, Vec<String>, SeatRoutes);
+
 /// The operator's roles seated for this session ([`Roles::seated`]), and
 /// the route each seat's member starts on ([`seat_routes`]). Every gate on
 /// members asks, so members are never offered for a run that would refuse
@@ -114,10 +118,71 @@ pub(crate) type KeepLog<'a> = &'a dyn Fn(&str) -> Option<String>;
 pub(crate) fn seated_on(
     cfg: &newt_core::ResolvedConfig,
     choice: &crate::BackendChoice,
-) -> Result<(Roles, Vec<String>, SeatRoutes), String> {
-    let (roles, problems) = Roles::seated(cfg)?;
-    let routes = seat_routes(&roles, cfg, choice)?;
-    Ok((roles, problems, routes))
+) -> Result<SeatedRoles, String> {
+    validate_seats(cfg, choice).crew
+}
+
+pub(crate) struct SeatValidation<T = SeatedRoles> {
+    #[cfg(any(feature = "rich-tui", test))]
+    pub seats: [Result<SeatModel, String>; 2],
+    pub crew: Result<T, String>,
+}
+
+pub(crate) fn validate_seats(
+    cfg: &newt_core::ResolvedConfig,
+    choice: &crate::BackendChoice,
+) -> SeatValidation {
+    let (mut roles, role_problems) = Roles::of_operator();
+    // Use the same config/override resolver as Roles::seated, but retain
+    // each result so the approval UI can diagnose both seats at once.
+    let models: [Result<SeatModel, String>; 2] = [
+        (ShepherdSeat::Coder, &mut roles.coder),
+        (ShepherdSeat::Reviewer, &mut roles.reviewer),
+    ]
+    .map(|(seat, profile)| {
+        let own = SeatModel::new(profile.backend.as_deref(), profile.model.as_deref());
+        let settled = seat_model(cfg, seat, &own)?;
+        profile.backend.clone_from(&settled.backend);
+        profile.model.clone_from(&settled.model);
+        Ok(settled)
+    });
+    let crew = match &models {
+        [Ok(_), Ok(_)] => {
+            seat_routes(&roles, cfg, choice).map(|routes| (roles, role_problems, routes))
+        }
+        models => Err(models
+            .iter()
+            .filter_map(|result| result.as_ref().err())
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(". ")),
+    };
+    #[cfg(any(feature = "rich-tui", test))]
+    let seats =
+        models.map(|model| model.and_then(|model| seat_route(&model, cfg, choice).map(|_| model)));
+    SeatValidation {
+        #[cfg(any(feature = "rich-tui", test))]
+        seats,
+        crew,
+    }
+}
+
+/// Resolve a seat as the aggregate resolver does, without the settings
+/// editor's additional requirement that the value round-trip through text.
+#[cfg(any(feature = "rich-tui", test))]
+pub(crate) fn seat_route(
+    seat: &SeatModel,
+    cfg: &newt_core::ResolvedConfig,
+    choice: &crate::BackendChoice,
+) -> Result<BackendOverride, String> {
+    seat.check(cfg)?;
+    let route = if seat.follows_session() {
+        follow_route(cfg, choice)?
+    } else {
+        seat.route(cfg, &BackendOverride::default())?
+    };
+    destination_id(cfg, &route)?;
+    Ok(route)
 }
 
 /// What each of `roles`' seats starts on: its own backend, or the session's
@@ -131,7 +196,37 @@ pub(crate) fn seat_routes(
     cfg: &newt_core::ResolvedConfig,
     choice: &crate::BackendChoice,
 ) -> Result<SeatRoutes, String> {
-    roles.routes(cfg, &session_route(roles, cfg, choice)?)
+    let mut routes = roles.routes(cfg, &session_route(roles, cfg, choice)?)?;
+    routes.destinations = [
+        Some(destination_id(cfg, &routes.coder)?),
+        Some(destination_id(cfg, &routes.reviewer)?),
+    ];
+    Ok(routes)
+}
+
+fn destination_id(
+    cfg: &newt_core::ResolvedConfig,
+    route: &BackendOverride,
+) -> Result<String, String> {
+    let name = route
+        .name
+        .as_deref()
+        .unwrap_or(BackendOverride::DEFAULT_NAME);
+    let endpoint = route
+        .endpoint
+        .as_deref()
+        .or_else(|| {
+            cfg.backends
+                .iter()
+                .find(|backend| backend.name == name)
+                .map(|backend| backend.endpoint.as_str())
+        })
+        .ok_or_else(|| "a crew route has no configured destination".to_string())?;
+    Ok(newt_core::agentic::shepherd::member_destination_id(
+        name,
+        endpoint,
+        route.model.as_deref(),
+    ))
 }
 
 /// What a seat that names no backend starts on ([`follow_route`]); empty

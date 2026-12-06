@@ -17,7 +17,9 @@
 
 use crate::session_worker::PanelWindow;
 use crate::settings_form::{Ask, Field};
-use newt_core::config::{BackendConfig, BackendOverride, SeatModel, ShepherdSeat};
+use crate::shepherd_run::SeatValidation;
+use newt_core::agentic::shepherd::redact_seat_diagnostic;
+use newt_core::config::{BackendConfig, SeatModel, ShepherdSeat};
 use newt_core::interaction_form;
 use newt_core::interaction_surface::SurfaceInteraction;
 use newt_policy::HumanQuestionOutcome;
@@ -30,6 +32,78 @@ pub(crate) fn requested(tokens: &[&str]) -> Option<Field> {
             Field::from_token(name).filter(|field| field.shepherd_seat().is_some())
         }
         _ => None,
+    }
+}
+
+/// What the operator chose while a plan was waiting for crew approval.
+pub(crate) enum ApprovalRepair<T> {
+    Ready(T),
+    ThisSession,
+    KeepPlanning,
+}
+
+/// Open the existing seat pickers from approval and recheck the live routes
+/// after each edit. Choosing a seat never approves the waiting plan.
+pub(crate) fn repair_before_approval(
+    cfg: &newt_core::ResolvedConfig,
+    session: &crate::BackendChoice,
+    ask: Ask<'_>,
+    open: &mut dyn FnMut(u16) -> Option<PanelWindow>,
+) -> ApprovalRepair<crate::shepherd_run::SeatedRoles> {
+    repair_loop(
+        || crate::shepherd_run::validate_seats(cfg, session),
+        ask,
+        |field| run(field, cfg, session, ask, open),
+    )
+}
+
+pub(super) fn repair_loop<T>(
+    mut validate: impl FnMut() -> SeatValidation<T>,
+    ask: Ask<'_>,
+    mut edit: impl FnMut(Field) -> Vec<String>,
+) -> ApprovalRepair<T> {
+    let mut feedback = String::new();
+    loop {
+        let SeatValidation {
+            seats: [coder, reviewer],
+            crew,
+        } = validate();
+        let label = |seat, model: Result<SeatModel, String>| match model {
+            Ok(model) => format!(
+                "Configure {seat} · {}",
+                redact_seat_diagnostic(&model.to_string())
+            ),
+            Err(problem) => format!("Configure {seat} · {}", redact_seat_diagnostic(&problem)),
+        };
+        let coder = label("coder", coder);
+        let reviewer = label("reviewer", reviewer);
+        let (body, proceed) = match &crew {
+            Ok(_) => ("## Crew seats are configured".to_string(), "Return to plan approval"),
+            Err(problem) => (
+                format!(
+                    "## Crew configuration needs attention\n\n{}\n\nImplementation in this session still requires plan approval.",
+                    redact_seat_diagnostic(problem),
+                ),
+                "Continue without crew to plan approval",
+            ),
+        };
+        let hint = if feedback.is_empty() {
+            "Esc keeps the plan open".to_string()
+        } else {
+            format!("{feedback} · Esc keeps the plan open")
+        };
+        let menu = interaction_form::menu(
+            format!("{body}\n\nChoose a backend and model for either seat."),
+            hint,
+            &[("1", &coder), ("2", &reviewer), ("3", proceed)],
+        );
+        let field = match crate::settings_form::ask_choice(ask, &menu).as_deref() {
+            Some("1") => Field::ShepherdCoder,
+            Some("2") => Field::ShepherdReviewer,
+            Some("3") => return crew.map_or(ApprovalRepair::ThisSession, ApprovalRepair::Ready),
+            _ => return ApprovalRepair::KeepPlanning,
+        };
+        feedback = redact_seat_diagnostic(&edit(field).join(" "));
     }
 }
 
@@ -87,7 +161,11 @@ fn settle(
         return vec![format!("{}: cancelled", field.name())];
     };
     if let Err(why) = starts(&picked, cfg, session) {
-        return vec![format!("{}: unchanged — {why}", field.name())];
+        return vec![format!(
+            "{}: unchanged — {}",
+            field.name(),
+            redact_seat_diagnostic(&why)
+        )];
     }
     let via = format!("/settings {}", field.name());
     vec![
@@ -115,10 +193,7 @@ fn starts(
             "`{picked}` cannot be stored: a backend name or model id with a space in it"
         ));
     }
-    match picked.backend {
-        None => crate::shepherd_run::follow_route(cfg, session).map(drop),
-        Some(_) => picked.route(cfg, &BackendOverride::default()).map(drop),
-    }
+    crate::shepherd_run::seat_route(picked, cfg, session).map(drop)
 }
 
 /// The model step: a backend, and the seat's model on it now if it has one,
@@ -170,9 +245,9 @@ fn typed(
     );
     // A probe's error names the endpoint it tried, credential and all.
     let why = if newt_core::config::url_carries_secrets(&backend.endpoint) {
-        "the reason names its endpoint, which carries a credential"
+        "the reason names its endpoint, which carries a credential".to_string()
     } else {
-        why
+        redact_seat_diagnostic(why)
     };
     let question = interaction_form::text_field(
         format!("shepherd {} — a model on {}", seat.as_str(), backend.name),
@@ -251,8 +326,107 @@ fn rows(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use newt_core::config::BackendOverride;
     use newt_core::BackendKind;
     use std::cell::{Cell, RefCell};
+
+    #[test]
+    fn approval_repairs_both_seats_and_returns_the_validated_routes() {
+        let configured = Cell::new([false, false]);
+        let answers = RefCell::new(["1", "2", "3"].into_iter());
+        let prompts = RefCell::new(Vec::new());
+        let ask = |interaction: &SurfaceInteraction| {
+            prompts.borrow_mut().push(interaction.definition.clone());
+            HumanQuestionOutcome::Answer(answers.borrow_mut().next().unwrap().into())
+        };
+        let outcome = repair_loop(
+            || SeatValidation {
+                crew: (configured.get() == [true, true])
+                    .then_some("validated crew routes")
+                    .ok_or_else(|| "invalid seat".into()),
+                seats: configured.get().map(|valid| {
+                    valid
+                        .then(SeatModel::default)
+                        .ok_or_else(|| "choose a backend".to_string())
+                }),
+            },
+            &ask,
+            |field| {
+                let mut now = configured.get();
+                match field {
+                    Field::ShepherdCoder => now[0] = true,
+                    Field::ShepherdReviewer => now[1] = true,
+                    _ => panic!("not a crew seat"),
+                }
+                configured.set(now);
+                vec!["Seat updated".into()]
+            },
+        );
+        assert!(matches!(
+            outcome,
+            ApprovalRepair::Ready("validated crew routes")
+        ));
+        let prompts = prompts.into_inner();
+        assert_eq!(prompts.len(), 3);
+        assert!(prompts[0].markdown.contains("needs attention"));
+        assert!(prompts[1].note.as_deref().unwrap().contains("Seat updated"));
+        assert!(prompts[2].markdown.contains("Crew seats are configured"));
+    }
+
+    #[test]
+    fn approval_repair_leaves_both_exit_paths_free_of_crew_routes() {
+        for answer in [
+            HumanQuestionOutcome::Cancelled,
+            HumanQuestionOutcome::Answer("3".into()),
+        ] {
+            let ask = |_: &SurfaceInteraction| answer.clone();
+            let outcome = repair_loop(
+                || SeatValidation::<()> {
+                    crew: Err("invalid seat".into()),
+                    seats: [Err("coder route".into()), Err("reviewer route".into())],
+                },
+                &ask,
+                |_| panic!("leaving the menu must not edit a seat"),
+            );
+            match answer {
+                HumanQuestionOutcome::Cancelled => {
+                    assert!(matches!(outcome, ApprovalRepair::KeepPlanning));
+                }
+                _ => assert!(matches!(outcome, ApprovalRepair::ThisSession)),
+            }
+        }
+    }
+
+    #[test]
+    fn approval_preserves_aggregate_and_seat_diagnostics_without_credential_values() {
+        let prompt = RefCell::new(String::new());
+        let ask = |interaction: &SurfaceInteraction| {
+            prompt.replace(newt_core::markup::plain::render(&interaction.definition));
+            HumanQuestionOutcome::Cancelled
+        };
+        let result = repair_loop(
+            || SeatValidation::<()> {
+                crew: Err("the crew session route collides with http://user:secret@local".into()),
+                seats: [
+                    Err("choose a named backend for the coder model".into()),
+                    Err("reviewer backend requires auth_token=secret-value".into()),
+                ],
+            },
+            &ask,
+            |_| panic!("cancelling cannot edit a seat"),
+        );
+        assert!(matches!(result, ApprovalRepair::KeepPlanning));
+        let shown = prompt.into_inner();
+        for wording in [
+            "crew session route collides",
+            "choose a named backend",
+            "reviewer backend requires",
+            "requires plan approval",
+        ] {
+            assert!(shown.contains(wording), "{shown}");
+        }
+        assert!(!shown.contains("secret"), "{shown}");
+    }
 
     fn backend(
         name: &str,

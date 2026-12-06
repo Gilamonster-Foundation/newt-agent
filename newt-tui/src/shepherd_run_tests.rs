@@ -33,8 +33,8 @@ struct Host {
     task_error: Option<&'static str>,
     /// An earlier worktree the host kept because it holds changes.
     task_kept: Option<&'static str>,
-    /// `(role, route)` of every member started.
-    routes: Mutex<Vec<(String, BackendOverride)>>,
+    /// Role, route and approved destination of every member started.
+    routes: Mutex<Vec<(String, BackendOverride, Option<String>)>>,
 }
 
 #[async_trait]
@@ -49,10 +49,11 @@ impl MemberHost for Host {
         Ok((diffs.len() - 1).to_string())
     }
     async fn run(&self, seat: Seat<'_>, member: &mut Member) -> MemberEnd {
-        self.routes
-            .lock()
-            .unwrap()
-            .push((seat.role.to_string(), seat.route.clone()));
+        self.routes.lock().unwrap().push((
+            seat.role.to_string(),
+            seat.route.clone(),
+            seat.destination.map(str::to_string),
+        ));
         if seat.role == "coder" {
             if self.hang {
                 member.stopped().await;
@@ -378,13 +379,25 @@ async fn each_member_of_a_run_starts_on_the_route_handed_to_the_run() {
     deps.routes = SeatRoutes {
         coder: route("dgx", "adopted"),
         reviewer: route("hosted", "big"),
+        destinations: [
+            Some("approved-coder".into()),
+            Some("approved-reviewer".into()),
+        ],
     };
     drive(deps, &Caveats::top(), &mut |_| {}).await;
     assert_eq!(
         *host.routes.lock().unwrap(),
         [
-            ("coder".to_string(), route("dgx", "adopted")),
-            ("reviewer".to_string(), route("hosted", "big"))
+            (
+                "coder".to_string(),
+                route("dgx", "adopted"),
+                Some("approved-coder".into())
+            ),
+            (
+                "reviewer".to_string(),
+                route("hosted", "big"),
+                Some("approved-reviewer".into())
+            )
         ]
     );
 }
@@ -1395,8 +1408,9 @@ fn each_seat_is_settled_before_a_run_and_one_that_cannot_be_is_named() {
 }
 
 /// Every gate on handing a plan to members asks the session route too: the
-/// planner's card, its plan guidance, approval and the run's start. A gate
-/// on the seats alone would promise members that approval then refuses.
+/// planner's card, its plan guidance and approval. Launch must use the
+/// approval snapshot rather than resolving the session route a fourth time.
+///
 /// Read through `slash_registry::production`: chat.rs keeps test items
 /// between its production ones, so a cut at the first one drops most of it.
 #[test]
@@ -1406,7 +1420,8 @@ fn every_gate_on_members_asks_for_the_session_route() {
         !chat.contains("Roles::seated("),
         "a gate on the seats alone"
     );
-    assert_eq!(chat.matches("shepherd_run::seated_on(").count(), 4);
+    assert_eq!(chat.matches("shepherd_run::seated_on(").count(), 3);
+    assert!(chat.contains("let (roles, problems, routes) = *start.seated;"));
 }
 
 /// #3409 slice 1b: a step that names a role the session cannot use stops the
@@ -1454,4 +1469,79 @@ async fn a_role_that_cannot_be_used_starts_no_member() {
         .consult
         .unwrap()
         .contains("Audit the docs: role `ghost`"));
+}
+
+#[test]
+fn approval_validation_reports_both_seats_and_agrees_with_the_aggregate_route() {
+    use newt_core::config::{BackendConfig, SeatModel};
+    use newt_core::{BackendKind, Config, ResolvedConfig};
+
+    let _guard = newt_core::test_guard::GlobalSettingsGuard::acquire();
+    for seat in ShepherdSeat::ALL {
+        newt_core::process_env::remove_var(seat.env());
+    }
+    let config = |coder, reviewer| {
+        ResolvedConfig::unrequested(Config {
+            backends: vec![BackendConfig {
+                name: "lab".into(),
+                endpoint: "http://lab:8080".into(),
+                model: Some("default-model".into()),
+                ..BackendConfig::default()
+            }],
+            tui: Some(newt_core::TuiConfig {
+                shepherd_coder: Some(coder),
+                shepherd_reviewer: Some(reviewer),
+                ..Default::default()
+            }),
+            ..Config::default()
+        })
+    };
+    let cfg = config(
+        SeatModel::new(None, Some("pinned")),
+        SeatModel::new(Some("gone"), None),
+    );
+    let mut choice = crate::BackendChoice::synthesized(
+        "lab",
+        "http://lab:8080".into(),
+        BackendKind::Openai,
+        None,
+    );
+    choice.declared = true;
+    let invalid = validate_seats(&cfg, &choice);
+    assert!(invalid.seats[0]
+        .as_ref()
+        .unwrap_err()
+        .contains("names no backend"));
+    assert!(invalid.seats[1]
+        .as_ref()
+        .unwrap_err()
+        .contains("is not configured"));
+    let error = invalid.crew.unwrap_err();
+    assert!(error.contains("shepherd coder") && error.contains("shepherd reviewer"));
+
+    for seat in ShepherdSeat::ALL {
+        newt_core::process_env::set_var(seat.env(), "session");
+    }
+    let shared_failure = validate_seats(&cfg, &choice);
+    assert!(shared_failure.seats.iter().all(Result::is_err));
+    assert!(shared_failure
+        .crew
+        .unwrap_err()
+        .contains("session has no model"));
+
+    choice.active_model = Some("live-model".into());
+    let ready = validate_seats(&cfg, &choice);
+    let (_, _, routes) = ready.crew.unwrap();
+    let [coder, reviewer] = ready.seats;
+    assert_eq!(
+        seat_route(&coder.unwrap(), &cfg, &choice).unwrap(),
+        routes.coder
+    );
+    assert_eq!(
+        seat_route(&reviewer.unwrap(), &cfg, &choice).unwrap(),
+        routes.reviewer
+    );
+    assert_eq!(routes.coder.model.as_deref(), Some("live-model"));
+    assert_eq!(routes.destinations[0], routes.destinations[1]);
+    assert!(routes.destinations[0].is_some());
 }

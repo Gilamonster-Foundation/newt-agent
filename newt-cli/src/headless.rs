@@ -486,6 +486,12 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
     // with the slot's own provenance receipt.
     let picked = pick_backend(&cfg)?;
     let backend = picked.backend;
+    if args.member {
+        use newt_core::agentic::shepherd::MEMBER_DESTINATION_ENV;
+        if let Some(approved) = std::env::var_os(MEMBER_DESTINATION_ENV) {
+            check_member_destination(&approved, backend)?;
+        }
+    }
     let url = backend.endpoint.clone();
     let model = backend
         .effective_model()
@@ -1325,6 +1331,19 @@ fn resolve_profile(path: &std::path::Path) -> Result<newt_core::ResolvedConfig> 
         .with_context(|| format!("preparing --profile {}", path.display()))
 }
 
+fn check_member_destination(
+    approved: &std::ffi::OsStr,
+    backend: &newt_core::config::BackendConfig,
+) -> anyhow::Result<()> {
+    use newt_core::agentic::shepherd::member_destination_id;
+    let actual = member_destination_id(&backend.name, &backend.endpoint, backend.effective_model());
+    anyhow::ensure!(
+        approved == std::ffi::OsStr::new(&actual),
+        "the approved crew destination changed; review the seat configuration and approve the plan again"
+    );
+    Ok(())
+}
+
 /// Pick the backend to drive. Delegates to the **shared, typed** selection
 /// contract (#1320, PR-3) so `headless` selects exactly as chat + the worker
 /// do: `NEWT_PROVIDER` > `default_backend` > sole > prefer-OpenAI, else
@@ -1966,6 +1985,30 @@ mod tests {
     use newt_core::config::BackendConfig;
     #[cfg(unix)]
     use newt_policy::ScopeExt as _;
+
+    #[test]
+    fn a_member_refuses_a_retargeted_backend_even_when_its_name_survives() {
+        use newt_core::agentic::shepherd::member_destination_id;
+        let mut backend = BackendConfig {
+            name: "coder".into(),
+            endpoint: "http://approved:8080".into(),
+            model: Some("approved-model".into()),
+            ..BackendConfig::default()
+        };
+        let approved =
+            member_destination_id(&backend.name, &backend.endpoint, backend.effective_model());
+        let approved = std::ffi::OsStr::new(&approved);
+        assert!(check_member_destination(approved, &backend).is_ok());
+        backend.endpoint = "http://changed:8080".into();
+        let error = check_member_destination(approved, &backend)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("approve the plan again"));
+        assert!(!error.contains("http"));
+        backend.endpoint = "http://approved:8080".into();
+        backend.model = Some("substitute-model".into());
+        assert!(check_member_destination(approved, &backend).is_err());
+    }
 
     /// #2552 round 3: `commits_since` — the exact function `handback`'s
     /// `commits` field is built from — is reached whenever `workspace` is
