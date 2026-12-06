@@ -100,7 +100,7 @@ exits.
 
 - **A long review can end with no reply (#3500).** A read-only review can be
   classified as an action turn, and the action-only stall ceiling
-  (`[no_progress] evidence_only_stop_after`, default 48) then stops it:
+  (`[initiative.no_progress] evidence_only_stop_after`, default 48) then stops it:
   `end_reason` is `NoProgress` and the explanation is empty. Until #3500 is
   fixed, give the review its own config directory. It needs everything your
   `~/.newt` has (backends, keys) plus the override, so link the rest in:
@@ -111,11 +111,11 @@ exits.
     [ "$(basename "$f")" = config.toml ] || ln -s "$f" review-home/
   done
   { cat ~/.newt/config.toml
-    printf '\n[no_progress]\nevidence_only_stop_after = 0\n'; } > review-home/config.toml
+    printf '\n[initiative.no_progress]\nevidence_only_stop_after = 0\n'; } > review-home/config.toml
   ```
 
   and add `--config-dir review-home` to the command. (If your config already
-  has a `[no_progress]` table, add the key there instead.) Do not change your
+  has an `[initiative.no_progress]` table, add the key there instead. A top-level `[no_progress]` table is ignored without a warning.) Do not change your
   everyday config to get past one review.
 - **Compaction on a large-context model (#3501).** If `--context-window` is not
   given, newt may compact far below the model's real window. On Kimi K3 the
