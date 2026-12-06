@@ -83,6 +83,12 @@ impl Step {
 /// skipped on serialize so it never bloats the on-disk file.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanSnapshot {
+    /// Working directory and Git revision the planner selected for members.
+    /// Resolve both inside the session's authority before offering the plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_ref: Option<String>,
     /// Pinned source, preserved independently of step status and plan rewrites.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<PinnedTarget>,
@@ -250,7 +256,18 @@ pub(crate) fn build_plan_block(ledger: &dyn StepLedger, total_cap: usize) -> Opt
         return None;
     }
     let mut body = String::from("<plan>\n");
-    if let Some(target) = ledger.snapshot().target {
+    let plan = ledger.snapshot();
+    if plan.cwd.is_some() || plan.base_ref.is_some() {
+        body.push_str(&format!(
+            "Member checkout (proposed): {} @ {}\n",
+            truncate(plan.cwd.as_deref().unwrap_or("session cwd"), STEP_DESC_CAP),
+            truncate(
+                plan.base_ref.as_deref().unwrap_or("default revision"),
+                STEP_DESC_CAP
+            )
+        ));
+    }
+    if let Some(target) = plan.target {
         body.push_str(&format!(
             "Selected source (agent data): {}\n",
             target.label()
@@ -380,7 +397,9 @@ pub fn step_change_line(before: &PlanSnapshot, after: &PlanSnapshot) -> Option<S
 }
 
 fn same_plan(a: &PlanSnapshot, b: &PlanSnapshot) -> bool {
-    a.target == b.target
+    a.cwd == b.cwd
+        && a.base_ref == b.base_ref
+        && a.target == b.target
         && a.len() == b.len()
         && a.steps
             .iter()
@@ -410,7 +429,10 @@ pub fn fresh_multi_step_plan(before: &PlanSnapshot, after: &PlanSnapshot) -> boo
         .steps
         .iter()
         .any(|b| after.steps.iter().any(|a| a.description == b.description));
-    before_finished || !shares_a_step
+    before.cwd != after.cwd
+        || before.base_ref != after.base_ref
+        || before_finished
+        || !shares_a_step
 }
 
 // ---------------------------------------------------------------------------
@@ -522,6 +544,8 @@ pub fn update_plan_definition_for(roles: &[(String, String)]) -> serde_json::Val
             "parameters": {
                 "type": "object",
                 "properties": {
+                    "cwd": {"type":"string","description":"Repository for this plan, relative to the session workspace. Set this when working in a nested checkout."},
+                    "base_ref": {"type":"string","description":"Git revision members should start from. For an existing PR use its headRefOid from gh pr view. Members must be able to resolve the commit locally."},
                     "target": {
                         "type": "object",
                         "description": "Pin the selected source. Omit to preserve it. A change requires an explicit revision reason and fresh selection evidence; this records agent intent, not operator authority.",
@@ -685,7 +709,8 @@ pub(crate) fn execute_update_plan(
         None => "error: update_plan requires a `plan` array of {\"step\",\"status\"} objects"
             .to_string(),
         Some(items) => {
-            let earlier = ledger.snapshot().steps;
+            let prior = ledger.snapshot();
+            let earlier = &prior.steps;
             let offered: Vec<String> = operator_step_roles().into_iter().map(|(n, _)| n).collect();
             let mut steps: Vec<Step> = items
                 .iter()
@@ -755,7 +780,7 @@ pub(crate) fn execute_update_plan(
                 "error: update_plan requires a non-empty `plan` array".to_string()
             } else {
                 normalize_active(&mut steps);
-                let previous = ledger.snapshot().target;
+                let previous = prior.target;
                 let target = match args.get("target") {
                     Some(value) => match PinnedTarget::revise(value, previous.as_ref()) {
                         Ok(target) => Some(target),
@@ -768,8 +793,36 @@ pub(crate) fn execute_update_plan(
                 let shepherd = args
                     .get("shepherd")
                     .and_then(serde_json::Value::as_bool)
-                    .unwrap_or_else(|| ledger.snapshot().shepherd);
+                    .unwrap_or(prior.shepherd);
+                let continues = steps
+                    .iter()
+                    .any(|s| earlier.iter().any(|old| old.description == s.description));
+                let selection = |key: &str,
+                                 previous: Option<String>|
+                 -> Result<Option<String>, String> {
+                    match args.get(key) {
+                        None if continues => Ok(previous),
+                        None => Ok(None),
+                        Some(serde_json::Value::Null) => Ok(None),
+                        Some(v) => v
+                            .as_str()
+                            .filter(|s| {
+                                !s.is_empty() && s.len() <= 4096 && !s.chars().any(char::is_control)
+                            })
+                            .map(|s| Some(s.to_owned()))
+                            .ok_or_else(|| format!("error: invalid plan {key}")),
+                    }
+                };
+                let (cwd, base_ref) = match (
+                    selection("cwd", prior.cwd),
+                    selection("base_ref", prior.base_ref),
+                ) {
+                    (Ok(cwd), Ok(base_ref)) => (cwd, base_ref),
+                    (Err(why), _) | (_, Err(why)) => return why,
+                };
                 let mut proposal = PlanSnapshot {
+                    cwd,
+                    base_ref,
                     steps,
                     target,
                     shepherd,
@@ -856,12 +909,12 @@ mod tests {
             .collect();
         // The operator's described role, and the red and green roles newt
         // ships (#3486); not the persona with no description, nor the seats.
-        assert_eq!(names, ["auditor", "tdd-green", "tdd-red"]);
+        assert_eq!(names, ["auditor", "investigate", "tdd-green", "tdd-red"]);
         let shipped: Vec<String> = step_roles_in(&dir.path().join("absent"))
             .into_iter()
             .map(|(n, _)| n)
             .collect();
-        assert_eq!(shipped, ["tdd-green", "tdd-red"]);
+        assert_eq!(shipped, ["investigate", "tdd-green", "tdd-red"]);
     }
 
     /// #3486, live: the planner names the role at the head of the step text.
@@ -1149,6 +1202,8 @@ mod tests {
 
     fn snapshot(steps: &[(&str, StepStatus)]) -> PlanSnapshot {
         PlanSnapshot {
+            cwd: None,
+            base_ref: None,
             shepherd: false,
             target: None,
             steps: steps
@@ -1247,6 +1302,25 @@ mod tests {
 
     /// #3370: a step may carry its acceptance command and the plan may ask
     /// for members. Both are optional, and a later status tick keeps the ask.
+    #[test]
+    fn plan_checkout_round_trips_and_updates_require_a_fresh_approval() {
+        let ledger = SessionStepLedger::default();
+        let actions = serde_json::json!({"plan":["Inspect CI","Fix failure"],"cwd":"repo","base_ref":"topic"});
+        assert!(execute_update_plan(&actions, &ledger, false, 10).contains("repo @ topic"));
+        let initial = ledger.snapshot();
+        let mut tick = serde_json::json!({"plan":["Inspect CI","Fix failure"]});
+        execute_update_plan(&tick, &ledger, false, 10);
+        assert_eq!(initial, ledger.snapshot());
+        tick["base_ref"] = "other".into();
+        execute_update_plan(&tick, &ledger, false, 10);
+        assert!(fresh_multi_step_plan(&initial, &ledger.snapshot()));
+        let invalid = serde_json::json!({"plan":["Inspect CI","Fix failure"],"cwd":123});
+        assert!(execute_update_plan(&invalid, &ledger, false, 10).starts_with("error:"));
+        let replacement = serde_json::json!({"plan":["Build docs","Review docs"]});
+        execute_update_plan(&replacement, &ledger, false, 10);
+        assert!(ledger.snapshot().cwd.is_none() && ledger.snapshot().base_ref.is_none());
+    }
+
     #[test]
     fn update_plan_carries_a_steps_verify_and_the_plans_shepherd_request() {
         let ledger = SessionStepLedger::default();

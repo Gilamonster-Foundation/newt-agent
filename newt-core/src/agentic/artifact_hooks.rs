@@ -437,6 +437,8 @@ pub(crate) fn record_plan_revision(
 
 fn bounded_plan(plan: &PlanSnapshot) -> PlanSnapshot {
     PlanSnapshot {
+        cwd: None,
+        base_ref: None,
         shepherd: false,
         target: plan.target.clone(),
         steps: plan
@@ -1315,6 +1317,8 @@ mod tests {
         let sink = RecordingSink::default();
         let (_, _, context) = context();
         let plan = PlanSnapshot {
+            cwd: None,
+            base_ref: None,
             shepherd: false,
             target: None,
             steps: (0..(MAX_STEPS + 5))

@@ -1124,6 +1124,7 @@ fn cancelled_repair_preserves_the_presented_plan_and_stopped_crew_until_real_app
     let parent = objective("extract parser");
     let shown = presented_plan(&states, &parent, "# approved candidate");
     let stopped = crate::shepherd_run::Stopped {
+        checkout: Some(("/ws".into(), "approved-anchor".into())),
         tip: Some("landed".into()),
     };
     states.set_stopped_run(Some(stopped.clone()));
@@ -1132,6 +1133,7 @@ fn cancelled_repair_preserves_the_presented_plan_and_stopped_crew_until_real_app
         Some(&mut gate),
         awaiting_crew(&states, &parent),
         repair_approval_route([HumanQuestionOutcome::Cancelled], false),
+        || panic!("cancellation cannot resolve a checkout"),
         || panic!("cancellation cannot derive acting authority"),
     );
     assert!(gate.asked.is_empty());
@@ -1144,6 +1146,7 @@ fn cancelled_repair_preserves_the_presented_plan_and_stopped_crew_until_real_app
         Some(&mut gate),
         awaiting_crew(&states, &parent),
         repair_approval_route([answer("1"), answer("3")], true),
+        || Ok(crate::shepherd_run::approved_test_checkout()),
         || panic!("validating repaired seats does not confer acting authority"),
     );
     assert_eq!(gate.asked.len(), 1);
@@ -1156,12 +1159,15 @@ fn cancelled_repair_preserves_the_presented_plan_and_stopped_crew_until_real_app
         Some(&mut gate),
         awaiting_crew(&states, &parent),
         repair_approval_route([answer("1"), answer("3")], true),
+        || Ok(crate::shepherd_run::approved_test_checkout()),
         newt_core::Caveats::top,
     );
     let start = start.expect("explicitly approved crew");
     assert!(effects.queued.is_none() && states.plan.is_plan_mode());
     assert!(start.checks_approved);
     assert_eq!(start.base.as_deref(), Some("landed"));
+    assert_eq!(start.checkout.anchor, "approved-anchor");
+    assert_eq!(start.checkout.start, "approved-start");
     assert!(states.stopped_run().is_none());
     assert_eq!(
         start.parent.active().root_prompt_id(),
@@ -1198,6 +1204,7 @@ fn choosing_this_session_still_requires_approval_to_issue_a_continuation() {
         .unwrap();
     let shown = presented_plan(&states, &parent, "# transport plan");
     let stopped = crate::shepherd_run::Stopped {
+        checkout: Some(("/ws".into(), "approved-anchor".into())),
         tip: Some("landed".into()),
     };
     states.set_stopped_run(Some(stopped.clone()));
@@ -1206,6 +1213,7 @@ fn choosing_this_session_still_requires_approval_to_issue_a_continuation() {
         Some(&mut gate),
         awaiting_crew(&states, &parent),
         repair_approval_route([answer("3")], false),
+        || panic!("fallback cannot resolve a crew checkout"),
         || panic!("fallback cannot launch a crew"),
     );
     assert_eq!(gate.asked.len(), 1);
@@ -1218,6 +1226,7 @@ fn choosing_this_session_still_requires_approval_to_issue_a_continuation() {
         Some(&mut gate),
         awaiting_crew(&states, &parent),
         repair_approval_route([answer("3")], false),
+        || panic!("solo approval cannot resolve a crew checkout"),
         || panic!("solo approval cannot launch a crew"),
     );
     assert!(start.is_none() && states.stopped_run().is_none());
@@ -1285,9 +1294,46 @@ fn full_auto_crew_keeps_its_standing_approval_without_a_human_check_receipt() {
             Vec::new(),
             newt_core::agentic::shepherd::SeatRoutes::default(),
         ))),
+        || Ok(crate::shepherd_run::approved_test_checkout()),
         newt_core::Caveats::top,
     );
     assert!(gate.asked.is_empty());
     assert!(effects.queued.is_none() && states.plan.is_plan_mode());
     assert!(!start.expect("standing crew approval").checks_approved);
+}
+
+#[cfg(feature = "rich-tui")]
+#[test]
+fn repaired_seats_still_need_a_resolved_checkout_before_crew_approval() {
+    use newt_core::config::AtApproval;
+
+    for at in [AtApproval::Shepherd, AtApproval::Offer] {
+        let states = ConversationModeStates::default();
+        let parent = objective("review the pull request");
+        presented_plan(&states, &parent, "# investigate");
+        let mut request = awaiting_crew(&states, &parent);
+        request.shepherd.at = at;
+        let mut gate = ScriptedGate::new((at == AtApproval::Offer).then(|| answer("n")));
+        let (effects, start) = finish_plan_approval(
+            Some(&mut gate),
+            request,
+            repair_approval_route([answer("1"), answer("3")], true),
+            || Err("the PR head is not available locally".into()),
+            || panic!("a crew without a resolved checkout cannot act"),
+        );
+        assert!(start.is_none() && states.plan.is_plan_mode());
+        if at == AtApproval::Offer {
+            assert_eq!(gate.asked, ["Approve this plan? [Y/n/discuss] "]);
+            assert!(effects.queued.is_none());
+        } else {
+            assert!(gate.asked.is_empty());
+            let turn = effects.queued.expect("one checkout clarification");
+            assert_eq!(turn.kind, PlanTurnKind::ShepherdReturn);
+            assert_eq!(
+                turn.parent.active().root_prompt_id(),
+                parent.active().root_prompt_id()
+            );
+            assert!(turn.text.contains("the PR head is not available locally"));
+        }
+    }
 }

@@ -14,8 +14,7 @@ use std::sync::Arc;
 use newt_core::agentic::roster::Roster;
 use newt_core::agentic::shepherd::{
     approved_checks, finished_turn, kept_earlier_note, ledger_after, persist, plan_from_steps,
-    plan_source, return_turn, run_members, split_open_steps, MemberHost, Roles, SeatRoutes,
-    ShepherdRunner,
+    return_turn, run_members, split_open_steps, MemberHost, Roles, SeatRoutes, ShepherdRunner,
 };
 use newt_core::agentic::{PlanRun, Presence, StepLedger};
 use newt_core::config::{seat_model, BackendOverride, SeatModel, ShepherdSeat};
@@ -23,8 +22,9 @@ use newt_core::plan::{Plan, SubtaskStatus};
 use newt_core::Caveats;
 
 /// A shepherd run the approval hook queued for the loop head.
-#[derive(Debug, Clone)]
 pub(crate) struct ShepherdStart {
+    /// The host and commit displayed for this approval.
+    pub checkout: ApprovedCheckout,
     /// The prompt the plan was approved under; the return turn descends from it.
     pub parent: Box<newt_core::TurnPromptContext>,
     /// The session's authority for acting, before any plan clamp.
@@ -44,10 +44,59 @@ pub(crate) struct ShepherdStart {
 /// A run that stopped at a step and is waiting on the planner.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Stopped {
+    /// The starting checkout of the run; a continuation belongs to that target.
+    pub checkout: Option<(String, String)>,
     /// The last commit its members landed, when they landed any. A run the
     /// operator approves from here starts there and not at the checkout,
     /// which no run switches and which therefore does not hold those steps.
     pub tip: Option<String>,
+}
+
+pub(crate) struct ApprovedCheckout {
+    pub host: Arc<dyn MemberHost>,
+    /// Original plan selection, retained across retries.
+    pub anchor: String,
+    /// Actual commit members will start from, including prior landed work.
+    pub start: String,
+}
+
+/// Resolve once, before approval. A continuation keeps its previously
+/// approved base even if the selected branch has moved in the meantime.
+pub(crate) fn checkout_for_approval(
+    host: Arc<dyn MemberHost>,
+    cwd: &std::path::Path,
+    plan: &newt_core::PlanSnapshot,
+    parent: &newt_core::TurnPromptContext,
+    caveats: &Caveats,
+    stopped: Option<&Stopped>,
+) -> Result<ApprovedCheckout, String> {
+    let prompt = parent
+        .active_operator_prompt()
+        .model_text_utf8()
+        .map_err(|e| e.to_string())?;
+    let (host, anchor) = if let Some((repo, base)) = stopped.and_then(|s| s.checkout.as_ref()) {
+        let mut resumed = plan.clone();
+        resumed.cwd.get_or_insert_with(|| repo.clone());
+        resumed.base_ref.get_or_insert_with(|| base.clone());
+        let bound = host.for_plan(cwd, &resumed, prompt, caveats)?;
+        if bound.0.root() != *repo || bound.1 != *base {
+            return Err(format!("The stopped run belongs to {repo} @ {base}. Resume at that base or start a fresh task."));
+        }
+        bound
+    } else {
+        host.for_plan(cwd, plan, prompt, caveats)?
+    };
+    let start = match stopped.and_then(|s| s.tip.as_ref()) {
+        Some(tip) => host
+            .checkout_tip_containing(tip)
+            .unwrap_or_else(|| tip.clone()),
+        None => anchor.clone(),
+    };
+    Ok(ApprovedCheckout {
+        host,
+        anchor,
+        start,
+    })
 }
 
 /// What a finished run hands back to the loop.
@@ -73,6 +122,8 @@ pub(crate) struct ShepherdEnd {
 
 /// Everything a run needs from the session.
 pub(crate) struct ShepherdDeps<'a> {
+    /// Base commit pinned before approval, even when HEAD has since advanced.
+    pub start_commit: Option<String>,
     pub host: Arc<dyn MemberHost>,
     pub roles: Roles,
     /// Where the operator's role files are, for steps that name a role
@@ -386,7 +437,7 @@ pub(crate) async fn drive(
     let base = deps
         .base
         .clone()
-        .filter(|tip| !deps.host.checkout_holds(tip));
+        .filter(|tip| deps.host.checkout_tip_containing(tip).is_none());
     let mut runner = ShepherdRunner::new(
         deps.host,
         deps.roles,
@@ -396,10 +447,10 @@ pub(crate) async fn drive(
         deps.routes,
     )
     .while_on(deps.still_on)
-    .with_source(plan_source(&before))
+    .with_ledger(&before)
     // Only while the checkout lacks it: an operator who has taken the landed
     // branch and worked on from it is continued from where they are.
-    .with_base(base.clone())
+    .with_base(deps.start_commit.or_else(|| base.clone()))
     .with_step_roles(step_roles);
     if deps.checks_approved {
         runner = runner.with_approved_checks(approved_checks(&steps));
@@ -659,3 +710,6 @@ fn notice(plan: &Plan, run: &PlanRun, continued: bool, made: Option<&Made>) -> S
 #[cfg(test)]
 #[path = "shepherd_run_tests.rs"]
 mod tests;
+
+#[cfg(all(test, feature = "rich-tui"))]
+pub(crate) use tests::approved_test_checkout;

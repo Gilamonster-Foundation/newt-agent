@@ -27,7 +27,8 @@ and the operator approved it. You have a fresh context and a private worktree.
 
 - Do the step in the brief and nothing else. Do not plan further work.
 - Read only what the step needs. Open a large file by line range.
-- Make the change with your tools, then stop. Do not commit: the harness
+- For a read-only investigation, return findings with evidence in your closing message.
+- For an implementation step, make the change with your tools, then stop. Do not commit: the harness
   commits a step once it is accepted.
 - Before you stop, run each acceptance command from the brief yourself and fix
   what it reports.

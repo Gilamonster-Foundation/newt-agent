@@ -37,6 +37,8 @@ async fn output_budget_planning_tracks_cap_and_measures_pinned_range() {
             scheduled::StepLedger::restore(
                 &ledger,
                 &scheduled::PlanSnapshot {
+                    cwd: None,
+                    base_ref: None,
                     shepherd: false,
                     target: Some(pin),
                     steps: vec![],

@@ -1055,7 +1055,9 @@ pub fn read_branch_oid(git_dir: &Path, branch: &str, held: &HeldRoots) -> Result
     .into())
 }
 
-pub(crate) fn is_hex_oid(s: &str) -> bool {
+/// Whether a full Git object ID is written in hexadecimal.
+#[must_use]
+pub fn is_hex_oid(s: &str) -> bool {
     (s.len() == 40 || s.len() == 64) && s.chars().all(|c| c.is_ascii_hexdigit())
 }
 

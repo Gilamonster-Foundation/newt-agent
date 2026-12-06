@@ -8,6 +8,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
+#[cfg(feature = "rich-tui")]
+pub(crate) fn approved_test_checkout() -> ApprovedCheckout {
+    ApprovedCheckout {
+        host: Arc::new(Host::default()),
+        anchor: "approved-anchor".into(),
+        start: "approved-start".into(),
+    }
+}
+
 fn roster() -> Arc<Roster> {
     let ticks = Arc::new(AtomicU64::new(0));
     Roster::new(Arc::new(move || {
@@ -104,8 +113,24 @@ impl MemberHost for Host {
     fn consolidate(&self, _: &str, branches: &[String]) -> Result<(String, String), String> {
         Ok(("shepherd/all".to_string(), format!("m{}", branches.len())))
     }
-    fn checkout_holds(&self, commit: &str) -> bool {
-        self.checkout.contains(&commit)
+    fn checkout_tip_containing(&self, commit: &str) -> Option<String> {
+        self.checkout
+            .contains(&commit)
+            .then(|| "adopted-head".to_owned())
+    }
+    fn for_plan(
+        self: Arc<Self>,
+        _: &std::path::Path,
+        plan: &PlanSnapshot,
+        _: &str,
+        _: &Caveats,
+    ) -> Result<(Arc<dyn MemberHost>, String), String> {
+        Ok((
+            self,
+            plan.base_ref
+                .clone()
+                .unwrap_or_else(|| "original".to_owned()),
+        ))
     }
     fn task_worktree(
         &self,
@@ -150,6 +175,7 @@ fn deps<'a>(
     cancel: &'a AtomicBool,
 ) -> ShepherdDeps<'a> {
     ShepherdDeps {
+        start_commit: None,
         host: Arc::new(Host {
             hang,
             no_change: Vec::new(),
@@ -487,11 +513,27 @@ async fn a_continuation_starts_from_the_checkout_once_the_checkout_holds_the_tip
     });
     let mut deps = deps(false, &roster, &ledger, &cancel);
     deps.host = Arc::clone(&host) as Arc<dyn MemberHost>;
-    deps.base = Some("c0".to_string());
+    let stopped = Stopped {
+        checkout: Some((host.root(), "original".into())),
+        tip: Some("c0".into()),
+    };
+    let approved = checkout_for_approval(
+        host.clone(),
+        std::path::Path::new("/ws"),
+        &ledger.snapshot(),
+        &newt_core::TurnPromptContext::ephemeral_operator("conv-1", "continue", "continue"),
+        &Caveats::top(),
+        Some(&stopped),
+    )
+    .unwrap();
+    assert_eq!(approved.anchor, "original");
+    assert_eq!(approved.start, "adopted-head");
+    deps.start_commit = Some(approved.start);
+    deps.base = stopped.tip;
 
     let ended = drive(deps, &Caveats::top(), &mut |_| {}).await;
 
-    assert_eq!(*host.opened.lock().unwrap(), ["HEAD"]);
+    assert_eq!(*host.opened.lock().unwrap(), ["adopted-head"]);
     assert!(!ended.notice.contains("on top of"), "{}", ended.notice);
 }
 

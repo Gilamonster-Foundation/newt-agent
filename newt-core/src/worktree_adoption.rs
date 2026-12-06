@@ -43,13 +43,22 @@ struct TaskPublications {
     pull_requests: std::collections::BTreeMap<(PathBuf, String), String>,
 }
 
+/// A task checkout created by the harness. A shepherd plan may have selected
+/// an independent repository nested in the session workspace.
+#[derive(Debug, Clone)]
+struct TaskWorktree {
+    path: PathBuf,
+    branch: String,
+    repository: Option<PathBuf>,
+}
+
 /// Owned by a session, shared across turns; a fresh task starts empty.
 #[derive(Debug, Default)]
 pub struct WorktreeSession {
     adopted: std::sync::Mutex<Option<AdoptedWorktree>>,
     pub(crate) report: std::sync::Arc<std::sync::Mutex<crate::agentic::observed_report::State>>,
     // Advisory working state, independent of whether confinement is armed.
-    task_worktree: std::sync::Mutex<Option<(PathBuf, String)>>,
+    task_worktree: std::sync::Mutex<Option<TaskWorktree>>,
     shepherd_draft: std::sync::Mutex<Option<(PathBuf, String, ShepherdDraft)>>,
     // One-shot action progress, independent of whether confinement is armed.
     adoption_progress_pending: std::sync::atomic::AtomicBool,
@@ -136,6 +145,14 @@ impl WorktreeSession {
     }
 
     pub fn record_task_worktree(&self, path: &Path, branch: &str) {
+        self.record_worktree(path, branch, None);
+    }
+
+    pub fn record_shepherd_worktree(&self, path: &Path, branch: &str, repository: &Path) {
+        self.record_worktree(path, branch, Some(repository.to_owned()));
+    }
+
+    fn record_worktree(&self, path: &Path, branch: &str, repository: Option<PathBuf>) {
         // A linked worktree the harness made (#3370) gets what a model-made
         // one gets: its Git identity bound, so the build lane (the pre-push
         // hook) can read its admin directory. Reads only; never replaces one.
@@ -143,11 +160,15 @@ impl WorktreeSession {
             crate::git_hardening::bind_identity_once(path);
         }
         let mut task = self.task_worktree.lock().expect("worktree hint lock");
-        if task.as_ref().is_none_or(|(prior, _)| prior != path) {
+        if task.as_ref().is_none_or(|prior| prior.path != path) {
             self.adoption_progress_pending
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }
-        *task = Some((path.to_owned(), branch.to_owned()));
+        *task = Some(TaskWorktree {
+            path: path.to_owned(),
+            branch: branch.to_owned(),
+            repository,
+        });
     }
 
     pub fn record_shepherd_draft(&self, path: &Path, branch: &str, draft: ShepherdDraft) {
@@ -179,32 +200,48 @@ impl WorktreeSession {
             .swap(false, std::sync::atomic::Ordering::Relaxed)
     }
     pub(crate) fn task_hint(&self) -> Option<String> {
-        self.task_worktree.lock().expect("worktree hint lock").as_ref().map(|(path, branch)| format!(
-            "Task worktree: {} (branch {branch}) — run commands there, not in the original checkout.",
-            task_path_literal(path)
+        let task = self.task_worktree.lock().expect("worktree hint lock");
+        let task = task.as_ref()?;
+        Some(format!(
+            "Task worktree: {} (branch {}) — run commands there, not in the original checkout.",
+            task_path_literal(&task.path),
+            task.branch
         ))
     }
     /// An adopted task (including detached HEAD) cannot fall back to the original
     /// checkout. Advisory hints still require a reciprocal link to THIS repository.
     /// This portable metadata check grants no file authority.
-    pub(crate) fn task_root(&self, workspace: &Path) -> Result<Option<PathBuf>, String> {
+    pub fn task_root(&self, workspace: &Path) -> Result<Option<PathBuf>, String> {
         let adopted = self.snapshot();
-        let path = adopted
+        let task = self
+            .task_worktree
+            .lock()
+            .expect("worktree hint lock")
+            .clone();
+        let Some(path) = adopted
             .as_ref()
-            .map(|policy| policy.worktree.clone())
-            .or_else(|| {
-                self.task_worktree
-                    .lock()
-                    .expect("worktree hint lock")
-                    .as_ref()
-                    .map(|(path, _)| path.clone())
-            });
-        let Some(path) = path else { return Ok(None) };
-        match Self::bound_task_root(&path, workspace) {
+            .map(|a| &a.worktree)
+            .or_else(|| task.as_ref().map(|t| &t.path))
+        else {
+            return Ok(None);
+        };
+        let repository = task
+            .as_ref()
+            .and_then(|t| t.repository.as_deref())
+            .filter(|_| adopted.is_none());
+        // A cached nested repository is meaningful only in its original session workspace.
+        if repository.is_some_and(|repo| {
+            !workspace
+                .canonicalize()
+                .is_ok_and(|root| repo.canonicalize().is_ok_and(|repo| repo.starts_with(root)))
+        }) {
+            return Err("the shepherd checkout is outside this session workspace".into());
+        }
+        match Self::bound_task_root(path, repository.unwrap_or(workspace)) {
             Some(root) => Ok(Some(root)),
-            None if adopted.is_some() => Err(format!(
+            None if adopted.is_some() || repository.is_some() => Err(format!(
                 "error: bound task worktree {} cannot be used: its directory or reciprocal Git metadata is missing or invalid for this repository; no command was run. Restore the worktree or ask the operator for /permissions worktree-lift.",
-                task_path_literal(&path)
+                task_path_literal(path)
             )),
             None => Ok(None),
         }

@@ -38,6 +38,8 @@ use newt_core::Scope;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader};
 
 use crate::crew::{crew_normalize_commands, worktree_id, WorktreeWorkspace};
+mod checkout;
+use checkout::plan_checkout;
 mod publication;
 
 /// How long one member, or one acceptance command, may run before the host
@@ -616,6 +618,31 @@ impl MemberHost for WorktreeHost {
         self.dir.to_string_lossy().into_owned()
     }
 
+    fn for_plan(
+        self: std::sync::Arc<Self>,
+        cwd: &Path,
+        plan: &newt_core::PlanSnapshot,
+        prompt: &str,
+        caveats: &newt_core::Caveats,
+    ) -> Result<(std::sync::Arc<dyn MemberHost>, String), String> {
+        let (repo, commit) = plan_checkout(
+            &self.dir,
+            cwd,
+            plan.cwd.as_deref(),
+            plan.base_ref.as_deref(),
+            prompt,
+            caveats,
+        )?;
+        if repo == self.dir {
+            return Ok((self, commit));
+        }
+        let host = Self::new(repo)
+            .map_err(|e| e.to_string())?
+            .with_default_check(self.default_check.clone())
+            .with_deadline(self.deadline);
+        Ok((std::sync::Arc::new(host), commit))
+    }
+
     fn open(&self, base_ref: &str) -> Result<String, String> {
         let workspace =
             WorktreeWorkspace::create(&self.dir, &worktree_id(), base_ref, "true".to_string())
@@ -698,9 +725,10 @@ impl MemberHost for WorktreeHost {
         }
     }
 
-    fn checkout_holds(&self, commit: &str) -> bool {
-        // Exit 0 when `commit` is an ancestor of the checkout's HEAD.
-        crate::crew::git(&self.dir, &["merge-base", "--is-ancestor", commit, "HEAD"]).is_ok()
+    fn checkout_tip_containing(&self, commit: &str) -> Option<String> {
+        let head = crate::crew::git(&self.dir, &["rev-parse", "--verify", "HEAD^{commit}"]).ok()?;
+        crate::crew::git(&self.dir, &["merge-base", "--is-ancestor", commit, &head]).ok()?;
+        Some(head)
     }
 
     fn change(&self, workspace: &str) -> Result<Change, String> {

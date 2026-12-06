@@ -683,6 +683,8 @@ fn read_only_action_nudge_mentions_active_plan_when_present() {
 
     let ledger = SessionStepLedger::default();
     ledger.restore(&PlanSnapshot {
+        cwd: None,
+        base_ref: None,
         shepherd: false,
         target: None,
         steps: vec![
@@ -754,6 +756,8 @@ fn pending_plan_completion_nudge_is_state_driven() {
 
     let ledger = SessionStepLedger::default();
     ledger.restore(&PlanSnapshot {
+        cwd: None,
+        base_ref: None,
         shepherd: false,
         target: None,
         steps: vec![
@@ -819,6 +823,8 @@ fn pending_plan_completion_nudge_is_state_driven() {
     );
 
     ledger.restore(&PlanSnapshot {
+        cwd: None,
+        base_ref: None,
         shepherd: false,
         target: None,
         steps: vec![Step {
