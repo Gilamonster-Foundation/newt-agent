@@ -70,8 +70,13 @@ async fn each_retry_of_a_failing_request_is_one_attempt() {
                 "request failed",
             )
             .await?;
-            let json =
-                super::super::smart_harness::response(response, None, "inference endpoint").await?;
+            let json = super::super::smart_harness::response_with_decoder(
+                response,
+                None,
+                "inference endpoint",
+                super::super::ollama_reply,
+            )
+            .await?;
             complete(key.as_ref(), super::super::trim::ollama_usage(&json));
             Ok(json)
         },

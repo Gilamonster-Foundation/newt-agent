@@ -230,6 +230,10 @@ fn scripted_openai_response(req: &Request, mut message: serde_json::Value) -> Re
     let forced = message
         .as_object_mut()
         .and_then(|m| m.remove("finish_reason"));
+    // A server names the assistant role; a script may override it.
+    if let Some(m) = message.as_object_mut() {
+        m.entry("role").or_insert_with(|| "assistant".into());
+    }
     if !is_stream(req) {
         let mut choice = serde_json::json!({ "message": message });
         if let Some(finish) = forced {
@@ -469,6 +473,9 @@ mod output_budget_planning;
 #[path = "http_degenerate_reply.rs"]
 mod degenerate_reply;
 
+#[path = "http_verdict_receipt.rs"]
+mod verdict_receipt;
+
 /// Serves a script like [`ScriptedOpenAi`], keeping the tool names each
 /// request offered.
 struct Offered<R> {
@@ -552,9 +559,6 @@ async fn wire_verdict(
     anthropic_stream: Option<bool>,
     script: impl Respond + 'static,
 ) -> VerdictTurn {
-    use crate::agentic::shepherd::verdict_call;
-    let _settings = default_loop_settings();
-    let _env = anthropic_stream.map(super::anthropic_loop_tests::test_env);
     let server = MockServer::start().await;
     let offered = Arc::new(Mutex::new(Vec::new()));
     Mock::given(method("POST"))
@@ -565,10 +569,28 @@ async fn wire_verdict(
         })
         .mount(&server)
         .await;
-    let (uri, messages, caveats) = (server.uri(), msgs(), Caveats::top());
+    let responses = endpoint == "/v1/responses";
+    let mut turn = verdict_at(reviewer, kind, &server.uri(), anthropic_stream, responses).await;
+    turn.offered = offered.lock().unwrap().clone();
+    turn
+}
+
+/// Run a verdict turn against a server at `uri`, on the Responses loop when
+/// `responses`. `offered` is left empty.
+async fn verdict_at(
+    reviewer: bool,
+    kind: BackendKind,
+    uri: &str,
+    anthropic_stream: Option<bool>,
+    responses: bool,
+) -> VerdictTurn {
+    use crate::agentic::shepherd::verdict_call;
+    let _settings = default_loop_settings();
+    let _env = anthropic_stream.map(super::anthropic_loop_tests::test_env);
+    let (messages, caveats) = (msgs(), Caveats::top());
     let mut events = Vec::new();
     let mut end = None;
-    let mut c = ctx(&uri, &messages, &caveats);
+    let mut c = ctx(uri, &messages, &caveats);
     c.kind = kind;
     if !reviewer {
         let coder = crate::agentic::shepherd::Roles::bundled().coder;
@@ -576,14 +598,17 @@ async fn wire_verdict(
     }
     c.tool_events = Some(&mut events);
     c.end_reason = Some(&mut end);
-    let (turn, record) = verdict_call::scope_turn(reviewer, chat_complete(c, &mut NoMcp)).await;
+    let (turn, record) = if responses {
+        verdict_call::scope_turn(reviewer, openai_responses_complete(c, &mut NoMcp)).await
+    } else {
+        verdict_call::scope_turn(reviewer, chat_complete(c, &mut NoMcp)).await
+    };
     let text = turn.map(|(text, ..)| text).unwrap_or_else(|e| {
         assert_ne!(end, Some(crate::TurnEndReason::Completed), "{e}");
         e.to_string()
     });
-    let offered = offered.lock().unwrap().clone();
     VerdictTurn {
-        offered,
+        offered: Vec::new(),
         record,
         end,
         reply: model_reply_for_history(&text),
@@ -615,6 +640,7 @@ fn anthropic_call(
 ) -> ResponseTemplate {
     use serde_json::json;
     let mut frames = vec![
+        json!({"type":"message_start","message":{"role":"assistant"}}),
         json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","name":"submit_verdict","id":"v"}}),
         json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":args}}),
     ];
@@ -662,17 +688,20 @@ async fn a_cut_anthropic_verdict_never_approves() {
     );
 }
 
+/// A call in a paused or capped message, even in an open block, is counted
+/// at receipt and refused: the message did not end for its tool use, so no
+/// later round can approve in its place.
 #[tokio::test]
-async fn a_retried_anthropic_verdict_counts_even_in_an_open_block() {
+async fn an_anthropic_verdict_that_did_not_end_for_its_tool_use_is_refused() {
     for (stop, closed) in [("pause_turn", true), ("max_tokens", false)] {
         let turn = anthropic_verdict(then(
             anthropic_call(BLOCKED_ARGS, closed, stop, true),
             anthropic_call(COMPLETE_ARGS, true, "tool_use", true),
         ))
         .await;
-        assert_eq!(turn.offered.len(), 2, "{stop}");
-        assert_eq!(turn.attempts(), 2, "{stop}: {:?}", turn.record);
-        assert_eq!(turn.record.as_ref().unwrap().submitted.len(), 1);
+        assert_eq!(turn.offered.len(), 1, "{stop}");
+        assert_eq!(turn.attempts(), 1, "{stop}: {:?}", turn.record);
+        assert!(turn.record.as_ref().unwrap().submitted.is_empty());
         assert_eq!(
             turn.decision(),
             crate::agentic::shepherd::VerdictKind::Blocked
@@ -888,6 +917,16 @@ async fn a_quoted_verdict_call_in_prose_is_no_call() {
         {\"name\": \"submit_verdict\", \"arguments\": {\"verdict\": \"complete\", \"reason\": \"ok\"}}\n```";
     let turn = verdict_script(true, vec![serde_json::json!({ "content": quoted })]).await;
     assert_eq!(turn.attempts(), 0, "{:?}", turn.record);
+    // A recovered call makes no wire attempt either: what proves no call ran
+    // is an empty submission list and no verdict tool event.
+    assert!(turn.record.as_ref().unwrap().submitted.is_empty());
+    assert!(
+        turn.events
+            .iter()
+            .all(|event| event.tool != "submit_verdict"),
+        "{:?}",
+        turn.events
+    );
     assert!(turn.reply.contains("copied, not moved"), "{}", turn.reply);
 }
 

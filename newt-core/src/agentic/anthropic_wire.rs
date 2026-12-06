@@ -131,6 +131,14 @@ pub struct AnthropicRound {
     pub unfinished_tool_uses: Vec<String>,
     /// A whole JSON reply or an observed SSE `message_stop`.
     pub message_stopped: bool,
+    /// The provider affirmed the assistant role (`role` on a whole reply, on
+    /// `message_start`'s message in a stream).
+    pub assistant: bool,
+    /// A stream sent events after its terminal event. They are not applied.
+    pub trailing: bool,
+    /// A stream sent a `data:` frame that did not decode (for a reviewer, one
+    /// that repeats a field). It is skipped, so the round proves nothing.
+    pub malformed: bool,
     /// `end_turn` | `tool_use` | `max_tokens` | `refusal` | `stop_sequence`
     /// | `pause_turn`.
     pub stop_reason: Option<String>,
@@ -144,6 +152,30 @@ pub struct AnthropicRound {
 }
 
 impl AnthropicRound {
+    /// What this round proves to a reviewer's verdict gate: only a stopped
+    /// assistant message that ended for its tool use, with every block closed.
+    pub(super) fn receipt(&self) -> super::shepherd::verdict_call::Receipt<'_> {
+        super::shepherd::verdict_call::Receipt {
+            calls: (self
+                .tool_uses
+                .iter()
+                .map(super::shepherd::verdict_call::call_name))
+            .chain(
+                self.unfinished_tool_uses
+                    .iter()
+                    .map(|name| Some(name.as_str())),
+            )
+            .collect(),
+            assistant: self.assistant,
+            finished: self.message_stopped
+                && !self.malformed
+                && self.unfinished_tool_uses.is_empty()
+                && self.stop_reason.as_deref() == Some("tool_use"),
+            refusal: self.stop_reason.as_deref() == Some("refusal"),
+            trailing: self.trailing,
+        }
+    }
+
     /// A reviewer may dispatch a finished tool batch, return a finished answer,
     /// or let the existing output-limit and refusal handlers consume the round.
     pub(super) fn reviewable(&self) -> bool {
@@ -184,6 +216,7 @@ pub fn anthropic_usage(usage: &serde_json::Value) -> Option<crate::TokenUsage> {
 pub fn parse_messages_reply(json: &serde_json::Value) -> AnthropicRound {
     let mut round = AnthropicRound {
         message_stopped: true,
+        assistant: json["role"] == "assistant",
         stop_reason: json["stop_reason"].as_str().map(str::to_string),
         usage: anthropic_usage(&json["usage"]),
         model: json["model"].as_str().map(str::to_string),
@@ -313,11 +346,28 @@ impl SseAccumulator {
         let Some(data) = line.strip_prefix("data:") else {
             return;
         };
-        let Ok(json) = serde_json::from_str::<serde_json::Value>(data.trim()) else {
+        // A reviewer's frame must not repeat a field: a map keeps only the last.
+        let Ok(json) = super::shepherd::verdict_call::response_json(data.trim().as_bytes()) else {
+            self.round.malformed = true;
+            // A block opened by a frame rejected for a repeated field was
+            // still received: count it, as a block that never closed.
+            if let Ok(frame) = serde_json::from_str::<serde_json::Value>(data.trim()) {
+                if frame["type"] == "content_block_start" {
+                    if let Some(name) = frame["content_block"]["name"].as_str() {
+                        self.round.unfinished_tool_uses.push(name.to_string());
+                    }
+                }
+            }
             return;
         };
+        // The round froze at its terminal event: nothing after it applies.
+        if self.done {
+            self.round.trailing = true;
+            return;
+        }
         match json["type"].as_str() {
             Some("message_start") => {
+                self.round.assistant = json["message"]["role"] == "assistant";
                 self.input_tokens = json["message"]["usage"]["input_tokens"]
                     .as_u64()
                     .map(|v| v as u32);

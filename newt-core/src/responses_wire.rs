@@ -229,6 +229,32 @@ pub fn decode_response(json: &Value) -> Result<DecodedResponse, ResponseDecodeEr
     })
 }
 
+/// What a whole Responses body proves to a reviewer's verdict gate. Its
+/// `function_call` items carry no role: the item type is the provider's own
+/// statement that the model emitted them, and every `message` item must still
+/// be the assistant's. The response must say `completed`, and no call item
+/// may say it is anything else.
+pub(crate) fn verdict_receipt(json: &Value) -> crate::agentic::shepherd::verdict_call::Receipt<'_> {
+    let items = json["output"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let of = |kind: &'static str| items.iter().filter(move |item| item["type"] == kind);
+    crate::agentic::shepherd::verdict_call::Receipt {
+        calls: of("function_call")
+            .map(|item| item["name"].as_str())
+            .collect(),
+        assistant: of("message").all(|item| item["role"] == "assistant"),
+        finished: json["status"] == "completed"
+            && of("function_call")
+                .all(|item| item["status"].is_null() || item["status"] == "completed"),
+        refusal: of("message")
+            .flat_map(|item| item["content"].as_array().into_iter().flatten())
+            .any(|part| part["type"] == "refusal"),
+        trailing: false,
+    }
+}
+
 /// A top-level `error` (object with `message`, or a bare string). Returns `None`
 /// only when `error` is absent/null.
 fn top_level_error(json: &Value) -> Option<String> {

@@ -1305,20 +1305,6 @@ pub(crate) fn request_with_messages(
     }
 }
 
-pub(crate) async fn response(
-    response: reqwest::Response,
-    harness: Option<&SmartHarness>,
-    prefix: &str,
-) -> anyhow::Result<Value> {
-    response_with_decoder(
-        response,
-        harness,
-        prefix,
-        super::shepherd::verdict_call::response_json,
-    )
-    .await
-}
-
 /// OpenAI interpretation errors are model/wire evidence, with their original
 /// error chain retained. JSON-only consumers retain their existing decoder.
 pub(crate) fn decode_openai_response(bytes: &[u8]) -> anyhow::Result<Value> {

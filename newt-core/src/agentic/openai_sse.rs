@@ -82,13 +82,14 @@ pub(crate) fn decode_response_reporting_usage(
             let choice = &json["choices"][0];
             let message = &choice["message"];
             // Counted at receipt, as the stream path does, before any check.
-            super::shepherd::verdict_call::received(
+            super::shepherd::verdict_call::message_receipt(
                 message,
                 matches!(
                     choice["finish_reason"].as_str(),
                     Some("tool_calls" | "length")
                 ),
-            )?;
+            )
+            .confirm()?;
             anyhow::ensure!(invalid_utf8.is_none(), "OpenAI response has invalid UTF-8");
             anyhow::ensure!(
                 message["role"].is_null() || message["role"] == "assistant",
@@ -259,8 +260,13 @@ impl SseAccumulator {
             return;
         }
 
-        let Ok(json) = serde_json::from_str::<serde_json::Value>(data) else {
+        // A reviewer's frame must not repeat a field: a map keeps only the last.
+        let Ok(json) = super::shepherd::verdict_call::response_json(data.as_bytes()) else {
             if let Some(strict) = self.strict.as_mut() {
+                // A frame rejected for a repeated field was still received.
+                if let Ok(frame) = serde_json::from_str(data) {
+                    strict.receive_names(&frame);
+                }
                 strict.problem("OpenAI stream has a malformed data frame");
             }
             return;

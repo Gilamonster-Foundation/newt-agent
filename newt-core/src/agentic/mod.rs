@@ -1935,16 +1935,17 @@ pub async fn chat_complete_with_prompt_and_artifacts(
                                 "request failed",
                             )
                             .await?;
-                            let json = smart_harness::response(resp, smart_harness, "Ollama")
-                                .await
-                                .inspect_err(|error| {
-                                    attempt_capture::failed(attempt.as_ref(), error);
-                                })?;
+                            let json = smart_harness::response_with_decoder(
+                                resp,
+                                smart_harness,
+                                "Ollama",
+                                ollama_reply,
+                            )
+                            .await
+                            .inspect_err(|error| {
+                                attempt_capture::failed(attempt.as_ref(), error);
+                            })?;
                             attempt_capture::complete(attempt.as_ref(), ollama_usage(&json));
-                            shepherd::verdict_call::received(
-                                &json["message"],
-                                json["done"] == true,
-                            )?;
                             Ok(json)
                         },
                         |attempt, delay, error| {
@@ -8747,21 +8748,29 @@ struct AnthropicDispatch<'a> {
     retain: Option<&'a std::sync::Arc<dyn CompletedSpillRenderer>>,
 }
 
-/// Count each named block at receipt, including discarded blocks, before any
-/// transport, pause or output-limit retry can replace this response.
-fn observe_anthropic_calls(round: &anthropic_wire::AnthropicRound) {
-    shepherd::verdict_call::attempted(
-        round
-            .tool_uses
-            .iter()
-            .map(shepherd::verdict_call::call_name)
-            .chain(
-                round
-                    .unfinished_tool_uses
-                    .iter()
-                    .map(|name| Some(name.as_str())),
-            ),
-    );
+/// Whole-JSON decoders that describe each reply to the verdict gate as it is
+/// decoded: the shared reader decodes a body before it can return a retryable
+/// read error, so its calls are counted before any retry can replace it.
+fn ollama_reply(bytes: &[u8]) -> anyhow::Result<serde_json::Value> {
+    let json = shepherd::verdict_call::response_json(bytes)?;
+    shepherd::verdict_call::message_receipt(&json["message"], json["done"] == true).confirm()?;
+    Ok(json)
+}
+
+/// [`ollama_reply`] for a whole `/v1/messages` body.
+fn anthropic_reply(bytes: &[u8]) -> anyhow::Result<serde_json::Value> {
+    let json = shepherd::verdict_call::response_json(bytes)?;
+    anthropic_wire::parse_messages_reply(&json)
+        .receipt()
+        .confirm()?;
+    Ok(json)
+}
+
+/// [`ollama_reply`] for a whole Responses body.
+fn responses_reply(bytes: &[u8]) -> anyhow::Result<serde_json::Value> {
+    let json = shepherd::verdict_call::response_json(bytes)?;
+    crate::responses_wire::verdict_receipt(&json).confirm()?;
+    Ok(json)
 }
 
 /// One `/v1/messages` dispatch → one decoded [`anthropic_wire::AnthropicRound`].
@@ -8806,8 +8815,13 @@ async fn anthropic_dispatch_round(
                     // the OpenAI path's dispatch site.
                     let (resp, attempt) =
                         attempt_capture::send(attempts, "primary", req, "request failed").await?;
-                    let json = smart_harness::response(resp, d.smart_harness, "inference endpoint")
-                        .await?;
+                    let json = smart_harness::response_with_decoder(
+                        resp,
+                        d.smart_harness,
+                        "inference endpoint",
+                        anthropic_reply,
+                    )
+                    .await?;
                     Ok((json, attempt))
                 },
                 |attempt, delay, error| {
@@ -8820,7 +8834,6 @@ async fn anthropic_dispatch_round(
             None => Ok(None),
             Some(Ok((json, attempt))) => {
                 let round = anthropic_wire::parse_messages_reply(&json);
-                observe_anthropic_calls(&round);
                 attempt_capture::complete(attempt.as_ref(), round.usage);
                 Ok(Some((round, false)))
             }
@@ -8997,7 +9010,6 @@ async fn anthropic_dispatch_round(
             println!();
         }
         let mut round = acc.finish();
-        observe_anthropic_calls(&round);
 
         // #640 mid-stream-break policy (mirrors the Ollama path): a stream
         // `error` event or a transport break after visible output keeps the
@@ -9005,6 +9017,8 @@ async fn anthropic_dispatch_round(
         // to the retryable error shape and this round is re-issued.
         let break_error = round.error.clone().or(transport_break);
         round.message_stopped &= !interrupted && break_error.is_none();
+        // Counted at receipt, before a mid-stream retry can replace the round.
+        let confirmed = round.receipt().confirm();
         // #2313: an interrupt is cancelled; otherwise ok only for a stream that
         // reached `message_stop` with no error, and a cut stream or an error
         // event is failed. Reported usage attaches either way.
@@ -9039,12 +9053,14 @@ async fn anthropic_dispatch_round(
                 tokio::time::sleep(delay).await;
                 continue;
             }
+            confirmed?;
             print_harness_notice(
                 &format!("stream broke mid-response ({err}) — keeping the partial answer"),
                 d.color,
             );
             return Ok(Some((round, started)));
         }
+        confirmed?;
         return Ok(Some((round, started)));
     }
 }
@@ -11817,7 +11833,7 @@ async fn dispatch_responses_json<'a>(
             print_retry_indicator(attempt, retry.max_retries, delay, error, color);
         },
         smart_harness.map(|(h, _)| h),
-        shepherd::verdict_call::response_json,
+        responses_reply,
     )
     .await
 }
@@ -12796,15 +12812,7 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
             let usage = crate::responses_wire::decode_usage(&json["usage"]);
             accumulated_usage = merge_round_usage(accumulated_usage, usage);
             let partial = generation_bounds::partial_responses_text(&json);
-            // A capped batch is discarded, but its verdict calls were emitted.
-            shepherd::verdict_call::attempted(
-                json["output"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|item| item["type"] == "function_call")
-                    .map(|item| item["name"].as_str()),
-            );
+            // A capped batch is discarded; its verdict calls were counted at receipt.
             if output_recovery.retry(
                 json["output"]
                     .as_array()
@@ -13124,8 +13132,7 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
                 )
             })
             .collect();
-        // Every verdict call is an attempt, whatever validation decides.
-        shepherd::verdict_call::observe(&extracted);
+        // Verdict attempts were counted when the reply was received.
         let validated = match tools::validate_tool_call_batch(&extracted, true) {
             Ok(v) => {
                 uncorrelatable_batches = 0;

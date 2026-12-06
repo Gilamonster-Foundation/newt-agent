@@ -9,6 +9,12 @@
 //! ran ([`execute`]): after the batch was validated, the name canonicalised
 //! and the call dispatched. Only a submission can approve, and only when it is
 //! the turn's one attempt. The turn ends once a submission ran.
+//!
+//! Every wire describes what it received as a [`Receipt`], once per response,
+//! and [`Receipt::confirm`] is the only place a turn's calls become eligible to
+//! submit: the response must affirm the assistant role, finish affirmatively,
+//! carry no refusal and nothing after its terminal event. The executor refuses
+//! a call from any response that was not confirmed.
 
 use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -46,7 +52,14 @@ pub enum Submitted {
     Malformed,
 }
 
-type Shared = Arc<Mutex<Record>>;
+/// A turn's record, and whether the latest response it received was confirmed.
+#[derive(Debug, Default)]
+struct Turn {
+    record: Record,
+    confirmed: bool,
+}
+
+type Shared = Arc<Mutex<Turn>>;
 
 tokio::task_local! {
     static TURN: Option<Shared>;
@@ -58,7 +71,12 @@ tokio::task_local! {
 pub(crate) async fn scope_turn<F: Future>(offered: bool, future: F) -> (F::Output, Option<Record>) {
     let record = offered.then(Shared::default);
     let output = TURN.scope(record.clone(), future).await;
-    let record = record.map(|r| r.lock().unwrap_or_else(PoisonError::into_inner).clone());
+    let record = record.map(|r| {
+        r.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .record
+            .clone()
+    });
     (output, record)
 }
 
@@ -68,10 +86,14 @@ pub(crate) fn as_reviewer<R>(f: impl FnOnce() -> R) -> R {
     TURN.sync_scope(Some(Shared::default()), f)
 }
 
-fn with_record<R>(f: impl FnOnce(&mut Record) -> R) -> Option<R> {
+fn with_turn<R>(f: impl FnOnce(&mut Turn) -> R) -> Option<R> {
     let shared = TURN.try_with(Clone::clone).ok().flatten()?;
-    let mut record = shared.lock().unwrap_or_else(PoisonError::into_inner);
-    Some(f(&mut record))
+    let mut turn = shared.lock().unwrap_or_else(PoisonError::into_inner);
+    Some(f(&mut turn))
+}
+
+fn with_record<R>(f: impl FnOnce(&mut Record) -> R) -> Option<R> {
+    with_turn(|turn| f(&mut turn.record))
 }
 
 /// Whether this turn is a reviewer's, which is offered the tool.
@@ -100,24 +122,64 @@ pub(crate) fn attempted<'a>(names: impl IntoIterator<Item = Option<&'a str>>) {
     }
 }
 
-/// A whole reply's `message`, at receipt: count its calls before anything can
-/// retry or discard the reply, then refuse a reviewer's calls unless an
-/// assistant message carries them in a reply that finished.
-pub(crate) fn received(message: &Value, finished: bool) -> anyhow::Result<()> {
-    let calls = message["tool_calls"]
-        .as_array()
-        .filter(|calls| !calls.is_empty());
-    attempted(calls.into_iter().flatten().map(call_name));
-    anyhow::ensure!(
-        !offered() || calls.is_none() || (finished && message["role"] == "assistant"),
-        "reviewer tool calls require a finished assistant message"
-    );
-    Ok(())
+/// What a wire observed of one response, described at receipt. Only fields
+/// the provider sent affirmatively count: a defaulted or manufactured role, or
+/// a response that never reached its terminal event, confirms nothing.
+#[derive(Debug, Default)]
+pub(crate) struct Receipt<'a> {
+    /// The name of every call the response carried, finished or not.
+    pub calls: Vec<Option<&'a str>>,
+    /// The provider affirmed the assistant role.
+    pub assistant: bool,
+    /// The provider affirmed a terminal completion for the calls.
+    pub finished: bool,
+    /// A refusal came beside the calls.
+    pub refusal: bool,
+    /// Events arrived after the terminal event.
+    pub trailing: bool,
 }
 
-/// [`attempted`] over a round's extracted `(id, name, arguments)` calls.
-pub(crate) fn observe(round: &[(Option<&str>, Option<&str>, &Value)]) {
-    attempted(round.iter().map(|(_, name, _)| *name));
+impl Receipt<'_> {
+    /// Count the calls as attempts, before anything can retry or discard the
+    /// response, and confirm the turn's calls only if every proof is present.
+    /// A reviewer's unconfirmed calls are refused (`Err`); in any case the
+    /// executor records nothing from them.
+    pub(crate) fn confirm(self) -> anyhow::Result<()> {
+        let Self {
+            calls,
+            assistant,
+            finished,
+            refusal,
+            trailing,
+        } = self;
+        let any = !calls.is_empty();
+        attempted(calls);
+        let confirmed = any && assistant && finished && !refusal && !trailing;
+        let offered = with_turn(|turn| turn.confirmed = confirmed).is_some();
+        anyhow::ensure!(
+            !offered || !any || confirmed,
+            "reviewer tool calls require a finished assistant response with no refusal \
+             and nothing after its end (assistant: {assistant}, finished: {finished}, \
+             refusal: {refusal}, trailing events: {trailing})"
+        );
+        Ok(())
+    }
+}
+
+/// [`Receipt`] for a chat `message` (OpenAI whole JSON, Ollama).
+pub(crate) fn message_receipt(message: &Value, finished: bool) -> Receipt<'_> {
+    Receipt {
+        calls: message["tool_calls"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(call_name)
+            .collect(),
+        assistant: message["role"] == "assistant",
+        finished,
+        refusal: !(message["refusal"].is_null() || message["refusal"] == ""),
+        trailing: false,
+    }
 }
 
 /// Decode the original JSON before a map can erase an earlier key. The same
@@ -225,20 +287,36 @@ pub fn decode(args: &Value) -> Submitted {
 }
 
 /// Run one call that passed validation and was dispatched: the only place a
-/// submission is recorded. Any other seat is refused (`Err`), and nothing is
-/// recorded.
-pub(crate) fn execute(args: &Value) -> Result<String, String> {
+/// submission is recorded, and only from a confirmed response. A malformed
+/// call is recorded and fails; any other seat, or an unconfirmed response, is
+/// denied and records nothing.
+pub(crate) fn execute(args: &Value) -> Result<String, (String, crate::ExecOutcome)> {
+    let denied = |why: &str| {
+        (
+            format!("capability denied: {why}; nothing was recorded."),
+            crate::ExecOutcome::Denied,
+        )
+    };
     let submitted = decode(args);
     let malformed = submitted == Submitted::Malformed;
-    match with_record(|record| record.submitted.push(submitted)) {
-        Some(()) if malformed => Ok(format!(
-            "Malformed {TOOL} call: it is not a verdict, and the step is not approved. \
-             Your turn ends now."
+    let confirmed = with_turn(|turn| {
+        turn.confirmed
+            .then(|| turn.record.submitted.push(submitted))
+            .is_some()
+    });
+    match confirmed {
+        Some(true) if malformed => Err((
+            format!(
+                "Malformed {TOOL} call: it is not a verdict, and the step is not approved. \
+                 Your turn ends now."
+            ),
+            crate::ExecOutcome::Failed,
         )),
-        Some(()) => Ok("Verdict recorded. Your turn ends now.".to_string()),
-        None => Err(format!(
-            "capability denied: {TOOL} is offered only to a reviewer; nothing was recorded."
-        )),
+        Some(true) => Ok("Verdict recorded. Your turn ends now.".to_string()),
+        Some(false) => Err(denied(&format!(
+            "{TOOL} ran from a response that was not confirmed finished"
+        ))),
+        None => Err(denied(&format!("{TOOL} is offered only to a reviewer"))),
     }
 }
 
@@ -287,6 +365,16 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// A receipt with every proof, for these calls.
+    fn confirmed<'a>(names: &[&'a str]) -> Receipt<'a> {
+        Receipt {
+            calls: names.iter().copied().map(Some).collect(),
+            assistant: true,
+            finished: true,
+            ..Default::default()
+        }
+    }
+
     fn verdict(word: VerdictKind, reason: &str) -> Submitted {
         Submitted::Verdict {
             verdict: word,
@@ -301,11 +389,13 @@ mod tests {
         attempted([Some(TOOL)]);
         assert!(execute(&args)
             .unwrap_err()
+            .0
             .starts_with("capability denied:"));
         assert!(ends_turn("").is_none());
         let ((), record) = scope_turn(true, async {
             assert!(offered());
-            attempted([Some(TOOL), Some("read_file")]);
+            assert!(execute(&args).is_err(), "no response confirmed the call");
+            confirmed(&[TOOL, "read_file"]).confirm().unwrap();
             assert!(ends_turn("").is_none(), "an attempt is not a submission");
             assert!(execute(&args).is_ok());
             assert!(ends_turn("").is_some());
@@ -356,8 +446,9 @@ mod tests {
     #[tokio::test]
     async fn a_malformed_verdict_never_persists_its_extra_fields() {
         let ((), record) = scope_turn(true, async {
-            attempted([Some(TOOL)]);
-            execute(&json!({"verdict":"complete","reason":"done","password":"synthetic-extra-field-marker"})).unwrap();
+            confirmed(&[TOOL]).confirm().unwrap();
+            let (_, outcome) = execute(&json!({"verdict":"complete","reason":"done","password":"synthetic-extra-field-marker"})).unwrap_err();
+            assert_eq!(outcome, crate::ExecOutcome::Failed, "a malformed call is a failed tool outcome");
         }).await;
         let record = record.unwrap();
         let line = serde_json::to_string(&record).unwrap();
@@ -392,7 +483,7 @@ mod tests {
     async fn concurrent_turns_never_share_a_submission() {
         let (notify_a, notify_b) = (tokio::sync::Notify::new(), tokio::sync::Notify::new());
         let a = scope_turn(true, async {
-            attempted([Some(TOOL)]);
+            confirmed(&[TOOL]).confirm().unwrap();
             execute(&json!({ "verdict": "complete", "reason": "a" })).unwrap();
             notify_b.notify_one();
             notify_a.notified().await;
