@@ -90,10 +90,12 @@ seat's model. A backend the config does not define, or a model named with no
 backend, is refused when you set it, and members are not offered while a seat
 names one. At interactive plan approval, the rich TUI opens the crew
 configuration menu when a seat cannot start. Each seat opens the same
-backend and model picker used by `/settings`. Edits apply to this session.
-After both routes validate, return to the waiting plan and approve it
-explicitly. You can also keep planning or continue to approval for the
-current session when a route still needs attention. Seats set to `session`
+backend and model picker used by `/settings`. The menu shows errors for each
+affected seat and any shared crew error. Edits apply to this session. After
+both routes validate, return to the waiting plan and approve it explicitly.
+Esc keeps planning. Continuing without the crew opens a separate plan approval
+for the current session. Approved crew routes carry their backend and model to
+launch. A member refuses a changed destination before running the plan. Seats set to `session`
 follow the active backend and model, including choices made through `/backends`,
 `/model`, server adoption, the rich panel, the Codex `OPENAI_*` environment,
 or the `--backend-*` flags. A member resolves the config the session did: a backend
