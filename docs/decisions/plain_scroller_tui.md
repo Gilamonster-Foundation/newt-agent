@@ -417,14 +417,15 @@ operator action: it submits nothing and answers no authorization request.
 
 With `[tui] mouse_viewport` on, the cockpit also reports the mouse at the
 prompt: a left press folds or unfolds the excerpt under it and the wheel
-scrolls an open window. It is opt-in, because the cockpit then reports the
-mouse for the whole session, idle prompt included, and a terminal that reports
-the mouse no longer selects text or scrolls its own history with it. It was on
-by default for a day (2026-12-02) because the click went undiscovered while it
-had to be turned on. That cost the operator text selection in a multiplexer
-pane, so it is off again (operator decision, 2026-12-03), and the setting is
-advertised instead: the cockpit's opening rows name it while it is off, and
-`/help spill` lists it.
+scrolls an open window. The cockpit then reports the mouse for the whole
+session, idle prompt included, and a terminal that reports the mouse no longer
+selects text or scrolls its own history with it. It went on by default on
+2026-12-02 because the click went undiscovered while it had to be turned on.
+That cost the operator text selection in a multiplexer pane, so it went back
+off the next day, until the cockpit selected text itself (below). With that in
+place it is on by default again (operator decision, 2026-12-03, after a live
+run). `mouse_viewport = false` or `NEWT_MOUSE=0` gives the mouse back to the
+terminal.
 
 While it is on, the cockpit gives back what the terminal lost (#3474): a drag
 over the transcript rows still on the screen selects text, and the release
@@ -433,6 +434,23 @@ Highlights are painted over rows the presenter owns and are put back before
 anything scrolls them, so the terminal's scrollback stays canonical. Rows that
 have already left the screen belong to the terminal and cannot be selected
 in-app; a terminal's own modifier (usually Shift) still reaches them.
+
+Holding the mouse also takes the wheel from the terminal, and the cockpit cannot
+scroll the terminal's history for it: no escape sequence moves a terminal's
+viewport. A live run (2026-12-03) showed the cost: the operator could only reach
+history by dragging the multiplexer's scrollbar thumb. So a wheel-up over no
+open spill window hands the mouse back to the terminal, and the next key or
+paste takes it back. The first wheel turn is spent handing it over, and hover,
+click and selection pause until the operator types.
+
+That workaround is the latest in a line of costs that all come from drawing
+over rows the terminal owns: wheel and selection stop at the screen's edge,
+windows must fold before they scroll away, highlights must be put back before
+anything scrolls, and a resize reflows rows the cockpit can only estimate
+(#3014, #3041, #3056, #3144). Whether the rich cockpit should instead own its
+transcript and draw its own scrollback on the alternate screen, as Claude
+Code's fullscreen renderer does, is open in #3509. Under this decision's
+revisit rule, that change needs a superseding decision doc before any code.
 
 It also retires the alternate-screen list of spills that the #2444 amendment
 put behind F4 (maintainer decision, 2026-12-01): with excerpts unfolding in

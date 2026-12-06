@@ -557,13 +557,13 @@ pub struct TuiConfig {
 
     /// The mouse-driven spill-viewport tier (#1303): a click folds or unfolds a
     /// spill excerpt, the wheel scrolls an open one, and the live-spill
-    /// viewport takes wheel/click scroll. Default **off** (operator decision,
-    /// 2026-12-03): while it is on the cockpit holds the mouse for the whole
-    /// session, and the terminal's own text selection stops working. The
-    /// cockpit advertises the setting instead. It only ever activates on top
-    /// of `live_spill_capable()` on an interactive stdin+stdout TTY, and the
+    /// viewport takes wheel/click scroll. Default **on** (operator decision,
+    /// 2026-12-03, after a live run): the cockpit holds the mouse for the
+    /// whole session, so it selects and copies text itself (#3474). `false`
+    /// gives the mouse back to the terminal. It only ever activates on top of
+    /// `live_spill_capable()` on an interactive stdin+stdout TTY, and the
     /// mouse code is compile-time-stripped from the lean/wyvern build.
-    #[serde(default)]
+    #[serde(default = "default_mouse_viewport")]
     pub mouse_viewport: bool,
 
     /// Key binding mode for the chat input line.
@@ -870,6 +870,10 @@ fn default_shepherd_worktree() -> bool {
     true
 }
 
+fn default_mouse_viewport() -> bool {
+    true
+}
+
 fn default_narration_nudge_cap() -> usize {
     1
 }
@@ -967,7 +971,7 @@ impl Default for TuiConfig {
         Self {
             prompt: None,
             no_splash: false,
-            mouse_viewport: false,
+            mouse_viewport: default_mouse_viewport(),
             edit_mode: EditMode::Nano,
             prefix_key: None,
             gutter: None,

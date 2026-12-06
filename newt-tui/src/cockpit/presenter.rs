@@ -1164,9 +1164,13 @@ pub(crate) struct Presenter {
     pending_read: Option<SyncSender<anyhow::Result<ReadOutcome>>>,
     #[cfg(feature = "live-spill")]
     spills: Option<Arc<crate::completed_spill::CompletedSpillArchive>>,
-    /// Mouse reports, on the `[tui] mouse_viewport` opt-in; see [`Self::capture_mouse`].
+    /// Mouse reports, on the `[tui] mouse_viewport` setting; see [`Self::capture_mouse`].
     #[cfg(feature = "live-spill")]
     mouse: Option<crate::mouse::MouseCaptureGuard>,
+    /// A wheel-up over no open window gave the terminal the mouse to scroll its
+    /// history; the next key or paste takes it back.
+    #[cfg(feature = "live-spill")]
+    mouse_handed_back: bool,
     queued: VecDeque<String>,
     turn: Option<Turn>,
     /// The `suspended` edge detector for re-asserting raw mode after a modal.
@@ -1371,6 +1375,8 @@ impl Presenter {
             spills: None,
             #[cfg(feature = "live-spill")]
             mouse: None,
+            #[cfg(feature = "live-spill")]
+            mouse_handed_back: false,
             queued: VecDeque::new(),
             turn: None,
             arbiter,
@@ -1912,6 +1918,12 @@ impl Presenter {
             }
         }
         self.dirty = true;
+        #[cfg(feature = "live-spill")]
+        if matches!(&evt, Event::Key(key) if key.kind == KeyEventKind::Press)
+            || matches!(&evt, Event::Paste(_))
+        {
+            self.take_mouse_back()?;
+        }
         match evt {
             #[cfg(feature = "live-spill")]
             Event::Key(key)

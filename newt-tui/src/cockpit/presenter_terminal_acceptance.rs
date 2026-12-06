@@ -156,6 +156,27 @@ fn buffered_input_case() {
     let tty = TestTty::install();
     let surface = crate::rich_input::RichSurface::new(None).expect("rich surface");
     let mut cockpit = Presenter::open(surface).expect("cockpit");
+    // A wheel-up over no open window gives the terminal the mouse to scroll its
+    // own history, and the next key takes it back. Grounds the mocked
+    // `fold_wheel` result in the presenter that holds the capture guard.
+    #[cfg(feature = "live-spill")]
+    {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
+        cockpit.capture_mouse(true).unwrap();
+        let wheel_up = MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            column: 0,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        };
+        cockpit.on_event(Event::Mouse(wheel_up)).unwrap();
+        assert!(cockpit.mouse.is_none(), "the wheel handed the mouse back");
+        cockpit
+            .on_event(Event::Key(KeyEvent::from(KeyCode::Right)))
+            .unwrap();
+        assert!(cockpit.mouse.is_some(), "a key took it back");
+        cockpit.capture_mouse(false).unwrap();
+    }
     let prefetch = |bytes: &[u8]| {
         let _stdin = newt_core::tty::try_watch_stdin().expect("prefetch owns stdin");
         tty.type_bytes(bytes);

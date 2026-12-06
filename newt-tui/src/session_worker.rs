@@ -119,7 +119,7 @@ pub(crate) enum SurfaceRequest {
     SetTabs(Vec<crate::tab_bar::TabCell>),
     #[cfg(feature = "live-spill")]
     SetSpillArchive(std::sync::Arc<crate::completed_spill::CompletedSpillArchive>),
-    /// The `[tui] mouse_viewport` opt-in; see `InputSurface::capture_mouse`.
+    /// The `[tui] mouse_viewport` setting; see `InputSurface::capture_mouse`.
     #[cfg(feature = "live-spill")]
     CaptureMouse(bool),
     /// #1669 cockpit: a turn is starting; this is the flag the session
