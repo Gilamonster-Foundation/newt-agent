@@ -300,6 +300,13 @@ green before opening any PR.
   `release.yml` or `ci.yml` also runs the publish-order checks, which need Python 3.11+ with
   PyYAML: the hook runs them through `uv` when `python3` lacks either, so
   install uv on a machine whose `python3` is older or externally managed.
+  Governed hooks run offline. For Python, admit a self-contained toolchain
+  with `newt toolchain admit <toolchain-dir>`. Its curated `bin/python3`
+  must pass `-c 'import tomllib, yaml'`. Restart the session after admission.
+  A populated uv cache also works when the build can access it.
+  Release checks for published crates with Git dependencies still verify live
+  versions on crates.io. If the governed hook cannot reach the registry, run
+  the push from a network-enabled operator terminal with the hook enabled.
   Coverage, MSRV, audit, the
   `--no-default-features` lean config, and the eval/harness real-resource
   lanes are CI-only — see the hook's own header comment for the full list.

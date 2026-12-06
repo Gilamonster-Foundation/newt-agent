@@ -5,10 +5,12 @@ use super::{
     dispatch, dispatch_with_operator, fixture, real_git, real_git_output, Operator, Scope,
     WorktreeSession,
 };
+#[cfg(target_os = "linux")]
 use newt_core::Caveats;
 use std::os::unix::fs::PermissionsExt;
 
 pub(super) async fn run() {
+    #[cfg(target_os = "linux")]
     private_mode().await;
     let (_temp, main, _, mut caveats) = fixture();
     real_git(&main, &["checkout", "-qb", "task"]);
@@ -245,6 +247,27 @@ pub(super) async fn run() {
         listener.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
     );
+    // Seatbelt's documented build policy denies even binding a loopback socket.
+    // Ground that policy independently of Linux's private namespace case.
+    #[cfg(target_os = "macos")]
+    {
+        std::fs::write(
+            main.join("network-probe.py"),
+            concat!(
+                "import socket\n",
+                "with socket.socket() as listener:\n",
+                "    try: listener.bind(('127.0.0.1', 0))\n",
+                "    except PermissionError: pass\n",
+                "    else: raise AssertionError('hook acquired a loopback listener')\n",
+            ),
+        )
+        .unwrap();
+        let out = dispatch(&session, &main, &network, "git push").await;
+        assert!(
+            out.contains("trusted staging checks failed"),
+            "Seatbelt bind: {out}"
+        );
+    }
     println!("GOVERNED_PRE_PUSH_NETWORK_DENIED_CONFIRMED");
 
     // A linked worktree's default hooks live in the common repository, while
@@ -264,8 +287,6 @@ pub(super) async fn run() {
         &main,
         &["worktree", "add", "-qb", "linked", linked.to_str().unwrap()],
     );
-    // Session bootstrap binds the external metadata reads used by every build.
-    newt_core::git_hardening::own_gitdir_grants(&linked);
     if let Scope::Only(writes) = &mut caveats.fs_write {
         writes.insert(linked.to_string_lossy().into_owned());
         writes.insert(
@@ -274,6 +295,16 @@ pub(super) async fn run() {
                 .into_owned(),
         );
     }
+    // Grounds the build-read contract when a parent session targets an existing
+    // linked checkout. The session can plan the push, but its hook's build fence
+    // cannot read the sibling's metadata until session bootstrap binds it.
+    let refused = dispatch(&session, &linked, &caveats, "git push --dry-run").await;
+    assert!(
+        refused.contains("start Newt in the linked worktree"),
+        "{refused}"
+    );
+    assert!(!linked.join("linked-hook").exists());
+    newt_core::git_hardening::own_gitdir_grants(&linked);
     let sub = linked.join("sub");
     std::fs::create_dir(&sub).unwrap();
     let out = dispatch(&session, &sub, &caveats, "git push").await;
@@ -335,6 +366,7 @@ pub(super) async fn run() {
 /// a private build, never which mode the real fence then selects. The
 /// workspace lives beneath cargo's test scratch directory, not under a covered
 /// temporary mount, which would deliberately fall back.
+#[cfg(target_os = "linux")]
 async fn private_mode() {
     const LOOPBACK: &str = "import socket\nlisten = socket.socket()\nlisten.bind(('127.0.0.1', 0))\nlisten.listen(1)\nsocket.create_connection(listen.getsockname(), timeout=2).close()\nlisten.accept()[0].close()\n";
     let temp = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();

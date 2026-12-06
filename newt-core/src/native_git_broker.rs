@@ -172,7 +172,7 @@ fn worktree_caveats(
 }
 
 fn denied(error: impl std::fmt::Display) -> ToolError {
-    ToolError::denied(format!("native Git commit: {error}"))
+    ToolError::denied(format!("native Git broker: {error}"))
 }
 
 /// One shell invocation's owned policy and immutable mechanism resources.
@@ -442,7 +442,11 @@ impl RepositoryProbe {
     fn run(&self, args: &[&str], control: &BrokerControl) -> ToolResult<Vec<u8>> {
         let output = self.output(args, control)?;
         if !output.success {
-            return Err(denied(String::from_utf8_lossy(&output.stderr)));
+            return Err(denied(format!(
+                "git {}: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&output.stderr)
+            )));
         }
         Ok(output.stdout)
     }

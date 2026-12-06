@@ -240,3 +240,53 @@ fn descriptor_duplication_does_not_become_an_empty_file_path() {
     }
     assert!(same_file_redirect_refusal("cat ./f > f 2>&1", "/workspace").is_some());
 }
+
+/// Ground the literal backup/overwrite guard against a real failed copy.
+#[cfg(unix)]
+#[tokio::test]
+async fn failed_backup_must_not_truncate_the_source() {
+    let _l = env_lock().await;
+    let _on = EnvVar::set("NEWT_DISABLE_OCAP", "1");
+    let ws = tempfile::tempdir().unwrap();
+    let f = seeded_file(ws.path());
+    for separator in [";", "\n", "||"] {
+        let cmd = format!("cp ./f missing/backup{separator} printf replacement > f; chmod u+x f");
+        let out = run_command(&cmd, ws.path(), &Caveats::top()).await;
+        assert_eq!(std::fs::read(&f).unwrap(), SEED, "{out}");
+        assert!(out.contains("backup") && out.contains("&&"), "{out}");
+    }
+    let out = run_command(
+        "cp ./f backup &&\n printf replacement > f",
+        ws.path(),
+        &Caveats::top(),
+    )
+    .await;
+    assert_eq!(
+        std::fs::read(ws.path().join("backup")).unwrap(),
+        SEED,
+        "{out}"
+    );
+    assert_eq!(std::fs::read(&f).unwrap(), b"replacement", "{out}");
+    assert!(same_file_redirect_refusal("cp ./f backup; printf replacement > other", ".").is_none());
+}
+
+#[test]
+fn multiline_redirects_respect_shell_comments_and_literal_heredocs() {
+    assert!(same_file_redirect_refusal("cat f | # pass through\ncat > f", ".").is_some());
+    assert!(same_file_redirect_refusal(
+        ": <<'EXAMPLE'\ncp f backup\nprintf data > f\nEXAMPLE",
+        "."
+    )
+    .is_none());
+    assert!(same_file_redirect_refusal(
+        "cp 'a#b' backup && # copied\nprintf replacement > 'a#b'",
+        "."
+    )
+    .is_none());
+    let refusal = same_file_redirect_refusal(
+        "cp 'a#b' backup; # failed copy can still fall through\nprintf replacement > 'a#b'",
+        ".",
+    )
+    .unwrap();
+    assert!(refusal.contains("backup"), "{refusal}");
+}

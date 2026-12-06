@@ -65,6 +65,8 @@ jobs:
       - name: Native commit with regular and absent file read grants
         # HOOK PARITY: explicit Seatbelt regression is CI-only in .githooks/pre-push.
         run: cargo test --locked -p newt-core --test native_git_broker_pipeline -- --file-read-root
+      - name: Governed pre-push hooks in main and linked worktrees (Seatbelt)
+        run: cargo test --locked -p newt-core --test native_git_broker_pipeline -- --confined-contract --pre-push
       # The real-Git commit proof (#3156): ordinary `git commit` through the
       # command interface, signed and attributed, including the Apple locator-stub
       # transition for an absolute `/usr/bin/git`. CI-only in .githooks/pre-push:
