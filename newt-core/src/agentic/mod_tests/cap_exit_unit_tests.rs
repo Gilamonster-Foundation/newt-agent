@@ -308,8 +308,12 @@ fn hermetic_git_ignores_a_hostile_inherited_git_dir_and_work_tree() {
     // exists (the parent created it); `home` is this child's own, since no
     // state about it needs to flow back to the parent.
     if let Ok(dir) = std::env::var(HOSTILE_ENV_SUBPROCESS_DIR) {
-        let home = tempfile::TempDir::new().expect("fixture home");
-        let ok = hermetic_git(std::path::Path::new(&dir), home.path())
+        let dir = std::path::Path::new(&dir);
+        // The child has no inherited temp-directory variables. Use the
+        // fixture's parent, which is already known to be writable.
+        let parent = dir.parent().expect("fixture parent");
+        let home = tempfile::tempdir_in(parent).expect("fixture home");
+        let ok = hermetic_git(dir, home.path())
             .args(["init", "-q"])
             .status()
             .expect("git init")

@@ -4,6 +4,7 @@ use crate::ExecOutcome;
 
 #[tokio::test]
 async fn pre_prompt_refusal_cause_reaches_model_and_does_not_leak_to_next_call() {
+    let _authority = crate::launch_authority::ScopedAuthority::new(false, false);
     struct Gate(Option<&'static str>);
     impl PermissionGate for Gate {
         fn take_refusal_cause(&mut self) -> Option<&'static str> {
@@ -34,6 +35,8 @@ async fn pre_prompt_refusal_cause_reaches_model_and_does_not_leak_to_next_call()
     };
     let mut gate = Gate(None);
     let mut display = ToolDisplay::new(Vec::new(), false, 80, 20, false);
+    let workspace = tempfile::tempdir().unwrap();
+    let workspace_path = workspace.path().to_str().unwrap();
     for (tool, args) in [
         (
             "request_permissions",
@@ -54,7 +57,7 @@ async fn pre_prompt_refusal_cause_reaches_model_and_does_not_leak_to_next_call()
             &mut display,
             tool,
             &args,
-            "workspace",
+            workspace_path,
             false,
             20,
             &Caveats::top(),
