@@ -117,15 +117,20 @@ async fn a_verdict_needs_the_providers_assistant_role() {
 }
 
 /// Serve each raw HTTP response on its own connection, in order; the last
-/// repeats.
-async fn raw_server(responses: Vec<String>) -> (String, tokio::task::JoinHandle<()>) {
+/// repeats. The count is of requests served.
+async fn raw_server(
+    responses: Vec<String>,
+) -> (String, tokio::task::JoinHandle<()>, Arc<AtomicUsize>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let uri = format!("http://{}", listener.local_addr().unwrap());
+    let served = Arc::new(AtomicUsize::new(0));
+    let count = served.clone();
     let server = tokio::spawn(async move {
         for i in 0.. {
             let Ok((mut socket, _)) = listener.accept().await else {
                 return;
             };
+            count.fetch_add(1, Ordering::SeqCst);
             let mut seen = Vec::new();
             let mut chunk = [0_u8; 4096];
             // Read the headers and the advertised body.
@@ -155,7 +160,7 @@ async fn raw_server(responses: Vec<String>) -> (String, tokio::task::JoinHandle<
             socket.shutdown().await.ok();
         }
     });
-    (uri, server)
+    (uri, server, served)
 }
 
 /// A 200 whose body decodes whole but whose connection closes before the
@@ -201,7 +206,7 @@ async fn a_read_error_after_a_received_verdict_never_erases_it() {
         (BackendKind::Openai, None, true, &responses),
     ];
     for (kind, anthropic_stream, on_responses, body) in wires {
-        let (uri, server) = raw_server(vec![
+        let (uri, server, _) = raw_server(vec![
             cut_after(&body(BLOCKED_ARGS)),
             whole(&body(COMPLETE_ARGS)),
         ])
@@ -353,7 +358,7 @@ async fn a_malformed_submission_is_a_failed_tool_event() {
 /// Round 6 B3: the connection breaks inside a reviewer's `blocked` reply (a
 /// whole-JSON body before its closing brace; a stream inside the frame that
 /// names the tool), and the retry says `complete`. The cut reply may have held
-/// a verdict, so the retry is never the turn's only attempt.
+/// a verdict, so the retried turn cannot approve.
 #[tokio::test]
 async fn a_retry_after_a_cut_reviewer_reply_never_approves() {
     let ollama = |args: &str| {
@@ -418,18 +423,136 @@ async fn a_retry_after_a_cut_reviewer_reply_never_approves() {
         http(&named[..named.len() - 6], "text/event-stream", 64),
         whole(&openai(COMPLETE_ARGS)),
     ));
-    let mut approved = Vec::new();
+    let mut wrong = Vec::new();
     for (kind, anthropic_stream, on_responses, cut, retry) in cases {
-        let (uri, server) = raw_server(vec![cut, retry]).await;
-        let turn = verdict_at(true, kind, &uri, anthropic_stream, on_responses).await;
-        server.abort();
-        if turn.decision() == VerdictKind::Complete {
-            approved.push(format!(
-                "{kind:?} stream {anthropic_stream:?} responses {on_responses}"
-            ));
+        let what = format!("{kind:?} stream {anthropic_stream:?} responses {on_responses}");
+        let turn = retried_turn(kind, anthropic_stream, on_responses, cut, retry).await;
+        if let Some(why) = turn {
+            wrong.push(format!("{what}: {why}"));
         }
     }
-    assert!(approved.is_empty(), "approved after a cut: {approved:?}");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Serve `first` then `retry`, and say what is wrong unless (round 7 S5) the
+/// retry was served, its `complete` submission ran, and the decision is still
+/// blocked.
+async fn retried_turn(
+    kind: BackendKind,
+    anthropic_stream: Option<bool>,
+    on_responses: bool,
+    first: String,
+    retry: String,
+) -> Option<String> {
+    let (uri, server, served) = raw_server(vec![first, retry]).await;
+    let turn = verdict_at(true, kind, &uri, anthropic_stream, on_responses).await;
+    server.abort();
+    let served = served.load(Ordering::SeqCst);
+    let ran = turn.record.as_ref().is_some_and(|record| {
+        record.submitted.contains(
+            &crate::agentic::shepherd::verdict_call::Submitted::Verdict {
+                verdict: VerdictKind::Complete,
+                reason: "done".to_string(),
+            },
+        )
+    });
+    let decision = turn.decision();
+    (served != 2 || !ran || decision != VerdictKind::Blocked).then(|| {
+        format!(
+            "{served} requests, complete ran: {ran}, decision {decision:?}, {:?}",
+            turn.record
+        )
+    })
+}
+
+fn openai_whole(args: &str) -> String {
+    json!({"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant",
+        "tool_calls":[verdict_call_json("v", args)]}}]})
+    .to_string()
+}
+
+/// Round 7 B1: an OpenAI 200 carrying a `blocked` call beside a retryable
+/// error is retried; the retried `complete` never approves.
+#[tokio::test]
+async fn a_retryable_error_beside_a_verdict_never_lets_a_retry_approve() {
+    let mut errored: serde_json::Value = serde_json::from_str(&openai_whole(BLOCKED_ARGS)).unwrap();
+    errored["error"] = json!({"code":503,"message":"overloaded"});
+    let wrong = retried_turn(
+        BackendKind::Openai,
+        None,
+        false,
+        whole(&errored.to_string()),
+        whole(&openai_whole(COMPLETE_ARGS)),
+    )
+    .await;
+    assert_eq!(wrong, None);
+}
+
+/// Round 7 B2: a cut whole Anthropic body whose decode fails on something
+/// other than its early end (a nesting limit after a received `blocked`)
+/// still never lets the retry approve.
+#[tokio::test]
+async fn a_cut_body_that_fails_to_decode_never_lets_a_retry_approve() {
+    let anthropic = |args: &str| {
+        format!(
+            r#"{{"role":"assistant","stop_reason":"tool_use","content":[{{"type":"tool_use","id":"v","name":"submit_verdict","input":{args}}}]}}"#
+        )
+    };
+    let blocked = anthropic(BLOCKED_ARGS);
+    let nested = format!(
+        r#"{},{{"type":"tool_use","id":"w","name":"read_file","input":{}"#,
+        &blocked[..blocked.len() - 2],
+        "[".repeat(200)
+    );
+    let wrong = retried_turn(
+        BackendKind::Anthropic,
+        Some(false),
+        false,
+        cut_after(&nested),
+        whole(&anthropic(COMPLETE_ARGS)),
+    )
+    .await;
+    assert_eq!(wrong, None);
+}
+
+/// Round 7 S3: an OpenAI stream cut between whole frames after the first
+/// part of the tool's name never lets the retry approve.
+#[tokio::test]
+async fn a_stream_cut_after_part_of_the_name_never_lets_a_retry_approve() {
+    let mut call = verdict_call_json("v", "");
+    call["index"] = json!(0);
+    call["function"]["name"] = json!("submit_");
+    let frame = format!(
+        "data: {}\n\n",
+        json!({"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[call]}}]})
+    );
+    let wrong = retried_turn(
+        BackendKind::Openai,
+        None,
+        false,
+        http(&frame, "text/event-stream", 64),
+        whole(&openai_whole(COMPLETE_ARGS)),
+    )
+    .await;
+    assert_eq!(wrong, None);
+}
+
+/// Round 7 control: a retry after a request that received nothing, in a
+/// later round than one that received a whole evidence read, still approves.
+#[tokio::test]
+async fn a_retry_that_received_nothing_still_approves() {
+    let read = json!({"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant",
+        "tool_calls":[named_call_json("r", "read_file", "{\"path\":\"src/lib.rs\"}")]}}]});
+    let (uri, server, served) = raw_server(vec![
+        whole(&read.to_string()),
+        String::new(),
+        whole(&openai_whole(COMPLETE_ARGS)),
+    ])
+    .await;
+    let turn = verdict_at(true, BackendKind::Openai, &uri, None, false).await;
+    server.abort();
+    assert_eq!(served.load(Ordering::SeqCst), 3);
+    assert_eq!(turn.decision(), VerdictKind::Complete, "{:?}", turn.record);
 }
 
 /// Round 6 B6: a provider error in the body outranks the verdict beside it,

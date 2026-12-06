@@ -15,6 +15,9 @@
 //! submit: the response must affirm the assistant role, finish affirmatively,
 //! carry no refusal and nothing after its terminal event. The executor refuses
 //! a call from any response that was not confirmed.
+//!
+//! A request retried after any of its response arrived ([`retrying`]) may
+//! have carried a verdict no decoder could see, so the turn cannot approve.
 
 use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -36,6 +39,9 @@ pub struct Record {
     /// What each call that ran submitted, in order.
     #[serde(default)]
     pub submitted: Vec<Submitted>,
+    /// A request was retried after part of its response arrived.
+    #[serde(default)]
+    pub retried: bool,
 }
 
 /// One executed call, decoded strictly.
@@ -57,6 +63,8 @@ pub enum Submitted {
 struct Turn {
     record: Record,
     confirmed: bool,
+    /// Bytes of the current request's response arrived.
+    received: bool,
 }
 
 type Shared = Arc<Mutex<Turn>>;
@@ -94,6 +102,23 @@ fn with_turn<R>(f: impl FnOnce(&mut Turn) -> R) -> Option<R> {
 
 fn with_record<R>(f: impl FnOnce(&mut Record) -> R) -> Option<R> {
     with_turn(|turn| f(&mut turn.record))
+}
+
+/// A request is sent: none of its response has arrived yet.
+pub(crate) fn request_starts() {
+    with_turn(|turn| turn.received = false);
+}
+
+/// Bytes of the current request's response arrived.
+pub(crate) fn response_received() {
+    with_turn(|turn| turn.received = true);
+}
+
+/// The current request is being retried. Every wire calls this at its retry
+/// point: if any of the failed response arrived, it may have held a verdict
+/// call no decoder saw, so the turn cannot approve.
+pub(crate) fn retrying() {
+    with_turn(|turn| turn.record.retried |= turn.received);
 }
 
 /// Whether this turn is a reviewer's, which is offered the tool.
@@ -246,19 +271,9 @@ pub(crate) fn unique_json(bytes: &[u8]) -> serde_json::Result<Value> {
 
 /// Whole JSON from a reviewer must still prove its object arguments are
 /// unambiguous. Other turns keep their provider's ordinary JSON semantics.
-///
-/// A reviewer's JSON that ends early (a body or a stream frame cut by the
-/// transport) may have held a verdict call this decode cannot see, so it
-/// counts as one attempt: a retry is then never the turn's only attempt, and
-/// the turn is blocked.
 pub(crate) fn response_json(bytes: &[u8]) -> anyhow::Result<Value> {
     if offered() {
-        Ok(unique_json(bytes).inspect_err(|error| {
-            // Nothing received is no part of a call.
-            if error.is_eof() && !bytes.trim_ascii().is_empty() {
-                with_record(|record| record.attempts += 1);
-            }
-        })?)
+        Ok(unique_json(bytes)?)
     } else {
         Ok(serde_json::from_slice(bytes)?)
     }
@@ -417,6 +432,7 @@ mod tests {
         let expected = Record {
             attempts: 1,
             submitted: vec![verdict(VerdictKind::Complete, "done")],
+            retried: false,
         };
         assert_eq!(record, Some(expected));
         let ((), record) = scope_turn(false, async {}).await;
@@ -469,16 +485,25 @@ mod tests {
         assert_eq!(record.submitted, [Submitted::Malformed]);
     }
 
-    /// Regression (round 6 B3): a reviewer's JSON cut before its end may
-    /// have held a call, so it is an attempt; an empty body held nothing.
+    /// Regression (round 7): a retry marks the turn only when bytes of the
+    /// failed response arrived since its request started.
     #[tokio::test]
-    async fn a_cut_reply_is_an_attempt_and_an_empty_one_is_not() {
+    async fn a_retry_marks_the_turn_only_after_bytes_arrived() {
         let ((), record) = scope_turn(true, async {
-            assert!(response_json(b" ").is_err());
-            assert!(response_json(br#"{"message":{"tool_calls":[{"name":"submit_ver"#).is_err());
+            response_received();
+            request_starts();
+            retrying();
         })
         .await;
-        assert_eq!(record.unwrap().attempts, 1);
+        assert!(!record.unwrap().retried);
+        let ((), record) = scope_turn(true, async {
+            request_starts();
+            response_received();
+            retrying();
+            request_starts();
+        })
+        .await;
+        assert!(record.unwrap().retried);
     }
 
     /// Regression (B5): a repeated key is rejected, not resolved to its last

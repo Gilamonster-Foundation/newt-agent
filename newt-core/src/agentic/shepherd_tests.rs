@@ -1989,6 +1989,7 @@ fn executed(calls: &[Value]) -> Option<verdict_call::Record> {
     (!calls.is_empty()).then(|| verdict_call::Record {
         attempts: calls.len() as u32,
         submitted: calls.iter().map(verdict_call::decode).collect(),
+        retried: false,
     })
 }
 

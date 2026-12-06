@@ -1452,6 +1452,7 @@ mod tests {
                         reason: "done".to_string(),
                     },
                 ],
+                retried: false,
             }),
             ..MemberEnd::default()
         };

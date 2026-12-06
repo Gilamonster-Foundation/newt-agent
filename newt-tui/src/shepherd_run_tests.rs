@@ -89,6 +89,7 @@ impl MemberHost for Host {
                         reason: "done".to_string(),
                     },
                 ],
+                retried: false,
             }),
             error: None,
         }

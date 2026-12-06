@@ -1376,6 +1376,9 @@ pub(crate) async fn response_with_decoder(
     let status = response.status();
     let mut observation = ResponseObservation::new(harness);
     let read = super::generation_bounds::read(response, &mut observation.bytes).await;
+    if !observation.bytes.is_empty() {
+        super::shepherd::verdict_call::response_received();
+    }
     let bytes = observation.finish()?;
     let read_error = match read {
         Ok(error) => error,

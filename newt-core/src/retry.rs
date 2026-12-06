@@ -337,6 +337,7 @@ where
     let mut retries = 0u32;
     let mut identity_retried = false;
     loop {
+        crate::agentic::shepherd::verdict_call::request_starts();
         match op().await {
             Ok(value) => return Ok(value),
             Err(err) => {
@@ -356,6 +357,7 @@ where
                     }
                     return Err(err);
                 }
+                crate::agentic::shepherd::verdict_call::retrying();
                 retries += 1;
                 let delay = policy.delay_for(retries);
                 on_retry(retries, delay, &err);

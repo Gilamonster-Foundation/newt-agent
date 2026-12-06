@@ -8863,6 +8863,9 @@ async fn anthropic_dispatch_round(
                     if !resp.status().is_success() {
                         let status = resp.status();
                         let (bytes, read_error) = crate::retry::read_response_bytes(resp).await;
+                        if !bytes.is_empty() {
+                            shepherd::verdict_call::response_received();
+                        }
                         let text = String::from_utf8_lossy(&bytes);
                         let read_diagnostic = read_error
                             .map(|error| format!("; response body read failed: {error}"))
@@ -8931,6 +8934,9 @@ async fn anthropic_dispatch_round(
                     break;
                 }
                 Some(Ok(Some(chunk))) => {
+                    if !chunk.is_empty() {
+                        shepherd::verdict_call::response_received();
+                    }
                     // Two rolling buffers: `decode_chunk` carries half a
                     // CHARACTER to the next chunk, and the accumulator carries
                     // half a `data:` LINE, since both straddle chunk boundaries.
@@ -9050,6 +9056,7 @@ async fn anthropic_dispatch_round(
                 if stream_retries >= d.retry.max_retries {
                     return Err(shaped);
                 }
+                shepherd::verdict_call::retrying();
                 stream_retries += 1;
                 let delay = d.retry.delay_for(stream_retries);
                 print_retry_indicator(stream_retries, d.retry.max_retries, delay, &shaped, d.color);

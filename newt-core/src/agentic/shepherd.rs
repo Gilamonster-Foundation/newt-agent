@@ -796,6 +796,13 @@ impl MemberEnd {
             ));
         }
         let record = self.verdict_calls.clone().unwrap_or_default();
+        if record.retried {
+            return missing(
+                "the reviewer's reply was retried after part of it arrived, so the retry \
+                 cannot stand for it"
+                    .to_string(),
+            );
+        }
         match (record.attempts, &record.submitted[..]) {
             (1, [verdict_call::Submitted::Verdict { verdict, reason }]) => {
                 Verdict::review(*verdict, [reason.as_str(), &self.reply])
