@@ -3896,6 +3896,25 @@ fn is_structural_refusal(reason: &str) -> bool {
 
 #[cfg(any(test, feature = "confine"))]
 pub(super) fn exec_denial_requests(envelope: &serde_json::Value) -> Option<Vec<PermissionRequest>> {
+    exec_denial_requests_with(envelope, std::path::Path::is_file)
+}
+
+/// Is `target` a path at which no program exists? A grant of it cannot make it
+/// run, so no operator is ever asked for one. A bare name is resolved at exec
+/// time and is never "missing" here. `is_file` is the filesystem, injected.
+pub(super) fn names_a_missing_program(
+    target: &str,
+    is_file: impl Fn(&std::path::Path) -> bool,
+) -> bool {
+    let path = std::path::Path::new(target);
+    path.is_absolute() && !is_file(path)
+}
+
+/// [`exec_denial_requests`] with the filesystem injected.
+pub(super) fn exec_denial_requests_with(
+    envelope: &serde_json::Value,
+    is_file: impl Fn(&std::path::Path) -> bool,
+) -> Option<Vec<PermissionRequest>> {
     let denials = envelope.get("denials")?.as_array()?;
     if denials.is_empty() {
         return None;
@@ -3914,6 +3933,9 @@ pub(super) fn exec_denial_requests(envelope: &serde_json::Value) -> Option<Vec<P
             return None;
         }
         let target = d.get("target")?.as_str().filter(|t| !t.is_empty())?;
+        if names_a_missing_program(target, &is_file) {
+            return None;
+        }
         requests.push(PermissionRequest {
             tool: "run_command".to_string(),
             kind: DenialKind::Exec,

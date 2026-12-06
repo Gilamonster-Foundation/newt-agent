@@ -102,12 +102,13 @@ pub use shell::CHILD_STRIPPED_AUTHORITY_ENV;
 use shell::{
     confined_dispatch_args, confined_dispatch_args_with, confined_tools, decode_shell_stream,
     denial_recovery_hints, denied_run_command_result, envelope_denial_reason, envelope_denied,
-    exec_denial_requests, exec_floor_permits, net_denial_requests, pr_creation_url,
-    same_file_redirect_refusal, shadow_records, shell_engine, shell_envelope_output, venv_env_map,
+    exec_denial_requests, exec_denial_requests_with, exec_floor_permits, net_denial_requests,
+    pr_creation_url, same_file_redirect_refusal, shadow_records, shell_engine,
+    shell_envelope_output, venv_env_map,
 };
 use shell::{
     declared_filesystem_requests, dispatch_caveats_for_git_shell, exec_confined_command,
-    permits_filesystem_request, resolve_exec_cwd, split_leading_cd,
+    names_a_missing_program, permits_filesystem_request, resolve_exec_cwd, split_leading_cd,
 };
 #[cfg(all(test, not(windows)))]
 use shell::{host_shell_command, host_shell_output, host_shell_output_with_timeout};
@@ -228,7 +229,41 @@ pub(crate) fn validate_tool_call(
             ))
         }
     };
-    Ok((name.to_string(), args))
+    Ok((name.to_string(), argv_command_line(name, args)))
+}
+
+/// `run_command`'s `command` given as an argv, as a JSON array of strings or a
+/// string holding one, becomes the shell-quoted command line it spells. A weak
+/// model reaches for argv; the shell otherwise lexes `["/bin/x","-v"]` into the
+/// single word `[/bin/x,-v]`, which ran as a nonexistent program and was offered
+/// to the operator as an exec grant. No shell command is a JSON array of
+/// strings, so this changes no command that meant something as written.
+fn argv_command_line(name: &str, mut args: serde_json::Value) -> serde_json::Value {
+    let shell = name == "run_command"
+        || matches!(
+            resolve_tool_alias(name),
+            Some(AliasOutcome::Rewrite("run_command"))
+        );
+    if !shell {
+        return args;
+    }
+    let items = match &args["command"] {
+        serde_json::Value::Array(items) => Some(items.clone()),
+        serde_json::Value::String(text) => {
+            serde_json::from_str::<Vec<serde_json::Value>>(text.trim()).ok()
+        }
+        _ => None,
+    };
+    let words: Option<Vec<String>> = items.filter(|items| !items.is_empty()).and_then(|items| {
+        items
+            .iter()
+            .map(|item| item.as_str().map(crate::mcp::shell_quote_arg))
+            .collect()
+    });
+    if let Some(words) = words {
+        args["command"] = serde_json::Value::String(words.join(" "));
+    }
+    args
 }
 
 /// One validated tool call, ready to dispatch.
@@ -2332,6 +2367,17 @@ fn execute_request_permissions(
             "request_permissions: 'target' is required — the executable path or command name (exec), \
                    the path (fs_read/fs_write), or the host (net)."
                 .to_string(),
+        );
+    }
+    if kind == DenialKind::Exec && names_a_missing_program(target, std::path::Path::is_file) {
+        return (
+            None,
+            None,
+            format!(
+                "request_permissions: no program exists at '{target}', so a grant could not make \
+                 it run. Check the command: if you meant an argv, run_command takes it as one \
+                 command line or as a JSON array of strings."
+            ),
         );
     }
 
