@@ -103,6 +103,8 @@ pub(crate) struct ShepherdDeps<'a> {
 /// be kept.
 pub(crate) type KeepLog<'a> = &'a dyn Fn(&str) -> Option<String>;
 
+pub(crate) type SeatedRoles = (Roles, Vec<String>, SeatRoutes);
+
 /// The operator's roles seated for this session ([`Roles::seated`]), and
 /// the route each seat's member starts on ([`seat_routes`]). Every gate on
 /// members asks, so members are never offered for a run that would refuse
@@ -114,7 +116,7 @@ pub(crate) type KeepLog<'a> = &'a dyn Fn(&str) -> Option<String>;
 pub(crate) fn seated_on(
     cfg: &newt_core::ResolvedConfig,
     choice: &crate::BackendChoice,
-) -> Result<(Roles, Vec<String>, SeatRoutes), String> {
+) -> Result<SeatedRoles, String> {
     let (roles, problems) = Roles::seated(cfg)?;
     let routes = seat_routes(&roles, cfg, choice)?;
     Ok((roles, problems, routes))

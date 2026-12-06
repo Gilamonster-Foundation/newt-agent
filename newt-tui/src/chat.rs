@@ -10775,12 +10775,41 @@ fn session_body(
                                         let member_roles = (shepherd_at.at
                                             != newt_core::config::AtApproval::Implement)
                                             .then(|| crate::shepherd_run::seated_on(&cfg, &choice));
+                                        #[cfg(feature = "rich-tui")]
+                                        let (member_roles, keep_planning) = match member_roles {
+                                            Some(Err(_))
+                                                if interactive
+                                                    && active_operating_mode
+                                                        != OperatingMode::FullAuto =>
+                                            {
+                                                use crate::seat_picker::ApprovalRepair;
+                                                match crate::seat_picker::repair_before_approval(
+                                                    &cfg,
+                                                    &choice,
+                                                    &ask_surface,
+                                                    &mut |rows| {
+                                                        surface.open_panel(PanelMode::Inline(rows))
+                                                    },
+                                                ) {
+                                                    ApprovalRepair::Ready(roles) => {
+                                                        (Some(Ok(roles)), false)
+                                                    }
+                                                    ApprovalRepair::ThisSession => (None, false),
+                                                    ApprovalRepair::KeepPlanning => (None, true),
+                                                }
+                                            }
+                                            other => (other, false),
+                                        };
+                                        #[cfg(not(feature = "rich-tui"))]
+                                        let keep_planning = false;
                                         if let Some(Err(problem)) = &member_roles {
                                             print_newt(
-                                                    &format!("{problem} — members are not offered for this plan."),
-                                                    color,
-                                                    verbose,
-                                                );
+                                                &format!("{problem} — members are not offered for this plan."),
+                                                color,
+                                                verbose,
+                                            );
+                                        }
+                                        if !matches!(&member_roles, Some(Ok(_))) {
                                             shepherd_at.at =
                                                 newt_core::config::AtApproval::Implement;
                                         }
@@ -10815,28 +10844,32 @@ fn session_body(
                                                 print_newt(&line, color, verbose);
                                             }
                                         }
-                                        let mut effects = run_plan_approval_with(
-                                            permission_gate.as_mut().map(|g| {
-                                                g as &mut dyn newt_policy::permissions::PermissionGate
-                                            }),
-                                            entry,
-                                            plan_state,
-                                            &conversation_mode_states.plan_draft,
-                                            active_prompt_context.as_ref(),
-                                            // `_turn_binding` is still held here, so
-                                            // this reads the initiative the turn
-                                            // captured, not a dial moved since.
-                                            PlanApprovalSeed {
-                                                exit_guidance:
-                                                    &newt_core::agentic::exit_plan_mode_result(
-                                                        newt_core::initiative::effective_initiative(
+                                        let mut effects = if keep_planning {
+                                            PlanApprovalEffects::default()
+                                        } else {
+                                            run_plan_approval_with(
+                                                permission_gate.as_mut().map(|g| {
+                                                    g as &mut dyn newt_policy::permissions::PermissionGate
+                                                }),
+                                                entry,
+                                                plan_state,
+                                                &conversation_mode_states.plan_draft,
+                                                active_prompt_context.as_ref(),
+                                                // `_turn_binding` is still held here, so
+                                                // this reads the initiative the turn
+                                                // captured, not a dial moved since.
+                                                PlanApprovalSeed {
+                                                    exit_guidance:
+                                                        &newt_core::agentic::exit_plan_mode_result(
+                                                            newt_core::initiative::effective_initiative(
+                                                            ),
                                                         ),
-                                                    ),
-                                                ledger_plan: ledger_plan.as_deref(),
-                                            },
-                                            active_operating_mode == OperatingMode::FullAuto,
-                                            shepherd_at,
-                                        );
+                                                    ledger_plan: ledger_plan.as_deref(),
+                                                },
+                                                active_operating_mode == OperatingMode::FullAuto,
+                                                shepherd_at,
+                                            )
+                                        };
                                         if let Some(parent) = effects.shepherd.take() {
                                             // The members act with the session's own
                                             // authority for acting, not this plan

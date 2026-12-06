@@ -88,10 +88,15 @@ with its backend: a seat never takes one from the session and the other from
 its setting, because the session can move to a backend that does not serve the
 seat's model. A backend the config does not define, or a model named with no
 backend, is refused when you set it, and members are not offered while a seat
-names one. However the session chose its backend and model (`/backends`,
-`/model`, the model it adopted from its server, the rich panel's wire-kind row,
-the Codex `OPENAI_*` environment or the `--backend-*` flags), a seat that names
-none starts on them. A member resolves the config the session did: a backend
+names one. At interactive plan approval, the rich TUI opens the crew
+configuration menu when a seat cannot start. Each seat opens the same
+backend and model picker used by `/settings`. Edits apply to this session.
+After both routes validate, return to the waiting plan and approve it
+explicitly. You can also keep planning or continue to approval for the
+current session when a route still needs attention. Seats set to `session`
+follow the active backend and model, including choices made through `/backends`,
+`/model`, server adoption, the rich panel, the Codex `OPENAI_*` environment,
+or the `--backend-*` flags. A member resolves the config the session did: a backend
 the session chose from the config is told by name, with the session's model,
 wire kind and API and the session's own `--backend-*` flags where they shaped
 that backend, and the member reads the rest from the config. A backend the

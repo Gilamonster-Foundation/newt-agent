@@ -33,6 +33,85 @@ pub(crate) fn requested(tokens: &[&str]) -> Option<Field> {
     }
 }
 
+/// What the operator chose while a plan was waiting for crew approval.
+pub(crate) enum ApprovalRepair<T> {
+    Ready(T),
+    ThisSession,
+    KeepPlanning,
+}
+
+/// Open the existing seat pickers from approval and recheck the live routes
+/// after each edit. Choosing a seat never approves the waiting plan.
+pub(crate) fn repair_before_approval(
+    cfg: &newt_core::ResolvedConfig,
+    session: &crate::BackendChoice,
+    ask: Ask<'_>,
+    open: &mut dyn FnMut(u16) -> Option<PanelWindow>,
+) -> ApprovalRepair<crate::shepherd_run::SeatedRoles> {
+    repair_loop(
+        || crate::shepherd_run::seated_on(cfg, session),
+        || {
+            let (roles, _) = newt_core::agentic::shepherd::Roles::of_operator();
+            [
+                (ShepherdSeat::Coder, &roles.coder),
+                (ShepherdSeat::Reviewer, &roles.reviewer),
+            ]
+            .map(|(seat, profile)| {
+                let own = SeatModel::new(profile.backend.as_deref(), profile.model.as_deref());
+                newt_core::config::seat_model(cfg, seat, &own)
+                    .and_then(|model| starts(&model, cfg, session).map(|()| model))
+                    .ok()
+            })
+        },
+        ask,
+        |field| run(field, cfg, session, ask, open),
+    )
+}
+
+fn repair_loop<T>(
+    mut validate: impl FnMut() -> Result<T, String>,
+    seat_models: impl Fn() -> [Option<SeatModel>; 2],
+    ask: Ask<'_>,
+    mut edit: impl FnMut(Field) -> Vec<String>,
+) -> ApprovalRepair<T> {
+    let mut feedback = String::new();
+    loop {
+        let routes = validate().ok();
+        let [coder, reviewer] = seat_models();
+        let label = |seat, model: Option<SeatModel>| match model {
+            Some(model) => format!("Configure {seat} · {model}"),
+            None => format!("Configure {seat} · needs attention"),
+        };
+        let coder = label("coder", coder);
+        let reviewer = label("reviewer", reviewer);
+        let (heading, proceed) = if routes.is_some() {
+            ("## Crew seats are configured", "Return to plan approval")
+        } else {
+            (
+                "## Crew configuration needs attention",
+                "Continue to approval for this session",
+            )
+        };
+        let hint = if feedback.is_empty() {
+            "Esc keeps the plan open".to_string()
+        } else {
+            format!("{feedback} · Esc keeps the plan open")
+        };
+        let menu = interaction_form::menu(
+            format!("{heading}\n\nChoose a backend and model for either seat."),
+            hint,
+            &[("1", &coder), ("2", &reviewer), ("3", proceed)],
+        );
+        let field = match crate::settings_form::ask_choice(ask, &menu).as_deref() {
+            Some("1") => Field::ShepherdCoder,
+            Some("2") => Field::ShepherdReviewer,
+            Some("3") => return routes.map_or(ApprovalRepair::ThisSession, ApprovalRepair::Ready),
+            _ => return ApprovalRepair::KeepPlanning,
+        };
+        feedback = edit(field).join(" ");
+    }
+}
+
 /// Pick `field`'s seat and set it. `session` is what this session runs now;
 /// `open` gives the model list its window.
 pub(crate) fn run(
@@ -253,6 +332,67 @@ mod tests {
     use super::*;
     use newt_core::BackendKind;
     use std::cell::{Cell, RefCell};
+
+    #[test]
+    fn approval_repairs_both_seats_and_returns_the_validated_routes() {
+        let configured = Cell::new([false, false]);
+        let answers = RefCell::new(["1", "2", "3"].into_iter());
+        let prompts = RefCell::new(Vec::new());
+        let ask = |interaction: &SurfaceInteraction| {
+            prompts.borrow_mut().push(interaction.definition.clone());
+            HumanQuestionOutcome::Answer(answers.borrow_mut().next().unwrap().into())
+        };
+        let outcome = repair_loop(
+            || {
+                (configured.get() == [true, true])
+                    .then_some("validated crew routes")
+                    .ok_or_else(|| "invalid seat".into())
+            },
+            || configured.get().map(|valid| valid.then(SeatModel::default)),
+            &ask,
+            |field| {
+                let mut now = configured.get();
+                match field {
+                    Field::ShepherdCoder => now[0] = true,
+                    Field::ShepherdReviewer => now[1] = true,
+                    _ => panic!("not a crew seat"),
+                }
+                configured.set(now);
+                vec!["Seat updated".into()]
+            },
+        );
+        assert!(matches!(
+            outcome,
+            ApprovalRepair::Ready("validated crew routes")
+        ));
+        let prompts = prompts.into_inner();
+        assert_eq!(prompts.len(), 3);
+        assert!(prompts[0].markdown.contains("needs attention"));
+        assert!(prompts[1].note.as_deref().unwrap().contains("Seat updated"));
+        assert!(prompts[2].markdown.contains("Crew seats are configured"));
+    }
+
+    #[test]
+    fn approval_repair_leaves_both_exit_paths_free_of_crew_routes() {
+        for answer in [
+            HumanQuestionOutcome::Cancelled,
+            HumanQuestionOutcome::Answer("3".into()),
+        ] {
+            let ask = |_: &SurfaceInteraction| answer.clone();
+            let outcome = repair_loop(
+                || Err::<(), _>("invalid seat".into()),
+                || [None, None],
+                &ask,
+                |_| panic!("leaving the menu must not edit a seat"),
+            );
+            match answer {
+                HumanQuestionOutcome::Cancelled => {
+                    assert!(matches!(outcome, ApprovalRepair::KeepPlanning));
+                }
+                _ => assert!(matches!(outcome, ApprovalRepair::ThisSession)),
+            }
+        }
+    }
 
     fn backend(
         name: &str,
