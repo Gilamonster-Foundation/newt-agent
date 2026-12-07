@@ -231,7 +231,14 @@ pub(crate) fn dispatch(
             print_newt(&psyche_command(rest), color, verbose);
         }
 
-        "shepherding" => print_newt(&shepherding_command(arg1), color, verbose),
+        "shepherding" => {
+            let rest = input
+                .trim_start()
+                .trim_start_matches('/')
+                .strip_prefix("shepherding")
+                .unwrap_or("");
+            print_newt(&shepherding_command(rest), color, verbose);
+        }
 
         other => {
             unreachable!("commands::settings::dispatch routed a non-setting command: {other:?}")
@@ -435,9 +442,10 @@ fn cognition_command(arg: &str) -> String {
 }
 
 /// `/shepherding [on|off]` (#3370): bare, the state and what shepherding is.
-pub(crate) fn shepherding_command(arg: &str) -> String {
+/// `args` is everything after the command word.
+pub(crate) fn shepherding_command(args: &str) -> String {
     use newt_core::config::ShepherdSetting;
-    match arg.trim().to_ascii_lowercase().as_str() {
+    match args.trim().to_ascii_lowercase().as_str() {
         "" => format!(
             "shepherding is {} (/shepherding on|off).\n{}",
             settings_form::shepherding(),
@@ -446,6 +454,18 @@ pub(crate) fn shepherding_command(arg: &str) -> String {
         "on" => settings_form::set_shepherding(ShepherdSetting::On, "/shepherding"),
         "off" => settings_form::set_shepherding(ShepherdSetting::Off, "/shepherding"),
         other => format!("usage: /shepherding [on|off] (got `{other}`)"),
+    }
+}
+
+/// The state a typed `/shepherding on` or `/shepherding off` line sets, and
+/// `None` for any other line.
+pub(crate) fn shepherding_toggle(line: &str) -> Option<newt_core::config::ShepherdSetting> {
+    use newt_core::config::ShepherdSetting;
+    let args = line.trim().strip_prefix("/shepherding ")?;
+    match args.trim().to_ascii_lowercase().as_str() {
+        "on" => Some(ShepherdSetting::On),
+        "off" => Some(ShepherdSetting::Off),
+        _ => None,
     }
 }
 
@@ -719,6 +739,36 @@ mod tests {
         let fields: Vec<&str> = Field::ALL.iter().map(|f| f.name()).collect();
         assert!(!fields.contains(&"shepherd"), "{fields:?}");
         assert!(fields.contains(&"shepherd-coder") && fields.contains(&"shepherd-reviewer"));
+    }
+
+    /// #3370 review: `/shepherding on off` enabled shepherding, because the
+    /// dispatcher passed only the first argument. Anything but zero or one
+    /// argument, `on` or `off`, is refused and changes nothing.
+    #[test]
+    fn shepherding_refuses_anything_but_one_on_or_off() {
+        use newt_core::config::SHEPHERD_ENV;
+        let _guard = newt_core::test_guard::GlobalSettingsGuard::acquire();
+        for line in [
+            "/shepherding on off",
+            "/shepherding ask",
+            "/shepherding maybe",
+        ] {
+            newt_core::process_env::remove_var(SHEPHERD_ENV);
+            let mut words = line.trim_start_matches('/').split_whitespace();
+            let (cmd, arg1) = (words.next().unwrap(), words.next().unwrap_or(""));
+            super::dispatch(cmd, arg1, line, ".", false, false).unwrap();
+            assert!(std::env::var(SHEPHERD_ENV).is_err(), "{line}");
+            assert!(crate::commands::settings::shepherding_toggle(line).is_none());
+        }
+        assert_eq!(
+            super::shepherding_toggle(" /shepherding ON "),
+            Some(newt_core::config::ShepherdSetting::On)
+        );
+        assert_eq!(
+            super::shepherding_toggle("/shepherding off"),
+            Some(newt_core::config::ShepherdSetting::Off)
+        );
+        assert_eq!(super::shepherding_toggle("/shepherding"), None);
     }
 
     /// Invariant 5: `/psyche` shows the shepherding state on one row.
