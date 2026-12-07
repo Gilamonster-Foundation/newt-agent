@@ -70,9 +70,7 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   exported `NEWT_DGX_MODEL` or that backend's own model. A selection
   `newt headless` refuses, or one with no model, stops the command before any
   member starts; each member resolves the backend's card itself.
-- `update_plan` accepts an optional `verify` command per step and an optional
-  `shepherd` request for the whole plan. Under `ask` the request is shown on
-  the `shepherd` answer and changes nothing else. The plan block shows a step's
+- `update_plan` accepts an optional `verify` command per step. The plan block shows a step's
   command under it, and a step keeps its command and its result when the model
   re-sends the plan.
 - When members will carry out a plan, the approval question is preceded by the

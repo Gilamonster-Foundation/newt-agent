@@ -302,7 +302,6 @@ fn escalated_narration_nudge_names_attempt_cap_and_active_step() {
     ledger.restore(&PlanSnapshot {
         cwd: None,
         base_ref: None,
-        shepherd: false,
         target: None,
         steps: vec![
             Step {

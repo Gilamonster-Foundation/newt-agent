@@ -689,7 +689,6 @@ fn read_only_action_nudge_mentions_active_plan_when_present() {
     ledger.restore(&PlanSnapshot {
         cwd: None,
         base_ref: None,
-        shepherd: false,
         target: None,
         steps: vec![
             Step {
@@ -762,7 +761,6 @@ fn pending_plan_completion_nudge_is_state_driven() {
     ledger.restore(&PlanSnapshot {
         cwd: None,
         base_ref: None,
-        shepherd: false,
         target: None,
         steps: vec![
             Step {
@@ -829,7 +827,6 @@ fn pending_plan_completion_nudge_is_state_driven() {
     ledger.restore(&PlanSnapshot {
         cwd: None,
         base_ref: None,
-        shepherd: false,
         target: None,
         steps: vec![Step {
             role: None,

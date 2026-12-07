@@ -96,11 +96,6 @@ pub struct PlanSnapshot {
     /// historically-true empty backfill (`{}`) on an older db parses cleanly.
     #[serde(default)]
     pub steps: Vec<Step>,
-    /// The plan asks to be handed to coder and reviewer members (#3370). A
-    /// request only: the operator's `shepherd` setting and their approval
-    /// decide whether it happens.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub shepherd: bool,
 }
 
 impl PlanSnapshot {
@@ -580,10 +575,6 @@ pub fn update_plan_definition_for(roles: &[(String, String)]) -> serde_json::Val
                             "required": ["step"]
                         },
                         "description": "The ordered steps, each with its status."
-                    },
-                    "shepherd": {
-                        "type": "boolean",
-                        "description": "Optional: ask for each step to be done by a separate coder with a fresh context while you stay the planner. The operator is shown the request and decides."
                     }
                 },
                 "required": ["plan"]
@@ -788,12 +779,6 @@ pub(crate) fn execute_update_plan(
                     },
                     None => previous,
                 };
-                // Omitted keeps the earlier request, like `target`: a status
-                // tick must not silently withdraw it.
-                let shepherd = args
-                    .get("shepherd")
-                    .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(prior.shepherd);
                 let continues = steps
                     .iter()
                     .any(|s| earlier.iter().any(|old| old.description == s.description));
@@ -825,7 +810,6 @@ pub(crate) fn execute_update_plan(
                     base_ref,
                     steps,
                     target,
-                    shepherd,
                 };
                 proposal.prepare_verify_commands();
                 ledger.restore(&proposal);
@@ -1204,7 +1188,6 @@ mod tests {
         PlanSnapshot {
             cwd: None,
             base_ref: None,
-            shepherd: false,
             target: None,
             steps: steps
                 .iter()
@@ -1321,12 +1304,34 @@ mod tests {
         assert!(ledger.snapshot().cwd.is_none() && ledger.snapshot().base_ref.is_none());
     }
 
+    /// #3370: nothing reads a plan-level `shepherd` request since the
+    /// `/shepherding` setting alone decides, so the schema does not offer one
+    /// and a model that still sends it leaves no trace in the plan.
     #[test]
-    fn update_plan_carries_a_steps_verify_and_the_plans_shepherd_request() {
+    fn update_plan_offers_and_keeps_no_shepherd_request() {
+        let schema = update_plan_tool_definition();
+        assert!(
+            schema["function"]["parameters"]["properties"]
+                .get("shepherd")
+                .is_none(),
+            "{schema}"
+        );
+        let ledger = SessionStepLedger::default();
+        execute_update_plan(
+            &serde_json::json!({"shepherd": true, "plan": ["one", "two"]}),
+            &ledger,
+            false,
+            10,
+        );
+        let stored = serde_json::to_string(&ledger.snapshot()).unwrap();
+        assert!(!stored.contains("shepherd"), "{stored}");
+    }
+
+    #[test]
+    fn update_plan_carries_a_steps_verify() {
         let ledger = SessionStepLedger::default();
         let out = execute_update_plan(
             &serde_json::json!({
-                "shepherd": true,
                 "plan": [
                     {"step": "Extract a.rs", "verify": " cargo check -p x | tail -40 "},
                     {"step": "Extract b.rs", "verify": ""},
@@ -1339,7 +1344,6 @@ mod tests {
         );
         assert!(!out.starts_with("error"), "{out}");
         let plan = ledger.snapshot();
-        assert!(plan.shepherd);
         assert_eq!(plan.steps[0].verify.as_deref(), Some("cargo check -p x"));
         assert_eq!(plan.steps[1].verify, None, "a blank command is no command");
         assert_eq!(plan.steps[2].verify, None);
@@ -1359,10 +1363,6 @@ mod tests {
             &ledger,
             false,
             10,
-        );
-        assert!(
-            ledger.snapshot().shepherd,
-            "a tick does not withdraw the ask"
         );
         assert_eq!(
             ledger.snapshot().steps[1].verify,
@@ -1424,13 +1424,12 @@ mod tests {
         );
         assert_eq!(ledger.snapshot().steps[0].status, StepStatus::Active);
         execute_update_plan(
-            &serde_json::json!({"shepherd": false, "plan": ["one", "two"]}),
+            &serde_json::json!({"plan": ["one", "two"]}),
             &ledger,
             false,
             10,
         );
-        assert!(!ledger.snapshot().shepherd);
-        // A plan with neither serializes exactly as it did before the fields existed.
+        // A plan with no command serializes exactly as it did before the fields existed.
         let plain = serde_json::to_string(&ledger.snapshot()).unwrap();
         assert!(
             !plain.contains("verify") && !plain.contains("shepherd"),

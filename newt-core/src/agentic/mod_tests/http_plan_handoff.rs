@@ -6,7 +6,6 @@ async fn pending_plan_final_answer_nudges_before_handoff() {
     ledger.restore(&PlanSnapshot {
         cwd: None,
         base_ref: None,
-        shepherd: false,
         target: None,
         steps: vec![
             Step {
@@ -67,7 +66,6 @@ async fn findings_summary_with_stale_plan_nudges_update_plan_then_continues() {
     ledger.restore(&PlanSnapshot {
         cwd: None,
         base_ref: None,
-        shepherd: false,
         target: None,
         steps: vec![
             Step {
@@ -168,7 +166,6 @@ async fn completed_plan_final_answer_is_accepted() {
     ledger.restore(&PlanSnapshot {
         cwd: None,
         base_ref: None,
-        shepherd: false,
         target: None,
         steps: vec![Step {
             role: None,
@@ -195,7 +192,6 @@ async fn continuing_with_active_step_after_plan_nudge_gets_action_nudge() {
     ledger.restore(&PlanSnapshot {
         cwd: None,
         base_ref: None,
-        shepherd: false,
         target: None,
         steps: vec![
             Step {
