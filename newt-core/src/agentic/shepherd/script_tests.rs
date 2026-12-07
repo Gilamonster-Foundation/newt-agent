@@ -3,7 +3,8 @@ use super::*;
 /// Tries a write, a TCP connect and an AF_INET6 socket. Only a
 /// `PermissionError` (EACCES or EPERM) counts as denied: a refused connect
 /// or any other errno is reported as itself, so an unconfined run cannot
-/// pass for a confined one.
+/// pass for a confined one. `TARGET` is a fresh path in a directory the
+/// test owns, so a fence that fails to deny the write touches nothing else.
 #[cfg(all(target_os = "linux", feature = "confine"))]
 const PROBE: &str = r#"
 import json, socket
@@ -16,7 +17,7 @@ def attempt(name, act):
     except OSError as error:
         return f"{name}: not denied ({type(error).__name__}, errno {error.errno})"
 print(json.dumps([
-    attempt("write", lambda: open("/tmp/newt-script-probe", "w").write("x")),
+    attempt("write", lambda: open(TARGET, "x").write("x")),
     attempt("connect", lambda: socket.create_connection(("127.0.0.1", 9), timeout=2)),
     attempt("socket", lambda: socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)),
 ]), flush=True)
@@ -28,7 +29,10 @@ print(json.dumps([
 #[cfg(all(target_os = "linux", feature = "confine"))]
 #[tokio::test]
 async fn the_script_cannot_write_connect_or_open_a_socket() {
-    let mut child = Child::spawn(PROBE).expect("the probe starts confined");
+    let owned = tempfile::tempdir().unwrap();
+    let target = owned.path().join("probe-write");
+    let source = format!("TARGET = {:?}\n{PROBE}", target.to_str().unwrap());
+    let mut child = Child::spawn(&source).expect("the probe starts confined");
     let line = child.line().await.unwrap_or_default();
     let stderr = child.stderr().await;
     let results: Vec<String> = serde_json::from_str(&line)
@@ -38,6 +42,7 @@ async fn the_script_cannot_write_connect_or_open_a_socket() {
         ["write: denied", "connect: denied", "socket: denied"],
         "stderr: {stderr}"
     );
+    assert!(!target.exists());
 }
 
 /// With no python3 on the `PATH` it is given, the switch refuses with the
