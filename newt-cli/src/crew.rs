@@ -729,6 +729,10 @@ fn plan_sanity(plan: &newt_core::plan::Plan) -> Vec<String> {
     use std::collections::HashSet;
     let ids: HashSet<&str> = plan.subtasks.iter().map(|s| s.id.as_str()).collect();
     let mut problems = Vec::new();
+    let mut seen = HashSet::new();
+    for s in plan.subtasks.iter().filter(|s| !seen.insert(s.id.as_str())) {
+        problems.push(format!("two subtasks share the id `{}`", s.id));
+    }
     for s in &plan.subtasks {
         for d in &s.deps {
             if !ids.contains(d.as_str()) {
