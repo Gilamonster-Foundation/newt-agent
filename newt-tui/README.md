@@ -56,11 +56,13 @@ shortcuts.
 
 ### Shepherd mode and the sub-agent list
 
-`/settings shepherd off|ask|on` decides who implements an approved plan. With
-`on`, approving a plan of more than one step hands each step to a coder and a
-reviewer sub-agent while the planner stays read-only; with `ask`, the default,
-the approval question offers that as an answer and a blank answer is still the
-plain yes. A step may carry a `verify` command; the
+`/shepherding on|off` decides who implements an approved plan. With `on`,
+approving a plan of more than one step hands each step to a coder and a
+reviewer sub-agent while the planner stays read-only. With `off`, the default,
+the planner implements its own plan, and the approval question for a plan of
+more than one step says what shepherding is: answer discuss, type
+`/shepherding on` and approve the same plan again to hand it to the flock.
+`/shepherding` alone shows the state, and `/psyche` shows it too. A step may carry a `verify` command; the
 commands are shown before the question, and your yes lets the harness run them
 on the build lane your own builds use, without network. A step that lands
 writes where it landed under that step in the plan; the planner is given a turn

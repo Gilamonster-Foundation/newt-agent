@@ -204,6 +204,13 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 
 ### Changed
 
+- **`/shepherding on|off`** (#3370) replaces `/settings shepherd off|ask|on`.
+  Shepherding is off by default; while it is off, the approval question for a
+  plan of more than one step says what shepherding is, so the operator can
+  answer discuss, type `/shepherding on` and approve the same plan again. The
+  `ask` state and its `shepherd` answer are gone: a config or `NEWT_SHEPHERD`
+  value of `ask` reads as `off`. `/psyche` shows the state.
+
 - With `[tui] mouse_viewport` on, the cockpit selects text itself (#3474).
   A drag over the transcript on the screen highlights a selection, and the
   release copies its plain text: through `pbcopy` in a local macOS session,

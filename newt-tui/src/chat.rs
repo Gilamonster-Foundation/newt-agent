@@ -645,10 +645,6 @@ fn finish_plan_approval(
     let crew = match route {
         PlanApprovalRoute::Crew(seated) => match prepare_checkout() {
             Ok(checkout) => Some((seated, checkout)),
-            Err(_) if shepherd.at == newt_core::config::AtApproval::Offer => {
-                shepherd.at = newt_core::config::AtApproval::Implement;
-                None
-            }
             Err(why) => return (unresolved_plan_checkout(states, parent, &why), None),
         },
         PlanApprovalRoute::ThisSession => {
@@ -695,8 +691,9 @@ fn finish_plan_approval(
 #[derive(Debug, Clone, Copy)]
 struct ShepherdAt {
     at: newt_core::config::AtApproval,
-    /// The plan itself asked for members (`update_plan`'s `shepherd`).
-    requested: bool,
+    /// Shepherding is off, and on it would hand this plan to members: the
+    /// question carries [`newt_core::config::SHEPHERDING_HINT`].
+    hint: bool,
 }
 
 impl ShepherdAt {
@@ -705,8 +702,9 @@ impl ShepherdAt {
         plan: &newt_core::PlanSnapshot,
         continuing: bool,
     ) -> Self {
+        use newt_core::config::{AtApproval, ShepherdSetting};
         let (members, main) = newt_core::agentic::shepherd::split_open_steps(plan);
-        Self {
+        let at = |setting: ShepherdSetting| {
             // A plan with nothing for members is implemented in the ordinary
             // way, unless a stopped run landed part of it: then even a plan
             // with only "push and open a pull request" left goes through the
@@ -714,14 +712,18 @@ impl ShepherdAt {
             // that work landed on. Approved the ordinary way, live, the
             // session had no such place and rebuilt the landed change by hand
             // in the operator's checkout.
-            at: if members.is_empty() && !continuing {
-                newt_core::config::AtApproval::Implement
+            if members.is_empty() && !continuing {
+                AtApproval::Implement
             } else if continuing {
                 setting.continuing()
             } else {
                 setting.at_approval(members.len() + main.len())
-            },
-            requested: plan.shepherd,
+            }
+        };
+        Self {
+            at: at(setting),
+            hint: setting == ShepherdSetting::Off
+                && at(ShepherdSetting::On) != AtApproval::Implement,
         }
     }
 }
@@ -908,7 +910,7 @@ impl ShepherdAt {
     /// Shepherd mode off, or nothing to hand out: approval is what it was.
     const OFF: Self = Self {
         at: newt_core::config::AtApproval::Implement,
-        requested: false,
+        hint: false,
     };
 }
 
@@ -969,7 +971,7 @@ fn run_plan_approval_with(
     // `/mode plan` is the operator's own standing choice, so leaving it is
     // their explicit act too: the question says so, and approval switches
     // the mode (design row 3).
-    let question = match (shepherd.at, entry) {
+    let question: &str = match (shepherd.at, entry) {
         (AtApproval::Shepherd, _) => {
             "Approve this plan and hand its steps to members? [Y/n/discuss] "
         }
@@ -980,16 +982,15 @@ fn run_plan_approval_with(
             "Approve this plan? [Y/n/discuss] "
         }
     };
-    // `on` hands every approval to members. `ask` does so only on the
-    // operator's own answer, so an automatic approval never escalates it.
-    let mut to_members = shepherd.at == AtApproval::Shepherd;
-    let offered;
-    let choices = if shepherd.at == AtApproval::Offer {
-        offered = newt_core::agentic::plan_approval_choices_offering_shepherd(shepherd.requested);
-        &offered[..]
+    let hinted;
+    let question = if shepherd.hint {
+        hinted = format!("{}\n{question}", newt_core::config::SHEPHERDING_HINT);
+        hinted.as_str()
     } else {
-        newt_core::agentic::PLAN_APPROVAL_CHOICES
+        question
     };
+    let to_members = shepherd.at == AtApproval::Shepherd;
+    let choices = newt_core::agentic::PLAN_APPROVAL_CHOICES;
     let verdict = if auto_approve {
         PlanVerdict::Approved
     } else {
@@ -999,13 +1000,6 @@ fn run_plan_approval_with(
             // free-text follow-up whose words go back to the model.
             Some(gate) => {
                 match gate.ask_choice(question, choices) {
-                    HumanQuestionOutcome::Answer(answer)
-                        if shepherd.at == AtApproval::Offer
-                            && answer == newt_core::agentic::SHEPHERD_CHOICE =>
-                    {
-                        to_members = true;
-                        PlanVerdict::Approved
-                    }
                     HumanQuestionOutcome::Answer(answer) if answer == "discuss" => {
                         // The decision is already Discussion. Its free text is
                         // feedback, never a second approval/rejection answer.
@@ -10938,6 +10932,7 @@ fn session_body(
                                         if shepherd_host.is_none() {
                                             shepherd_at.at =
                                                 newt_core::config::AtApproval::Implement;
+                                            shepherd_at.hint = false;
                                         }
                                         // Members are offered only when both
                                         // seats can start on their routes. The
@@ -11067,23 +11062,16 @@ fn session_body(
                                                         conversation_mode_states.stopped_run().as_ref(),
                                                     )
                                                 })();
-                                                match &bound {
-                                                    Ok(checkout) => print_newt(
+                                                if let Ok(checkout) = &bound {
+                                                    print_newt(
                                                         &format!(
                                                             "Member checkout: {} @ {}",
-                                                            checkout.host.root(), checkout.start,
+                                                            checkout.host.root(),
+                                                            checkout.start,
                                                         ),
                                                         color,
                                                         verbose,
-                                                    ),
-                                                    Err(why) if shepherd_at.at == newt_core::config::AtApproval::Offer => {
-                                                        print_newt(
-                                                            &format!("Shepherd checkout unresolved. {why} Main-session approval is available."),
-                                                            color,
-                                                            verbose,
-                                                        );
-                                                    }
-                                                    Err(_) => {}
+                                                    );
                                                 }
                                                 bound
                                             },

@@ -429,10 +429,7 @@ fn assert_discussion_reaches_planner(feedback: &str) {
                 ledger_plan: None,
             },
             false,
-            ShepherdAt {
-                at,
-                requested: false,
-            },
+            ShepherdAt { at, hint: false },
         );
         assert_eq!(gate.asked.len(), 2);
         assert!(states.plan.is_plan_mode());
@@ -1112,7 +1109,7 @@ fn awaiting_crew<'a>(
         auto_approve: false,
         shepherd: ShepherdAt {
             at: newt_core::config::AtApproval::Shepherd,
-            requested: true,
+            hint: false,
         },
     }
 }
@@ -1305,35 +1302,25 @@ fn full_auto_crew_keeps_its_standing_approval_without_a_human_check_receipt() {
 #[cfg(feature = "rich-tui")]
 #[test]
 fn repaired_seats_still_need_a_resolved_checkout_before_crew_approval() {
-    use newt_core::config::AtApproval;
-
-    for at in [AtApproval::Shepherd, AtApproval::Offer] {
-        let states = ConversationModeStates::default();
-        let parent = objective("review the pull request");
-        presented_plan(&states, &parent, "# investigate");
-        let mut request = awaiting_crew(&states, &parent);
-        request.shepherd.at = at;
-        let mut gate = ScriptedGate::new((at == AtApproval::Offer).then(|| answer("n")));
-        let (effects, start) = finish_plan_approval(
-            Some(&mut gate),
-            request,
-            repair_approval_route([answer("1"), answer("3")], true),
-            || Err("the PR head is not available locally".into()),
-            || panic!("a crew without a resolved checkout cannot act"),
-        );
-        assert!(start.is_none() && states.plan.is_plan_mode());
-        if at == AtApproval::Offer {
-            assert_eq!(gate.asked, ["Approve this plan? [Y/n/discuss] "]);
-            assert!(effects.queued.is_none());
-        } else {
-            assert!(gate.asked.is_empty());
-            let turn = effects.queued.expect("one checkout clarification");
-            assert_eq!(turn.kind, PlanTurnKind::ShepherdReturn);
-            assert_eq!(
-                turn.parent.active().root_prompt_id(),
-                parent.active().root_prompt_id()
-            );
-            assert!(turn.text.contains("the PR head is not available locally"));
-        }
-    }
+    let states = ConversationModeStates::default();
+    let parent = objective("review the pull request");
+    presented_plan(&states, &parent, "# investigate");
+    let request = awaiting_crew(&states, &parent);
+    let mut gate = ScriptedGate::new([]);
+    let (effects, start) = finish_plan_approval(
+        Some(&mut gate),
+        request,
+        repair_approval_route([answer("1"), answer("3")], true),
+        || Err("the PR head is not available locally".into()),
+        || panic!("a crew without a resolved checkout cannot act"),
+    );
+    assert!(start.is_none() && states.plan.is_plan_mode());
+    assert!(gate.asked.is_empty());
+    let turn = effects.queued.expect("one checkout clarification");
+    assert_eq!(turn.kind, PlanTurnKind::ShepherdReturn);
+    assert_eq!(
+        turn.parent.active().root_prompt_id(),
+        parent.active().root_prompt_id()
+    );
+    assert!(turn.text.contains("the PR head is not available locally"));
 }

@@ -1868,10 +1868,9 @@ async fn a_run_without_a_human_gesture_starts_no_member() {
 
 #[test]
 fn the_setting_decides_what_approval_does() {
-    use AtApproval::{Implement, Offer, Shepherd};
+    use AtApproval::{Implement, Shepherd};
     for (setting, one_step, many) in [
         (ShepherdSetting::Off, Implement, Implement),
-        (ShepherdSetting::Ask, Implement, Offer),
         (ShepherdSetting::On, Implement, Shepherd),
     ] {
         assert_eq!(setting.at_approval(1), one_step);
@@ -1883,9 +1882,44 @@ fn the_setting_decides_what_approval_does() {
     }
     assert_eq!(ShepherdSetting::parse(" ON "), Some(ShepherdSetting::On));
     assert_eq!(ShepherdSetting::parse("maybe"), None);
-    // Offering costs an operator one extra answer and no decision they did
-    // not make, so it is what a session gets without being configured.
-    assert_eq!(ShepherdSetting::default(), ShepherdSetting::Ask);
+    // Off tells the planner it implements its own plan; On, that members may.
+    assert!(!ShepherdSetting::Off.hands_plans_to_members());
+    assert!(ShepherdSetting::On.hands_plans_to_members());
+}
+
+/// Invariant 1: exactly two states, `Off` the default, and the retired `ask`
+/// reads as `Off` from the config and from `NEWT_SHEPHERD` alike, with no
+/// error. Another unknown value is refused by the config and ignored as an
+/// override, as before.
+#[test]
+fn shepherding_has_two_states_off_by_default_and_ask_reads_as_off() {
+    use crate::config::TuiConfig;
+    assert_eq!(
+        ShepherdSetting::ALL,
+        [ShepherdSetting::Off, ShepherdSetting::On]
+    );
+    assert_eq!(ShepherdSetting::default(), ShepherdSetting::Off);
+    let tui = |text: &str| toml::from_str::<TuiConfig>(text).map(|t| t.shepherd);
+    assert_eq!(tui("").unwrap(), ShepherdSetting::Off);
+    assert_eq!(tui(r#"shepherd = "ask""#).unwrap(), ShepherdSetting::Off);
+    assert_eq!(tui(r#"shepherd = "on""#).unwrap(), ShepherdSetting::On);
+    assert!(tui(r#"shepherd = "maybe""#).is_err());
+    let on = crate::Config {
+        tui: Some(toml::from_str(r#"shepherd = "on""#).unwrap()),
+        ..crate::Config::default()
+    };
+    assert_eq!(
+        ShepherdSetting::resolve(Some("ask"), &on),
+        ShepherdSetting::Off
+    );
+    assert_eq!(
+        ShepherdSetting::resolve(Some("maybe"), &on),
+        ShepherdSetting::On
+    );
+    assert_eq!(
+        ShepherdSetting::resolve(None, &crate::Config::default()),
+        ShepherdSetting::Off
+    );
 }
 
 /// A verdict that commits a change is held to the strict reading the repo
@@ -2518,24 +2552,6 @@ async fn a_stopped_run_leaves_the_rest_open_and_tells_main_why() {
     assert!(text.contains("stopped:"));
     assert!(text.contains("The module does not exist."));
     assert!(text.contains("not started: step-2"));
-}
-
-/// A blank answer selects the first choice. That is the plain yes whether or
-/// not the plan asked for members: the model's request is shown on the
-/// shepherd answer and never changes what a bare Enter does.
-#[test]
-fn a_plans_request_for_members_is_shown_and_never_becomes_the_blank_answer() {
-    use crate::agentic::{plan_approval_choices_offering_shepherd, SHEPHERD_CHOICE};
-    for requested in [false, true] {
-        let choices = plan_approval_choices_offering_shepherd(requested);
-        let ids: Vec<&str> = choices.iter().map(|c| c.id).collect();
-        assert_eq!(ids, ["yes", SHEPHERD_CHOICE, "no", "discuss"]);
-        assert_eq!(choices[1].key, "s");
-        assert_eq!(
-            choices[1].label.contains("the plan asks for this"),
-            requested
-        );
-    }
 }
 
 /// Turning shepherd mode off takes effect at the next step boundary: the

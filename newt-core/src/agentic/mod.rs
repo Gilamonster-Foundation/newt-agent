@@ -364,8 +364,8 @@ pub use note_sink::{save_note_tool_definition, NoteNudge, NoteSink};
 pub use observation::{ShellObservation, SHELL_OBSERVATION_PREFIX};
 pub use operating_mode::{select_operating_mode_tool_definition, OperatingModeControl};
 pub use plan_mode::{
-    plan_approval_choices_offering_shepherd, plan_verdict, PlanDraft, PlanDraftSink, PlanEntry,
-    PlanModeControl, PlanVerdict, PresentedPlan, PLAN_APPROVAL_CHOICES, SHEPHERD_CHOICE,
+    plan_verdict, PlanDraft, PlanDraftSink, PlanEntry, PlanModeControl, PlanVerdict, PresentedPlan,
+    PLAN_APPROVAL_CHOICES,
 };
 pub use recall::{recall_tool_definition, RecallSource, StoreRecallSource};
 pub use resume::resume_context_tool_definition;

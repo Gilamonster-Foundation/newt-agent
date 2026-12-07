@@ -107,8 +107,6 @@ pub(crate) enum Field {
     Compaction,
     /// `[context] index` (#3026): whether the navigator index warms.
     Index,
-    /// `[tui] shepherd` (#3370): who implements an approved plan.
-    Shepherd,
     /// `[tui] shepherd_coder` / `shepherd_reviewer`: the backend and model
     /// each seat runs on.
     ShepherdCoder,
@@ -145,7 +143,6 @@ impl Field {
         Self::SystemPrompt,
         Self::Compaction,
         Self::Index,
-        Self::Shepherd,
         Self::ShepherdCoder,
         Self::ShepherdReviewer,
         Self::Detail,
@@ -177,7 +174,6 @@ impl Field {
             Self::SystemPrompt => "system-prompt",
             Self::Compaction => "compaction",
             Self::Index => "index",
-            Self::Shepherd => "shepherd",
             Self::ShepherdCoder => "shepherd-coder",
             Self::ShepherdReviewer => "shepherd-reviewer",
             Self::Detail => "detail",
@@ -207,7 +203,6 @@ impl Field {
             Self::SystemPrompt => "system prompt file",
             Self::Compaction => "automatic-compaction trigger",
             Self::Index => "repository navigator index",
-            Self::Shepherd => "shepherd mode",
             Self::ShepherdCoder => "shepherd coder backend and model",
             Self::ShepherdReviewer => "shepherd reviewer backend and model",
             Self::Detail => "tool-output detail rows",
@@ -362,14 +357,6 @@ impl Field {
                 ("on", "warm the navigator index at start and /new (default)"),
                 ("off", "never walk the workspace; navigation uses the regex floor"),
             ]),
-            Self::Shepherd => owned(&[
-                ("off", "the planner implements its own plan"),
-                (
-                    "ask",
-                    "plan approval offers to hand the steps to coder and reviewer members (default)",
-                ),
-                ("on", "every approved plan of more than one step goes to members"),
-            ]),
             // A backend, with a model on it or without. `reset` returns the
             // seat to `[tui]` and its role file; `session` follows the
             // session's backend and model, both, over them until `reset`.
@@ -517,14 +504,6 @@ impl Field {
                 crate::migration_notices::read(newt_core::config::session_compaction_trigger_policy)
                     .keyword()
                     .to_string()
-            }
-            // Read at the next plan approval.
-            Self::Shepherd => {
-                let cfg = crate::migration_notices::read(|report| {
-                    newt_core::Config::resolve_unpublished(report)
-                })
-                .unwrap_or_default();
-                newt_core::config::shepherd_setting(&cfg).to_string()
             }
             // See `seat_row`.
             Self::ShepherdCoder | Self::ShepherdReviewer => {
@@ -1152,9 +1131,6 @@ fn apply(field: Field, value: &str) -> Result<String, String> {
         Field::Index => {
             newt_core::process_env::set_var(newt_core::config::CONTEXT_INDEX_ENV, value);
         }
-        Field::Shepherd => {
-            newt_core::process_env::set_var(newt_core::config::SHEPHERD_ENV, value);
-        }
         Field::ShepherdCoder | Field::ShepherdReviewer => set_seat(field, value, || {
             crate::migration_notices::read(|report| newt_core::Config::resolve_unpublished(report))
                 .unwrap_or_default()
@@ -1554,6 +1530,30 @@ fn journalled_personality(
         Ok((format!("personality overrides: {to}"), to))
     })
     .unwrap_or_else(|never| (never, None))
+}
+
+/// Shepherding as this session resolves it: the `/shepherding` override,
+/// else `[tui] shepherd`, else off.
+pub(crate) fn shepherding() -> newt_core::config::ShepherdSetting {
+    let cfg =
+        crate::migration_notices::read(|report| newt_core::Config::resolve_unpublished(report))
+            .unwrap_or_default();
+    newt_core::config::shepherd_setting(&cfg)
+}
+
+/// `/shepherding on|off` (#3370): the session override the next plan approval
+/// reads, recorded like any other setting.
+pub(crate) fn set_shepherding(to: newt_core::config::ShepherdSetting) -> String {
+    recorded_values(
+        "shepherding",
+        shepherding().as_str().into(),
+        "/shepherding",
+        || {
+            newt_core::process_env::set_var(newt_core::config::SHEPHERD_ENV, to.as_str());
+            Ok((format!("shepherding → {to}"), to.as_str().into()))
+        },
+    )
+    .map_or_else(|never| never, |(message, _)| message)
 }
 
 /// The runtime write for cognition, and the posture mark that must accompany

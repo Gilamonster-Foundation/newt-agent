@@ -89,7 +89,8 @@ const ENV_KEYS: &[&str] = &[
     "NEWT_THINKING",
     "NEWT_NUDGE",
     "NEWT_MARKDOWN",
-    // #3370: each shepherd seat's session override.
+    // #3370: `/shepherding on|off` and each shepherd seat's session override.
+    crate::config::SHEPHERD_ENV,
     crate::config::ShepherdSeat::Coder.env(),
     crate::config::ShepherdSeat::Reviewer.env(),
     "NEWT_COMPACTION_TRIGGER",

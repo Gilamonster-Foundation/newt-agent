@@ -231,6 +231,8 @@ pub(crate) fn dispatch(
             print_newt(&psyche_command(rest), color, verbose);
         }
 
+        "shepherding" => print_newt(&shepherding_command(arg1), color, verbose),
+
         other => {
             unreachable!("commands::settings::dispatch routed a non-setting command: {other:?}")
         }
@@ -432,6 +434,21 @@ fn cognition_command(arg: &str) -> String {
     }
 }
 
+/// `/shepherding [on|off]` (#3370): bare, the state and what shepherding is.
+pub(crate) fn shepherding_command(arg: &str) -> String {
+    use newt_core::config::ShepherdSetting;
+    match arg.trim().to_ascii_lowercase().as_str() {
+        "" => format!(
+            "shepherding is {} (/shepherding on|off).\n{}",
+            settings_form::shepherding(),
+            newt_core::config::SHEPHERDING_HINT
+        ),
+        "on" => settings_form::set_shepherding(ShepherdSetting::On),
+        "off" => settings_form::set_shepherding(ShepherdSetting::Off),
+        other => format!("usage: /shepherding [on|off] (got `{other}`)"),
+    }
+}
+
 /// The retired top-level dials' redirect line (#1665) — pure so the exact
 /// wording is pinned by test: it must name the panel AND the text-setter form,
 /// and say plainly that nothing changed.
@@ -570,6 +587,10 @@ fn psyche_command(rest: &str) -> String {
     out.push_str(
         "\n              how many minds work the task                   (NEWT_TEAM / newt crew)",
     );
+    out.push_str(&format!("\n  shepherding {}", settings_form::shepherding()));
+    out.push_str(
+        "\n              a flock of sub-agents carries out the plan    (/shepherding on|off)",
+    );
     out.push_str(&format!(
         "\nobsessive = cognition {} + tenacity {} + crew on; initiative is left alone.",
         newt_core::psyche::OBSESSIVE_COGNITION.label(),
@@ -585,7 +606,7 @@ fn psyche_command(rest: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{cognition_command, tenacity_command};
-    use crate::settings_form::{Field, ValueSpace};
+    use crate::settings_form::{self, Field, ValueSpace};
 
     /// **Every value the field declares must be reachable through the slash
     /// command.** Not "fold and stream are accepted" — that would be a third
@@ -671,6 +692,48 @@ mod tests {
         assert!(err.contains("unknown cognition"), "{err}");
 
         set_cli_cognition(restore);
+    }
+
+    /// Invariant 3: `/shepherding on|off` writes the session override the
+    /// `/settings shepherd` field wrote; bare, it prints the state and the
+    /// hint; help lists it; the field row is gone and the seat rows stay.
+    #[test]
+    fn shepherding_sets_the_session_override_and_replaces_the_settings_field() {
+        use newt_core::config::{ShepherdSetting, SHEPHERDING_HINT, SHEPHERD_ENV};
+        let _guard = newt_core::test_guard::GlobalSettingsGuard::acquire();
+        super::shepherding_command("on");
+        assert_eq!(std::env::var(SHEPHERD_ENV).as_deref(), Ok("on"));
+        assert_eq!(settings_form::shepherding(), ShepherdSetting::On);
+        let bare = super::shepherding_command("");
+        assert!(bare.starts_with("shepherding is on"), "{bare}");
+        assert!(bare.contains(SHEPHERDING_HINT), "{bare}");
+        super::shepherding_command("OFF");
+        assert_eq!(std::env::var(SHEPHERD_ENV).as_deref(), Ok("off"));
+        assert_eq!(settings_form::shepherding(), ShepherdSetting::Off);
+        assert!(super::shepherding_command("ask").starts_with("usage:"));
+        assert_eq!(std::env::var(SHEPHERD_ENV).as_deref(), Ok("off"));
+
+        assert!(crate::help_lines()
+            .iter()
+            .any(|line| line.trim_start().starts_with("/shepherding ")));
+        let fields: Vec<&str> = Field::ALL.iter().map(|f| f.name()).collect();
+        assert!(!fields.contains(&"shepherd"), "{fields:?}");
+        assert!(fields.contains(&"shepherd-coder") && fields.contains(&"shepherd-reviewer"));
+    }
+
+    /// Invariant 5: `/psyche` shows the shepherding state on one row.
+    #[test]
+    fn psyche_shows_the_shepherding_state() {
+        let _guard = newt_core::test_guard::GlobalSettingsGuard::acquire();
+        for state in ["on", "off"] {
+            newt_core::process_env::set_var(newt_core::config::SHEPHERD_ENV, state);
+            let out = super::psyche_command("");
+            let rows: Vec<&str> = out
+                .lines()
+                .filter(|line| line.trim_start().starts_with("shepherding"))
+                .collect();
+            assert_eq!(rows, [format!("  shepherding {state}")], "{out}");
+        }
     }
 
     #[test]

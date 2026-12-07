@@ -1,9 +1,9 @@
 //! #3370: what the `shepherd` setting adds to plan approval. With the setting
-//! off, approval is `plan_approval.rs`'s tests, unchanged: `run_plan_approval`
-//! is `run_plan_approval_with(.., ShepherdAt::OFF)`.
+//! off and no hint, approval is `plan_approval.rs`'s tests, unchanged:
+//! `run_plan_approval` is `run_plan_approval_with(.., ShepherdAt::OFF)`.
 
 use super::*;
-use newt_core::agentic::{PlanEntry, PlanModeControl as _, PromptDisposition, SHEPHERD_CHOICE};
+use newt_core::agentic::{PlanEntry, PlanModeControl as _, PromptDisposition};
 use newt_core::config::AtApproval;
 use newt_core::Caveats;
 use newt_policy::permissions::{
@@ -75,8 +75,8 @@ fn approve(
     )
 }
 
-fn at(at: AtApproval, requested: bool) -> ShepherdAt {
-    ShepherdAt { at, requested }
+fn at(at: AtApproval) -> ShepherdAt {
+    ShepherdAt { at, hint: false }
 }
 
 fn check_plan(steps: &[(newt_core::StepStatus, Option<&str>)]) -> newt_core::PlanSnapshot {
@@ -116,11 +116,7 @@ fn all_publication_uses_ordinary_approved_implementation() {
     use newt_core::config::ShepherdSetting;
     use newt_core::StepStatus::{Active, Todo};
     let plan = check_plan(&[(Active, Some("git push")), (Todo, Some("gh pr create"))]);
-    for setting in [
-        ShepherdSetting::On,
-        ShepherdSetting::Ask,
-        ShepherdSetting::Off,
-    ] {
+    for setting in [ShepherdSetting::On, ShepherdSetting::Off] {
         // With a stopped run that landed part of the plan, the same plan is
         // the next test's subject.
         let states = ConversationModeStates::default();
@@ -159,11 +155,7 @@ fn publication_left_after_a_stopped_run_still_goes_through_the_run() {
     use newt_core::config::ShepherdSetting;
     use newt_core::StepStatus::{Active, Todo};
     let plan = check_plan(&[(Active, Some("git push")), (Todo, Some("gh pr create"))]);
-    for setting in [
-        ShepherdSetting::On,
-        ShepherdSetting::Ask,
-        ShepherdSetting::Off,
-    ] {
+    for setting in [ShepherdSetting::On, ShepherdSetting::Off] {
         assert_eq!(
             ShepherdAt::for_plan(setting, &plan, true).at,
             setting.continuing(),
@@ -392,13 +384,7 @@ fn on_keeps_the_clamp_and_queues_members_instead_of_an_implementing_turn() {
     ] {
         let states = ConversationModeStates::default();
         let mut gate = Gate::answering("y");
-        let effects = approve(
-            &mut gate,
-            &states,
-            entry,
-            false,
-            at(AtApproval::Shepherd, false),
-        );
+        let effects = approve(&mut gate, &states, entry, false, at(AtApproval::Shepherd));
         assert_eq!(
             gate.asked,
             ["Approve this plan and hand its steps to members? [Y/n/discuss] "]
@@ -428,31 +414,28 @@ fn on_refused_or_discussed_starts_no_member() {
             &states,
             PlanEntry::ModelDuringAct,
             false,
-            at(AtApproval::Shepherd, false),
+            at(AtApproval::Shepherd),
         );
         assert!(effects.shepherd.is_none(), "{answer}");
         assert!(states.plan.is_plan_mode());
     }
 }
 
-/// `ask`: the answer is offered, and only the operator choosing it starts
-/// members. A plain yes is the approval it always was.
-#[test]
-fn ask_offers_the_answer_and_only_that_answer_starts_members() {
-    let states = ConversationModeStates::default();
-    let mut gate = Gate::answering(SHEPHERD_CHOICE);
-    let effects = approve(
-        &mut gate,
-        &states,
-        PlanEntry::IntakeInferred,
-        false,
-        at(AtApproval::Offer, false),
-    );
-    assert_eq!(gate.asked, ["Approve this plan? [Y/n/discuss] "]);
-    assert_eq!(gate.offered, ["yes", SHEPHERD_CHOICE, "no", "discuss"]);
-    assert!(effects.shepherd.is_some());
-    assert!(states.plan.is_plan_mode());
+fn two_step_plan() -> newt_core::PlanSnapshot {
+    use newt_core::StepStatus::{Active, Todo};
+    check_plan(&[(Active, None), (Todo, None)])
+}
 
+const PLAIN_QUESTION: &str = "Approve this plan? [Y/n/discuss] ";
+
+/// Invariant 4: while shepherding is off, the question for a plan that
+/// shepherding would hand to members carries the hint, and the answers and
+/// their meanings are the plain ones: a yes implements in this context.
+#[test]
+fn off_puts_the_hint_inside_the_question_for_a_plan_of_several_steps() {
+    use newt_core::config::ShepherdSetting;
+    let shepherd = ShepherdAt::for_plan(ShepherdSetting::Off, &two_step_plan(), false);
+    assert_eq!(shepherd.at, AtApproval::Implement);
     let states = ConversationModeStates::default();
     states.plan.set_plan_mode(true).unwrap();
     let mut gate = Gate::answering("y");
@@ -461,49 +444,93 @@ fn ask_offers_the_answer_and_only_that_answer_starts_members() {
         &states,
         PlanEntry::IntakeInferred,
         false,
-        at(AtApproval::Offer, false),
+        shepherd,
     );
+    assert_eq!(
+        gate.asked,
+        [format!(
+            "Shepherding lets newt manage a flock of sub-agents, in workflows it scripts. \
+             You approve each workflow before it runs.\n{PLAIN_QUESTION}"
+        )]
+    );
+    assert_eq!(gate.offered, ["yes", "no", "discuss"]);
     assert!(effects.shepherd.is_none());
     assert!(
         !states.plan.is_plan_mode(),
-        "a plain yes lifts the clamp as before"
+        "a yes lifts the clamp as before"
     );
     let (_, origin) = effects.queued.expect("the implementing turn").into_input();
-    assert!(matches!(
-        origin,
-        ModelInputOrigin::HarnessPlanApproval {
-            turn: HarnessPlanTurn::Implement,
-            ..
-        }
-    ));
+    assert!(implements_approved_plan(&origin));
 }
 
-/// `ask` is the default setting, so what a bare Enter does is never the
-/// model's choice: a plan that asked for members is offered the same answers
-/// in the same order, and a blank or plain yes still implements here.
+/// Invariant 4: a one-step plan has nothing to hand out, so no hint; nor
+/// while shepherding is on, which needs none.
 #[test]
-fn a_plans_request_never_makes_a_blank_answer_start_members() {
-    for answer in ["", "yes"] {
-        let states = ConversationModeStates::default();
-        states.plan.set_plan_mode(true).unwrap();
-        let mut gate = Gate::answering(answer);
-        let effects = approve(
-            &mut gate,
-            &states,
-            PlanEntry::IntakeInferred,
-            false,
-            at(AtApproval::Offer, true),
-        );
-        assert_eq!(gate.offered, ["yes", SHEPHERD_CHOICE, "no", "discuss"]);
-        assert!(effects.shepherd.is_none(), "answer {answer:?}");
-        assert!(!states.plan.is_plan_mode(), "answer {answer:?}");
-    }
+fn no_hint_for_a_one_step_plan_or_while_shepherding_is_on() {
+    use newt_core::config::ShepherdSetting;
+    use newt_core::StepStatus::Todo;
+    let one_step = check_plan(&[(Todo, None)]);
+    assert!(!ShepherdAt::for_plan(ShepherdSetting::Off, &one_step, false).hint);
+    assert!(!ShepherdAt::for_plan(ShepherdSetting::On, &two_step_plan(), false).hint);
+    let states = ConversationModeStates::default();
+    let mut gate = Gate::answering("y");
+    approve(
+        &mut gate,
+        &states,
+        PlanEntry::IntakeInferred,
+        false,
+        ShepherdAt::for_plan(ShepherdSetting::Off, &one_step, false),
+    );
+    assert_eq!(gate.asked, [PLAIN_QUESTION]);
 }
 
-/// An automatic approval never turns `ask` into members; under `on` it does,
-/// because `on` and `/mode full-auto` are both the operator's standing choice.
+/// Invariant 4: answer discuss, type `/shepherding on`, approve the same plan
+/// again: that approval shepherds it.
 #[test]
-fn automatic_approval_starts_members_under_on_and_never_under_ask() {
+fn discuss_then_shepherding_on_then_reapproval_shepherds_the_same_plan() {
+    use newt_core::config::ShepherdSetting;
+    let _guard = newt_core::test_guard::GlobalSettingsGuard::acquire();
+    newt_core::process_env::remove_var(newt_core::config::SHEPHERD_ENV);
+    let plan = two_step_plan();
+    let states = ConversationModeStates::default();
+    states.plan.set_plan_mode(true).unwrap();
+    let mut gate = Gate::answering("discuss");
+    let effects = approve(
+        &mut gate,
+        &states,
+        PlanEntry::IntakeInferred,
+        false,
+        ShepherdAt::for_plan(ShepherdSetting::Off, &plan, false),
+    );
+    assert!(effects.shepherd.is_none());
+    assert!(states.plan.is_plan_mode(), "discuss keeps the clamp");
+
+    let said = crate::commands::settings::shepherding_command("on");
+    assert!(said.contains("on"), "{said}");
+    let setting = crate::settings_form::shepherding();
+    assert_eq!(setting, ShepherdSetting::On);
+    let mut gate = Gate::answering("y");
+    let effects = approve(
+        &mut gate,
+        &states,
+        PlanEntry::IntakeInferred,
+        false,
+        ShepherdAt::for_plan(setting, &plan, false),
+    );
+    assert_eq!(
+        gate.asked,
+        ["Approve this plan and hand its steps to members? [Y/n/discuss] "]
+    );
+    assert!(effects.shepherd.is_some(), "the same plan is shepherded");
+    assert!(effects.queued.is_none());
+    assert!(states.plan.is_plan_mode(), "the planner stays clamped");
+}
+
+/// An automatic approval hands a plan to members only under `on`, because
+/// `on` and `/mode full-auto` are both the operator's standing choice.
+#[test]
+fn automatic_approval_starts_members_under_on_and_never_under_off() {
+    use newt_core::config::ShepherdSetting;
     let states = ConversationModeStates::default();
     states.plan.set_plan_mode(true).unwrap();
     let mut gate = Gate::answering("unused");
@@ -512,7 +539,7 @@ fn automatic_approval_starts_members_under_on_and_never_under_ask() {
         &states,
         PlanEntry::ModelDuringAct,
         true,
-        at(AtApproval::Offer, true),
+        ShepherdAt::for_plan(ShepherdSetting::Off, &two_step_plan(), false),
     );
     assert!(gate.asked.is_empty());
     assert!(effects.shepherd.is_none());
@@ -524,7 +551,7 @@ fn automatic_approval_starts_members_under_on_and_never_under_ask() {
         &states,
         PlanEntry::ModelDuringAct,
         true,
-        at(AtApproval::Shepherd, false),
+        at(AtApproval::Shepherd),
     );
     assert!(gate.asked.is_empty());
     assert!(effects.shepherd.is_some());
