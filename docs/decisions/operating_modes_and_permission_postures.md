@@ -138,6 +138,11 @@ a shell below Newt. To share an existing shell in the same tab, use
 `/mode devops attach PANE` with its Herdr pane ID. The shell stays alive when
 you leave DevOps.
 
+Ask Newt “Help me find the biggest directories in my home folder.” It should
+give you a command to run, explain the flags and output, and wait for you.
+A request for a runbook should produce steps you can follow. To have Newt
+type a particular step, ask it explicitly to type in your shared shell.
+
 1. In the operator pane run `printf 'service healthy\n'`. Ask Newt what the
    terminal shows. Its `devops_pane` tool reads rendered text and recent
    scrollback on demand.

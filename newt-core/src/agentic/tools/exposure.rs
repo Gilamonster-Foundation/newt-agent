@@ -214,6 +214,23 @@ impl ExposureSettings {
         listed && !(self.read_only && WRITE_TOOL_NAMES.contains(&name))
     }
 
+    fn restrict_to(&mut self, tools: &[String]) {
+        self.allow_list = Some(match self.allow_list.take() {
+            Some(operator) => operator.into_iter().filter(|n| tools.contains(n)).collect(),
+            None => tools.to_vec(),
+        });
+    }
+
+    /// DevOps operates only through the operator-selected pane. The allow-list
+    /// also rejects attempted direct calls and schema promotion during dispatch.
+    #[must_use]
+    pub fn for_operating_mode(mut self, mode: crate::operating_mode::OperatingMode) -> Self {
+        if mode == crate::operating_mode::OperatingMode::DevOps {
+            self.restrict_to(&["devops_pane".to_owned()]);
+        }
+        self
+    }
+
     /// The session's exposure as a shepherd member sees it (#3384): narrowed to
     /// the role's `tools`, and with the write tools hidden when the member's
     /// authority denies every write. It only narrows: the role's list is
@@ -226,10 +243,7 @@ impl ExposureSettings {
         caveats: &newt_policy::caveats::Caveats,
     ) -> Self {
         if let Some(tools) = tools {
-            self.allow_list = Some(match self.allow_list.take() {
-                Some(operator) => operator.into_iter().filter(|n| tools.contains(n)).collect(),
-                None => tools.to_vec(),
-            });
+            self.restrict_to(tools);
         }
         self.read_only |= caveats.fs_write == newt_policy::caveats::Scope::none();
         self

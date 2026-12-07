@@ -1906,6 +1906,17 @@ fn apply_operating_mode_to_intake(
     intake: &mut newt_core::agentic::PromptIntake,
 ) {
     match mode {
+        OperatingMode::DevOps
+            if matches!(
+                intake.disposition(),
+                newt_core::agentic::PromptDisposition::Act
+                    | newt_core::agentic::PromptDisposition::Research
+            ) =>
+        {
+            // The operator performs the steps. An action-shaped question should
+            // not arm narration retries that pressure the model to execute.
+            intake.enforce_read_only(newt_core::agentic::PromptDisposition::Explain);
+        }
         OperatingMode::Plan => {
             intake.enforce_read_only(newt_core::agentic::PromptDisposition::Plan);
         }

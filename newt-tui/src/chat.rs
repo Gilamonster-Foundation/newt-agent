@@ -6474,7 +6474,7 @@ fn session_body(
                                     // presence flag read from the same session state that
                                     // fills the turn's `ChatCtx`.
                                     let exposure =
-                                        newt_core::ExposureSettings::from(cfg.tool_exposure());
+                                        newt_core::ExposureSettings::from(cfg.tool_exposure()).for_operating_mode(active_operating_mode);
                                     let features = context_features(
                                         &cfg,
                                         context_manager(&cfg, context_manager_override),
@@ -10513,7 +10513,7 @@ fn session_body(
                                             // `[prompt] components`: `card` off (config load
                                             // checked its tools are hidden).
                                             omit_card: !turn_components.is_on_id("card"),
-                                            ..newt_core::ExposureSettings::from(cfg.tool_exposure())
+                                            ..newt_core::ExposureSettings::from(cfg.tool_exposure()).for_operating_mode(active_operating_mode)
                                         },
                                         // Step 26.6a (#585): the experiential store
                                         // for record/recall — Some only when on.

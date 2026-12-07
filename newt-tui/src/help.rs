@@ -544,7 +544,7 @@ enable/disable rewrites ~/.newt/config.toml."
   /mode list         same as bare /mode
   /mode show         show only the active mode
   /mode <name>       select chat, dev, devops, admin, plan, diagnose, auto, or full-auto
-  /mode devops        open a shared shell in Herdr; /help devops lists its controls
+  /mode devops        get shell coaching and runbooks in Herdr; /help devops lists its controls
   /mode reset        return to chat (the default)
 
 Modes guide working style. Plan may update Newt's plan ledger but cannot mutate
