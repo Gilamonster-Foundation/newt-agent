@@ -1,16 +1,19 @@
 //! DevOps is a driver for terminals owned by the operator's Herdr session.
 //! Only local slash commands choose panes or enable delegation. A model call
 //! carries an operation, never a socket path, command-line program, or pane ID.
+mod watch;
 use anyhow::{bail, ensure, Context, Result};
+use newt_core::operating_mode::PaneIntent;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+use watch::Watch;
 
 const PREREQUISITE: &str =
     "Launch newt inside a Herdr terminal with its local API socket to use /mode devops.";
-pub(crate) const HELP: &str = "/mode devops [vertical|horizontal|attach PANE] · /devops status|pause|resume|revoke|pi on|pi off";
+pub(crate) const HELP: &str = "/mode devops [vertical|horizontal|attach PANE] · /devops status|pause|resume|revoke|watch on [SECONDS]|watch off|pi on|pi off";
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Pane {
     pane_id: String,
     terminal_id: String,
@@ -26,6 +29,7 @@ impl Pane {
     }
 }
 
+#[derive(Clone)]
 struct Herdr {
     socket: PathBuf,
     parent: String,
@@ -133,10 +137,7 @@ impl Herdr {
             .as_str()
             .context("Herdr omitted terminal text")?;
         let tail = text.char_indices().rev().nth(8191).map_or(0, |(i, _)| i);
-        Ok((
-            revision,
-            newt_core::agentic::wrap_untrusted("Herdr terminal screen", &text[tail..]),
-        ))
+        Ok((revision, text[tail..].to_owned()))
     }
 }
 
@@ -149,6 +150,7 @@ pub(crate) struct DevOps {
     typing: bool,
     pi_enabled: bool,
     pi: Option<Pane>,
+    watch: Option<Watch>,
 }
 
 impl DevOps {
@@ -186,6 +188,7 @@ impl DevOps {
             typing: false,
             pi_enabled: false,
             pi: None,
+            watch: None,
         })
     }
 
@@ -215,7 +218,7 @@ impl DevOps {
 
     pub fn status(&self) -> String {
         format!(
-            "DevOps shell {} · sharing {} · typing {} · Pi {}. {HELP}",
+            "DevOps shell {} · sharing {} · typing {} · Pi {} · watch {}. {HELP}",
             self.operator.pane_id,
             if self.paused { "paused" } else { "on" },
             if self.typing { "session" } else { "ask" },
@@ -223,14 +226,19 @@ impl DevOps {
                 "allowed"
             } else {
                 "blocked"
-            }
+            },
+            self.watch
+                .as_ref()
+                .map_or_else(|| "off".into(), Watch::status)
         )
     }
 
     pub fn configure(&mut self, arg: &str) -> Result<String> {
         match arg {
             "" | "status" => (),
+            "watch off" => self.watch = None,
             "pause" => {
+                self.watch = None;
                 self.paused = true;
                 self.typing = false;
             }
@@ -243,10 +251,19 @@ impl DevOps {
         Ok(self.status())
     }
 
-    pub fn call(&mut self, args: &Value, ask: crate::settings_form::Ask<'_>) -> Result<String> {
+    pub fn call(
+        &mut self,
+        intent: PaneIntent,
+        args: &Value,
+        ask: crate::settings_form::Ask<'_>,
+    ) -> Result<String> {
         ensure!(!self.paused, "Sharing paused");
+        ensure!(args["action"].as_str().is_some_and(|action| intent.actions().contains(&action)),
+            "This turn is for observation. Interpret the pane and suggest any next command for the operator.");
         match args["action"].as_str() {
-            Some("read") => self.host.read(&self.operator).map(|(_, text)| text),
+            Some("read") => self.host.read(&self.operator).map(|(_, text)| {
+                newt_core::agentic::wrap_untrusted("Herdr terminal screen", &text)
+            }),
             Some("type") => self.type_line(args, ask),
             Some("pi_read" | "pi_prompt") if !self.pi_enabled => {
                 bail!("Pi subpanes are blocked. The operator controls /devops pi on.")
@@ -254,7 +271,9 @@ impl DevOps {
             Some("pi_read") => {
                 let child = self.pi.as_ref().context("Pi has not been launched")?;
                 self.check_pi(child)?;
-                self.host.read(child).map(|(_, text)| text)
+                self.host.read(child).map(|(_, text)| {
+                    newt_core::agentic::wrap_untrusted("Herdr terminal screen", &text)
+                })
             }
             Some("pi_prompt") => {
                 let text = literal(args)?;

@@ -1978,6 +1978,7 @@ fn persist_incomplete_turn(
 #[cfg_attr(not(feature = "rich-tui"), allow(dead_code))]
 #[derive(Clone, Debug)]
 pub(crate) struct BackgroundJob {
+    last_poll: Option<std::sync::Arc<std::sync::Mutex<std::time::Instant>>>,
     label: std::sync::Arc<str>,
     running: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
@@ -1986,9 +1987,45 @@ pub(crate) struct BackgroundJob {
 impl BackgroundJob {
     pub(crate) fn start(label: impl Into<String>) -> Self {
         Self {
+            last_poll: None,
             label: std::sync::Arc::from(label.into()),
             running: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
         }
+    }
+
+    pub(crate) fn polling(label: String) -> Self {
+        Self {
+            last_poll: Some(std::sync::Arc::new(std::sync::Mutex::new(
+                std::time::Instant::now(),
+            ))),
+            ..Self::start(label)
+        }
+    }
+
+    pub(crate) fn sampled(&self) {
+        if let Some(last) = &self.last_poll {
+            *last.lock().unwrap_or_else(|e| e.into_inner()) = std::time::Instant::now();
+        }
+    }
+
+    pub(crate) fn shows_activity_row(&self) -> bool {
+        self.last_poll.is_none() && self.is_running()
+    }
+
+    pub(crate) fn poll_marker(&self) -> Option<String> {
+        let last = self
+            .last_poll
+            .as_ref()?
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        self.is_running().then(|| {
+            let pulse = if last.elapsed() < std::time::Duration::from_secs(1) {
+                "*"
+            } else {
+                "·"
+            };
+            format!("[{pulse} {}] ", self.label)
+        })
     }
 
     pub(crate) fn label(&self) -> &str {
@@ -4083,6 +4120,9 @@ fn session_body(
                 newt_core::operating_mode::set_session_operating_mode(active_operating_mode);
             }
         }
+        if let Some(panes) = &mut devops {
+            panes.check_watch_route(&choice, &inf_model);
+        }
         if let Some(notice) = window_discovery.update(&mut choice, &mut inf_context_window) {
             print_newt(&notice, color, verbose);
         }
@@ -4465,8 +4505,10 @@ fn session_body(
             surface.set_background_jobs(
                 nav_warmup
                     .as_ref()
-                    .map(|warmup| vec![warmup.job.clone()])
-                    .unwrap_or_default(),
+                    .map(|warmup| warmup.job.clone())
+                    .into_iter()
+                    .chain(devops.as_ref().and_then(|panes| panes.watch_job()))
+                    .collect(),
             );
             // #1669 PR-B: project the live tabs for the bar, once per loop head
             // beside the runtime context. Labels are computed FRESH from the
@@ -4549,6 +4591,7 @@ fn session_body(
             }
             ReadOutcome::Line(line) => {
                 let task = operator_task(&line);
+                let pane_intent = newt_core::operating_mode::PaneIntent::from_request(&task);
                 if task.is_empty() {
                     continue;
                 }
@@ -5450,7 +5493,30 @@ fn session_body(
                         let result = devops
                             .as_mut()
                             .ok_or_else(|| anyhow::anyhow!("Select /mode devops in Herdr first."))
-                            .and_then(|panes| panes.configure(arg));
+                            .and_then(|panes| {
+                                let words = arg.split_whitespace().collect::<Vec<_>>();
+                                if let ["watch", "on", interval @ ..] = words.as_slice() {
+                                    anyhow::ensure!(
+                                        newt_core::ExposureSettings::from(cfg.tool_exposure())
+                                            .operator_visible("devops_pane"),
+                                        "The current tool profile disables pane sharing."
+                                    );
+                                    let seconds = match interval {
+                                        [] => 10,
+                                        [seconds] => seconds.parse()?,
+                                        _ => anyhow::bail!("{}", crate::devops::HELP),
+                                    };
+                                    panes.start_watch(
+                                        seconds,
+                                        &choice,
+                                        &inf_model,
+                                        run_allowance.clone(),
+                                        &rt,
+                                    )
+                                } else {
+                                    panes.configure(arg)
+                                }
+                            });
                         print_newt(&result.unwrap_or_else(|e| e.to_string()), color, verbose);
                         continue;
                     }
@@ -10379,7 +10445,8 @@ fn session_body(
                         {
                             return Err("Read-only tool profile".into());
                         }
-                        pane.call(args, &ask_surface).map_err(|e| format!("{e:#}"))
+                        pane.call(pane_intent, args, &ask_surface)
+                            .map_err(|e| format!("{e:#}"))
                     };
                     let devops_pane =
                         pane_active.then_some(&drive_pane as &newt_core::agentic::DevOpsPane<'_>);
@@ -10509,6 +10576,7 @@ fn session_body(
                                         exposure: newt_core::ExposureSettings {
                                             // #2938: a system prompt file is the
                                             // whole system message.
+                                            pane_intent,
                                             verbatim_system: matches!(last_override, Ok(Some(_))),
                                             // `[prompt] components`: `card` off (config load
                                             // checked its tools are hidden).

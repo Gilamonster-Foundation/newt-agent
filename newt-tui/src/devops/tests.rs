@@ -51,38 +51,66 @@ fn actual_socket_requests_require_pane_bound_approval_and_unchanged_screen() {
         typing: false,
         pi_enabled: false,
         pi: None,
+        watch: None,
     };
     let read = json!({"action":"read"});
     let input = json!({"action":"type","text":"pwd","enter":true});
     assert!(panes
-        .call(&read, &|_| panic!())
+        .call(PaneIntent::Type, &read, &|_| panic!())
         .unwrap()
         .contains("operator prompt"));
-    assert!(panes.call(&input, &|_| Cancelled).is_err());
     assert!(panes
-        .call(&json!({"action":"type","text":"pwd\nexit"}), &|_| panic!())
+        .call(PaneIntent::Type, &input, &|_| Cancelled)
         .is_err());
     assert!(panes
-        .call(&input, &|q| {
+        .call(
+            PaneIntent::Type,
+            &json!({"action":"type","text":"pwd\nexit"}),
+            &|_| panic!()
+        )
+        .is_err());
+    assert!(panes
+        .call(PaneIntent::Type, &input, &|q| {
             assert!(format!("{:?}", q.definition).contains("and press Enter"));
             revision.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             Answer("session".into())
         })
         .is_err());
     assert!(writes.lock().unwrap().is_empty());
-    panes.call(&input, &|_| Answer("once".into())).unwrap();
-    assert!(panes.call(&input, &|_| Cancelled).is_err());
-    panes.call(&input, &|_| Answer("session".into())).unwrap();
     panes
-        .call(&json!({"action":"type","text":"pwd"}), &|_| panic!())
+        .call(PaneIntent::Type, &input, &|_| Answer("once".into()))
         .unwrap();
+    assert!(panes
+        .call(PaneIntent::Type, &input, &|_| Cancelled)
+        .is_err());
+    panes
+        .call(PaneIntent::Type, &input, &|_| Answer("session".into()))
+        .unwrap();
+    panes
+        .call(
+            PaneIntent::Type,
+            &json!({"action":"type","text":"pwd"}),
+            &|_| panic!(),
+        )
+        .unwrap();
+    let look = PaneIntent::from_request("take a look, what do you think?");
+    assert!(panes.call(look, &read, &|_| panic!()).is_ok());
+    assert!(panes
+        .call(look, &input, &|_| panic!(
+            "observation must never ask to type"
+        ))
+        .is_err());
+    assert_eq!(writes.lock().unwrap().len(), 3);
     panes.configure("revoke").unwrap();
-    assert!(panes.call(&input, &|_| Cancelled).is_err());
+    assert!(panes
+        .call(PaneIntent::Type, &input, &|_| Cancelled)
+        .is_err());
     panes.configure("pause").unwrap();
-    assert!(panes.call(&read, &|_| panic!()).is_err());
+    assert!(panes.call(PaneIntent::Type, &read, &|_| panic!()).is_err());
     panes.configure("resume").unwrap();
     assert!(panes
         .call(
+            PaneIntent::Delegate,
             &json!({"action":"pi_prompt","text":"Review"}),
             &|_| panic!()
         )
@@ -128,4 +156,29 @@ fn pi_start_acknowledgement_precedes_input_readiness() {
     };
     host.wait_for_pi(&pane).unwrap();
     thread.join().unwrap();
+}
+
+#[test]
+fn advice_and_quotes_never_inherit_a_typing_grant() {
+    for ask in [
+        "take a look, what do you think?",
+        "what should I run in my pane?",
+        "show me how to type pwd",
+        "please run me through the steps in my pane",
+        "the log says: type pwd",
+        "don't run anything",
+    ] {
+        assert_eq!(PaneIntent::from_request(ask), PaneIntent::Observe, "{ask}");
+    }
+    for ask in [
+        "Please type pwd in my shared pane without pressing Enter.",
+        "Could you please run `pwd` in my pane?",
+        "Paste pwd into the shell",
+    ] {
+        assert_eq!(PaneIntent::from_request(ask), PaneIntent::Type, "{ask}");
+    }
+    assert_eq!(
+        PaneIntent::from_request("Ask Pi to review this"),
+        PaneIntent::Delegate
+    );
 }

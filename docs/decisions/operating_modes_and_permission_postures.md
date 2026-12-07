@@ -145,7 +145,9 @@ type a particular step, ask it explicitly to type in your shared shell.
 
 1. In the operator pane run `printf 'service healthy\n'`. Ask Newt what the
    terminal shows. Its `devops_pane` tool reads rendered text and recent
-   scrollback on demand.
+   scrollback on demand. Try “take a look, what do you think?” after granting
+   session typing in step 2. Newt should explain the visible output and leave
+   your prompt alone.
 2. Ask Newt to type `pwd` and press Enter in your pane. The approval shows the
    literal text and whether Enter will be sent. Choose **Allow once** or
    **Allow typing in this pane for this session**. The input runs with your
@@ -157,6 +159,17 @@ type a particular step, ask it explicitly to type in your shared shell.
    separate interactive Pi pane using your Pi configuration and permissions.
    You can watch and steer the worker directly. `/devops pi off` blocks further
    delegation and reads from Newt. Pi and its current task remain visible.
+5. Enter `/devops watch on 2` in Newt. In your shell run
+   `for n in 1 2 3; do echo "Finished stage $n"; sleep 5; done`.
+   Watch for a progress comment in Newt while the loop runs. With no argument,
+   `/devops watch on` samples every 10 seconds. The allowed range is 2–300
+   seconds. The small `[· pane 10s]` marker beneath the chat prompt pulses
+   on each sample. Polls use no transcript rows or model calls. Changed output goes to your selected HTTP model. Idle screens
+   generate no requests. The watch can explain progress, errors, or completion
+   without receiving any typing or delegation tools.
+6. Enter `/devops watch off` and repeat the loop. Comments should stop.
+   Pausing sharing, selecting another pane, switching model or conversation,
+   and leaving DevOps also stop the watch. Start it explicitly to resume.
 
 Use `/devops status` to inspect sharing and grants. Use `/mode chat` to leave.
 The Pi workflow follows the visible-helper pattern in

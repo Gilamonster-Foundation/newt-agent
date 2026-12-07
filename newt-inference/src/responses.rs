@@ -45,6 +45,11 @@ impl ResponsesBackend {
         self
     }
 
+    pub fn with_retry_policy(mut self, policy: RetryPolicy) -> Self {
+        self.retry = policy;
+        self
+    }
+
     /// Build from a [`BackendConfig`](newt_core::BackendConfig) — mirrors
     /// [`crate::local::LocalVllmBackend::from_config`] so the two transports are
     /// constructed identically apart from the wire API.
