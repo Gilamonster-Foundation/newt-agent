@@ -702,7 +702,10 @@ mod tests {
         assert_eq!(s.completion().as_deref(), Some("/mode plan"));
         // Typing on narrows by the value being spelled.
         s.on_buffer_change("/mode ", "/mode d");
-        assert_eq!(matched_cmds(&s), ["/mode dev", "/mode diagnose"]);
+        assert_eq!(
+            matched_cmds(&s),
+            ["/mode dev", "/mode devops", "/mode diagnose"]
+        );
     }
 
     /// Enter on the `/mode` command row completes it and goes straight on to
