@@ -555,9 +555,10 @@ struct PlanApprovalEffects {
     /// return turn descends from. The clamp stays, and nothing is queued: the
     /// loop runs the members first.
     shepherd: Option<Box<newt_core::TurnPromptContext>>,
-    /// #3370: the discussion answer was `/shepherding on|off`. The loop sets
-    /// it and asks about the same plan again, with no turn in between.
-    shepherding: Option<newt_core::config::ShepherdSetting>,
+    /// #3370: the discussion answer was a `/shepherding` line, already run:
+    /// its reply (receipt, state or usage). The loop shows it and asks about
+    /// the same plan again, with no turn in between.
+    shepherding: Option<String>,
 }
 
 /// Return an unresolved checkout to the planner once. Repeated failure leaves
@@ -1022,11 +1023,16 @@ fn run_plan_approval_with(
                             feedback: match gate
                                 .ask_question(crate::permissions::PLAN_DISCUSS_QUESTION)
                             {
-                                HumanQuestionOutcome::Answer(text) => {
+                                HumanQuestionOutcome::Answer(text)
+                                    if crate::commands::settings::parse_shepherding(&text)
+                                        .is_some() =>
+                                {
                                     shepherding =
-                                        crate::commands::settings::shepherding_toggle(&text);
-                                    (shepherding.is_none() && !text.trim().is_empty())
-                                        .then_some(text)
+                                        Some(crate::commands::settings::shepherding_command(&text));
+                                    None
+                                }
+                                HumanQuestionOutcome::Answer(text) => {
+                                    (!text.trim().is_empty()).then_some(text)
                                 }
                                 _ => None,
                             },
@@ -4158,15 +4164,11 @@ fn session_body(
                 pending_plan_turn = Some(queued);
             }
             print_newt(&effects.notice, color, verbose);
-            // #3370: `/shepherding on|off` in the discussion field, set now
-            // and asked again about the same plan. At the chat prompt the
-            // command only changes the setting.
-            if let Some(to) = effects.shepherding {
-                print_newt(
-                    &crate::commands::settings::shepherding_command(to.as_str()),
-                    color,
-                    verbose,
-                );
+            // #3370: `/shepherding` in the discussion field ran there; the
+            // same plan is asked about again. At the chat prompt the command
+            // only changes the setting.
+            if let Some(reply) = effects.shepherding {
+                print_newt(&reply, color, verbose);
                 pending_reapproval = Some(AwaitingApproval {
                     entry,
                     caveats: member_caveats(),

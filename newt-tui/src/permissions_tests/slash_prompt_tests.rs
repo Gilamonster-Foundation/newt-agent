@@ -43,18 +43,24 @@ fn slash_policy_returns_guidance_for_the_surface_that_owns_repaint() {
     assert_eq!(notice, None);
 }
 
-/// #3370: in the plan approval's discussion field, and only there,
-/// `/shepherding on|off` is an answer: the approval re-asks under it. Any other
-/// slash command there, and the toggle at any other prompt, still backs out.
+/// #3370: in the plan approval's discussion field, and only there, a
+/// `/shepherding` line is an answer: it runs there, a bad argument is refused
+/// with the usage, and the approval is asked again. Any other slash command
+/// there, and `/shepherding` at any other prompt, still backs out.
 #[test]
-fn the_plan_discussion_keeps_a_shepherding_toggle_as_its_answer() {
-    let toggle = HumanQuestionOutcome::Answer("/shepherding on".into());
-    let (outcome, notice) =
-        apply_chat_prompt_policy(&asking(PLAN_DISCUSS_QUESTION), toggle.clone());
-    assert_eq!((outcome, notice), (toggle.clone(), None));
+fn the_plan_discussion_keeps_a_shepherding_line_as_its_answer() {
+    for line in [
+        "/shepherding on",
+        "/shepherding\toff",
+        "/shepherding on off",
+    ] {
+        let typed = HumanQuestionOutcome::Answer(line.into());
+        let (outcome, notice) =
+            apply_chat_prompt_policy(&asking(PLAN_DISCUSS_QUESTION), typed.clone());
+        assert_eq!((outcome, notice), (typed, None), "{line}");
+    }
     for (question, answer) in [
         (PLAN_DISCUSS_QUESTION, "/help"),
-        (PLAN_DISCUSS_QUESTION, "/shepherding on off"),
         ("Which file? ", "/shepherding on"),
     ] {
         let (outcome, notice) = apply_chat_prompt_policy(

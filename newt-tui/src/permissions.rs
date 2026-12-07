@@ -811,8 +811,8 @@ pub(crate) const SLASH_COMMAND_PROMPT_NOTICE: &str =
     "(slash commands aren't answers; press Esc, then use the command at the chat prompt)";
 
 /// The plan approval's discussion field. It is the one prompt where a slash
-/// command is an answer: `/shepherding on|off` there re-asks the approval of
-/// the same plan under the new setting (#3370).
+/// command is an answer: `/shepherding` there runs as at the chat prompt, and
+/// the approval of the same plan is asked again (#3370).
 pub(crate) const PLAN_DISCUSS_QUESTION: &str = "What should change? ";
 
 pub(crate) fn apply_chat_prompt_policy(
@@ -830,7 +830,7 @@ pub(crate) fn apply_chat_prompt_policy(
             .strip_prefix(FREE_TEXT_PREFIX)
             == Some(PLAN_DISCUSS_QUESTION);
         if is_slash_command_at_prompt(line)
-            && !(discussing && crate::commands::settings::shepherding_toggle(line).is_some())
+            && !(discussing && crate::commands::settings::parse_shepherding(line).is_some())
         {
             return (
                 HumanQuestionOutcome::Cancelled,

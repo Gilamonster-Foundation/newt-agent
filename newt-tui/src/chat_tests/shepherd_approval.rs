@@ -523,6 +523,8 @@ fn the_hint_shows_exactly_when_on_would_shepherd_the_plan() {
 #[test]
 fn shepherding_on_in_the_discussion_field_asks_again_instead_of_queuing_a_turn() {
     use newt_core::config::ShepherdSetting;
+    let _guard = newt_core::test_guard::GlobalSettingsGuard::acquire();
+    newt_core::process_env::remove_var(newt_core::config::SHEPHERD_ENV);
     let plan = two_step_plan();
     let states = ConversationModeStates::default();
     states.plan.set_plan_mode(true).unwrap();
@@ -541,13 +543,69 @@ fn shepherding_on_in_the_discussion_field_asks_again_instead_of_queuing_a_turn()
         gate.asked.last().unwrap(),
         crate::permissions::PLAN_DISCUSS_QUESTION
     );
-    assert_eq!(effects.shepherding, Some(ShepherdSetting::On));
+    assert_eq!(crate::settings_form::shepherding(), ShepherdSetting::On);
+    assert!(effects.shepherding.is_some(), "the loop asks again");
     assert!(
         effects.queued.is_none(),
         "the command never reaches the planner"
     );
     assert!(effects.shepherd.is_none());
     assert!(states.plan.is_plan_mode(), "discuss keeps the clamp");
+}
+
+/// #3370 final review: the discussion field read `/shepherding` with its own
+/// parser, which wanted a literal space. `/shepherding<TAB>on` set on at the
+/// chat prompt but cancelled the field. Both now use the dispatcher's parser:
+/// the tab sets on in both, and a bad argument in the field is refused with
+/// the dispatcher's usage text, writes nothing and prints no receipt.
+#[test]
+fn the_discussion_field_parses_shepherding_as_the_dispatcher_does() {
+    use crate::permissions::{apply_chat_prompt_policy, free_text_form, PLAN_DISCUSS_QUESTION};
+    use newt_core::config::{ShepherdSetting, SHEPHERD_ENV};
+    use newt_core::interaction_surface::SurfaceInteraction;
+    let _guard = newt_core::test_guard::GlobalSettingsGuard::acquire();
+    let discuss = |line: &'static str| {
+        let field = SurfaceInteraction::blocking(free_text_form(PLAN_DISCUSS_QUESTION));
+        let typed = HumanQuestionOutcome::Answer(line.into());
+        assert_eq!(
+            apply_chat_prompt_policy(&field, typed.clone()),
+            (typed, None)
+        );
+        let states = ConversationModeStates::default();
+        states.plan.set_plan_mode(true).unwrap();
+        let mut gate = Gate {
+            discussion: line,
+            ..Gate::answering("discuss")
+        };
+        let effects = approve(
+            &mut gate,
+            &states,
+            PlanEntry::IntakeInferred,
+            false,
+            ShepherdAt::for_plan(ShepherdSetting::Off, &two_step_plan(), false, true),
+        );
+        assert!(effects.queued.is_none(), "{line} never reaches the planner");
+        effects.shepherding.expect("the command ran")
+    };
+    let tabbed = "/shepherding\ton";
+
+    newt_core::process_env::remove_var(SHEPHERD_ENV);
+    crate::dispatch_slash(tabbed, ".", false, false, false).unwrap();
+    assert_eq!(crate::settings_form::shepherding(), ShepherdSetting::On);
+
+    newt_core::process_env::remove_var(SHEPHERD_ENV);
+    let receipt = discuss(tabbed);
+    assert_eq!(crate::settings_form::shepherding(), ShepherdSetting::On);
+    assert!(!receipt.starts_with("usage:"), "{receipt}");
+
+    newt_core::process_env::remove_var(SHEPHERD_ENV);
+    let refused = discuss("/shepherding maybe");
+    assert_eq!(
+        refused,
+        crate::commands::settings::shepherding_command("/shepherding maybe")
+    );
+    assert!(refused.starts_with("usage: /shepherding"), "{refused}");
+    assert!(std::env::var(SHEPHERD_ENV).is_err(), "nothing written");
 }
 
 /// An automatic approval hands a plan to members only under `on`, because
