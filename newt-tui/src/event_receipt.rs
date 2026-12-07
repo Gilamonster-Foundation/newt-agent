@@ -64,6 +64,18 @@ fn record(
     Some(event)
 }
 
+/// A local change to the conversation's Herdr pane sharing. The action
+/// comes from the parsed command, never from terminal contents or a pane ID.
+pub(crate) fn devops_control(conversation_id: &str, action: &'static str) -> Option<JournalEvent> {
+    record(
+        EventKind::ConversationOp,
+        "devops",
+        conversation_id,
+        action,
+        "/devops",
+    )
+}
+
 /// `/remember <fact>` — a fact appended to the note store.
 ///
 /// **`bytes`, not the fact.** The note's text is the operator's, and the whole

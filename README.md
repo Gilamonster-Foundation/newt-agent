@@ -37,6 +37,7 @@ binary does; this file is not.
 | Setup and backends | [`docs/guide/setup.md`](./docs/guide/setup.md) |
 | Confinement and `--full-access` | [`docs/guide/full-access.md`](./docs/guide/full-access.md) |
 | Saved workspace directories and permissions | [`docs/guide/workspace-settings.md`](./docs/guide/workspace-settings.md) |
+| Shared terminal and Pi helper demo | [DevOps mode in Herdr](./docs/decisions/operating_modes_and_permission_postures.md#demonstrating-devops-in-herdr) |
 | Benchmarks | [`docs/terminal-bench.md`](./docs/terminal-bench.md) |
 | Decisions | [`docs/decisions/`](./docs/decisions/) |
 | What changed | [`CHANGELOG.md`](./CHANGELOG.md) |

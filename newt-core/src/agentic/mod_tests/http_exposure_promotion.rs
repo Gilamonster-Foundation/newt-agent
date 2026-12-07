@@ -297,6 +297,45 @@ per_wire!(an_exposure_hidden_tool_is_found_then_promoted:
     responses_promotes_an_exposure_hidden_tool,
     anthropic_promotes_an_exposure_hidden_tool);
 
+#[tokio::test]
+async fn devops_coaching_refuses_direct_shell_calls_and_keeps_the_operator_pane() {
+    let wire = Wire::ChatCompletions;
+    let (server, requests) = scripted(
+        wire,
+        vec![
+            ("run_command", serde_json::json!({"command":"pwd"})),
+            ("devops_pane", serde_json::json!({"action":"read"})),
+        ],
+    )
+    .await;
+    let messages = msgs();
+    let caveats = Caveats::top();
+    let uri = server.uri();
+    let mut context = ctx(&uri, &messages, &caveats);
+    let pane = |args: &serde_json::Value| {
+        assert_eq!(args["action"], "read");
+        Ok("operator screen marker".to_owned())
+    };
+    context.devops_pane = Some(&pane);
+    context.prompt_disposition = PromptDisposition::Explain;
+    context.exposure = context
+        .exposure
+        .for_operating_mode(crate::operating_mode::OperatingMode::DevOps);
+    wire.run(context, &mut NoMcp).await;
+
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    for request in requests.iter() {
+        assert_eq!(wire.tool_names(request), ["devops_pane"]);
+    }
+    assert!(wire
+        .last_tool_result(&requests[1])
+        .contains("not available in this session"));
+    assert!(wire
+        .last_tool_result(&requests[2])
+        .contains("operator screen marker"));
+}
+
 /// Run the operator-ceiling scenario under `profile`: `save_note` is
 /// authorized but excluded by the allow list, so discovery never names it, a
 /// direct call is refused without running, and no later request carries its

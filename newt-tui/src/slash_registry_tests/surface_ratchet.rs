@@ -149,7 +149,10 @@ use super::*;
 /// model tool or a new settings implementation; both doors use one editor and
 /// the signed policy store. Its durable receipt is registered separately.
 ///
-/// # 46/57 → 47/58: `/shepherding on|off` (#3370)
+/// DevOps adds one operator entry point for selecting, watching and driving
+/// an ambient shell. Its verbs share one parser and one registry row.
+///
+/// # 47/58 → 48/59: `/shepherding on|off` (#3370)
 ///
 /// The operator decided a typed command with two states replaces the
 /// three-state `/settings shepherd` field, whose row is gone. Plan approval
@@ -159,14 +162,14 @@ use super::*;
 #[test]
 fn the_registered_surface_only_shrinks() {
     assert!(
-        slash_commands().count() <= 47,
+        slash_commands().count() <= 48,
         "the slash surface GREW to {} commands. #1981 is a reduction: a \
          new command needs an argument for why it is not a field of \
          /settings or a subcommand of an existing verb",
         slash_commands().count()
     );
     assert!(
-        slash_tokens().len() <= 58,
+        slash_tokens().len() <= 59,
         "the slash surface GREW to {} tokens",
         slash_tokens().len()
     );

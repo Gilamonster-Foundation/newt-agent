@@ -306,8 +306,12 @@ impl MountedEditor {
         // #531 ex-bottom row + the two chrome rows (header above the input,
         // footer below it) + an optional activity row all contribute to the
         // inline viewport.
-        let background_extra =
-            u16::from(chrome.background_jobs.iter().any(BackgroundJob::is_running));
+        let background_extra = u16::from(
+            chrome
+                .background_jobs
+                .iter()
+                .any(BackgroundJob::shows_activity_row),
+        );
         // #1669 PR-B: the tab bar is the LAST row of the inline region —
         // bottom-anchored, below the background row. 0 rows for fewer than
         // two tabs, which is what keeps the single-conversation surface

@@ -35,13 +35,17 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   step. The trial records the tree. The host's git commands name the
   worktree's git directory themselves and do not follow the `.git` file
   inside the worktree, which a step's own code can rewrite.
-- A reviewer approves only with a closing line that holds `VERDICT: complete`
-  and nothing else. A verdict inside a sentence, a fenced block, a block quote
-  or indented code is not read, a qualifier in any language or in digits is
-  something else said, and two different verdicts are none: each stops the
-  step and hands the planner what the reviewer wrote. A reviewer that did not
-  finish gave no verdict. `continue` and `blocked` commit nothing and are read
-  more freely, with the reason on the same line or at the end of a sentence.
+- A reviewer's verdict comes only from an executed `submit_verdict` call;
+  its reply text is never read for one, so no quoted or fenced
+  `VERDICT: complete` can approve a step. Exactly one executed call is the
+  verdict. Two or more stop the step and hand their reasons to the planner;
+  none gets one re-ask, then stops the step, whether or not the reviewer role
+  declares the verdict gate. A call whose arguments are not a single JSON
+  object (a string holding one counts, but is never decoded twice) or carry an
+  unknown verdict word is rejected and is not a verdict; a repeated key is
+  decided by the wire's JSON decoding, the same on every wire. Only a
+  reviewer's turn is offered the tool: to any other session it is an unknown
+  tool. A reviewer that did not finish gave no verdict.
   A coder that did not finish is replaced without its change being judged,
   and a change that was sent back is not judged again until it changes.
 - A run approved after one stopped continues it: its first step starts from

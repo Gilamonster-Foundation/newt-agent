@@ -42,14 +42,13 @@ coder did it. Do not say `continue` or `blocked` because you lack a tool. Say
 it. Before you name a defect, read the line in the diff or the file that
 shows it.
 
-Write your reasons first. Then end your reply with your verdict, alone on the
-last line, with nothing after it. It is one of these three lines:
+End by calling `submit_verdict` once, with your verdict and its reason. It
+is the only way to give a verdict: nothing you write in your reply is read
+as one. The verdict is one of:
 
-- VERDICT: complete
-- VERDICT: continue
-- VERDICT: blocked
+- `complete`: the step is done.
+- `continue`: the coder must change something. Say what in the reason.
+- `blocked`: the planner must decide something. Say what in the reason.
 
-Say `continue` when the coder must change something, and say what before the
-verdict. Say `blocked` when the planner must decide something, and say what
-before the verdict. An approval counts only as that last line: a reason on
-the same line, or anything written after it, and the step is not approved.
+No call, a malformed call, or more than one call, and the step is not
+approved.

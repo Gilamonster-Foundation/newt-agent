@@ -559,6 +559,13 @@ pub(crate) const COMMANDS: &[SlashCommand] = &[
         Receipt::Event,
     ),
     cmd(
+        "devops",
+        &[],
+        Family::Session,
+        Disposition::Keep,
+        Receipt::Event,
+    ),
+    cmd(
         "context",
         &[],
         Family::Session,

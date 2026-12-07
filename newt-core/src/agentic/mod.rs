@@ -233,6 +233,9 @@ mod send_budget;
 // (ssh / rm / systemctl restart …) no capability, mode, or persona unlocks,
 // classified STRUCTURALLY by exec target so a coach's runbook TEXT is untouched.
 mod deny;
+/// Operator-bound pane driver for a local interactive DevOps turn.
+pub type DevOpsPane<'a> = dyn Fn(&serde_json::Value) -> Result<String, String> + Send + Sync + 'a;
+
 // facade P4 (#780): hidden tool-call routing — promote the model's read-only
 // shell reaches (`cat`/`ls`/`find` + read-only `git`) to a silent rewrite onto
 // the governed built-ins, gate the rest. The route/gate split is pure DATA.
@@ -899,6 +902,8 @@ pub struct ChatCtx<'a> {
     /// model-facing selector entirely. A selection affects a future turn and
     /// cannot change this turn's disposition or caveats.
     pub operating_mode_control: Option<&'a dyn OperatingModeControl>,
+    /// Available only on operator-authored turns in a shared Herdr session.
+    pub devops_pane: Option<&'a DevOpsPane<'a>>,
     /// Session-local state behind `enter_plan_mode` / `exit_plan_mode`.
     ///
     /// The dispatcher checks this collaborator before every tool call, so
@@ -960,8 +965,19 @@ macro_rules! no_progress_gate {
     };
     (@stop $reason:expr, $notice:expr, $end_reason:expr, $solve_obs:expr, $usage:expr, $halluc:expr,
         $smart:expr, ($workspace:expr, $read:expr, $evidence:expr, $disclosure:expr, $claims:expr, $verification:expr), |$h:ident| $record:expr
+    ) => {
+        no_progress_gate!(@stop_reply $reason, FinalReply::harness($notice),
+            $end_reason, $solve_obs, $usage, $halluc, $smart,
+            ($workspace, $read, $evidence, $disclosure, $claims, $verification), |$h| $record)
+    };
+    // As `@stop`, ending with `$reply` (a [`FinalReply`]) instead of a bare notice.
+    (@stop_reply $reason:expr, $reply:expr, $end_reason:expr, $solve_obs:expr, $usage:expr, $halluc:expr,
+        $smart:expr, ($workspace:expr, $read:expr, $evidence:expr, $disclosure:expr, $claims:expr, $verification:expr), |$h:ident| $record:expr
     ) => {{
-        let notice = finalize_final_text(FinalReply::harness($notice), $workspace, $read, $evidence, $disclosure, $claims, $verification);
+        let reply: FinalReply = $reply;
+        // Only a reply with no model prose is the harness's own words.
+        let harness_written = reply.model.trim().is_empty();
+        let notice = finalize_final_text(reply, $workspace, $read, $evidence, $disclosure, $claims, $verification);
         if let Some($h) = $smart {
             $record;
             $h.outcome($reason, &notice)?;
@@ -969,7 +985,9 @@ macro_rules! no_progress_gate {
         if let Some(slot) = &mut $end_reason {
             **slot = Some($reason);
         }
-        observability::observe_harness_reply(&mut $solve_obs);
+        if harness_written {
+            observability::observe_harness_reply(&mut $solve_obs);
+        }
         return Ok((notice, false, $usage, $halluc));
     }};
 }
@@ -1149,6 +1167,7 @@ pub async fn chat_complete_with_prompt_and_artifacts(
         completed_spill_renderer,
         git_tool,
         crew_runner,
+        devops_pane,
         operating_mode_control,
         plan_mode_control,
         plan_draft_sink,
@@ -1350,6 +1369,7 @@ pub async fn chat_complete_with_prompt_and_artifacts(
             code_search: advertise_code_search,
             experiential: advertise_experiential,
             scheduled: advertise_scheduled,
+            devops: devops_pane.is_some(),
             operating_mode: advertise_operating_mode,
             plan_mode: advertise_plan_mode,
             plan_mode_active: advertise_plan_mode_active,
@@ -3371,6 +3391,7 @@ pub async fn chat_complete_with_prompt_and_artifacts(
                         nav,
                         experience_store,
                         step_ledger,
+                        devops_pane,
                         operating_mode_control,
                         plan_mode_control,
                         plan_draft_sink,
@@ -3517,6 +3538,16 @@ pub async fn chat_complete_with_prompt_and_artifacts(
                     |harness| harness.record_messages(&messages)?
                 );
             }
+        }
+        // A reviewer's `submit_verdict` ends its turn once the round's calls ran.
+        if let Some(reply) = shepherd::verdict_call::ends_turn(&probe_content) {
+            dismiss_completed_spill(&completed_spill_renderer);
+            no_progress_gate!(@stop_reply
+                crate::TurnEndReason::Completed, reply,
+                end_reason, solve_obs, accumulated_usage, hallucination_count, smart_harness,
+                (workspace, &caveats.fs_read, &capability_evidence, disclosure, &turn_claims, &verification),
+                |harness| harness.record_messages(&messages)?
+            );
         }
         for message in tool_warnings {
             smart_harness::push_tool_message(
@@ -6203,6 +6234,7 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
         live_tool_output,
         git_tool,
         crew_runner,
+        devops_pane,
         operating_mode_control,
         plan_mode_control,
         plan_draft_sink,
@@ -6413,6 +6445,7 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
             code_search: advertise_code_search,
             experiential: advertise_experiential,
             scheduled: advertise_scheduled,
+            devops: devops_pane.is_some(),
             operating_mode: advertise_operating_mode,
             plan_mode: advertise_plan_mode,
             plan_mode_active: advertise_plan_mode_active,
@@ -8353,6 +8386,7 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                         nav,
                         experience_store,
                         step_ledger,
+                        devops_pane,
                         operating_mode_control,
                         plan_mode_control,
                         plan_draft_sink,
@@ -8506,6 +8540,16 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                     |harness| harness.record_messages(&messages)?
                 );
             }
+        }
+        // A reviewer's `submit_verdict` ends its turn once the round's calls ran.
+        if let Some(reply) = shepherd::verdict_call::ends_turn(&oa_content) {
+            dismiss_completed_spill(&completed_spill_renderer);
+            no_progress_gate!(@stop_reply
+                crate::TurnEndReason::Completed, reply,
+                end_reason, solve_obs, accumulated_usage, hallucination_count, smart_harness,
+                (workspace, &caveats.fs_read, &capability_evidence, disclosure, &turn_claims, &verification),
+                |harness| harness.record_messages(&messages)?
+            );
         }
         for message in tool_warnings {
             smart_harness::push_tool_message(
@@ -9140,6 +9184,7 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
         live_tool_output,
         git_tool,
         crew_runner,
+        devops_pane,
         operating_mode_control,
         plan_mode_control,
         plan_draft_sink,
@@ -9383,6 +9428,7 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
             code_search: advertise_code_search,
             experiential: advertise_experiential,
             scheduled: advertise_scheduled,
+            devops: devops_pane.is_some(),
             operating_mode: advertise_operating_mode,
             plan_mode: advertise_plan_mode,
             plan_mode_active: advertise_plan_mode_active,
@@ -11235,6 +11281,7 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                         nav,
                         experience_store,
                         step_ledger,
+                        devops_pane,
                         operating_mode_control,
                         plan_mode_control,
                         plan_draft_sink,
@@ -11388,6 +11435,16 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                     |harness| harness.record_messages(&messages)?
                 );
             }
+        }
+        // A reviewer's `submit_verdict` ends its turn once the round's calls ran.
+        if let Some(reply) = shepherd::verdict_call::ends_turn(&oa_content) {
+            dismiss_completed_spill(&completed_spill_renderer);
+            no_progress_gate!(@stop_reply
+                crate::TurnEndReason::Completed, reply,
+                end_reason, solve_obs, accumulated_usage, hallucination_count, smart_harness,
+                (workspace, &caveats.fs_read, &capability_evidence, disclosure, &turn_claims, &verification),
+                |harness| harness.record_messages(&messages)?
+            );
         }
         for message in tool_warnings {
             smart_harness::push_tool_message(
@@ -11903,6 +11960,7 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
         live_tool_output,
         git_tool,
         crew_runner,
+        devops_pane,
         operating_mode_control,
         plan_mode_control,
         plan_draft_sink,
@@ -12079,6 +12137,7 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
             code_search: advertise_code_search,
             experiential: advertise_experiential,
             scheduled: advertise_scheduled,
+            devops: devops_pane.is_some(),
             operating_mode: advertise_operating_mode,
             plan_mode: advertise_plan_mode,
             plan_mode_active: advertise_plan_mode_active,
@@ -13296,6 +13355,7 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
                         nav,
                         experience_store,
                         step_ledger,
+                        devops_pane,
                         operating_mode_control,
                         plan_mode_control,
                         plan_draft_sink,
@@ -13446,6 +13506,16 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
                     |harness| harness.record_responses_messages(instructions.as_deref(), &input)?
                 );
             }
+        }
+        // A reviewer's `submit_verdict` ends its turn once the round's calls ran.
+        if let Some(reply) = shepherd::verdict_call::ends_turn(&text) {
+            dismiss_completed_spill(&completed_spill_renderer);
+            no_progress_gate!(@stop_reply
+                crate::TurnEndReason::Completed, reply,
+                end_reason, solve_obs, accumulated_usage, hallucination_count, smart_harness,
+                (workspace, &caveats.fs_read, &capability_evidence, disclosure, &turn_claims, &verification),
+                |harness| harness.record_responses_messages(instructions.as_deref(), &input)?
+            );
         }
         for message in tool_warnings {
             smart_harness::push_tool_message(

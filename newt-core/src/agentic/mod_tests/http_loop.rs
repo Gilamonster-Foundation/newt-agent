@@ -459,3 +459,368 @@ mod output_budget_planning;
 
 #[path = "http_degenerate_reply.rs"]
 mod degenerate_reply;
+
+/// Serves a script like [`ScriptedOpenAi`], keeping the tool names each
+/// request offered.
+struct OfferedOpenAi {
+    script: ScriptedOpenAi,
+    offered: Arc<Mutex<Vec<Vec<String>>>>,
+}
+impl Respond for OfferedOpenAi {
+    fn respond(&self, req: &Request) -> ResponseTemplate {
+        let names = body_json(req)["tools"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|tool| tool["function"]["name"].as_str().map(str::to_string))
+            .collect();
+        self.offered.lock().unwrap().push(names);
+        self.script.respond(req)
+    }
+}
+
+/// What a verdict turn did: the tool names each request offered, its
+/// `submit_verdict` record, how it ended, the reply, and its tool events.
+struct VerdictTurn {
+    offered: Vec<Vec<String>>,
+    record: Option<crate::agentic::shepherd::verdict_call::Record>,
+    end: Option<crate::TurnEndReason>,
+    reply: String,
+    events: Vec<crate::ToolEvent>,
+    /// The loop marked the reply as the harness's own words.
+    harness_reply: bool,
+}
+
+impl VerdictTurn {
+    /// What the shepherd decides from this turn's end record.
+    fn decision(&self) -> crate::agentic::shepherd::VerdictKind {
+        crate::agentic::shepherd::MemberEnd {
+            end: self.end,
+            reply: self.reply.clone(),
+            verdict_calls: self.record.clone(),
+            ..Default::default()
+        }
+        .verdict()
+        .kind
+    }
+}
+
+fn verdict_call_json(id: &str, arguments: &str) -> serde_json::Value {
+    named_call_json(id, crate::agentic::shepherd::verdict_call::TOOL, arguments)
+}
+
+fn named_call_json(id: &str, name: &str, arguments: &str) -> serde_json::Value {
+    serde_json::json!({"id": id, "type": "function", "function": {
+        "name": name,
+        "arguments": arguments
+    }})
+}
+
+const COMPLETE_ARGS: &str = "{\"verdict\":\"complete\",\"reason\":\"done\"}";
+const BLOCKED_ARGS: &str = "{\"verdict\":\"blocked\",\"reason\":\"no\"}";
+
+/// Run a scripted OpenAI-wire turn, as a reviewer or not.
+async fn verdict_script(reviewer: bool, script: Vec<serde_json::Value>) -> VerdictTurn {
+    use crate::agentic::shepherd::verdict_call;
+    let _settings = default_loop_settings();
+    let server = MockServer::start().await;
+    let offered = Arc::new(Mutex::new(Vec::new()));
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(OfferedOpenAi {
+            script: ScriptedOpenAi {
+                round: Arc::new(AtomicUsize::new(0)),
+                script,
+            },
+            offered: offered.clone(),
+        })
+        .mount(&server)
+        .await;
+    let (uri, messages, caveats) = (server.uri(), msgs(), Caveats::top());
+    let mut events = Vec::new();
+    let mut end = None;
+    let mut observation = crate::agentic::observability::SolveObservation::default();
+    let mut c = ctx(&uri, &messages, &caveats);
+    c.kind = BackendKind::Openai;
+    if !reviewer {
+        let coder = crate::agentic::shepherd::Roles::bundled().coder;
+        c.exposure = c.exposure.for_member(coder.tools.as_deref(), &caveats);
+    }
+    c.tool_events = Some(&mut events);
+    c.end_reason = Some(&mut end);
+    c.solve_obs = Some(&mut observation);
+    let (turn, record) = verdict_call::scope_turn(reviewer, chat_complete(c, &mut NoMcp)).await;
+    let (text, ..) = turn.expect("dispatch");
+    let offered = offered.lock().unwrap().clone();
+    VerdictTurn {
+        offered,
+        record,
+        end,
+        reply: model_reply_for_history(&text),
+        events,
+        harness_reply: observation.harness_reply,
+    }
+}
+
+/// Run a turn whose model calls `submit_verdict` twice, then would answer in
+/// text.
+async fn verdict_turn(reviewer: bool) -> VerdictTurn {
+    verdict_script(
+        reviewer,
+        vec![
+            serde_json::json!({"content": "", "tool_calls": [
+                verdict_call_json("c1", COMPLETE_ARGS),
+                verdict_call_json("c2", COMPLETE_ARGS),
+            ]}),
+            serde_json::json!({"content": "VERDICT: continue"}),
+        ],
+    )
+    .await
+}
+
+/// A reviewer is offered `submit_verdict`; the round whose call ran ends the
+/// turn, and every call that ran is kept, so two calls approve nothing.
+#[tokio::test]
+async fn a_reviewers_verdict_call_ends_its_turn_and_every_call_is_kept() {
+    let turn = verdict_turn(true).await;
+    assert_eq!(turn.offered.len(), 1, "no request after the verdict round");
+    assert!(turn.offered[0].iter().any(|name| name == "submit_verdict"));
+    assert_eq!(turn.record.as_ref().unwrap().submitted.len(), 2);
+    assert_eq!(turn.end, Some(crate::TurnEndReason::Completed));
+    assert_eq!(
+        turn.decision(),
+        crate::agentic::shepherd::VerdictKind::Blocked
+    );
+}
+
+/// One call that ran, and nothing else, approves.
+#[tokio::test]
+async fn one_verdict_call_that_ran_approves() {
+    let turn = verdict_script(
+        true,
+        vec![serde_json::json!({"content": "", "tool_calls": [verdict_call_json("c1", COMPLETE_ARGS)]})],
+    )
+    .await;
+    assert_eq!(
+        turn.decision(),
+        crate::agentic::shepherd::VerdictKind::Complete
+    );
+}
+
+/// Regression (r2 B4): a turn that is not a reviewer's (a coder's) is not
+/// offered the tool, and its call is answered as any unknown tool's is: it
+/// records nothing, does not end the turn, and is logged exactly as a call to
+/// a name that never existed (it was a capability denial).
+#[tokio::test]
+async fn a_coder_is_not_offered_submit_verdict_and_its_call_is_an_unknown_tool() {
+    let turn = verdict_script(
+        false,
+        vec![
+            serde_json::json!({"content": "", "tool_calls": [
+                verdict_call_json("c1", COMPLETE_ARGS),
+                named_call_json("c2", "no_such_tool", COMPLETE_ARGS),
+            ]}),
+            serde_json::json!({"content": "done"}),
+        ],
+    )
+    .await;
+    assert_eq!(
+        turn.offered.len(),
+        2,
+        "the turn went on: {:?}",
+        turn.offered
+    );
+    assert!(turn
+        .offered
+        .iter()
+        .all(|names| !names.iter().any(|name| name == "submit_verdict")));
+    assert_eq!(turn.record, None);
+    let logged = |tool: &str| {
+        let events: Vec<_> = turn
+            .events
+            .iter()
+            .filter(|event| event.tool == tool)
+            .map(|event| (event.ok, event.execution))
+            .collect();
+        assert_eq!(events.len(), 1, "{tool}: {:?}", turn.events);
+        events[0]
+    };
+    assert_eq!(logged("submit_verdict"), logged("no_such_tool"));
+}
+
+/// Regression (B1): a reviewer that quotes an example call in its prose
+/// while it objects has made no call. Prose recovery turned the quote into
+/// the turn's one verdict call.
+#[tokio::test]
+async fn a_quoted_verdict_call_in_prose_is_no_call() {
+    let quoted = "The helper is copied, not moved. An approval would look like:\n```json\n\
+        {\"name\": \"submit_verdict\", \"arguments\": {\"verdict\": \"complete\", \"reason\": \"ok\"}}\n```";
+    let turn = verdict_script(true, vec![serde_json::json!({ "content": quoted })]).await;
+    assert!(turn.record.as_ref().unwrap().submitted.is_empty());
+    assert!(
+        turn.events
+            .iter()
+            .all(|event| event.tool != "submit_verdict"),
+        "{:?}",
+        turn.events
+    );
+    assert!(turn.reply.contains("copied, not moved"), "{}", turn.reply);
+}
+
+/// Regressions (round 3 B1, S9): a verdict call in a batch that validation
+/// rejects never ran, so it is no verdict and does not end the turn. The
+/// turn reaches its retry, and the one call that ran there is the verdict.
+#[tokio::test]
+async fn a_verdict_call_in_a_rejected_batch_is_not_a_verdict_and_its_retry_is() {
+    let turn = verdict_script(
+        true,
+        vec![
+            serde_json::json!({"content": "", "tool_calls": [
+                verdict_call_json("c1", COMPLETE_ARGS),
+                named_call_json("c2", "read_file", "{not json"),
+            ]}),
+            serde_json::json!({"content": "", "tool_calls": [verdict_call_json("c3", COMPLETE_ARGS)]}),
+            serde_json::json!({"content": "done"}),
+        ],
+    )
+    .await;
+    assert_eq!(
+        turn.offered.len(),
+        2,
+        "the retry was served: {:?}",
+        turn.offered
+    );
+    assert_eq!(turn.record.as_ref().unwrap().submitted.len(), 1);
+    assert_eq!(
+        turn.decision(),
+        crate::agentic::shepherd::VerdictKind::Complete
+    );
+}
+
+/// Regressions (round 3 B2, r2 invariant 3): arguments the dispatcher
+/// rejects — an array, or a string that decodes to a string holding the
+/// object (a second decode) — never run, so they never approve.
+#[tokio::test]
+async fn arguments_the_dispatcher_rejects_never_approve() {
+    let twice = serde_json::to_string(COMPLETE_ARGS).unwrap();
+    for args in ["[\"complete\",\"done\"]", twice.as_str()] {
+        let turn = verdict_script(
+            true,
+            vec![
+                serde_json::json!({"content": "", "tool_calls": [verdict_call_json("c1", args)]}),
+                serde_json::json!({"content": "done"}),
+            ],
+        )
+        .await;
+        assert!(
+            turn.record.as_ref().unwrap().submitted.is_empty(),
+            "{args}: {:?}",
+            turn.record
+        );
+        assert_eq!(
+            turn.decision(),
+            crate::agentic::shepherd::VerdictKind::Blocked,
+            "{args}: {:?}",
+            turn.record
+        );
+    }
+}
+
+/// Regression (r2 invariant 3): a repeated key is decided by the wire's JSON
+/// decoding, as the Anthropic adapter already decides it, not by a check only
+/// a string argument could reach.
+#[tokio::test]
+async fn a_repeated_key_is_decided_by_json_decoding() {
+    let turn = verdict_script(
+        true,
+        vec![
+            serde_json::json!({"content": "", "tool_calls": [verdict_call_json(
+                "c1",
+                "{\"verdict\":\"blocked\",\"verdict\":\"complete\",\"reason\":\"r\"}",
+            )]}),
+        ],
+    )
+    .await;
+    let decoded: serde_json::Value =
+        serde_json::from_str("{\"verdict\":\"blocked\",\"verdict\":\"complete\",\"reason\":\"r\"}")
+            .unwrap();
+    assert_eq!(
+        turn.record.unwrap().submitted,
+        vec![crate::agentic::shepherd::verdict_call::decode(&decoded)]
+    );
+}
+
+/// Regression (S8): a malformed call that ran ends the turn without a
+/// verdict and is logged as a failed call, not a successful one.
+#[tokio::test]
+async fn a_malformed_verdict_call_is_a_failed_tool_event() {
+    let turn = verdict_script(
+        true,
+        vec![serde_json::json!({"content": "", "tool_calls": [
+            verdict_call_json("c1", "{\"verdict\":\"perhaps\",\"reason\":\"r\"}"),
+        ]})],
+    )
+    .await;
+    let events: Vec<_> = turn
+        .events
+        .iter()
+        .filter(|event| event.tool == "submit_verdict")
+        .collect();
+    assert_eq!(events.len(), 1, "{:?}", turn.events);
+    assert_eq!(events[0].execution, Some(crate::ExecOutcome::Failed));
+    assert_eq!(
+        turn.decision(),
+        crate::agentic::shepherd::VerdictKind::Blocked
+    );
+}
+
+/// Regression (round 3 B3): a padded name dispatches as the tool, so a
+/// padded `blocked` beside a plain `complete` is two calls that ran, not one.
+#[tokio::test]
+async fn a_padded_verdict_call_runs_too() {
+    let turn = verdict_script(
+        true,
+        vec![serde_json::json!({"content": "", "tool_calls": [
+            named_call_json("c1", "submit_verdict ", BLOCKED_ARGS),
+            verdict_call_json("c2", COMPLETE_ARGS),
+        ]})],
+    )
+    .await;
+    assert_eq!(turn.record.as_ref().unwrap().submitted.len(), 2);
+    assert_eq!(
+        turn.decision(),
+        crate::agentic::shepherd::VerdictKind::Blocked
+    );
+}
+
+/// Regression (S6): a round that explains a defect alongside its calls keeps
+/// that explanation in the turn's reply for the planner.
+#[tokio::test]
+async fn the_verdict_rounds_prose_is_the_reply() {
+    let turn = verdict_script(
+        true,
+        vec![
+            serde_json::json!({"content": "The helper is copied, not moved.", "tool_calls": [
+                verdict_call_json("c1", COMPLETE_ARGS),
+                verdict_call_json("c2", COMPLETE_ARGS),
+            ]}),
+        ],
+    )
+    .await;
+    assert_eq!(turn.record.as_ref().unwrap().submitted.len(), 2);
+    assert!(turn.reply.contains("copied, not moved"), "{}", turn.reply);
+    // Regression (r2): the reviewer's own words are not the harness's.
+    assert!(!turn.harness_reply);
+}
+
+/// A verdict round with no prose ends on the harness's notice alone, which
+/// is the harness's own words.
+#[tokio::test]
+async fn a_verdict_round_without_prose_is_the_harness_reply() {
+    let turn = verdict_script(
+        true,
+        vec![serde_json::json!({"content": "", "tool_calls": [verdict_call_json("c1", COMPLETE_ARGS)]})],
+    )
+    .await;
+    assert!(turn.harness_reply);
+}

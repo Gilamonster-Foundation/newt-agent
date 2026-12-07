@@ -409,3 +409,17 @@ mod tilde_home;
 #[cfg(not(feature = "confine"))]
 #[path = "confine_off_tests.rs"]
 mod confine_off_tests;
+
+/// Regression (r2 B4): outside a reviewer's turn a `submit_verdict` call
+/// gets the unknown-tool result, not a capability denial.
+#[tokio::test]
+async fn a_coders_submit_verdict_call_is_an_unknown_tool() {
+    let ws = tempfile::TempDir::new().unwrap();
+    let caveats = caveats_rw(ws.path());
+    let args = serde_json::json!({"verdict": "complete", "reason": "r"});
+    let out = run_tool("submit_verdict", args, ws.path(), &caveats, None).await;
+    assert!(
+        out.starts_with("unknown tool: submit_verdict"),
+        "got: {out}"
+    );
+}

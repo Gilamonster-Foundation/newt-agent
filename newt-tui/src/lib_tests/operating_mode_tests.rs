@@ -3,6 +3,30 @@ use newt_core::agentic::PromptDisposition;
 use newt_policy::CaveatsExt as _;
 
 #[test]
+fn devops_home_directory_help_is_an_explanation_in_the_shared_shell() {
+    let configured = OperatingMode::DevOps;
+    let mut intake = newt_core::agentic::PromptIntake::analyze(
+        "Help me find the biggest directories in my ~/ home folder please?",
+    );
+    let style = effective_operating_mode(configured, &intake, false, None);
+    apply_operating_mode_to_intake(configured, &mut intake);
+    assert_eq!(intake.disposition(), PromptDisposition::Explain);
+    let prompt = operating_mode_prompt(configured, style);
+    assert!(prompt.contains("give commands for the operator to run"));
+    assert!(prompt.contains("only when the operator asks"));
+    let policy = newt_core::ExposureSettings {
+        allow_list: Some(vec!["run_command".into()]),
+        ..Default::default()
+    };
+    let coaching = policy.clone().for_operating_mode(configured);
+    assert!(!coaching.operator_visible("devops_pane"));
+    assert!(!coaching.operator_visible("run_command"));
+    assert!(policy
+        .for_operating_mode(OperatingMode::Chat)
+        .operator_visible("run_command"));
+}
+
+#[test]
 fn operating_modes_have_the_canonical_names_and_human_descriptions() {
     let names = OperatingMode::all()
         .iter()
@@ -13,6 +37,7 @@ fn operating_modes_have_the_canonical_names_and_human_descriptions() {
         [
             "chat",
             "dev",
+            "devops",
             "admin",
             "plan",
             "diagnose",
@@ -80,6 +105,9 @@ fn mode_command_lists_describes_sets_and_resets_without_invalid_mutation() {
         "invalid input must not change the active mode"
     );
 
+    operating_mode_command_lines("default", &mut active).unwrap();
+    assert_eq!(active, OperatingMode::Chat);
+    active = OperatingMode::DevOps;
     operating_mode_command_lines("reset", &mut active).unwrap();
     assert_eq!(active, OperatingMode::Chat);
 }

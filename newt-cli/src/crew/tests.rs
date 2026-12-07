@@ -527,6 +527,20 @@ fn plan_sanity_flags_dangling_deps_and_passes_clean_plans() {
     assert!(probs.iter().any(|p| p.contains("ghost")), "{probs:?}");
 }
 
+/// Review of slice 5 round 9 (B5): two leaves sharing an id passed the
+/// structural check; the executor and the approval then bound different
+/// leaves to that id. A duplicate id is a structural problem.
+#[test]
+fn plan_sanity_flags_duplicate_ids() {
+    let dup = newt_core::plan::Plan::from_toml_str(
+        "goal = \"g\"\n[[subtask]]\nid = \"a\"\ninstruction = \"do a\"\n\
+         [[subtask]]\nid = \"a\"\ninstruction = \"do b\"\n",
+    )
+    .unwrap();
+    let probs = plan_sanity(&dup);
+    assert!(probs.iter().any(|p| p.contains("`a`")), "{probs:?}");
+}
+
 // -- #691: claim-check backstop (refute a subtask targeting a symbol's wrong file) --
 
 #[test]

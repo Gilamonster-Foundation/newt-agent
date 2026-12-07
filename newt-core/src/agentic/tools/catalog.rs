@@ -356,7 +356,7 @@ pub(crate) fn merged_tool_definitions(
     with_code_search: bool,
     with_experiential: bool,
     with_scheduled: bool,
-    with_operating_mode_control: bool,
+    mode_tools: impl Into<super::super::operating_mode::ModeTools>,
     with_plan_mode_control: bool,
     with_plan_mode_active: bool,
     command_budget: crate::RunCommandBudget,
@@ -376,6 +376,7 @@ pub(crate) fn merged_tool_definitions(
     // compose_roster+crew #479, scratchpad #583, code_search #582, experiential
     // #585, scheduled #586/#715/#716). Adding a tool is one `ToolSpec`, which
     // updates this listing AND `ALL_TOOL_NAMES` together — no more drift.
+    let mode_tools = mode_tools.into();
     let with_mcp = mcp.server_status().is_some();
     for spec in EXTENDED_TOOL_REGISTRY {
         if gate_satisfied(
@@ -389,7 +390,7 @@ pub(crate) fn merged_tool_definitions(
             with_code_search,
             with_experiential,
             with_scheduled,
-            with_operating_mode_control,
+            mode_tools,
             with_plan_mode_control,
             with_plan_mode_active,
             with_mcp,
@@ -401,6 +402,11 @@ pub(crate) fn merged_tool_definitions(
                 _ => (spec.definition)(),
             });
         }
+    }
+    // A shepherd reviewer's verdict, typed: listed only in a reviewer's turn,
+    // and never in the registry, so no other turn or panel knows the name.
+    if crate::agentic::shepherd::verdict_call::offered() {
+        defs.push(crate::agentic::shepherd::verdict_call::definition());
     }
     // MCP `_meta` is connector-side catalog metadata, not part of either
     // inference provider's function-tool schema. Recovery consumes it from the
@@ -822,6 +828,7 @@ pub(super) enum Gate {
     PlanMode,
     ScheduledPlanMode,
     OperatingMode,
+    DevOps,
     /// At least one MCP server was discovered (#3036).
     Mcp,
 }
@@ -1043,6 +1050,11 @@ pub(super) const EXTENDED_TOOL_REGISTRY: &[ToolSpec] = &[
         gate: Gate::PlanMode,
     },
     ToolSpec {
+        name: "devops_pane",
+        definition: super::super::operating_mode::devops_pane_definition,
+        gate: Gate::DevOps,
+    },
+    ToolSpec {
         name: "select_operating_mode",
         definition: super::super::operating_mode::select_operating_mode_tool_definition,
         gate: Gate::OperatingMode,
@@ -1103,7 +1115,7 @@ fn gate_satisfied(
     with_code_search: bool,
     with_experiential: bool,
     with_scheduled: bool,
-    with_operating_mode_control: bool,
+    mode_tools: super::super::operating_mode::ModeTools,
     with_plan_mode_control: bool,
     with_plan_mode_active: bool,
     with_mcp: bool,
@@ -1126,7 +1138,8 @@ fn gate_satisfied(
         // is toggled off between turns.
         Gate::PlanMode => (with_scheduled && with_plan_mode_control) || with_plan_mode_active,
         Gate::ScheduledPlanMode => with_scheduled && with_plan_mode_control,
-        Gate::OperatingMode => with_operating_mode_control,
+        Gate::OperatingMode => mode_tools.auto,
+        Gate::DevOps => mode_tools.devops,
         Gate::Mcp => with_mcp,
     }
 }
@@ -1148,6 +1161,7 @@ pub(crate) fn is_hallucination(tool_name: &str, args: &serde_json::Value) -> boo
     // #894: derived from BASE_TOOL_NAMES + EXTENDED_TOOL_REGISTRY, so it can
     // never drift from the advertised set.
     !ALL_TOOL_NAMES.contains(&tool_name)
+        && !crate::agentic::shepherd::verdict_call::offered_as(tool_name)
 }
 
 /// Outcome of resolving a foreign / hallucinated tool name against newt's real

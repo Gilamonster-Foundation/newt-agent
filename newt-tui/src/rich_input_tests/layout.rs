@@ -548,6 +548,39 @@ fn a_running_job_leads_the_layout_rather_than_shifting_the_input() {
 }
 
 #[test]
+fn pane_polling_uses_only_the_footer_even_in_a_narrow_split() {
+    let job = BackgroundJob::polling("pane 2s".into());
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(28, 3)).unwrap();
+    for active in [true, false] {
+        if !active {
+            job.finish();
+        }
+        term.draw(|f| {
+            draw(
+                f,
+                &TextArea::default(),
+                &vi_editor(),
+                Some(1),
+                RichStatus {
+                    background_jobs: std::slice::from_ref(&job),
+                    ..RichStatus::default()
+                },
+            );
+        })
+        .unwrap();
+        let buf = term.backend().buffer();
+        let row = |y| {
+            (0..28)
+                .map(|x| buf.cell((x, y)).unwrap().symbol())
+                .collect::<String>()
+        };
+        assert!(row(1).contains('❯'));
+        assert_eq!(row(2).contains("pane 2s]"), active);
+        assert!(!row(0).contains("background"));
+    }
+}
+
+#[test]
 fn completed_background_job_has_no_indicator_row() {
     let first = BackgroundJob::start("indexing repository");
     let second = BackgroundJob::start("warming symbols");
