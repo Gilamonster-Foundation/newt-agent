@@ -3119,3 +3119,81 @@ mod tdd;
 
 #[path = "shepherd_tests/repair.rs"]
 mod repair;
+
+/// Codex review of the lift (#3409): a retry notice named the attempt of
+/// whichever step recorded last, because `journal` re-read the shared log
+/// after releasing it. Step A records its attempt 2; while A waits for the
+/// roster, step B records its attempt 1 on the same runner. A's notice must
+/// still say attempt 2, as main's local attempt number did.
+#[test]
+fn a_retry_notice_names_its_own_steps_attempt_when_steps_interleave() {
+    use crate::agentic::roster::RosterEvent;
+    use std::sync::{Barrier, OnceLock};
+    let (held, release) = (Arc::new(Barrier::new(2)), Arc::new(Barrier::new(2)));
+    let holder: Arc<OnceLock<std::thread::ThreadId>> = Arc::default();
+    let once = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // The holder thread's first clock reading runs under the roster's lock:
+    // it parks there, so A blocks on the roster right after recording.
+    let roster = Roster::new(Arc::new({
+        let (held, release, holder, once) =
+            (held.clone(), release.clone(), holder.clone(), once.clone());
+        move || {
+            if holder.get() == Some(&std::thread::current().id())
+                && !once.swap(true, Ordering::SeqCst)
+            {
+                held.wait();
+                release.wait();
+            }
+            Duration::ZERO
+        }
+    }));
+    let (runner, _host) = runner(FakeHost::new(&roster), &roster);
+    let reviewed = {
+        let roster = self::roster();
+        let (runner, _host) = self::runner(FakeHost::new(&roster), &roster);
+        let mut plan = plan_from_steps(None, &steps(1, None));
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(run_plan(&mut plan, &Caveats::top(), &runner));
+        runner.trials().0[0].node.payload.clone()
+    };
+    let trial = |step: &str, attempt| Trial {
+        step: step.into(),
+        attempt,
+        landed: None,
+        verdict: Verdict::new(VerdictKind::Continue, "Not yet."),
+        ..reviewed.clone()
+    };
+    let step = Step {
+        id: "a",
+        task: "t",
+        base: "HEAD",
+        verify: None,
+        scope: vec![],
+    };
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            holder.set(std::thread::current().id()).unwrap();
+            roster.start("holder", None, "");
+        });
+        held.wait();
+        let a = scope.spawn(|| runner.journal(&step, "ws", trial("a", 2), "last"));
+        while runner.trials().0.is_empty() {
+            std::thread::yield_now();
+        }
+        runner.log.lock().unwrap().record(trial("b", 1)).unwrap();
+        release.wait();
+        assert!(a.join().unwrap().unwrap().is_none(), "attempt 2 is retried");
+    });
+    let said: Vec<String> = roster
+        .drain_events()
+        .into_iter()
+        .filter_map(|event| match event {
+            RosterEvent::Step(line) => Some(line),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(said, ["a: attempt 2 of 3 not accepted: Not yet."]);
+}

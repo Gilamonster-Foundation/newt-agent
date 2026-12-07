@@ -2119,7 +2119,7 @@ impl ShepherdRunner {
         let kind = trial.verdict.kind;
         let landed = trial.landed.clone();
         let findings = trial.findings.clone();
-        let (added, removed) = (trial.added, trial.removed);
+        let (added, removed, attempt) = (trial.added, trial.removed, trial.attempt);
         // What came of the attempt, in one line, for whoever is watching.
         let why = clip(
             trial
@@ -2171,13 +2171,7 @@ impl ShepherdRunner {
             }
             (VerdictKind::Continue, _) => {
                 self.roster.announce(format!(
-                    "{place}: attempt {} of {} not accepted: {why}",
-                    self.log
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .lines()
-                        .last()
-                        .map_or(0, |line| line.node.payload.attempt),
+                    "{place}: attempt {attempt} of {} not accepted: {why}",
                     self.attempts
                 ));
                 None
