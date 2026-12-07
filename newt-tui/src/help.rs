@@ -544,8 +544,8 @@ enable/disable rewrites ~/.newt/config.toml."
   /mode list         same as bare /mode
   /mode show         show only the active mode
   /mode <name>       select chat, dev, devops, admin, plan, diagnose, auto, or full-auto
-  /mode devops        get shell coaching and runbooks in Herdr; /help devops lists its controls
-  /mode reset        return to chat (the default)
+  /devops on         open a shared Herdr shell for coaching; /help devops lists its controls
+  /mode default      return to normal chat (also /mode reset)
 
 Modes guide working style. Plan may update Newt's plan ledger but cannot mutate
 the workspace; diagnose is bounded read-only research. In Auto, the model may
@@ -876,7 +876,8 @@ pub(crate) fn help_lines() -> &'static [&'static str] {
         "  /dgx rm <model>          - delete a model from the DGX",
         "  /dgx route <task>        - recommend a formation for a task",
         "  /dgx doctor              - probe every configured endpoint",
-        "  /mode [name]             - show/set operating style: chat, dev, devops, admin, plan, diagnose, auto, full-auto",
+        "  /mode [name]             - show/set operating style: chat, dev, devops, admin, plan, diagnose, auto, full-auto; /mode default returns to chat",
+        "  /devops [action]         - share a Herdr shell: on for coaching, watch for progress, drive for hands-on help, off to leave",
         "  /posture [name]          - show/set configured posture; permission floor is optional",
         "  /permissions             - prompted decisions + active permission posture",
         "  /ocap propose            - show this session's grant candidates from its flight-recorder capture",

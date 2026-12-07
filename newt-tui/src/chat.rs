@@ -4591,7 +4591,10 @@ fn session_body(
             }
             ReadOutcome::Line(line) => {
                 let task = operator_task(&line);
-                let pane_intent = newt_core::operating_mode::PaneIntent::from_request(&task);
+                let pane_intent = newt_core::operating_mode::PaneIntent::for_pane(
+                    &task,
+                    devops.as_ref().is_some_and(|p| p.driving),
+                );
                 if task.is_empty() {
                     continue;
                 }
@@ -5490,22 +5493,25 @@ fn session_body(
                     // alter the authority posture above.
                     if slash_command == "devops" || slash_command.starts_with("devops ") {
                         let arg = slash_command.strip_prefix("devops").unwrap_or("").trim();
-                        let result = devops
-                            .as_mut()
-                            .ok_or_else(|| anyhow::anyhow!("Select /mode devops in Herdr first."))
-                            .and_then(|panes| {
-                                let words = arg.split_whitespace().collect::<Vec<_>>();
-                                if let ["watch", "on", interval @ ..] = words.as_slice() {
-                                    anyhow::ensure!(
-                                        newt_core::ExposureSettings::from(cfg.tool_exposure())
-                                            .operator_visible("devops_pane"),
-                                        "The current tool profile disables pane sharing."
-                                    );
-                                    let seconds = match interval {
-                                        [] => 10,
-                                        [seconds] => seconds.parse()?,
-                                        _ => anyhow::bail!("{}", crate::devops::HELP),
-                                    };
+                        let result = crate::devops::Command::parse(arg).and_then(|cmd| {
+                            if matches!(cmd, crate::devops::Command::Watch(_)) {
+                                anyhow::ensure!(
+                                    newt_core::ExposureSettings::from(cfg.tool_exposure())
+                                        .operator_visible("devops_pane"),
+                                    "The current tool profile disables pane sharing."
+                                );
+                                anyhow::ensure!(
+                                    choice.kind != newt_core::BackendKind::Embedded,
+                                    "Pane watch requires a selected HTTP inference backend."
+                                );
+                            }
+                            let was_active = devops.is_some();
+                            let status = cmd.apply(
+                                &mut devops,
+                                interactive,
+                                &session_cwd,
+                                &active_conversation_id,
+                                |panes, seconds| {
                                     panes.start_watch(
                                         seconds,
                                         &choice,
@@ -5513,11 +5519,39 @@ fn session_body(
                                         run_allowance.clone(),
                                         &rt,
                                     )
-                                } else {
-                                    panes.configure(arg)
-                                }
-                            });
-                        print_newt(&result.unwrap_or_else(|e| e.to_string()), color, verbose);
+                                },
+                            )?;
+                            if let Some(action) =
+                                cmd.operation().filter(|_| was_active || devops.is_some())
+                            {
+                                crate::event_receipt::devops_control(
+                                    &active_conversation_id,
+                                    action,
+                                );
+                            }
+                            Ok(status)
+                        });
+                        // A new pane remains reachable even if its first watch read fails.
+                        if devops.is_some() && active_operating_mode != OperatingMode::DevOps {
+                            handle_operating_mode_command(
+                                "devops",
+                                &mut active_operating_mode,
+                                &conversation_mode_states,
+                                color,
+                                verbose,
+                            );
+                        } else if devops.is_none() && active_operating_mode == OperatingMode::DevOps
+                        {
+                            handle_operating_mode_command(
+                                "default",
+                                &mut active_operating_mode,
+                                &conversation_mode_states,
+                                color,
+                                verbose,
+                            );
+                        }
+                        print_newt(&result.unwrap_or_else(|e| format!("{e:#}")), color, verbose);
+                        surface.save_history();
                         continue;
                     }
                     if slash_command == "mode" || slash_command.starts_with("mode ") {
@@ -5534,7 +5568,7 @@ fn session_body(
                                 &session_cwd,
                                 &active_conversation_id,
                             ) {
-                                Ok(status) => print_newt(&status, color, verbose),
+                                Ok(panes) => print_newt(&panes.status(), color, verbose),
                                 Err(e) => {
                                     print_newt(&format!("DevOps: {e:#}"), color, verbose);
                                     continue;
@@ -6509,11 +6543,14 @@ fn session_body(
                                         &session_identity,
                                         disposition,
                                     );
-                                    let controls = session_control_prompt(
+                                    let mut controls = session_control_prompt(
                                         active_operating_mode,
                                         style,
                                         posture.as_ref(),
                                     );
+                                    if let Some(panes) = &devops {
+                                        panes.append_drive_guidance(&mut controls);
+                                    }
                                     let communication_style = tabs
                                         .active()
                                         .sidecar
@@ -9034,8 +9071,8 @@ fn session_body(
                                 &session_cwd,
                                 &active_conversation_id,
                             ) {
-                                Ok(status) => {
-                                    print_newt(&status, color, verbose);
+                                Ok(panes) => {
+                                    print_newt(&panes.status(), color, verbose);
                                     mode_after
                                 }
                                 Err(e) => {
@@ -9769,11 +9806,14 @@ fn session_body(
                     let tool_offload_on = turn_features.tool_offload;
                     let scratchpad_on = turn_features.scratchpad;
                     let semantic_on = turn_features.semantic;
-                    let session_controls = session_control_prompt(
+                    let mut session_controls = session_control_prompt(
                         active_operating_mode,
                         turn_operating_mode,
                         turn_posture.as_ref(),
                     );
+                    if let Some(panes) = &devops {
+                        panes.append_drive_guidance(&mut session_controls);
+                    }
                     // Resolve the turn's authority before automatic Git metadata,
                     // not only before tool dispatch. The same value is the gate
                     // base and the ChatCtx authority later in this turn.

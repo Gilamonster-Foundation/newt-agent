@@ -133,9 +133,9 @@ failure-propagation bounds before runtime implementation.
 ## Demonstrating DevOps in Herdr
 
 Start an interactive Newt session inside Herdr on macOS or Linux (including WSL).
-Type `/mode devops` for a side-by-side shell or `/mode devops horizontal` for
+Type `/devops on` for a side-by-side shell or `/devops on horizontal` for
 a shell below Newt. To share an existing shell in the same tab, use
-`/mode devops attach PANE` with its Herdr pane ID. The shell stays alive when
+`/devops on attach PANE` with its Herdr pane ID. The shell stays alive when
 you leave DevOps.
 
 Ask Newt “Help me find the biggest directories in my home folder.” It should
@@ -148,7 +148,9 @@ type a particular step, ask it explicitly to type in your shared shell.
    scrollback on demand. Try “take a look, what do you think?” after granting
    session typing in step 2. Newt should explain the visible output and leave
    your prompt alone.
-2. Ask Newt to type `pwd` and press Enter in your pane. The approval shows the
+2. Enter `/devops drive`, then ask “run pwd”. Drive accepts direct run requests
+   in the shared shell. “Take a look” still only reads. Switching into drive
+   starts with a fresh typing approval. The approval shows the
    literal text and whether Enter will be sent. Choose **Allow once** or
    **Allow typing in this pane for this session**. The input runs with your
    shell's permissions. Use `/devops revoke` to return to prompting.
@@ -159,10 +161,10 @@ type a particular step, ask it explicitly to type in your shared shell.
    separate interactive Pi pane using your Pi configuration and permissions.
    You can watch and steer the worker directly. `/devops pi off` blocks further
    delegation and reads from Newt. Pi and its current task remain visible.
-5. Enter `/devops watch on 2` in Newt. In your shell run
+5. Enter `/devops watch 2` in Newt. In your shell run
    `for n in 1 2 3; do echo "Finished stage $n"; sleep 5; done`.
    Watch for a progress comment in Newt while the loop runs. With no argument,
-   `/devops watch on` samples every 10 seconds. The allowed range is 2–300
+   `/devops watch` samples every 10 seconds. The allowed range is 2–300
    seconds. The small `[· pane 10s]` marker beneath the chat prompt pulses
    on each sample. Polls use no transcript rows or model calls. Changed output goes to your selected HTTP model. Idle screens
    generate no requests. The watch can explain progress, errors, or completion
@@ -171,6 +173,11 @@ type a particular step, ask it explicitly to type in your shared shell.
    Pausing sharing, selecting another pane, switching model or conversation,
    and leaving DevOps also stop the watch. Start it explicitly to resume.
 
-Use `/devops status` to inspect sharing and grants. Use `/mode chat` to leave.
+You can enter either `/devops watch` or `/devops drive` directly from normal
+chat. Each opens a shell if needed and reuses the selected pane otherwise.
+Watching can stay on while you drive. Use `/devops on` to return to coaching.
+Use `/devops status` to inspect sharing and grants. `/devops off` ends
+sharing. `/mode default` returns to normal chat from any mode.
+The previous `/mode devops` and `/devops watch on` commands remain available.
 The Pi workflow follows the visible-helper pattern in
 [Shepherd's Pi](https://github.com/hartsock/shepherds-pi).

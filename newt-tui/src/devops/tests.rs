@@ -47,6 +47,7 @@ fn actual_socket_requests_require_pane_bound_approval_and_unchanged_screen() {
         operator,
         conversation: "demo".into(),
         cwd: dir.path().into(),
+        driving: false,
         paused: false,
         typing: false,
         pi_enabled: false,
@@ -181,4 +182,39 @@ fn advice_and_quotes_never_inherit_a_typing_grant() {
         PaneIntent::from_request("Ask Pi to review this"),
         PaneIntent::Delegate
     );
+}
+
+#[test]
+fn devops_commands_parse_without_opening_a_pane() {
+    for (input, command) in [
+        ("on", Command::On("")),
+        ("on attach w1:p2", Command::On("attach w1:p2")),
+        ("watch", Command::Watch(10)),
+        ("watch 2", Command::Watch(2)),
+        ("watch on 2", Command::Watch(2)),
+        ("watch off", Command::Configure("watch off")),
+        ("drive", Command::Drive),
+        ("off", Command::Off),
+        ("", Command::Status),
+    ] {
+        assert_eq!(Command::parse(input).unwrap(), command, "{input}");
+    }
+    for invalid in [
+        "watch 1",
+        "watch 301",
+        "watch on off",
+        "on attach",
+        "drive now",
+    ] {
+        assert!(Command::parse(invalid).is_err(), "{invalid}");
+    }
+    assert_eq!(PaneIntent::for_pane("Run pwd", true), PaneIntent::Type);
+    assert_eq!(PaneIntent::for_pane("Run pwd", false), PaneIntent::Observe);
+    for ask in [
+        "take a look",
+        "run me through this",
+        "which command should I run?",
+    ] {
+        assert_eq!(PaneIntent::for_pane(ask, true), PaneIntent::Observe);
+    }
 }

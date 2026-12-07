@@ -76,6 +76,13 @@ impl DevOps {
             (2..=300).contains(&seconds),
             "Choose a watch interval from 2 to 300 seconds."
         );
+        if self
+            .watch
+            .as_ref()
+            .is_some_and(|watch| watch.seconds == seconds && !watch.task.is_finished())
+        {
+            return Ok(self.status());
+        }
         let url = &choice.url;
         let key = choice.api_key.clone();
         let filter = newt_core::ocap::session_disclosure_filter(key.as_deref());

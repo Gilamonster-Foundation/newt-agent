@@ -105,6 +105,9 @@ fn mode_command_lists_describes_sets_and_resets_without_invalid_mutation() {
         "invalid input must not change the active mode"
     );
 
+    operating_mode_command_lines("default", &mut active).unwrap();
+    assert_eq!(active, OperatingMode::Chat);
+    active = OperatingMode::DevOps;
     operating_mode_command_lines("reset", &mut active).unwrap();
     assert_eq!(active, OperatingMode::Chat);
 }

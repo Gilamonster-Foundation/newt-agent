@@ -1,6 +1,8 @@
 //! DevOps is a driver for terminals owned by the operator's Herdr session.
 //! Only local slash commands choose panes or enable delegation. A model call
 //! carries an operation, never a socket path, command-line program, or pane ID.
+mod commands;
+pub(crate) use commands::Command;
 mod watch;
 use anyhow::{bail, ensure, Context, Result};
 use newt_core::operating_mode::PaneIntent;
@@ -10,8 +12,14 @@ use std::path::{Path, PathBuf};
 use watch::Watch;
 
 const PREREQUISITE: &str =
-    "Launch newt inside a Herdr terminal with its local API socket to use /mode devops.";
-pub(crate) const HELP: &str = "/mode devops [vertical|horizontal|attach PANE] · /devops status|pause|resume|revoke|watch on [SECONDS]|watch off|pi on|pi off";
+    "Launch newt inside a Herdr terminal with its local API socket to use /devops.";
+pub(crate) const HELP: &str = "\
+/devops on [vertical|horizontal|attach PANE]   Share a shell for coaching
+/devops watch [SECONDS]                       Watch progress (default 10s)
+/devops drive                                 Handle run requests with typing approval
+/devops off                                   End sharing and return to normal chat
+/devops status | pause | resume | revoke | watch off | pi on | pi off
+/mode default                                 Return to normal chat from any mode";
 
 #[derive(Clone, Deserialize)]
 struct Pane {
@@ -146,6 +154,7 @@ pub(crate) struct DevOps {
     operator: Pane,
     pub conversation: String,
     cwd: PathBuf,
+    pub(super) driving: bool,
     paused: bool,
     typing: bool,
     pi_enabled: bool,
@@ -184,6 +193,7 @@ impl DevOps {
             operator,
             conversation: conversation.to_owned(),
             cwd: cwd.into(),
+            driving: false,
             paused: false,
             typing: false,
             pi_enabled: false,
@@ -192,24 +202,27 @@ impl DevOps {
         })
     }
 
-    pub fn select(
-        current: &mut Option<Self>,
+    pub fn select<'a>(
+        current: &'a mut Option<Self>,
         options: &str,
         interactive: bool,
         cwd: &Path,
         conversation: &str,
-    ) -> Result<String> {
+    ) -> Result<&'a mut Self> {
         ensure!(
             interactive,
             "DevOps needs an interactive Newt pane inside Herdr."
         );
-        if let (true, Some(panes)) = (options.is_empty(), current.as_ref()) {
-            return Ok(panes.status());
+        if current.is_none() || !options.is_empty() {
+            *current = Some(Self::open(options, cwd, conversation)?);
         }
-        let panes = Self::open(options, cwd, conversation)?;
-        let status = panes.status();
-        *current = Some(panes);
-        Ok(status)
+        current.as_mut().context("DevOps pane unavailable")
+    }
+
+    pub fn append_drive_guidance(&self, prompt: &mut String) {
+        if self.enabled() && self.driving {
+            prompt.push_str("\nIn DevOps drive, a direct run or execute request targets the shared shell. Use the pane typing approval flow for that command. For questions and inspection requests, read and explain.");
+        }
     }
 
     pub fn enabled(&self) -> bool {
@@ -218,7 +231,7 @@ impl DevOps {
 
     pub fn status(&self) -> String {
         format!(
-            "DevOps shell {} · sharing {} · typing {} · Pi {} · watch {}. {HELP}",
+            "DevOps shell {} · sharing {} · typing {} · Pi {} · watch {} · {}. /help devops",
             self.operator.pane_id,
             if self.paused { "paused" } else { "on" },
             if self.typing { "session" } else { "ask" },
@@ -229,7 +242,8 @@ impl DevOps {
             },
             self.watch
                 .as_ref()
-                .map_or_else(|| "off".into(), Watch::status)
+                .map_or_else(|| "off".into(), Watch::status),
+            if self.driving { "drive" } else { "coach" }
         )
     }
 

@@ -43,6 +43,12 @@ pub enum PaneIntent {
 
 impl PaneIntent {
     pub fn from_request(request: &str) -> Self {
+        Self::for_pane(request, false)
+    }
+
+    /// Drive treats a direct "run" request as targeting the shared shell.
+    /// A request to inspect or explain remains observational in either style.
+    pub fn for_pane(request: &str, driving: bool) -> Self {
         let lower = request.trim().to_ascii_lowercase();
         let mut verb = lower.as_str();
         for prefix in [
@@ -80,7 +86,9 @@ impl PaneIntent {
             if !["me through ", "through ", "a walkthrough", "a runbook"]
                 .iter()
                 .any(|p| rest.starts_with(p))
-                && (rest.starts_with('`')
+                && !rest.trim().is_empty()
+                && (driving
+                    || rest.starts_with('`')
                     || rest.contains("in my pane")
                     || rest.contains("in my shell")
                     || rest.contains("in the operator pane")

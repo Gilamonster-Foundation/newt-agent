@@ -1780,6 +1780,7 @@ fn operating_mode_command_lines(
                 .iter()
                 .map(|mode| format!("  {:<9} {}", mode.as_str(), mode.description())),
         );
+        lines.push("Use /mode default to return to normal chat.".to_string());
         return Ok(lines);
     }
     if matches!(arg.as_str(), "show" | "status") {
