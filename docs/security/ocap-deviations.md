@@ -1508,15 +1508,18 @@ host's refusals of an out-of-order request handle a bug in the bundled script
 fail-closed; they are not the boundary against a hostile one, which is the
 confinement. Sequencing rules for a supplied script belong to its approval.
 `the_script_cannot_write_connect_or_open_a_socket` proves on Linux that a
-file write, a TCP connect and an AF_INET6 socket all fail.
+file write, a TCP connect and an AF_INET6 socket all fail. The runner is
+Linux-only: elsewhere the switch refuses with a reason. The `BrokerMediated`
+floor is accepted for the bundled script only.
 
 Three residuals remain before an operator- or model-supplied script may run:
 
 - **Abstract AF_UNIX sockets.** `DenyDirect` leaves AF_UNIX open. A socket
-  with no path is outside the fs fence (agent-bridle issue to be filed).
+  with no path is outside the fs fence
+  (Gilamonster-Foundation/agent-bridle#548).
 - **No tree kill.** `ConfinedTokioChild` kills and reaps the direct child
-  only. A descendant that leaves its group survives (agent-bridle issue to
-  be filed; same contract as Gilamonster-Foundation/agent-bridle#420).
+  only. A descendant that leaves its group survives
+  (Gilamonster-Foundation/agent-bridle#549; same contract as #420 there).
 - **The exec floor.** `BrokerMediated` is honest only while the argv and
   the script are host-fixed. A supplied script is `AgentInfluenced`, and its
   exec floor must be decided again before one runs.
