@@ -758,8 +758,8 @@ pub struct MemberEnd {
     /// The member's closing message. Never read for a verdict, and never
     /// treated as evidence that work was done.
     pub reply: String,
-    /// A reviewer's `submit_verdict` record ([`verdict_call`]): how many
-    /// calls it emitted and what the ones that ran submitted. Its verdict is
+    /// A reviewer's `submit_verdict` record ([`verdict_call`]): what the
+    /// calls that ran submitted. Its verdict is
     /// this and nothing else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verdict_calls: Option<verdict_call::Record>,
@@ -778,8 +778,8 @@ impl MemberEnd {
 
     /// A reviewer's verdict: what its one `submit_verdict` call submitted
     /// when it ran. Its reply is never read for one, so no quoting of a
-    /// verdict line can approve. One that did not finish, emitted no call or
-    /// more than one, or whose call was rejected or malformed, has not
+    /// verdict line can approve. One that did not finish, ran no call or
+    /// more than one, or whose call was malformed, has not
     /// approved: `blocked`, with what was missing and what it wrote, for the
     /// planner.
     #[must_use]
@@ -796,25 +796,19 @@ impl MemberEnd {
             ));
         }
         let record = self.verdict_calls.clone().unwrap_or_default();
-        if record.retried {
-            return missing(
-                "the reviewer's reply was retried after part of it arrived, so the retry \
-                 cannot stand for it"
-                    .to_string(),
-            );
-        }
-        match (record.attempts, &record.submitted[..]) {
-            (1, [verdict_call::Submitted::Verdict { verdict, reason }]) => {
+        match &record.submitted[..] {
+            [verdict_call::Submitted::Verdict { verdict, reason }] => {
                 Verdict::review(*verdict, [reason.as_str(), &self.reply])
             }
-            (1, [verdict_call::Submitted::Malformed]) => missing(format!(
+            [verdict_call::Submitted::Malformed] => missing(format!(
                 "the reviewer's `{}` call was malformed",
                 verdict_call::TOOL
             )),
-            (attempts, ran) => {
+            ran => {
                 let why = format!(
-                    "the reviewer made {attempts} `{}` calls and {} ran; only one call, run, is a verdict",
-                    verdict_call::TOOL, ran.len()
+                    "the reviewer's turn ran {} `{}` calls; only one call, run, is a verdict",
+                    ran.len(),
+                    verdict_call::TOOL
                 );
                 let findings = ran.iter().filter_map(|submission| match submission {
                     verdict_call::Submitted::Verdict { reason, .. } => Some(reason.as_str()),
@@ -2425,12 +2419,12 @@ impl ShepherdRunner {
                     ),
                 );
             }
-            let attempted = reviewer
+            let ran = reviewer
                 .verdict_calls
                 .as_ref()
-                .is_some_and(|record| record.attempts > 0);
+                .is_some_and(|record| !record.submitted.is_empty());
             if investigation
-                && (first_review.is_some() || reviewer.error.is_some() || attempted)
+                && (first_review.is_some() || reviewer.error.is_some() || ran)
                 && reviewer.end != Some(TurnEndReason::Completed)
             {
                 return (
@@ -2451,7 +2445,7 @@ impl ShepherdRunner {
                 }
                 return (change, verdict);
             }
-            if reviewer.error.is_some() || attempted {
+            if reviewer.error.is_some() || ran {
                 return (change, reviewer.verdict());
             }
             // An optional gate is not asked again, but no call is never

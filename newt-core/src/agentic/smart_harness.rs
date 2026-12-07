@@ -1305,6 +1305,17 @@ pub(crate) fn request_with_messages(
     }
 }
 
+pub(crate) async fn response(
+    response: reqwest::Response,
+    harness: Option<&SmartHarness>,
+    prefix: &str,
+) -> anyhow::Result<Value> {
+    response_with_decoder(response, harness, prefix, |bytes| {
+        Ok(serde_json::from_slice(bytes)?)
+    })
+    .await
+}
+
 /// OpenAI interpretation errors are model/wire evidence, with their original
 /// error chain retained. JSON-only consumers retain their existing decoder.
 pub(crate) fn decode_openai_response(bytes: &[u8]) -> anyhow::Result<Value> {
@@ -1376,10 +1387,6 @@ pub(crate) async fn response_with_decoder(
     let status = response.status();
     let mut observation = ResponseObservation::new(harness);
     let read = super::generation_bounds::read(response, &mut observation.bytes).await;
-    // Only a 2xx body can carry a verdict: no wire reads calls from an error body.
-    if status.is_success() && !observation.bytes.is_empty() {
-        super::shepherd::verdict_call::response_received();
-    }
     let bytes = observation.finish()?;
     let read_error = match read {
         Ok(error) => error,

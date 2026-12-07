@@ -24,13 +24,7 @@ pub(super) struct StrictResponse {
     usage: Option<Value>,
     finish_reason: Option<String>,
     calls: BTreeMap<u64, ToolFragments>,
-    /// Call names by index from every frame, applied or rejected.
-    received: BTreeMap<u64, String>,
     saw_choice: bool,
-    /// A delta affirmed the assistant role; the decoded message's role is ours.
-    assistant: bool,
-    /// A delta carried a refusal.
-    refusal: bool,
     frames: usize,
     problem: Option<anyhow::Error>,
     pub(super) provider_error: Option<anyhow::Error>,
@@ -48,26 +42,11 @@ impl StrictResponse {
 
     pub(super) fn observe(&mut self, frame: &Value) {
         self.frames += 1;
-        self.receive_names(frame);
         if self.event.as_deref() == Some("error") || is_error(frame) {
             self.provider_error
                 .get_or_insert_with(|| provider_error(frame));
         } else if let Err(error) = self.observe_chunk(frame) {
             self.problem.get_or_insert(error);
-        }
-    }
-
-    /// Every frame's call names, as received and before any check can reject
-    /// the frame, so each call is counted even if the response is retried.
-    pub(super) fn receive_names(&mut self, frame: &Value) {
-        let calls = frame["choices"][0]["delta"]["tool_calls"].as_array();
-        for call in calls.into_iter().flatten() {
-            if let Some(name) = call["function"]["name"].as_str() {
-                // A call with no index is its own call.
-                let unindexed = u64::MAX - self.received.len() as u64;
-                let index = call["index"].as_u64().unwrap_or(unindexed);
-                self.received.entry(index).or_default().push_str(name);
-            }
         }
     }
 
@@ -134,8 +113,6 @@ impl StrictResponse {
                 || choice["delta"]["role"].as_str() == Some("assistant"),
             Unsupported("streamed choice has a non-assistant role".into())
         );
-        self.assistant |= choice["delta"]["role"] == "assistant";
-        self.refusal |= !(choice["delta"]["refusal"].is_null() || choice["delta"]["refusal"] == "");
         if let Some(calls) = delta.get("tool_calls").filter(|calls| !calls.is_null()) {
             for call in calls
                 .as_array()
@@ -165,26 +142,6 @@ impl StrictResponse {
     /// `cut`: the body ended before `[DONE]` with every complete line sound, so
     /// a torn last line or character is the cut's doing (#2318).
     pub(super) fn finish(self, round: OpenAiStreamRound, cut: bool) -> anyhow::Result<Value> {
-        // Every named call is an attempt at receipt, before any rejection
-        // below can send this response to a retry. The response is confirmed
-        // only if it is whole: an observed role, a finish reason before
-        // `[DONE]`, no refusal, and no problem (data after `[DONE]` is one).
-        let confirmed = crate::agentic::shepherd::verdict_call::Receipt {
-            calls: self
-                .received
-                .values()
-                .map(|name| Some(name.as_str()))
-                .collect(),
-            assistant: self.assistant,
-            finished: round.done
-                && !cut
-                && self.provider_error.is_none()
-                && self.problem.is_none()
-                && matches!(self.finish_reason.as_deref(), Some("tool_calls" | "length")),
-            refusal: self.refusal,
-            trailing: false,
-        }
-        .confirm();
         // A complete observed error is stronger evidence than a cut stream or
         // an unrelated malformed frame that preceded the server's rejection.
         if let Some(error) = self.provider_error {
@@ -237,7 +194,6 @@ impl StrictResponse {
             }
             calls.push(entry);
         }
-        confirmed?;
         let mut message = json!({"role":"assistant", "content":round.text});
         if !round.reasoning.is_empty() {
             message["reasoning_content"] = json!(round.reasoning);

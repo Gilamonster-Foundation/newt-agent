@@ -226,21 +226,9 @@ impl Respond for ScriptedOpenAi {
 /// Change only the wire envelope: retain script text, tool identities and
 /// arguments verbatim, adding the positional index required by SSE deltas.
 fn scripted_openai_response(req: &Request, mut message: serde_json::Value) -> ResponseTemplate {
-    // A script may name the finish reason (`length` for a capped reply).
-    let forced = message
-        .as_object_mut()
-        .and_then(|m| m.remove("finish_reason"));
-    // A server names the assistant role; a script may override it.
-    if let Some(m) = message.as_object_mut() {
-        m.entry("role").or_insert_with(|| "assistant".into());
-    }
     if !is_stream(req) {
-        let mut choice = serde_json::json!({ "message": message });
-        if let Some(finish) = forced {
-            choice["finish_reason"] = finish;
-        }
         return ResponseTemplate::new(200)
-            .set_body_json(serde_json::json!({ "choices": [choice] }));
+            .set_body_json(serde_json::json!({"choices":[{"message":message}]}));
     }
     let finish = if let Some(calls) = message["tool_calls"]
         .as_array_mut()
@@ -253,7 +241,6 @@ fn scripted_openai_response(req: &Request, mut message: serde_json::Value) -> Re
     } else {
         "stop"
     };
-    let finish = forced.as_ref().and_then(|f| f.as_str()).unwrap_or(finish);
     let chunk = serde_json::json!({"choices":[{"index":0,"delta":message}]});
     let done = serde_json::json!({"choices":[{"index":0,"delta":{},"finish_reason":finish}]});
     let body = format!("data: {chunk}\n\ndata: {done}\n\ndata: [DONE]\n\n");
@@ -473,16 +460,13 @@ mod output_budget_planning;
 #[path = "http_degenerate_reply.rs"]
 mod degenerate_reply;
 
-#[path = "http_verdict_receipt.rs"]
-mod verdict_receipt;
-
 /// Serves a script like [`ScriptedOpenAi`], keeping the tool names each
 /// request offered.
-struct Offered<R> {
-    script: R,
+struct OfferedOpenAi {
+    script: ScriptedOpenAi,
     offered: Arc<Mutex<Vec<Vec<String>>>>,
 }
-impl<R: Respond> Respond for Offered<R> {
+impl Respond for OfferedOpenAi {
     fn respond(&self, req: &Request) -> ResponseTemplate {
         let names = body_json(req)["tools"]
             .as_array()
@@ -506,10 +490,6 @@ struct VerdictTurn {
 }
 
 impl VerdictTurn {
-    fn attempts(&self) -> u32 {
-        self.record.as_ref().map_or(0, |record| record.attempts)
-    }
-
     /// What the shepherd decides from this turn's end record.
     fn decision(&self) -> crate::agentic::shepherd::VerdictKind {
         crate::agentic::shepherd::MemberEnd {
@@ -539,76 +519,37 @@ const BLOCKED_ARGS: &str = "{\"verdict\":\"blocked\",\"reason\":\"no\"}";
 
 /// Run a scripted OpenAI-wire turn, as a reviewer or not.
 async fn verdict_script(reviewer: bool, script: Vec<serde_json::Value>) -> VerdictTurn {
-    wire_verdict(
-        reviewer,
-        BackendKind::Openai,
-        "/v1/chat/completions",
-        None,
-        ScriptedOpenAi {
-            round: Arc::new(AtomicUsize::new(0)),
-            script,
-        },
-    )
-    .await
-}
-
-async fn wire_verdict(
-    reviewer: bool,
-    kind: BackendKind,
-    endpoint: &str,
-    anthropic_stream: Option<bool>,
-    script: impl Respond + 'static,
-) -> VerdictTurn {
+    use crate::agentic::shepherd::verdict_call;
+    let _settings = default_loop_settings();
     let server = MockServer::start().await;
     let offered = Arc::new(Mutex::new(Vec::new()));
     Mock::given(method("POST"))
-        .and(path(endpoint))
-        .respond_with(Offered {
-            script,
+        .and(path("/v1/chat/completions"))
+        .respond_with(OfferedOpenAi {
+            script: ScriptedOpenAi {
+                round: Arc::new(AtomicUsize::new(0)),
+                script,
+            },
             offered: offered.clone(),
         })
         .mount(&server)
         .await;
-    let responses = endpoint == "/v1/responses";
-    let mut turn = verdict_at(reviewer, kind, &server.uri(), anthropic_stream, responses).await;
-    turn.offered = offered.lock().unwrap().clone();
-    turn
-}
-
-/// Run a verdict turn against a server at `uri`, on the Responses loop when
-/// `responses`. `offered` is left empty.
-async fn verdict_at(
-    reviewer: bool,
-    kind: BackendKind,
-    uri: &str,
-    anthropic_stream: Option<bool>,
-    responses: bool,
-) -> VerdictTurn {
-    use crate::agentic::shepherd::verdict_call;
-    let _settings = default_loop_settings();
-    let _env = anthropic_stream.map(super::anthropic_loop_tests::test_env);
-    let (messages, caveats) = (msgs(), Caveats::top());
+    let (uri, messages, caveats) = (server.uri(), msgs(), Caveats::top());
     let mut events = Vec::new();
     let mut end = None;
-    let mut c = ctx(uri, &messages, &caveats);
-    c.kind = kind;
+    let mut c = ctx(&uri, &messages, &caveats);
+    c.kind = BackendKind::Openai;
     if !reviewer {
         let coder = crate::agentic::shepherd::Roles::bundled().coder;
         c.exposure = c.exposure.for_member(coder.tools.as_deref(), &caveats);
     }
     c.tool_events = Some(&mut events);
     c.end_reason = Some(&mut end);
-    let (turn, record) = if responses {
-        verdict_call::scope_turn(reviewer, openai_responses_complete(c, &mut NoMcp)).await
-    } else {
-        verdict_call::scope_turn(reviewer, chat_complete(c, &mut NoMcp)).await
-    };
-    let text = turn.map(|(text, ..)| text).unwrap_or_else(|e| {
-        assert_ne!(end, Some(crate::TurnEndReason::Completed), "{e}");
-        e.to_string()
-    });
+    let (turn, record) = verdict_call::scope_turn(reviewer, chat_complete(c, &mut NoMcp)).await;
+    let (text, ..) = turn.expect("dispatch");
+    let offered = offered.lock().unwrap().clone();
     VerdictTurn {
-        offered: Vec::new(),
+        offered,
         record,
         end,
         reply: model_reply_for_history(&text),
@@ -632,229 +573,13 @@ async fn verdict_turn(reviewer: bool) -> VerdictTurn {
     .await
 }
 
-fn anthropic_call(
-    args: &str,
-    close_block: bool,
-    stop: &str,
-    message_stop: bool,
-) -> ResponseTemplate {
-    use serde_json::json;
-    let mut frames = vec![
-        json!({"type":"message_start","message":{"role":"assistant"}}),
-        json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","name":"submit_verdict","id":"v"}}),
-        json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":args}}),
-    ];
-    if close_block {
-        frames.push(json!({"type":"content_block_stop","index":0}));
-    }
-    frames.push(json!({"type":"message_delta","delta":{"stop_reason":stop}}));
-    if message_stop {
-        frames.push(json!({"type":"message_stop"}));
-    }
-    super::anthropic_loop_tests::sse(&frames)
-}
-
-fn then(first: ResponseTemplate, next: ResponseTemplate) -> impl Respond {
-    let requests = AtomicUsize::new(0);
-    move |_: &Request| {
-        if requests.fetch_add(1, Ordering::SeqCst) == 0 {
-            first.clone()
-        } else {
-            next.clone()
-        }
-    }
-}
-
-async fn anthropic_verdict(script: impl Respond + 'static) -> VerdictTurn {
-    wire_verdict(
-        true,
-        BackendKind::Anthropic,
-        "/v1/messages",
-        Some(true),
-        script,
-    )
-    .await
-}
-
-#[tokio::test]
-async fn a_cut_anthropic_verdict_never_approves() {
-    let turn = anthropic_verdict(anthropic_call(COMPLETE_ARGS, true, "tool_use", false)).await;
-    assert_eq!(turn.attempts(), 1);
-    assert!(turn.record.as_ref().unwrap().submitted.is_empty());
-    assert_ne!(turn.end, Some(crate::TurnEndReason::Completed));
-    assert_eq!(
-        turn.decision(),
-        crate::agentic::shepherd::VerdictKind::Blocked
-    );
-}
-
-/// A call in a paused or capped message, even in an open block, is counted
-/// at receipt and refused: the message did not end for its tool use, so no
-/// later round can approve in its place.
-#[tokio::test]
-async fn an_anthropic_verdict_that_did_not_end_for_its_tool_use_is_refused() {
-    for (stop, closed) in [("pause_turn", true), ("max_tokens", false)] {
-        let turn = anthropic_verdict(then(
-            anthropic_call(BLOCKED_ARGS, closed, stop, true),
-            anthropic_call(COMPLETE_ARGS, true, "tool_use", true),
-        ))
-        .await;
-        assert_eq!(turn.offered.len(), 1, "{stop}");
-        assert_eq!(turn.attempts(), 1, "{stop}: {:?}", turn.record);
-        assert!(turn.record.as_ref().unwrap().submitted.is_empty());
-        assert_eq!(
-            turn.decision(),
-            crate::agentic::shepherd::VerdictKind::Blocked
-        );
-    }
-}
-
-const DUPLICATE_ARGS: &str = r#"{"verdict":"blocked","verdict":"complete","reason":"done"}"#;
-
-#[tokio::test]
-async fn anthropic_verdict_deltas_preserve_duplicate_keys_until_validation() {
-    let done = super::anthropic_loop_tests::sse_text_reply(&["finished"], 1, 1);
-    let turn = anthropic_verdict(then(
-        anthropic_call(DUPLICATE_ARGS, true, "tool_use", true),
-        done,
-    ))
-    .await;
-    assert_eq!(turn.attempts(), 1);
-    assert!(turn.record.as_ref().unwrap().submitted.is_empty());
-    assert_eq!(
-        turn.decision(),
-        crate::agentic::shepherd::VerdictKind::Blocked
-    );
-}
-
-#[tokio::test]
-async fn whole_json_verdict_objects_must_have_unique_keys() {
-    use crate::agentic::shepherd::VerdictKind;
-    for (kind, endpoint, envelope) in [
-        (
-            BackendKind::Ollama,
-            "/api/chat",
-            r#"{"done":true,"done_reason":"stop","message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":"submit_verdict","arguments":ARGS}}]}}"#,
-        ),
-        (
-            BackendKind::Anthropic,
-            "/v1/messages",
-            r#"{"role":"assistant","stop_reason":"tool_use","content":[{"type":"tool_use","id":"v","name":"submit_verdict","input":ARGS}]}"#,
-        ),
-        (
-            BackendKind::Openai,
-            "/v1/chat/completions",
-            r#"{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":"","tool_calls":[{"id":"v","function":{"name":"submit_verdict","arguments":ARGS}}]}}]}"#,
-        ),
-    ] {
-        for (args, expected) in [
-            (COMPLETE_ARGS, VerdictKind::Complete),
-            (DUPLICATE_ARGS, VerdictKind::Blocked),
-        ] {
-            let raw = ResponseTemplate::new(200)
-                .set_body_raw(envelope.replace("ARGS", args), "application/json");
-            let turn = wire_verdict(true, kind, endpoint, Some(false), raw).await;
-            assert_eq!(
-                turn.decision(),
-                expected,
-                "{endpoint} {args}: {} {:?}",
-                turn.reply,
-                turn.record
-            );
-        }
-    }
-}
-
-#[tokio::test]
-async fn whole_json_verdict_requires_an_assistant_call() {
-    use serde_json::json;
-    let call = verdict_call_json("v", COMPLETE_ARGS);
-    for message in [
-        json!({"role":"tool","content":"","tool_calls":[call]}),
-        json!({"role":"assistant","content":json!({"name":"submit_verdict","arguments":{"verdict":"complete","reason":"ok"}}).to_string()}),
-    ] {
-        let finish = if message["tool_calls"].is_array() {
-            "tool_calls"
-        } else {
-            "stop"
-        };
-        let body = json!({"choices":[{"finish_reason":finish,"message":message}]});
-        let turn = wire_verdict(
-            true,
-            BackendKind::Openai,
-            "/v1/chat/completions",
-            None,
-            ResponseTemplate::new(200).set_body_json(body),
-        )
-        .await;
-        assert_eq!(
-            turn.decision(),
-            crate::agentic::shepherd::VerdictKind::Blocked
-        );
-        assert!(turn.record.as_ref().unwrap().submitted.is_empty());
-    }
-}
-
-#[tokio::test]
-async fn ollama_verdict_requires_a_finished_assistant_message() {
-    use serde_json::json;
-    for (done, role) in [(false, "assistant"), (true, "tool")] {
-        let body = json!({"done":done,"message":{"role":role,"content":"","tool_calls":[verdict_call_json("v", COMPLETE_ARGS)]}});
-        let turn = wire_verdict(
-            true,
-            BackendKind::Ollama,
-            "/api/chat",
-            None,
-            ResponseTemplate::new(200).set_body_json(body),
-        )
-        .await;
-        assert_eq!(
-            turn.decision(),
-            crate::agentic::shepherd::VerdictKind::Blocked
-        );
-        assert!(turn.record.as_ref().unwrap().submitted.is_empty());
-    }
-}
-
-#[tokio::test]
-async fn openai_verdict_attempts_survive_a_transport_retry() {
-    use serde_json::json;
-    let mut call = verdict_call_json("v", BLOCKED_ARGS);
-    call["index"] = json!(0);
-    let start = json!({"id":"one","choices":[{"delta":{"tool_calls":[call]}}]});
-    let changed = json!({"id":"two","choices":[{"delta":{},"finish_reason":"tool_calls"}]});
-    let broken = ResponseTemplate::new(200).set_body_raw(
-        format!("data: {start}\n\ndata: {changed}\n\ndata: [DONE]\n\n"),
-        "text/event-stream",
-    );
-    let valid = ResponseTemplate::new(200)
-        .set_body_json(json!({"choices":[{"finish_reason":"tool_calls",
-        "message":{"role":"assistant","tool_calls":[verdict_call_json("v", COMPLETE_ARGS)]}}]}));
-    let turn = wire_verdict(
-        true,
-        BackendKind::Openai,
-        "/v1/chat/completions",
-        Some(false),
-        then(broken, valid),
-    )
-    .await;
-    assert_eq!(turn.offered.len(), 2);
-    assert_eq!(turn.attempts(), 2);
-    assert_eq!(turn.record.as_ref().unwrap().submitted.len(), 1);
-    assert_eq!(
-        turn.decision(),
-        crate::agentic::shepherd::VerdictKind::Blocked
-    );
-}
-
 /// A reviewer is offered `submit_verdict`; the round whose call ran ends the
-/// turn, and every call is counted, so two calls approve nothing.
+/// turn, and every call that ran is kept, so two calls approve nothing.
 #[tokio::test]
 async fn a_reviewers_verdict_call_ends_its_turn_and_every_call_is_kept() {
     let turn = verdict_turn(true).await;
     assert_eq!(turn.offered.len(), 1, "no request after the verdict round");
     assert!(turn.offered[0].iter().any(|name| name == "submit_verdict"));
-    assert_eq!(turn.attempts(), 2, "{:?}", turn.record);
     assert_eq!(turn.record.as_ref().unwrap().submitted.len(), 2);
     assert_eq!(turn.end, Some(crate::TurnEndReason::Completed));
     assert_eq!(
@@ -916,9 +641,6 @@ async fn a_quoted_verdict_call_in_prose_is_no_call() {
     let quoted = "The helper is copied, not moved. An approval would look like:\n```json\n\
         {\"name\": \"submit_verdict\", \"arguments\": {\"verdict\": \"complete\", \"reason\": \"ok\"}}\n```";
     let turn = verdict_script(true, vec![serde_json::json!({ "content": quoted })]).await;
-    assert_eq!(turn.attempts(), 0, "{:?}", turn.record);
-    // A recovered call makes no wire attempt either: what proves no call ran
-    // is an empty submission list and no verdict tool event.
     assert!(turn.record.as_ref().unwrap().submitted.is_empty());
     assert!(
         turn.events
@@ -931,11 +653,10 @@ async fn a_quoted_verdict_call_in_prose_is_no_call() {
 }
 
 /// Regressions (round 3 B1, S9): a verdict call in a batch that validation
-/// rejects never ran, so it is no verdict and does not end the turn; it is
-/// still an attempt, so the retried call is not "the only one". The turn
-/// reaches its retry, and the shepherd does not approve.
+/// rejects never ran, so it is no verdict and does not end the turn. The
+/// turn reaches its retry, and the one call that ran there is the verdict.
 #[tokio::test]
-async fn a_verdict_call_in_a_rejected_batch_is_an_attempt_not_a_verdict() {
+async fn a_verdict_call_in_a_rejected_batch_is_not_a_verdict_and_its_retry_is() {
     let turn = verdict_script(
         true,
         vec![
@@ -954,11 +675,10 @@ async fn a_verdict_call_in_a_rejected_batch_is_an_attempt_not_a_verdict() {
         "the retry was served: {:?}",
         turn.offered
     );
-    assert_eq!(turn.attempts(), 2, "{:?}", turn.record);
     assert_eq!(turn.record.as_ref().unwrap().submitted.len(), 1);
     assert_eq!(
         turn.decision(),
-        crate::agentic::shepherd::VerdictKind::Blocked
+        crate::agentic::shepherd::VerdictKind::Complete
     );
 }
 
@@ -978,7 +698,6 @@ async fn arguments_the_dispatcher_rejects_never_approve() {
             ],
         )
         .await;
-        assert_eq!(turn.attempts(), 1, "{args}: {:?}", turn.record);
         assert!(
             turn.record.as_ref().unwrap().submitted.is_empty(),
             "{args}: {:?}",
@@ -993,10 +712,34 @@ async fn arguments_the_dispatcher_rejects_never_approve() {
     }
 }
 
-/// Regression (round 3 B3): a padded name dispatches as the tool, so a
-/// padded `blocked` beside a plain `complete` is two calls, not one.
+/// Regression (S8): a malformed call that ran ends the turn without a
+/// verdict and is logged as a failed call, not a successful one.
 #[tokio::test]
-async fn a_padded_verdict_call_is_counted() {
+async fn a_malformed_verdict_call_is_a_failed_tool_event() {
+    let turn = verdict_script(
+        true,
+        vec![serde_json::json!({"content": "", "tool_calls": [
+            verdict_call_json("c1", "{\"verdict\":\"perhaps\",\"reason\":\"r\"}"),
+        ]})],
+    )
+    .await;
+    let events: Vec<_> = turn
+        .events
+        .iter()
+        .filter(|event| event.tool == "submit_verdict")
+        .collect();
+    assert_eq!(events.len(), 1, "{:?}", turn.events);
+    assert_eq!(events[0].execution, Some(crate::ExecOutcome::Failed));
+    assert_eq!(
+        turn.decision(),
+        crate::agentic::shepherd::VerdictKind::Blocked
+    );
+}
+
+/// Regression (round 3 B3): a padded name dispatches as the tool, so a
+/// padded `blocked` beside a plain `complete` is two calls that ran, not one.
+#[tokio::test]
+async fn a_padded_verdict_call_runs_too() {
     let turn = verdict_script(
         true,
         vec![serde_json::json!({"content": "", "tool_calls": [
@@ -1005,34 +748,7 @@ async fn a_padded_verdict_call_is_counted() {
         ]})],
     )
     .await;
-    assert_eq!(turn.attempts(), 2, "{:?}", turn.record);
-    assert_eq!(
-        turn.decision(),
-        crate::agentic::shepherd::VerdictKind::Blocked
-    );
-}
-
-/// Regression (round 3 B4): a capped reply's verdict call is discarded with
-/// its batch, but it was emitted: the retried call is a second attempt.
-#[tokio::test]
-async fn a_capped_replys_verdict_call_is_an_attempt() {
-    let turn = verdict_script(
-        true,
-        vec![
-            serde_json::json!({"content": "", "finish_reason": "length", "tool_calls": [
-                verdict_call_json("c1", BLOCKED_ARGS),
-            ]}),
-            serde_json::json!({"content": "", "tool_calls": [verdict_call_json("c2", COMPLETE_ARGS)]}),
-        ],
-    )
-    .await;
-    assert_eq!(
-        turn.offered.len(),
-        2,
-        "the retry was served: {:?}",
-        turn.offered
-    );
-    assert_eq!(turn.attempts(), 2, "{:?}", turn.record);
+    assert_eq!(turn.record.as_ref().unwrap().submitted.len(), 2);
     assert_eq!(
         turn.decision(),
         crate::agentic::shepherd::VerdictKind::Blocked
@@ -1053,6 +769,6 @@ async fn the_verdict_rounds_prose_is_the_reply() {
         ],
     )
     .await;
-    assert_eq!(turn.attempts(), 2);
+    assert_eq!(turn.record.as_ref().unwrap().submitted.len(), 2);
     assert!(turn.reply.contains("copied, not moved"), "{}", turn.reply);
 }

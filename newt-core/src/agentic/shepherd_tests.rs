@@ -1063,7 +1063,7 @@ async fn an_unclear_or_unfinished_review_never_lands_its_step() {
         (
             wrote("Complete the move by deleting the original function."),
             None,
-            "the reviewer made 0 `submit_verdict` calls",
+            "the reviewer's turn ran 0 `submit_verdict` calls",
         ),
         (
             gave("complete", "Looks right."),
@@ -1135,7 +1135,7 @@ async fn a_missing_verdict_is_asked_again_once_without_another_coder() {
             assert!(run
                 .failed
                 .unwrap()
-                .contains("the reviewer made 0 `submit_verdict` calls"));
+                .contains("the reviewer's turn ran 0 `submit_verdict` calls"));
         }
         let state = host.state.lock().unwrap();
         assert_eq!(
@@ -1984,12 +1984,10 @@ fn the_setting_decides_what_approval_does() {
     assert_eq!(ShepherdSetting::default(), ShepherdSetting::Ask);
 }
 
-/// The record a reviewer turn leaves when it emitted `calls` and each ran.
+/// The record a reviewer turn leaves when each of `calls` ran.
 fn executed(calls: &[Value]) -> Option<verdict_call::Record> {
     (!calls.is_empty()).then(|| verdict_call::Record {
-        attempts: calls.len() as u32,
         submitted: calls.iter().map(verdict_call::decode).collect(),
-        retried: false,
     })
 }
 

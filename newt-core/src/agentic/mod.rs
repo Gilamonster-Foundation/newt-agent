@@ -1935,16 +1935,11 @@ pub async fn chat_complete_with_prompt_and_artifacts(
                                 "request failed",
                             )
                             .await?;
-                            let json = smart_harness::response_with_decoder(
-                                resp,
-                                smart_harness,
-                                "Ollama",
-                                ollama_reply,
-                            )
-                            .await
-                            .inspect_err(|error| {
-                                attempt_capture::failed(attempt.as_ref(), error);
-                            })?;
+                            let json = smart_harness::response(resp, smart_harness, "Ollama")
+                                .await
+                                .inspect_err(|error| {
+                                    attempt_capture::failed(attempt.as_ref(), error);
+                                })?;
                             attempt_capture::complete(attempt.as_ref(), ollama_usage(&json));
                             Ok(json)
                         },
@@ -2337,7 +2332,6 @@ pub async fn chat_complete_with_prompt_and_artifacts(
             emits_leading_reasoning,
         );
 
-        // Its verdict calls were already counted when the reply was received.
         if json["done_reason"] == "length" {
             if output_recovery.retry(
                 message["tool_calls"]
@@ -3145,7 +3139,6 @@ pub async fn chat_complete_with_prompt_and_artifacts(
                 }
             })
             .collect();
-        // Verdict attempts were counted when the reply was received.
         let validated = match tools::validate_tool_call_batch(&extracted, false) {
             Ok(v) => Some(v),
             // This wire carries no ids (`require_call_id = false`), so the batch
@@ -7461,7 +7454,6 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
             color,
         );
         // Discard the whole capped batch before parsing or dispatching tools.
-        // Its verdict calls were already counted when the response was decoded.
         if generation_bounds::output_limited(&json) {
             if output_recovery.retry(
                 message["tool_calls"]
@@ -8115,7 +8107,6 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                 }
             })
             .collect();
-        // Verdict attempts were counted at decode, before any retry.
         let validated = match tools::validate_tool_call_batch(&extracted, true) {
             Ok(v) => {
                 uncorrelatable_batches = 0;
@@ -8748,34 +8739,6 @@ struct AnthropicDispatch<'a> {
     retain: Option<&'a std::sync::Arc<dyn CompletedSpillRenderer>>,
 }
 
-/// Whole-JSON decoders that describe each reply to the verdict gate as it is
-/// decoded: the shared reader decodes a body before it can return a retryable
-/// read error, so its calls are counted before any retry can replace it.
-fn ollama_reply(bytes: &[u8]) -> anyhow::Result<serde_json::Value> {
-    let json = shepherd::verdict_call::response_json(bytes)?;
-    // A provider error in the body outranks the reply beside it.
-    let finished = json["done"] == true && json["error"].is_null();
-    shepherd::verdict_call::message_receipt(&json["message"], finished).confirm()?;
-    Ok(json)
-}
-
-/// [`ollama_reply`] for a whole `/v1/messages` body.
-fn anthropic_reply(bytes: &[u8]) -> anyhow::Result<serde_json::Value> {
-    let json = shepherd::verdict_call::response_json(bytes)?;
-    let round = anthropic_wire::parse_messages_reply(&json);
-    let mut receipt = round.receipt();
-    receipt.finished &= json["error"].is_null();
-    receipt.confirm()?;
-    Ok(json)
-}
-
-/// [`ollama_reply`] for a whole Responses body.
-fn responses_reply(bytes: &[u8]) -> anyhow::Result<serde_json::Value> {
-    let json = shepherd::verdict_call::response_json(bytes)?;
-    crate::responses_wire::verdict_receipt(&json).confirm()?;
-    Ok(json)
-}
-
 /// One `/v1/messages` dispatch → one decoded [`anthropic_wire::AnthropicRound`].
 ///
 /// `stream:false`: the whole exchange (send + status + JSON body) sits in the
@@ -8818,13 +8781,8 @@ async fn anthropic_dispatch_round(
                     // the OpenAI path's dispatch site.
                     let (resp, attempt) =
                         attempt_capture::send(attempts, "primary", req, "request failed").await?;
-                    let json = smart_harness::response_with_decoder(
-                        resp,
-                        d.smart_harness,
-                        "inference endpoint",
-                        anthropic_reply,
-                    )
-                    .await?;
+                    let json = smart_harness::response(resp, d.smart_harness, "inference endpoint")
+                        .await?;
                     Ok((json, attempt))
                 },
                 |attempt, delay, error| {
@@ -8862,7 +8820,6 @@ async fn anthropic_dispatch_round(
                             .await?;
                     if !resp.status().is_success() {
                         let status = resp.status();
-                        // An error body carries no verdict, so it is not marked received.
                         let (bytes, read_error) = crate::retry::read_response_bytes(resp).await;
                         let text = String::from_utf8_lossy(&bytes);
                         let read_diagnostic = read_error
@@ -8932,9 +8889,6 @@ async fn anthropic_dispatch_round(
                     break;
                 }
                 Some(Ok(Some(chunk))) => {
-                    if !chunk.is_empty() {
-                        shepherd::verdict_call::response_received();
-                    }
                     // Two rolling buffers: `decode_chunk` carries half a
                     // CHARACTER to the next chunk, and the accumulator carries
                     // half a `data:` LINE, since both straddle chunk boundaries.
@@ -9016,16 +8970,14 @@ async fn anthropic_dispatch_round(
         if started && md.is_none() {
             println!();
         }
-        let mut round = acc.finish();
+        let done = acc.is_done();
+        let round = acc.finish();
 
         // #640 mid-stream-break policy (mirrors the Ollama path): a stream
         // `error` event or a transport break after visible output keeps the
         // partial text with a notice; before any visible output it converts
         // to the retryable error shape and this round is re-issued.
         let break_error = round.error.clone().or(transport_break);
-        round.message_stopped &= !interrupted && break_error.is_none();
-        // Counted at receipt, before a mid-stream retry can replace the round.
-        let confirmed = round.receipt().confirm();
         // #2313: an interrupt is cancelled; otherwise ok only for a stream that
         // reached `message_stop` with no error, and a cut stream or an error
         // event is failed. Reported usage attaches either way.
@@ -9033,7 +8985,7 @@ async fn anthropic_dispatch_round(
             attempt.as_ref(),
             if interrupted {
                 crate::attempts::AttemptState::Cancelled
-            } else if round.message_stopped {
+            } else if done && break_error.is_none() {
                 crate::attempts::AttemptState::Ok
             } else {
                 crate::attempts::AttemptState::Failed
@@ -9054,21 +9006,18 @@ async fn anthropic_dispatch_round(
                 if stream_retries >= d.retry.max_retries {
                     return Err(shaped);
                 }
-                shepherd::verdict_call::retrying();
                 stream_retries += 1;
                 let delay = d.retry.delay_for(stream_retries);
                 print_retry_indicator(stream_retries, d.retry.max_retries, delay, &shaped, d.color);
                 tokio::time::sleep(delay).await;
                 continue;
             }
-            confirmed?;
             print_harness_notice(
                 &format!("stream broke mid-response ({err}) — keeping the partial answer"),
                 d.color,
             );
             return Ok(Some((round, started)));
         }
-        confirmed?;
         return Ok(Some((round, started)));
     }
 }
@@ -9957,10 +9906,7 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                     // `pause_turn`: the server paused a long turn; re-dispatch
                     // the SAME history once — bounded so a façade that always
                     // pauses cannot spin the loop.
-                    if reply.message_stopped
-                        && reply.stop_reason.as_deref() == Some("pause_turn")
-                        && !pause_turn_retried
-                    {
+                    if reply.stop_reason.as_deref() == Some("pause_turn") && !pause_turn_retried {
                         pause_turn_retried = true;
                         // #2313: the paused reply generated tokens the turn pays for.
                         accumulated_usage = merge_round_usage(accumulated_usage, reply.usage);
@@ -10275,16 +10221,6 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
             }
         }
 
-        if shepherd::verdict_call::offered() && !model_reply.reviewable() {
-            let reply = FinalReply::from(model_reply.text)
-                .with_notice("The reviewer response did not finish normally.".to_string());
-            no_progress_gate!(@stop_reply
-                crate::TurnEndReason::Failed, reply,
-                end_reason, solve_obs, accumulated_usage, hallucination_count, smart_harness,
-                (workspace, &caveats.fs_read, &capability_evidence, disclosure, &turn_claims, &verification),
-                |harness| harness.record_messages(&messages)?
-            );
-        }
         if model_reply.stop_reason.as_deref() == Some("max_tokens") {
             // Mirrors the OpenAI path's `reasoning_overflow_signature`, with the
             // condition adapted to this wire's length stop: `max_tokens` with no
@@ -10297,7 +10233,7 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
             let reasoning_overflow = model_reply.text.is_empty()
                 && reasoning_text.is_some()
                 && model_reply.tool_uses.is_empty()
-                && model_reply.unfinished_tool_uses.is_empty();
+                && !model_reply.unfinished_tool_use;
             if reasoning_overflow {
                 let has_round_budget = workflow_runtime.has_next_round(
                     round,
@@ -10419,7 +10355,7 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                 output_ceiling.map(|card| card.min(default_retry_ceiling))
             };
             if output_recovery.retry(
-                !model_reply.tool_uses.is_empty() || !model_reply.unfinished_tool_uses.is_empty(),
+                !model_reply.tool_uses.is_empty() || model_reply.unfinished_tool_use,
                 &model_reply.text,
                 Some(max_tokens),
                 output_limit_recovery::window_clamp(
@@ -11841,7 +11777,7 @@ async fn dispatch_responses_json<'a>(
             print_retry_indicator(attempt, retry.max_retries, delay, error, color);
         },
         smart_harness.map(|(h, _)| h),
-        responses_reply,
+        |bytes| Ok(serde_json::from_slice(bytes)?),
     )
     .await
 }
@@ -12820,7 +12756,6 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
             let usage = crate::responses_wire::decode_usage(&json["usage"]);
             accumulated_usage = merge_round_usage(accumulated_usage, usage);
             let partial = generation_bounds::partial_responses_text(&json);
-            // A capped batch is discarded; its verdict calls were counted at receipt.
             if output_recovery.retry(
                 json["output"]
                     .as_array()
@@ -13140,7 +13075,6 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
                 )
             })
             .collect();
-        // Verdict attempts were counted when the reply was received.
         let validated = match tools::validate_tool_call_batch(&extracted, true) {
             Ok(v) => {
                 uncorrelatable_batches = 0;

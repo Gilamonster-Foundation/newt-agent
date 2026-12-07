@@ -818,13 +818,7 @@ async fn provider_http_status_survives_a_truncated_response_body() {
                 .send()
                 .await
                 .unwrap();
-            crate::agentic::smart_harness::response_with_decoder(
-                response,
-                None,
-                "inference endpoint",
-                crate::agentic::shepherd::verdict_call::response_json,
-            )
-            .await
+            crate::agentic::smart_harness::response(response, None, "inference endpoint").await
         })
         .await;
         server.await.unwrap();

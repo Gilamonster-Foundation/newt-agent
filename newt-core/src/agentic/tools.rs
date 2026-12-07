@@ -205,12 +205,14 @@ pub(crate) fn validate_tool_call(
             if trimmed.is_empty() {
                 serde_json::json!({})
             } else {
-                let parsed = if name == super::shepherd::verdict_call::TOOL {
-                    super::shepherd::verdict_call::unique_json(trimmed.as_bytes())
-                } else {
-                    serde_json::from_str(trimmed)
-                };
-                match parsed {
+                match serde_json::from_str::<serde_json::Value>(trimmed) {
+                    // A verdict's map must not hide a repeated key.
+                    Ok(v @ serde_json::Value::Object(_))
+                        if name == super::shepherd::verdict_call::TOOL =>
+                    {
+                        super::shepherd::verdict_call::unique_keys(trimmed)?;
+                        v
+                    }
                     Ok(v @ serde_json::Value::Object(_)) => v,
                     Ok(_) => {
                         return Err(format!(

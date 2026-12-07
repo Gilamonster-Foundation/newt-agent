@@ -82,14 +82,12 @@ impl MemberHost for Host {
             write_calls: 1,
             reply: "Looks right.".to_string(),
             verdict_calls: Some(newt_core::agentic::shepherd::verdict_call::Record {
-                attempts: 1,
                 submitted: vec![
                     newt_core::agentic::shepherd::verdict_call::Submitted::Verdict {
                         verdict: newt_core::agentic::shepherd::VerdictKind::Complete,
                         reason: "done".to_string(),
                     },
                 ],
-                retried: false,
             }),
             error: None,
         }

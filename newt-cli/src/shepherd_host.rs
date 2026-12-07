@@ -1445,14 +1445,12 @@ mod tests {
             end: Some(TurnEndReason::Completed),
             reply: "Looks right.".into(),
             verdict_calls: Some(newt_core::agentic::shepherd::verdict_call::Record {
-                attempts: 1,
                 submitted: vec![
                     newt_core::agentic::shepherd::verdict_call::Submitted::Verdict {
                         verdict: newt_core::agentic::shepherd::VerdictKind::Complete,
                         reason: "done".to_string(),
                     },
                 ],
-                retried: false,
             }),
             ..MemberEnd::default()
         };

@@ -183,7 +183,7 @@ fn json_reply(stop: &str, content: serde_json::Value, input: u64, output: u64) -
 
 /// An SSE body from `data:` frames (the `event:` lines are redundant — the
 /// accumulator keys on the payload's `type`).
-pub(super) fn sse(frames: &[serde_json::Value]) -> ResponseTemplate {
+fn sse(frames: &[serde_json::Value]) -> ResponseTemplate {
     let body: String = frames.iter().map(|f| format!("data: {f}\n\n")).collect();
     ResponseTemplate::new(200).set_body_raw(body.into_bytes(), "text/event-stream")
 }
