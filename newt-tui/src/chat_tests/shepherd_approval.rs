@@ -550,60 +550,6 @@ fn shepherding_on_in_the_discussion_field_asks_again_instead_of_queuing_a_turn()
     assert!(states.plan.is_plan_mode(), "discuss keeps the clamp");
 }
 
-fn awaiting(plan: &newt_core::PlanSnapshot) -> Option<AwaitingApproval> {
-    Some(AwaitingApproval {
-        plan: plan.clone(),
-        entry: PlanEntry::IntakeInferred,
-        caveats: Caveats::default(),
-    })
-}
-
-/// Invariant 4: answer discuss, leave the field blank, type `/shepherding on`
-/// at the chat prompt. The line the loop reads hands back the plan that was
-/// awaiting, and the question asked again about it shepherds it. Before the
-/// fix nothing was handed back: the question waited for another model turn.
-#[test]
-fn shepherding_on_at_the_chat_prompt_asks_again_about_the_same_plan() {
-    use newt_core::config::ShepherdSetting;
-    let _guard = newt_core::test_guard::GlobalSettingsGuard::acquire();
-    newt_core::process_env::remove_var(newt_core::config::SHEPHERD_ENV);
-    let plan = two_step_plan();
-    let mut waiting = awaiting(&plan);
-
-    // Another command leaves the plan awaiting; a toggle hands it back.
-    assert!(reapproval_for("/psyche", &mut waiting, &plan, true).is_none());
-    let line = "/shepherding on";
-    let again = reapproval_for(line, &mut waiting, &plan, true).expect("asked again");
-    assert!(waiting.is_none(), "asked once");
-    crate::commands::settings::dispatch("shepherding", "on", line, ".", false, false).unwrap();
-    let setting = crate::settings_form::shepherding();
-    assert_eq!(setting, ShepherdSetting::On);
-
-    let states = ConversationModeStates::default();
-    states.plan.set_plan_mode(true).unwrap();
-    let mut gate = Gate::answering("y");
-    let effects = approve(
-        &mut gate,
-        &states,
-        again.entry,
-        false,
-        ShepherdAt::for_plan(setting, &again.plan, false, true),
-    );
-    assert_eq!(
-        gate.asked,
-        ["Approve this plan and hand its steps to members? [Y/n/discuss] "]
-    );
-    assert!(effects.shepherd.is_some(), "the same plan is shepherded");
-    assert!(effects.queued.is_none());
-    assert!(states.plan.is_plan_mode(), "the planner stays clamped");
-
-    // Only the plan that was asked about, and only while still clamped.
-    let mut changed = plan.clone();
-    changed.steps.pop();
-    assert!(reapproval_for(line, &mut awaiting(&plan), &changed, true).is_none());
-    assert!(reapproval_for(line, &mut awaiting(&plan), &plan, false).is_none());
-}
-
 /// An automatic approval hands a plan to members only under `on`, because
 /// `on` and `/mode full-auto` are both the operator's standing choice.
 #[test]

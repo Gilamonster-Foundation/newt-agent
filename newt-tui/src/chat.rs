@@ -690,27 +690,12 @@ fn finish_plan_approval(
     (effects, start)
 }
 
-/// #3370: a plan from the last turn whose approval question went unanswered.
+/// #3370: a plan whose approval question is asked again, because
+/// `/shepherding on|off` in its discussion field changed what approving it does.
 #[derive(Clone)]
 struct AwaitingApproval {
-    plan: newt_core::PlanSnapshot,
     entry: newt_core::agentic::PlanEntry,
     caveats: newt_core::Caveats,
-}
-
-/// #3370: the approval to ask again at once, when `line` is
-/// `/shepherding on|off` and the plan awaiting its answer is still the one in
-/// the ledger, still clamped. Any other line leaves the plan awaiting.
-fn reapproval_for(
-    line: &str,
-    awaiting: &mut Option<AwaitingApproval>,
-    ledger: &newt_core::PlanSnapshot,
-    clamped: bool,
-) -> Option<AwaitingApproval> {
-    crate::commands::settings::shepherding_toggle(line)?;
-    awaiting
-        .take()
-        .filter(|awaiting| clamped && awaiting.plan == *ledger)
 }
 
 /// #3370: what the `shepherd` setting adds to one approval question.
@@ -4029,16 +4014,14 @@ fn session_body(
     // stopped run stands, and the roster its members are listed on.
     let mut last_member_host: Option<crate::ShepherdHost> = None;
     let mut pending_shepherd: Option<crate::shepherd_run::ShepherdStart> = None;
-    // #3370: a plan whose question went unanswered, and one to ask about again
-    // at once because `/shepherding on|off` changed what approving it does.
-    let mut awaiting_approval: Option<AwaitingApproval> = None;
+    // #3370: a plan to ask about again at once, because `/shepherding on|off`
+    // in its discussion field changed what approving it does.
     let mut pending_reapproval: Option<AwaitingApproval> = None;
     /// #3370: ask whether to approve the plan in the step ledger, and act on
     /// the answer. One body for the question at a plan turn's end and for the
     /// same question asked again after `/shepherding on|off`.
     macro_rules! ask_plan_approval {
         ($gate:expr, $entry:expr, $ledger_now:expr, $ledger_plan:expr, $show_checks:expr, $member_caveats:expr $(,)?) => {{
-            use newt_core::agentic::PlanModeControl as _;
             let entry: newt_core::agentic::PlanEntry = $entry;
             let ledger_now: &newt_core::PlanSnapshot = $ledger_now;
             let ledger_plan: Option<&str> = $ledger_plan;
@@ -4176,26 +4159,18 @@ fn session_body(
             }
             print_newt(&effects.notice, color, verbose);
             // #3370: `/shepherding on|off` in the discussion field, set now
-            // and asked again about the same plan. Not approved otherwise:
-            // the plan waits, so the same command at the chat prompt asks
-            // again too.
-            let awaiting = AwaitingApproval {
-                plan: ledger_now.clone(),
-                entry,
-                caveats: member_caveats(),
-            };
+            // and asked again about the same plan. At the chat prompt the
+            // command only changes the setting.
             if let Some(to) = effects.shepherding {
                 print_newt(
                     &crate::commands::settings::shepherding_command(to.as_str()),
                     color,
                     verbose,
                 );
-                pending_reapproval = Some(awaiting);
-            } else if pending_shepherd.is_none()
-                && pending_plan_turn.is_none()
-                && conversation_mode_states.plan.is_plan_mode()
-            {
-                awaiting_approval = Some(awaiting);
+                pending_reapproval = Some(AwaitingApproval {
+                    entry,
+                    caveats: member_caveats(),
+                });
             }
         }};
     }
@@ -9126,14 +9101,6 @@ fn session_body(
                     // is the same explicit-boundary discipline `/new`, persona
                     // rotation and restore already use; it adds a boundary, it
                     // does not replace them with an observer.
-                    pending_reapproval = reapproval_for(
-                        task,
-                        &mut awaiting_approval,
-                        &newt_core::StepLedger::snapshot(&step_ledger),
-                        newt_core::agentic::PlanModeControl::is_plan_mode(
-                            &conversation_mode_states.plan,
-                        ),
-                    );
                     let mode_before = newt_core::operating_mode::session_operating_mode();
                     let cont = dispatch_slash_with_ask(
                         task,
@@ -9247,8 +9214,6 @@ fn session_body(
                     // `exit`): this line IS a model turn. Announce Working now
                     // — and only now — so commands never flip the pane state.
                     newt_core::lifecycle::emit(newt_core::lifecycle::LifecycleEvent::TurnStarted);
-                    // A turn answers, or replaces, any plan still awaiting approval.
-                    awaiting_approval = None;
                     {
                         // Durable ingress is the FIRST operation in the final
                         // model-input branch. It precedes hardware probes,
