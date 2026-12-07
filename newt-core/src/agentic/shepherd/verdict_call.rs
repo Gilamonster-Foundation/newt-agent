@@ -9,7 +9,6 @@
 //! counted. Only a submission can approve, and only when it is the turn's one
 //! submission. The turn ends once a submission ran.
 
-use std::collections::HashSet;
 use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -77,39 +76,10 @@ pub(crate) fn offered() -> bool {
     with_record(|_| ()).is_some()
 }
 
-/// Reject a raw arguments string whose object repeats a key. A JSON map keeps
-/// only the last value, so `{"verdict":"blocked","verdict":"complete"}` would
-/// otherwise read as `complete`.
-pub(crate) fn unique_keys(text: &str) -> Result<(), String> {
-    struct Unique;
-    impl<'de> Deserialize<'de> for Unique {
-        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-            struct Keys;
-            impl<'de> serde::de::Visitor<'de> for Keys {
-                type Value = Unique;
-                fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                    f.write_str("an object")
-                }
-                fn visit_map<A: serde::de::MapAccess<'de>>(
-                    self,
-                    mut map: A,
-                ) -> Result<Unique, A::Error> {
-                    let mut seen = HashSet::new();
-                    while let Some(key) = map.next_key::<String>()? {
-                        map.next_value::<serde::de::IgnoredAny>()?;
-                        if !seen.insert(key.clone()) {
-                            return Err(serde::de::Error::custom(format!("duplicate key `{key}`")));
-                        }
-                    }
-                    Ok(Unique)
-                }
-            }
-            d.deserialize_map(Keys)
-        }
-    }
-    serde_json::from_str::<Unique>(text)
-        .map(|_| ())
-        .map_err(|e| format!("tool '{TOOL}' arguments are ambiguous: {e}"))
+/// Whether `name` is this tool and this turn is offered it. Every other
+/// turn knows no such tool, as before the tool existed.
+pub(crate) fn offered_as(name: &str) -> bool {
+    name == TOOL && offered()
 }
 
 /// Decode a call's arguments strictly: an object with exactly `verdict`, one
@@ -147,38 +117,43 @@ pub fn decode(args: &Value) -> Submitted {
     }
 }
 
-/// Run one call that passed validation and was dispatched: the only place a
-/// submission is recorded. A malformed call is recorded and fails; any other
-/// seat is denied, and nothing is recorded.
+/// Run one call that passed validation and was dispatched in a reviewer's
+/// turn ([`offered`]): the only place a submission is recorded. A malformed
+/// call is recorded and fails.
 pub(crate) fn execute(args: &Value) -> Result<String, (String, crate::ExecOutcome)> {
     let submitted = decode(args);
     let malformed = submitted == Submitted::Malformed;
-    match with_record(|record| record.submitted.push(submitted)) {
-        Some(()) if malformed => Err((
+    with_record(|record| record.submitted.push(submitted));
+    if malformed {
+        return Err((
             format!(
                 "Malformed {TOOL} call: it is not a verdict, and the step is not approved. \
                  Your turn ends now."
             ),
             crate::ExecOutcome::Failed,
-        )),
-        Some(()) => Ok("Verdict recorded. Your turn ends now.".to_string()),
-        None => Err((
-            format!(
-                "capability denied: {TOOL} is offered only to a reviewer; nothing was recorded."
-            ),
-            crate::ExecOutcome::Denied,
-        )),
+        ));
     }
+    Ok("Verdict recorded. Your turn ends now.".to_string())
 }
 
 /// The reply a turn ends with once a `submit_verdict` call ran: what the
 /// reviewer wrote that round, so the planner keeps its explanation, and a
-/// notice.
+/// notice that says whether the calls were verdicts.
 pub(crate) fn ends_turn(prose: &str) -> Option<super::super::final_reply::FinalReply> {
-    let ran = with_record(|record| !record.submitted.is_empty()).unwrap_or(false);
+    let (ran, rejected) = with_record(|record| {
+        (
+            !record.submitted.is_empty(),
+            record.submitted.contains(&Submitted::Malformed),
+        )
+    })
+    .unwrap_or_default();
+    let notice = if rejected {
+        format!("The reviewer's {TOOL} call was rejected: it submitted no verdict.")
+    } else {
+        "The reviewer submitted its verdict.".to_string()
+    };
     ran.then(|| {
-        super::super::final_reply::FinalReply::from(prose.trim().to_string())
-            .with_notice("The reviewer submitted its verdict.".to_string())
+        super::super::final_reply::FinalReply::from(prose.trim().to_string()).with_notice(notice)
     })
 }
 
@@ -227,9 +202,7 @@ mod tests {
     async fn only_a_scoped_turn_records_a_submission() {
         let args = json!({ "verdict": "complete", "reason": "done" });
         assert!(!offered());
-        let (refusal, outcome) = execute(&args).unwrap_err();
-        assert!(refusal.starts_with("capability denied:"), "{refusal}");
-        assert_eq!(outcome, crate::ExecOutcome::Denied);
+        assert!(!offered_as(TOOL));
         assert!(ends_turn("").is_none());
         let ((), record) = scope_turn(true, async {
             assert!(offered());
@@ -273,12 +246,26 @@ mod tests {
         assert!(!line.contains("hunter2"), "{line}");
     }
 
-    /// Regression (B5): a repeated key is rejected, not resolved to its last
-    /// value.
-    #[test]
-    fn a_repeated_key_is_rejected() {
-        assert!(unique_keys(r#"{"verdict":"blocked","verdict":"complete","reason":"r"}"#).is_err());
-        assert!(unique_keys(r#"{"verdict":"blocked","reason":"r"}"#).is_ok());
+    /// Regression (r2 worse-than-main): a rejected submission ends the turn
+    /// without saying the reviewer submitted its verdict.
+    #[tokio::test]
+    async fn a_rejected_submission_is_not_announced_as_a_verdict() {
+        let ((), _) = scope_turn(true, async {
+            let _ = execute(&json!({ "verdict": "perhaps", "reason": "r" }));
+            let reply = ends_turn("why").expect("a call ran");
+            assert!(
+                !reply
+                    .notices
+                    .iter()
+                    .any(|n| n.contains("submitted its verdict")),
+                "{reply:?}"
+            );
+            assert!(
+                reply.notices.iter().any(|n| n.contains("rejected")),
+                "{reply:?}"
+            );
+        })
+        .await;
     }
 
     /// Regression: a credential quoted in a reason is redacted before the

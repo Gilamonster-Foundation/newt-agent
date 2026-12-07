@@ -402,6 +402,11 @@ pub(crate) fn merged_tool_definitions(
             });
         }
     }
+    // A shepherd reviewer's verdict, typed: listed only in a reviewer's turn,
+    // and never in the registry, so no other turn or panel knows the name.
+    if crate::agentic::shepherd::verdict_call::offered() {
+        defs.push(crate::agentic::shepherd::verdict_call::definition());
+    }
     // MCP `_meta` is connector-side catalog metadata, not part of either
     // inference provider's function-tool schema. Recovery consumes it from the
     // raw `McpTools::tool_defs()` catalog before this merge; scrub it from every
@@ -824,8 +829,6 @@ pub(super) enum Gate {
     OperatingMode,
     /// At least one MCP server was discovered (#3036).
     Mcp,
-    /// The turn is a shepherd reviewer's (`shepherd::verdict_call`).
-    Verdict,
 }
 
 /// One built-in (non-base) tool, declared in exactly one place.
@@ -893,12 +896,6 @@ pub(super) const EXTENDED_TOOL_REGISTRY: &[ToolSpec] = &[
         name: "render_report",
         definition: render_report_tool_definition,
         gate: Gate::Always,
-    },
-    // A shepherd reviewer's verdict, typed: its reply is never read for one.
-    ToolSpec {
-        name: crate::agentic::shepherd::verdict_call::TOOL,
-        definition: crate::agentic::shepherd::verdict_call::definition,
-        gate: Gate::Verdict,
     },
     // #3036: read-only per-server MCP health, the `/mcp` table for the model.
     ToolSpec {
@@ -1136,7 +1133,6 @@ fn gate_satisfied(
         Gate::ScheduledPlanMode => with_scheduled && with_plan_mode_control,
         Gate::OperatingMode => with_operating_mode_control,
         Gate::Mcp => with_mcp,
-        Gate::Verdict => crate::agentic::shepherd::verdict_call::offered(),
     }
 }
 
@@ -1157,6 +1153,7 @@ pub(crate) fn is_hallucination(tool_name: &str, args: &serde_json::Value) -> boo
     // #894: derived from BASE_TOOL_NAMES + EXTENDED_TOOL_REGISTRY, so it can
     // never drift from the advertised set.
     !ALL_TOOL_NAMES.contains(&tool_name)
+        && !crate::agentic::shepherd::verdict_call::offered_as(tool_name)
 }
 
 /// Outcome of resolving a foreign / hallucinated tool name against newt's real

@@ -558,6 +558,49 @@ impl Verdict {
         Self::new(kind, reasons)
     }
 
+    /// Every finding in `whole` kept whole, first, when together they fit the
+    /// planner's [`RETURN_CAP`]; only when they alone exceed it is each cut to
+    /// an equal share. Then each of `trailing` in order, cut to what is left.
+    fn findings_first<'a>(
+        kind: VerdictKind,
+        whole: impl IntoIterator<Item = &'a str>,
+        trailing: impl IntoIterator<Item = &'a str>,
+    ) -> Self {
+        let mut seen: Vec<&str> = Vec::new();
+        let mut unique = |notes: &mut dyn Iterator<Item = &'a str>| {
+            let mut kept = Vec::new();
+            for note in notes.map(str::trim) {
+                if !note.is_empty() && !seen.contains(&note) {
+                    seen.push(note);
+                    kept.push(crate::redact::redact_secrets(note));
+                }
+            }
+            kept
+        };
+        let whole = unique(&mut whole.into_iter());
+        let trailing = unique(&mut trailing.into_iter());
+        let total: usize = whole.iter().map(|note| note.chars().count() + 1).sum();
+        let share = if total > RETURN_CAP {
+            (RETURN_CAP / whole.len()).saturating_sub(1)
+        } else {
+            usize::MAX
+        };
+        let mut reasons = String::new();
+        for note in &whole {
+            reasons.push_str(&clip(note, share));
+            reasons.push('\n');
+        }
+        for note in &trailing {
+            let room = RETURN_CAP.saturating_sub(reasons.chars().count() + 1);
+            if room < 16 {
+                break;
+            }
+            reasons.push_str(&clip(note, room));
+            reasons.push('\n');
+        }
+        Self::new(kind, reasons.trim_end())
+    }
+
     /// The one place a verdict's words are set. They are a command's output, a
     /// model's reply, a dying member's last lines or a git error, and they go
     /// to a durable record, to the next coder and to `main`: so credential
@@ -814,11 +857,11 @@ impl MemberEnd {
                     verdict_call::Submitted::Verdict { reason, .. } => Some(reason.as_str()),
                     verdict_call::Submitted::Malformed => None,
                 });
-                Verdict::review(
+                // Every reason whole: the count and the reply give way first.
+                Verdict::findings_first(
                     VerdictKind::Blocked,
-                    std::iter::once(why.as_str())
-                        .chain(findings)
-                        .chain([self.reply.as_str()]),
+                    findings,
+                    [why.as_str(), self.reply.as_str()],
                 )
             }
         }
@@ -2448,11 +2491,8 @@ impl ShepherdRunner {
             if reviewer.error.is_some() || ran {
                 return (change, reviewer.verdict());
             }
-            // An optional gate is not asked again, but no call is never
-            // approval: the reviewer's words go to the planner, blocked.
-            if !investigation && !self.roles.reviewer.runs_gate(PostGate::Verdict) {
-                return (change, reviewer.verdict());
-            }
+            // No call is never approval: whether or not the role declares the
+            // verdict gate, the reviewer is asked once more, then blocked.
             first_review = Some(reviewer.reply.trim().to_string());
             brief.push_str(
                 "\nThe previous review made no `submit_verdict` call. Finish by calling \

@@ -969,7 +969,10 @@ macro_rules! no_progress_gate {
     (@stop_reply $reason:expr, $reply:expr, $end_reason:expr, $solve_obs:expr, $usage:expr, $halluc:expr,
         $smart:expr, ($workspace:expr, $read:expr, $evidence:expr, $disclosure:expr, $claims:expr, $verification:expr), |$h:ident| $record:expr
     ) => {{
-        let notice = finalize_final_text($reply, $workspace, $read, $evidence, $disclosure, $claims, $verification);
+        let reply: FinalReply = $reply;
+        // Only a reply with no model prose is the harness's own words.
+        let harness_written = reply.model.trim().is_empty();
+        let notice = finalize_final_text(reply, $workspace, $read, $evidence, $disclosure, $claims, $verification);
         if let Some($h) = $smart {
             $record;
             $h.outcome($reason, &notice)?;
@@ -977,7 +980,9 @@ macro_rules! no_progress_gate {
         if let Some(slot) = &mut $end_reason {
             **slot = Some($reason);
         }
-        observability::observe_harness_reply(&mut $solve_obs);
+        if harness_written {
+            observability::observe_harness_reply(&mut $solve_obs);
+        }
         return Ok((notice, false, $usage, $halluc));
     }};
 }
@@ -3256,7 +3261,7 @@ pub async fn chat_complete_with_prompt_and_artifacts(
                     &completed_spill_renderer,
                 );
                 if let Some(rec) = tool_events.as_deref_mut() {
-                    rec.push(repeat_calls.steer_event(name, &args));
+                    rec.push(crate::ToolEvent::from_call(name, &args, false, Some(0)));
                 }
                 smart_harness::push_tool_resolution(
                     &mut messages,
@@ -3716,9 +3721,6 @@ enum RepeatMemo {
         /// rechecked after a confirmed grant. This does not infer authority
         /// or a failure's cause from native stderr.
         retry_after_grant: bool,
-        /// The call was refused, not run: a short-circuited repeat is the same
-        /// refusal and is logged as denied too.
-        denied: bool,
     },
     NoResult {
         reason: String,
@@ -3856,18 +3858,6 @@ impl RepeatCallGuard {
         format!("{name}\u{1}{args}")
     }
 
-    /// Ledger event for a short-circuited repeat: never executed (duration 0),
-    /// and denied when the memoized call was refused rather than run.
-    fn steer_event(&self, name: &str, args: &serde_json::Value) -> crate::ToolEvent {
-        let mut event = crate::ToolEvent::from_call(name, args, false, Some(0));
-        if let Some(RepeatMemo::Failure { denied: true, .. }) =
-            self.repeat_memos.get(&Self::key(name, args))
-        {
-            event.execution = Some(crate::ExecOutcome::Denied);
-        }
-        event
-    }
-
     /// Steering message if this exact `(name, args)` already produced a memoized
     /// outcome that should not be repeated this run, else `None` (let it execute).
     fn repeat_steer(&self, name: &str, args: &serde_json::Value) -> Option<String> {
@@ -3974,7 +3964,6 @@ impl RepeatCallGuard {
             let lower = result.to_ascii_lowercase();
             return Some(RepeatMemo::Failure {
                 first_line: first_line(result),
-                denied: execution == Some(crate::ExecOutcome::Denied),
                 retry_after_grant: CONFINEMENT_DENIAL_NEEDLES
                     .iter()
                     .any(|needle| lower.contains(needle))
@@ -8275,7 +8264,7 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                     &completed_spill_renderer,
                 );
                 if let Some(rec) = tool_events.as_deref_mut() {
-                    rec.push(repeat_calls.steer_event(name, &args));
+                    rec.push(crate::ToolEvent::from_call(name, &args, false, Some(0)));
                 }
                 smart_harness::push_tool_resolution(
                     &mut messages,
@@ -11173,7 +11162,7 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                     &completed_spill_renderer,
                 );
                 if let Some(rec) = tool_events.as_deref_mut() {
-                    rec.push(repeat_calls.steer_event(name, &args));
+                    rec.push(crate::ToolEvent::from_call(name, &args, false, Some(0)));
                 }
                 smart_harness::push_tool_resolution(
                     &mut messages,
@@ -13226,7 +13215,7 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
                     &completed_spill_renderer,
                 );
                 if let Some(rec) = tool_events.as_deref_mut() {
-                    rec.push(repeat_calls.steer_event(name, &args));
+                    rec.push(crate::ToolEvent::from_call(name, &args, false, Some(0)));
                 }
                 smart_harness::push_tool_resolution(
                     &mut input,

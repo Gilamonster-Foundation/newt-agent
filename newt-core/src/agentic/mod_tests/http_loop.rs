@@ -487,6 +487,8 @@ struct VerdictTurn {
     end: Option<crate::TurnEndReason>,
     reply: String,
     events: Vec<crate::ToolEvent>,
+    /// The loop marked the reply as the harness's own words.
+    harness_reply: bool,
 }
 
 impl VerdictTurn {
@@ -537,6 +539,7 @@ async fn verdict_script(reviewer: bool, script: Vec<serde_json::Value>) -> Verdi
     let (uri, messages, caveats) = (server.uri(), msgs(), Caveats::top());
     let mut events = Vec::new();
     let mut end = None;
+    let mut observation = crate::agentic::observability::SolveObservation::default();
     let mut c = ctx(&uri, &messages, &caveats);
     c.kind = BackendKind::Openai;
     if !reviewer {
@@ -545,6 +548,7 @@ async fn verdict_script(reviewer: bool, script: Vec<serde_json::Value>) -> Verdi
     }
     c.tool_events = Some(&mut events);
     c.end_reason = Some(&mut end);
+    c.solve_obs = Some(&mut observation);
     let (turn, record) = verdict_call::scope_turn(reviewer, chat_complete(c, &mut NoMcp)).await;
     let (text, ..) = turn.expect("dispatch");
     let offered = offered.lock().unwrap().clone();
@@ -554,6 +558,7 @@ async fn verdict_script(reviewer: bool, script: Vec<serde_json::Value>) -> Verdi
         end,
         reply: model_reply_for_history(&text),
         events,
+        harness_reply: observation.harness_reply,
     }
 }
 
@@ -602,14 +607,26 @@ async fn one_verdict_call_that_ran_approves() {
     );
 }
 
-/// A turn that is not a reviewer's (a coder's) is not offered the tool, and a
-/// call to it records nothing, does not end the turn, and is logged as denied
-/// (regression S10: it was logged as a successful call).
+/// Regression (r2 B4): a turn that is not a reviewer's (a coder's) is not
+/// offered the tool, and its call is answered as any unknown tool's is: it
+/// records nothing, does not end the turn, and is logged exactly as a call to
+/// a name that never existed (it was a capability denial).
 #[tokio::test]
-async fn a_coder_is_not_offered_submit_verdict_and_cannot_call_it() {
-    let turn = verdict_turn(false).await;
-    assert!(
-        turn.offered.len() >= 2,
+async fn a_coder_is_not_offered_submit_verdict_and_its_call_is_an_unknown_tool() {
+    let turn = verdict_script(
+        false,
+        vec![
+            serde_json::json!({"content": "", "tool_calls": [
+                verdict_call_json("c1", COMPLETE_ARGS),
+                named_call_json("c2", "no_such_tool", COMPLETE_ARGS),
+            ]}),
+            serde_json::json!({"content": "done"}),
+        ],
+    )
+    .await;
+    assert_eq!(
+        turn.offered.len(),
+        2,
         "the turn went on: {:?}",
         turn.offered
     );
@@ -618,19 +635,17 @@ async fn a_coder_is_not_offered_submit_verdict_and_cannot_call_it() {
         .iter()
         .all(|names| !names.iter().any(|name| name == "submit_verdict")));
     assert_eq!(turn.record, None);
-    let verdicts: Vec<_> = turn
-        .events
-        .iter()
-        .filter(|event| event.tool == "submit_verdict")
-        .collect();
-    assert_eq!(verdicts.len(), 2, "{:?}", turn.events);
-    assert!(verdicts.iter().all(|event| !event.ok), "{verdicts:?}");
-    assert!(
-        verdicts
+    let logged = |tool: &str| {
+        let events: Vec<_> = turn
+            .events
             .iter()
-            .all(|event| event.execution == Some(crate::ExecOutcome::Denied)),
-        "{verdicts:?}"
-    );
+            .filter(|event| event.tool == tool)
+            .map(|event| (event.ok, event.execution))
+            .collect();
+        assert_eq!(events.len(), 1, "{tool}: {:?}", turn.events);
+        events[0]
+    };
+    assert_eq!(logged("submit_verdict"), logged("no_such_tool"));
 }
 
 /// Regression (B1): a reviewer that quotes an example call in its prose
@@ -682,14 +697,13 @@ async fn a_verdict_call_in_a_rejected_batch_is_not_a_verdict_and_its_retry_is() 
     );
 }
 
-/// Regressions (round 3 B2, B5): arguments the dispatcher rejects — an array,
-/// or an object that repeats `verdict` — never run, so they never approve.
+/// Regressions (round 3 B2, r2 invariant 3): arguments the dispatcher
+/// rejects — an array, or a string that decodes to a string holding the
+/// object (a second decode) — never run, so they never approve.
 #[tokio::test]
 async fn arguments_the_dispatcher_rejects_never_approve() {
-    for args in [
-        "[\"complete\",\"done\"]",
-        "{\"verdict\":\"blocked\",\"verdict\":\"complete\",\"reason\":\"review\"}",
-    ] {
+    let twice = serde_json::to_string(COMPLETE_ARGS).unwrap();
+    for args in ["[\"complete\",\"done\"]", twice.as_str()] {
         let turn = verdict_script(
             true,
             vec![
@@ -710,6 +724,30 @@ async fn arguments_the_dispatcher_rejects_never_approve() {
             turn.record
         );
     }
+}
+
+/// Regression (r2 invariant 3): a repeated key is decided by the wire's JSON
+/// decoding, as the Anthropic adapter already decides it, not by a check only
+/// a string argument could reach.
+#[tokio::test]
+async fn a_repeated_key_is_decided_by_json_decoding() {
+    let turn = verdict_script(
+        true,
+        vec![
+            serde_json::json!({"content": "", "tool_calls": [verdict_call_json(
+                "c1",
+                "{\"verdict\":\"blocked\",\"verdict\":\"complete\",\"reason\":\"r\"}",
+            )]}),
+        ],
+    )
+    .await;
+    let decoded: serde_json::Value =
+        serde_json::from_str("{\"verdict\":\"blocked\",\"verdict\":\"complete\",\"reason\":\"r\"}")
+            .unwrap();
+    assert_eq!(
+        turn.record.unwrap().submitted,
+        vec![crate::agentic::shepherd::verdict_call::decode(&decoded)]
+    );
 }
 
 /// Regression (S8): a malformed call that ran ends the turn without a
@@ -771,4 +809,18 @@ async fn the_verdict_rounds_prose_is_the_reply() {
     .await;
     assert_eq!(turn.record.as_ref().unwrap().submitted.len(), 2);
     assert!(turn.reply.contains("copied, not moved"), "{}", turn.reply);
+    // Regression (r2): the reviewer's own words are not the harness's.
+    assert!(!turn.harness_reply);
+}
+
+/// A verdict round with no prose ends on the harness's notice alone, which
+/// is the harness's own words.
+#[tokio::test]
+async fn a_verdict_round_without_prose_is_the_harness_reply() {
+    let turn = verdict_script(
+        true,
+        vec![serde_json::json!({"content": "", "tool_calls": [verdict_call_json("c1", COMPLETE_ARGS)]})],
+    )
+    .await;
+    assert!(turn.harness_reply);
 }

@@ -1225,6 +1225,39 @@ fn duplicate_verdict_findings_reach_the_planner() {
     }
 }
 
+/// Regression (r2 B3): two submissions whose findings sit after 160
+/// characters of context, beside a short reply, each reach the planner
+/// whole. Each earlier entry was cut to 150 characters, losing both.
+#[test]
+fn every_submitted_reason_reaches_the_planner_whole() {
+    let context = "x".repeat(160);
+    let reasons = [
+        format!("{context} the helper was copied, not moved"),
+        format!("{context} the owner of the module is undecided"),
+    ];
+    let calls = reasons
+        .iter()
+        .map(|reason| serde_json::json!({"verdict": "blocked", "reason": reason}))
+        .collect();
+    let verdict = reviewed("short reply", calls).verdict();
+    assert_eq!(verdict.kind, VerdictKind::Blocked);
+    assert!(verdict.reasons.chars().count() <= RETURN_CAP, "{verdict:?}");
+    for reason in &reasons {
+        assert!(verdict.reasons.contains(reason.as_str()), "{verdict:?}");
+    }
+    // Reasons that alone exceed the budget are the only ones cut.
+    let long = "y".repeat(RETURN_CAP);
+    let calls = vec![
+        serde_json::json!({"verdict": "blocked", "reason": format!("first {long}")}),
+        serde_json::json!({"verdict": "blocked", "reason": format!("second {long}")}),
+    ];
+    let verdict = reviewed("reply", calls).verdict();
+    assert!(verdict.reasons.chars().count() <= RETURN_CAP, "{verdict:?}");
+    for start in ["first y", "second y"] {
+        assert!(verdict.reasons.contains(start), "{verdict:?}");
+    }
+}
+
 /// A review that called `submit_verdict` is never asked again, whatever the
 /// call said. Only one well-formed `complete` call approves: two calls, or a
 /// malformed one, do not.

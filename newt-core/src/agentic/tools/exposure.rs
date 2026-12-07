@@ -748,8 +748,10 @@ mod tests {
             let _ = classify(name); // never panics; asserts total coverage below
         }
         for (name, _) in EXPOSURE_CLASSES {
+            // The reviewer's verdict tool is listed only in a reviewer's turn.
             assert!(
-                ALL_TOOL_NAMES.contains(name),
+                ALL_TOOL_NAMES.contains(name)
+                    || *name == crate::agentic::shepherd::verdict_call::TOOL,
                 "EXPOSURE_CLASSES names `{name}` which is not a known tool"
             );
         }
