@@ -121,7 +121,7 @@ fn all_publication_uses_ordinary_approved_implementation() {
         // the next test's subject.
         let states = ConversationModeStates::default();
         let mut gate = Gate::answering("yes");
-        let shepherd = ShepherdAt::for_plan(setting, &plan, false);
+        let shepherd = ShepherdAt::for_plan(setting, &plan, false, true);
         assert_eq!(shepherd.at, AtApproval::Implement);
         let effects = approve(
             &mut gate,
@@ -141,7 +141,7 @@ fn all_publication_uses_ordinary_approved_implementation() {
     let mut mixed = plan;
     mixed.steps[0].verify = Some("cargo check".into());
     assert_eq!(
-        ShepherdAt::for_plan(ShepherdSetting::On, &mixed, false).at,
+        ShepherdAt::for_plan(ShepherdSetting::On, &mixed, false, true).at,
         AtApproval::Shepherd
     );
 }
@@ -157,14 +157,14 @@ fn publication_left_after_a_stopped_run_still_goes_through_the_run() {
     let plan = check_plan(&[(Active, Some("git push")), (Todo, Some("gh pr create"))]);
     for setting in [ShepherdSetting::On, ShepherdSetting::Off] {
         assert_eq!(
-            ShepherdAt::for_plan(setting, &plan, true).at,
+            ShepherdAt::for_plan(setting, &plan, true, true).at,
             setting.continuing(),
             "{setting}"
         );
     }
     let states = ConversationModeStates::default();
     let mut gate = Gate::answering("yes");
-    let shepherd = ShepherdAt::for_plan(ShepherdSetting::On, &plan, true);
+    let shepherd = ShepherdAt::for_plan(ShepherdSetting::On, &plan, true, true);
     assert_eq!(shepherd.at, AtApproval::Shepherd);
     let effects = approve(
         &mut gate,
@@ -434,7 +434,7 @@ const PLAIN_QUESTION: &str = "Approve this plan? [Y/n/discuss] ";
 #[test]
 fn off_puts_the_hint_inside_the_question_for_a_plan_of_several_steps() {
     use newt_core::config::ShepherdSetting;
-    let shepherd = ShepherdAt::for_plan(ShepherdSetting::Off, &two_step_plan(), false);
+    let shepherd = ShepherdAt::for_plan(ShepherdSetting::Off, &two_step_plan(), false, true);
     assert_eq!(shepherd.at, AtApproval::Implement);
     let states = ConversationModeStates::default();
     states.plan.set_plan_mode(true).unwrap();
@@ -470,8 +470,8 @@ fn no_hint_for_a_one_step_plan_or_while_shepherding_is_on() {
     use newt_core::config::ShepherdSetting;
     use newt_core::StepStatus::Todo;
     let one_step = check_plan(&[(Todo, None)]);
-    assert!(!ShepherdAt::for_plan(ShepherdSetting::Off, &one_step, false).hint);
-    assert!(!ShepherdAt::for_plan(ShepherdSetting::On, &two_step_plan(), false).hint);
+    assert!(!ShepherdAt::for_plan(ShepherdSetting::Off, &one_step, false, true).hint);
+    assert!(!ShepherdAt::for_plan(ShepherdSetting::On, &two_step_plan(), false, true).hint);
     let states = ConversationModeStates::default();
     let mut gate = Gate::answering("y");
     approve(
@@ -479,9 +479,38 @@ fn no_hint_for_a_one_step_plan_or_while_shepherding_is_on() {
         &states,
         PlanEntry::IntakeInferred,
         false,
-        ShepherdAt::for_plan(ShepherdSetting::Off, &one_step, false),
+        ShepherdAt::for_plan(ShepherdSetting::Off, &one_step, false, true),
     );
     assert_eq!(gate.asked, [PLAIN_QUESTION]);
+}
+
+/// Invariant 4, as restated after review: while off, the question carries the
+/// hint exactly when switching to on would shepherd this plan, by the routing
+/// on itself uses. Steps that all belong to the main session get none; the
+/// rest of a plan a stopped run landed part of gets one, however short; a
+/// session with no member host gets none.
+#[test]
+fn the_hint_shows_exactly_when_on_would_shepherd_the_plan() {
+    use newt_core::config::ShepherdSetting::{Off, On};
+    use newt_core::StepStatus::{Active, Todo};
+    let main_only = check_plan(&[(Active, Some("git push")), (Todo, Some("gh pr create"))]);
+    let one_step = check_plan(&[(Todo, None)]);
+    let cases = [
+        (&main_only, false, true, false),
+        (&one_step, true, true, true),
+        (&main_only, true, true, true),
+        (&two_step_plan(), false, true, true),
+        (&two_step_plan(), false, false, false),
+        (&one_step, true, false, false),
+    ];
+    for (plan, landed, host, hinted) in cases {
+        let off = ShepherdAt::for_plan(Off, plan, landed, host);
+        let on = ShepherdAt::for_plan(On, plan, landed, host);
+        assert_eq!(off.hint, hinted, "{landed} {host} {plan:?}");
+        assert_eq!(off.hint, on.at == AtApproval::Shepherd, "{landed} {host}");
+        assert_eq!(off.at, AtApproval::Implement);
+        assert!(!on.hint);
+    }
 }
 
 /// Invariant 4: answer discuss, type `/shepherding on`, approve the same plan
@@ -500,7 +529,7 @@ fn discuss_then_shepherding_on_then_reapproval_shepherds_the_same_plan() {
         &states,
         PlanEntry::IntakeInferred,
         false,
-        ShepherdAt::for_plan(ShepherdSetting::Off, &plan, false),
+        ShepherdAt::for_plan(ShepherdSetting::Off, &plan, false, true),
     );
     assert!(effects.shepherd.is_none());
     assert!(states.plan.is_plan_mode(), "discuss keeps the clamp");
@@ -515,7 +544,7 @@ fn discuss_then_shepherding_on_then_reapproval_shepherds_the_same_plan() {
         &states,
         PlanEntry::IntakeInferred,
         false,
-        ShepherdAt::for_plan(setting, &plan, false),
+        ShepherdAt::for_plan(setting, &plan, false, true),
     );
     assert_eq!(
         gate.asked,
@@ -539,7 +568,7 @@ fn automatic_approval_starts_members_under_on_and_never_under_off() {
         &states,
         PlanEntry::ModelDuringAct,
         true,
-        ShepherdAt::for_plan(ShepherdSetting::Off, &two_step_plan(), false),
+        ShepherdAt::for_plan(ShepherdSetting::Off, &two_step_plan(), false, true),
     );
     assert!(gate.asked.is_empty());
     assert!(effects.shepherd.is_none());

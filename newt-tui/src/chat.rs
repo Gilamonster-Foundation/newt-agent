@@ -697,10 +697,13 @@ struct ShepherdAt {
 }
 
 impl ShepherdAt {
+    /// `host`: the session has a member host. Without one no setting hands a
+    /// plan to members, so there is nothing for the hint to offer.
     fn for_plan(
         setting: newt_core::config::ShepherdSetting,
         plan: &newt_core::PlanSnapshot,
         continuing: bool,
+        host: bool,
     ) -> Self {
         use newt_core::config::{AtApproval, ShepherdSetting};
         let (members, main) = newt_core::agentic::shepherd::split_open_steps(plan);
@@ -712,7 +715,7 @@ impl ShepherdAt {
             // that work landed on. Approved the ordinary way, live, the
             // session had no such place and rebuilt the landed change by hand
             // in the operator's checkout.
-            if members.is_empty() && !continuing {
+            if !host || members.is_empty() && !continuing {
                 AtApproval::Implement
             } else if continuing {
                 setting.continuing()
@@ -10927,13 +10930,12 @@ fn session_body(
                                             .stopped_run()
                                             .is_some_and(|stopped| stopped.tip.is_some());
                                         let setting = newt_core::config::shepherd_setting(&cfg);
-                                        let mut shepherd_at =
-                                            ShepherdAt::for_plan(setting, &ledger_now, landed_part);
-                                        if shepherd_host.is_none() {
-                                            shepherd_at.at =
-                                                newt_core::config::AtApproval::Implement;
-                                            shepherd_at.hint = false;
-                                        }
+                                        let shepherd_at = ShepherdAt::for_plan(
+                                            setting,
+                                            &ledger_now,
+                                            landed_part,
+                                            shepherd_host.is_some(),
+                                        );
                                         // Members are offered only when both
                                         // seats can start on their routes. The
                                         // operator is told why they are not, before the
