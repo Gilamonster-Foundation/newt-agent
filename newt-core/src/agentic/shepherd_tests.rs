@@ -1881,12 +1881,20 @@ async fn stopping_the_run_during_a_command_starts_no_reviewer_and_lands_nothing(
 #[cfg(all(target_os = "linux", feature = "confine"))]
 #[tokio::test]
 async fn both_runners_journal_the_same_trials() {
-    let scenarios: [fn(&mut FakeHost); 5] = [
+    let scenarios: [fn(&mut FakeHost); 6] = [
         |_| {},
         |host| host.reviewer = vec!["Copied, not moved.\nVERDICT: continue", "VERDICT: complete"],
         |host| host.exits = vec![101, 0],
         |host| host.coder = vec![Coder::Nothing],
         |host| host.exits = vec![101],
+        // Codex 1b r1, blocker 5: findings that end with the re-ask, and a
+        // reviewer that first gives no verdict. The script skipped the
+        // re-ask its brief already seemed to end with; Rust appends it.
+        |host| {
+            host.coder = vec![Coder::Nothing];
+            host.closing = format!("Found the cause.{ASK_VERDICT}");
+            host.reviewer = vec!["Looks right.", "VERDICT: complete"];
+        },
     ];
     for (at, scenario) in scenarios.into_iter().enumerate() {
         let mut ends = Vec::new();
@@ -1894,17 +1902,34 @@ async fn both_runners_journal_the_same_trials() {
             let roster = roster();
             let mut host = FakeHost::new(&roster);
             scenario(&mut host);
-            let (runner, _host) = runner(host, &roster);
+            let (runner, host) = runner(host, &roster);
             let runner = runner.with_script(script);
             let mut plan = plan_from_steps(None, &steps(1, Some("cargo check")));
+            if at == 5 {
+                plan.subtasks[0].instruction = "Investigate the build failure".into();
+            }
             let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+            let briefs: Vec<String> = host
+                .state
+                .lock()
+                .unwrap()
+                .seats
+                .iter()
+                .map(|seat| seat.2.clone())
+                .collect();
             let trials: Vec<Trial> = runner
                 .trials()
                 .0
                 .into_iter()
                 .map(|line| line.node.payload)
                 .collect();
-            ends.push((run.complete, run.failed, trials, roster.rows().len()));
+            ends.push((
+                run.complete,
+                run.failed,
+                trials,
+                roster.rows().len(),
+                briefs,
+            ));
         }
         assert!(!ends[0].2.is_empty());
         assert_eq!(ends[0], ends[1], "scenario {at}");
@@ -3386,3 +3411,6 @@ fn a_retry_notice_names_its_own_steps_attempt_when_steps_interleave() {
         .collect();
     assert_eq!(said, ["a: attempt 2 of 3 not accepted: Not yet."]);
 }
+
+#[path = "shepherd_tests/script_protocol.rs"]
+mod script_protocol;

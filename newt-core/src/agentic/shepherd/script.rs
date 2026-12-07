@@ -33,7 +33,7 @@ use super::{
 /// Everything the host holds for the step the script works on. The script
 /// names its workspace and its attempt; every change, check result, member
 /// end and brief it is answered from is the host's own.
-struct Round<'s> {
+pub(super) struct Round<'s> {
     step: &'s Step<'s>,
     session: &'s Caveats,
     investigation: bool,
@@ -52,11 +52,38 @@ struct Round<'s> {
     gated: u8,
     /// The reviewer approved the change the host last returned.
     approved: bool,
+    /// The reviewer was asked again for its verdict on this attempt.
+    asked_again: bool,
     landed: Option<Landed>,
 }
 
+impl<'s> Round<'s> {
+    pub(super) fn new(step: &'s Step<'s>, session: &'s Caveats, investigation: bool) -> Self {
+        Self {
+            step,
+            session,
+            investigation,
+            opened: None,
+            attempt: 0,
+            brief: String::new(),
+            moved_to: None,
+            members: Vec::new(),
+            checks: Vec::new(),
+            excerpts: Vec::new(),
+            change: Change::default(),
+            copies: Vec::new(),
+            findings: None,
+            review_brief: None,
+            gated: 0,
+            approved: false,
+            asked_again: false,
+            landed: None,
+        }
+    }
+}
+
 /// What the host does with one request: answer it, or end the step.
-enum Served {
+pub(super) enum Served {
     Reply(Value),
     Ended(Result<String, String>),
 }
@@ -71,25 +98,7 @@ impl ShepherdRunner {
         if let Some(refused) = self.refused(step) {
             return Err(refused);
         }
-        let mut round = Round {
-            step,
-            session,
-            investigation: self.investigation(step),
-            opened: None,
-            attempt: 0,
-            brief: String::new(),
-            moved_to: None,
-            members: Vec::new(),
-            checks: Vec::new(),
-            excerpts: Vec::new(),
-            change: Change::default(),
-            copies: Vec::new(),
-            findings: None,
-            review_brief: None,
-            gated: 0,
-            approved: false,
-            landed: None,
-        };
+        let mut round = Round::new(step, session, self.investigation(step));
         let mut child = match Child::spawn(IMPLEMENT) {
             Ok(child) => child,
             Err(why) => return Err(self.script_failed(&round, &why)),
@@ -151,7 +160,7 @@ impl ShepherdRunner {
         Served::Ended(Err(self.script_failed(round, &why)))
     }
 
-    async fn serve(&self, round: &mut Round<'_>, request: &Value) -> Served {
+    pub(super) async fn serve(&self, round: &mut Round<'_>, request: &Value) -> Served {
         let text = |key: &str| request.get(key).and_then(Value::as_str);
         let op = text("op").unwrap_or_default();
         if op == "open" {
@@ -184,7 +193,12 @@ impl ShepherdRunner {
         let step = round.step;
         match (op, text("role")) {
             ("move", None) | ("run", Some("coder")) => {
-                let attempt = request.get("attempt").and_then(Value::as_u64).unwrap_or(0);
+                let Some(attempt) = request.get("attempt").and_then(Value::as_u64) else {
+                    return self.fail(
+                        round,
+                        format!("the workflow script asked `{op}` without an attempt"),
+                    );
+                };
                 if let Err(ended) = self.begin(round, &workspace, attempt, text("carry")) {
                     return ended;
                 }
@@ -219,10 +233,13 @@ impl ShepherdRunner {
                 }))
             }
             ("run", Some("reviewer")) => {
-                if round.gated != 2 {
+                let again = request.get("again") == Some(&Value::Bool(true));
+                let reviewed = round.members.iter().any(|member| member.role == "reviewer");
+                if round.gated != 2 || reviewed != again || round.asked_again {
                     return self.fail(
                         round,
-                        "the workflow script asked for a reviewer before the gates passed".into(),
+                        "the workflow script asked for a reviewer before the gates passed, or again"
+                            .into(),
                     );
                 }
                 let brief = round.review_brief.get_or_insert_with(|| {
@@ -236,9 +253,9 @@ impl ShepherdRunner {
                         &round.members,
                     )
                 });
-                if request.get("again") == Some(&Value::Bool(true)) && !brief.ends_with(ASK_VERDICT)
-                {
+                if again {
                     brief.push_str(ASK_VERDICT);
+                    round.asked_again = true;
                 }
                 let brief = brief.clone();
                 let (reviewer, problem) = self
@@ -267,6 +284,12 @@ impl ShepherdRunner {
                 }))
             }
             ("change", None) => {
+                if !round.checks.is_empty() {
+                    return self.fail(
+                        round,
+                        "the workflow script read the change again after its checks ran".into(),
+                    );
+                }
                 if request.get("format") == Some(&Value::Bool(true)) {
                     self.format(step, &workspace).await;
                 }
@@ -310,7 +333,8 @@ impl ShepherdRunner {
             ("check", None) => {
                 let (_, setup) = round.opened.as_ref().expect("opened above");
                 let next = setup.commands.get(round.checks.len());
-                if round.gated != 1 || text("command") != next.map(String::as_str) {
+                if round.gated != 1 || next.is_none() || text("command") != next.map(String::as_str)
+                {
                     return self.fail(
                         round,
                         "the workflow script asked for a command that is not the step's next check"
@@ -325,14 +349,24 @@ impl ShepherdRunner {
                     json!({"exit": run.exit, "output": super::check_excerpt(&run.output)}),
                 )
             }
+            // Terminal: the landing is journaled with the commit, so a script
+            // that dies after it cannot leave a branch the record lacks.
             ("land", None) => {
-                if !round.approved || text("tree") != Some(round.change.tree.as_str()) {
+                let verdict = request
+                    .get("verdict")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value::<Verdict>(v).ok())
+                    .filter(|verdict| verdict.kind == VerdictKind::Complete);
+                let (Some(verdict), true) = (
+                    verdict,
+                    round.approved && text("tree") == Some(round.change.tree.as_str()),
+                ) else {
                     return self.fail(
                         round,
                         "the workflow script asked to land a tree the reviewer did not approve"
                             .into(),
                     );
-                }
+                };
                 let trial = self.trial(
                     step,
                     round.attempt,
@@ -343,16 +377,17 @@ impl ShepherdRunner {
                     None,
                     Verdict::new(VerdictKind::Complete, ""),
                 );
-                Served::Reply(
-                    match self.land(step, &workspace, round.moved_to.as_deref(), &trial) {
-                        Ok(landed) => {
-                            let reply = json!({"branch": landed.branch, "commit": landed.commit});
-                            round.landed = Some(landed);
-                            reply
-                        }
-                        Err(error) => json!({"error": error}),
-                    },
-                )
+                let verdict = match self.land(step, &workspace, round.moved_to.as_deref(), &trial) {
+                    Ok(landed) => {
+                        round.landed = Some(landed);
+                        Verdict::new(verdict.kind, verdict.reasons)
+                    }
+                    Err(error) => Verdict::new(
+                        VerdictKind::Blocked,
+                        format!("the step was accepted but could not be committed: {error}"),
+                    ),
+                };
+                self.end(round, &workspace, verdict)
             }
             ("close", None) => {
                 let verdict = request
@@ -367,16 +402,16 @@ impl ShepherdRunner {
                 };
                 if verdict.kind == VerdictKind::Complete
                     && (round.gated != 2
-                        || (!round.change.diff.trim().is_empty() && round.landed.is_none()))
+                        || !round.change.diff.trim().is_empty()
+                        || (round.investigation && !round.approved))
                 {
-                    return self.fail(round, "the workflow script closed its step as complete before the gates passed or the change landed".into());
+                    return self.fail(round, "the workflow script closed its step as complete before the gates passed or a reviewer approved it".into());
                 }
-                let verdict = Verdict::new(verdict.kind, verdict.reasons);
-                Served::Ended(match self.journal_attempt(round, &workspace, verdict) {
-                    Err(error) => Err(error),
-                    Ok((Some(ended), _)) => ended,
-                    Ok((None, last)) => Err(self.out_of_attempts(step, &workspace, &last)),
-                })
+                self.end(
+                    round,
+                    &workspace,
+                    Verdict::new(verdict.kind, verdict.reasons),
+                )
             }
             _ => self.fail(
                 round,
@@ -433,8 +468,17 @@ impl ShepherdRunner {
         round.copies.clear();
         round.findings = None;
         round.review_brief = None;
-        (round.gated, round.approved, round.landed) = (0, false, None);
+        (round.gated, round.approved, round.asked_again) = (0, false, false);
         Ok(())
+    }
+
+    /// Journal the attempt in hand with `verdict` and end or continue the step.
+    fn end(&self, round: &Round<'_>, workspace: &str, verdict: Verdict) -> Served {
+        Served::Ended(match self.journal_attempt(round, workspace, verdict) {
+            Err(error) => Err(error),
+            Ok((Some(ended), _)) => ended,
+            Ok((None, last)) => Err(self.out_of_attempts(round.step, workspace, &last)),
+        })
     }
 
     /// The step's move, made by the harness in place of the first coder.

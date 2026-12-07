@@ -138,9 +138,7 @@ def main():
         else:
             last = judge(at, commands, coder, sent_back, standing)
         if last["kind"] == "complete" and at.change["diff"].strip():
-            landed = call("land", ws=ws, tree=at.change["tree"])
-            if "error" in landed:
-                last = verdict("blocked", "the step was accepted but could not be committed: " + landed["error"])
+            call("land", ws=ws, tree=at.change["tree"], verdict=last)  # ends the step
         if last["kind"] != "continue":
             break
         if at.judged:
