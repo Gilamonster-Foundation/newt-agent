@@ -157,7 +157,7 @@ pub(crate) struct DevOps {
     pub(super) driving: bool,
     paused: bool,
     typing: bool,
-    pi_enabled: bool,
+    pub(super) pi_enabled: bool,
     pi: Option<Pane>,
     watch: Option<Watch>,
 }
@@ -219,9 +219,13 @@ impl DevOps {
         current.as_mut().context("DevOps pane unavailable")
     }
 
-    pub fn append_drive_guidance(&self, prompt: &mut String) {
+    pub fn append_drive_guidance(&self, prompt: &mut String, intent: PaneIntent) {
         if self.enabled() && self.driving {
-            prompt.push_str("\nIn DevOps drive, a direct run or execute request targets the shared shell. Use the pane typing approval flow for that command. For questions and inspection requests, read and explain.");
+            prompt.push_str(match intent {
+                PaneIntent::Type => "\nDrive is active for this request. Carry out the requested investigation in the operator shell. To execute a command call devops_pane with action=type, text containing the literal command, and enter=true. The host handles approval. After delivery, call read to check output and answer from the result. A read only captures the screen. For a paste request honor the operator's Enter choice.",
+                PaneIntent::Observe => "\nThe operator asked for observation or guidance. Read the shared screen when relevant and explain it or give the requested steps.",
+                PaneIntent::Delegate => "\nUse the enabled Pi subpane for the requested delegation.",
+            });
         }
     }
 
@@ -275,6 +279,11 @@ impl DevOps {
         ensure!(args["action"].as_str().is_some_and(|action| intent.actions().contains(&action)),
             "This turn is for observation. Interpret the pane and suggest any next command for the operator.");
         match args["action"].as_str() {
+            Some("read" | "pi_read")
+                if args.get("text").is_some() || args.get("enter").is_some() =>
+            {
+                bail!("No input was sent. A read takes only action. To execute a requested command use action=type with text and enter=true when available.")
+            }
             Some("read") => self.host.read(&self.operator).map(|(_, text)| {
                 newt_core::agentic::wrap_untrusted("Herdr terminal screen", &text)
             }),

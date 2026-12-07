@@ -170,6 +170,7 @@ pub struct ExposureSettings {
     /// `[prompt] components` switched `card` off (#2933): the driver adds no
     /// active-prompt card, and only that; the rest of the harness text stays.
     pub omit_card: bool,
+    pub pane_pi_enabled: bool,
     pub pane_intent: crate::operating_mode::PaneIntent,
 }
 
@@ -183,6 +184,7 @@ impl Default for ExposureSettings {
             read_only: false,
             verbatim_system: false,
             omit_card: false,
+            pane_pi_enabled: false,
             pane_intent: Default::default(),
         }
     }
@@ -198,6 +200,7 @@ impl From<crate::config::ToolExposureConfig> for ExposureSettings {
             read_only: c.read_only,
             verbatim_system: false,
             omit_card: false,
+            pane_pi_enabled: false,
             pane_intent: Default::default(),
         }
     }
@@ -659,12 +662,28 @@ pub fn select_exposed(
             } else {
                 settings.pane_intent
             };
-            def["function"]["parameters"]["properties"]["action"]["enum"] =
-                serde_json::json!(intent.actions());
-            if intent == crate::operating_mode::PaneIntent::Observe {
-                def["function"]["description"] =
-                    "Read the shared terminal and explain what is visible to the operator.".into();
+            let actions: Vec<_> = intent
+                .actions()
+                .iter()
+                .copied()
+                .filter(|action| settings.pane_pi_enabled || !action.starts_with("pi_"))
+                .collect();
+            let properties = def["function"]["parameters"]["properties"]
+                .as_object_mut()
+                .expect("devops pane schema properties");
+            properties.get_mut("action").expect("devops pane action")["enum"] =
+                serde_json::json!(actions);
+            if !actions.contains(&"type") {
+                properties.remove("enter");
+                if !actions.contains(&"pi_prompt") {
+                    properties.remove("text");
+                }
             }
+            def["function"]["description"] = match intent {
+                crate::operating_mode::PaneIntent::Type => "To run a shell command in the operator pane, call with action=type, text=command and enter=true. The host requests approval. Then read the resulting screen with action=read alone.",
+                crate::operating_mode::PaneIntent::Delegate if settings.pane_pi_enabled => "Delegate with pi_prompt, then read the Pi screen with pi_read. Use read for the operator screen.",
+                _ => "Read the shared terminal and explain what is visible to the operator.",
+            }.into();
         }
         match entry_name(&def) {
             // Operator-hidden definitions are dropped: the policy, not a
@@ -1089,6 +1108,51 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn devops_schema_tracks_turn_intent_and_pi_setting() {
+        use crate::operating_mode::{OperatingMode, PaneIntent};
+        use serde_json::json;
+
+        for (pane_intent, pane_pi_enabled, read_only, actions) in [
+            (PaneIntent::Observe, false, false, json!(["read"])),
+            (PaneIntent::Type, false, false, json!(["read", "type"])),
+            (PaneIntent::Type, false, true, json!(["read"])),
+            (PaneIntent::Delegate, false, false, json!(["read"])),
+            (
+                PaneIntent::Delegate,
+                true,
+                false,
+                json!(["read", "pi_read", "pi_prompt"]),
+            ),
+        ] {
+            let settings = ExposureSettings {
+                pane_intent,
+                pane_pi_enabled,
+                read_only,
+                ..Default::default()
+            }
+            .for_operating_mode(OperatingMode::DevOps);
+            let (wire, _) = select_exposed(
+                json!([crate::agentic::operating_mode::devops_pane_definition()]),
+                &settings,
+                None,
+                &BTreeSet::new(),
+                est(),
+            );
+            let properties = &wire[0]["function"]["parameters"]["properties"];
+            assert_eq!(properties["action"]["enum"], actions);
+            let actions = actions.as_array().unwrap();
+            assert_eq!(
+                properties.get("enter").is_some(),
+                actions.contains(&json!("type"))
+            );
+            assert_eq!(
+                properties.get("text").is_some(),
+                actions.contains(&json!("type")) || actions.contains(&json!("pi_prompt"))
+            );
         }
     }
 

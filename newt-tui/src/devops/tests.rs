@@ -94,7 +94,13 @@ fn actual_socket_requests_require_pane_bound_approval_and_unchanged_screen() {
             &|_| panic!(),
         )
         .unwrap();
-    let look = PaneIntent::from_request("take a look, what do you think?");
+    let malformed = json!({"action":"read","text":"pwd","enter":true});
+    assert!(panes
+        .call(PaneIntent::Type, &malformed, &|_| panic!())
+        .unwrap_err()
+        .to_string()
+        .contains("No input was sent"));
+    let look = PaneIntent::for_pane("take a look, what do you think?", true);
     assert!(panes.call(look, &read, &|_| panic!()).is_ok());
     assert!(panes
         .call(look, &input, &|_| panic!(
@@ -216,5 +222,30 @@ fn devops_commands_parse_without_opening_a_pane() {
         "which command should I run?",
     ] {
         assert_eq!(PaneIntent::for_pane(ask, true), PaneIntent::Observe);
+    }
+}
+
+#[test]
+fn drive_distinguishes_shell_investigations_from_asking_for_instructions() {
+    for task in [
+        "Find the single largest directory under ~/workspaces/ for me please? You can drive the operator's pane.",
+        "What's the largest folder under Gilamonster-Foundation then?",
+        "How much disk space is free on my machine?",
+    ] {
+        assert_eq!(PaneIntent::for_pane(task, true), PaneIntent::Type, "{task}");
+        assert_eq!(PaneIntent::for_pane(task, false), PaneIntent::Observe, "{task}");
+    }
+    for task in [
+        "Find the largest directory from the output already visible.",
+        "Find a command for me, don't run it.",
+        "Which command lists directories under ~/workspaces?",
+        "Show me how to scan the directory.",
+        "Find a runbook in my notes.",
+    ] {
+        assert_eq!(
+            PaneIntent::for_pane(task, true),
+            PaneIntent::Observe,
+            "{task}"
+        );
     }
 }

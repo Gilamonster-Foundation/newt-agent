@@ -148,8 +148,9 @@ type a particular step, ask it explicitly to type in your shared shell.
    scrollback on demand. Try “take a look, what do you think?” after granting
    session typing in step 2. Newt should explain the visible output and leave
    your prompt alone.
-2. Enter `/devops drive`, then ask “run pwd”. Drive accepts direct run requests
-   in the shared shell. “Take a look” still only reads. Switching into drive
+2. Enter `/devops drive`, then ask “Find the largest directory under ~/workspaces.”
+   Once the result appears, ask “What’s the largest folder under that directory?”
+   Drive can propose a command for each investigation, including follow-ups. “Take a look” still only reads. Switching into drive
    starts with a fresh typing approval. The approval shows the
    literal text and whether Enter will be sent. Choose **Allow once** or
    **Allow typing in this pane for this session**. The input runs with your

@@ -6549,7 +6549,7 @@ fn session_body(
                                         posture.as_ref(),
                                     );
                                     if let Some(panes) = &devops {
-                                        panes.append_drive_guidance(&mut controls);
+                                        panes.append_drive_guidance(&mut controls, pane_intent);
                                     }
                                     let communication_style = tabs
                                         .active()
@@ -9812,7 +9812,7 @@ fn session_body(
                         turn_posture.as_ref(),
                     );
                     if let Some(panes) = &devops {
-                        panes.append_drive_guidance(&mut session_controls);
+                        panes.append_drive_guidance(&mut session_controls, pane_intent);
                     }
                     // Resolve the turn's authority before automatic Git metadata,
                     // not only before tool dispatch. The same value is the gate
@@ -10473,6 +10473,7 @@ fn session_body(
                             && active_operating_mode == OperatingMode::DevOps
                     });
                     let pane_active = local_panes.is_some();
+                    let pane_pi_enabled = local_panes.as_ref().is_some_and(|p| p.pi_enabled);
                     let local_panes = std::sync::Mutex::new(local_panes);
                     let drive_pane = |args: &serde_json::Value| {
                         let mut guard = local_panes
@@ -10617,6 +10618,7 @@ fn session_body(
                                             // #2938: a system prompt file is the
                                             // whole system message.
                                             pane_intent,
+                                            pane_pi_enabled,
                                             verbatim_system: matches!(last_override, Ok(Some(_))),
                                             // `[prompt] components`: `card` off (config load
                                             // checked its tools are hidden).
