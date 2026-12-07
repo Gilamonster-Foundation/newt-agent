@@ -202,8 +202,8 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 - **`/shepherding on|off`** (#3370) replaces `/settings shepherd off|ask|on`.
   Shepherding is off by default; while it is off, the approval question says
   what shepherding is whenever turning it on would shepherd that plan.
-  `/shepherding on|off`, typed in the discussion field or at the chat prompt
-  while the question is unanswered, asks about the same plan again at once. The
+  `/shepherding on|off`, typed in the approval's discussion field, asks about
+  the same plan again at once; at the chat prompt it only changes the setting. The
   `ask` state and its `shepherd` answer are gone: a config or `NEWT_SHEPHERD`
   value of `ask` reads as `off`. `/psyche` shows the state, and its rich panel toggles it.
 
