@@ -737,16 +737,16 @@ async fn inspection_returns_reviewed_findings_to_the_next_coder() {
 #[tokio::test]
 async fn an_investigation_must_return_a_reviewed_report_and_leave_the_tree_unchanged() {
     for (coder, report, reviewer) in [
-        (Coder::Nothing, "", "VERDICT: complete"),
+        (Coder::Nothing, "", gave("complete", "")),
         (
             Coder::Writes("+unrequested edit\n"),
             "Found the issue",
-            "VERDICT: complete",
+            gave("complete", ""),
         ),
         (
             Coder::Nothing,
             "Possibly a compiler error",
-            "No evidence.\nVERDICT: continue",
+            gave("continue", "No evidence."),
         ),
     ] {
         let roster = roster();
@@ -754,7 +754,7 @@ async fn an_investigation_must_return_a_reviewed_report_and_leave_the_tree_uncha
         host.coder = vec![coder];
         host.closing = report.into();
         // A fresh reviewer would accept the unchanged report on a retry.
-        host.reviewer = vec![reviewer, "VERDICT: complete"];
+        host.reviewer = vec![reviewer, gave("complete", "")];
         let (runner, host) = runner(host, &roster);
         let mut plan = plan_from_steps(None, &steps(1, None));
         plan.subtasks[0].instruction = "Investigate the build failure".into();
