@@ -34,7 +34,7 @@ macro_rules! both {
                 super::with_runner(false, super::$name()).await;
             }
 
-            #[cfg(all(unix, feature = "confine"))]
+            #[cfg(all(target_os = "linux", feature = "confine"))]
             #[tokio::test]
             async fn script() {
                 super::with_runner(true, super::$name()).await;
@@ -1878,7 +1878,7 @@ async fn stopping_the_run_during_a_command_starts_no_reviewer_and_lands_nothing(
 /// Parity by record (#3409): the same plan, run by `round` and by the
 /// workflow script against the same fake host, journals the same trials,
 /// briefs and diffs included by content id, and ends the same way.
-#[cfg(all(unix, feature = "confine"))]
+#[cfg(all(target_os = "linux", feature = "confine"))]
 #[tokio::test]
 async fn both_runners_journal_the_same_trials() {
     let scenarios: [fn(&mut FakeHost); 5] = [

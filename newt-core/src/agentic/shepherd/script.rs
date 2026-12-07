@@ -487,17 +487,27 @@ impl ShepherdRunner {
     }
 }
 
-/// Without a kernel fence on a Unix host there is no script runner: the
-/// switch refuses rather than run the script unconfined.
-#[cfg(not(all(unix, feature = "confine")))]
+/// Why the script runner does not run on `os`. It runs on Linux only: on
+/// macOS an Xcode `python3` shim cannot start under the fence, and Windows
+/// has no fence for it. `None` on Linux.
+fn unsupported_on(os: &str) -> Option<String> {
+    (os != "linux")
+        .then(|| format!("{RUNNER_ENV}=script runs on Linux only, and this host is {os}"))
+}
+
+/// Off Linux, or without confinement, there is no script runner: the switch
+/// refuses rather than run the script unconfined.
+#[cfg(not(all(target_os = "linux", feature = "confine")))]
 pub(super) enum Child {}
 
-#[cfg(not(all(unix, feature = "confine")))]
+#[cfg(not(all(target_os = "linux", feature = "confine")))]
 impl Child {
     pub(super) fn spawn(_source: &str) -> Result<Self, String> {
-        Err(format!(
-            "{RUNNER_ENV}=script needs a Unix host with confinement, and this build has none"
-        ))
+        Err(unsupported_on(std::env::consts::OS).unwrap_or_else(|| {
+            format!(
+                "{RUNNER_ENV}=script needs newt built with confinement, and this build has none"
+            )
+        }))
     }
     pub(super) async fn send(&mut self, _line: &Value) -> Result<(), String> {
         match *self {}
@@ -512,7 +522,7 @@ impl Child {
 
 /// A running workflow script: its stdin, its stdout as lines, and the tail
 /// of its stderr. Dropping it kills the child.
-#[cfg(all(unix, feature = "confine"))]
+#[cfg(all(target_os = "linux", feature = "confine"))]
 pub(super) struct Child {
     _child: agent_bridle::ConfinedTokioChild,
     stdin: tokio::net::unix::pipe::Sender,
@@ -520,7 +530,7 @@ pub(super) struct Child {
     stderr: tokio::task::JoinHandle<String>,
 }
 
-#[cfg(all(unix, feature = "confine"))]
+#[cfg(all(target_os = "linux", feature = "confine"))]
 impl Child {
     /// The python3 `path` (a `PATH` value) finds, symlinks resolved.
     pub(super) fn interpreter(
@@ -535,6 +545,9 @@ impl Child {
     pub(super) fn spawn(source: &str) -> Result<Self, String> {
         use newt_policy::caveats::{Caveats, Scope};
         use tokio::io::{AsyncBufReadExt, AsyncReadExt};
+        if let Some(why) = unsupported_on(std::env::consts::OS) {
+            return Err(why);
+        }
         if !crate::confined_exec::kernel_fs_fence_available() {
             return Err(format!(
                 "{RUNNER_ENV}=script needs a kernel fence for the script, and this host has none"

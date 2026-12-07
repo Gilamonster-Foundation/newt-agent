@@ -24,7 +24,7 @@ print(json.dumps([
 /// The script is untrusted code: confined, it cannot write a file, reach the
 /// network, or open a network socket. Spawns a real confined python3, so this
 /// grounds the confinement the script runner relies on.
-#[cfg(all(unix, feature = "confine"))]
+#[cfg(all(target_os = "linux", feature = "confine"))]
 #[tokio::test]
 async fn the_script_cannot_write_connect_or_open_a_socket() {
     let mut child = Child::spawn(PROBE).expect("the probe starts confined");
@@ -41,12 +41,26 @@ async fn the_script_cannot_write_connect_or_open_a_socket() {
 
 /// With no python3 on the `PATH` it is given, the switch refuses with the
 /// reason instead of running anything.
-#[cfg(all(unix, feature = "confine"))]
+#[cfg(all(target_os = "linux", feature = "confine"))]
 #[test]
 fn no_python3_on_the_path_is_refused_with_the_reason() {
     let empty = std::ffi::OsStr::new("/nonexistent-newt-path");
     let refused = Child::interpreter(Some(empty)).unwrap_err();
     assert!(refused.contains("needs python3 on PATH"), "{refused}");
+}
+
+/// 1b runs the script on Linux only: elsewhere the switch refuses with the
+/// reason, as it does on Windows.
+#[test]
+fn the_script_runner_refuses_off_linux_with_the_reason() {
+    for os in ["macos", "windows", "freebsd"] {
+        let refused = unsupported_on(os).unwrap();
+        assert!(
+            refused.contains("runs on Linux only") && refused.contains(os),
+            "{refused}"
+        );
+    }
+    assert_eq!(unsupported_on("linux"), None);
 }
 
 #[test]
