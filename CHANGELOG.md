@@ -38,13 +38,13 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   step. The trial records the tree. The host's git commands name the
   worktree's git directory themselves and do not follow the `.git` file
   inside the worktree, which a step's own code can rewrite.
-- A reviewer gives its verdict only by calling `submit_verdict` once, with
-  `complete`, `continue` or `blocked` and a reason; the call ends its turn.
-  Its reply text is never read for a verdict, so no quoted or fenced
-  `VERDICT: complete` can approve a step. No call, a malformed call or two
-  calls stop the step and hand the planner what the reviewer wrote. Only a
-  reviewer seat is offered the tool. A reviewer that did not finish gave no
-  verdict.
+- A reviewer's verdict comes only from an executed `submit_verdict` call;
+  its reply text is never read for one, so no quoted or fenced
+  `VERDICT: complete` can approve a step. Exactly one executed call is the
+  verdict. Two or more stop the step and hand their reasons to the planner;
+  none gets one re-ask, then stops the step. A call whose arguments repeat a
+  key, are not an object, or carry an unknown verdict word is rejected and is
+  not a verdict. A reviewer that did not finish gave no verdict.
   A coder that did not finish is replaced without its change being judged,
   and a change that was sent back is not judged again until it changes.
 - A run approved after one stopped continues it: its first step starts from
