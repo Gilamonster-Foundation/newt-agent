@@ -1643,7 +1643,9 @@ impl Presenter {
                     Vec::new()
                 };
                 let (outcome, prompt_notice) = match rich {
-                    Ok((outcome, _)) => crate::permissions::apply_chat_prompt_policy(outcome),
+                    Ok((outcome, _)) => {
+                        crate::permissions::apply_chat_prompt_policy(&interaction, outcome)
+                    }
                     Err(_) => crate::permissions::present_on_terminal_with_width(
                         &window,
                         &interaction,

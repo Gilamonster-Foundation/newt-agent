@@ -773,7 +773,7 @@ pub(crate) fn present_on_terminal(
     interaction: &SurfaceInteraction,
 ) -> HumanQuestionOutcome {
     let outcome = newt_core::interaction_terminal::present_on_terminal(w, interaction);
-    let (outcome, notice) = apply_chat_prompt_policy(outcome);
+    let (outcome, notice) = apply_chat_prompt_policy(interaction, outcome);
     if let Some(notice) = notice {
         w.notice(notice).ok();
     }
@@ -804,13 +804,19 @@ pub(crate) fn present_on_terminal_with_width(
     // window closes. Return the policy notice to that owner so it can commit
     // the row into durable transcript space after teardown; writing it through
     // `w` here would place it under the viewport and immediately erase it.
-    apply_chat_prompt_policy(outcome)
+    apply_chat_prompt_policy(interaction, outcome)
 }
 
 pub(crate) const SLASH_COMMAND_PROMPT_NOTICE: &str =
     "(slash commands aren't answers; press Esc, then use the command at the chat prompt)";
 
+/// The plan approval's discussion field. It is the one prompt where a slash
+/// command is an answer: `/shepherding on|off` there re-asks the approval of
+/// the same plan under the new setting (#3370).
+pub(crate) const PLAN_DISCUSS_QUESTION: &str = "What should change? ";
+
 pub(crate) fn apply_chat_prompt_policy(
+    interaction: &SurfaceInteraction,
     outcome: HumanQuestionOutcome,
 ) -> (HumanQuestionOutcome, Option<&'static str>) {
     // The answer is inspected VERBATIM — leading/trailing whitespace can be
@@ -818,7 +824,14 @@ pub(crate) fn apply_chat_prompt_policy(
     // intentionally blank-but-submitted answer). Detection reads a trim_start
     // VIEW without mutating the answer.
     if let HumanQuestionOutcome::Answer(line) = &outcome {
-        if is_slash_command_at_prompt(line) {
+        let discussing = interaction
+            .definition
+            .markdown
+            .strip_prefix(FREE_TEXT_PREFIX)
+            == Some(PLAN_DISCUSS_QUESTION);
+        if is_slash_command_at_prompt(line)
+            && !(discussing && crate::commands::settings::shepherding_toggle(line).is_some())
+        {
             return (
                 HumanQuestionOutcome::Cancelled,
                 Some(SLASH_COMMAND_PROMPT_NOTICE),
@@ -2162,15 +2175,7 @@ impl<F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> newt_policy::
         // Blocking on the operator still surfaces to the cockpit through the
         // tty arbiter's Blocked/Unblocked, because `suspend_for_prompt` still
         // happens — just on the other side of the seam.
-        let interaction = SurfaceInteraction::blocking(free_text_form(question));
-        let outcome = match self.ask_surface {
-            Some(ask) => ask(&interaction),
-            None => {
-                let w =
-                    Terminal::suspend_for_prompt(newt_core::tty::TerminalTaker::PermissionQuestion);
-                present_on_terminal(&w, &interaction)
-            }
-        };
+        let outcome = ask_free_text(self.ask_surface, question);
         // The CONTROL side effects are the session's, not the terminal's: only
         // this side owns the turn's cancel/exit flags. `present_on_terminal`
         // reports what happened and applies nothing.
@@ -2199,20 +2204,7 @@ impl<F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> newt_policy::
         // Same seam as `ask_question`: the session builds the form, whichever
         // surface owns the terminal renders and reads it, and the control
         // side effects stay here.
-        let interaction = choice_form(question, options);
-        let outcome = match self.ask_surface {
-            Some(ask) => ask(&interaction),
-            None => {
-                let w =
-                    Terminal::suspend_for_prompt(newt_core::tty::TerminalTaker::PermissionQuestion);
-                present_on_terminal(&w, &interaction)
-            }
-        };
-        match outcome {
-            // A blank submission is the default option, never an empty answer.
-            HumanQuestionOutcome::Answer(answer) => {
-                HumanQuestionOutcome::Answer(interaction.answer_or_default(&answer).to_string())
-            }
+        match ask_from_choices(self.ask_surface, question, options) {
             HumanQuestionOutcome::Cancelled => {
                 self.apply_control(PromptChoice::Back);
                 HumanQuestionOutcome::Cancelled
@@ -2223,6 +2215,72 @@ impl<F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> newt_policy::
             }
             other => other,
         }
+    }
+}
+
+type AskSurface<'a> = Option<&'a dyn Fn(&SurfaceInteraction) -> HumanQuestionOutcome>;
+
+/// Ask a free-text question through the surface that owns the terminal.
+fn ask_free_text(ask_surface: AskSurface<'_>, question: &str) -> HumanQuestionOutcome {
+    present(
+        ask_surface,
+        &SurfaceInteraction::blocking(free_text_form(question)),
+    )
+}
+
+/// Ask for one of `options`. A blank submission is the default option, never
+/// an empty answer.
+fn ask_from_choices(
+    ask_surface: AskSurface<'_>,
+    question: &str,
+    options: &[newt_policy::permissions::ChoiceSpec],
+) -> HumanQuestionOutcome {
+    let interaction = choice_form(question, options);
+    match present(ask_surface, &interaction) {
+        HumanQuestionOutcome::Answer(answer) => {
+            HumanQuestionOutcome::Answer(interaction.answer_or_default(&answer).to_string())
+        }
+        other => other,
+    }
+}
+
+fn present(ask_surface: AskSurface<'_>, interaction: &SurfaceInteraction) -> HumanQuestionOutcome {
+    match ask_surface {
+        Some(ask) => ask(interaction),
+        None => {
+            let w = Terminal::suspend_for_prompt(newt_core::tty::TerminalTaker::PermissionQuestion);
+            present_on_terminal(&w, interaction)
+        }
+    }
+}
+
+/// #3370: asks the plan approval's questions between turns, where no turn's
+/// permission gate exists. It grants nothing, and with no turn running there
+/// is no turn for Esc or Ctrl-C to cancel.
+pub(crate) struct QuestionGate<'a>(
+    pub(crate) &'a dyn Fn(&SurfaceInteraction) -> HumanQuestionOutcome,
+);
+
+impl newt_policy::PermissionGate for QuestionGate<'_> {
+    fn ask_dependency_fetch(
+        &mut self,
+        _: &newt_core::Caveats,
+        _: &newt_policy::PermissionRequest,
+    ) -> newt_policy::PermissionDecision {
+        newt_policy::PermissionDecision::Deny
+    }
+    fn ask(&mut self, _: &[newt_policy::PermissionRequest]) -> newt_policy::PermissionDecision {
+        newt_policy::PermissionDecision::Deny
+    }
+    fn ask_question(&mut self, question: &str) -> HumanQuestionOutcome {
+        ask_free_text(Some(self.0), question)
+    }
+    fn ask_choice(
+        &mut self,
+        question: &str,
+        options: &[newt_policy::permissions::ChoiceSpec],
+    ) -> HumanQuestionOutcome {
+        ask_from_choices(Some(self.0), question, options)
     }
 }
 

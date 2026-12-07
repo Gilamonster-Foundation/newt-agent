@@ -14,6 +14,8 @@ use newt_policy::permissions::{
 /// was asked and which answers were offered.
 struct Gate {
     answer: &'static str,
+    /// What is typed in the discussion field, when one opens.
+    discussion: &'static str,
     asked: Vec<String>,
     offered: Vec<&'static str>,
 }
@@ -22,6 +24,7 @@ impl Gate {
     fn answering(answer: &'static str) -> Self {
         Self {
             answer,
+            discussion: answer,
             asked: Vec::new(),
             offered: Vec::new(),
         }
@@ -40,11 +43,12 @@ impl PermissionGate for Gate {
     }
     fn ask_question(&mut self, question: &str) -> HumanQuestionOutcome {
         self.asked.push(question.to_string());
-        HumanQuestionOutcome::Answer(self.answer.to_string())
+        HumanQuestionOutcome::Answer(self.discussion.to_string())
     }
     fn ask_choice(&mut self, question: &str, options: &[ChoiceSpec]) -> HumanQuestionOutcome {
         self.offered = options.iter().map(|o| o.id).collect();
-        self.ask_question(question)
+        self.asked.push(question.to_string());
+        HumanQuestionOutcome::Answer(self.answer.to_string())
     }
 }
 
@@ -513,17 +517,19 @@ fn the_hint_shows_exactly_when_on_would_shepherd_the_plan() {
     }
 }
 
-/// Invariant 4: answer discuss, type `/shepherding on`, approve the same plan
-/// again: that approval shepherds it.
+/// Invariant 4, after review: `/shepherding on` typed in the discussion field
+/// is not feedback for the planner. It comes back as the setting to apply, the
+/// clamp stays, no turn is queued, and the same plan awaits its question again.
 #[test]
-fn discuss_then_shepherding_on_then_reapproval_shepherds_the_same_plan() {
+fn shepherding_on_in_the_discussion_field_asks_again_instead_of_queuing_a_turn() {
     use newt_core::config::ShepherdSetting;
-    let _guard = newt_core::test_guard::GlobalSettingsGuard::acquire();
-    newt_core::process_env::remove_var(newt_core::config::SHEPHERD_ENV);
     let plan = two_step_plan();
     let states = ConversationModeStates::default();
     states.plan.set_plan_mode(true).unwrap();
-    let mut gate = Gate::answering("discuss");
+    let mut gate = Gate {
+        discussion: "/shepherding on",
+        ..Gate::answering("discuss")
+    };
     let effects = approve(
         &mut gate,
         &states,
@@ -531,20 +537,57 @@ fn discuss_then_shepherding_on_then_reapproval_shepherds_the_same_plan() {
         false,
         ShepherdAt::for_plan(ShepherdSetting::Off, &plan, false, true),
     );
+    assert_eq!(
+        gate.asked.last().unwrap(),
+        crate::permissions::PLAN_DISCUSS_QUESTION
+    );
+    assert_eq!(effects.shepherding, Some(ShepherdSetting::On));
+    assert!(
+        effects.queued.is_none(),
+        "the command never reaches the planner"
+    );
     assert!(effects.shepherd.is_none());
     assert!(states.plan.is_plan_mode(), "discuss keeps the clamp");
+}
 
-    let said = crate::commands::settings::shepherding_command("on");
-    assert!(said.contains("on"), "{said}");
+fn awaiting(plan: &newt_core::PlanSnapshot) -> Option<AwaitingApproval> {
+    Some(AwaitingApproval {
+        plan: plan.clone(),
+        entry: PlanEntry::IntakeInferred,
+        caveats: Caveats::default(),
+    })
+}
+
+/// Invariant 4: answer discuss, leave the field blank, type `/shepherding on`
+/// at the chat prompt. The line the loop reads hands back the plan that was
+/// awaiting, and the question asked again about it shepherds it. Before the
+/// fix nothing was handed back: the question waited for another model turn.
+#[test]
+fn shepherding_on_at_the_chat_prompt_asks_again_about_the_same_plan() {
+    use newt_core::config::ShepherdSetting;
+    let _guard = newt_core::test_guard::GlobalSettingsGuard::acquire();
+    newt_core::process_env::remove_var(newt_core::config::SHEPHERD_ENV);
+    let plan = two_step_plan();
+    let mut waiting = awaiting(&plan);
+
+    // Another command leaves the plan awaiting; a toggle hands it back.
+    assert!(reapproval_for("/psyche", &mut waiting, &plan, true).is_none());
+    let line = "/shepherding on";
+    let again = reapproval_for(line, &mut waiting, &plan, true).expect("asked again");
+    assert!(waiting.is_none(), "asked once");
+    crate::commands::settings::dispatch("shepherding", "on", line, ".", false, false).unwrap();
     let setting = crate::settings_form::shepherding();
     assert_eq!(setting, ShepherdSetting::On);
+
+    let states = ConversationModeStates::default();
+    states.plan.set_plan_mode(true).unwrap();
     let mut gate = Gate::answering("y");
     let effects = approve(
         &mut gate,
         &states,
-        PlanEntry::IntakeInferred,
+        again.entry,
         false,
-        ShepherdAt::for_plan(setting, &plan, false, true),
+        ShepherdAt::for_plan(setting, &again.plan, false, true),
     );
     assert_eq!(
         gate.asked,
@@ -553,6 +596,12 @@ fn discuss_then_shepherding_on_then_reapproval_shepherds_the_same_plan() {
     assert!(effects.shepherd.is_some(), "the same plan is shepherded");
     assert!(effects.queued.is_none());
     assert!(states.plan.is_plan_mode(), "the planner stays clamped");
+
+    // Only the plan that was asked about, and only while still clamped.
+    let mut changed = plan.clone();
+    changed.steps.pop();
+    assert!(reapproval_for(line, &mut awaiting(&plan), &changed, true).is_none());
+    assert!(reapproval_for(line, &mut awaiting(&plan), &plan, false).is_none());
 }
 
 /// An automatic approval hands a plan to members only under `on`, because

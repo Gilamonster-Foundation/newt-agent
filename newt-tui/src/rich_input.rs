@@ -1698,7 +1698,7 @@ impl InputSurface for RichSurface {
         // The frame is gone by now (the guard erased it on drop); commit the
         // canonical projection so scrollback holds what a piped run would.
         let _ = window.notice(&canonical);
-        let (outcome, notice) = crate::permissions::apply_chat_prompt_policy(outcome);
+        let (outcome, notice) = crate::permissions::apply_chat_prompt_policy(interaction, outcome);
         if let Some(notice) = notice {
             let _ = window.notice(notice);
         }
