@@ -14,6 +14,7 @@ mod codex_env;
 mod color;
 mod context_window;
 mod crew_form;
+mod devops;
 mod flock_intake;
 #[cfg(feature = "flock")]
 mod flock_ui;
@@ -1740,7 +1741,7 @@ impl newt_core::agentic::OperatingModeControl for TurnAutoModeControl<'_> {
                     .to_string(),
             );
         };
-        if matches!(mode, OperatingMode::Auto | OperatingMode::FullAuto) {
+        if !mode.is_model_selectable() {
             return Err(format!(
                 "{} cannot be model-selected; choose chat, dev, admin, plan, or diagnose",
                 mode.as_str()
@@ -1856,9 +1857,7 @@ fn effective_operating_mode(
         .to_ascii_lowercase();
     match intake.disposition() {
         PromptDisposition::Act => {
-            if let Some(selected) = auto_selected
-                .filter(|mode| !matches!(mode, OperatingMode::Auto | OperatingMode::FullAuto))
-            {
+            if let Some(selected) = auto_selected.filter(|mode| mode.is_model_selectable()) {
                 return selected;
             }
             // Action keywords win prompt intake. Only an explicit leading

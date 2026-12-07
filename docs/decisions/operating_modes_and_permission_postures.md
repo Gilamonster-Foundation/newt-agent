@@ -129,3 +129,30 @@ failure-propagation bounds before runtime implementation.
 - Runtime Epic execution, recursive `crew` calls, and context-stack restoration.
 - Dispatch topology (`single`, `crew`, `mesh`, `remote`). That is an orthogonal
   future control and must not overload either `/mode` or `/posture`.
+
+## Demonstrating DevOps in Herdr
+
+Start an interactive Newt session inside Herdr on macOS or Linux (including WSL).
+Type `/mode devops` for a side-by-side shell or `/mode devops horizontal` for
+a shell below Newt. To share an existing shell in the same tab, use
+`/mode devops attach PANE` with its Herdr pane ID. The shell stays alive when
+you leave DevOps.
+
+1. In the operator pane run `printf 'service healthy\n'`. Ask Newt what the
+   terminal shows. Its `devops_pane` tool reads rendered text and recent
+   scrollback on demand.
+2. Ask Newt to type `pwd` and press Enter in your pane. The approval shows the
+   literal text and whether Enter will be sent. Choose **Allow once** or
+   **Allow typing in this pane for this session**. The input runs with your
+   shell's permissions. Use `/devops revoke` to return to prompting.
+3. Use `/devops pause` before displaying private output. `/devops resume`
+   resumes observation. Changing conversations or leaving the mode ends the grant.
+4. With Pi installed and configured, enter `/devops pi on`. Ask Newt to
+   delegate a focused task to Pi and read back its result. Herdr opens a
+   separate interactive Pi pane using your Pi configuration and permissions.
+   You can watch and steer the worker directly. `/devops pi off` blocks further
+   delegation and reads from Newt. Pi and its current task remain visible.
+
+Use `/devops status` to inspect sharing and grants. Use `/mode chat` to leave.
+The Pi workflow follows the visible-helper pattern in
+[Shepherd's Pi](https://github.com/hartsock/shepherds-pi).

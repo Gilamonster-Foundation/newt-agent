@@ -13,6 +13,7 @@ fn operating_modes_have_the_canonical_names_and_human_descriptions() {
         [
             "chat",
             "dev",
+            "devops",
             "admin",
             "plan",
             "diagnose",

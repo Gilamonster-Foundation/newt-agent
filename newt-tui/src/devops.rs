@@ -1,0 +1,382 @@
+//! DevOps is a driver for terminals owned by the operator's Herdr session.
+//! Only local slash commands choose panes or enable delegation. A model call
+//! carries an operation, never a socket path, command-line program, or pane ID.
+use anyhow::{anyhow, bail, ensure, Context, Result};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+
+const PREREQUISITE: &str =
+    "Launch newt inside a Herdr terminal with its local API socket to use /mode devops.";
+pub(crate) const HELP: &str = "/mode devops [vertical|horizontal|attach PANE] · /devops status|pause|resume|revoke|pi on|pi off";
+
+#[derive(Deserialize)]
+struct Pane {
+    pane_id: String,
+    terminal_id: String,
+    tab_id: String,
+}
+
+impl Pane {
+    fn worker_name(&self) -> String {
+        format!(
+            "newt-pi-{}",
+            self.pane_id.to_ascii_lowercase().replace(':', "-")
+        )
+    }
+}
+
+struct Herdr {
+    socket: PathBuf,
+    parent: String,
+}
+
+impl Herdr {
+    #[cfg(unix)]
+    fn rpc(&self, method: &str, params: Value) -> Result<Value> {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::os::unix::net::UnixStream;
+        use std::time::Duration;
+        let mut stream = UnixStream::connect(&self.socket).context(PREREQUISITE)?;
+        let wait = if method == "agent.start" { 35 } else { 3 };
+        stream.set_read_timeout(Some(Duration::from_secs(wait)))?;
+        stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+        let mut frame =
+            serde_json::to_vec(&json!({"id":"devops","method":method,"params":params}))?;
+        frame.push(b'\n');
+        stream.write_all(&frame)?;
+        let mut line = Vec::new();
+        BufReader::new(stream)
+            .take(1024 * 1024)
+            .read_until(b'\n', &mut line)?;
+        ensure!(
+            line.last() == Some(&b'\n'),
+            "Herdr returned an incomplete or oversized reply"
+        );
+        let reply: Value = serde_json::from_slice(&line)?;
+        ensure!(reply["id"] == "devops", "Herdr reply ID mismatch");
+        reply
+            .get("result")
+            .cloned()
+            .ok_or_else(|| anyhow!("Herdr {method}: {}", reply["error"]["message"]))
+    }
+
+    #[cfg(not(unix))]
+    fn rpc(&self, _method: &str, _params: Value) -> Result<Value> {
+        bail!(
+            "{PREREQUISITE} Use Herdr in WSL on Windows (socket {}).",
+            self.socket.display()
+        )
+    }
+
+    fn pane(&self, id: &str) -> Result<Pane> {
+        let reply = self.rpc("pane.get", json!({"pane_id":id}))?;
+        Ok(serde_json::from_value(reply["pane"].clone())?)
+    }
+
+    fn split(&self, direction: &str, cwd: &Path) -> Result<Pane> {
+        let reply = self.rpc(
+            "pane.split",
+            json!({"target_pane_id":self.parent,"direction":direction,"cwd":cwd,"focus":false}),
+        )?;
+        Ok(serde_json::from_value(reply["pane"].clone())?)
+    }
+
+    fn wait_for_pi(&self, pane: &Pane) -> Result<()> {
+        // Herdr's raw agent.start acknowledges the launch before Pi's prompt
+        // exists. Like its CLI, bind readiness to the original terminal.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let reply = self.rpc("agent.get", json!({"target":pane.worker_name()}))?;
+            let agent = &reply["agent"];
+            ensure!(
+                agent["terminal_id"] == pane.terminal_id,
+                "Pi pane changed during startup"
+            );
+            ensure!(
+                agent["agent_status"] != "blocked",
+                "Pi needs operator input in {}",
+                pane.pane_id
+            );
+            if agent["agent"] == "pi" && agent["interactive_ready"] == true {
+                return Ok(());
+            }
+            ensure!(
+                std::time::Instant::now() < deadline,
+                "Pi is still starting in {}",
+                pane.pane_id
+            );
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+
+    fn check(&self, pane: &Pane) -> Result<()> {
+        let live = self.pane(&pane.pane_id)?;
+        ensure!(
+            live.terminal_id == pane.terminal_id && live.tab_id == self.pane(&self.parent)?.tab_id,
+            "The terminal was moved or replaced. Select the pane again."
+        );
+        Ok(())
+    }
+
+    fn read(&self, pane: &Pane) -> Result<(u64, String)> {
+        self.check(pane)?;
+        let reply = self.rpc(
+            "pane.read",
+            json!({"pane_id":pane.pane_id,"source":"recent_unwrapped","lines":80}),
+        )?;
+        let read = &reply["read"];
+        let revision = read["revision"]
+            .as_u64()
+            .context("Herdr omitted the screen revision")?;
+        let text = read["text"]
+            .as_str()
+            .context("Herdr omitted terminal text")?;
+        let tail = text.char_indices().rev().nth(8191).map_or(0, |(i, _)| i);
+        Ok((
+            revision,
+            newt_core::agentic::wrap_untrusted("Herdr terminal screen", &text[tail..]),
+        ))
+    }
+}
+
+pub(crate) struct DevOps {
+    host: Herdr,
+    operator: Pane,
+    pub conversation: String,
+    cwd: PathBuf,
+    paused: bool,
+    typing: bool,
+    pi_enabled: bool,
+    pi: Option<Pane>,
+}
+
+impl DevOps {
+    pub fn open(options: &str, cwd: &Path, conversation: &str) -> Result<Self> {
+        ensure!(
+            std::env::var("HERDR_ENV").as_deref() == Ok("1"),
+            "{PREREQUISITE}"
+        );
+        let host = Herdr {
+            socket: std::env::var_os("HERDR_SOCKET_PATH")
+                .context(PREREQUISITE)?
+                .into(),
+            parent: std::env::var("HERDR_PANE_ID").context(PREREQUISITE)?,
+        };
+        let parent = host.pane(&host.parent)?;
+        let operator = match options.split_whitespace().collect::<Vec<_>>().as_slice() {
+            [] | ["vertical"] => host.split("right", cwd)?,
+            ["horizontal"] => host.split("down", cwd)?,
+            ["attach", id] => {
+                let target = host.pane(id)?;
+                ensure!(
+                    target.tab_id == parent.tab_id && target.terminal_id != parent.terminal_id,
+                    "Select another pane in this Herdr tab."
+                );
+                target
+            }
+            _ => bail!("{HELP}"),
+        };
+        Ok(Self {
+            host,
+            operator,
+            conversation: conversation.to_owned(),
+            cwd: cwd.into(),
+            paused: false,
+            typing: false,
+            pi_enabled: false,
+            pi: None,
+        })
+    }
+
+    pub fn select(
+        current: &mut Option<Self>,
+        options: &str,
+        interactive: bool,
+        cwd: &Path,
+        conversation: &str,
+    ) -> Result<String> {
+        ensure!(
+            interactive,
+            "DevOps needs an interactive Newt pane inside Herdr."
+        );
+        if let (true, Some(panes)) = (options.is_empty(), current.as_ref()) {
+            return Ok(panes.status());
+        }
+        let panes = Self::open(options, cwd, conversation)?;
+        let status = panes.status();
+        *current = Some(panes);
+        Ok(status)
+    }
+
+    pub fn enabled(&self) -> bool {
+        !self.paused
+    }
+
+    pub fn status(&self) -> String {
+        format!(
+            "DevOps shell {} · sharing {} · typing {} · Pi {}. {HELP}",
+            self.operator.pane_id,
+            if self.paused { "paused" } else { "on" },
+            if self.typing { "session" } else { "ask" },
+            if self.pi_enabled {
+                "allowed"
+            } else {
+                "blocked"
+            }
+        )
+    }
+
+    pub fn configure(&mut self, arg: &str) -> Result<String> {
+        match arg {
+            "" | "status" => (),
+            "pause" => {
+                self.paused = true;
+                self.typing = false;
+            }
+            "resume" => self.paused = false,
+            "revoke" => self.typing = false,
+            "pi on" => self.pi_enabled = true,
+            "pi off" => self.pi_enabled = false,
+            _ => bail!("{HELP}"),
+        }
+        Ok(self.status())
+    }
+
+    pub fn call(&mut self, args: &Value, ask: crate::settings_form::Ask<'_>) -> Result<String> {
+        ensure!(!self.paused, "Sharing paused");
+        match args["action"].as_str() {
+            Some("read") => self.host.read(&self.operator).map(|(_, text)| text),
+            Some("type") => self.type_line(args, ask),
+            Some("pi_read" | "pi_prompt") if !self.pi_enabled => {
+                bail!("Pi subpanes are blocked. The operator controls /devops pi on.")
+            }
+            Some("pi_read") => {
+                let child = self.pi.as_ref().context("Pi has not been launched")?;
+                self.check_pi(child)?;
+                self.host.read(child).map(|(_, text)| text)
+            }
+            Some("pi_prompt") => {
+                let text = literal(args)?;
+                if self.pi.is_none() {
+                    let child = self.host.split("down", &self.cwd)?;
+                    // Keep the pane even on timeout. agent.start may have succeeded.
+                    let child = self.pi.insert(child);
+                    self.host
+                        .rpc(
+                            "agent.start",
+                            json!({
+                                "kind": "pi",
+                                "name": child.worker_name(),
+                                "pane_id": child.pane_id,
+                                "timeout_ms": 30000
+                            }),
+                        )
+                        .with_context(|| format!("Inspect Pi startup in pane {}", child.pane_id))?;
+                    self.host.wait_for_pi(child)?;
+                }
+                let child = self.pi.as_ref().context("Pi has not been launched")?;
+                self.check_pi(child)?;
+                self.host.rpc(
+                    "agent.prompt",
+                    json!({"target":child.worker_name(),"text":format!("Task from Newt: {text}")}),
+                )?;
+                Ok(format!(
+                    "Task submitted to Pi in {}. Use pi_read to inspect progress.",
+                    child.pane_id
+                ))
+            }
+            _ => bail!("Select read, type, pi_prompt or pi_read"),
+        }
+    }
+
+    fn check_pi(&self, child: &Pane) -> Result<()> {
+        self.host.check(child)?;
+        let info = self
+            .host
+            .rpc("agent.get", json!({"target":child.worker_name()}))?;
+        ensure!(
+            info["agent"]["terminal_id"] == child.terminal_id && info["agent"]["agent"] == "pi",
+            "The original Pi worker is unavailable"
+        );
+        Ok(())
+    }
+
+    fn type_line(&mut self, args: &Value, ask: crate::settings_form::Ask<'_>) -> Result<String> {
+        let text = literal(args)?;
+        let enter = args
+            .get("enter")
+            .map(|v| v.as_bool().context("enter must be boolean"))
+            .transpose()?
+            .unwrap_or(false);
+        let (revision, _) = self.host.read(&self.operator)?;
+        let session = self.typing;
+        let allow_session = if session {
+            true
+        } else {
+            let question = format!(
+                "Type into ambient shell {}{}?\n{}",
+                self.operator.pane_id,
+                if enter {
+                    " and press Enter"
+                } else {
+                    " without pressing Enter"
+                },
+                text.escape_default()
+            );
+            use newt_interaction::SemanticRole::{Allow, Deny};
+            use newt_policy::permissions::ChoiceSpec;
+            let form = crate::permissions::choice_form(
+                &question,
+                &[
+                    ChoiceSpec {
+                        id: "deny",
+                        label: "Deny",
+                        key: "n",
+                        role: Deny,
+                    },
+                    ChoiceSpec {
+                        id: "once",
+                        label: "Allow once",
+                        key: "o",
+                        role: Allow,
+                    },
+                    ChoiceSpec {
+                        id: "session",
+                        label: "Allow typing in this pane for this session",
+                        key: "s",
+                        role: Allow,
+                    },
+                ],
+            );
+            match crate::settings_form::ask_choice(ask, &form.definition).as_deref() {
+                Some("once") => false,
+                Some("session") => true,
+                _ => bail!("Operator denied typing"),
+            }
+        };
+        ensure!(
+            self.host.read(&self.operator)?.0 == revision,
+            "Terminal changed before delivery. Read the screen and ask again."
+        );
+        let keys = if enter { vec!["Enter"] } else { vec![] };
+        self.host.rpc(
+            "pane.send_input",
+            json!({"pane_id":self.operator.pane_id,"text":text,"keys":keys}),
+        )?;
+        self.typing = allow_session;
+        Ok("Input delivered to the operator pane.".into())
+    }
+}
+
+fn literal(args: &Value) -> Result<&str> {
+    let text = args["text"].as_str().context("text is required")?;
+    ensure!(
+        !text.is_empty() && text.len() <= 4096 && !text.chars().any(char::is_control),
+        "Supply one printable line of at most 4096 bytes."
+    );
+    Ok(text)
+}
+
+#[cfg(all(test, unix))]
+mod tests;

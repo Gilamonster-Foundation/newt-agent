@@ -4012,6 +4012,7 @@ async fn execute_authorized_tool(
         nav,
         experience_store,
         step_ledger,
+        devops_pane,
         operating_mode_control,
         plan_mode_control,
         plan_draft_sink,
@@ -4542,6 +4543,17 @@ async fn execute_authorized_tool(
         // `/mode auto`: schedule a bounded working-style transition for a
         // future turn. The injected collaborator owns session-local state;
         // this call cannot alter the current disposition or caveats.
+        "devops_pane" => {
+            if args["action"] == "type" {
+                if let Some(denied) = super::deny::deny_check("run_command", &serde_json::json!({"command": args["text"]})) {
+                    return host_return(denied.reason);
+                }
+            }
+            host_return(match devops_pane {
+                Some(call) => call(args).unwrap_or_else(|e| format!("error: {e}")),
+                None => "error: no operator-shared DevOps pane on this turn".into(),
+            })
+        }
         "select_operating_mode" => {
             let mode = args
                 .get("mode")
@@ -4710,7 +4722,7 @@ async fn execute_authorized_tool(
                     code_search.is_some(),
                     experience_store.is_some(),
                     step_ledger.is_some(),
-                    operating_mode_control.is_some(),
+                    super::operating_mode::ModeTools {auto:operating_mode_control.is_some(), devops:devops_pane.is_some()},
                     plan_mode_control.is_some(),
                     plan_mode_control.is_some_and(super::PlanModeControl::is_plan_mode),
                     command_budget,

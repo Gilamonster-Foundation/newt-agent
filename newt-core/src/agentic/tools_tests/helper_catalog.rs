@@ -192,7 +192,10 @@ fn advertised_set_matches_all_tool_names_both_directions() {
         true,
         true,
         true,
-        true,
+        crate::agentic::operating_mode::ModeTools {
+            auto: true,
+            devops: true,
+        },
         true,
         true,
         Default::default(),

@@ -535,6 +535,7 @@ Tool effect hints are metadata, never permission grants.
 on/off is session-scoped (like /nudge) — use it while testing schema budget.
 enable/disable rewrites ~/.newt/config.toml."
         }
+        "devops" => crate::devops::HELP,
         "mode" => {
             "\
 /mode [name] — show or choose the session's operating mode
@@ -542,7 +543,8 @@ enable/disable rewrites ~/.newt/config.toml."
   /mode              show the active mode and describe every available mode
   /mode list         same as bare /mode
   /mode show         show only the active mode
-  /mode <name>       select chat, dev, admin, plan, diagnose, auto, or full-auto
+  /mode <name>       select chat, dev, devops, admin, plan, diagnose, auto, or full-auto
+  /mode devops        open a shared shell in Herdr; /help devops lists its controls
   /mode reset        return to chat (the default)
 
 Modes guide working style. Plan may update Newt's plan ledger but cannot mutate
@@ -874,7 +876,7 @@ pub(crate) fn help_lines() -> &'static [&'static str] {
         "  /dgx rm <model>          - delete a model from the DGX",
         "  /dgx route <task>        - recommend a formation for a task",
         "  /dgx doctor              - probe every configured endpoint",
-        "  /mode [name]             - show/set operating style: chat, dev, admin, plan, diagnose, auto, full-auto",
+        "  /mode [name]             - show/set operating style: chat, dev, devops, admin, plan, diagnose, auto, full-auto",
         "  /posture [name]          - show/set configured posture; permission floor is optional",
         "  /permissions             - prompted decisions + active permission posture",
         "  /ocap propose            - show this session's grant candidates from its flight-recorder capture",

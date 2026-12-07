@@ -70,6 +70,8 @@ const EXPOSURE_CLASSES: &[(&str, ExposureClass)] = &[
     // Kernel: discovery must always be present so a budget-clipped model can
     // still find what was hidden.
     ("tool_search", ExposureClass::Kernel),
+    // The defining tool of an explicitly shared terminal session.
+    ("devops_pane", ExposureClass::Kernel),
     // Any tool result can spill, before intent or recent use can promote its
     // reader. Keep recovery callable whenever its source and authority allow it.
     ("memory_fetch", ExposureClass::Kernel),
