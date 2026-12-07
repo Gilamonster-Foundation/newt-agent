@@ -1210,6 +1210,38 @@ async fn the_first_reviews_finding_survives_its_re_ask() {
     }
 }
 
+/// Regression (blocker 2): two executed `submit_verdict` calls, a
+/// 1,130-character reason and "Wrong target file", fit the 1,200-character
+/// budget together. The verdict kept both, but `Trial::summary` clipped them
+/// again after its step, diff, checks and member rows, so the planner never
+/// saw the second.
+#[tokio::test]
+async fn every_reason_reaches_the_planners_summary_whole_or_fairly_cut() {
+    let roster = roster();
+    let mut host = FakeHost::new(&roster);
+    let long = format!("the first reason {}", "z".repeat(1_113));
+    assert_eq!(long.chars().count(), 1_130);
+    host.reviewer = vec![Review {
+        reply: "two calls".to_string(),
+        calls: vec![
+            serde_json::json!({"verdict": "blocked", "reason": long}),
+            serde_json::json!({"verdict": "blocked", "reason": "Wrong target file"}),
+        ],
+    }];
+    let (runner, _host) = runner(host, &roster);
+    let mut plan = plan_from_steps(None, &steps(1, Some("cargo check")));
+
+    let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+
+    let consult = run.failed.expect("blocked consults main");
+    assert!(consult.contains("Wrong target file"), "{consult}");
+    assert!(consult.contains("the first reason zzz"), "{consult}");
+    let summary = plan.subtasks[0].result.as_deref().unwrap();
+    let summary = summary.split_once('\n').unwrap().1;
+    assert!(summary.chars().count() <= RETURN_CAP, "{summary}");
+    assert!(summary.contains("Wrong target file"), "{summary}");
+}
+
 #[test]
 fn duplicate_verdict_findings_reach_the_planner() {
     let calls = vec![

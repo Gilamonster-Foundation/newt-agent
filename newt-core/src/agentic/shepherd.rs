@@ -530,6 +530,11 @@ impl VerdictKind {
 pub struct Verdict {
     pub kind: VerdictKind,
     pub reasons: String,
+    /// The findings and trailing notes [`Verdict::findings_first`] composed
+    /// `reasons` from, so [`Trial::summary`] can fit them again to the room
+    /// its other rows leave. Not part of the durable record.
+    #[serde(skip)]
+    pub parts: Option<(Vec<String>, Vec<String>)>,
 }
 
 impl Verdict {
@@ -558,9 +563,8 @@ impl Verdict {
         Self::new(kind, reasons)
     }
 
-    /// Every finding in `whole` kept whole, first, when together they fit the
-    /// planner's [`RETURN_CAP`]; only when they alone exceed it is each cut to
-    /// an equal share. Then each of `trailing` in order, cut to what is left.
+    /// The findings in `whole`, then `trailing`, [`fit`] to the planner's
+    /// [`RETURN_CAP`]; [`Trial::summary`] fits them again to its own room.
     fn findings_first<'a>(
         kind: VerdictKind,
         whole: impl IntoIterator<Item = &'a str>,
@@ -579,26 +583,10 @@ impl Verdict {
         };
         let whole = unique(&mut whole.into_iter());
         let trailing = unique(&mut trailing.into_iter());
-        let total: usize = whole.iter().map(|note| note.chars().count() + 1).sum();
-        let share = if total > RETURN_CAP {
-            (RETURN_CAP / whole.len()).saturating_sub(1)
-        } else {
-            usize::MAX
-        };
-        let mut reasons = String::new();
-        for note in &whole {
-            reasons.push_str(&clip(note, share));
-            reasons.push('\n');
+        Self {
+            parts: Some((whole.clone(), trailing.clone())),
+            ..Self::new(kind, fit(&whole, &trailing, RETURN_CAP))
         }
-        for note in &trailing {
-            let room = RETURN_CAP.saturating_sub(reasons.chars().count() + 1);
-            if room < 16 {
-                break;
-            }
-            reasons.push_str(&clip(note, room));
-            reasons.push('\n');
-        }
-        Self::new(kind, reasons.trim_end())
     }
 
     /// The one place a verdict's words are set. They are a command's output, a
@@ -610,8 +598,40 @@ impl Verdict {
         Self {
             kind,
             reasons: clip(&crate::redact::redact_secrets(&reasons.into()), REASONS_CAP),
+            parts: None,
         }
     }
+}
+
+/// Every note in `whole` kept whole when together they fit `cap`; otherwise
+/// the shortest stay whole and the rest share what is left equally, so none
+/// is dropped. Then each of `trailing` in order, cut to what is left.
+fn fit(whole: &[String], trailing: &[String], cap: usize) -> String {
+    let mut lens: Vec<usize> = whole.iter().map(|note| note.chars().count() + 1).collect();
+    lens.sort_unstable();
+    let (mut left, mut share) = (cap, usize::MAX);
+    for (i, len) in lens.iter().enumerate() {
+        let even = left / (lens.len() - i);
+        if *len > even {
+            share = even.saturating_sub(1);
+            break;
+        }
+        left -= len;
+    }
+    let mut reasons = String::new();
+    for note in whole {
+        reasons.push_str(&clip(note, share));
+        reasons.push('\n');
+    }
+    for note in trailing {
+        let room = cap.saturating_sub(reasons.chars().count() + 1);
+        if room < 16 {
+            break;
+        }
+        reasons.push_str(&clip(note, room));
+        reasons.push('\n');
+    }
+    reasons.trim_end().to_string()
 }
 
 // ---------------------------------------------------------------------------
@@ -1183,7 +1203,13 @@ impl Trial {
         if self.verdict.reasons.trim().is_empty() || room < 16 {
             return head;
         }
-        format!("{head}reasons: {}", clip(self.verdict.reasons.trim(), room))
+        // Findings are fitted to this room, not the whole cap, so a short one
+        // after a long one is not the part the cut drops.
+        let reasons = match &self.verdict.parts {
+            Some((whole, trailing)) => fit(whole, trailing, room),
+            None => self.verdict.reasons.trim().to_string(),
+        };
+        format!("{head}reasons: {}", clip(&reasons, room))
     }
 }
 

@@ -143,6 +143,7 @@ fn trials_persisted_by_several_writers_at_once_make_one_unbroken_chain() {
         verdict: Verdict {
             kind: VerdictKind::Continue,
             reasons: "not yet".to_string(),
+            parts: None,
         },
         landed: None,
     };
