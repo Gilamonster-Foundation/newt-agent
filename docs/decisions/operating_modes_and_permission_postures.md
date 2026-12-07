@@ -129,3 +129,56 @@ failure-propagation bounds before runtime implementation.
 - Runtime Epic execution, recursive `crew` calls, and context-stack restoration.
 - Dispatch topology (`single`, `crew`, `mesh`, `remote`). That is an orthogonal
   future control and must not overload either `/mode` or `/posture`.
+
+## Demonstrating DevOps in Herdr
+
+Start an interactive Newt session inside Herdr on macOS or Linux (including WSL).
+Type `/devops on` for a side-by-side shell or `/devops on horizontal` for
+a shell below Newt. To share an existing shell in the same tab, use
+`/devops on attach PANE` with its Herdr pane ID. The shell stays alive when
+you leave DevOps.
+
+Ask Newt “Help me find the biggest directories in my home folder.” It should
+give you a command to run, explain the flags and output, and wait for you.
+A request for a runbook should produce steps you can follow. To have Newt
+type a particular step, ask it explicitly to type in your shared shell.
+
+1. In the operator pane run `printf 'service healthy\n'`. Ask Newt what the
+   terminal shows. Its `devops_pane` tool reads rendered text and recent
+   scrollback on demand. Try “take a look, what do you think?” after granting
+   session typing in step 2. Newt should explain the visible output and leave
+   your prompt alone.
+2. Enter `/devops drive`, then ask “Find the largest directory under ~/workspaces.”
+   Once the result appears, ask “What’s the largest folder under that directory?”
+   Drive can propose a command for each investigation, including follow-ups. “Take a look” still only reads. Switching into drive
+   starts with a fresh typing approval. The approval shows the
+   literal text and whether Enter will be sent. Choose **Allow once** or
+   **Allow typing in this pane for this session**. The input runs with your
+   shell's permissions. Use `/devops revoke` to return to prompting.
+3. Use `/devops pause` before displaying private output. `/devops resume`
+   resumes observation. Changing conversations or leaving the mode ends the grant.
+4. With Pi installed and configured, enter `/devops pi on`. Ask Newt to
+   delegate a focused task to Pi and read back its result. Herdr opens a
+   separate interactive Pi pane using your Pi configuration and permissions.
+   You can watch and steer the worker directly. `/devops pi off` blocks further
+   delegation and reads from Newt. Pi and its current task remain visible.
+5. Enter `/devops watch 2` in Newt. In your shell run
+   `for n in 1 2 3; do echo "Finished stage $n"; sleep 5; done`.
+   Watch for a progress comment in Newt while the loop runs. With no argument,
+   `/devops watch` samples every 10 seconds. The allowed range is 2–300
+   seconds. The small `[· pane 10s]` marker beneath the chat prompt pulses
+   on each sample. Polls use no transcript rows or model calls. Changed output goes to your selected HTTP model. Idle screens
+   generate no requests. The watch can explain progress, errors, or completion
+   without receiving any typing or delegation tools.
+6. Enter `/devops watch off` and repeat the loop. Comments should stop.
+   Pausing sharing, selecting another pane, switching model or conversation,
+   and leaving DevOps also stop the watch. Start it explicitly to resume.
+
+You can enter either `/devops watch` or `/devops drive` directly from normal
+chat. Each opens a shell if needed and reuses the selected pane otherwise.
+Watching can stay on while you drive. Use `/devops on` to return to coaching.
+Use `/devops status` to inspect sharing and grants. `/devops off` ends
+sharing. `/mode default` returns to normal chat from any mode.
+The previous `/mode devops` and `/devops watch on` commands remain available.
+The Pi workflow follows the visible-helper pattern in
+[Shepherd's Pi](https://github.com/hartsock/shepherds-pi).

@@ -783,7 +783,7 @@ fn pulse_role(pulse: crate::agent_list::Pulse) -> crate::theme::Role {
 fn background_line(jobs: &[BackgroundJob], frame: usize) -> Option<Line<'static>> {
     let active = jobs
         .iter()
-        .filter(|job| job.is_running())
+        .filter(|job| job.shows_activity_row())
         .map(BackgroundJob::label)
         .collect::<Vec<_>>();
     if active.is_empty() {
@@ -980,17 +980,25 @@ fn draw(
             .wrap(ratatui::widgets::Wrap { trim: false }),
         header_area,
     );
-    f.render_widget(
-        Paragraph::new(footer_line(
-            editor,
-            status.model,
-            status.endpoint,
-            status.gauge,
-            status.tools,
-            !empty && input_focused,
-        )),
-        footer_area,
+    let mut footer = footer_line(
+        editor,
+        status.model,
+        status.endpoint,
+        status.gauge,
+        status.tools,
+        !empty && input_focused,
     );
+    if let Some(marker) = status
+        .background_jobs
+        .iter()
+        .find_map(BackgroundJob::poll_marker)
+    {
+        footer.spans.insert(
+            0,
+            Span::styled(marker, crate::theme::style(crate::theme::Role::Dim)),
+        );
+    }
+    f.render_widget(Paragraph::new(footer), footer_area);
     // The slash-command palette (#1674) sits directly above the input row,
     // inside the same inline region — no second surface, no second event loop.
     let body_area = match status.palette.filter(|p| p.is_open()) {

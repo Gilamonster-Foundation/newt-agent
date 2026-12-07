@@ -195,10 +195,8 @@ pub(crate) fn validate_tool_call(
     name: Option<&str>,
     raw_args: &serde_json::Value,
 ) -> Result<(String, serde_json::Value), String> {
-    let name = name
-        .map(str::trim)
-        .filter(|n| !n.is_empty())
-        .ok_or_else(|| "tool call is missing a name".to_string())?;
+    let name =
+        canonical_tool_name(name).ok_or_else(|| "tool call is missing a name".to_string())?;
     let args = match raw_args {
         serde_json::Value::Null => serde_json::json!({}),
         serde_json::Value::Object(_) => raw_args.clone(),
@@ -264,6 +262,11 @@ fn argv_command_line(name: &str, mut args: serde_json::Value) -> serde_json::Val
         args["command"] = serde_json::Value::String(words.join(" "));
     }
     args
+}
+
+/// The name a call dispatches as: trimmed, and absent when blank.
+pub(crate) fn canonical_tool_name(name: Option<&str>) -> Option<&str> {
+    name.map(str::trim).filter(|n| !n.is_empty())
 }
 
 /// One validated tool call, ready to dispatch.
@@ -4012,6 +4015,7 @@ async fn execute_authorized_tool(
         nav,
         experience_store,
         step_ledger,
+        devops_pane,
         operating_mode_control,
         plan_mode_control,
         plan_draft_sink,
@@ -4542,6 +4546,17 @@ async fn execute_authorized_tool(
         // `/mode auto`: schedule a bounded working-style transition for a
         // future turn. The injected collaborator owns session-local state;
         // this call cannot alter the current disposition or caveats.
+        "devops_pane" => {
+            if args["action"] == "type" {
+                if let Some(denied) = super::deny::deny_check("run_command", &serde_json::json!({"command": args["text"]})) {
+                    return host_return(denied.reason);
+                }
+            }
+            host_return(match devops_pane {
+                Some(call) => call(args).unwrap_or_else(|e| format!("error: {e}")),
+                None => "error: no operator-shared DevOps pane on this turn".into(),
+            })
+        }
         "select_operating_mode" => {
             let mode = args
                 .get("mode")
@@ -4651,6 +4666,12 @@ async fn execute_authorized_tool(
             }
         }
 
+        // A shepherd reviewer's verdict. Any other turn knows no such tool.
+        "submit_verdict" if super::shepherd::verdict_call::offered() => match super::shepherd::verdict_call::execute(args) {
+            Ok(text) => text,
+            Err(failed) => executed(failed),
+        },
+
         // #728: the GENERIC ask-the-human tool — surfaces a free-text question to
         // the operator via the SAME #263 human-interface gate (`ask_question`)
         // and returns the answer. Advertised always; `permission_gate` is `None`
@@ -4710,7 +4731,7 @@ async fn execute_authorized_tool(
                     code_search.is_some(),
                     experience_store.is_some(),
                     step_ledger.is_some(),
-                    operating_mode_control.is_some(),
+                    super::operating_mode::ModeTools {auto:operating_mode_control.is_some(), devops:devops_pane.is_some()},
                     plan_mode_control.is_some(),
                     plan_mode_control.is_some_and(super::PlanModeControl::is_plan_mode),
                     command_budget,

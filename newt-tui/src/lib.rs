@@ -14,6 +14,7 @@ mod codex_env;
 mod color;
 mod context_window;
 mod crew_form;
+mod devops;
 mod flock_intake;
 #[cfg(feature = "flock")]
 mod flock_ui;
@@ -1740,7 +1741,7 @@ impl newt_core::agentic::OperatingModeControl for TurnAutoModeControl<'_> {
                     .to_string(),
             );
         };
-        if matches!(mode, OperatingMode::Auto | OperatingMode::FullAuto) {
+        if !mode.is_model_selectable() {
             return Err(format!(
                 "{} cannot be model-selected; choose chat, dev, admin, plan, or diagnose",
                 mode.as_str()
@@ -1779,6 +1780,7 @@ fn operating_mode_command_lines(
                 .iter()
                 .map(|mode| format!("  {:<9} {}", mode.as_str(), mode.description())),
         );
+        lines.push("Use /mode default to return to normal chat.".to_string());
         return Ok(lines);
     }
     if matches!(arg.as_str(), "show" | "status") {
@@ -1856,9 +1858,7 @@ fn effective_operating_mode(
         .to_ascii_lowercase();
     match intake.disposition() {
         PromptDisposition::Act => {
-            if let Some(selected) = auto_selected
-                .filter(|mode| !matches!(mode, OperatingMode::Auto | OperatingMode::FullAuto))
-            {
+            if let Some(selected) = auto_selected.filter(|mode| mode.is_model_selectable()) {
                 return selected;
             }
             // Action keywords win prompt intake. Only an explicit leading
@@ -1907,6 +1907,17 @@ fn apply_operating_mode_to_intake(
     intake: &mut newt_core::agentic::PromptIntake,
 ) {
     match mode {
+        OperatingMode::DevOps
+            if matches!(
+                intake.disposition(),
+                newt_core::agentic::PromptDisposition::Act
+                    | newt_core::agentic::PromptDisposition::Research
+            ) =>
+        {
+            // The operator performs the steps. An action-shaped question should
+            // not arm narration retries that pressure the model to execute.
+            intake.enforce_read_only(newt_core::agentic::PromptDisposition::Explain);
+        }
         OperatingMode::Plan => {
             intake.enforce_read_only(newt_core::agentic::PromptDisposition::Plan);
         }

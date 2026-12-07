@@ -177,7 +177,14 @@ pub(crate) fn mode_completions(active: OperatingMode) -> ArgCompletions {
     let row = |mode: &OperatingMode| (mode.as_str().to_string(), mode.description().to_string());
     ArgCompletions {
         cmd: "/mode".to_string(),
-        choices: OperatingMode::all().iter().map(row).collect(),
+        choices: OperatingMode::all()
+            .iter()
+            .map(row)
+            .chain(std::iter::once((
+                "default".into(),
+                "Return to normal chat".into(),
+            )))
+            .collect(),
         current: Some(active.as_str().to_string()),
         enter: OnEnter::Submit,
     }
@@ -236,7 +243,29 @@ impl PaletteState {
 
     /// Seed from the shared `help_lines()` corpus.
     pub(crate) fn from_corpus() -> Self {
-        Self::new(corpus_entries().to_vec())
+        let mut palette = Self::new(corpus_entries().to_vec());
+        palette.set_completions(ArgCompletions {
+            cmd: "/devops".into(),
+            choices: [
+                ("on", "Share a shell for coaching"),
+                ("watch", "Watch pane progress"),
+                ("drive", "Handle run requests with approval"),
+                ("off", "End sharing"),
+                ("status", "Show pane and permissions"),
+                ("pause", "Pause sharing"),
+                ("resume", "Resume sharing"),
+                ("revoke", "Revoke session typing"),
+                ("watch off", "Stop periodic reads"),
+                ("pi on", "Allow Pi delegation"),
+                ("pi off", "Block Pi delegation"),
+            ]
+            .into_iter()
+            .map(|(verb, hint)| (verb.into(), hint.into()))
+            .collect(),
+            current: None,
+            enter: OnEnter::Submit,
+        });
+        palette
     }
 
     /// Offer `completions` as the values of its command, replacing what that
@@ -691,6 +720,7 @@ mod tests {
         let want: Vec<String> = OperatingMode::all()
             .iter()
             .map(|mode| format!("/mode {}", mode.as_str()))
+            .chain(std::iter::once("/mode default".into()))
             .collect();
         assert_eq!(matched_cmds(&s), want);
         let active: Vec<&str> = (s.list().iter())
@@ -702,7 +732,28 @@ mod tests {
         assert_eq!(s.completion().as_deref(), Some("/mode plan"));
         // Typing on narrows by the value being spelled.
         s.on_buffer_change("/mode ", "/mode d");
-        assert_eq!(matched_cmds(&s), ["/mode dev", "/mode diagnose"]);
+        assert_eq!(
+            matched_cmds(&s),
+            [
+                "/mode dev",
+                "/mode devops",
+                "/mode diagnose",
+                "/mode default"
+            ]
+        );
+    }
+
+    #[test]
+    fn devops_drive_and_watch_are_reachable_directly_in_the_palette() {
+        for verb in ["drive", "watch", "off"] {
+            let mut palette = PaletteState::from_corpus();
+            let command = format!("/devops {verb}");
+            type_keys(&mut palette, &command);
+            assert_eq!(
+                press(&mut palette, KeyCode::Enter),
+                PaletteStep::Submit(command)
+            );
+        }
     }
 
     /// Enter on the `/mode` command row completes it and goes straight on to

@@ -144,6 +144,7 @@ pub mod psyche;
 pub mod psyche_import;
 pub mod reasoning;
 mod redact;
+pub use redact::redact_secrets;
 pub mod responses_wire;
 pub mod retry;
 /// #1030 node evaluators: Task/Plan done-ness from objective git state.

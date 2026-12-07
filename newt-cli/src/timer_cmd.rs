@@ -240,6 +240,7 @@ async fn fire_solve(
         member_caveats: None,
         member_build_grant: None,
         member_tools: None,
+        member_verdict: false,
         member: false,
     };
     crate::headless::run(args).await

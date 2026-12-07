@@ -61,7 +61,7 @@ fn redaction_patterns() -> &'static Vec<(regex::Regex, &'static str)> {
 /// Replace credential-looking strings with `[REDACTED]`. Applied to ALL
 /// summarizer input — the summarizer LLM may ignore prompt instructions and
 /// echo secrets back verbatim, and summaries persist for the conversation.
-pub(crate) fn redact_secrets(input: &str) -> String {
+pub fn redact_secrets(input: &str) -> String {
     let mut out = input.to_string();
     for (re, rep) in redaction_patterns() {
         if re.is_match(&out) {

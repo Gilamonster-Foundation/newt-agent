@@ -315,8 +315,18 @@ fn recover_json(content: &str, out: &mut Vec<Value>) -> bool {
 /// calls came from (trace provenance, W0 #1511).
 #[must_use]
 pub fn recover_tool_calls(content: &str) -> Recovery {
+    // A reviewer's verdict is never read from prose: one quoting an example
+    // call while it objects has made no call. Every other turn knows no such
+    // tool, so its recovery is untouched.
+    let reviewer = super::shepherd::verdict_call::offered();
+    let no_verdict = |calls: &mut Vec<Value>| {
+        if reviewer {
+            calls.retain(|call| call["function"]["name"] != super::shepherd::verdict_call::TOOL);
+        }
+    };
     let mut calls = Vec::new();
     let mut shaped = recover_function_tag(content, &mut calls);
+    no_verdict(&mut calls);
     let mut dialect = (!calls.is_empty()).then_some(ToolCallDialect::FunctionTag);
     if calls.is_empty() {
         shaped |= recover_root_tool_tag(content, &mut calls);
@@ -324,6 +334,7 @@ pub fn recover_tool_calls(content: &str) -> Recovery {
     }
     if calls.is_empty() {
         shaped |= recover_json(content, &mut calls);
+        no_verdict(&mut calls);
         dialect = (!calls.is_empty()).then_some(ToolCallDialect::BareJson);
     }
     Recovery {
@@ -548,6 +559,29 @@ mod tests {
                 "narration must not look tool-shaped: {prose:?}"
             );
         }
+    }
+
+    /// Regression (r2 B5): a quoted `<submit_verdict>` tag is no tool any
+    /// turn's recovery knows, so a recoverable JSON call beside it is still
+    /// recovered, as on main. A reviewer's recovery also never yields a
+    /// verdict call.
+    #[test]
+    fn a_quoted_verdict_tag_leaves_a_json_call_recoverable() {
+        let content = "Not this: <submit_verdict></submit_verdict>\n\
+            {\"name\": \"read_file\", \"arguments\": {\"path\": \"a.rs\"}}\n\
+            {\"name\": \"submit_verdict\", \"arguments\": {\"verdict\": \"complete\", \"reason\": \"ok\"}}";
+        let names = |r: &Recovery| -> Vec<String> {
+            r.calls
+                .iter()
+                .map(|c| c["function"]["name"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let coder = recover_tool_calls(content);
+        assert_eq!(names(&coder), ["read_file", "submit_verdict"]);
+        assert_eq!(coder.dialect, Some(ToolCallDialect::BareJson));
+        let reviewer =
+            super::super::shepherd::verdict_call::as_reviewer(|| recover_tool_calls(content));
+        assert_eq!(names(&reviewer), ["read_file"]);
     }
 
     #[test]

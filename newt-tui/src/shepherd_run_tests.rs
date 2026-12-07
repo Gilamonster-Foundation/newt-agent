@@ -80,7 +80,15 @@ impl MemberHost for Host {
             tokens_out: 300,
             tool_calls: 3,
             write_calls: 1,
-            reply: "VERDICT: complete".to_string(),
+            reply: "Looks right.".to_string(),
+            verdict_calls: Some(newt_core::agentic::shepherd::verdict_call::Record {
+                submitted: vec![
+                    newt_core::agentic::shepherd::verdict_call::Submitted::Verdict {
+                        verdict: newt_core::agentic::shepherd::VerdictKind::Complete,
+                        reason: "done".to_string(),
+                    },
+                ],
+            }),
             error: None,
         }
     }

@@ -54,6 +54,35 @@ pub fn select_operating_mode_tool_definition() -> serde_json::Value {
     })
 }
 
+/// Presence of the operator-selected mode's session controls.
+#[derive(Clone, Copy)]
+pub(crate) struct ModeTools {
+    pub auto: bool,
+    pub devops: bool,
+}
+
+// Callers constructing a catalog without an interactive pane can still pass
+// just the Auto selector's presence.
+impl From<bool> for ModeTools {
+    fn from(auto: bool) -> Self {
+        Self {
+            auto,
+            devops: false,
+        }
+    }
+}
+pub(crate) fn devops_pane_definition() -> serde_json::Value {
+    serde_json::json!({"type":"function","function":{
+        "name":"devops_pane",
+        "description":"Read the operator's shared terminal, request typing one literal line, or send a task to an operator-enabled Pi agent and read its screen.",
+        "parameters":{"type":"object","properties":{
+            "action":{"type":"string","enum":["read","type","pi_prompt","pi_read"]},
+            "text":{"type":"string","description":"One line of input or a Pi task."},
+            "enter":{"type":"boolean","description":"Press Enter after typing. Default false."}
+        },"required":["action"],"additionalProperties":false}
+    }})
+}
+
 #[cfg(test)]
 mod tests {
     use super::select_operating_mode_tool_definition;
@@ -65,6 +94,7 @@ mod tests {
             .as_array()
             .unwrap();
         assert!(modes.iter().any(|mode| mode == "dev"));
+        assert!(!modes.iter().any(|mode| mode == "devops"));
         assert!(!modes.iter().any(|mode| mode == "auto"));
         assert!(!modes.iter().any(|mode| mode == "full-auto"));
 

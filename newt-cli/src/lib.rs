@@ -775,6 +775,9 @@ pub struct HeadlessPromptArgs {
     /// operator's own `allow_list`, never widens it.
     #[arg(long, value_name = "TOOLS", value_delimiter = ',', hide = true)]
     member_tools: Option<Vec<String>>,
+    /// Shepherd member lane: this member is a reviewer, offered `submit_verdict`.
+    #[arg(long, hide = true, requires = "member")]
+    member_verdict: bool,
     /// Shepherd member lane (#3370): report each tool call on stderr as it
     /// starts, and end the trace with one `member_end` record.
     #[arg(long, hide = true)]
@@ -2164,6 +2167,7 @@ pub async fn dispatch(mut cli: Cli) -> anyhow::Result<()> {
                 member_caveats: prompt.member_caveats,
                 member_build_grant: prompt.member_build_grant,
                 member_tools: prompt.member_tools,
+                member_verdict: prompt.member_verdict,
                 member: prompt.member,
                 launch,
             })
