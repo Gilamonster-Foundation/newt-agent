@@ -1541,18 +1541,13 @@ pub(crate) fn shepherding() -> newt_core::config::ShepherdSetting {
     newt_core::config::shepherd_setting(&cfg)
 }
 
-/// `/shepherding on|off` (#3370): the session override the next plan approval
-/// reads, recorded like any other setting.
-pub(crate) fn set_shepherding(to: newt_core::config::ShepherdSetting) -> String {
-    recorded_values(
-        "shepherding",
-        shepherding().as_str().into(),
-        "/shepherding",
-        || {
-            newt_core::process_env::set_var(newt_core::config::SHEPHERD_ENV, to.as_str());
-            Ok((format!("shepherding → {to}"), to.as_str().into()))
-        },
-    )
+/// `/shepherding on|off` (#3370) and the `/psyche` panel's toggle: the session
+/// override the next plan approval reads, recorded like any other setting.
+pub(crate) fn set_shepherding(to: newt_core::config::ShepherdSetting, via: &str) -> String {
+    recorded_values("shepherding", shepherding().as_str().into(), via, || {
+        newt_core::process_env::set_var(newt_core::config::SHEPHERD_ENV, to.as_str());
+        Ok((format!("shepherding → {to}"), to.as_str().into()))
+    })
     .map_or_else(|never| never, |(message, _)| message)
 }
 

@@ -443,8 +443,8 @@ pub(crate) fn shepherding_command(arg: &str) -> String {
             settings_form::shepherding(),
             newt_core::config::SHEPHERDING_HINT
         ),
-        "on" => settings_form::set_shepherding(ShepherdSetting::On),
-        "off" => settings_form::set_shepherding(ShepherdSetting::Off),
+        "on" => settings_form::set_shepherding(ShepherdSetting::On, "/shepherding"),
+        "off" => settings_form::set_shepherding(ShepherdSetting::Off, "/shepherding"),
         other => format!("usage: /shepherding [on|off] (got `{other}`)"),
     }
 }

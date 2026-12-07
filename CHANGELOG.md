@@ -209,7 +209,7 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   plan of more than one step says what shepherding is, so the operator can
   answer discuss, type `/shepherding on` and approve the same plan again. The
   `ask` state and its `shepherd` answer are gone: a config or `NEWT_SHEPHERD`
-  value of `ask` reads as `off`. `/psyche` shows the state.
+  value of `ask` reads as `off`. `/psyche` shows the state, and its rich panel toggles it.
 
 - With `[tui] mouse_viewport` on, the cockpit selects text itself (#3474).
   A drag over the transcript on the screen highlights a selection, and the
