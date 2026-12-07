@@ -51,7 +51,7 @@
   /dgx rm <model>          - delete a model from the DGX
   /dgx route <task>        - recommend a formation for a task
   /dgx doctor              - probe every configured endpoint
-  /mode [name]             - show/set operating style: chat, dev, admin, plan, diagnose, auto, full-auto
+  /mode [name]             - show/set operating style: chat, dev, devops, admin, plan, diagnose, auto, full-auto
   /posture [name]          - show/set configured posture; permission floor is optional
   /permissions             - prompted decisions + active permission posture
   /ocap propose            - show this session's grant candidates from its flight-recorder capture
