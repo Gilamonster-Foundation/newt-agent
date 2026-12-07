@@ -50,14 +50,20 @@ pub(super) struct Round<'s> {
     review_brief: Option<String>,
     /// 1 once the gates before the commands passed, 2 once those after did.
     gated: u8,
-    /// The reviewer approved the change the host last returned.
-    approved: bool,
+    /// What the reviewer of the change the host last returned decided.
+    review: Option<Verdict>,
     /// The reviewer was asked again for its verdict on this attempt.
     asked_again: bool,
     landed: Option<Landed>,
 }
 
 impl<'s> Round<'s> {
+    fn approved(&self) -> bool {
+        self.review
+            .as_ref()
+            .is_some_and(|verdict| verdict.kind == VerdictKind::Complete)
+    }
+
     pub(super) fn new(step: &'s Step<'s>, session: &'s Caveats, investigation: bool) -> Self {
         Self {
             step,
@@ -75,7 +81,7 @@ impl<'s> Round<'s> {
             findings: None,
             review_brief: None,
             gated: 0,
-            approved: false,
+            review: None,
             asked_again: false,
             landed: None,
         }
@@ -144,8 +150,19 @@ impl ShepherdRunner {
 
     /// A script that broke off or broke the protocol stops its step, and its
     /// workspace is kept.
-    fn script_failed(&self, round: &Round<'_>, why: &str) -> String {
+    pub(super) fn script_failed(&self, round: &Round<'_>, why: &str) -> String {
         if let Some((workspace, _)) = &round.opened {
+            // An attempt the script broke off is still journaled, from what
+            // the host holds: its checks, and its reviewer's word if any.
+            if round.attempt > 0 {
+                let said = round.review.as_ref().map_or(String::new(), |review| {
+                    format!("\nThe reviewer said {:?}: {}", review.kind, review.reasons)
+                });
+                let blocked = Verdict::new(VerdictKind::Blocked, format!("{why}{said}"));
+                if let Ok((Some(Err(last)), _)) = self.journal_attempt(round, workspace, blocked) {
+                    return last;
+                }
+            }
             self.host.close(workspace, true);
         }
         let why = super::clip(why, super::REASONS_CAP);
@@ -271,9 +288,14 @@ impl ShepherdRunner {
                 let said = super::parse_verdict_line(&reviewer.reply).is_some();
                 let required = self.roles.reviewer.runs_gate(PostGate::Verdict);
                 let verdict = reviewer.verdict();
-                round.approved = problem.is_none()
-                    && (verdict.kind == VerdictKind::Complete
-                        || (!required && !said && reviewer.error.is_none()));
+                round.review = Some(match &problem {
+                    Some(problem) => problem.clone(),
+                    None if !required && !said && reviewer.error.is_none() => Verdict::new(
+                        VerdictKind::Complete,
+                        "review finished; the role requires no verdict line",
+                    ),
+                    None => verdict.clone(),
+                });
                 Served::Reply(json!({
                     "problem": problem,
                     "error": reviewer.error,
@@ -293,7 +315,7 @@ impl ShepherdRunner {
                 if request.get("format") == Some(&Value::Bool(true)) {
                     self.format(step, &workspace).await;
                 }
-                (round.gated, round.approved) = (0, false);
+                (round.gated, round.review) = (0, None);
                 Served::Reply(match self.host.change(&workspace) {
                     Ok(change) => {
                         let reply = json!({"tree": change.tree, "diff": change.diff, "paths": change.paths});
@@ -359,7 +381,7 @@ impl ShepherdRunner {
                     .filter(|verdict| verdict.kind == VerdictKind::Complete);
                 let (Some(verdict), true) = (
                     verdict,
-                    round.approved && text("tree") == Some(round.change.tree.as_str()),
+                    round.approved() && text("tree") == Some(round.change.tree.as_str()),
                 ) else {
                     return self.fail(
                         round,
@@ -403,7 +425,7 @@ impl ShepherdRunner {
                 if verdict.kind == VerdictKind::Complete
                     && (round.gated != 2
                         || !round.change.diff.trim().is_empty()
-                        || (round.investigation && !round.approved))
+                        || (round.investigation && !round.approved()))
                 {
                     return self.fail(round, "the workflow script closed its step as complete before the gates passed or a reviewer approved it".into());
                 }
@@ -468,7 +490,7 @@ impl ShepherdRunner {
         round.copies.clear();
         round.findings = None;
         round.review_brief = None;
-        (round.gated, round.approved, round.asked_again) = (0, false, false);
+        (round.gated, round.review, round.asked_again) = (0, None, false);
         Ok(())
     }
 

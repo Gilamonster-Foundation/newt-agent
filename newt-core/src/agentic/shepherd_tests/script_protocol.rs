@@ -123,7 +123,11 @@ async fn complete_needs_the_hosts_reviewer_and_a_reviewer_is_not_asked_twice() {
     assert!(ended(ask(&runner, &mut round, close).await)
         .unwrap_err()
         .contains("reviewer approved"));
-    assert!(runner.trials().0.is_empty());
+    // The refused close is journaled as blocked, never as reviewed findings.
+    let trials = runner.trials().0;
+    assert_eq!(trials.len(), 1);
+    assert_eq!(trials[0].node.payload.verdict.kind, VerdictKind::Blocked);
+    assert!(trials[0].node.payload.findings.is_none());
 
     let (runner, _host) = host(false, vec!["No.\nVERDICT: continue", "VERDICT: complete"]);
     let step = self::step(false);
@@ -169,4 +173,39 @@ async fn a_request_missing_its_attempt_or_its_command_is_refused() {
             .count(),
         1
     );
+}
+
+/// Codex 1b r2: the reviewer blocked the change, then the script died
+/// before `close`. The crash wrote no trial, so the journal lost the step
+/// and the planner heard only of the pipe. The host now journals the
+/// attempt from what it holds, the reviewer's reason included.
+#[tokio::test]
+async fn a_script_that_dies_after_its_reviewer_still_journals_the_reviewers_reason() {
+    let (runner, host) = host(false, vec!["Breaks the API.\nVERDICT: blocked"]);
+    let step = step(false);
+    let session = Caveats::top();
+    let mut round = Round::new(&step, &session, false);
+    let at = judged(&runner, &mut round).await;
+    let review = json!({"op": "run", "role": "reviewer", "ws": at["ws"], "again": false});
+    reply(ask(&runner, &mut round, review).await);
+    // The pipe is gone: what `scripted` does when the next line never comes.
+    let told = runner.script_failed(&round, "the workflow script ended before the step did");
+    assert!(told.contains("Breaks the API."), "{told}");
+    let trials = runner.trials().0;
+    assert_eq!(trials.len(), 1, "the attempt is journaled");
+    let verdict = &trials[0].node.payload.verdict;
+    assert_eq!(verdict.kind, VerdictKind::Blocked);
+    assert!(
+        verdict.reasons.contains("Breaks the API."),
+        "{}",
+        verdict.reasons
+    );
+    assert_eq!(trials[0].node.payload.checks.len(), 1);
+    assert!(host
+        .state
+        .lock()
+        .unwrap()
+        .kept
+        .iter()
+        .any(|(_, kept)| *kept));
 }
