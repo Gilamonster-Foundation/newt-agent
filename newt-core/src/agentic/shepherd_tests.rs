@@ -1919,12 +1919,19 @@ async fn a_command_that_never_exits_ends_when_the_run_is_stopped() {
     let (runner, host) = runner(host, &roster);
     let mut plan = plan_from_steps(None, &steps(1, Some("cargo test")));
 
-    // The stop arrives once the command is waiting.
+    // The stop arrives once the command is waiting. A run that ends without
+    // reaching the command (a script that could not start) ends the test with
+    // its own reason instead of hanging it.
     let session = Caveats::top();
-    let (run, _) = tokio::join!(run_plan(&mut plan, &session, &runner), async {
-        host.hanging.notified().await;
-        roster.stop_all();
-    });
+    let run = run_plan(&mut plan, &session, &runner);
+    tokio::pin!(run);
+    let run = tokio::select! {
+        run = &mut run => run,
+        () = host.hanging.notified() => {
+            roster.stop_all();
+            run.await
+        }
+    };
 
     assert!(run.failed.unwrap().contains("the operator stopped the run"));
     assert_eq!(host.roles_seen(), ["coder"]);
