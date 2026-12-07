@@ -1,7 +1,7 @@
 //! DevOps is a driver for terminals owned by the operator's Herdr session.
 //! Only local slash commands choose panes or enable delegation. A model call
 //! carries an operation, never a socket path, command-line program, or pane ID.
-use anyhow::{anyhow, bail, ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -58,7 +58,7 @@ impl Herdr {
         reply
             .get("result")
             .cloned()
-            .ok_or_else(|| anyhow!("Herdr {method}: {}", reply["error"]["message"]))
+            .ok_or_else(|| anyhow::anyhow!("Herdr {method}: {}", reply["error"]["message"]))
     }
 
     #[cfg(not(unix))]
