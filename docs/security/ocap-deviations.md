@@ -1490,6 +1490,32 @@ not close that check-to-use window. Native ref/HEAD writes remain descriptor-
 bound. Resolving a candidate as a commit object proves neither process shutdown
 nor durability, and is not strict full-OID validation.
 
+### Shepherd workflow script: a confined child that talks to its host (#3409)
+
+**Open residuals, behind a switch that is off by default
+(`NEWT_SHEPHERD_RUNNER=script`).** The shepherd can run a step through a
+bundled Python script. `ConstrainedExecutor::spawn_piped`
+(`newt-core/src/confined_exec/executor.rs`) starts the host-fixed
+`python3 -I -B -X utf8 -c <script>` with `fs_write` none, `net` none,
+`exec` python3 only, and `fs_read` the interpreter's prefix. It uses
+`DenyDirect` and pipes stdio to the host. It is minted as `BrokerMediated`:
+fs and net need `Kernel` and refuse when they cannot have it, and exec
+accepts `Interceptor`. That is the same exec relaxation as
+`native-git-broker-exec-floor`. Under Landlock, the scalar `AgentInfluenced`
+floor refuses every spawn. The script holds no authority of its own: the host
+answers only the step's commands, attempts, base and the tree it returned, and
+lands only a change its reviewer approved.
+`the_script_cannot_write_connect_or_open_a_socket` proves on Linux that a
+file write, a TCP connect and an AF_INET6 socket all fail.
+
+Two residuals remain before an operator- or model-supplied script may run:
+
+- **Abstract AF_UNIX sockets.** `DenyDirect` leaves AF_UNIX open. A socket
+  with no path is outside the fs fence (agent-bridle issue to be filed).
+- **No tree kill.** `ConfinedTokioChild` kills and reaps the direct child
+  only. A descendant that leaves its group survives (agent-bridle issue to
+  be filed; same contract as Gilamonster-Foundation/agent-bridle#420).
+
 ## 5. How to use this (for the practical-caveat moments)
 
 When you must cut a corner to get function:

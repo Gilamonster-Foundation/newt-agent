@@ -342,6 +342,32 @@ impl ConstrainedExecutor {
         })
     }
 
+    /// Start `program` confined by `caveats`, with its stdin, stdout and
+    /// stderr piped to the caller, for a child that talks to its host (the
+    /// shepherd's workflow script, #3409). The program and its argv are fixed
+    /// by the host, so it is minted as [`ExecOrigin::BrokerMediated`]: a fs or
+    /// net fence that cannot be kernel-enforced refuses, and `DenyDirect` adds
+    /// the socket deny. The child is killed when the returned value drops.
+    #[cfg(unix)]
+    pub fn spawn_piped(
+        program: &str,
+        args: &[&str],
+        caveats: &Caveats,
+    ) -> Result<agent_bridle::ConfinedTokioChild, ExecRefused> {
+        let cx = mint_context(ExecOrigin::BrokerMediated, caveats)?;
+        ConfinedCommand::new(program)
+            .args(args)
+            .sandbox_policy(std::sync::Arc::new(super::runtime_sandbox_policy()))
+            .stdin(agent_bridle::ConfinedStdio::Piped)
+            .stdout(agent_bridle::ConfinedStdio::Piped)
+            .stderr(agent_bridle::ConfinedStdio::Piped)
+            .spawn_tokio(&cx)
+            .map_err(|e| match e {
+                ToolError::Denied { .. } => ExecRefused::ConfinementUnenforceable(e.to_string()),
+                other => ExecRefused::Authorize(other.to_string()),
+            })
+    }
+
     /// Compute the effective `(program, args, caveats)` after applying the
     /// request's [`NetGrant`]. [`NetGrant::DenyAll`] wraps the real program in
     /// `newt-net-guard` and grants the fs fence read+exec on the guard's dir; if
