@@ -4,6 +4,7 @@ use super::*;
 /// `PermissionError` (EACCES or EPERM) counts as denied: a refused connect
 /// or any other errno is reported as itself, so an unconfined run cannot
 /// pass for a confined one.
+#[cfg(all(target_os = "linux", feature = "confine"))]
 const PROBE: &str = r#"
 import json, socket
 def attempt(name, act):
