@@ -522,6 +522,14 @@ pub(super) struct Child {
 
 #[cfg(all(unix, feature = "confine"))]
 impl Child {
+    /// The python3 `path` (a `PATH` value) finds, symlinks resolved.
+    pub(super) fn interpreter(
+        path: Option<&std::ffi::OsStr>,
+    ) -> Result<std::path::PathBuf, String> {
+        crate::toolchains::launch::resolve_on_path(path, "python3")
+            .ok_or_else(|| format!("{RUNNER_ENV}=script needs python3 on PATH, and none was found"))
+    }
+
     /// Start `python3 -I -B -c <source>` with no write, no network and no
     /// exec but itself, reading only its own installation.
     pub(super) fn spawn(source: &str) -> Result<Self, String> {
@@ -532,11 +540,7 @@ impl Child {
                 "{RUNNER_ENV}=script needs a kernel fence for the script, and this host has none"
             ));
         }
-        let python = crate::toolchains::launch::resolve_on_path(
-            std::env::var_os("PATH").as_deref(),
-            "python3",
-        )
-        .ok_or_else(|| format!("{RUNNER_ENV}=script needs python3 on PATH, and none was found"))?;
+        let python = Self::interpreter(std::env::var_os("PATH").as_deref())?;
         // `<prefix>/bin/python3.x`: its standard library is under `<prefix>`.
         let prefix = python
             .parent()

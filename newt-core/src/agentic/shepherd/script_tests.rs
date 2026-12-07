@@ -1,27 +1,33 @@
 use super::*;
 
+/// Tries a write, a TCP connect and an AF_INET6 socket. Only a
+/// `PermissionError` (EACCES or EPERM) counts as denied: a refused connect
+/// or any other errno is reported as itself, so an unconfined run cannot
+/// pass for a confined one.
+const PROBE: &str = r#"
+import json, socket
+def attempt(name, act):
+    try:
+        act()
+        return name + ": allowed"
+    except PermissionError:
+        return name + ": denied"
+    except OSError as error:
+        return f"{name}: not denied ({type(error).__name__}, errno {error.errno})"
+print(json.dumps([
+    attempt("write", lambda: open("/tmp/newt-script-probe", "w").write("x")),
+    attempt("connect", lambda: socket.create_connection(("127.0.0.1", 9), timeout=2)),
+    attempt("socket", lambda: socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)),
+]), flush=True)
+"#;
+
 /// The script is untrusted code: confined, it cannot write a file, reach the
 /// network, or open a network socket. Spawns a real confined python3, so this
 /// grounds the confinement the script runner relies on.
 #[cfg(all(unix, feature = "confine"))]
 #[tokio::test]
 async fn the_script_cannot_write_connect_or_open_a_socket() {
-    let probe = r#"
-import json, socket, sys
-def attempt(name, act):
-    try:
-        act()
-        return name + ": allowed"
-    except OSError as error:
-        return name + ": denied"
-results = [
-    attempt("write", lambda: open("/tmp/newt-script-probe", "w").write("x")),
-    attempt("connect", lambda: socket.create_connection(("127.0.0.1", 9), timeout=2)),
-    attempt("socket", lambda: socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)),
-]
-print(json.dumps(results), flush=True)
-"#;
-    let mut child = Child::spawn(probe).expect("the probe starts confined");
+    let mut child = Child::spawn(PROBE).expect("the probe starts confined");
     let line = child.line().await.unwrap_or_default();
     let stderr = child.stderr().await;
     let results: Vec<String> = serde_json::from_str(&line)
@@ -31,6 +37,16 @@ print(json.dumps(results), flush=True)
         ["write: denied", "connect: denied", "socket: denied"],
         "stderr: {stderr}"
     );
+}
+
+/// With no python3 on the `PATH` it is given, the switch refuses with the
+/// reason instead of running anything.
+#[cfg(all(unix, feature = "confine"))]
+#[test]
+fn no_python3_on_the_path_is_refused_with_the_reason() {
+    let empty = std::ffi::OsStr::new("/nonexistent-newt-path");
+    let refused = Child::interpreter(Some(empty)).unwrap_err();
+    assert!(refused.contains("needs python3 on PATH"), "{refused}");
 }
 
 #[test]
