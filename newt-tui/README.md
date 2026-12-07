@@ -73,9 +73,10 @@ first, the acceptance commands and the reviewer see the result, and that tree
 is what is committed. A reviewer's verdict comes only from one executed
 `submit_verdict` call; its reply text is never read for one. Two or more
 calls stop the step and go to the planner with their reasons, and no call
-gets one re-ask before it stops the step. A call whose arguments repeat a
-key, are not an object, or carry an unknown verdict word is rejected and is
-not a verdict. Neither shipped role holds
+gets one re-ask before it stops the step. A call whose arguments are not a
+single JSON object, or carry an unknown verdict word, is rejected and is not
+a verdict; a repeated key is decided by the wire's JSON decoding. Neither
+shipped role holds
 network. To give a seat network, or any other clamp, put your own
 `shepherd-coder.md` or `shepherd-reviewer.md` in your personas directory.
 

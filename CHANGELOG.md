@@ -42,9 +42,13 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   its reply text is never read for one, so no quoted or fenced
   `VERDICT: complete` can approve a step. Exactly one executed call is the
   verdict. Two or more stop the step and hand their reasons to the planner;
-  none gets one re-ask, then stops the step. A call whose arguments repeat a
-  key, are not an object, or carry an unknown verdict word is rejected and is
-  not a verdict. A reviewer that did not finish gave no verdict.
+  none gets one re-ask, then stops the step, whether or not the reviewer role
+  declares the verdict gate. A call whose arguments are not a single JSON
+  object (a string holding one counts, but is never decoded twice) or carry an
+  unknown verdict word is rejected and is not a verdict; a repeated key is
+  decided by the wire's JSON decoding, the same on every wire. Only a
+  reviewer's turn is offered the tool: to any other session it is an unknown
+  tool. A reviewer that did not finish gave no verdict.
   A coder that did not finish is replaced without its change being judged,
   and a change that was sent back is not judged again until it changes.
 - A run approved after one stopped continues it: its first step starts from
