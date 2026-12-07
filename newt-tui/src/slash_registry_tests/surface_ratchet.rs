@@ -148,17 +148,20 @@ use super::*;
 /// workspace`. This is an intentional additional operator entry point, not a
 /// model tool or a new settings implementation; both doors use one editor and
 /// the signed policy store. Its durable receipt is registered separately.
+///
+/// DevOps adds one operator entry point for selecting, watching and driving
+/// an ambient shell. Its verbs share one parser and one registry row.
 #[test]
 fn the_registered_surface_only_shrinks() {
     assert!(
-        slash_commands().count() <= 46,
+        slash_commands().count() <= 47,
         "the slash surface GREW to {} commands. #1981 is a reduction: a \
          new command needs an argument for why it is not a field of \
          /settings or a subcommand of an existing verb",
         slash_commands().count()
     );
     assert!(
-        slash_tokens().len() <= 57,
+        slash_tokens().len() <= 58,
         "the slash surface GREW to {} tokens",
         slash_tokens().len()
     );

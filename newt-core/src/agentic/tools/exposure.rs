@@ -70,6 +70,8 @@ const EXPOSURE_CLASSES: &[(&str, ExposureClass)] = &[
     // Kernel: discovery must always be present so a budget-clipped model can
     // still find what was hidden.
     ("tool_search", ExposureClass::Kernel),
+    // The defining tool of an explicitly shared terminal session.
+    ("devops_pane", ExposureClass::Kernel),
     // Any tool result can spill, before intent or recent use can promote its
     // reader. Keep recovery callable whenever its source and authority allow it.
     ("memory_fetch", ExposureClass::Kernel),
@@ -168,6 +170,8 @@ pub struct ExposureSettings {
     /// `[prompt] components` switched `card` off (#2933): the driver adds no
     /// active-prompt card, and only that; the rest of the harness text stays.
     pub omit_card: bool,
+    pub pane_pi_enabled: bool,
+    pub pane_intent: crate::operating_mode::PaneIntent,
 }
 
 impl Default for ExposureSettings {
@@ -180,6 +184,8 @@ impl Default for ExposureSettings {
             read_only: false,
             verbatim_system: false,
             omit_card: false,
+            pane_pi_enabled: false,
+            pane_intent: Default::default(),
         }
     }
 }
@@ -194,6 +200,8 @@ impl From<crate::config::ToolExposureConfig> for ExposureSettings {
             read_only: c.read_only,
             verbatim_system: false,
             omit_card: false,
+            pane_pi_enabled: false,
+            pane_intent: Default::default(),
         }
     }
 }
@@ -212,6 +220,23 @@ impl ExposureSettings {
         listed && !(self.read_only && WRITE_TOOL_NAMES.contains(&name))
     }
 
+    fn restrict_to(&mut self, tools: &[String]) {
+        self.allow_list = Some(match self.allow_list.take() {
+            Some(operator) => operator.into_iter().filter(|n| tools.contains(n)).collect(),
+            None => tools.to_vec(),
+        });
+    }
+
+    /// DevOps operates only through the operator-selected pane. The allow-list
+    /// also rejects attempted direct calls and schema promotion during dispatch.
+    #[must_use]
+    pub fn for_operating_mode(mut self, mode: crate::operating_mode::OperatingMode) -> Self {
+        if mode == crate::operating_mode::OperatingMode::DevOps {
+            self.restrict_to(&["devops_pane".to_owned()]);
+        }
+        self
+    }
+
     /// The session's exposure as a shepherd member sees it (#3384): narrowed to
     /// the role's `tools`, and with the write tools hidden when the member's
     /// authority denies every write. It only narrows: the role's list is
@@ -224,10 +249,7 @@ impl ExposureSettings {
         caveats: &newt_policy::caveats::Caveats,
     ) -> Self {
         if let Some(tools) = tools {
-            self.allow_list = Some(match self.allow_list.take() {
-                Some(operator) => operator.into_iter().filter(|n| tools.contains(n)).collect(),
-                None => tools.to_vec(),
-            });
+            self.restrict_to(tools);
         }
         self.read_only |= caveats.fs_write == newt_policy::caveats::Scope::none();
         self
@@ -633,7 +655,36 @@ pub fn select_exposed(
     let operator: BTreeSet<&str> = plan.operator_hidden.iter().map(String::as_str).collect();
     let mut exposed = Vec::new();
     let mut deferred = Vec::new();
-    for def in arr {
+    for mut def in arr {
+        if entry_name(&def) == Some("devops_pane") {
+            let intent = if settings.read_only {
+                Default::default()
+            } else {
+                settings.pane_intent
+            };
+            let actions: Vec<_> = intent
+                .actions()
+                .iter()
+                .copied()
+                .filter(|action| settings.pane_pi_enabled || !action.starts_with("pi_"))
+                .collect();
+            let properties = def["function"]["parameters"]["properties"]
+                .as_object_mut()
+                .expect("devops pane schema properties");
+            properties.get_mut("action").expect("devops pane action")["enum"] =
+                serde_json::json!(actions);
+            if !actions.contains(&"type") {
+                properties.remove("enter");
+                if !actions.contains(&"pi_prompt") {
+                    properties.remove("text");
+                }
+            }
+            def["function"]["description"] = match intent {
+                crate::operating_mode::PaneIntent::Type => "To run a shell command in the operator pane, call with action=type, text=command and enter=true. The host requests approval. Then read the resulting screen with action=read alone.",
+                crate::operating_mode::PaneIntent::Delegate if settings.pane_pi_enabled => "Delegate with pi_prompt, then read the Pi screen with pi_read. Use read for the operator screen.",
+                _ => "Read the shared terminal and explain what is visible to the operator.",
+            }.into();
+        }
         match entry_name(&def) {
             // Operator-hidden definitions are dropped: the policy, not a
             // copy of the schema, is what refuses them later.
@@ -1057,6 +1108,51 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn devops_schema_tracks_turn_intent_and_pi_setting() {
+        use crate::operating_mode::{OperatingMode, PaneIntent};
+        use serde_json::json;
+
+        for (pane_intent, pane_pi_enabled, read_only, actions) in [
+            (PaneIntent::Observe, false, false, json!(["read"])),
+            (PaneIntent::Type, false, false, json!(["read", "type"])),
+            (PaneIntent::Type, false, true, json!(["read"])),
+            (PaneIntent::Delegate, false, false, json!(["read"])),
+            (
+                PaneIntent::Delegate,
+                true,
+                false,
+                json!(["read", "pi_read", "pi_prompt"]),
+            ),
+        ] {
+            let settings = ExposureSettings {
+                pane_intent,
+                pane_pi_enabled,
+                read_only,
+                ..Default::default()
+            }
+            .for_operating_mode(OperatingMode::DevOps);
+            let (wire, _) = select_exposed(
+                json!([crate::agentic::operating_mode::devops_pane_definition()]),
+                &settings,
+                None,
+                &BTreeSet::new(),
+                est(),
+            );
+            let properties = &wire[0]["function"]["parameters"]["properties"];
+            assert_eq!(properties["action"]["enum"], actions);
+            let actions = actions.as_array().unwrap();
+            assert_eq!(
+                properties.get("enter").is_some(),
+                actions.contains(&json!("type"))
+            );
+            assert_eq!(
+                properties.get("text").is_some(),
+                actions.contains(&json!("type")) || actions.contains(&json!("pi_prompt"))
+            );
         }
     }
 

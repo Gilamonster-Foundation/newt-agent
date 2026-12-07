@@ -93,6 +93,7 @@ pub(crate) fn chat_ctx<'a>(
         live_tool_output: None,
         git_tool: None,
         crew_runner: None,
+        devops_pane: None,
         operating_mode_control: None,
         plan_mode_control: None,
         plan_draft_sink: None,

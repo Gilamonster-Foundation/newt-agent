@@ -245,6 +245,7 @@ fn every_event_journalled_mutator_reaches_the_journal() {
     const WIRED: &[(&str, &str)] = &[
         ("remember", "event_receipt::note_appended("),
         ("compress", "event_receipt::compressed("),
+        ("devops", "event_receipt::devops_control("),
         ("undo-lock", "event_receipt::decision_reopened("),
         ("dock", "event_receipt::dock_switched("),
         ("resume", "event_receipt::conversation_op("),

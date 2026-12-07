@@ -22,6 +22,7 @@ fn derive_with(exposure: &ExposureSettings) -> (Value, HiddenTools) {
             code_search: true,
             experiential: true,
             scheduled: true,
+            devops: true,
             operating_mode: true,
             plan_mode: true,
             plan_mode_active: false,

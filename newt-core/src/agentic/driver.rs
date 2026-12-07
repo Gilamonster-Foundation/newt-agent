@@ -891,6 +891,7 @@ async fn run_one_turn(
             .map(|live| Arc::clone(&live.tool_output)),
         git_tool: None,
         crew_runner: runtime.crew_runner.as_deref(),
+        devops_pane: None,
         operating_mode_control: None,
         plan_mode_control: None,
         plan_draft_sink: None,

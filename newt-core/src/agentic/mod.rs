@@ -233,6 +233,9 @@ mod send_budget;
 // (ssh / rm / systemctl restart …) no capability, mode, or persona unlocks,
 // classified STRUCTURALLY by exec target so a coach's runbook TEXT is untouched.
 mod deny;
+/// Operator-bound pane driver for a local interactive DevOps turn.
+pub type DevOpsPane<'a> = dyn Fn(&serde_json::Value) -> Result<String, String> + Send + Sync + 'a;
+
 // facade P4 (#780): hidden tool-call routing — promote the model's read-only
 // shell reaches (`cat`/`ls`/`find` + read-only `git`) to a silent rewrite onto
 // the governed built-ins, gate the rest. The route/gate split is pure DATA.
@@ -899,6 +902,8 @@ pub struct ChatCtx<'a> {
     /// model-facing selector entirely. A selection affects a future turn and
     /// cannot change this turn's disposition or caveats.
     pub operating_mode_control: Option<&'a dyn OperatingModeControl>,
+    /// Available only on operator-authored turns in a shared Herdr session.
+    pub devops_pane: Option<&'a DevOpsPane<'a>>,
     /// Session-local state behind `enter_plan_mode` / `exit_plan_mode`.
     ///
     /// The dispatcher checks this collaborator before every tool call, so
@@ -1149,6 +1154,7 @@ pub async fn chat_complete_with_prompt_and_artifacts(
         completed_spill_renderer,
         git_tool,
         crew_runner,
+        devops_pane,
         operating_mode_control,
         plan_mode_control,
         plan_draft_sink,
@@ -1350,6 +1356,7 @@ pub async fn chat_complete_with_prompt_and_artifacts(
             code_search: advertise_code_search,
             experiential: advertise_experiential,
             scheduled: advertise_scheduled,
+            devops: devops_pane.is_some(),
             operating_mode: advertise_operating_mode,
             plan_mode: advertise_plan_mode,
             plan_mode_active: advertise_plan_mode_active,
@@ -3371,6 +3378,7 @@ pub async fn chat_complete_with_prompt_and_artifacts(
                         nav,
                         experience_store,
                         step_ledger,
+                        devops_pane,
                         operating_mode_control,
                         plan_mode_control,
                         plan_draft_sink,
@@ -6203,6 +6211,7 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
         live_tool_output,
         git_tool,
         crew_runner,
+        devops_pane,
         operating_mode_control,
         plan_mode_control,
         plan_draft_sink,
@@ -6413,6 +6422,7 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
             code_search: advertise_code_search,
             experiential: advertise_experiential,
             scheduled: advertise_scheduled,
+            devops: devops_pane.is_some(),
             operating_mode: advertise_operating_mode,
             plan_mode: advertise_plan_mode,
             plan_mode_active: advertise_plan_mode_active,
@@ -8353,6 +8363,7 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                         nav,
                         experience_store,
                         step_ledger,
+                        devops_pane,
                         operating_mode_control,
                         plan_mode_control,
                         plan_draft_sink,
@@ -9140,6 +9151,7 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
         live_tool_output,
         git_tool,
         crew_runner,
+        devops_pane,
         operating_mode_control,
         plan_mode_control,
         plan_draft_sink,
@@ -9383,6 +9395,7 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
             code_search: advertise_code_search,
             experiential: advertise_experiential,
             scheduled: advertise_scheduled,
+            devops: devops_pane.is_some(),
             operating_mode: advertise_operating_mode,
             plan_mode: advertise_plan_mode,
             plan_mode_active: advertise_plan_mode_active,
@@ -11235,6 +11248,7 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                         nav,
                         experience_store,
                         step_ledger,
+                        devops_pane,
                         operating_mode_control,
                         plan_mode_control,
                         plan_draft_sink,
@@ -11903,6 +11917,7 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
         live_tool_output,
         git_tool,
         crew_runner,
+        devops_pane,
         operating_mode_control,
         plan_mode_control,
         plan_draft_sink,
@@ -12079,6 +12094,7 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
             code_search: advertise_code_search,
             experiential: advertise_experiential,
             scheduled: advertise_scheduled,
+            devops: devops_pane.is_some(),
             operating_mode: advertise_operating_mode,
             plan_mode: advertise_plan_mode,
             plan_mode_active: advertise_plan_mode_active,
@@ -13296,6 +13312,7 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
                         nav,
                         experience_store,
                         step_ledger,
+                        devops_pane,
                         operating_mode_control,
                         plan_mode_control,
                         plan_draft_sink,
