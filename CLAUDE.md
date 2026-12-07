@@ -540,6 +540,15 @@ behavior; reserve expensive tiers for what only they can catch.
   with `Permission denied (os error 13)` on tempdir creation, aborting the
   whole test binary. Never run them multi-threaded.
 
+- **Named exception — the shepherd's workflow-script tests (#3409).** The
+  script runner's tests (the `::script` variants of the shepherd suite, the
+  confinement probe and the parity test) run in the per-PR unit run although
+  each starts a real `python3`. They are allowed there because the
+  interpreter is local, confined to no writes and no network, and the tests
+  wait on its pipes, never on time. They run on Linux only, and the
+  `script-runner` group in `.config/nextest.toml` caps how many run at once.
+  No other real-subprocess test may cite this exception.
+
 **Why the expensive tier exists at all: it grounds the mocks.** A fully
 mocked suite can be green against a fiction — a mock encodes what we
 *believe* the real filesystem, terminal, or subprocess does, and nothing in
