@@ -224,6 +224,46 @@ fn advertised_set_matches_all_tool_names_both_directions() {
     }
 }
 
+/// Regression (r2 B4): `submit_verdict` is listed only in a reviewer's turn.
+/// It is no built-in name, so the tools panel and every other turn never see
+/// it, and a coder's call is the unknown-tool hallucination it was before the
+/// tool existed.
+#[test]
+fn submit_verdict_is_listed_only_in_a_reviewers_turn() {
+    use crate::agentic::shepherd::verdict_call::{as_reviewer, TOOL};
+    let listed = || {
+        merged_tool_definitions(
+            &crate::agentic::NoMcp,
+            true,
+            true,
+            true,
+            None,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            Default::default(),
+            crate::agentic::shell_dialect_sentence(false, false),
+        )
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|d| d["function"]["name"] == TOOL)
+    };
+    assert!(!crate::agentic::tools::builtin_tool_names().contains(&TOOL));
+    assert!(!listed());
+    assert!(is_hallucination(TOOL, &serde_json::json!({})));
+    assert!(as_reviewer(listed));
+    assert!(as_reviewer(|| !is_hallucination(
+        TOOL,
+        &serde_json::json!({})
+    )));
+}
+
 /// #894: `BASE_TOOL_NAMES` mirrors the names inlined in `tool_definitions()`
 /// exactly and in order — the one hand-kept mirror, guarded here.
 #[test]

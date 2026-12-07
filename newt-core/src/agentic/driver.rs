@@ -153,6 +153,9 @@ pub struct TurnDriverConfig {
     pub caveats: newt_policy::caveats::Caveats,
     /// Exact human-approved acceptance command for a shepherd member.
     pub member_build_grant: Option<super::shepherd::MemberBuildGrant>,
+    /// A shepherd reviewer's turn: offered `submit_verdict`. Each turn keeps
+    /// its own record, returned on [`TurnOutcome::verdict`].
+    pub member_verdict: bool,
     /// `[tool_exposure]` policy for driven turns (#2932). Default is the
     /// identity (full catalog); `read_only` also attenuates `caveats` at the
     /// turn boundary through [`ExposureSettings::attenuate`].
@@ -257,6 +260,7 @@ impl TurnDriverConfig {
             workspace: workspace.into(),
             caveats: newt_policy::caveats::Caveats::top(),
             member_build_grant: None,
+            member_verdict: false,
             exposure: Default::default(),
             max_tool_rounds: 40,
             narration_nudge_cap: 1,
@@ -389,6 +393,9 @@ pub struct TurnOutcome {
     /// (`newt solve --events`). The last line's id is the chain head. A boxed
     /// slice, not a `Vec`: the lines are final, and `TurnStatus` stays small.
     pub attempt_lines: Box<[crate::event_journal::JournalLine<crate::attempts::AttemptRecord>]>,
+    /// A shepherd reviewer's `submit_verdict` record; `None` when the turn
+    /// was not offered the tool.
+    pub verdict: Option<super::shepherd::verdict_call::Record>,
 }
 
 /// Non-blocking snapshot of the driver's state, returned by
@@ -608,10 +615,13 @@ impl TurnDriver {
                     biased;
                     // Cancellation wins the race when signalled.
                     _ = cancel_rx => Err("turn cancelled".to_string()),
-                    out = super::shepherd::build_grant::scope_turn(
+                    (out, verdict) = super::shepherd::build_grant::scope_turn(
                         config.member_build_grant.as_ref(),
-                        run_one_turn(&config, &runtime, &messages, &task),
-                    ) => out,
+                        super::shepherd::verdict_call::scope_turn(
+                            config.member_verdict,
+                            run_one_turn(&config, &runtime, &messages, &task),
+                        ),
+                    ) => out.map(|outcome| TurnOutcome { verdict, ..outcome }),
                 }
             });
             // The receiver may have been dropped (driver went away); fine.
@@ -943,6 +953,7 @@ async fn run_one_turn(
             harness_reply: solve_obs.harness_reply,
             attempts,
             attempt_lines,
+            verdict: None,
         }),
         Err(e) => {
             // #2937: a successful dump-and-stop is a TYPED clean completion, not a
@@ -971,6 +982,7 @@ async fn run_one_turn(
                     harness_reply: false,
                     attempts,
                     attempt_lines,
+                    verdict: None,
                 });
             }
             // #2313 / U4a: an exhausted `--run-allowance` is a budget WALL, not a
@@ -1020,6 +1032,7 @@ async fn run_one_turn(
                 harness_reply: solve_obs.harness_reply || exhausted,
                 attempts,
                 attempt_lines,
+                verdict: None,
             })
         }
     }

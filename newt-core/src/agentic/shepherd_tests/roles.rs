@@ -102,10 +102,29 @@ fn legacy_overrides_inherit_seat_defaults_and_empty_tables_keep_the_floor() {
 
 #[tokio::test]
 async fn a_reviewer_with_optional_verdict_still_reviews_and_can_block() {
-    for (reply, complete) in [("Looks good.", true), ("VERDICT: blocked", false)] {
+    // Regressions (B2, r2 B2): with the gate optional, a reviewer that made
+    // no call has still not approved, and is asked exactly once more, as a
+    // role that declares the gate is; a legacy `VERDICT: blocked` approves
+    // nothing.
+    let asked_again = ["coder", "reviewer", "reviewer"];
+    for (reviews, complete, seen) in [
+        (vec![gave("complete", "done")], true, &asked_again[..2]),
+        (vec![wrote("Looks good.")], false, &asked_again[..]),
+        (
+            vec![wrote("The helper is copied, not moved.\nVERDICT: blocked")],
+            false,
+            &asked_again[..],
+        ),
+        (vec![gave("blocked", "")], false, &asked_again[..2]),
+        (
+            vec![wrote("Looks good."), gave("complete", "done")],
+            true,
+            &asked_again[..],
+        ),
+    ] {
         let roster = roster();
         let mut host = FakeHost::new(&roster);
-        host.reviewer = vec![reply];
+        host.reviewer = reviews;
         let (mut runner, host) = runner(host, &roster);
         runner
             .roles
@@ -118,6 +137,6 @@ async fn a_reviewer_with_optional_verdict_still_reviews_and_can_block() {
         let mut plan = plan_from_steps(None, &steps(1, None));
         let run = run_plan(&mut plan, &Caveats::top(), &runner.with_attempts(1)).await;
         assert_eq!(run.complete, complete, "{run:?}");
-        assert_eq!(host.roles_seen(), ["coder", "reviewer"]);
+        assert_eq!(host.roles_seen(), seen);
     }
 }

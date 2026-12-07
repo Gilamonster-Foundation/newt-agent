@@ -195,10 +195,8 @@ pub(crate) fn validate_tool_call(
     name: Option<&str>,
     raw_args: &serde_json::Value,
 ) -> Result<(String, serde_json::Value), String> {
-    let name = name
-        .map(str::trim)
-        .filter(|n| !n.is_empty())
-        .ok_or_else(|| "tool call is missing a name".to_string())?;
+    let name =
+        canonical_tool_name(name).ok_or_else(|| "tool call is missing a name".to_string())?;
     let args = match raw_args {
         serde_json::Value::Null => serde_json::json!({}),
         serde_json::Value::Object(_) => raw_args.clone(),
@@ -264,6 +262,11 @@ fn argv_command_line(name: &str, mut args: serde_json::Value) -> serde_json::Val
         args["command"] = serde_json::Value::String(words.join(" "));
     }
     args
+}
+
+/// The name a call dispatches as: trimmed, and absent when blank.
+pub(crate) fn canonical_tool_name(name: Option<&str>) -> Option<&str> {
+    name.map(str::trim).filter(|n| !n.is_empty())
 }
 
 /// One validated tool call, ready to dispatch.
@@ -4662,6 +4665,12 @@ async fn execute_authorized_tool(
                 (_, _, _) => msg,
             }
         }
+
+        // A shepherd reviewer's verdict. Any other turn knows no such tool.
+        "submit_verdict" if super::shepherd::verdict_call::offered() => match super::shepherd::verdict_call::execute(args) {
+            Ok(text) => text,
+            Err(failed) => executed(failed),
+        },
 
         // #728: the GENERIC ask-the-human tool — surfaces a free-text question to
         // the operator via the SAME #263 human-interface gate (`ask_question`)

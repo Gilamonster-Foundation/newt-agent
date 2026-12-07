@@ -403,6 +403,11 @@ pub(crate) fn merged_tool_definitions(
             });
         }
     }
+    // A shepherd reviewer's verdict, typed: listed only in a reviewer's turn,
+    // and never in the registry, so no other turn or panel knows the name.
+    if crate::agentic::shepherd::verdict_call::offered() {
+        defs.push(crate::agentic::shepherd::verdict_call::definition());
+    }
     // MCP `_meta` is connector-side catalog metadata, not part of either
     // inference provider's function-tool schema. Recovery consumes it from the
     // raw `McpTools::tool_defs()` catalog before this merge; scrub it from every
@@ -1156,6 +1161,7 @@ pub(crate) fn is_hallucination(tool_name: &str, args: &serde_json::Value) -> boo
     // #894: derived from BASE_TOOL_NAMES + EXTENDED_TOOL_REGISTRY, so it can
     // never drift from the advertised set.
     !ALL_TOOL_NAMES.contains(&tool_name)
+        && !crate::agentic::shepherd::verdict_call::offered_as(tool_name)
 }
 
 /// Outcome of resolving a foreign / hallucinated tool name against newt's real

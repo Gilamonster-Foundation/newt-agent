@@ -30,7 +30,8 @@ pub enum PostGate {
     /// Run the repository default when the step names no acceptance command.
     /// A step's explicit command always runs.
     Acceptance,
-    /// Require a verdict line after review, asking once more if it is absent.
+    /// Require a `submit_verdict` call after review, asking once more if it is
+    /// absent. Required even if omitted, like `NonemptyChange`.
     Verdict,
     /// A red step (#3486): the step's check must FAIL on the change, because
     /// the change is a test of behaviour that does not exist yet.

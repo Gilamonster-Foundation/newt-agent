@@ -151,6 +151,7 @@ impl WorktreeHost {
                 route,
                 seat.profile.tools.as_deref(),
                 seat.build_grant.is_some(),
+                offers_verdict(seat.role),
             ))
             // The lifeline: held open and never written (`MemberProcess::release`).
             .stdin(Stdio::piped())
@@ -524,12 +525,18 @@ impl Drop for MemberFiles {
 
 /// The argv of one member process. `--confined` is not optional: a member is
 /// never the unconfined lane, whatever the session is.
+/// Whether a seat's member is offered `submit_verdict`: a reviewer's only.
+fn offers_verdict(role: &str) -> bool {
+    role == "reviewer"
+}
+
 fn member_argv(
     workspace: &Path,
     files: &MemberFiles,
     route: &BackendOverride,
     tools: Option<&[String]>,
     build_grant: bool,
+    reviewer: bool,
 ) -> Vec<OsString> {
     // An unknown name is a hard error in the member: it never falls back.
     let mut argv: Vec<OsString> = crate::BackendArgs::route_argv(route)
@@ -555,6 +562,10 @@ fn member_argv(
     }
     if let Some(tools) = tools {
         argv.extend(["--member-tools".into(), tools.join(",").into()]);
+    }
+    // Only a reviewer is offered `submit_verdict`.
+    if reviewer {
+        argv.push("--member-verdict".into());
     }
     argv
 }
@@ -897,7 +908,7 @@ mod tests {
 
     fn argv_of(route: &BackendOverride) -> Vec<String> {
         let files = files();
-        let argv = member_argv(Path::new("/wt"), &files, route, None, false);
+        let argv = member_argv(Path::new("/wt"), &files, route, None, false, false);
         // The paths are fixtures; nothing was created, so nothing is removed.
         std::mem::forget(files);
         argv.into_iter()
@@ -927,6 +938,7 @@ mod tests {
             &BackendOverride::default(),
             None,
             true,
+            false,
         );
         std::mem::forget(files);
         let at = argv
@@ -937,6 +949,28 @@ mod tests {
         assert!(argv.iter().any(|arg| arg == "--member-caveats"));
     }
 
+    /// Only a reviewer's member is offered `submit_verdict`: a coder never
+    /// gets the flag that turns it on.
+    #[test]
+    fn only_a_reviewer_member_is_offered_the_verdict_tool() {
+        let route = BackendOverride::default();
+        let flagged = |role| {
+            let files = files();
+            let argv = member_argv(
+                Path::new("/wt"),
+                &files,
+                &route,
+                None,
+                false,
+                offers_verdict(role),
+            );
+            std::mem::forget(files);
+            argv.iter().any(|a| a == "--member-verdict")
+        };
+        assert!(flagged("reviewer"));
+        assert!(!flagged("coder"));
+    }
+
     /// #3384: a role's tool list rides to the member as `--member-tools`; a
     /// role without one passes nothing, so its member sees the session's set.
     #[test]
@@ -944,7 +978,7 @@ mod tests {
         let route = BackendOverride::default();
         let argv = |tools: Option<&[String]>| -> Vec<String> {
             let files = files();
-            let argv = member_argv(Path::new("/wt"), &files, &route, tools, false);
+            let argv = member_argv(Path::new("/wt"), &files, &route, tools, false, false);
             std::mem::forget(files);
             argv.into_iter()
                 .map(|a| a.to_string_lossy().into_owned())
@@ -1409,7 +1443,15 @@ mod tests {
         let recorded = MemberEnd {
             model: "m".into(),
             end: Some(TurnEndReason::Completed),
-            reply: "VERDICT: complete".into(),
+            reply: "Looks right.".into(),
+            verdict_calls: Some(newt_core::agentic::shepherd::verdict_call::Record {
+                submitted: vec![
+                    newt_core::agentic::shepherd::verdict_call::Submitted::Verdict {
+                        verdict: newt_core::agentic::shepherd::VerdictKind::Complete,
+                        reason: "done".to_string(),
+                    },
+                ],
+            }),
             ..MemberEnd::default()
         };
         let end = member_end(
