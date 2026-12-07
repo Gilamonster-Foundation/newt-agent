@@ -35,9 +35,9 @@ fn red_green(host: FakeHost, roster: &Arc<Roster>) -> (ShepherdRunner, Arc<FakeH
     (runner, host, plan_from_steps(None, &steps))
 }
 
+both!(red_lands_on_a_failing_check_and_green_on_a_passing_one);
 /// #3486: a red step lands only when it changed test files alone and its
 /// check FAILS; the green step after it lands when its check passes.
-#[tokio::test]
 async fn red_lands_on_a_failing_check_and_green_on_a_passing_one() {
     let roster = roster();
     let mut host = FakeHost::new(&roster);
@@ -67,9 +67,9 @@ async fn red_lands_on_a_failing_check_and_green_on_a_passing_one() {
     assert!(!briefs[1].contains("This is a red step"), "{}", briefs[1]);
 }
 
+both!(red_is_sent_back_when_its_check_passes_or_it_changes_code);
 /// #3486: a red step whose check passes asserts nothing new, and one that
 /// changes the code under test is not a red step: both go back.
-#[tokio::test]
 async fn red_is_sent_back_when_its_check_passes_or_it_changes_code() {
     for (coder, exit, why) in [
         (
@@ -96,8 +96,8 @@ async fn red_is_sent_back_when_its_check_passes_or_it_changes_code() {
     }
 }
 
+both!(green_is_sent_back_when_it_changes_the_red_test);
 /// #3486: green makes the red step's test pass without touching it.
-#[tokio::test]
 async fn green_is_sent_back_when_it_changes_the_red_test() {
     let roster = roster();
     let mut host = FakeHost::new(&roster);
@@ -185,9 +185,9 @@ fn bundled_step_roles_resolve_without_an_operator_file() {
     assert!(roles["step-1"].profile.names_gate(PostGate::TestFilesOnly));
 }
 
+both!(a_red_step_with_no_check_is_blocked);
 /// Codex review of #3487: a red step with no check cannot land on the
 /// reviewer's word alone.
-#[tokio::test]
 async fn a_red_step_with_no_check_is_blocked() {
     let roster = roster();
     let mut host = FakeHost::new(&roster);
@@ -320,9 +320,9 @@ fn bundled_roles_narrow_to_the_coder_seat() {
     );
 }
 
+both!(a_resumed_green_step_may_change_no_test_file);
 /// Codex review of #3487: a green step in a run that did not see its red
 /// step land (a resumed run) may change no test file at all.
-#[tokio::test]
 async fn a_resumed_green_step_may_change_no_test_file() {
     let roster = roster();
     let mut host = FakeHost::new(&roster);
@@ -351,9 +351,9 @@ async fn a_resumed_green_step_may_change_no_test_file() {
     );
 }
 
+both!(a_step_role_is_narrowed_by_the_coder_seat);
 /// Codex review of #3487: a step's role never adds authority. A coder seat
 /// that may not build, or may not write, holds for a red or green step too.
-#[tokio::test]
 async fn a_step_role_is_narrowed_by_the_coder_seat() {
     let roster = roster();
     let mut host = FakeHost::new(&roster);
@@ -372,6 +372,7 @@ async fn a_step_role_is_narrowed_by_the_coder_seat() {
         Presence::Prompt,
         SeatRoutes::default(),
     )
+    .with_script(script_mode())
     .with_step_roles(std::collections::BTreeMap::from([(
         "step-1".to_string(),
         role("tdd-red"),
@@ -396,10 +397,10 @@ async fn a_step_role_is_narrowed_by_the_coder_seat() {
     );
 }
 
+both!(a_green_step_never_runs_the_repository_default);
 /// Codex review of #3487: a green step whose own check did not reach the
 /// run (withheld in full-auto) does not fall back to the repository default,
 /// which proves nothing about the red test.
-#[tokio::test]
 async fn a_green_step_never_runs_the_repository_default() {
     let roster = roster();
     let mut host = FakeHost::new(&roster);
@@ -430,9 +431,9 @@ async fn a_green_step_never_runs_the_repository_default() {
     );
 }
 
+both!(a_red_step_that_changes_only_a_lockfile_is_sent_back);
 /// Codex review of #3487: a red step that changes only a lockfile adds no
 /// test, whatever its check says.
-#[tokio::test]
 async fn a_red_step_that_changes_only_a_lockfile_is_sent_back() {
     let roster = roster();
     let mut host = FakeHost::new(&roster);

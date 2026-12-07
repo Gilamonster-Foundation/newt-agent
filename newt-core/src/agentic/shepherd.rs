@@ -41,6 +41,7 @@ pub mod build_grant;
 mod copied;
 mod lost;
 pub mod mechanical;
+mod script;
 pub mod verdict_call;
 pub mod verify;
 pub use build_grant::MemberBuildGrant;
@@ -1446,6 +1447,9 @@ pub struct ShepherdRunner {
     source: Option<String>,
     prior_findings: Vec<String>,
     base: Option<String>,
+    /// Whether the workflow script runs each step ([`script::RUNNER_ENV`]),
+    /// or why the switch is refused.
+    script: Result<bool, String>,
 }
 
 /// An operator role a step runs as (#3409 slice 1b), resolved once from the
@@ -1643,7 +1647,16 @@ impl ShepherdRunner {
             source: None,
             prior_findings: Vec::new(),
             base: None,
+            script: script::runner_named(&std::env::var(script::RUNNER_ENV).unwrap_or_default()),
         }
+    }
+
+    /// Run each step with the workflow script (`true`) or with
+    /// [`round`](Self::round), whatever [`script::RUNNER_ENV`] says.
+    #[must_use]
+    pub fn with_script(mut self, on: bool) -> Self {
+        self.script = Ok(on);
+        self
     }
 
     /// The roles steps named, as [`resolve_step_roles`] resolved them.
@@ -2294,20 +2307,7 @@ impl ShepherdRunner {
                 return (left, verdict);
             }
             // Formatted before it is judged, so what is judged is what lands.
-            let formatters = if self.coder_for(step.id).runs_gate(PostGate::Format) {
-                host.formatters(workspace)
-            } else {
-                Vec::new()
-            };
-            for command in formatters {
-                if self.command(workspace, &command).await.exit != Some(0) {
-                    self.roster.announce(format!(
-                        "{}: the formatter `{command}` did not run cleanly; the change is judged \
-                         as it is",
-                        self.roster.place(step.id)
-                    ));
-                }
-            }
+            self.format(step, workspace).await;
         }
         let change = match host.change(workspace) {
             Ok(change) => change,
@@ -2409,6 +2409,25 @@ impl ShepherdRunner {
             // verdict gate, the reviewer is asked once more, then blocked.
             first_review = Some(reviewer.reply.trim().to_string());
             brief.push_str(ASK_VERDICT);
+        }
+    }
+
+    /// Run the host's formatters on the workspace, when the step's role
+    /// formats.
+    async fn format(&self, step: &Step<'_>, workspace: &str) {
+        let formatters = if self.coder_for(step.id).runs_gate(PostGate::Format) {
+            self.host.formatters(workspace)
+        } else {
+            Vec::new()
+        };
+        for command in formatters {
+            if self.command(workspace, &command).await.exit != Some(0) {
+                self.roster.announce(format!(
+                    "{}: the formatter `{command}` did not run cleanly; the change is judged \
+                     as it is",
+                    self.roster.place(step.id)
+                ));
+            }
         }
     }
 
@@ -2962,7 +2981,14 @@ impl CrewRunner for ShepherdRunner {
                     verify: verify.or_else(|| self.approved_checks.get(id).map(String::as_str)),
                     scope: list("scope"),
                 };
-                self.round(&step, caveats).await
+                match &self.script {
+                    Ok(false) => self.round(&step, caveats).await,
+                    Ok(true) => self.scripted(&step, caveats).await,
+                    Err(why) => {
+                        self.stop_step(step.id, why);
+                        Err(why.clone())
+                    }
+                }
             }
             "consolidate" => {
                 let base = text("base_ref").ok_or("consolidate requires 'base_ref'")?;

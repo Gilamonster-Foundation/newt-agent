@@ -7,6 +7,42 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+thread_local! {
+    /// Which runner this test's runners use: [`both!`] runs each test once
+    /// with [`ShepherdRunner::round`] and once with the workflow script.
+    static SCRIPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn script_mode() -> bool {
+    SCRIPT.with(std::cell::Cell::get)
+}
+
+/// Run `test` with the runner `script` names. A `#[tokio::test]` runs on
+/// one thread, so the choice holds for the whole test.
+async fn with_runner(script: bool, test: impl std::future::Future<Output = ()>) {
+    SCRIPT.with(|cell| cell.set(script));
+    test.await;
+}
+
+/// The parity suite (#3409): one test, run against both runners. The
+/// script runner spawns a confined python3, so it runs where that exists.
+macro_rules! both {
+    ($name:ident) => {
+        mod $name {
+            #[tokio::test]
+            async fn rust() {
+                super::with_runner(false, super::$name()).await;
+            }
+
+            #[cfg(all(unix, feature = "confine"))]
+            #[tokio::test]
+            async fn script() {
+                super::with_runner(true, super::$name()).await;
+            }
+        }
+    };
+}
+
 /// What the fake coder does on one attempt.
 #[derive(Clone)]
 enum Coder {
@@ -29,6 +65,8 @@ enum Coder {
 /// entry repeats, so one entry describes every attempt.
 struct FakeHost {
     roster: Arc<Roster>,
+    /// Told when a [`Checking::Hangs`] command has started waiting.
+    hanging: tokio::sync::Notify,
     coder: Vec<Coder>,
     /// Optional per-step script, overriding the per-attempt coder script.
     step_coders: Vec<Coder>,
@@ -132,6 +170,7 @@ impl FakeHost {
     fn new(roster: &Arc<Roster>) -> Self {
         Self {
             roster: Arc::clone(roster),
+            hanging: tokio::sync::Notify::new(),
             coder: vec![Coder::Writes("+one line\n")],
             step_coders: Vec::new(),
             exits: vec![0],
@@ -341,6 +380,7 @@ impl MemberHost for FakeHost {
             }
             // Ended by the run's halt and by nothing else, as a host's is.
             Checking::Hangs => {
+                self.hanging.notify_one();
                 run.halt().await;
                 return CheckRun {
                     exit: None,
@@ -441,7 +481,8 @@ fn runner(host: FakeHost, roster: &Arc<Roster>) -> (ShepherdRunner, Arc<FakeHost
         Arc::clone(roster),
         Presence::Prompt,
         SeatRoutes::default(),
-    );
+    )
+    .with_script(script_mode());
     (runner, host)
 }
 
@@ -455,7 +496,7 @@ fn steps(n: usize, verify: Option<&str>) -> Vec<StepSpec> {
         .collect()
 }
 
-#[tokio::test]
+both!(three_steps_run_three_coder_and_three_reviewer_rounds);
 async fn three_steps_run_three_coder_and_three_reviewer_rounds() {
     let roster = roster();
     let mut host = FakeHost::new(&roster);
@@ -490,9 +531,9 @@ async fn three_steps_run_three_coder_and_three_reviewer_rounds() {
     assert!(bases.iter().any(|b| b.ends_with("@c0ffee2")));
 }
 
+both!(a_continuation_starts_from_the_commit_the_stopped_run_landed);
 /// A run that continues a stopped one is told where that one's members left
 /// off, and its first step starts there instead of at the checkout.
-#[tokio::test]
 async fn a_continuation_starts_from_the_commit_the_stopped_run_landed() {
     let roster = roster();
     let (runner, host) = runner(FakeHost::new(&roster), &roster);
@@ -514,7 +555,7 @@ async fn a_continuation_starts_from_the_commit_the_stopped_run_landed() {
     assert_eq!(runner.trials().0[0].node.payload.base, "5ca1ab1e");
 }
 
-#[tokio::test]
+both!(a_failed_acceptance_command_never_marks_the_step_done);
 async fn a_failed_acceptance_command_never_marks_the_step_done() {
     let roster = roster();
     let mut host = FakeHost::new(&roster);
@@ -569,12 +610,12 @@ fn copying_host(roster: &Arc<Roster>) -> FakeHost {
     host
 }
 
+both!(a_move_that_copies_is_sent_back_before_its_commands_run);
 /// #3370, live: coders asked to move code wrote it into a new file and left
 /// it where it was. The step's command passed, because a new file nothing
 /// declares is never built, and its reviewer approved. The harness reads the
 /// copy from the change, sends it back before any command runs, and tells
 /// the next coder where the code still stands.
-#[tokio::test]
 async fn a_move_that_copies_is_sent_back_before_its_commands_run() {
     let roster = roster();
     let (runner, host) = runner(copying_host(&roster), &roster);
@@ -607,9 +648,9 @@ async fn a_move_that_copies_is_sent_back_before_its_commands_run() {
     assert!(state.landed.is_empty());
 }
 
+both!(a_copy_in_a_step_that_moves_nothing_is_shown_to_its_reviewer);
 /// A step that does not say it moves code is judged as before; its reviewer
 /// is shown what the change copied.
-#[tokio::test]
 async fn a_copy_in_a_step_that_moves_nothing_is_shown_to_its_reviewer() {
     let roster = roster();
     let (runner, host) = runner(copying_host(&roster), &roster);
@@ -633,7 +674,7 @@ async fn a_copy_in_a_step_that_moves_nothing_is_shown_to_its_reviewer() {
     );
 }
 
-#[tokio::test]
+both!(continue_starts_another_coder_with_the_reviewers_reasons);
 async fn continue_starts_another_coder_with_the_reviewers_reasons() {
     let roster = roster();
     let mut host = FakeHost::new(&roster);
@@ -656,7 +697,7 @@ async fn continue_starts_another_coder_with_the_reviewers_reasons() {
     assert_eq!(state.opened, 1, "the retry reuses the step's worktree");
 }
 
-#[tokio::test]
+both!(blocked_goes_to_main_at_once);
 async fn blocked_goes_to_main_at_once() {
     let roster = roster();
     let mut host = FakeHost::new(&roster);
@@ -675,7 +716,7 @@ async fn blocked_goes_to_main_at_once() {
     assert_eq!(host.roles_seen(), ["coder", "reviewer"]);
 }
 
-#[tokio::test]
+both!(a_coder_that_changes_nothing_is_not_reviewed);
 async fn a_coder_that_changes_nothing_is_not_reviewed() {
     let roster = roster();
     let mut host = FakeHost::new(&roster);
@@ -696,8 +737,8 @@ async fn a_coder_that_changes_nothing_is_not_reviewed() {
     }
 }
 
+both!(inspection_returns_reviewed_findings_to_the_next_coder);
 /// Grounds the inspection-only CI step that exhausted its attempts on an empty diff.
-#[tokio::test]
 async fn inspection_returns_reviewed_findings_to_the_next_coder() {
     let roster = roster();
     let mut host = FakeHost::new(&roster);
@@ -734,7 +775,7 @@ async fn inspection_returns_reviewed_findings_to_the_next_coder() {
     );
 }
 
-#[tokio::test]
+both!(an_investigation_must_return_a_reviewed_report_and_leave_the_tree_unchanged);
 async fn an_investigation_must_return_a_reviewed_report_and_leave_the_tree_unchanged() {
     for (coder, report, reviewer) in [
         (Coder::Nothing, "", gave("complete", "")),
@@ -777,8 +818,8 @@ fn mixed_inspection_and_implementation_requires_the_usual_change() {
     assert!(inspection_step("Identify the cause of the compile error"));
 }
 
+both!(no_change_with_a_passing_check_finishes_without_landing_or_review);
 /// A check-shaped step is done when the unchanged tree passes its check.
-#[tokio::test]
 async fn no_change_with_a_passing_check_finishes_without_landing_or_review() {
     let roster = roster();
     let mut host = FakeHost::new(&roster);
@@ -805,8 +846,8 @@ async fn no_change_with_a_passing_check_finishes_without_landing_or_review() {
     assert_eq!(replay(&lines), [("step-1".into(), SubtaskStatus::Done)]);
 }
 
+both!(no_change_steps_preserve_the_base_for_following_code_steps);
 /// A passed step has no artifact of its own and preserves the preceding base.
-#[tokio::test]
 async fn no_change_steps_preserve_the_base_for_following_code_steps() {
     for script in [
         vec![Coder::Nothing, Coder::Writes("+code\n")],
@@ -861,9 +902,9 @@ async fn no_change_steps_preserve_the_base_for_following_code_steps() {
     }
 }
 
+both!(no_change_failed_check_is_carried_and_retried);
 /// The failed check, including its diagnostic, reaches the next coder. An
 /// unchanged tree is checked again: a check-only step may fail transiently.
-#[tokio::test]
 async fn no_change_failed_check_is_carried_and_retried() {
     for exits in [vec![1], vec![1, 0]] {
         let roster = roster();
@@ -887,8 +928,8 @@ async fn no_change_failed_check_is_carried_and_retried() {
     }
 }
 
+both!(no_change_after_formatting_passes_only_with_an_acceptance_command);
 /// Formatting can erase the whole edit; the same check-only rule applies.
-#[tokio::test]
 async fn no_change_after_formatting_passes_only_with_an_acceptance_command() {
     for verify in [Some("cargo check"), None] {
         let roster = roster();
@@ -910,9 +951,9 @@ async fn no_change_after_formatting_passes_only_with_an_acceptance_command() {
     }
 }
 
+both!(no_change_checks_preserve_mutation_refusal_and_stop_guards);
 /// Passing commands cannot certify a tree they mutate, and a refused or
 /// stopped check is never a successful check-only step.
-#[tokio::test]
 async fn no_change_checks_preserve_mutation_refusal_and_stop_guards() {
     for (does, refused, stop_at, reason) in [
         (
@@ -955,7 +996,7 @@ async fn no_change_checks_preserve_mutation_refusal_and_stop_guards() {
     }
 }
 
-#[tokio::test]
+both!(a_step_with_no_command_is_reviewed_and_recorded_unverified);
 async fn a_step_with_no_command_is_reviewed_and_recorded_unverified() {
     let roster = roster();
     let (runner, _host) = runner(FakeHost::new(&roster), &roster);
@@ -973,7 +1014,7 @@ async fn a_step_with_no_command_is_reviewed_and_recorded_unverified() {
         .contains("the step is unverified"));
 }
 
-#[tokio::test]
+both!(a_step_with_no_command_falls_back_to_the_hosts_check);
 async fn a_step_with_no_command_falls_back_to_the_hosts_check() {
     let roster = roster();
     let mut host = FakeHost::new(&roster);
@@ -987,7 +1028,7 @@ async fn a_step_with_no_command_falls_back_to_the_hosts_check() {
     assert_eq!(lines[0].node.payload.checks[0].command, "just check");
 }
 
-#[tokio::test]
+both!(a_reviewer_that_changes_the_workspace_blocks_the_step);
 async fn a_reviewer_that_changes_the_workspace_blocks_the_step() {
     let roster = roster();
     let mut host = FakeHost::new(&roster);
@@ -1005,10 +1046,10 @@ async fn a_reviewer_that_changes_the_workspace_blocks_the_step() {
     assert!(host.state.lock().unwrap().landed.is_empty());
 }
 
+both!(a_step_lands_the_tree_that_was_judged_and_it_was_formatted_first);
 /// What lands is what the commands and the reviewer were shown. The
 /// formatter runs before the change is read, and a landing is handed that
 /// change's tree, never the directory as it happens to be by then.
-#[tokio::test]
 async fn a_step_lands_the_tree_that_was_judged_and_it_was_formatted_first() {
     let roster = roster();
     let mut host = FakeHost::new(&roster);
@@ -1052,7 +1093,7 @@ async fn a_step_lands_the_tree_that_was_judged_and_it_was_formatted_first() {
     assert_eq!(trial.diff, RawContentId::from_content(diff.as_bytes()));
 }
 
-#[tokio::test]
+both!(an_unclear_or_unfinished_review_never_lands_its_step);
 async fn an_unclear_or_unfinished_review_never_lands_its_step() {
     for (review, error, why) in [
         (
@@ -1097,7 +1138,7 @@ async fn an_unclear_or_unfinished_review_never_lands_its_step() {
     }
 }
 
-#[tokio::test]
+both!(a_missing_verdict_is_asked_again_once_without_another_coder);
 async fn a_missing_verdict_is_asked_again_once_without_another_coder() {
     use crate::agentic::roster::RosterEvent;
 
@@ -1182,7 +1223,7 @@ async fn a_missing_verdict_is_asked_again_once_without_another_coder() {
 
 /// Regression (S8): when the fresh reviewer also makes no call, the first
 /// reviewer's finding still reaches the planner.
-#[tokio::test]
+both!(the_first_reviews_finding_survives_its_re_ask);
 async fn the_first_reviews_finding_survives_its_re_ask() {
     let roster = roster();
     let mut host = FakeHost::new(&roster);
@@ -1215,7 +1256,7 @@ async fn the_first_reviews_finding_survives_its_re_ask() {
 /// budget together. The verdict kept both, but `Trial::summary` clipped them
 /// again after its step, diff, checks and member rows, so the planner never
 /// saw the second.
-#[tokio::test]
+both!(every_reason_reaches_the_planners_summary_whole_or_fairly_cut);
 async fn every_reason_reaches_the_planners_summary_whole_or_fairly_cut() {
     let roster = roster();
     let mut host = FakeHost::new(&roster);
@@ -1293,7 +1334,7 @@ fn every_submitted_reason_reaches_the_planner_whole() {
 /// A review that called `submit_verdict` is never asked again, whatever the
 /// call said. Only one well-formed `complete` call approves: two calls, or a
 /// malformed one, do not.
-#[tokio::test]
+both!(a_verdict_call_is_never_asked_again);
 async fn a_verdict_call_is_never_asked_again() {
     use serde_json::json;
     let complete = json!({ "verdict": "complete", "reason": "done" });
@@ -1338,7 +1379,7 @@ async fn a_verdict_call_is_never_asked_again() {
     }
 }
 
-#[tokio::test]
+both!(a_coder_that_did_not_finish_is_replaced_and_its_change_is_not_judged);
 async fn a_coder_that_did_not_finish_is_replaced_and_its_change_is_not_judged() {
     let roster = roster();
     let mut host = FakeHost::new(&roster);
@@ -1364,11 +1405,11 @@ async fn a_coder_that_did_not_finish_is_replaced_and_its_change_is_not_judged() 
     assert!(replacement.contains("did not finish"), "{replacement}");
 }
 
+both!(a_coder_seat_that_could_not_start_stops_its_step_without_another_coder);
 /// A coder its backend refused made no attempt. The same launch would be
 /// refused the same way, so the step stops at once and says what the seat
 /// names. Live: a backend answered 404 for a seat's model, and three coders
 /// each spent an attempt on it.
-#[tokio::test]
 async fn a_coder_seat_that_could_not_start_stops_its_step_without_another_coder() {
     let roster = roster();
     let mut host = FakeHost::new(&roster);
@@ -1383,7 +1424,8 @@ async fn a_coder_seat_that_could_not_start_stops_its_step_without_another_coder(
         Arc::clone(&roster),
         Presence::Prompt,
         SeatRoutes::default(),
-    );
+    )
+    .with_script(script_mode());
     let mut plan = plan_from_steps(None, &steps(1, None));
 
     let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
@@ -1399,10 +1441,10 @@ async fn a_coder_seat_that_could_not_start_stops_its_step_without_another_coder(
     );
 }
 
+both!(a_change_that_was_sent_back_is_not_judged_again_until_it_changes);
 /// A change that was sent back stays sent back until it changes. A coder
 /// that leaves it as it was does not buy it a second opinion from a fresh
 /// reviewer who never saw the first one's objection.
-#[tokio::test]
 async fn a_change_that_was_sent_back_is_not_judged_again_until_it_changes() {
     let roster = roster();
     let mut host = FakeHost::new(&roster);
@@ -1434,11 +1476,11 @@ async fn a_change_that_was_sent_back_is_not_judged_again_until_it_changes() {
     }
 }
 
+both!(a_trial_holds_no_credential_shaped_text_and_no_unbounded_reply);
 /// A command's output, a reviewer's reply and the command line itself reach
 /// a durable record, the next coder and `main`. Credential-shaped text is
 /// replaced where it enters, by the pass every other store uses, and one
 /// reply cannot make a record as long as it likes.
-#[tokio::test]
 async fn a_trial_holds_no_credential_shaped_text_and_no_unbounded_reply() {
     let roster = roster();
     let mut host = FakeHost::new(&roster);
@@ -1484,10 +1526,10 @@ async fn a_trial_holds_no_credential_shaped_text_and_no_unbounded_reply() {
     assert!(!about_before.contains("hunter2"), "{about_before}");
 }
 
+both!(a_retry_may_restore_a_file_to_base_but_a_first_attempt_is_not_told);
 /// #3370: a coder handed a damaged attempt may put a file back to the step's
 /// base (the worktree's HEAD, since a coder never commits) with the command a
 /// member can run, and redo the step. A first attempt is told none of this.
-#[tokio::test]
 async fn a_retry_may_restore_a_file_to_base_but_a_first_attempt_is_not_told() {
     let roster = roster();
     let mut host = FakeHost::new(&roster);
@@ -1512,9 +1554,9 @@ async fn a_retry_may_restore_a_file_to_base_but_a_first_attempt_is_not_told() {
     assert!(seats[1].2.contains("fix them"), "{}", seats[1].2);
 }
 
+both!(the_next_coder_is_handed_the_end_of_a_failed_commands_output);
 /// A failing command's verdict is at the end of its output, and the next
 /// coder is handed that end whole, whatever the command line's length.
-#[tokio::test]
 async fn the_next_coder_is_handed_the_end_of_a_failed_commands_output() {
     let roster = roster();
     let mut host = FakeHost::new(&roster);
@@ -1536,9 +1578,9 @@ async fn the_next_coder_is_handed_the_end_of_a_failed_commands_output() {
     );
 }
 
+both!(the_next_coder_is_handed_the_first_error_and_final_verdict);
 /// #3370: cargo's closing verdict names the count, while its first diagnostic
 /// names the cause. A retry needs both within the existing output budget.
-#[tokio::test]
 async fn the_next_coder_is_handed_the_first_error_and_final_verdict() {
     let first_error = "error[E0425]: cannot find function `missing` in this scope\n\
                        --> newt-core/src/agentic/shepherd.rs:42:5\n\
@@ -1596,9 +1638,9 @@ fn check_output_within_the_cap_is_unchanged() {
     }
 }
 
+both!(the_next_coder_is_handed_the_first_error_after_a_cold_build);
 /// #3370: a cold build's status lines must not crowd the first diagnostic
 /// out of the retry brief. Both generic error forms may have leading space.
-#[tokio::test]
 async fn the_next_coder_is_handed_the_first_error_after_a_cold_build() {
     let preamble: String = (0..300)
         .map(|n| format!("   Compiling crate-{n} v0.1.0\n"))
@@ -1661,10 +1703,10 @@ fn check_output_excerpt_counts_unicode_and_redacts_before_cutting() {
     assert!(!excerpt.contains("hunter2"), "{excerpt}");
 }
 
+both!(an_edit_the_formatter_undoes_does_not_get_a_sent_back_change_judged_again);
 /// The tree that was sent back is the formatted one. A coder whose only
 /// edit is layout the formatter undoes has left exactly that tree, and it is
 /// not shown to a second reviewer.
-#[tokio::test]
 async fn an_edit_the_formatter_undoes_does_not_get_a_sent_back_change_judged_again() {
     let roster = roster();
     let mut host = FakeHost::new(&roster);
@@ -1691,9 +1733,9 @@ async fn an_edit_the_formatter_undoes_does_not_get_a_sent_back_change_judged_aga
     assert!(host.state.lock().unwrap().landed.is_empty());
 }
 
+both!(a_change_sent_back_two_attempts_ago_is_still_sent_back);
 /// Every tree a round sent back stays sent back, not only the latest: a
 /// coder that undoes the attempt before it has remade the first one.
-#[tokio::test]
 async fn a_change_sent_back_two_attempts_ago_is_still_sent_back() {
     let roster = roster();
     let mut host = FakeHost::new(&roster);
@@ -1723,9 +1765,9 @@ async fn a_change_sent_back_two_attempts_ago_is_still_sent_back() {
     assert!(host.state.lock().unwrap().landed.is_empty());
 }
 
+both!(an_objection_stands_until_a_change_is_judged_again);
 /// An attempt that judged nothing does not erase what the attempt before it
 /// was sent back for: the next coder is told both.
-#[tokio::test]
 async fn an_objection_stands_until_a_change_is_judged_again() {
     let roster = roster();
     let mut host = FakeHost::new(&roster);
@@ -1749,9 +1791,9 @@ async fn an_objection_stands_until_a_change_is_judged_again() {
     assert!(third.contains("The helper was copied."), "{third}");
 }
 
+both!(a_stop_between_the_commands_and_the_reviewer_starts_no_reviewer);
 /// No member starts while the run is halted, whenever the halt arrives. Here
 /// it arrives after the round's own recheck and before the reviewer starts.
-#[tokio::test]
 async fn a_stop_between_the_commands_and_the_reviewer_starts_no_reviewer() {
     let roster = roster();
     let mut host = FakeHost::new(&roster);
@@ -1778,9 +1820,9 @@ async fn a_stop_between_the_commands_and_the_reviewer_starts_no_reviewer() {
     assert_eq!(reviewer.state, MemberState::Stopped);
 }
 
+both!(a_credential_a_cut_would_split_is_gone_before_the_cut);
 /// A long command is cut where a verdict quotes it. It is redacted before
 /// the cut, so a credential the cut would split leaves nothing behind.
-#[tokio::test]
 async fn a_credential_a_cut_would_split_is_gone_before_the_cut() {
     let roster = roster();
     let mut host = FakeHost::new(&roster);
@@ -1798,7 +1840,7 @@ async fn a_credential_a_cut_would_split_is_gone_before_the_cut() {
     assert!(!written.contains("hunt"), "{written}");
 }
 
-#[tokio::test]
+both!(a_command_that_changes_the_workspace_is_named_as_the_cause);
 async fn a_command_that_changes_the_workspace_is_named_as_the_cause() {
     let roster = roster();
     let mut host = FakeHost::new(&roster);
@@ -1816,7 +1858,7 @@ async fn a_command_that_changes_the_workspace_is_named_as_the_cause() {
     assert!(host.state.lock().unwrap().landed.is_empty());
 }
 
-#[tokio::test]
+both!(stopping_the_run_during_a_command_starts_no_reviewer_and_lands_nothing);
 async fn stopping_the_run_during_a_command_starts_no_reviewer_and_lands_nothing() {
     let roster = roster();
     let mut host = FakeHost::new(&roster);
@@ -1833,7 +1875,43 @@ async fn stopping_the_run_during_a_command_starts_no_reviewer_and_lands_nothing(
 
 /// A command that never exits does not hold the run: the operator's stop
 /// ends the wait, and dropping the host's future is what ends the command.
+/// Parity by record (#3409): the same plan, run by `round` and by the
+/// workflow script against the same fake host, journals the same trials,
+/// briefs and diffs included by content id, and ends the same way.
+#[cfg(all(unix, feature = "confine"))]
 #[tokio::test]
+async fn both_runners_journal_the_same_trials() {
+    let scenarios: [fn(&mut FakeHost); 5] = [
+        |_| {},
+        |host| host.reviewer = vec!["Copied, not moved.\nVERDICT: continue", "VERDICT: complete"],
+        |host| host.exits = vec![101, 0],
+        |host| host.coder = vec![Coder::Nothing],
+        |host| host.exits = vec![101],
+    ];
+    for (at, scenario) in scenarios.into_iter().enumerate() {
+        let mut ends = Vec::new();
+        for script in [false, true] {
+            let roster = roster();
+            let mut host = FakeHost::new(&roster);
+            scenario(&mut host);
+            let (runner, _host) = runner(host, &roster);
+            let runner = runner.with_script(script);
+            let mut plan = plan_from_steps(None, &steps(1, Some("cargo check")));
+            let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+            let trials: Vec<Trial> = runner
+                .trials()
+                .0
+                .into_iter()
+                .map(|line| line.node.payload)
+                .collect();
+            ends.push((run.complete, run.failed, trials, roster.rows().len()));
+        }
+        assert!(!ends[0].2.is_empty());
+        assert_eq!(ends[0], ends[1], "scenario {at}");
+    }
+}
+
+both!(a_command_that_never_exits_ends_when_the_run_is_stopped);
 async fn a_command_that_never_exits_ends_when_the_run_is_stopped() {
     let roster = roster();
     let mut host = FakeHost::new(&roster);
@@ -1841,18 +1919,18 @@ async fn a_command_that_never_exits_ends_when_the_run_is_stopped() {
     let (runner, host) = runner(host, &roster);
     let mut plan = plan_from_steps(None, &steps(1, Some("cargo test")));
 
-    // `join!` polls the run first, so the stop arrives with the command
-    // already waiting.
+    // The stop arrives once the command is waiting.
     let session = Caveats::top();
     let (run, _) = tokio::join!(run_plan(&mut plan, &session, &runner), async {
-        roster.stop_all()
+        host.hanging.notified().await;
+        roster.stop_all();
     });
 
     assert!(run.failed.unwrap().contains("the operator stopped the run"));
     assert_eq!(host.roles_seen(), ["coder"]);
 }
 
-#[tokio::test]
+both!(stopping_one_member_blocks_its_step_and_stop_all_halts_the_run);
 async fn stopping_one_member_blocks_its_step_and_stop_all_halts_the_run() {
     let roster = roster();
     let mut host = FakeHost::new(&roster);
@@ -1882,7 +1960,7 @@ async fn stopping_one_member_blocks_its_step_and_stop_all_halts_the_run() {
     );
 }
 
-#[tokio::test]
+both!(replaying_the_trials_reproduces_the_plans_final_state);
 async fn replaying_the_trials_reproduces_the_plans_final_state() {
     let roster = roster();
     let mut host = FakeHost::new(&roster);
@@ -1909,7 +1987,7 @@ async fn replaying_the_trials_reproduces_the_plans_final_state() {
     assert_eq!(lines.len(), 6, "two trials per step");
 }
 
-#[tokio::test]
+both!(replay_reports_a_step_that_never_landed_as_failed);
 async fn replay_reports_a_step_that_never_landed_as_failed() {
     let roster = roster();
     let mut host = FakeHost::new(&roster);
@@ -1925,7 +2003,7 @@ async fn replay_reports_a_step_that_never_landed_as_failed() {
     );
 }
 
-#[tokio::test]
+both!(a_read_only_session_and_an_unpermitted_command_are_refused);
 async fn a_read_only_session_and_an_unpermitted_command_are_refused() {
     let roster = roster();
     let (runner, host) = runner(FakeHost::new(&roster), &roster);
@@ -1947,11 +2025,11 @@ async fn a_read_only_session_and_an_unpermitted_command_are_refused() {
     assert!(host.roles_seen().is_empty(), "nothing ran");
 }
 
+both!(each_member_runs_on_its_seats_route);
 /// #3370: a member is told its route on its seat, settled from the
 /// session's config before the run is made. A seat that names no backend
 /// runs on the session's route, whole; one that names its own runs on that
 /// backend, never on the session's model.
-#[tokio::test]
 async fn each_member_runs_on_its_seats_route() {
     use crate::config::BackendOverride;
     let roster = roster();
@@ -1992,7 +2070,8 @@ async fn each_member_runs_on_its_seats_route() {
         Arc::clone(&roster),
         Presence::Prompt,
         routes,
-    );
+    )
+    .with_script(script_mode());
     let mut plan = plan_from_steps(None, &steps(1, Some("cargo check")));
     run_plan(&mut plan, &Caveats::top(), &runner).await;
 
@@ -2010,7 +2089,7 @@ async fn each_member_runs_on_its_seats_route() {
     );
 }
 
-#[tokio::test]
+both!(a_run_without_a_human_gesture_starts_no_member);
 async fn a_run_without_a_human_gesture_starts_no_member() {
     let roster = roster();
     let host = Arc::new(FakeHost::new(&roster));
@@ -2020,7 +2099,8 @@ async fn a_run_without_a_human_gesture_starts_no_member() {
         Arc::clone(&roster),
         Presence::None,
         SeatRoutes::default(),
-    );
+    )
+    .with_script(script_mode());
     let args = serde_json::json!({ "task": "do it" });
     let denied = runner.dispatch("crew", &args, &Caveats::top()).await;
     assert!(denied.unwrap_err().contains("needs a human gesture"));
@@ -2557,7 +2637,7 @@ fn without_publication_the_member_plan_and_finished_text_are_unchanged() {
     ));
 }
 
-#[tokio::test]
+both!(a_run_updates_the_ledger_and_hands_main_one_bounded_turn);
 async fn a_run_updates_the_ledger_and_hands_main_one_bounded_turn() {
     let before = ledger(&[
         ("Read the module", StepStatus::Done, None),
@@ -2599,7 +2679,7 @@ async fn a_run_updates_the_ledger_and_hands_main_one_bounded_turn() {
     );
 }
 
-#[tokio::test]
+both!(a_stopped_run_leaves_the_rest_open_and_tells_main_why);
 async fn a_stopped_run_leaves_the_rest_open_and_tells_main_why() {
     let before = ledger(&[
         ("Extract a.rs", StepStatus::Active, Some("cargo check")),
@@ -2640,9 +2720,9 @@ async fn a_stopped_run_leaves_the_rest_open_and_tells_main_why() {
     assert!(text.contains("not started: step-2"));
 }
 
+both!(turning_it_off_stops_at_the_next_step_boundary);
 /// Turning shepherd mode off takes effect at the next step boundary: the
 /// step in flight finishes and lands, and no later step starts.
-#[tokio::test]
 async fn turning_it_off_stops_at_the_next_step_boundary() {
     let roster = roster();
     let (runner, host) = runner(FakeHost::new(&roster), &roster);
@@ -2673,9 +2753,9 @@ async fn turning_it_off_stops_at_the_next_step_boundary() {
     );
 }
 
+both!(a_members_log_holds_its_brief_its_tool_calls_and_its_closing_message);
 /// What the operator reads when they open a member: what it was asked, each
 /// tool call, and what it said. All of it written by the harness.
-#[tokio::test]
 async fn a_members_log_holds_its_brief_its_tool_calls_and_its_closing_message() {
     let roster = roster();
     let mut host = FakeHost::new(&roster);
@@ -2698,10 +2778,10 @@ async fn a_members_log_holds_its_brief_its_tool_calls_and_its_closing_message() 
     assert_eq!(log.last().unwrap(), "I created the module.");
 }
 
+both!(an_approved_check_runs_where_the_sessions_exec_scope_would_withhold_it);
 /// A session whose exec scope does not name a step's command does not run it:
 /// the executor withholds it and the step is recorded unverified. The same
 /// command, approved by the operator by name, runs through the host's check.
-#[tokio::test]
 async fn an_approved_check_runs_where_the_sessions_exec_scope_would_withhold_it() {
     let no_exec = Caveats {
         exec: Scope::none(),
@@ -2750,7 +2830,7 @@ async fn an_approved_check_runs_where_the_sessions_exec_scope_would_withhold_it(
     }
 }
 
-#[tokio::test]
+both!(member_build_does_not_reuse_approval_for_a_changed_check);
 async fn member_build_does_not_reuse_approval_for_a_changed_check() {
     let roster = roster();
     let (runner, host) = runner(FakeHost::new(&roster), &roster);
@@ -2762,9 +2842,9 @@ async fn member_build_does_not_reuse_approval_for_a_changed_check() {
     assert!(state.build_grants.iter().all(Option::is_none));
 }
 
+both!(a_reviewers_row_ends_with_its_verdict);
 /// A member's row, and the line a plain surface gets when it ends, say how it
 /// ended: a reviewer with its verdict, a coder with why its turn stopped.
-#[tokio::test]
 async fn a_reviewers_row_ends_with_its_verdict() {
     let roster = roster();
     let mut host = FakeHost::new(&roster);
@@ -2996,12 +3076,12 @@ fn a_seat_on_an_unconfigured_backend_is_refused_with_the_configured_names() {
     );
 }
 
+both!(each_step_outcome_is_announced_and_the_step_rows_follow);
 /// The scrollback alone reports a run. Each attempt that is not accepted,
 /// each landing and each stop is one committed line naming the step by its
 /// place in the plan, and the step rows the `main` row and the status report
 /// are drawn from follow. Before this an operator saw only members starting
 /// and ending and had to infer what came of them.
-#[tokio::test]
 async fn each_step_outcome_is_announced_and_the_step_rows_follow() {
     use crate::agentic::roster::{RosterEvent, StepState};
     let roster = roster();
@@ -3075,6 +3155,7 @@ async fn each_step_outcome_is_announced_and_the_step_rows_follow() {
     );
 }
 
+both!(a_check_that_could_not_run_stops_the_step_instead_of_blaming_the_coder);
 /// An acceptance command that gives no exit code (refused before it ran, its
 /// runner failed, or it was killed) has not judged the change. The step stops
 /// after that ONE coder run, says why, and no reviewer is asked. The control
@@ -3083,7 +3164,6 @@ async fn each_step_outcome_is_announced_and_the_step_rows_follow() {
 ///
 /// Found by review and seen live in another form: a lane that could not run
 /// told a correct coder it had failed, three times.
-#[tokio::test]
 async fn a_check_that_could_not_run_stops_the_step_instead_of_blaming_the_coder() {
     let roster = roster();
     let mut host = FakeHost::new(&roster);
@@ -3119,12 +3199,12 @@ async fn a_check_that_could_not_run_stops_the_step_instead_of_blaming_the_coder(
     assert_eq!(host.roles_seen(), ["coder", "coder", "reviewer"]);
 }
 
+both!(a_coders_brief_carries_what_the_harness_knows_about_the_plan);
 /// A coder sees one step's text and nothing else of the plan, and planners
 /// write steps as titles. So the harness adds what it already holds: the
 /// step's place, the plan's source file, and the other steps (marked as not
 /// its work). The control is a run that named no steps: its brief is the
 /// step alone, exactly as before.
-#[tokio::test]
 async fn a_coders_brief_carries_what_the_harness_knows_about_the_plan() {
     let roster = roster();
     let (runner, host) = runner(FakeHost::new(&roster), &roster);

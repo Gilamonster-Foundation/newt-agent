@@ -1,0 +1,602 @@
+//! The shepherd's step workflow as a script (#3409): the host starts the
+//! bundled `implement.py` as a confined child and answers its requests, one
+//! JSON object per line. The script keeps the attempt loop; the host keeps
+//! briefs, authority, gates, the trial record and what the planner is told.
+
+/// Selects the runner: `script` runs the workflow script; unset, empty or
+/// `rust` runs [`ShepherdRunner::round`](super::ShepherdRunner).
+pub const RUNNER_ENV: &str = "NEWT_SHEPHERD_RUNNER";
+
+/// The workflow script the host runs.
+pub(super) const IMPLEMENT: &str = include_str!("implement.py");
+
+/// Whether a [`RUNNER_ENV`] value names the script runner. Any value but
+/// these is refused rather than read as off.
+pub(super) fn runner_named(value: &str) -> Result<bool, String> {
+    match value {
+        "" | "rust" => Ok(false),
+        "script" => Ok(true),
+        other => Err(format!(
+            "{RUNNER_ENV}={other:?} is not a shepherd runner: use `script`, or unset it"
+        )),
+    }
+}
+
+use serde_json::{json, Value};
+
+use super::{
+    copied, end_label, findings_of, mechanical, member_run, Caveats, Change, Check, Landed,
+    MemberEnd, MemberRun, PostGate, Setup, ShepherdRunner, Step, Verdict, VerdictKind, ASK_VERDICT,
+    RETURN_CAP,
+};
+
+/// Everything the host holds for the step the script works on. The script
+/// names its workspace and its attempt; every change, check result, member
+/// end and brief it is answered from is the host's own.
+struct Round<'s> {
+    step: &'s Step<'s>,
+    session: &'s Caveats,
+    investigation: bool,
+    opened: Option<(String, Setup)>,
+    attempt: u32,
+    brief: String,
+    moved_to: Option<String>,
+    members: Vec<MemberRun>,
+    checks: Vec<Check>,
+    excerpts: Vec<(usize, String)>,
+    change: Change,
+    copies: Vec<copied::Copied>,
+    findings: Option<String>,
+    review_brief: Option<String>,
+    /// 1 once the gates before the commands passed, 2 once those after did.
+    gated: u8,
+    /// The reviewer approved the change the host last returned.
+    approved: bool,
+    landed: Option<Landed>,
+}
+
+/// What the host does with one request: answer it, or end the step.
+enum Served {
+    Reply(Value),
+    Ended(Result<String, String>),
+}
+
+impl ShepherdRunner {
+    /// One step, run by the workflow script.
+    pub(super) async fn scripted(
+        &self,
+        step: &Step<'_>,
+        session: &Caveats,
+    ) -> Result<String, String> {
+        if let Some(refused) = self.refused(step) {
+            return Err(refused);
+        }
+        let mut round = Round {
+            step,
+            session,
+            investigation: self.investigation(step),
+            opened: None,
+            attempt: 0,
+            brief: String::new(),
+            moved_to: None,
+            members: Vec::new(),
+            checks: Vec::new(),
+            excerpts: Vec::new(),
+            change: Change::default(),
+            copies: Vec::new(),
+            findings: None,
+            review_brief: None,
+            gated: 0,
+            approved: false,
+            landed: None,
+        };
+        let mut child = match Child::spawn(IMPLEMENT) {
+            Ok(child) => child,
+            Err(why) => return Err(self.script_failed(&round, &why)),
+        };
+        let start = json!({
+            "base": step.base,
+            "attempts": self.attempts,
+            "investigation": round.investigation,
+        });
+        if let Err(why) = child.send(&start).await {
+            return Err(self.script_failed(&round, &why));
+        }
+        loop {
+            let Some(line) = child.line().await else {
+                let stderr = child.stderr().await;
+                let why = format!(
+                    "the workflow script ended before the step did{}",
+                    if stderr.trim().is_empty() {
+                        String::new()
+                    } else {
+                        format!(":\n{}", stderr.trim())
+                    }
+                );
+                return Err(self.script_failed(&round, &why));
+            };
+            let served = match serde_json::from_str::<Value>(&line) {
+                Ok(request) => self.serve(&mut round, &request).await,
+                Err(error) => Served::Ended(Err(self.script_failed(
+                    &round,
+                    &format!("the workflow script sent a line that is not JSON: {error}"),
+                ))),
+            };
+            match served {
+                Served::Reply(reply) => {
+                    if let Err(why) = child.send(&reply).await {
+                        return Err(self.script_failed(&round, &why));
+                    }
+                }
+                Served::Ended(ended) => return ended,
+            }
+        }
+    }
+
+    /// A script that broke off or broke the protocol stops its step, and its
+    /// workspace is kept.
+    fn script_failed(&self, round: &Round<'_>, why: &str) -> String {
+        if let Some((workspace, _)) = &round.opened {
+            self.host.close(workspace, true);
+        }
+        let why = super::clip(why, super::REASONS_CAP);
+        self.stop_step(round.step.id, &why);
+        format!(
+            "step: {}\n{why}",
+            super::clip(&super::subject_of(round.step.task), 160)
+        )
+    }
+
+    fn fail(&self, round: &Round<'_>, why: String) -> Served {
+        Served::Ended(Err(self.script_failed(round, &why)))
+    }
+
+    async fn serve(&self, round: &mut Round<'_>, request: &Value) -> Served {
+        let text = |key: &str| request.get(key).and_then(Value::as_str);
+        let op = text("op").unwrap_or_default();
+        if op == "open" {
+            if round.opened.is_some() || text("base") != Some(round.step.base) {
+                return self.fail(
+                    round,
+                    "the workflow script opened a second or a different base".into(),
+                );
+            }
+            let workspace = match self.host.open(round.step.base) {
+                Ok(workspace) => workspace,
+                Err(error) => return Served::Ended(Err(error)),
+            };
+            let setup = self.setup(round.step, round.session, &workspace, round.investigation);
+            let reply = json!({"ws": workspace, "commands": setup.commands});
+            round.opened = Some((workspace, setup));
+            return Served::Reply(reply);
+        }
+        let Some((workspace, _)) = round
+            .opened
+            .as_ref()
+            .filter(|(ws, _)| text("ws") == Some(ws))
+        else {
+            return self.fail(
+                round,
+                format!("the workflow script asked `{op}` of a workspace it has not opened"),
+            );
+        };
+        let workspace = workspace.clone();
+        let step = round.step;
+        match (op, text("role")) {
+            ("move", None) | ("run", Some("coder")) => {
+                let attempt = request.get("attempt").and_then(Value::as_u64).unwrap_or(0);
+                if let Err(ended) = self.begin(round, &workspace, attempt, text("carry")) {
+                    return ended;
+                }
+                if !round.members.is_empty() {
+                    return self.fail(
+                        round,
+                        "the workflow script started a second member in one attempt".into(),
+                    );
+                }
+                if op == "move" {
+                    return self.mover(round, &workspace);
+                }
+                let (_, setup) = round.opened.as_ref().expect("opened above");
+                let subject = super::subject_of(step.task);
+                let (coder, stopped) = self
+                    .run_coder(step, setup, &round.brief, &workspace, &subject)
+                    .await;
+                round.members.push(member_run("coder", &coder, stopped));
+                round.findings = round.investigation.then(|| findings_of(&coder));
+                let profile = self.coder_for(step.id);
+                let seat = crate::config::SeatModel::new(
+                    profile.backend.as_deref(),
+                    profile.model.as_deref(),
+                );
+                Served::Reply(json!({
+                    "error": coder.error,
+                    "never_started": coder.never_started(),
+                    "seat": seat.to_string(),
+                    "end": end_label(coder.end),
+                    "findings": round.findings,
+                    "stopped": stopped,
+                }))
+            }
+            ("run", Some("reviewer")) => {
+                if round.gated != 2 {
+                    return self.fail(
+                        round,
+                        "the workflow script asked for a reviewer before the gates passed".into(),
+                    );
+                }
+                let brief = round.review_brief.get_or_insert_with(|| {
+                    Self::review_brief(
+                        step,
+                        round.findings.as_deref(),
+                        &round.checks,
+                        &round.excerpts,
+                        &round.change,
+                        &round.copies,
+                        &round.members,
+                    )
+                });
+                if request.get("again") == Some(&Value::Bool(true)) && !brief.ends_with(ASK_VERDICT)
+                {
+                    brief.push_str(ASK_VERDICT);
+                }
+                let brief = brief.clone();
+                let (reviewer, problem) = self
+                    .review(
+                        step,
+                        &workspace,
+                        round.session,
+                        &brief,
+                        &round.change,
+                        &mut round.members,
+                    )
+                    .await;
+                let said = super::parse_verdict_line(&reviewer.reply).is_some();
+                let required = self.roles.reviewer.runs_gate(PostGate::Verdict);
+                let verdict = reviewer.verdict();
+                round.approved = problem.is_none()
+                    && (verdict.kind == VerdictKind::Complete
+                        || (!required && !said && reviewer.error.is_none()));
+                Served::Reply(json!({
+                    "problem": problem,
+                    "error": reviewer.error,
+                    "end": end_label(reviewer.end),
+                    "verdict": verdict,
+                    "said_verdict": said,
+                    "verdict_required": required,
+                }))
+            }
+            ("change", None) => {
+                if request.get("format") == Some(&Value::Bool(true)) {
+                    self.format(step, &workspace).await;
+                }
+                (round.gated, round.approved) = (0, false);
+                Served::Reply(match self.host.change(&workspace) {
+                    Ok(change) => {
+                        let reply = json!({"tree": change.tree, "diff": change.diff, "paths": change.paths});
+                        round.change = change;
+                        reply
+                    }
+                    Err(error) => json!({"error": error}),
+                })
+            }
+            ("gates", None) if request.get("after") != Some(&Value::Bool(true)) => {
+                let (_, setup) = round.opened.as_ref().expect("opened above");
+                let (problem, copies) =
+                    self.gates_before(step, &workspace, &round.change, setup.commands.is_empty());
+                round.copies = copies;
+                round.gated = u8::from(problem.is_none());
+                Served::Reply(json!({"problem": problem}))
+            }
+            ("gates", None) => {
+                let (_, setup) = round.opened.as_ref().expect("opened above");
+                if round.gated != 1 || round.checks.len() != setup.commands.len() {
+                    return self.fail(
+                        round,
+                        "the workflow script asked for the gates before every check ran".into(),
+                    );
+                }
+                let unchanged = || {
+                    self.host
+                        .change(&workspace)
+                        .is_ok_and(|now| now == round.change)
+                };
+                let nothing = !round.investigation && round.change.diff.trim().is_empty();
+                let problem =
+                    self.gates_after(step, &round.checks, &round.excerpts, unchanged, nothing);
+                round.gated = if problem.is_none() { 2 } else { 0 };
+                Served::Reply(json!({"problem": problem}))
+            }
+            ("check", None) => {
+                let (_, setup) = round.opened.as_ref().expect("opened above");
+                let next = setup.commands.get(round.checks.len());
+                if round.gated != 1 || text("command") != next.map(String::as_str) {
+                    return self.fail(
+                        round,
+                        "the workflow script asked for a command that is not the step's next check"
+                            .into(),
+                    );
+                }
+                let command = next.cloned().unwrap_or_default();
+                let run = self
+                    .run_check(&workspace, &command, &mut round.checks, &mut round.excerpts)
+                    .await;
+                Served::Reply(
+                    json!({"exit": run.exit, "output": super::check_excerpt(&run.output)}),
+                )
+            }
+            ("land", None) => {
+                if !round.approved || text("tree") != Some(round.change.tree.as_str()) {
+                    return self.fail(
+                        round,
+                        "the workflow script asked to land a tree the reviewer did not approve"
+                            .into(),
+                    );
+                }
+                let trial = self.trial(
+                    step,
+                    round.attempt,
+                    &round.brief,
+                    &round.change,
+                    round.checks.clone(),
+                    round.members.clone(),
+                    None,
+                    Verdict::new(VerdictKind::Complete, ""),
+                );
+                Served::Reply(
+                    match self.land(step, &workspace, round.moved_to.as_deref(), &trial) {
+                        Ok(landed) => {
+                            let reply = json!({"branch": landed.branch, "commit": landed.commit});
+                            round.landed = Some(landed);
+                            reply
+                        }
+                        Err(error) => json!({"error": error}),
+                    },
+                )
+            }
+            ("close", None) => {
+                let verdict = request
+                    .get("verdict")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value::<Verdict>(v).ok());
+                let (Some(verdict), true) = (verdict, round.attempt > 0) else {
+                    return self.fail(
+                        round,
+                        "the workflow script closed its step without a verdict".into(),
+                    );
+                };
+                if verdict.kind == VerdictKind::Complete
+                    && (round.gated != 2
+                        || (!round.change.diff.trim().is_empty() && round.landed.is_none()))
+                {
+                    return self.fail(round, "the workflow script closed its step as complete before the gates passed or the change landed".into());
+                }
+                let verdict = Verdict::new(verdict.kind, verdict.reasons);
+                Served::Ended(match self.journal_attempt(round, &workspace, verdict) {
+                    Err(error) => Err(error),
+                    Ok((Some(ended), _)) => ended,
+                    Ok((None, last)) => Err(self.out_of_attempts(step, &workspace, &last)),
+                })
+            }
+            _ => self.fail(
+                round,
+                format!("the workflow script asked for `{op}`, which the host does not offer"),
+            ),
+        }
+    }
+
+    /// The start of attempt `attempt`: the one before it is journaled as sent
+    /// back for `carry`, and the next coder's brief is composed.
+    fn begin(
+        &self,
+        round: &mut Round<'_>,
+        workspace: &str,
+        attempt: u64,
+        carry: Option<&str>,
+    ) -> Result<(), Served> {
+        if attempt == u64::from(round.attempt) {
+            return Ok(());
+        }
+        if attempt != u64::from(round.attempt) + 1 || attempt > u64::from(self.attempts) {
+            return Err(Served::Ended(Err(self.script_failed(
+                round,
+                &format!(
+                    "the workflow script started attempt {attempt}, which is not the next one"
+                ),
+            ))));
+        }
+        let carry = (round.attempt > 0)
+            .then(|| Verdict::new(VerdictKind::Continue, carry.unwrap_or_default()));
+        if let Some(verdict) = carry.clone() {
+            match self.journal_attempt(round, workspace, verdict) {
+                Ok((None, _)) => {}
+                Ok((Some(ended), _)) => return Err(Served::Ended(ended)),
+                Err(error) => return Err(Served::Ended(Err(error))),
+            }
+        }
+        let attempt = round.attempt + 1;
+        if let Some(halted) = self.attempt_start(round.step, workspace, attempt) {
+            return Err(Served::Ended(Err(halted)));
+        }
+        let (_, setup) = round.opened.as_ref().expect("a workspace is open");
+        round.brief = self.coder_brief_for(
+            round.step,
+            setup,
+            carry.as_ref().map(|verdict| verdict.reasons.as_str()),
+            round.moved_to.is_some(),
+        );
+        round.attempt = attempt;
+        round.members.clear();
+        round.checks.clear();
+        round.excerpts.clear();
+        round.change = Change::default();
+        round.copies.clear();
+        round.findings = None;
+        round.review_brief = None;
+        (round.gated, round.approved, round.landed) = (0, false, None);
+        Ok(())
+    }
+
+    /// The step's move, made by the harness in place of the first coder.
+    fn mover(&self, round: &mut Round<'_>, workspace: &str) -> Served {
+        let step = round.step;
+        let Some(mv) =
+            mechanical::directive(step.task).filter(|_| round.attempt == 1 && !round.investigation)
+        else {
+            return Served::Reply(json!({"moved": false}));
+        };
+        match self.host.move_items(workspace, &mv) {
+            Ok(Some(made)) => {
+                self.announce_move(step, &mv, &made);
+                round.moved_to = Some(made);
+                round
+                    .members
+                    .push(member_run("harness", &MemberEnd::default(), false));
+                Served::Reply(json!({"moved": true}))
+            }
+            Ok(None) => Served::Reply(json!({"moved": false})),
+            Err(error) => Served::Ended(Err(self.move_failed(step, workspace, &error))),
+        }
+    }
+
+    /// Journal the attempt in hand with `verdict`, from what the host itself
+    /// returned during it. `Some` when that ends the step, with the summary.
+    fn journal_attempt(
+        &self,
+        round: &Round<'_>,
+        workspace: &str,
+        verdict: Verdict,
+    ) -> Result<(Option<Result<String, String>>, String), String> {
+        let mut trial = self.trial(
+            round.step,
+            round.attempt,
+            &round.brief,
+            &round.change,
+            round.checks.clone(),
+            round.members.clone(),
+            round.findings.clone(),
+            verdict,
+        );
+        trial.landed.clone_from(&round.landed);
+        let last = trial.summary(
+            &super::subject_of(round.step.task),
+            self.attempts,
+            RETURN_CAP,
+        );
+        Ok((self.journal(round.step, workspace, trial, &last)?, last))
+    }
+}
+
+/// Without a kernel fence on a Unix host there is no script runner: the
+/// switch refuses rather than run the script unconfined.
+#[cfg(not(all(unix, feature = "confine")))]
+pub(super) enum Child {}
+
+#[cfg(not(all(unix, feature = "confine")))]
+impl Child {
+    pub(super) fn spawn(_source: &str) -> Result<Self, String> {
+        Err(format!(
+            "{RUNNER_ENV}=script needs a Unix host with confinement, and this build has none"
+        ))
+    }
+    pub(super) async fn send(&mut self, _line: &Value) -> Result<(), String> {
+        match *self {}
+    }
+    pub(super) async fn line(&mut self) -> Option<String> {
+        match *self {}
+    }
+    pub(super) async fn stderr(self) -> String {
+        match self {}
+    }
+}
+
+/// A running workflow script: its stdin, its stdout as lines, and the tail
+/// of its stderr. Dropping it kills the child.
+#[cfg(all(unix, feature = "confine"))]
+pub(super) struct Child {
+    _child: agent_bridle::ConfinedTokioChild,
+    stdin: tokio::net::unix::pipe::Sender,
+    stdout: tokio::io::Lines<tokio::io::BufReader<tokio::net::unix::pipe::Receiver>>,
+    stderr: tokio::task::JoinHandle<String>,
+}
+
+#[cfg(all(unix, feature = "confine"))]
+impl Child {
+    /// Start `python3 -I -B -c <source>` with no write, no network and no
+    /// exec but itself, reading only its own installation.
+    pub(super) fn spawn(source: &str) -> Result<Self, String> {
+        use newt_policy::caveats::{Caveats, Scope};
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt};
+        if !crate::confined_exec::kernel_fs_fence_available() {
+            return Err(format!(
+                "{RUNNER_ENV}=script needs a kernel fence for the script, and this host has none"
+            ));
+        }
+        let python = crate::toolchains::launch::resolve_on_path(
+            std::env::var_os("PATH").as_deref(),
+            "python3",
+        )
+        .ok_or_else(|| format!("{RUNNER_ENV}=script needs python3 on PATH, and none was found"))?;
+        // `<prefix>/bin/python3.x`: its standard library is under `<prefix>`.
+        let prefix = python
+            .parent()
+            .and_then(std::path::Path::parent)
+            .unwrap_or(&python);
+        let caveats = Caveats {
+            fs_read: Scope::only([prefix.to_string_lossy().into_owned()]),
+            fs_write: Scope::none(),
+            exec: Scope::only([python.to_string_lossy().into_owned()]),
+            net: Scope::none(),
+            ..Caveats::top()
+        };
+        let mut child = crate::confined_exec::ConstrainedExecutor::spawn_piped(
+            &python.to_string_lossy(),
+            &["-I", "-B", "-X", "utf8", "-c", source],
+            &caveats,
+        )
+        .map_err(|error| format!("the workflow script could not start: {error}"))?;
+        let pipes = (child.take_stdin(), child.take_stdout(), child.take_stderr());
+        let (Some(stdin), Some(stdout), Some(mut stderr)) = pipes else {
+            return Err("the workflow script started without its pipes".into());
+        };
+        let stderr = tokio::spawn(async move {
+            let mut text = String::new();
+            let _ = stderr.read_to_string(&mut text).await;
+            text
+        });
+        Ok(Self {
+            _child: child,
+            stdin,
+            stdout: tokio::io::BufReader::new(stdout).lines(),
+            stderr,
+        })
+    }
+
+    pub(super) async fn send(&mut self, line: &serde_json::Value) -> Result<(), String> {
+        use tokio::io::AsyncWriteExt;
+        let text = format!("{line}\n");
+        self.stdin
+            .write_all(text.as_bytes())
+            .await
+            .map_err(|error| format!("the workflow script stopped reading: {error}"))
+    }
+
+    /// The next line, or `None` once the script has closed its stdout.
+    pub(super) async fn line(&mut self) -> Option<String> {
+        self.stdout.next_line().await.ok().flatten()
+    }
+
+    /// The end of what the script wrote to stderr, once it has exited.
+    pub(super) async fn stderr(self) -> String {
+        let Self { _child, stderr, .. } = self;
+        // Killed first: a script still running would hold stderr open.
+        drop(_child);
+        let text = stderr.await.unwrap_or_default();
+        let chars: Vec<char> = text.chars().collect();
+        chars[chars.len().saturating_sub(800)..].iter().collect()
+    }
+}
+
+#[cfg(test)]
+#[path = "script_tests.rs"]
+mod tests;

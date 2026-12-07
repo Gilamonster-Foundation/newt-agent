@@ -20,10 +20,10 @@ fn plan() -> Plan {
     )
 }
 
+both!(a_step_that_names_its_move_lands_without_a_coder);
 /// #3383: a 273-line move a coder retyped took 44 minutes and was refused.
 /// The harness makes the move the step names, and when the step's gates pass
 /// what it left, no coder is ever seated.
-#[tokio::test]
 async fn a_step_that_names_its_move_lands_without_a_coder() {
     let roster = roster();
     let (runner, host) = runner(moving(&roster, Ok(MOVED)), &roster);
@@ -48,9 +48,9 @@ async fn a_step_that_names_its_move_lands_without_a_coder() {
     assert!(trial.checks[0].passed());
 }
 
+both!(a_refused_move_stops_the_step_and_seats_no_coder);
 /// #3383: a move the program refuses goes back to the planner at once, with
 /// the reason. A coder asked to make it by hand would retype the code.
-#[tokio::test]
 async fn a_refused_move_stops_the_step_and_seats_no_coder() {
     let roster = roster();
     let refusal = "no top-level item named `B`";
@@ -73,9 +73,9 @@ async fn a_refused_move_stops_the_step_and_seats_no_coder() {
     );
 }
 
+both!(after_a_move_a_coder_repairs_and_is_told_not_to_move);
 /// #3383: when the step's command fails after the move, a coder is seated to
 /// repair it, and is told the code is already moved and must not be retyped.
-#[tokio::test]
 async fn after_a_move_a_coder_repairs_and_is_told_not_to_move() {
     let roster = roster();
     let mut host = moving(&roster, Ok(MOVED));
@@ -94,9 +94,9 @@ async fn after_a_move_a_coder_repairs_and_is_told_not_to_move() {
     assert!(!brief.contains("git checkout HEAD"), "{brief}");
 }
 
+both!(a_step_that_lists_nothing_the_tree_declares_goes_to_a_coder);
 /// #3383: a step whose parentheses list nothing the tree declares is not a
 /// move the harness can make, and a coder does it as before.
-#[tokio::test]
 async fn a_step_that_lists_nothing_the_tree_declares_goes_to_a_coder() {
     let roster = roster();
     let (runner, host) = runner(FakeHost::new(&roster), &roster);
@@ -118,11 +118,11 @@ async fn a_step_that_lists_nothing_the_tree_declares_goes_to_a_coder() {
     assert!(!state.seats[0].2.contains("already made"));
 }
 
+both!(the_reviewer_is_told_its_job_and_that_a_program_made_the_move);
 /// Live: reviewers stopped good steps by asking for a shell, by deciding the
 /// edit was theirs, and by inventing a defect in a mechanically moved file.
 /// Every reviewer brief says what the job is; one for a harness move also
 /// says the code was copied byte for byte.
-#[tokio::test]
 async fn the_reviewer_is_told_its_job_and_that_a_program_made_the_move() {
     let roster = roster();
     let (runner, host) = runner(moving(&roster, Ok(MOVED)), &roster);

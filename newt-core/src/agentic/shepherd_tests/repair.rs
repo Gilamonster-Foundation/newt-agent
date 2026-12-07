@@ -35,9 +35,9 @@ fn red_green(host: FakeHost, roster: &Arc<Roster>) -> (ShepherdRunner, Arc<FakeH
     (runner, host, plan_from_steps(None, &steps))
 }
 
+both!(a_red_coder_is_not_asked_to_repair_its_failing_check);
 /// #3409 2a: a coder repairs its own failing check before it stops, but a
 /// red step's coder is never told to, because its check is meant to fail.
-#[tokio::test]
 async fn a_red_coder_is_not_asked_to_repair_its_failing_check() {
     let roster = roster();
     let mut host = FakeHost::new(&roster);

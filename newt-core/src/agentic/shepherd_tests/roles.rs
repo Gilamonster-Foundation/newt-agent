@@ -1,9 +1,9 @@
 use super::*;
 use crate::role_profile::RoleGates;
 
+both!(named_gates_only_control_the_repository_default_check);
 /// A role can omit a default check. An explicit check belongs to the approved
 /// step, including when the same role omits its acceptance gate (#3409).
-#[tokio::test]
 async fn named_gates_only_control_the_repository_default_check() {
     for (explicit, include_default, should_run) in [
         (None, false, false),
@@ -100,7 +100,7 @@ fn legacy_overrides_inherit_seat_defaults_and_empty_tables_keep_the_floor() {
     );
 }
 
-#[tokio::test]
+both!(a_reviewer_with_optional_verdict_still_reviews_and_can_block);
 async fn a_reviewer_with_optional_verdict_still_reviews_and_can_block() {
     // Regressions (B2, r2 B2): with the gate optional, a reviewer that made
     // no call has still not approved, and is asked exactly once more, as a
