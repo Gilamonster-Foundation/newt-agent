@@ -176,6 +176,52 @@ fn summary_mode_leaves_preview_and_document_untouched() {
     );
 }
 
+/// A stand-in for the tool spinner's row: records what the "terminal" held
+/// each time the arbiter asked it to erase.
+struct RowProbe {
+    terminal: SharedBuf,
+    seen_at_erase: std::sync::Mutex<Vec<String>>,
+}
+
+impl crate::tty::Ephemeral for RowProbe {
+    fn erase(&self) {
+        self.seen_at_erase
+            .lock()
+            .unwrap()
+            .push(self.terminal.contents());
+    }
+    fn restore(&self) {}
+}
+
+/// Live run: a commit-review notice printed while `run_command`'s spinner
+/// held the row, and the transcript kept `⠹ run_command… 0.2scommit review:`
+/// on one line. A mid-call line asks the row to erase BEFORE its first byte.
+#[serial_test::serial(tty_arbiter)]
+#[test]
+fn a_mid_call_line_erases_the_spinner_row_before_it_writes() {
+    use super::ToolPresentation as _;
+    let terminal = SharedBuf::default();
+    let probe = std::sync::Arc::new(RowProbe {
+        terminal: terminal.clone(),
+        seen_at_erase: Default::default(),
+    });
+    let row: std::sync::Arc<dyn crate::tty::Ephemeral> = probe.clone();
+    let _registered = crate::tty::Terminal::register_ephemeral(&row);
+    let mut display = super::ToolDisplay::new(terminal.clone(), false, 80, 3, false);
+    display.preview("commit review: abc", 0);
+    display.document("worktree note");
+    // `contains`, not equality: another test's permanent line may erase this
+    // row too when tests share a process.
+    let seen = probe.seen_at_erase.lock().unwrap();
+    for before in ["", "commit review: abc\n"] {
+        assert!(
+            seen.iter().any(|s| s == before),
+            "no erase with {before:?} on the terminal: {seen:?}"
+        );
+    }
+    assert_eq!(terminal.contents(), "commit review: abc\nworktree note\n");
+}
+
 /// The NEXT tool's header dismisses a still-active viewport BEFORE any
 /// header byte lands — asserted by snapshot: at erase time the terminal
 /// does not yet contain the header.
