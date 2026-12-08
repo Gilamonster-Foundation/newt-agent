@@ -1250,17 +1250,6 @@ struct PendingClarification {
     intake: newt_core::agentic::PromptIntake,
 }
 
-/// The answer shape a pending clarification wants, shown beside the batch
-/// rather than folded into it (#2524 item 7). Named once so RichTUI's modal
-/// hint and the lean default's (unused) hint parameter never drift apart.
-///
-/// #2540 round 2 item 3 (measured live): `modal::frame`'s legend is ONE row
-/// with no wrap, and the longer wording clipped mid-word at the box edge
-/// ("…/discuss to talk it thr") on an ordinary terminal width. Shortened
-/// rather than taught to wrap — wrapping is a `modal::frame` change every
-/// other modal's legend would also have to accept.
-const CLARIFICATION_HINT: &str = "ordinal locks it · /discuss to talk it through";
-
 /// The disposition each accepted turn was comprehended with, before any
 /// operating-mode narrowing, keyed by its submitted prompt (#2332).
 type RecordedDispositions =
@@ -1279,11 +1268,33 @@ fn record_turn_disposition(
     }
 }
 
+/// Said when the operator leaves a pending clarification without answering.
+const LEFT_CLARIFICATION: &str =
+    "left open: nothing was locked and the request was not run. Back to chat.";
+
+/// Leave a pending clarification without answering it, and say so. `None`
+/// when nothing was pending: an empty line at the chat prompt is nothing.
+fn leave_pending_clarification(pending: &mut Option<PendingClarification>) -> Option<&'static str> {
+    pending.take().map(|_| LEFT_CLARIFICATION)
+}
+
+/// A clarification as a surface with no dialog prints it: the question, the
+/// answers on offer, and how to answer or leave.
+fn plain_clarification(batch: &str, options: &[String]) -> String {
+    let mut text = batch.to_string();
+    for option in options {
+        text.push_str(&format!("\n  - {option}"));
+    }
+    text.push_str(
+        "\n(answer with `1: …`; `/discuss` or an empty line leaves it open and returns to chat.)",
+    );
+    text
+}
+
 /// Decide whether an operator line that starts with `/` should be routed to
 /// a pending clarification batch instead of the slash registry (#2515).
 ///
-/// The batch's own text advertises `/discuss <what's on your mind>` as its
-/// escape hatch, and the parser (`newt_core::agentic::discussion_request`,
+/// The batch's own text advertises `/discuss` as its way out, and the parser (`newt_core::agentic::discussion_request`,
 /// checked inside `resolve_with_operator_answer`) already understands it —
 /// including bare `/discuss` with no trailing text. The bug was that the
 /// chat loop sent every `/`-prefixed line to the slash registry BEFORE that
@@ -1445,7 +1456,7 @@ struct ClassifiedProposal {
 /// this harness takes (see the `#1749` adjudicator above this call site).
 ///
 /// `call` is injected so this is unit-testable without a live backend;
-/// production passes the same adjudicator side-call `/discuss` uses.
+/// production passes the adjudicator's side call.
 fn classify_clarification_reply(
     intake: &newt_core::agentic::PromptIntake,
     reply: &str,
@@ -2094,31 +2105,29 @@ pub(crate) trait InputSurface {
     /// the rich default's timestamp is current). Returns a [`ReadOutcome`];
     /// only an *unexpected* editor error propagates as `Err`.
     fn read_line(&mut self, prompt: &str) -> anyhow::Result<ReadOutcome>;
-    /// Present a pending clarification `batch` and read the operator's
-    /// answer (#2524 item 7).
+    /// Present a pending clarification and read the operator's answer
+    /// (#2524 item 7): `batch` is the question, `options` the answers on
+    /// offer with it.
     ///
     /// `prompt` is the SAME per-turn prompt string `read_line` would have
-    /// received; `hint` names the answer shape (an ordinal, or `/discuss`)
-    /// for a surface that can show it beside the batch rather than folded
-    /// into it. `color`/`verbose` mirror `print_newt`'s own parameters,
+    /// received. `color`/`verbose` mirror `print_newt`'s own parameters,
     /// since the default body below is exactly that call.
     ///
     /// Defaulted rather than required: every surface except RichTUI wants
-    /// the SAME body — print the batch, then read a line — and a per-surface
-    /// copy of that pair is exactly the sprawl `AGENTS.md`'s reuse
-    /// discipline warns about. RichTUI is the one override, drawing
-    /// `modal::frame` chrome around a free-text reader instead
-    /// (`clarification_modal::present`) so `/discuss` and the ordinal shape
-    /// live in the chrome's hint rather than in scrollback.
+    /// the SAME body — print the question, then read a line — and a
+    /// per-surface copy of that pair is exactly the sprawl `AGENTS.md`'s
+    /// reuse discipline warns about. RichTUI is the one override, drawing a
+    /// list to pick from inside `modal::frame` chrome
+    /// (`clarification_modal::present`).
     fn present_clarification(
         &mut self,
         batch: &str,
-        _hint: &str,
+        options: &[String],
         prompt: &str,
         color: bool,
         verbose: bool,
     ) -> anyhow::Result<ReadOutcome> {
-        print_newt(batch, color, verbose);
+        print_newt(&plain_clarification(batch, options), color, verbose);
         self.read_line(prompt)
     }
     /// Record a submitted entry in history.
@@ -4748,10 +4757,13 @@ fn session_body(
             // chrome instead of scrollback. Every other surface's default
             // reproduces today's print-then-read exactly (see
             // `InputSurface::present_clarification`'s doc).
-            let outcome = match pending_clarification.as_ref() {
-                Some(pending) => surface.present_clarification(
-                    &pending.intake.clarification_batch(),
-                    CLARIFICATION_HINT,
+            let asked = pending_clarification
+                .as_ref()
+                .and_then(|pending| pending.intake.next_clarification());
+            let outcome = match asked {
+                Some(asked) => surface.present_clarification(
+                    &asked.text,
+                    &asked.options,
                     &prompt,
                     color,
                     verbose,
@@ -4793,6 +4805,13 @@ fn session_body(
                     devops.as_ref().is_some_and(|p| p.driving),
                 );
                 if task.is_empty() {
+                    // An empty answer (Esc in the dialog) leaves the question
+                    // open and returns to chat. It used to put the same
+                    // dialog straight back: no way out but `/new`.
+                    if let Some(notice) = leave_pending_clarification(&mut pending_clarification) {
+                        print_newt(notice, color, verbose);
+                        println!();
+                    }
                     continue;
                 }
                 // NOTE: `TurnStarted` is NOT emitted here. A non-empty line is
@@ -6768,6 +6787,7 @@ fn session_body(
                                             session_controls: &controls,
                                             communication_style: &communication_style,
                                             is_clarification_answer: false,
+                                            decision_notes: "",
                                         },
                                     );
                                     // The same derivation the wire loops run, with each
@@ -9649,66 +9669,6 @@ fn session_body(
                             println!();
                             continue;
                         };
-                        // #2517: the `/discuss` escape hatch. The operator
-                        // wants to talk the batch through, not answer it — run
-                        // one bounded, tool-less side call and show the reply,
-                        // then re-queue the SAME batch unchanged. Nothing here
-                        // locks, rejects, or loses the pending decisions; only
-                        // `/new` does that, and this is deliberately gentler.
-                        if let Some(discuss_text) = prompt_intake.take_pending_discussion() {
-                            let batch = prompt_intake.clarification_batch();
-                            let side_call = build_adjudicator(
-                                &cfg,
-                                &inf_url,
-                                &inf_model,
-                                inf_kind,
-                                &inf_key,
-                                Some(mem_budget),
-                                color,
-                            );
-                            let discuss_prompt = format!(
-                                "The operator is deciding how to answer a pending \
-                                 clarification batch and asked to talk it through before \
-                                 committing to an answer. Help them think it out loud in a \
-                                 short reply. Do not choose an answer on their behalf, do not \
-                                 use any tools, and remind them to reply with `N: value` once \
-                                 they are ready.\n\n\
-                                 Pending batch:\n{batch}\n\n\
-                                 Operator's message: {}",
-                                if discuss_text.is_empty() {
-                                    "(no specific question — please re-explain the batch)"
-                                } else {
-                                    discuss_text.as_str()
-                                }
-                            );
-                            match tokio::task::block_in_place(|| {
-                                rt.block_on(side_call(discuss_prompt))
-                            }) {
-                                Ok((reply, _usage)) => {
-                                    print_newt(&reply, color, verbose);
-                                    println!();
-                                }
-                                Err(e) => {
-                                    print_newt(
-                                        &format!("warning: discussion side call failed: {e}"),
-                                        color,
-                                        verbose,
-                                    );
-                                    println!();
-                                }
-                            }
-                            pending_clarification = Some(PendingClarification {
-                                parent: Box::new(parent),
-                                intake: prompt_intake,
-                            });
-                            // #2524 item 7: no separate batch print here —
-                            // the very next read (top of loop) goes through
-                            // `present_clarification`, which shows this SAME
-                            // batch text (`clarification_batch()` is
-                            // deterministic over the unchanged intake).
-                            println!();
-                            continue;
-                        }
                         // #2517 "confirm-then-lock": the reply carried no
                         // explicit ordinal and read as neither a question nor
                         // a discussion request — the two shapes a classifier
@@ -9768,6 +9728,13 @@ fn session_body(
                         // reason a reply keeps failing is that the operator
                         // disagrees that a decision was needed at all.
                         let rejection = prompt_intake.last_rejection_explanation();
+                        // An answer to one decision of several: say what it
+                        // locked before the next is asked.
+                        if let Some(previous) = pending_clarification.as_ref() {
+                            for line in prompt_intake.newly_locked_lines(&previous.intake) {
+                                print_newt(&line, color, verbose);
+                            }
+                        }
                         pending_clarification = Some(PendingClarification {
                             parent: Box::new(parent),
                             intake: prompt_intake,
@@ -10056,6 +10023,7 @@ fn session_body(
                             session_controls: &session_controls,
                             communication_style: &communication_style,
                             is_clarification_answer,
+                            decision_notes: &prompt_intake.decision_notes(),
                         },
                     );
                     for n in &assembled.notes {

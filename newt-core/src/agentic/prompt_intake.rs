@@ -202,7 +202,64 @@ pub struct DecisionLock {
     /// no text (a bare `1:`) or the lock has another source; display falls
     /// back to `question` in that case.
     answer: Option<String>,
+    /// The question the operator is shown for this decision, and the answers
+    /// offered with it, when the adjudication side call wrote them. Display
+    /// only: nothing here locks, and `question` stays the operator's own words.
+    asked: Option<Asked>,
 }
+
+/// A decision as the model put it to the operator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Asked {
+    question: String,
+    options: Vec<String>,
+}
+
+impl Asked {
+    /// A question is shown only with at least two distinct answers to pick
+    /// from; anything less is not a choice, and the decision is put in the
+    /// operator's own words instead.
+    fn from_model(question: &str, options: &[String]) -> Option<Self> {
+        let one_line = |text: &str, limit| {
+            let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            truncate_chars(&line, limit)
+        };
+        let question = one_line(question, MAX_CLARIFICATION_BYTES);
+        let mut kept: Vec<String> = Vec::new();
+        for option in options {
+            let option = one_line(option, MAX_OPTION_BYTES);
+            if !option.is_empty() && !kept.contains(&option) && kept.len() < MAX_OPTIONS {
+                kept.push(option);
+            }
+        }
+        (!question.is_empty() && kept.len() >= 2).then_some(Self {
+            question,
+            options: kept,
+        })
+    }
+}
+
+/// The next decision the operator has to make, as a dialog shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Clarification {
+    /// The question, and the operator's own words when the question is not
+    /// those words.
+    pub text: String,
+    /// Answers to pick from. Never empty: with nothing written for this
+    /// decision, the one offer is the operator's words as they stand.
+    pub options: Vec<String>,
+}
+
+/// Most options one decision may offer, and the longest one.
+const MAX_OPTIONS: usize = 6;
+const MAX_OPTION_BYTES: usize = 120;
+
+/// The answer value of a decision the operator left for a conversation
+/// (`/discuss`). Shown to the model as open, never as a choice.
+const LEFT_OPEN: &str = "left open, to talk through";
+
+/// The offer for a decision no one wrote options for.
+const AS_WRITTEN: &str = "as I wrote it";
 
 impl DecisionLock {
     pub fn question(&self) -> &str {
@@ -245,17 +302,28 @@ pub struct AdjudicationCandidate {
     pub question: String,
 }
 
-/// One adjudicated verdict. This is the entire authority the model has: it may
-/// say "the operator delegated this, and here is the interpretation I will
-/// proceed under". It cannot lock, cannot unlock, and cannot name a decision
-/// that was not in the candidate batch.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+/// One adjudicated verdict. This is the entire authority the model has. It
+/// may say "the operator delegated this" or "the operator already decided
+/// this", each with the interpretation it will proceed under; or it may word
+/// the question the operator is asked and the answers offered. It cannot
+/// lock, cannot unlock, and cannot name a decision that was not in the
+/// candidate batch.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct AdjudicationVerdict {
     pub decision_id: usize,
     #[serde(default)]
     pub delegated_to_agent: bool,
+    /// The item states its own choice; nothing is open.
+    #[serde(default)]
+    pub already_decided: bool,
     #[serde(default)]
     pub assumption: String,
+    /// For a decision that stays the operator's: the question to put to them.
+    #[serde(default)]
+    pub question: String,
+    /// And the answers to offer with it.
+    #[serde(default)]
+    pub options: Vec<String>,
 }
 
 /// Why an adjudication batch was refused wholesale. Fail-closed: the candidates
@@ -331,12 +399,6 @@ pub struct PromptIntake {
     /// wrong instead of re-emitting the identical block, which is the whole
     /// difference between a blocked session and one that looks hung.
     last_rejection: Option<ClarificationRejection>,
-    /// Free text the operator wants to talk through before locking anything,
-    /// set by a `/discuss …` reply to a pending clarification. Not a decision
-    /// answer: no ordinal is resolved and no state locks. The harness reads
-    /// this to run one bounded, tool-less side call and show the operator the
-    /// model's answer, then clears it — the batch stays pending underneath.
-    pending_discussion: Option<String>,
     /// Sub-agents will carry out a plan this turn submits (#3384). Read by the
     /// model card only; never changes the disposition.
     plan_handoff: bool,
@@ -474,13 +536,13 @@ impl PromptIntake {
                         assumption: None,
                         overflow: false,
                         answer: None,
+                        asked: None,
                     }],
                 },
                 disposition: PromptDisposition::Ask,
                 post_lock_disposition: PromptDisposition::Explain,
                 source: DispositionSource::Inferred,
                 last_rejection: None,
-                pending_discussion: None,
                 plan_handoff: false,
                 proposed_answer: None,
                 last_rejection_proposal: None,
@@ -511,7 +573,6 @@ impl PromptIntake {
             post_lock_disposition,
             source: DispositionSource::Inferred,
             last_rejection: None,
-            pending_discussion: None,
             plan_handoff: false,
             proposed_answer: None,
             last_rejection_proposal: None,
@@ -615,9 +676,7 @@ impl PromptIntake {
         // #2517: named on every batch, not only after a rejection — the
         // operator's first reaction to a locked-format prompt is often to
         // want to talk about it, not to retype it correctly.
-        rendered.push_str(
-            "(`/discuss <what's on your mind>` talks it through first — nothing here is lost.)\n",
-        );
+        rendered.push_str("(`/discuss` leaves these open and returns to chat.)\n");
         rendered.trim_end().to_string()
     }
 
@@ -631,12 +690,67 @@ impl PromptIntake {
         self.last_rejection.as_ref()
     }
 
-    /// Take the pending `/discuss` text, if a reply asked to talk it through
-    /// instead of answering. Clears it: the harness runs one bounded side
-    /// call in response, and a stale discussion must never replay itself on
-    /// the next unrelated rejection.
-    pub fn take_pending_discussion(&mut self) -> Option<String> {
-        self.pending_discussion.take()
+    /// The first decision still pending, as a dialog puts it: the question
+    /// and the answers on offer. `None` when nothing is pending.
+    pub fn next_clarification(&self) -> Option<Clarification> {
+        let pending = self.pending_indices();
+        let decision = &self.manifest.decisions[*pending.first()?];
+        let own = truncate_chars(&decision.question, MAX_CLARIFICATION_BYTES);
+        // An overflow cannot be answered in place; its text says what to do.
+        if decision.overflow {
+            return Some(Clarification {
+                text: own,
+                options: Vec::new(),
+            });
+        }
+        let count = match pending.len() {
+            1 => String::new(),
+            n => format!("Decision 1 of {n}. "),
+        };
+        Some(match &decision.asked {
+            Some(asked) => Clarification {
+                text: format!("{count}{}\nYou wrote: {own}", asked.question),
+                options: asked.options.clone(),
+            },
+            None => Clarification {
+                text: format!("{count}Before I act on this, how should I read it?\n{own}"),
+                options: vec![AS_WRITTEN.to_string()],
+            },
+        })
+    }
+
+    /// Where each decision the harness raised on this request stands, one line
+    /// each, for the model that carries the request out. A reply such as `1`
+    /// answers the harness's question; without this the model sees the bare
+    /// reply and nothing of what it settled.
+    pub fn decision_notes(&self) -> String {
+        self.manifest
+            .decisions
+            .iter()
+            .filter_map(|decision| {
+                let stands = match (decision.source?, decision.answer.as_deref()) {
+                    (DecisionSource::Policy, _) => return None,
+                    (DecisionSource::AuthorizedAssumption, _) => format!(
+                        "assumed, and shown to the operator: {}",
+                        decision.assumption.as_deref()?
+                    ),
+                    (DecisionSource::Operator, Some(LEFT_OPEN)) => "left open by the operator, \
+                        whose `/discuss` asks to talk it through with you first; lay out the \
+                        choice, do not make it for them"
+                        .to_string(),
+                    (DecisionSource::Operator, Some(answer)) => {
+                        format!("the operator answered: {answer}")
+                    }
+                    (DecisionSource::Operator, None) => {
+                        "the operator confirmed it as written".to_string()
+                    }
+                };
+                Some(format!(
+                    "- \"{}\": {stands}\n",
+                    truncate_chars(&decision.question, MAX_CLARIFICATION_BYTES)
+                ))
+            })
+            .collect()
     }
 
     /// Offer a classifier's read of a non-explicit reply, naming which
@@ -725,8 +839,13 @@ impl PromptIntake {
             .enumerate()
             .filter_map(|(position, &index)| {
                 let decision = self.manifest.decisions.get(index)?;
-                (decision.status == DecisionStatus::Locked)
-                    .then(|| format!("locked {}: {}", position + 1, decision.answer_or_question()))
+                (decision.status == DecisionStatus::Locked).then(|| {
+                    if decision.answer.as_deref() == Some(LEFT_OPEN) {
+                        format!("left open {}: {}", position + 1, decision.question)
+                    } else {
+                        format!("locked {}: {}", position + 1, decision.answer_or_question())
+                    }
+                })
             })
             .collect()
     }
@@ -751,7 +870,7 @@ impl PromptIntake {
 
     /// Resolve only explicit operator answers against this pending manifest.
     ///
-    /// Every pending decision requires an explicit ordinal (`1: …`, `2: …`).
+    /// A decision locks only on its explicit ordinal (`1: …`, `2: …`).
     /// This deliberately rejects acknowledgements such as `continue`: an LLM
     /// must never infer a decision value merely because the operator resumed
     /// the conversation.
@@ -766,6 +885,28 @@ impl PromptIntake {
             .is_some_and(|ask| ask.text == "(empty operator prompt)")
         {
             return Self::analyze(answer);
+        }
+        // `/discuss` leaves the gate. The operator would rather talk than
+        // answer, so every pending decision is recorded as left open, by them,
+        // and the turn that follows is a conversation: it explains, it does
+        // not carry the request out. This used to run one side call and put
+        // the same batch back, which is a loop with no way out but `/new`.
+        if discussion_request(answer).is_some() {
+            let mut resolved = self.clone();
+            resolved.last_rejection = None;
+            resolved.last_rejection_proposal = None;
+            resolved.proposed_answer = None;
+            for decision in &mut resolved.manifest.decisions {
+                if decision.status == DecisionStatus::Pending {
+                    decision.status = DecisionStatus::Locked;
+                    decision.source = Some(DecisionSource::Operator);
+                    decision.answer = Some(LEFT_OPEN.to_string());
+                }
+            }
+            resolved.disposition = PromptDisposition::Explain;
+            resolved.post_lock_disposition = PromptDisposition::Explain;
+            debug_assert!(resolved.validate().is_ok());
+            return resolved;
         }
         // Overflow means the original request exceeded the bounded intake
         // representation. No answer can safely prove every omitted ask is
@@ -784,7 +925,7 @@ impl PromptIntake {
         resolved.last_rejection_proposal = None;
         // #2515 items 5/6 round 2: a classifier's proposal now survives a
         // refusal — it is cleared ONLY on lock, on an explicit reply that
-        // gives real ordinals (a "new attempt", Ok or Incomplete/OutOfRange),
+        // gives real ordinals (a "new attempt", Ok or OutOfRange),
         // or by `propose_answer` replacing it outright. A bare confirmation
         // word locks it on ANY turn it is still outstanding, not only the
         // very next one.
@@ -815,17 +956,6 @@ impl PromptIntake {
                 return resolved;
             }
         }
-        // #2517: the escape hatch. A `/discuss …` reply is never an answer —
-        // it asks to talk the batch through before committing to one. This is
-        // checked before the ordinal parser so a discussion request can never
-        // itself be misread as a malformed answer and rejected; nothing locks
-        // and the batch stays exactly as pending as it was, proposal included.
-        if let Some(text) = discussion_request(answer) {
-            resolved.last_rejection = None;
-            resolved.pending_discussion = Some(text);
-            debug_assert!(resolved.validate().is_ok());
-            return resolved;
-        }
         // #1689 item 4: the same mapping `clarification_batch` renders from.
         let pending = resolved.pending_indices();
 
@@ -848,9 +978,9 @@ impl PromptIntake {
             Err(rejection) => {
                 // Addendum item 5: only the two kinds a bare, non-ordinal
                 // reply produces (`NoOrdinals`/`ReadsAsQuestion`) are the ones
-                // a classifier proposal was offered against — `Incomplete`
-                // and `OutOfRange` mean the operator DID give ordinals (a new
-                // attempt), so the proposal is discarded same as the Ok arm;
+                // a classifier proposal was offered against — `OutOfRange`
+                // means the operator DID give ordinals (a new attempt), so
+                // the proposal is discarded same as the Ok arm;
                 // there is nothing ambiguous for it to still apply to.
                 if matches!(
                     rejection,
@@ -931,13 +1061,6 @@ impl PromptIntake {
         let mut resolved = self.clone();
         let mut seen = BTreeSet::new();
         for verdict in verdicts {
-            if !verdict.delegated_to_agent {
-                continue;
-            }
-            let assumption = verdict.assumption.trim();
-            if assumption.is_empty() {
-                continue;
-            }
             let Some(index) = verdict
                 .decision_id
                 .checked_sub(1)
@@ -945,10 +1068,20 @@ impl PromptIntake {
             else {
                 continue;
             };
+            let decision = &mut resolved.manifest.decisions[index];
+            let assumption = verdict.assumption.trim();
+            if !(verdict.delegated_to_agent || verdict.already_decided) || assumption.is_empty() {
+                // Still the operator's to answer. The model may word the
+                // question and the answers on offer; that changes what is
+                // shown, never what is locked.
+                if decision.status == DecisionStatus::Pending && decision.asked.is_none() {
+                    decision.asked = Asked::from_model(&verdict.question, &verdict.options);
+                }
+                continue;
+            }
             if !seen.insert(index) {
                 continue;
             }
-            let decision = &mut resolved.manifest.decisions[index];
             debug_assert_eq!(decision.status, DecisionStatus::Pending);
             decision.status = DecisionStatus::Locked;
             decision.source = Some(DecisionSource::AuthorizedAssumption);
@@ -1031,6 +1164,7 @@ impl PromptIntake {
                 assumption: None,
                 overflow: false,
                 answer: None,
+                asked: None,
             });
         }
         widened.disposition = PromptDisposition::Ask;
@@ -1852,6 +1986,7 @@ fn extract_decisions(asks: &[AtomicAsk]) -> (Vec<DecisionLock>, bool) {
                 assumption: None,
                 overflow: false,
                 answer: None,
+                asked: None,
             });
         }
     }
@@ -1868,6 +2003,7 @@ fn overflow_decision() -> DecisionLock {
         assumption: None,
         overflow: true,
         answer: None,
+        asked: None,
     }
 }
 
@@ -2016,8 +2152,6 @@ fn has_ambiguous_destructive_target(lower: &str) -> bool {
 pub enum ClarificationRejection {
     /// Nothing that parsed as `N: value` appeared anywhere in the reply.
     NoOrdinals,
-    /// Ordinals parsed, but not for every pending decision.
-    Incomplete { answered: usize, expected: usize },
     /// An ordinal outside the pending range was used.
     OutOfRange { ordinal: usize, expected: usize },
     /// The reply read as a question rather than an answer, and carried no
@@ -2034,9 +2168,6 @@ impl ClarificationRejection {
             Self::NoOrdinals => {
                 "no `N: value` line was found — each answer needs its ordinal, like `1: use the second option`".to_string()
             }
-            Self::Incomplete { answered, expected } => format!(
-                "{answered} of {expected} decisions were answered — locking is all-or-nothing, so answer every ordinal in one reply"
-            ),
             Self::OutOfRange { ordinal, expected } => format!(
                 "ordinal {ordinal} is outside this batch — the pending items are numbered 1..={expected}"
             ),
@@ -2046,7 +2177,7 @@ impl ClarificationRejection {
         };
         format!(
             "that reply did not lock the batch: {detail}.\n\
-             (`/discuss <what's on your mind>` talks it through without losing the batch; \
+             (`/discuss` leaves it open and returns to chat; \
              `/new` abandons this prompt and starts a fresh conversation.)"
         )
     }
@@ -2139,21 +2270,16 @@ fn explicit_answer_outcome(
         }
         return Err(ClarificationRejection::NoOrdinals);
     }
-    if let Some(ordinal) = out_of_range {
-        if resolved.len() != pending.len() {
-            return Err(ClarificationRejection::OutOfRange {
-                ordinal,
-                expected: pending.len(),
-            });
-        }
-    }
-    if resolved.len() != pending.len() {
-        return Err(ClarificationRejection::Incomplete {
-            answered: resolved.len(),
+    // An answer locks the decisions it names; the rest are asked next. It
+    // used to be all or nothing, which a dialog asking one decision at a time
+    // cannot satisfy.
+    match out_of_range {
+        Some(ordinal) if resolved.is_empty() => Err(ClarificationRejection::OutOfRange {
+            ordinal,
             expected: pending.len(),
-        });
+        }),
+        _ => Ok(resolved.into_iter().collect()),
     }
-    Ok(resolved.into_iter().collect())
 }
 
 /// The pre-#1689 shape, kept for the existing parser tests: outcome without a

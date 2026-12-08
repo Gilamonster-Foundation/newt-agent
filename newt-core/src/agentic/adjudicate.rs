@@ -3,7 +3,9 @@
 //! The deterministic detector in [`super::prompt_intake`] decides WHAT might be
 //! a decision; this module asks the model the one question the detector cannot
 //! answer from wording alone — *did the operator delegate resolution of this
-//! decision to the agent, and if so under what stated interpretation?*
+//! decision to the agent, or already make it, and if so under what stated
+//! interpretation? And for a decision that stays the operator's, how should
+//! the question be put, and what answers offered?*
 //!
 //! Authority is deliberately lopsided. The model returns verdicts; the harness
 //! ([`PromptIntake::apply_adjudications`]) is the only thing that may change
@@ -25,23 +27,30 @@ use super::prompt_intake::{
 /// imperative mood of "choose" — is the whole question.
 pub(super) fn build_adjudication_prompt(intake: &PromptIntake) -> String {
     let mut prompt = String::from(
-        "You are adjudicating whether an operator delegated a decision to the agent.\n\
-         For each numbered item, decide ONE thing: did the operator leave this choice \
-         to the agent's judgement, or does it remain the operator's to make?\n\n\
-         Mark `delegated_to_agent: true` ONLY when the instruction hands the agent a \
+        "You are reading the decisions an operator's request may leave open, before \
+         an agent acts on it. Give each numbered item ONE of three verdicts.\n\n\
+         `already_decided: true` when the item itself states the choice (\"policy \
+         belongs in configuration, not in code\", \"use Postgres, not SQLite\"). \
+         Nothing is open. Restate the operator's choice in `assumption`.\n\
+         `delegated_to_agent: true` ONLY when the instruction hands the agent a \
          criterion it can apply on its own (\"choose the smallest coherent fix\", \
-         \"whichever needs the least change\"), and state the interpretation you would \
+         \"whichever needs the least change\"). State the interpretation you would \
          proceed under in `assumption`.\n\
-         Mark `delegated_to_agent: false` when the operator poses a real alternative \
-         without a deciding criterion (\"choose SQLite or Postgres\"), asks to be asked \
-         (\"ask me whether to use X or Y\"), or states that they have not decided \
-         (\"I haven't decided whether we should use X or Y\").\n\
-         When uncertain, answer false. A wrong `false` costs one question; a wrong \
-         `true` silently substitutes your judgement for the operator's.\n\n\
+         Neither, when the operator poses a real alternative without a deciding \
+         criterion (\"choose SQLite or Postgres\"), asks to be asked (\"ask me \
+         whether to use X or Y\"), or states that they have not decided (\"I \
+         haven't decided whether we should use X or Y\"). The operator will be \
+         asked, and you write what they are asked: in `question`, one sentence \
+         that is a real question and not their words repeated back; in `options`, \
+         two to four short answers they could pick, taken from the alternatives \
+         the item names where it names them.\n\
+         When uncertain, ask. A question costs the operator one answer; a wrong \
+         `true` silently substitutes your reading for the operator's.\n\n\
          Reply with ONLY a JSON array, no prose and no code fence:\n\
-         [{\"decision_id\": 1, \"delegated_to_agent\": true, \"assumption\": \"…\"}]\n\
-         `assumption` must be a non-empty sentence when delegated_to_agent is true, \
-         and \"\" otherwise.\n\n\
+         [{\"decision_id\": 1, \"already_decided\": false, \"delegated_to_agent\": false, \
+         \"assumption\": \"\", \"question\": \"…\", \"options\": [\"…\", \"…\"]}]\n\
+         `assumption` must be a non-empty sentence when either flag is true, and \
+         \"\" otherwise. `question` and `options` are for an item that is asked.\n\n\
          Items:\n",
     );
     for candidate in intake.adjudication_candidates() {
@@ -222,6 +231,79 @@ mod tests {
         }
     }
 
+    /// A decision that stays the operator's is asked in the model's words,
+    /// with answers to pick from. The dialog used to echo the flagged sentence
+    /// back as `1. <the operator's own words>`: no question and no options,
+    /// so `1` locked it without adding anything. The wording changes what is
+    /// shown and nothing else: the decision is still pending, still asked.
+    #[test]
+    fn the_model_words_the_question_and_its_options() {
+        let reply = r#"[{"decision_id": 1, "question": "Which database backs the cache?",
+            "options": ["SQLite", " Postgres ", "SQLite", ""]}]"#;
+        let verdicts = parse_adjudication_reply(reply).expect("the contract");
+        let asked = PromptIntake::analyze(OPERATOR_OWNED)
+            .apply_adjudications(&verdicts)
+            .expect("batch is within bounds");
+        assert_eq!(asked.disposition(), PromptDisposition::Ask);
+        assert_eq!(asked.manifest().pending_decision_count(), 1);
+        let shown = asked.next_clarification().expect("pending");
+        assert_eq!(
+            shown.text,
+            "Which database backs the cache?\nYou wrote: Choose SQLite or Postgres."
+        );
+        assert_eq!(shown.options, ["SQLite", "Postgres"]);
+        // Picking one is an ordinary answer.
+        let locked = asked.resolve_with_operator_answer("1: Postgres");
+        assert_eq!(locked.disposition(), PromptDisposition::Act);
+        assert!(locked
+            .decision_notes()
+            .ends_with("the operator answered: Postgres\n"));
+
+        // One answer on offer is not a choice: the operator's words stand.
+        let lone = PromptIntake::analyze(OPERATOR_OWNED)
+            .apply_adjudications(&[AdjudicationVerdict {
+                decision_id: 1,
+                question: "Which database?".to_string(),
+                options: vec!["SQLite".to_string()],
+                ..Default::default()
+            }])
+            .expect("batch is within bounds");
+        assert_eq!(
+            lone.next_clarification().expect("pending").options,
+            ["as I wrote it"]
+        );
+    }
+
+    /// A sentence that states its own choice is not an open decision. It was
+    /// asked back as one, because the verdict could only say "delegated" or
+    /// not. Locked the way a delegation is: stated, shown, and reopenable.
+    #[test]
+    fn a_decision_the_operator_already_stated_is_not_asked() {
+        let resolved = PromptIntake::analyze(OPERATOR_OWNED)
+            .apply_adjudications(&[AdjudicationVerdict {
+                decision_id: 1,
+                already_decided: true,
+                assumption: "The operator chose Postgres.".to_string(),
+                ..Default::default()
+            }])
+            .expect("batch is within bounds");
+        assert_eq!(resolved.manifest().pending_decision_count(), 0);
+        assert_eq!(resolved.authorized_assumption_count(), 1);
+        assert!(resolved.authorized_assumption_notices()[0].contains("/undo-lock 1"));
+        assert!(resolved
+            .decision_notes()
+            .contains("assumed, and shown to the operator: The operator chose Postgres."));
+        // No stated reading, no lock.
+        let silent = PromptIntake::analyze(OPERATOR_OWNED)
+            .apply_adjudications(&[AdjudicationVerdict {
+                decision_id: 1,
+                already_decided: true,
+                ..Default::default()
+            }])
+            .expect("batch is within bounds");
+        assert_eq!(silent.manifest().pending_decision_count(), 1);
+    }
+
     /// The model may only filter the heuristic's list. A verdict naming an
     /// ordinal that was never offered is discarded, so adjudication can never
     /// manufacture — or silently widen — the decision set.
@@ -235,11 +317,13 @@ mod tests {
                     decision_id: 7,
                     delegated_to_agent: true,
                     assumption: "invented".to_string(),
+                    ..Default::default()
                 },
                 AdjudicationVerdict {
                     decision_id: 0,
                     delegated_to_agent: true,
                     assumption: "also invented".to_string(),
+                    ..Default::default()
                 },
             ])
             .expect("batch is within bounds");
@@ -260,6 +344,7 @@ mod tests {
                 decision_id: 1,
                 delegated_to_agent: true,
                 assumption: "Use the smallest coherent fix.".to_string(),
+                ..Default::default()
             }])
             .expect("within bounds");
         let decision = &resolved.manifest().decisions()[0];
@@ -287,6 +372,7 @@ mod tests {
                 decision_id: 1,
                 delegated_to_agent: true,
                 assumption: "model tries to overwrite the operator".to_string(),
+                ..Default::default()
             }])
             .expect("within bounds");
         assert_eq!(
@@ -308,6 +394,7 @@ mod tests {
                     decision_id: 1,
                     delegated_to_agent: true,
                     assumption: assumption.to_string(),
+                    ..Default::default()
                 }])
                 .expect("within bounds");
             assert_eq!(
@@ -482,6 +569,7 @@ mod tests {
                 decision_id: id,
                 delegated_to_agent: true,
                 assumption: "delegated".to_string(),
+                ..Default::default()
             })
             .collect::<Vec<_>>();
         let refusal = oversized

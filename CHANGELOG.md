@@ -203,6 +203,20 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 
 ### Changed
 
+- **The model writes the clarification** (#3534). When a request leaves a
+  decision open, the side call that reads it now words the question and
+  offers two to four answers; the dialog lists them to pick from (↑↓ and
+  Enter, Space to tick several, an option's number, or a typed answer with no
+  ordinal). A sentence that already states its choice is no longer asked back:
+  it is locked as a stated assumption, with `/undo-lock` to reopen. Decisions
+  are asked one at a time and an answer locks the one it names, where every
+  ordinal used to be required in one reply.
+- Esc, an empty line, `/discuss` and the dialog's last row leave a pending
+  decision open and return to chat. Esc used to reopen the same dialog, and
+  `/discuss` ran one side call and reopened it. After `/discuss` the model
+  talks the choice through and is told not to make it.
+- The model is told what each decision settled. A reply such as `1` reached
+  it as that bare text and nothing else.
 - **`/shepherding on|off`** (#3370) replaces `/settings shepherd off|ask|on`.
   Shepherding is off by default; while it is off, the approval question says
   what shepherding is whenever turning it on would shepherd that plan.

@@ -843,7 +843,7 @@ pub(crate) fn help_lines() -> &'static [&'static str] {
         "  /context request         - preview the next request's system messages and tools; sends nothing",
         "  /search <query>          - semantic code search cockpit (#1387): preview · model · rejects · pin · exclude · status",
         "  /remember <fact>         - add a fact to persistent NOTES.md",
-        "  /discuss [text]          - talk through a pending clarification batch instead of answering it (alias: /chat); \
+        "  /discuss [text]          - leave a pending decision open and talk it through in chat instead (alias: /chat); \
          says so if nothing is pending",
         "  /new                     - finalize this conversation and start a fresh one (stays in the session; alias: /clear)",
         "  /end                     - the same, recorded as ended by /end rather than /new (it no longer exits — use /exit)",

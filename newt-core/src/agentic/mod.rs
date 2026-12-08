@@ -301,9 +301,9 @@ pub use observability::{
 pub use plan_exec::{run_plan, run_plan_with_reground, NoReground, PlanRun, Reground};
 pub use prompt_intake::{
     discussion_request, AdjudicationCandidate, AdjudicationRefusal, AdjudicationVerdict, AtomicAsk,
-    ClarificationRejection, DecisionLock, DecisionSource, DecisionStatus, DispositionLexicon,
-    DispositionSource, PromptComprehensionManifest, PromptDisposition, PromptIntake,
-    MAX_ADJUDICATION_BATCH,
+    Clarification, ClarificationRejection, DecisionLock, DecisionSource, DecisionStatus,
+    DispositionLexicon, DispositionSource, PromptComprehensionManifest, PromptDisposition,
+    PromptIntake, MAX_ADJUDICATION_BATCH,
 };
 #[cfg(test)]
 pub(crate) use prompt_read::response_repository_policy_tokens;

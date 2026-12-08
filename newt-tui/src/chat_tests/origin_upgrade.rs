@@ -484,6 +484,22 @@ fn a_pending_clarification_still_resolves_with_the_operators_answer() {
     assert_eq!(resolved.manifest().pending_decision_count(), 0);
 }
 
+/// An empty answer (Esc in the dialog) leaves the pending question and says
+/// so; the next read is the ordinary prompt. It used to reopen the same
+/// dialog, which only `/new` got out of. Seen live.
+#[test]
+fn an_empty_answer_leaves_a_pending_clarification() {
+    let question = "Should we use SQLite or Postgres for the cache?";
+    let mut pending = Some(PendingClarification {
+        parent: Box::new(objective(question)),
+        intake: newt_core::agentic::PromptIntake::analyze(question),
+    });
+    let notice = leave_pending_clarification(&mut pending).expect("it was pending");
+    assert!(notice.contains("Back to chat"), "{notice}");
+    assert!(pending.is_none(), "nothing is asked again");
+    assert_eq!(leave_pending_clarification(&mut pending), None);
+}
+
 /// #2332: a resumed task keeps its RECORDED disposition, but the operator's
 /// CURRENT narrowing still wins. An Act objective is capped, the operator
 /// switches to plan mode, then a bare "continue" resumes it: the effective
