@@ -85,8 +85,8 @@ async fn a_landing_is_journaled_with_the_commit_and_ends_the_step() {
     let mut round = Round::new(&step, &session, false);
     let at = judged(&runner, &mut round).await;
     let review = json!({"op": "run", "role": "reviewer", "ws": at["ws"], "again": false});
-    let verdict = reply(ask(&runner, &mut round, review).await)["verdict"].clone();
-    let land = json!({"op": "land", "ws": at["ws"], "tree": at["tree"], "verdict": verdict});
+    reply(ask(&runner, &mut round, review).await);
+    let land = json!({"op": "land", "ws": at["ws"], "tree": at["tree"]});
     let landed = ended(ask(&runner, &mut round, land).await).unwrap();
     assert!(landed.starts_with("✓ LANDED"), "{landed}");
     let trials = runner.trials().0;
@@ -212,6 +212,31 @@ async fn a_script_that_dies_after_its_reviewer_still_journals_the_reviewers_reas
         verdict.reasons
     );
     assert_eq!(trials[0].node.payload.checks.len(), 1);
+    assert!(host
+        .state
+        .lock()
+        .unwrap()
+        .kept
+        .iter()
+        .any(|(_, kept)| *kept));
+}
+
+/// Round 7: once the host holds the reviewer's verdict it is the attempt's
+/// verdict. A `close` whose kind disagrees with it is a script fault: the
+/// step stops and its workspace is kept.
+#[tokio::test]
+async fn a_close_that_disagrees_with_the_reviewer_stops_the_step() {
+    let (runner, host) = host(false, vec![gave("continue", "Copied, not moved.")]);
+    let step = step(false);
+    let session = Caveats::top();
+    let mut round = Round::new(&step, &session, false);
+    let at = judged(&runner, &mut round).await;
+    let review = json!({"op": "run", "role": "reviewer", "ws": at["ws"], "again": false});
+    reply(ask(&runner, &mut round, review).await);
+    let close =
+        json!({"op": "close", "ws": at["ws"], "verdict": {"kind": "blocked", "reasons": "mine"}});
+    let told = ended(ask(&runner, &mut round, close).await).unwrap_err();
+    assert!(told.contains("disagrees with its reviewer"), "{told}");
     assert!(host
         .state
         .lock()

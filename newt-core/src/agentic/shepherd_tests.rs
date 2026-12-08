@@ -1884,7 +1884,7 @@ async fn stopping_the_run_during_a_command_starts_no_reviewer_and_lands_nothing(
 #[cfg(all(target_os = "linux", feature = "confine"))]
 #[tokio::test]
 async fn both_runners_journal_the_same_trials() {
-    let scenarios: [fn(&mut FakeHost); 9] = [
+    let scenarios: [fn(&mut FakeHost); 11] = [
         |_| {},
         |host| host.reviewer = vec![gave("continue", "Copied, not moved."), gave("complete", "")],
         |host| host.exits = vec![101, 0],
@@ -1914,6 +1914,28 @@ async fn both_runners_journal_the_same_trials() {
             host.closing = "Found the cause.".into();
             host.reviewer_end = vec![TurnEndReason::RoundCap];
         },
+        // Every attempt sent back with two long reasons, each carried to the
+        // next coder: the fair cut must reach the planner the same way.
+        |host| {
+            host.reviewer = vec![Review {
+                reply: format!("the reply's reason {}", "r".repeat(900)),
+                calls: vec![serde_json::json!({
+                    "verdict": "continue",
+                    "reason": format!("the call's reason {}", "c".repeat(900)),
+                })],
+            }];
+        },
+        // Two calls whose findings only fit together cut fairly (#3522):
+        // the planner's summary keeps both on either runner.
+        |host| {
+            host.reviewer = vec![Review {
+                reply: "two calls".to_string(),
+                calls: vec![
+                    serde_json::json!({"verdict": "blocked", "reason": format!("first {}", "z".repeat(1_100))}),
+                    serde_json::json!({"verdict": "blocked", "reason": "Wrong target file"}),
+                ],
+            }];
+        },
     ];
     let expected = [
         (
@@ -1922,6 +1944,7 @@ async fn both_runners_journal_the_same_trials() {
         ),
         (7, "the report review did not finish"),
         (8, "the report review did not finish"),
+        (10, "Wrong target file"),
     ];
     for (at, scenario) in scenarios.into_iter().enumerate() {
         let mut ends = Vec::new();
@@ -1936,6 +1959,9 @@ async fn both_runners_journal_the_same_trials() {
                 plan.subtasks[0].instruction = "Investigate the build failure".into();
             }
             let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
+            // The planner's text, compared whole: `Verdict::parts` is not in
+            // a trial's equality.
+            let told = plan.subtasks[0].result.clone();
             let briefs: Vec<String> = host
                 .state
                 .lock()
@@ -1953,12 +1979,13 @@ async fn both_runners_journal_the_same_trials() {
             ends.push((
                 run.complete,
                 run.failed,
+                told,
                 trials,
                 roster.rows().len(),
                 briefs,
             ));
         }
-        assert!(!ends[0].2.is_empty());
+        assert!(!ends[0].3.is_empty());
         if let Some((_, words)) = expected.iter().find(|(case, _)| *case == at) {
             let failed = ends[0].1.as_deref().unwrap_or_default();
             assert!(failed.contains(words), "scenario {at}: {failed}");

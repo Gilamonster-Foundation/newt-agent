@@ -375,14 +375,9 @@ impl ShepherdRunner {
             // Terminal: the landing is journaled with the commit, so a script
             // that dies after it cannot leave a branch the record lacks.
             ("land", None) => {
-                let verdict = request
-                    .get("verdict")
-                    .cloned()
-                    .and_then(|v| serde_json::from_value::<Verdict>(v).ok())
-                    .filter(|verdict| verdict.kind == VerdictKind::Complete);
                 let (Some(verdict), true) = (
-                    verdict,
-                    round.approved() && text("tree") == Some(round.change.tree.as_str()),
+                    round.review.clone().filter(|_| round.approved()),
+                    text("tree") == Some(round.change.tree.as_str()),
                 ) else {
                     return self.fail(
                         round,
@@ -403,7 +398,7 @@ impl ShepherdRunner {
                 let verdict = match self.land(step, &workspace, round.moved_to.as_deref(), &trial) {
                     Ok(landed) => {
                         round.landed = Some(landed);
-                        Verdict::new(verdict.kind, verdict.reasons)
+                        verdict
                     }
                     Err(error) => Verdict::new(
                         VerdictKind::Blocked,
@@ -430,11 +425,10 @@ impl ShepherdRunner {
                 {
                     return self.fail(round, "the workflow script closed its step as complete before the gates passed or a reviewer approved it".into());
                 }
-                self.end(
-                    round,
-                    &workspace,
-                    Verdict::new(verdict.kind, verdict.reasons),
-                )
+                match self.held(round, Verdict::new(verdict.kind, verdict.reasons)) {
+                    Ok(verdict) => self.end(round, &workspace, verdict),
+                    Err(ended) => ended,
+                }
             }
             _ => self.fail(
                 round,
@@ -463,8 +457,12 @@ impl ShepherdRunner {
                 ),
             ))));
         }
-        let carry = (round.attempt > 0)
-            .then(|| Verdict::new(VerdictKind::Continue, carry.unwrap_or_default()));
+        let carry = match (round.attempt > 0)
+            .then(|| Verdict::new(VerdictKind::Continue, carry.unwrap_or_default()))
+        {
+            Some(sent) => Some(self.held(round, sent)?),
+            None => None,
+        };
         if let Some(verdict) = carry.clone() {
             match self.journal_attempt(round, workspace, verdict) {
                 Ok((None, _)) => {}
@@ -498,6 +496,23 @@ impl ShepherdRunner {
             round.first_review,
         ) = (0, None, false, None);
         Ok(())
+    }
+
+    /// The verdict to journal the attempt in hand with. Once the host holds
+    /// the reviewer's, that is it: the script's must agree in kind, and one
+    /// that does not is a script fault that stops the step.
+    fn held(&self, round: &Round<'_>, sent: Verdict) -> Result<Verdict, Served> {
+        match &round.review {
+            None => Ok(sent),
+            Some(review) if review.kind == sent.kind => Ok(review.clone()),
+            Some(review) => Err(self.fail(
+                round,
+                format!(
+                    "the workflow script's verdict {:?} disagrees with its reviewer's {:?}",
+                    sent.kind, review.kind
+                ),
+            )),
+        }
     }
 
     /// Journal the attempt in hand with `verdict` and end or continue the step.

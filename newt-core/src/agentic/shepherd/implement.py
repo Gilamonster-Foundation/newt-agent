@@ -132,7 +132,7 @@ def main():
         else:
             last = judge(at, commands, coder, sent_back, standing)
         if last["kind"] == "complete" and at.change["diff"].strip():
-            call("land", ws=ws, tree=at.change["tree"], verdict=last)  # ends the step
+            call("land", ws=ws, tree=at.change["tree"])  # ends the step
         if last["kind"] != "continue":
             break
         if at.judged:
