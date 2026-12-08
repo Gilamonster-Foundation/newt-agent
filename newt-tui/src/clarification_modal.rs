@@ -151,12 +151,24 @@ fn run(terminal: &mut InlineTerm, batch: &str, hint: &str) -> io::Result<ReadOut
         if let Some(outcome) = read_until_resize(terminal, batch, hint, &mut input)? {
             return Ok(outcome);
         }
+        // The presenter lent these rows at the old width, where the batch
+        // wrapped differently. Take what it needs now from the bottom of the
+        // new screen, as `interaction_view`'s reader does; the presenter
+        // cleans up after a dialog that moved (`Presenter::finish_modal_rows`).
+        let (cols, rows) = crossterm::terminal::size()?;
+        let height = requested_rows(batch, cols).min(rows);
+        terminal.clear()?;
+        terminal.resize(ratatui::layout::Rect::new(
+            0,
+            rows.saturating_sub(height),
+            cols,
+            height,
+        ))?;
     }
 }
 
 /// Draw and read until the operator is done, or `None` when the terminal was
-/// resized, so a caller that owns the frame's rows can re-open it at the new
-/// size. (The cockpit's rows are the presenter's, so [`run`] carries on.)
+/// resized, so the caller can re-open the frame at the new size.
 fn read_until_resize(
     terminal: &mut InlineTerm,
     batch: &str,

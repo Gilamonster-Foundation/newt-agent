@@ -643,9 +643,60 @@ fn clarification_input_case() {
         received3.try_recv()
     );
 
+    // 4: the terminal narrows while the modal is open (a pane split beside
+    // it). The modal used to keep drawing at the old width into the rows it
+    // was lent, so the terminal clipped it and nothing repainted. It must
+    // draw itself again at the new size and keep what was typed.
+    let (reply4, received4) = std::sync::mpsc::sync_channel(1);
+    let (opened, redrawn) = std::thread::scope(|scope| {
+        let operator = scope.spawn(|| {
+            let patience = std::time::Duration::from_secs(2);
+            let opened = tty.wait_for_painted_after(0, "CLAR_ROUND_FOUR", patience);
+            tty.type_bytes(b"1");
+            let before = tty.painted().len();
+            let size = libc::winsize {
+                ws_row: 24,
+                ws_col: 40,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            };
+            // SAFETY: TestTty installed this test's owned slave on fd 0; no
+            // live developer terminal is touched.
+            assert_eq!(unsafe { libc::ioctl(0, libc::TIOCSWINSZ, &size) }, 0);
+            // This child has no controlling terminal, so the size change
+            // alone signals nobody.
+            tests_pty::signal_winch(std::process::id());
+            let redrawn = tty.wait_for_painted_after(before, "CLAR_ROUND_FOUR", patience);
+            tty.type_bytes(b"\r");
+            (opened, redrawn)
+        });
+        cockpit
+            .handle_request(SurfaceRequest::PresentClarification {
+                batch: "CLAR_ROUND_FOUR\n1: keep the index the last run built, do not rebuild it"
+                    .into(),
+                hint: "ordinal locks it".into(),
+                prompt: String::new(),
+                color: false,
+                verbose: false,
+                reply: reply4,
+            })
+            .unwrap();
+        operator.join().expect("round-four operator")
+    });
+    assert!(opened, "the modal must reach the real terminal first");
+    assert!(
+        redrawn,
+        "a resize under the open modal must repaint it at the new size"
+    );
+    assert!(
+        matches!(received4.try_recv(), Ok(Ok(ReadOutcome::Line(line))) if line == "1"),
+        "what was typed before the resize is still the answer after it"
+    );
+    assert_eq!((cockpit.screen.cols, cockpit.screen.rows), (40, 24));
+
     drop(cockpit);
-    // 4: the terminal must come back byte-for-byte itself after all three
-    // rounds — `stty -g` identical to before the first modal opened.
+    // 5: the terminal must come back byte-for-byte itself after every
+    // round — `stty -g` identical to before the first modal opened.
     assert!(
         modes_equal(&before, &termios_of(0)),
         "exact termios restore after the clarification modal"
