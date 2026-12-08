@@ -10313,7 +10313,7 @@ fn dispatch_slash_with_ask(
             commands::meta::dispatch(cmd, arg1, workspace, color, verbose, markdown)
         }
         "prompt" | "vi" | "emacs" | "nano" | "edit-mode" | "thinking" | "nudge" | "tenacity"
-        | "cognition" | "psyche" => {
+        | "cognition" | "psyche" | "shepherding" => {
             commands::settings::dispatch(cmd, arg1, input, workspace, color, verbose)
         }
         "models" | "probe" | "model" | "backend" | "backends" | "summarizer" | "dgx" => {

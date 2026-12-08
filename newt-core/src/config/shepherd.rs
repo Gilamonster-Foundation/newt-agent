@@ -7,21 +7,26 @@ use serde::{Deserialize, Serialize};
 
 use super::{BackendOverride, Config};
 
-/// The session override `/settings shepherd` writes.
+/// The session override `/shepherding on|off` writes.
 pub const SHEPHERD_ENV: &str = "NEWT_SHEPHERD";
 
-/// The `shepherd` session setting.
+/// What shepherding is, in the operator's words: `/shepherding` prints it,
+/// and while shepherding is off plan approval shows it for a plan that
+/// shepherding would hand to members, so the operator can answer discuss,
+/// type `/shepherding on` and approve the same plan again.
+pub const SHEPHERDING_HINT: &str = "Shepherding lets newt manage a flock of sub-agents, \
+     in workflows it scripts. You approve each workflow before it runs.";
+
+/// The `shepherd` session setting: is shepherding on?
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ShepherdSetting {
-    /// The context that wrote the plan implements it.
-    Off,
-    /// Plan approval offers shepherding as a choice. The default: it adds one
-    /// answer to a question the operator is already asked, and only for a
-    /// plan of more than one step, so nobody has to know the setting exists
-    /// to be offered members. A blank answer still means the plain yes.
+    /// The context that wrote the plan implements it. The default: plan
+    /// approval names `/shepherding on` for a plan of more than one step.
+    /// The retired `ask` reads as `off`, so an older config still loads.
     #[default]
-    Ask,
+    #[serde(alias = "ask")]
+    Off,
     /// Every approved plan with more than one step is shepherded.
     On,
 }
@@ -31,29 +36,31 @@ pub enum ShepherdSetting {
 pub enum AtApproval {
     /// Seed the implementation turn, as before shepherd mode existed.
     Implement,
-    /// Offer "approve and shepherd" beside "approve".
-    Offer,
     /// Shepherd the plan on approval.
     Shepherd,
 }
 
 impl ShepherdSetting {
-    pub const ALL: [Self; 3] = [Self::Off, Self::Ask, Self::On];
+    pub const ALL: [Self; 2] = [Self::Off, Self::On];
 
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Off => "off",
-            Self::Ask => "ask",
             Self::On => "on",
         }
     }
 
+    /// `on` or `off`, in any case. The retired `ask` reads as `off`.
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
+        let text = text.trim();
+        if text.eq_ignore_ascii_case("ask") {
+            return Some(Self::Off);
+        }
         Self::ALL
             .into_iter()
-            .find(|s| s.as_str().eq_ignore_ascii_case(text.trim()))
+            .find(|s| s.as_str().eq_ignore_ascii_case(text))
     }
 
     /// A plan of one step has nothing to hand out, so it is never shepherded.
@@ -61,12 +68,11 @@ impl ShepherdSetting {
     pub fn at_approval(self, open_steps: usize) -> AtApproval {
         match self {
             Self::On if open_steps > 1 => AtApproval::Shepherd,
-            Self::Ask if open_steps > 1 => AtApproval::Offer,
             _ => AtApproval::Implement,
         }
     }
 
-    /// Will members carry out an approved plan of several steps, or offer to?
+    /// Will members carry out an approved plan of several steps?
     /// What the planner is told about who does the work (#3384).
     #[must_use]
     pub fn hands_plans_to_members(self) -> bool {

@@ -224,9 +224,9 @@ UPDATE_DOCS=1 cargo test -p newt-tui the_target_set_doc_is_generated_from_this_r
 | `/restart` | — | `/` command | Session | keep — it performs | **none — #1965** |
 | `/resume` | — | `/` command | Session | keep — it performs | `~/.newt/events.jsonl` (chained) |
 | `/roadmap` | — | `/` command | Session | keep — it performs | — read-only |
-| `/settings shepherd` | — | field of `/settings` | Session | absorb → `/settings shepherd` | `~/.newt/receipts.jsonl` |
 | `/settings shepherd-coder` | — | field of `/settings` | Session | absorb → `/settings shepherd-coder` | `~/.newt/receipts.jsonl` |
 | `/settings shepherd-reviewer` | — | field of `/settings` | Session | absorb → `/settings shepherd-reviewer` | `~/.newt/receipts.jsonl` |
+| `/shepherding` | — | `/` command | Session | keep — it performs | `~/.newt/receipts.jsonl` |
 | `/spill` | — | `/` command | Session | keep — it performs | — read-only |
 | `/start` | — | `/` command | Session | keep — it performs | **none — #1965** |
 | `/tab` | — | `/` command | Session | keep — it performs | **none — #1965** |
@@ -258,6 +258,6 @@ UPDATE_DOCS=1 cargo test -p newt-tui the_target_set_doc_is_generated_from_this_r
 | `/thinking` | — | retired → `/settings thinking` | Tuning | absorb → `/settings thinking` | `~/.newt/receipts.jsonl` |
 | `/settings tools` | — | field of `/settings` | Tuning | absorb → `/settings tools` | `~/.newt/receipts.jsonl` |
 
-**90 registered, 47 of them typed as `/` commands (58 tokens).** Absorb 28 · keep 58 · panel 4. Receipts: settings 27 · events 7 · workspace policies 1 · read-only 36 · **missing 19**.
+**90 registered, 48 of them typed as `/` commands (59 tokens).** Absorb 27 · keep 59 · panel 4. Receipts: settings 27 · events 7 · workspace policies 1 · read-only 36 · **missing 19**.
 
 <!-- END GENERATED -->

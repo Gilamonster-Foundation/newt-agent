@@ -83,7 +83,7 @@ mod shell;
 mod shepherd;
 pub use shepherd::{
     seat_model, shepherd_setting, AtApproval, SeatModel, ShepherdSeat, ShepherdSetting,
-    SHEPHERD_ENV,
+    SHEPHERDING_HINT, SHEPHERD_ENV,
 };
 mod skills;
 mod smart_harness;
@@ -655,8 +655,8 @@ pub struct TuiConfig {
     pub workflow_grace_rounds: usize,
 
     /// Who implements an approved plan (#3370): `off` (the planner's own
-    /// context), `ask` (approval offers shepherding) or `on` (every plan of
-    /// more than one step goes to coder and reviewer members). Default `ask`.
+    /// context, the default) or `on` (every plan of more than one step goes
+    /// to coder and reviewer members). The retired `ask` reads as `off`.
     #[serde(default)]
     pub shepherd: ShepherdSetting,
     /// The backend and model the coder seat runs on, e.g.

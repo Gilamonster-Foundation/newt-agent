@@ -592,14 +592,15 @@ pub(crate) const COMMANDS: &[SlashCommand] = &[
         Receipt::Journal,
         Surface::Native,
     ),
-    cmd_on(
-        // #3370: `[tui] shepherd` — a `/settings` field row, not a verb.
-        "shepherd",
+    cmd(
+        // #3370: `/shepherding on|off` — the operator's word for who carries
+        // out an approved plan, typed at plan approval's own hint. It replaced
+        // the `/settings shepherd` field row.
+        "shepherding",
         &[],
         Family::Session,
-        Disposition::Absorb,
+        Disposition::Keep,
         Receipt::Journal,
-        Surface::Native,
     ),
     // #3370: the backend and model each shepherd seat runs on. Field rows; on
     // a rich TTY `/settings shepherd-<seat>` alone opens the picker, and typed

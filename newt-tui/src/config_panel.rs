@@ -99,9 +99,11 @@ enum Row {
     Tenacity,
     Initiative,
     Personality(PersonalityTrait),
+    /// `/shepherding on|off` (#3370), the same session override.
+    Shepherding,
 }
 
-const ROWS: [Row; 10] = [
+const ROWS: [Row; 11] = [
     Row::Persona,
     Row::Model,
     Row::Cognition,
@@ -112,6 +114,7 @@ const ROWS: [Row; 10] = [
     Row::Personality(PersonalityTrait::Warmth),
     Row::Personality(PersonalityTrait::Approachability),
     Row::Personality(PersonalityTrait::ProsocialBehavior),
+    Row::Shepherding,
 ];
 
 /// One entry in the model spinner (#1666): a model the active backend serves,
@@ -297,6 +300,7 @@ pub(crate) struct PanelState {
     tenacity: Dial<Option<Tenacity>>,
     initiative: Dial<Option<Initiative>>,
     personality: [Dial<Option<PersonalityLevel>>; 5],
+    shepherding: Dial<newt_core::config::ShepherdSetting>,
     /// The active backend's served models (#1666); `None` = the backend could
     /// not be listed when the panel opened — the row renders but won't dial.
     model_opts: Option<Vec<ModelChoice>>,
@@ -390,6 +394,7 @@ impl PanelState {
             tenacity: Dial::Inherit(cli_tenacity()),
             initiative: Dial::Inherit(cli_initiative()),
             personality: PersonalityTrait::ALL.map(|kind| Dial::Inherit(personality.get(kind))),
+            shepherding: Dial::Inherit(crate::settings_form::shepherding()),
             model_opts,
             model: Dial::Inherit(model_idx),
             current_model: current_model.to_string(),
@@ -467,6 +472,15 @@ impl PanelState {
                         .expect("clamped personality position")
                 }));
             }
+            Row::Shepherding => {
+                use newt_core::config::ShepherdSetting;
+                let all = ShepherdSetting::ALL;
+                let i = all
+                    .iter()
+                    .position(|s| *s == self.shepherding.value())
+                    .unwrap_or(0);
+                self.shepherding.set(all[clamp_step(i, dir, all.len())]);
+            }
         }
     }
 
@@ -508,6 +522,9 @@ impl PanelState {
         if self.initiative.is_dirty() {
             let _ = crate::settings_form::apply_initiative(self.initiative.value(), self.via);
         }
+        if self.shepherding.is_dirty() {
+            let _ = crate::settings_form::set_shepherding(self.shepherding.value(), self.via);
+        }
     }
 
     /// The persona action the operator chose (Keep / Clear / Switch).
@@ -535,6 +552,7 @@ impl PanelState {
         !self.cognition.is_dirty()
             && !self.tenacity.is_dirty()
             && !self.initiative.is_dirty()
+            && !self.shepherding.is_dirty()
             && !self.model.is_dirty()
             && !self.personality.iter().any(|dial| dial.is_dirty())
             && self.persona_action() == PersonaAction::Keep
@@ -943,12 +961,19 @@ impl PanelState {
                 editable: true,
             }
         });
-        // The style rows follow the dials, just before `provider`.
+        let shepherding = RowView {
+            label: "shepherding",
+            value: self.shepherding.value().to_string(),
+            provenance: "/shepherding on|off".to_string(),
+            selected: ROWS[self.sel] == Row::Shepherding,
+            editable: true,
+        };
+        // The style rows and shepherding follow the dials, just before `provider`.
         let at = rows
             .iter()
             .position(|r| r.label == "provider")
             .unwrap_or(rows.len());
-        rows.splice(at..at, traits);
+        rows.splice(at..at, traits.chain(std::iter::once(shepherding)));
         rows
     }
 
@@ -2653,6 +2678,30 @@ Read the code and explain findings. Do not edit files or run commands.
         i.cycle(1); // measured → decisive (dirty)
         assert_eq!(close_outcome(true, &i), applied);
         assert_eq!(cli_initiative(), Some(Initiative::Decisive));
+    }
+
+    /// #3370 invariant 5: the panel shows shepherding and toggles it through
+    /// the `/shepherding` override; browsing the row writes nothing.
+    #[test]
+    fn the_panel_toggles_shepherding_through_the_session_override() {
+        use newt_core::config::SHEPHERD_ENV;
+        let _g = GlobalSettingsGuard::acquire();
+        newt_core::process_env::set_var(SHEPHERD_ENV, "off");
+        let mut s = panel(None, two_personas(), Initiative::Measured);
+        s.up(); // wraps to the last row
+        let row = |s: &PanelState| {
+            let rows = s.view_rows();
+            let row = rows.iter().find(|r| r.label == "shepherding").unwrap();
+            (row.value.clone(), row.selected)
+        };
+        assert_eq!(row(&s), ("off".to_string(), true));
+        assert!(s.is_noop(), "selecting the row is not a change");
+        s.cycle(1);
+        assert_eq!(row(&s).0, "on");
+        assert!(!s.is_noop(), "a shepherding-only edit is a change");
+        assert_eq!(std::env::var(SHEPHERD_ENV).as_deref(), Ok("off"));
+        close_outcome(true, &s);
+        assert_eq!(std::env::var(SHEPHERD_ENV).as_deref(), Ok("on"));
     }
 
     #[test]

@@ -439,7 +439,6 @@ fn bounded_plan(plan: &PlanSnapshot) -> PlanSnapshot {
     PlanSnapshot {
         cwd: None,
         base_ref: None,
-        shepherd: false,
         target: plan.target.clone(),
         steps: plan
             .steps
@@ -1319,7 +1318,6 @@ mod tests {
         let plan = PlanSnapshot {
             cwd: None,
             base_ref: None,
-            shepherd: false,
             target: None,
             steps: (0..(MAX_STEPS + 5))
                 .map(|index| Step {
