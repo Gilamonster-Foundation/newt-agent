@@ -10,6 +10,6 @@ script-runner = { max-threads = 4 }
 filter = '''package(newt-core) & kind(lib) & (
     test(/^agentic::shepherd::tests::.*::script$/)
     | test(=agentic::shepherd::tests::both_runners_journal_the_same_trials)
-    | test(=agentic::shepherd::script::tests::the_script_cannot_write_connect_or_open_a_socket)
+    | test(=agentic::shepherd::script::tests::the_script_cannot_write_connect_or_send)
 )'''
 test-group = 'script-runner'

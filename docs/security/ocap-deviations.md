@@ -1507,16 +1507,24 @@ floor refuses every spawn. The script holds no authority of its own: every effec
 host's refusals of an out-of-order request handle a bug in the bundled script
 fail-closed; they are not the boundary against a hostile one, which is the
 confinement. Sequencing rules for a supplied script belong to its approval.
-`the_script_cannot_write_connect_or_open_a_socket` proves on Linux that a
-file write, a TCP connect and an AF_INET6 socket all fail. The runner is
-Linux-only: elsewhere the switch refuses with a reason. The `BrokerMediated`
+`the_script_cannot_write_connect_or_send` proves on Linux and
+macOS that a file write, a TCP connect and a datagram sent on an AF_INET6
+socket all fail. Under Seatbelt the script can create a network socket but
+cannot connect or send on it. The runner runs on Linux and macOS; elsewhere
+the switch refuses with a reason. On macOS the Xcode `python3` shim is never run: the
+host runs the `python3` in the selected developer tool directory
+(`developer_tool_directory`), or refuses, and a framework launcher's
+`Python.app` binary is admitted beside it (`exec_grant_companions`), reading
+only its framework prefix (#3545). The `BrokerMediated`
 floor is accepted for the bundled script only.
 
 Three residuals remain before an operator- or model-supplied script may run:
 
 - **Abstract AF_UNIX sockets.** `DenyDirect` leaves AF_UNIX open. A socket
   with no path is outside the fs fence
-  (Gilamonster-Foundation/agent-bridle#548).
+  (Gilamonster-Foundation/agent-bridle#548). Measured for #3545: on Linux
+  the script can also connect to a pathname socket outside its `fs_read`;
+  under Seatbelt on macOS that connect is denied.
 - **No tree kill.** `ConfinedTokioChild` kills and reaps the direct child
   only. A descendant that leaves its group survives
   (Gilamonster-Foundation/agent-bridle#549; same contract as #420 there).
