@@ -276,6 +276,54 @@ fn buffered_input_case() {
         "buffered Ctrl-C must interrupt without another terminal byte"
     );
 
+    // `/exit` typed while a turn runs is the operator leaving, not one more
+    // chat line to queue behind the turn. It was queued, and a line typed
+    // after it ran as a whole further turn before the session ended. The turn
+    // stops, the queue empties, the prompt takes no more input and says why,
+    // and the session's next read is the exit.
+    cockpit.handle_request(SurfaceRequest::TurnEnded).unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    cockpit
+        .handle_request(SurfaceRequest::TurnStarted {
+            cancel: Arc::clone(&cancel),
+        })
+        .unwrap();
+    // The session is in its turn, not waiting on a read.
+    cockpit.pending_read = None;
+    cockpit.on_outcome(EditorOutcome::Line("typed before leaving".into()));
+    assert_eq!(cockpit.queued.len(), 1);
+    cockpit.on_outcome(EditorOutcome::Line("/exit".into()));
+    assert!(
+        cancel.load(Ordering::SeqCst),
+        "an exit typed mid-turn must stop the turn"
+    );
+    assert!(cockpit.queued.is_empty(), "nothing queued may run after it");
+    let draft = cockpit.editor.draft();
+    cockpit.on_event(Event::Paste("hello?".into())).unwrap();
+    cockpit
+        .on_event(Event::Key(crossterm::event::KeyCode::Enter.into()))
+        .unwrap();
+    assert_eq!(cockpit.editor.draft(), draft, "the prompt is closed");
+    assert!(cockpit.queued.is_empty());
+    let shown = tty.painted().len();
+    cockpit.draw().unwrap();
+    assert!(
+        tty.wait_for_painted_after(shown, "shutting down", std::time::Duration::from_secs(2)),
+        "the status row must say the session is shutting down"
+    );
+    cockpit.handle_request(SurfaceRequest::TurnEnded).unwrap();
+    let (reply, read) = std::sync::mpsc::sync_channel(1);
+    cockpit
+        .handle_request(SurfaceRequest::ReadLine {
+            prompt: String::new(),
+            reply,
+        })
+        .unwrap();
+    assert!(
+        matches!(read.try_recv(), Ok(Ok(ReadOutcome::Eof))),
+        "the session's next read is the exit"
+    );
+
     // An invalid tty must fail before crossterm can enter its EOF read loop.
     // Restore the owned fd before checking the result or dropping the cockpit.
     let saved = unsafe { libc::dup(libc::STDIN_FILENO) };

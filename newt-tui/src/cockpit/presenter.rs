@@ -1173,6 +1173,8 @@ pub(crate) struct Presenter {
     mouse_handed_back: bool,
     queued: VecDeque<String>,
     turn: Option<Turn>,
+    /// The operator asked to leave, and when: see [`Self::close`].
+    closing: Option<Instant>,
     /// The `suspended` edge detector for re-asserting raw mode after a modal.
     /// The registration is weak, so the target must be held alongside it.
     arbiter: newt_core::tty::EphemeralRegistration,
@@ -1378,6 +1380,7 @@ impl Presenter {
             #[cfg(feature = "live-spill")]
             mouse_handed_back: false,
             queued: VecDeque::new(),
+            closing: None,
             turn: None,
             arbiter,
             _arbiter_target: ephemeral,
@@ -1438,6 +1441,9 @@ impl Presenter {
                 // anything new — same order as the classic surface.
                 if self.surface.take_end_quit() {
                     let _ = reply.send(Ok(ReadOutcome::EndAndQuit));
+                } else if self.closing.is_some() {
+                    // The turn in the way has stopped; this read is the exit.
+                    let _ = reply.send(Ok(ReadOutcome::Eof));
                 } else if let Some(line) = self.queued.pop_front() {
                     self.screen.queued = self.queued.len();
                     self.hand_over(&line);
@@ -1463,8 +1469,13 @@ impl Presenter {
                 // The session is asking, not serving a command: the question
                 // stays inline, under the turn that asked it.
                 self.serving_command = false;
-                if self.surface.take_end_quit() {
-                    let _ = reply.send(Ok(ReadOutcome::EndAndQuit));
+                let leaving = if self.surface.take_end_quit() {
+                    Some(ReadOutcome::EndAndQuit)
+                } else {
+                    self.closing.map(|_| ReadOutcome::Eof)
+                };
+                if let Some(outcome) = leaving {
+                    let _ = reply.send(Ok(outcome));
                     self.dirty = true;
                     return Ok(());
                 }
@@ -1950,6 +1961,9 @@ impl Presenter {
                 self.escape_during_turn();
                 Ok(())
             }
+            // Shutting down: the prompt takes nothing more. The arm above
+            // still lets Ctrl-C reach a turn that is slow to stop.
+            Event::Key(_) | Event::Paste(_) if self.closing.is_some() => Ok(()),
             Event::Key(key) if key.kind == KeyEventKind::Press && self.meta_key(&key)? => Ok(()),
             other => {
                 // The editor stays mounted across turns, so what its palette
@@ -2308,6 +2322,7 @@ impl Presenter {
             }
             EditorOutcome::EndAndQuit => {
                 if let Some(reply) = self.pending_read.take() {
+                    self.close();
                     let _ = reply.send(Ok(ReadOutcome::EndAndQuit));
                 } else {
                     self.surface.arm_end_quit();
@@ -2324,6 +2339,7 @@ impl Presenter {
             }
             EditorOutcome::Eof => {
                 if let Some(reply) = self.pending_read.take() {
+                    self.close();
                     let _ = reply.send(Ok(ReadOutcome::Eof));
                 }
             }
@@ -2340,6 +2356,14 @@ impl Presenter {
     /// queued for the next `ReadLine`. It was already echoed into scrollback
     /// by the editor, so a queued line reads back exactly like a sent one.
     fn submit(&mut self, body: String) {
+        if ends_session(&body) {
+            self.close();
+            // The session is busy and will not read this line: its next read
+            // is answered with the exit instead (`SurfaceRequest::ReadLine`).
+            if self.pending_read.is_none() {
+                return;
+            }
+        }
         if let Some(reply) = self.pending_read.take() {
             self.hand_over(&body);
             let _ = reply.send(Ok(ReadOutcome::Line(body)));
@@ -2355,6 +2379,21 @@ impl Presenter {
                 }
             }
         }
+    }
+
+    /// The operator is leaving. A turn in the way is stopped as Ctrl-C stops
+    /// it, nothing queued behind it will run, and from here the prompt takes
+    /// no input and the status row says so until the session has ended. An
+    /// exit typed mid-turn used to wait in the queue as one more chat line.
+    fn close(&mut self) {
+        self.closing = Some(Instant::now());
+        self.queued.clear();
+        self.screen.queued = 0;
+        if let Some(turn) = &self.turn {
+            turn.cancel.store(true, Ordering::SeqCst);
+            newt_core::tty::note_interrupt_press();
+        }
+        self.dirty = true;
     }
 
     fn status_rows(&self) -> u16 {
@@ -2403,6 +2442,17 @@ impl Presenter {
         // #3334: the list shows the roster as of this frame. The clock tick
         // already redraws, so a running sub-agent's row moves by itself.
         self.editor.set_agents(self.surface.agent_list());
+        // Whatever the session is still printing on its own line comes first.
+        if let (Some(since), true) = (self.closing, self.stream.partial().is_empty()) {
+            let spent = since.elapsed();
+            self.screen.status = newt_core::tty::format_spinner(
+                (spent.as_millis() / CLOCK_TICK.as_millis()) as usize,
+                spent.as_secs_f32(),
+                "shutting down…",
+                0,
+            )
+            .into_bytes();
+        }
         let status_rows = self.status_rows();
         let editor_rows =
             self.editor
@@ -2414,6 +2464,15 @@ impl Presenter {
         self.last_draw = Instant::now();
         Ok(())
     }
+}
+
+/// A line the session ends on: the words it takes bare at the prompt, and the
+/// slash command with its alias.
+fn ends_session(line: &str) -> bool {
+    matches!(
+        crate::chat::operator_task(line).as_str(),
+        "exit" | "quit" | "/exit" | "/quit"
+    )
 }
 
 /// Is the cockpit usable here? Rich surface already chosen by the caller;
@@ -2432,6 +2491,18 @@ pub(crate) fn supported() -> bool {
 #[cfg_attr(test, serial_test::serial(tty_arbiter))]
 #[cfg(test)]
 mod tests {
+    /// Only a line that is the exit, whole, ends the session: prose that
+    /// opens with the word is still a chat line.
+    #[test]
+    fn only_a_whole_exit_line_ends_the_session() {
+        for line in ["/exit", "/quit", "exit", "quit", "  /exit  "] {
+            assert!(super::ends_session(line), "{line:?}");
+        }
+        for line in ["/exit --help", "quit doing that", "exit code 2?", ""] {
+            assert!(!super::ends_session(line), "{line:?}");
+        }
+    }
+
     /// **The presenter USES the guard** (#1925), which the PTY tests cannot
     /// show. They prove `RawModeGuard` restores; a guard that is correct and
     /// unused is exactly the state these files were in before #1897.
