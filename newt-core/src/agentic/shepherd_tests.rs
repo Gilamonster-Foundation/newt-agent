@@ -78,6 +78,8 @@ struct FakeHost {
     /// How the coder's and the reviewer's process ended, per run of that role.
     coder_error: Vec<Option<&'static str>>,
     reviewer_error: Vec<Option<&'static str>>,
+    /// How each reviewer turn ended, per run of that role.
+    reviewer_end: Vec<TurnEndReason>,
     /// The acceptance command is refused before it runs: no exit code.
     check_refused: bool,
     /// What an acceptance command does besides exiting.
@@ -179,6 +181,7 @@ impl FakeHost {
             reviewer_writes: false,
             coder_error: vec![None],
             reviewer_error: vec![None],
+            reviewer_end: vec![TurnEndReason::Completed],
             check_refused: false,
             check_does: Checking::Exits,
             formatter: None,
@@ -258,6 +261,7 @@ impl MemberHost for FakeHost {
         let mut reply = self.closing.clone();
         let mut error = scripted(&self.coder_error, attempt);
         let mut verdict_calls = None;
+        let mut end = TurnEndReason::Completed;
         if seat.role == "coder" {
             let coder = if self.step_coders.is_empty() {
                 scripted(&self.coder, attempt)
@@ -320,6 +324,7 @@ impl MemberHost for FakeHost {
             reply = review.reply;
             verdict_calls = executed(&review.calls);
             error = scripted(&self.reviewer_error, attempt);
+            end = scripted(&self.reviewer_end, attempt);
             if self.reviewer_writes {
                 let mut state = self.state.lock().unwrap();
                 state
@@ -331,7 +336,7 @@ impl MemberHost for FakeHost {
         }
         MemberEnd {
             model: format!("{}-model", seat.role),
-            end: Some(TurnEndReason::Completed),
+            end: Some(end),
             tokens_in: 1_000,
             tokens_out: 200,
             tool_calls: 3,
@@ -1221,9 +1226,9 @@ async fn a_missing_verdict_is_asked_again_once_without_another_coder() {
     }
 }
 
+both!(the_first_reviews_finding_survives_its_re_ask);
 /// Regression (S8): when the fresh reviewer also makes no call, the first
 /// reviewer's finding still reaches the planner.
-both!(the_first_reviews_finding_survives_its_re_ask);
 async fn the_first_reviews_finding_survives_its_re_ask() {
     let roster = roster();
     let mut host = FakeHost::new(&roster);
@@ -1251,12 +1256,12 @@ async fn the_first_reviews_finding_survives_its_re_ask() {
     }
 }
 
+both!(every_reason_reaches_the_planners_summary_whole_or_fairly_cut);
 /// Regression (blocker 2): two executed `submit_verdict` calls, a
 /// 1,130-character reason and "Wrong target file", fit the 1,200-character
 /// budget together. The verdict kept both, but `Trial::summary` clipped them
 /// again after its step, diff, checks and member rows, so the planner never
 /// saw the second.
-both!(every_reason_reaches_the_planners_summary_whole_or_fairly_cut);
 async fn every_reason_reaches_the_planners_summary_whole_or_fairly_cut() {
     let roster = roster();
     let mut host = FakeHost::new(&roster);
@@ -1331,10 +1336,10 @@ fn every_submitted_reason_reaches_the_planner_whole() {
     }
 }
 
+both!(a_verdict_call_is_never_asked_again);
 /// A review that called `submit_verdict` is never asked again, whatever the
 /// call said. Only one well-formed `complete` call approves: two calls, or a
 /// malformed one, do not.
-both!(a_verdict_call_is_never_asked_again);
 async fn a_verdict_call_is_never_asked_again() {
     use serde_json::json;
     let complete = json!({ "verdict": "complete", "reason": "done" });
@@ -1873,17 +1878,15 @@ async fn stopping_the_run_during_a_command_starts_no_reviewer_and_lands_nothing(
     assert!(host.state.lock().unwrap().landed.is_empty());
 }
 
-/// A command that never exits does not hold the run: the operator's stop
-/// ends the wait, and dropping the host's future is what ends the command.
 /// Parity by record (#3409): the same plan, run by `round` and by the
 /// workflow script against the same fake host, journals the same trials,
 /// briefs and diffs included by content id, and ends the same way.
 #[cfg(all(target_os = "linux", feature = "confine"))]
 #[tokio::test]
 async fn both_runners_journal_the_same_trials() {
-    let scenarios: [fn(&mut FakeHost); 6] = [
+    let scenarios: [fn(&mut FakeHost); 9] = [
         |_| {},
-        |host| host.reviewer = vec!["Copied, not moved.\nVERDICT: continue", "VERDICT: complete"],
+        |host| host.reviewer = vec![gave("continue", "Copied, not moved."), gave("complete", "")],
         |host| host.exits = vec![101, 0],
         |host| host.coder = vec![Coder::Nothing],
         |host| host.exits = vec![101],
@@ -1893,8 +1896,32 @@ async fn both_runners_journal_the_same_trials() {
         |host| {
             host.coder = vec![Coder::Nothing];
             host.closing = format!("Found the cause.{ASK_VERDICT}");
-            host.reviewer = vec!["Looks right.", "VERDICT: complete"];
+            host.reviewer = vec![wrote("Looks right."), gave("complete", "")];
         },
+        // A review that makes no call is asked once more, and the first
+        // review's words are folded into the second's verdict.
+        |host| host.reviewer = vec![wrote("Copied, not moved."), wrote("Looks fine.")],
+        // An investigation's second review that did not finish.
+        |host| {
+            host.coder = vec![Coder::Nothing];
+            host.closing = "Found the cause.".into();
+            host.reviewer = vec![wrote("Looks right."), gave("complete", "")];
+            host.reviewer_end = vec![TurnEndReason::Completed, TurnEndReason::RoundCap];
+        },
+        // An investigation's first review that called but did not finish.
+        |host| {
+            host.coder = vec![Coder::Nothing];
+            host.closing = "Found the cause.".into();
+            host.reviewer_end = vec![TurnEndReason::RoundCap];
+        },
+    ];
+    let expected = [
+        (
+            6,
+            "The first review, which made no call, wrote:\nCopied, not moved.",
+        ),
+        (7, "the report review did not finish"),
+        (8, "the report review did not finish"),
     ];
     for (at, scenario) in scenarios.into_iter().enumerate() {
         let mut ends = Vec::new();
@@ -1905,7 +1932,7 @@ async fn both_runners_journal_the_same_trials() {
             let (runner, host) = runner(host, &roster);
             let runner = runner.with_script(script);
             let mut plan = plan_from_steps(None, &steps(1, Some("cargo check")));
-            if at == 5 {
+            if matches!(at, 5 | 7 | 8) {
                 plan.subtasks[0].instruction = "Investigate the build failure".into();
             }
             let run = run_plan(&mut plan, &Caveats::top(), &runner).await;
@@ -1932,11 +1959,17 @@ async fn both_runners_journal_the_same_trials() {
             ));
         }
         assert!(!ends[0].2.is_empty());
+        if let Some((_, words)) = expected.iter().find(|(case, _)| *case == at) {
+            let failed = ends[0].1.as_deref().unwrap_or_default();
+            assert!(failed.contains(words), "scenario {at}: {failed}");
+        }
         assert_eq!(ends[0], ends[1], "scenario {at}");
     }
 }
 
 both!(a_command_that_never_exits_ends_when_the_run_is_stopped);
+/// A command that never exits does not hold the run: the operator's stop
+/// ends the wait, and dropping the host's future is what ends the command.
 async fn a_command_that_never_exits_ends_when_the_run_is_stopped() {
     let roster = roster();
     let mut host = FakeHost::new(&roster);

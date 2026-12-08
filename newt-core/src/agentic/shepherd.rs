@@ -2376,40 +2376,49 @@ impl ShepherdRunner {
             if let Some(verdict) = problem {
                 return (change, verdict);
             }
-            let ran = reviewer
-                .verdict_calls
-                .as_ref()
-                .is_some_and(|record| !record.submitted.is_empty());
-            if investigation
-                && (first_review.is_some() || reviewer.error.is_some() || ran)
-                && reviewer.end != Some(TurnEndReason::Completed)
+            if let Some(verdict) = Self::reviewed(investigation, first_review.as_deref(), &reviewer)
             {
-                return (
-                    change,
-                    verdict(
-                        VerdictKind::Blocked,
-                        "the report review did not finish".into(),
-                    ),
-                );
-            }
-            if let Some(first) = &first_review {
-                // The first review's words go to the planner too: it may
-                // have named the defect this one did not.
-                let mut verdict = reviewer.verdict();
-                if !first.is_empty() {
-                    let finding = format!("The first review, which made no call, wrote:\n{first}");
-                    verdict = Verdict::review(verdict.kind, [finding.as_str(), &verdict.reasons]);
-                }
                 return (change, verdict);
-            }
-            if reviewer.error.is_some() || ran {
-                return (change, reviewer.verdict());
             }
             // No call is never approval: whether or not the role declares the
             // verdict gate, the reviewer is asked once more, then blocked.
             first_review = Some(reviewer.reply.trim().to_string());
             brief.push_str(ASK_VERDICT);
         }
+    }
+
+    /// What a review that finished without a problem decided, or `None`
+    /// when it made no call and is to be asked once more. `first_review` is
+    /// what the first review wrote when this one is the second ask.
+    fn reviewed(
+        investigation: bool,
+        first_review: Option<&str>,
+        reviewer: &MemberEnd,
+    ) -> Option<Verdict> {
+        let ran = reviewer
+            .verdict_calls
+            .as_ref()
+            .is_some_and(|record| !record.submitted.is_empty());
+        if investigation
+            && (first_review.is_some() || reviewer.error.is_some() || ran)
+            && reviewer.end != Some(TurnEndReason::Completed)
+        {
+            return Some(Verdict::new(
+                VerdictKind::Blocked,
+                "the report review did not finish",
+            ));
+        }
+        if let Some(first) = first_review {
+            // The first review's words go to the planner too: it may
+            // have named the defect this one did not.
+            let mut verdict = reviewer.verdict();
+            if !first.is_empty() {
+                let finding = format!("The first review, which made no call, wrote:\n{first}");
+                verdict = Verdict::review(verdict.kind, [finding.as_str(), &verdict.reasons]);
+            }
+            return Some(verdict);
+        }
+        (reviewer.error.is_some() || ran).then(|| reviewer.verdict())
     }
 
     /// Run the host's formatters on the workspace, when the step's role

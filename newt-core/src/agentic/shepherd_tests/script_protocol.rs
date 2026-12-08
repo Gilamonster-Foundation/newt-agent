@@ -6,7 +6,7 @@ use crate::agentic::shepherd::script::{Round, Served};
 use serde_json::json;
 
 /// A runner over a fake host, and a step that runs `cargo check`.
-fn host(investigate: bool, reviewer: Vec<&'static str>) -> (ShepherdRunner, Arc<FakeHost>) {
+fn host(investigate: bool, reviewer: Vec<Review>) -> (ShepherdRunner, Arc<FakeHost>) {
     let roster = roster();
     let mut host = FakeHost::new(&roster);
     host.default_check = Some("cargo check".into());
@@ -79,7 +79,7 @@ async fn judged(runner: &ShepherdRunner, round: &mut Round<'_>) -> Value {
 /// landed trial and no LANDED marker. Landing now ends the step.
 #[tokio::test]
 async fn a_landing_is_journaled_with_the_commit_and_ends_the_step() {
-    let (runner, host) = host(false, vec!["VERDICT: complete"]);
+    let (runner, host) = host(false, vec![gave("complete", "Looks right.")]);
     let step = step(false);
     let session = Caveats::top();
     let mut round = Round::new(&step, &session, false);
@@ -99,7 +99,7 @@ async fn a_landing_is_journaled_with_the_commit_and_ends_the_step() {
 /// ran on, and the gates after would accept the old tree's results.
 #[tokio::test]
 async fn the_change_is_not_read_again_after_its_checks_ran() {
-    let (runner, _host) = host(false, vec!["VERDICT: complete"]);
+    let (runner, _host) = host(false, vec![gave("complete", "Looks right.")]);
     let step = step(false);
     let session = Caveats::top();
     let mut round = Round::new(&step, &session, false);
@@ -113,7 +113,7 @@ async fn the_change_is_not_read_again_after_its_checks_ran() {
 /// first one's rejection.
 #[tokio::test]
 async fn complete_needs_the_hosts_reviewer_and_a_reviewer_is_not_asked_twice() {
-    let (runner, _host) = host(true, vec!["VERDICT: complete"]);
+    let (runner, _host) = host(true, vec![gave("complete", "Looks right.")]);
     let step = step(true);
     let session = Caveats::top();
     let mut round = Round::new(&step, &session, true);
@@ -129,7 +129,7 @@ async fn complete_needs_the_hosts_reviewer_and_a_reviewer_is_not_asked_twice() {
     assert_eq!(trials[0].node.payload.verdict.kind, VerdictKind::Blocked);
     assert!(trials[0].node.payload.findings.is_none());
 
-    let (runner, _host) = host(false, vec!["No.\nVERDICT: continue", "VERDICT: complete"]);
+    let (runner, _host) = host(false, vec![gave("continue", "No."), gave("complete", "")]);
     let step = self::step(false);
     let mut round = Round::new(&step, &session, false);
     let at = judged(&runner, &mut round).await;
@@ -138,13 +138,24 @@ async fn complete_needs_the_hosts_reviewer_and_a_reviewer_is_not_asked_twice() {
     assert!(ended(ask(&runner, &mut round, review).await)
         .unwrap_err()
         .contains("or again"));
+
+    // A review that made its call is never asked again.
+    let (runner, _host) = host(false, vec![gave("continue", "No."), gave("complete", "")]);
+    let mut round = Round::new(&step, &session, false);
+    let at = judged(&runner, &mut round).await;
+    let review = json!({"op": "run", "role": "reviewer", "ws": at["ws"], "again": false});
+    reply(ask(&runner, &mut round, review).await);
+    let again = json!({"op": "run", "role": "reviewer", "ws": at["ws"], "again": true});
+    assert!(ended(ask(&runner, &mut round, again).await)
+        .unwrap_err()
+        .contains("or again"));
 }
 
 /// Blocker 4: a coder request with no attempt read as attempt 0, and a
 /// check with no command matched the absent next command.
 #[tokio::test]
 async fn a_request_missing_its_attempt_or_its_command_is_refused() {
-    let (runner, host) = host(false, vec!["VERDICT: complete"]);
+    let (runner, host) = host(false, vec![gave("complete", "Looks right.")]);
     let step = step(false);
     let session = Caveats::top();
     let mut round = Round::new(&step, &session, false);
@@ -156,7 +167,7 @@ async fn a_request_missing_its_attempt_or_its_command_is_refused() {
         .contains("without an attempt"));
     assert!(host.roles_seen().is_empty(), "no coder started");
 
-    let (runner, host) = self::host(false, vec!["VERDICT: complete"]);
+    let (runner, host) = self::host(false, vec![gave("complete", "Looks right.")]);
     let mut round = Round::new(&step, &session, false);
     let at = judged(&runner, &mut round).await;
     let check = json!({"op": "check", "ws": at["ws"]});
@@ -181,7 +192,7 @@ async fn a_request_missing_its_attempt_or_its_command_is_refused() {
 /// attempt from what it holds, the reviewer's reason included.
 #[tokio::test]
 async fn a_script_that_dies_after_its_reviewer_still_journals_the_reviewers_reason() {
-    let (runner, host) = host(false, vec!["Breaks the API.\nVERDICT: blocked"]);
+    let (runner, host) = host(false, vec![gave("blocked", "Breaks the API.")]);
     let step = step(false);
     let session = Caveats::top();
     let mut round = Round::new(&step, &session, false);

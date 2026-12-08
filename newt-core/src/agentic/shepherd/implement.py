@@ -111,17 +111,11 @@ def judge(at, commands, coder, sent_back, standing):
     asked = False
     while True:
         at.judged = True
-        review = call("run", ws=at.ws, role="reviewer", again=asked)
-        if review["problem"]:
-            return review["problem"]
-        if asked or review["error"] is not None or review["said_verdict"]:
-            if investigation and review["end"] != "completed":
-                return verdict("blocked", "the report review did not finish")
-            return review["verdict"]
-        if not investigation and not review["verdict_required"]:
-            return verdict("complete", "review finished; the role requires no verdict line")
+        # The host's verdict, the first review's words folded in; None asks once more.
+        decided = call("run", ws=at.ws, role="reviewer", again=asked)["verdict"]
+        if decided is not None:
+            return decided
         asked = True
-
 
 def main():
     step = json.loads(sys.stdin.readline())

@@ -26,7 +26,7 @@ use serde_json::{json, Value};
 
 use super::{
     copied, end_label, findings_of, mechanical, member_run, Caveats, Change, Check, Landed,
-    MemberEnd, MemberRun, PostGate, Setup, ShepherdRunner, Step, Verdict, VerdictKind, ASK_VERDICT,
+    MemberEnd, MemberRun, Setup, ShepherdRunner, Step, Verdict, VerdictKind, ASK_VERDICT,
     RETURN_CAP,
 };
 
@@ -54,6 +54,8 @@ pub(super) struct Round<'s> {
     review: Option<Verdict>,
     /// The reviewer was asked again for its verdict on this attempt.
     asked_again: bool,
+    /// What the first review wrote when it made no `submit_verdict` call.
+    first_review: Option<String>,
     landed: Option<Landed>,
 }
 
@@ -83,6 +85,7 @@ impl<'s> Round<'s> {
             gated: 0,
             review: None,
             asked_again: false,
+            first_review: None,
             landed: None,
         }
     }
@@ -252,7 +255,11 @@ impl ShepherdRunner {
             ("run", Some("reviewer")) => {
                 let again = request.get("again") == Some(&Value::Bool(true));
                 let reviewed = round.members.iter().any(|member| member.role == "reviewer");
-                if round.gated != 2 || reviewed != again || round.asked_again {
+                if round.gated != 2
+                    || reviewed != again
+                    || round.asked_again
+                    || again != round.first_review.is_some()
+                {
                     return self.fail(
                         round,
                         "the workflow script asked for a reviewer before the gates passed, or again"
@@ -285,25 +292,19 @@ impl ShepherdRunner {
                         &mut round.members,
                     )
                     .await;
-                let said = super::parse_verdict_line(&reviewer.reply).is_some();
-                let required = self.roles.reviewer.runs_gate(PostGate::Verdict);
-                let verdict = reviewer.verdict();
-                round.review = Some(match &problem {
-                    Some(problem) => problem.clone(),
-                    None if !required && !said && reviewer.error.is_none() => Verdict::new(
-                        VerdictKind::Complete,
-                        "review finished; the role requires no verdict line",
-                    ),
-                    None => verdict.clone(),
+                // The host decides, as judge does: `None` asks once more.
+                let decided = problem.or_else(|| {
+                    Self::reviewed(
+                        round.investigation,
+                        round.first_review.as_deref(),
+                        &reviewer,
+                    )
                 });
-                Served::Reply(json!({
-                    "problem": problem,
-                    "error": reviewer.error,
-                    "end": end_label(reviewer.end),
-                    "verdict": verdict,
-                    "said_verdict": said,
-                    "verdict_required": required,
-                }))
+                if decided.is_none() {
+                    round.first_review = Some(reviewer.reply.trim().to_string());
+                }
+                round.review = Some(decided.clone().unwrap_or_else(|| reviewer.verdict()));
+                Served::Reply(json!({ "verdict": decided }))
             }
             ("change", None) => {
                 if !round.checks.is_empty() {
@@ -315,7 +316,7 @@ impl ShepherdRunner {
                 if request.get("format") == Some(&Value::Bool(true)) {
                     self.format(step, &workspace).await;
                 }
-                (round.gated, round.review) = (0, None);
+                (round.gated, round.review, round.first_review) = (0, None, None);
                 Served::Reply(match self.host.change(&workspace) {
                     Ok(change) => {
                         let reply = json!({"tree": change.tree, "diff": change.diff, "paths": change.paths});
@@ -490,7 +491,12 @@ impl ShepherdRunner {
         round.copies.clear();
         round.findings = None;
         round.review_brief = None;
-        (round.gated, round.review, round.asked_again) = (0, None, false);
+        (
+            round.gated,
+            round.review,
+            round.asked_again,
+            round.first_review,
+        ) = (0, None, false, None);
         Ok(())
     }
 
