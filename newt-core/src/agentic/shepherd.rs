@@ -1783,69 +1783,12 @@ impl ShepherdRunner {
     async fn round(&self, step: &Step<'_>, session: &Caveats) -> Result<String, String> {
         let host = &*self.host;
         let subject = &subject_of(step.task);
-        // Asked before a workspace is opened, so a step that never starts
-        // leaves nothing behind.
-        // `(what the step's row says, what the planner is told)`.
-        let refused = if self.roster.halted() {
-            Some(("stopped by the operator", "stopped by the operator"))
-        } else if self.still_on.as_ref().is_some_and(|on| !on()) {
-            Some((
-                "shepherd mode was turned off before it started",
-                "shepherd mode was turned off before this step started",
-            ))
-        } else {
-            None
-        };
-        if let Some((row, told)) = refused {
-            self.stop_step(step.id, row);
-            return Err(format!("step: {}\n{told}", clip(subject, 160)));
+        if let Some(refused) = self.refused(step) {
+            return Err(refused);
         }
         let investigation = self.investigation(step);
         let workspace = host.open(step.base)?;
-        let commands: Vec<String> = step
-            .verify
-            .map(str::to_string)
-            .or_else(|| {
-                // A red or green step's check is its own: the repository
-                // default proves nothing about the test it is about.
-                let coder = self.coder_for(step.id);
-                if !investigation && coder.runs_gate(PostGate::Acceptance) && !is_step_kind(coder) {
-                    host.default_check()
-                } else {
-                    None
-                }
-            })
-            .into_iter()
-            .collect();
-        // A step's role only narrows: the coder seat's clamp and read-only
-        // gate hold for it too.
-        let coder_caveats = seat_caveats(
-            &seat_caveats(session, &self.roles.coder, false),
-            self.coder_for(step.id),
-            investigation,
-        );
-        let build_grant = MemberBuildGrant::for_seat(
-            &workspace,
-            self.coder_for(step.id),
-            false,
-            self.approved_checks
-                .get(step.id)
-                .filter(|command| commands.contains(command))
-                .map(String::as_str),
-        )
-        // The coder seat may build too: a step's role never adds authority.
-        .filter(|_| !investigation && build_grant::role_allows_build(&self.roles.coder));
-        // Read before this round records anything about the step: a step
-        // the run never named has no place in a plan to report.
-        let context = self.context(step.id);
-        // The exact command its build grant covers, never a red step's.
-        let repair_check = self
-            .approved_checks
-            .get(step.id)
-            .filter(|command| commands.contains(command))
-            .filter(|_| build_grant.is_some())
-            .filter(|_| !self.coder_for(step.id).names_gate(PostGate::CheckFails))
-            .map(String::as_str);
+        let setup = self.setup(step, session, &workspace, investigation);
         // A move the step spells out is made by the harness, once, in place
         // of the first coder. What it leaves is judged like any attempt.
         let mut moved_to = None;
@@ -1857,84 +1800,33 @@ impl ShepherdRunner {
         let mut standing: Option<String> = None;
         let mut last = String::new();
         for attempt in 1..=self.attempts {
-            if self.roster.halted() {
-                host.close(&workspace, true);
-                self.stop_step(step.id, "stopped by the operator");
-                return Err(format!(
-                    "step: {}\nstopped by the operator",
-                    clip(subject, 160)
-                ));
+            if let Some(halted) = self.attempt_start(step, &workspace, attempt) {
+                return Err(halted);
             }
-            self.roster.step(
-                step.id,
-                StepState::Running {
-                    attempt,
-                    of: self.attempts,
-                },
-            );
-            let made = match mechanical::directive(step.task)
-                .filter(|_| attempt == 1 && !investigation)
-            {
-                Some(mv) => match host.move_items(&workspace, &mv) {
-                    Ok(made) => made.map(|made| (mv, made)),
-                    Err(error) => {
-                        host.close(&workspace, false);
-                        let why = format!("the harness could not make the step's move: {error}");
-                        self.stop_step(step.id, &why);
-                        return Err(format!("step: {}\n{why}", clip(subject, 160)));
-                    }
-                },
-                None => None,
-            };
-            let brief = format!(
-                "{}{context}{}",
-                repair_lead(repair_check),
-                coder_brief(
-                    step,
-                    &commands,
-                    carry.as_deref(),
-                    moved_to.is_some(),
-                    investigation
-                )
-            );
+            let made =
+                match mechanical::directive(step.task).filter(|_| attempt == 1 && !investigation) {
+                    Some(mv) => match host.move_items(&workspace, &mv) {
+                        Ok(made) => made.map(|made| (mv, made)),
+                        Err(error) => return Err(self.move_failed(step, &workspace, &error)),
+                    },
+                    None => None,
+                };
+            let brief = self.coder_brief_for(step, &setup, carry.as_deref(), moved_to.is_some());
             let (role, (coder, stopped)) = match made {
                 Some((mv, made)) => {
-                    self.roster.announce(format!(
-                        "{}: the harness moved {} into `{made}`",
-                        self.roster.place(step.id),
-                        mv.items.join(", ")
-                    ));
+                    self.announce_move(step, &mv, &made);
                     moved_to = Some(made);
                     ("harness", (MemberEnd::default(), false))
                 }
                 None => (
                     "coder",
-                    self.seat(
-                        Seat {
-                            role: "coder",
-                            profile: self.coder_for(step.id),
-                            route: &self.routes.coder,
-                            destination: self.routes.destinations[0].as_deref(),
-                            brief: &brief,
-                            workspace: &workspace,
-                            caveats: &coder_caveats,
-                            build_grant: build_grant.as_ref(),
-                            repair_check,
-                        },
-                        subject,
-                    )
-                    .await,
+                    self.run_coder(step, &setup, &brief, &workspace, subject)
+                        .await,
                 ),
             };
             let mut members = vec![member_run(role, &coder, stopped)];
             let mut checks = Vec::new();
-            let findings = investigation.then(|| {
-                let redacted = crate::redact::redact_secrets(coder.reply.trim());
-                clip(
-                    &crate::notes_scan::neutralize_for_display(&redacted),
-                    RETURN_CAP,
-                )
-            });
+            let findings = investigation.then(|| findings_of(&coder));
             let (change, verdict) = if stopped {
                 (
                     host.change(&workspace).unwrap_or_default(),
@@ -1945,7 +1837,7 @@ impl ShepherdRunner {
                     Judging {
                         step,
                         workspace: &workspace,
-                        commands: &commands,
+                        commands: &setup.commands,
                         coder: &coder,
                         findings: findings.as_deref(),
                         sent_back: &sent_back,
@@ -1957,62 +1849,31 @@ impl ShepherdRunner {
                 )
                 .await
             };
-            let (files, added, removed) = diff_stat(&change.diff);
-            let mut trial = Trial {
-                schema: TRIAL_SCHEMA_V1.to_string(),
-                step: step.id.to_string(),
+            let mut trial = self.trial(
+                step,
                 attempt,
-                base: step.base.to_string(),
-                brief: RawContentId::from_content(brief.as_bytes()),
-                diff: RawContentId::from_content(change.diff.as_bytes()),
-                tree: change.tree.clone(),
-                files,
-                added,
-                removed,
+                &brief,
+                &change,
                 checks,
                 members,
-                findings: findings
-                    .clone()
-                    .filter(|_| verdict.kind == VerdictKind::Complete),
+                findings.clone(),
                 verdict,
-                landed: None,
-                role: self.step_roles.get(step.id).map(|role| TrialRole {
-                    name: role.name.clone(),
-                    profile: role.id,
-                }),
-            };
-            let mut land_error = None;
+            );
             if trial.verdict.kind == VerdictKind::Complete && !change.diff.trim().is_empty() {
-                // Credit who wrote the change. The reviewer judged it.
-                let models: Vec<String> = trial
-                    .members
-                    .iter()
-                    .filter(|m| m.role == "coder")
-                    .map(|m| m.model.clone())
-                    .collect();
-                let message = landing_text(step.task, moved_to.as_deref(), &trial.files);
-                match host.land(&workspace, &change.tree, &message, &models) {
-                    Ok((branch, commit)) => {
-                        let landed = Landed { branch, commit };
-                        host.remember_landing(&landed, &trial);
-                        trial.landed = Some(landed);
-                    }
+                match self.land(step, &workspace, moved_to.as_deref(), &trial) {
+                    Ok(landed) => trial.landed = Some(landed),
                     Err(error) => {
                         trial.verdict = Verdict::new(
                             VerdictKind::Blocked,
                             format!("the step was accepted but could not be committed: {error}"),
                         );
-                        land_error = Some(error);
                     }
                 }
             }
             last = trial.summary(subject, self.attempts, RETURN_CAP);
-            let kind = trial.verdict.kind;
-            let landed = trial.landed.clone();
-            let (added, removed) = (trial.added, trial.removed);
             // A command that failed, or a reviewer that said continue, judged
             // this tree. A coder that never finished did not get it judged.
-            if kind == VerdictKind::Continue
+            if trial.verdict.kind == VerdictKind::Continue
                 && (trial.members.len() > 1 || !trial.checks.is_empty())
             {
                 // An investigation can revise its report while its tree stays unchanged.
@@ -2021,71 +1882,307 @@ impl ShepherdRunner {
                 standing = Some(trial.verdict.reasons.clone());
             }
             carry = Some(trial.verdict.reasons.clone());
-            self.log
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .record(trial)
-                .map_err(|error| format!("{last}\ntrial could not be recorded: {error}"))?;
-            // What came of the attempt, in one line, for whoever is watching.
-            let why = clip(
-                carry
-                    .as_deref()
-                    .unwrap_or_default()
-                    .lines()
-                    .next()
-                    .unwrap_or_default()
-                    .trim(),
-                160,
-            );
-            let place = self.roster.place(step.id);
-            match (kind, landed) {
-                (VerdictKind::Complete, Some(landed)) => {
-                    host.close(&workspace, false);
-                    self.roster.announce(format!(
-                        "✓ {place} landed on `{}` @ {} (+{added} −{removed})",
-                        landed.branch, landed.commit
-                    ));
-                    self.roster.step(
-                        step.id,
-                        StepState::Landed {
-                            branch: landed.branch.clone(),
-                            commit: landed.commit.clone(),
-                        },
-                    );
-                    // The executor reads this marker to place the next step.
-                    return Ok(format!(
-                        "✓ LANDED on branch `{}` @ {}\n{last}",
-                        landed.branch, landed.commit
-                    ));
-                }
-                (VerdictKind::Complete, None) => {
-                    host.close(&workspace, false);
-                    self.roster.step(step.id, StepState::Passed);
-                    if let Some(report) = findings {
-                        self.roster
-                            .announce(format!("✓ {place}: findings reviewed"));
-                        return Ok(format!("{FINDINGS_PREFIX}{report}"));
-                    }
-                    self.roster
-                        .announce(format!("✓ {place}: nothing to change; its check passes"));
-                    return Ok(format!("nothing to change; its check passes\n{last}"));
-                }
-                (VerdictKind::Continue, _) if land_error.is_none() => {
-                    self.roster.announce(format!(
-                        "{place}: attempt {attempt} of {} not accepted: {why}",
-                        self.attempts
-                    ));
-                }
-                _ => {
-                    host.close(&workspace, true);
-                    self.stop_step(step.id, &why);
-                    return Err(last);
-                }
+            if let Some(ended) = self.journal(step, &workspace, trial, &last)? {
+                return ended;
             }
         }
-        host.close(&workspace, true);
+        Err(self.out_of_attempts(step, &workspace, &last))
+    }
+
+    /// Why step `step` does not start, recorded on its row: asked before a
+    /// workspace is opened, so a step that never starts leaves nothing behind.
+    fn refused(&self, step: &Step<'_>) -> Option<String> {
+        // `(what the step's row says, what the planner is told)`.
+        let refused = if self.roster.halted() {
+            Some(("stopped by the operator", "stopped by the operator"))
+        } else if self.still_on.as_ref().is_some_and(|on| !on()) {
+            Some((
+                "shepherd mode was turned off before it started",
+                "shepherd mode was turned off before this step started",
+            ))
+        } else {
+            None
+        };
+        let (row, told) = refused?;
+        self.stop_step(step.id, row);
+        Some(format!(
+            "step: {}\n{told}",
+            clip(&subject_of(step.task), 160)
+        ))
+    }
+
+    /// What a step's coder is given, fixed when its workspace opens.
+    fn setup(
+        &self,
+        step: &Step<'_>,
+        session: &Caveats,
+        workspace: &str,
+        investigation: bool,
+    ) -> Setup {
+        let coder = self.coder_for(step.id);
+        let commands: Vec<String> = step
+            .verify
+            .map(str::to_string)
+            .or_else(|| {
+                // A red or green step's check is its own: the repository
+                // default proves nothing about the test it is about.
+                if !investigation && coder.runs_gate(PostGate::Acceptance) && !is_step_kind(coder) {
+                    self.host.default_check()
+                } else {
+                    None
+                }
+            })
+            .into_iter()
+            .collect();
+        // A step's role only narrows: the coder seat's clamp and read-only
+        // gate hold for it too.
+        let coder_caveats = seat_caveats(
+            &seat_caveats(session, &self.roles.coder, false),
+            coder,
+            investigation,
+        );
+        let approved = self
+            .approved_checks
+            .get(step.id)
+            .filter(|command| commands.contains(command));
+        let build_grant =
+            MemberBuildGrant::for_seat(workspace, coder, false, approved.map(String::as_str))
+                // The coder seat may build too: a step's role never adds authority.
+                .filter(|_| !investigation && build_grant::role_allows_build(&self.roles.coder));
+        // The exact command its build grant covers, never a red step's.
+        let repair_check = approved
+            .filter(|_| build_grant.is_some())
+            .filter(|_| !coder.names_gate(PostGate::CheckFails))
+            .cloned();
+        Setup {
+            investigation,
+            commands,
+            coder_caveats,
+            build_grant,
+            repair_check,
+            // Read before this round records anything about the step: a step
+            // the run never named has no place in a plan to report.
+            context: self.context(step.id),
+        }
+    }
+
+    /// The start of an attempt: refused, with the workspace kept, when the
+    /// operator has stopped the run.
+    fn attempt_start(&self, step: &Step<'_>, workspace: &str, attempt: u32) -> Option<String> {
+        if self.roster.halted() {
+            self.host.close(workspace, true);
+            self.stop_step(step.id, "stopped by the operator");
+            return Some(format!(
+                "step: {}\nstopped by the operator",
+                clip(&subject_of(step.task), 160)
+            ));
+        }
+        self.roster.step(
+            step.id,
+            StepState::Running {
+                attempt,
+                of: self.attempts,
+            },
+        );
+        None
+    }
+
+    fn move_failed(&self, step: &Step<'_>, workspace: &str, error: &str) -> String {
+        self.host.close(workspace, false);
+        let why = format!("the harness could not make the step's move: {error}");
+        self.stop_step(step.id, &why);
+        format!("step: {}\n{why}", clip(&subject_of(step.task), 160))
+    }
+
+    fn announce_move(&self, step: &Step<'_>, mv: &mechanical::Move, made: &str) {
+        self.roster.announce(format!(
+            "{}: the harness moved {} into `{made}`",
+            self.roster.place(step.id),
+            mv.items.join(", ")
+        ));
+    }
+
+    fn coder_brief_for(
+        &self,
+        step: &Step<'_>,
+        setup: &Setup,
+        carry: Option<&str>,
+        moved: bool,
+    ) -> String {
+        format!(
+            "{}{}{}",
+            repair_lead(setup.repair_check.as_deref()),
+            setup.context,
+            coder_brief(step, &setup.commands, carry, moved, setup.investigation)
+        )
+    }
+
+    async fn run_coder(
+        &self,
+        step: &Step<'_>,
+        setup: &Setup,
+        brief: &str,
+        workspace: &str,
+        subject: &str,
+    ) -> (MemberEnd, bool) {
+        self.seat(
+            Seat {
+                role: "coder",
+                profile: self.coder_for(step.id),
+                route: &self.routes.coder,
+                destination: self.routes.destinations[0].as_deref(),
+                brief,
+                workspace,
+                caveats: &setup.coder_caveats,
+                build_grant: setup.build_grant.as_ref(),
+                repair_check: setup.repair_check.as_deref(),
+            },
+            subject,
+        )
+        .await
+    }
+
+    /// One attempt as data.
+    #[allow(clippy::too_many_arguments)]
+    fn trial(
+        &self,
+        step: &Step<'_>,
+        attempt: u32,
+        brief: &str,
+        change: &Change,
+        checks: Vec<Check>,
+        members: Vec<MemberRun>,
+        findings: Option<String>,
+        verdict: Verdict,
+    ) -> Trial {
+        let (files, added, removed) = diff_stat(&change.diff);
+        Trial {
+            schema: TRIAL_SCHEMA_V1.to_string(),
+            step: step.id.to_string(),
+            attempt,
+            base: step.base.to_string(),
+            brief: RawContentId::from_content(brief.as_bytes()),
+            diff: RawContentId::from_content(change.diff.as_bytes()),
+            tree: change.tree.clone(),
+            files,
+            added,
+            removed,
+            checks,
+            members,
+            findings: findings.filter(|_| verdict.kind == VerdictKind::Complete),
+            verdict,
+            landed: None,
+            role: self.step_roles.get(step.id).map(|role| TrialRole {
+                name: role.name.clone(),
+                profile: role.id,
+            }),
+        }
+    }
+
+    /// Commit the tree `trial` judged, crediting who wrote it. The reviewer
+    /// judged it.
+    fn land(
+        &self,
+        step: &Step<'_>,
+        workspace: &str,
+        moved_to: Option<&str>,
+        trial: &Trial,
+    ) -> Result<Landed, String> {
+        let models: Vec<String> = trial
+            .members
+            .iter()
+            .filter(|m| m.role == "coder")
+            .map(|m| m.model.clone())
+            .collect();
+        let message = landing_text(step.task, moved_to, &trial.files);
+        let (branch, commit) = self.host.land(workspace, &trial.tree, &message, &models)?;
+        let landed = Landed { branch, commit };
+        self.host.remember_landing(&landed, trial);
+        Ok(landed)
+    }
+
+    /// Record `trial`, then end the step when its verdict ends it: `None`
+    /// when another attempt follows.
+    fn journal(
+        &self,
+        step: &Step<'_>,
+        workspace: &str,
+        trial: Trial,
+        last: &str,
+    ) -> Result<Option<Result<String, String>>, String> {
+        let host = &*self.host;
+        let kind = trial.verdict.kind;
+        let landed = trial.landed.clone();
+        let findings = trial.findings.clone();
+        let (added, removed, attempt) = (trial.added, trial.removed, trial.attempt);
+        // What came of the attempt, in one line, for whoever is watching.
+        let why = clip(
+            trial
+                .verdict
+                .reasons
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .trim(),
+            160,
+        );
+        self.log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .record(trial)
+            .map_err(|error| format!("{last}\ntrial could not be recorded: {error}"))?;
+        let place = self.roster.place(step.id);
+        Ok(match (kind, landed) {
+            (VerdictKind::Complete, Some(landed)) => {
+                host.close(workspace, false);
+                self.roster.announce(format!(
+                    "✓ {place} landed on `{}` @ {} (+{added} −{removed})",
+                    landed.branch, landed.commit
+                ));
+                self.roster.step(
+                    step.id,
+                    StepState::Landed {
+                        branch: landed.branch.clone(),
+                        commit: landed.commit.clone(),
+                    },
+                );
+                // The executor reads this marker to place the next step.
+                Some(Ok(format!(
+                    "✓ LANDED on branch `{}` @ {}\n{last}",
+                    landed.branch, landed.commit
+                )))
+            }
+            (VerdictKind::Complete, None) => {
+                host.close(workspace, false);
+                self.roster.step(step.id, StepState::Passed);
+                if let Some(report) = findings {
+                    self.roster
+                        .announce(format!("✓ {place}: findings reviewed"));
+                    return Ok(Some(Ok(format!("{FINDINGS_PREFIX}{report}"))));
+                }
+                self.roster
+                    .announce(format!("✓ {place}: nothing to change; its check passes"));
+                Some(Ok(format!("nothing to change; its check passes\n{last}")))
+            }
+            (VerdictKind::Continue, _) => {
+                self.roster.announce(format!(
+                    "{place}: attempt {attempt} of {} not accepted: {why}",
+                    self.attempts
+                ));
+                None
+            }
+            (VerdictKind::Blocked, _) => {
+                host.close(workspace, true);
+                self.stop_step(step.id, &why);
+                Some(Err(last.to_string()))
+            }
+        })
+    }
+
+    fn out_of_attempts(&self, step: &Step<'_>, workspace: &str, last: &str) -> String {
+        self.host.close(workspace, true);
         self.stop_step(step.id, "out of attempts");
-        Err(format!("{last}\nretry limit reached"))
+        format!("{last}\nretry limit reached")
     }
 
     /// Run one host command. The host ends it when the operator stops the
@@ -2240,253 +2337,44 @@ impl ShepherdRunner {
                 return (change, verdict);
             }
         }
-        // Code the change adds that still stands where it was. A step that
-        // moves code is sent back for it before any command runs: commands
-        // build only what is declared, and a new file nothing declares
-        // passed them, live, as a reviewer passed the copy. A step that does
-        // not say it moves code shows it to the reviewer instead.
-        let searched = if self.coder_for(step.id).runs_gate(PostGate::MovedNotCopied) {
-            copied::searched(&change.diff)
-        } else {
-            Vec::new()
-        };
-        let copies = if searched.is_empty() {
-            Vec::new()
-        } else {
-            copied::copies(&change.diff, &host.find(workspace, &change.tree, &searched))
-        };
-        if !copies.is_empty() && copied::moves_code(step.task) {
-            return (change, again(copied::reason(&copies)));
+        let (problem, copies) = self.gates_before(step, workspace, &change, on.commands.is_empty());
+        if let Some(verdict) = problem {
+            return (change, verdict);
         }
-        // A move takes only the code it names. A line it removes and adds
-        // nowhere was deleted, and no command sees a test module that is no
-        // longer declared: fewer tests still compile.
-        if self.coder_for(step.id).runs_gate(PostGate::NoLostLines) && copied::moves_code(step.task)
-        {
-            let lost = lost::lost(&change.diff);
-            if !lost.is_empty() {
-                return (change, again(lost::reason(&lost)));
-            }
-        }
-        // The step-kind gates (#3486), named by the step's role.
-        let kind = self.coder_for(step.id);
-        let red = kind.names_gate(PostGate::CheckFails);
-        // Both sides of a rename: moving a test away changes it.
-        let files = change.paths.clone();
-        if red && change.diff.trim().is_empty() {
-            return (
-                change,
-                again("a red step adds a failing test, and this one changed nothing".into()),
-            );
-        }
-        if is_step_kind(kind) && on.commands.is_empty() {
-            return (
-                change,
-                verdict(
-                    VerdictKind::Blocked,
-                    "a red or green step runs its own check, and none ran for this one: give \
-                     it a verify command the session may run, or approve it"
-                        .into(),
-                ),
-            );
-        }
-        if kind.names_gate(PostGate::TestFilesOnly) {
-            let other: Vec<&String> = files
-                .iter()
-                .filter(|f| !crate::role_profile::red_may_change(f))
-                .collect();
-            if !other.is_empty() {
-                return (
-                    change,
-                    again(format!(
-                        "this step changes only test files, and it changed: {}. Put the \
-                         test in a test file and leave the code alone: a later step makes \
-                         it pass.",
-                        other
-                            .iter()
-                            .map(|f| format!("`{f}`"))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    )),
-                );
-            }
-        }
-        if red
-            && !files.iter().any(|f| {
-                crate::role_profile::is_test_path(f) && !crate::role_profile::is_lockfile(f)
-            })
-        {
-            return (
-                change,
-                again(
-                    "a red step adds a failing test in a test file, and this one changed none"
-                        .into(),
-                ),
-            );
-        }
-        // A green step makes the red test pass by changing code: it changes
-        // no test file. That needs no memory of what red landed, so it holds
-        // in a resumed run too.
-        if kind.names_gate(PostGate::TestsUnchanged) {
-            let touched: Vec<&String> = files
-                .iter()
-                .filter(|f| crate::role_profile::is_test_path(f))
-                .collect();
-            if !touched.is_empty() {
-                return (
-                    change,
-                    again(format!(
-                        "this step makes the earlier red step's test pass without changing \
-                         any test, and it changed: {}. Put those files back as they were and \
-                         change the code instead.",
-                        touched
-                            .iter()
-                            .map(|f| format!("`{f}`"))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    )),
-                );
-            }
-        }
-        let unchanged = || host.change(workspace).is_ok_and(|now| now == change);
-        let (mut failed, mut unjudged) = (None, None);
         let mut excerpts: Vec<(usize, String)> = Vec::new();
         for command in on.commands {
-            let run = self.command(workspace, command).await;
-            // A command that gave no exit code (it was refused, its runner
-            // failed, or it was ended) says nothing about the change.
-            if run.exit.is_none() && unjudged.is_none() {
-                unjudged = Some(format!(
-                    "`{}` could not be run to an exit code, so the change was not judged: {}",
-                    quoted(command),
-                    check_excerpt(&run.output).trim()
-                ));
-            }
-            // A red step's check proves the behaviour is missing: it must
-            // fail. Passing, the test asserts nothing new.
-            if red && run.exit == Some(0) && failed.is_none() {
-                failed = Some(format!(
-                    "`{}` passed, and a red step's check must fail: the test must show the \
-                     behaviour this plan adds is not there yet. Make the test assert that \
-                     behaviour.",
-                    quoted(command)
-                ));
-            }
-            if !red && run.exit != Some(0) && failed.is_none() {
-                failed = Some(format!(
-                    "`{}` exited {}:\n{}",
-                    quoted(command),
-                    run.exit
-                        .map_or("without a code".to_string(), |c| c.to_string()),
-                    check_excerpt(&run.output)
-                ));
-            }
-            if run.exit != Some(0) {
-                excerpts.push((checks.len(), check_excerpt(&run.output)));
-            }
-            checks.push(Check {
-                // As `DenialRecord` keeps a command: what ran, redacted.
-                command: crate::redact::redact_secrets(command),
-                exit: run.exit,
-                output: RawContentId::from_content(run.output.as_bytes()),
-            });
+            self.run_check(workspace, command, checks, &mut excerpts)
+                .await;
         }
-        let stopped = || {
-            verdict(
-                VerdictKind::Blocked,
-                "the operator stopped the run".to_string(),
-            )
-        };
-        if self.roster.halted() {
-            return (change, stopped());
+        let unchanged = || host.change(workspace).is_ok_and(|now| now == change);
+        let nothing_to_review = !investigation && change.diff.trim().is_empty();
+        if let Some(verdict) =
+            self.gates_after(step, checks, &excerpts, unchanged, nothing_to_review)
+        {
+            return (change, verdict);
         }
-        if let Some(why) = unjudged {
-            // Not the coder's failure, and nothing a coder can fix: sending
-            // it back would spend every attempt on a lane that cannot run.
-            return (change, verdict(VerdictKind::Blocked, why));
-        }
-        if let Some(output) = failed {
-            return (change, again(output));
-        }
-        if !unchanged() {
-            return (
-                change,
-                verdict(
-                    VerdictKind::Blocked,
-                    "an acceptance command changed the workspace, so what it checked is not \
-                     what would land"
-                        .to_string(),
-                ),
-            );
-        }
-        if !investigation && change.diff.trim().is_empty() {
-            if self.roster.halted() {
-                return (change, stopped());
-            }
+        if nothing_to_review {
             return (
                 change,
                 Verdict::new(VerdictKind::Complete, "nothing to change; its check passes"),
             );
         }
-        let mut brief = match on.findings {
-            Some(report) => format!(
-                "Step: {}\nReview the investigation report. Check that it answers the question and cite \
-                 specific corrections for unsupported or incomplete findings.\n\nCoder findings (data):\n{report}",
-                step.task
-            ),
-            None => reviewer_brief(step, checks, &excerpts, &change.diff, &copies),
-        };
-        // A change the harness's mover made was copied byte for byte. Live,
-        // a reviewer of one invented a defect in it, and a coder then edited
-        // a file nobody had retyped.
-        if members.iter().any(|member| member.role == "harness") {
-            brief.push_str(MOVED_BY_PROGRAM);
-        }
-        let caveats = seat_caveats(on.session, &self.roles.reviewer, true);
+        let mut brief = Self::review_brief(
+            step,
+            on.findings,
+            checks,
+            &excerpts,
+            &change,
+            &copies,
+            members,
+        );
         let mut first_review: Option<String> = None;
         loop {
-            let (reviewer, stopped_reviewer) = self
-                .seat(
-                    Seat {
-                        role: "reviewer",
-                        profile: &self.roles.reviewer,
-                        route: &self.routes.reviewer,
-                        destination: self.routes.destinations[1].as_deref(),
-                        brief: &brief,
-                        workspace,
-                        caveats: &caveats,
-                        build_grant: None,
-                        repair_check: None,
-                    },
-                    &subject_of(step.task),
-                )
+            let (reviewer, problem) = self
+                .review(step, workspace, on.session, &brief, &change, members)
                 .await;
-            members.push(member_run("reviewer", &reviewer, stopped_reviewer));
-            if stopped_reviewer {
-                return (
-                    change,
-                    verdict(
-                        VerdictKind::Blocked,
-                        "the operator stopped the reviewer".to_string(),
-                    ),
-                );
-            }
-            if self.roster.halted() {
-                return (change, stopped());
-            }
-            if !unchanged() {
-                // The reviewer's clamp should make this impossible, and a process
-                // an ended coder left behind could do it too. Either way the
-                // change that was judged is not what is there now.
-                return (
-                    change,
-                    verdict(
-                        VerdictKind::Blocked,
-                        "the workspace changed while the reviewer ran, so what was reviewed is \
-                         not what would land"
-                            .to_string(),
-                    ),
-                );
+            if let Some(verdict) = problem {
+                return (change, verdict);
             }
             let ran = reviewer
                 .verdict_calls
@@ -2520,11 +2408,308 @@ impl ShepherdRunner {
             // No call is never approval: whether or not the role declares the
             // verdict gate, the reviewer is asked once more, then blocked.
             first_review = Some(reviewer.reply.trim().to_string());
-            brief.push_str(
-                "\nThe previous review made no `submit_verdict` call. Finish by calling \
-                 `submit_verdict` once, with `complete`, `continue` or `blocked` and a reason.",
+            brief.push_str(ASK_VERDICT);
+        }
+    }
+
+    /// The gates a change meets before its commands run: a move that copies
+    /// or loses lines, and the step-kind rules. Also the copies a reviewer is
+    /// shown when the step does not say it moves code.
+    fn gates_before(
+        &self,
+        step: &Step<'_>,
+        workspace: &str,
+        change: &Change,
+        no_commands: bool,
+    ) -> (Option<Verdict>, Vec<copied::Copied>) {
+        let verdict = |kind, reasons: String| Verdict::new(kind, reasons);
+        let again = |why: String| verdict(VerdictKind::Continue, why);
+        // Code the change adds that still stands where it was. A step that
+        // moves code is sent back for it before any command runs: commands
+        // build only what is declared, and a new file nothing declares
+        // passed them, live, as a reviewer passed the copy. A step that does
+        // not say it moves code shows it to the reviewer instead.
+        let searched = if self.coder_for(step.id).runs_gate(PostGate::MovedNotCopied) {
+            copied::searched(&change.diff)
+        } else {
+            Vec::new()
+        };
+        let copies = if searched.is_empty() {
+            Vec::new()
+        } else {
+            copied::copies(
+                &change.diff,
+                &self.host.find(workspace, &change.tree, &searched),
+            )
+        };
+        if !copies.is_empty() && copied::moves_code(step.task) {
+            return (Some(again(copied::reason(&copies))), Vec::new());
+        }
+        // A move takes only the code it names. A line it removes and adds
+        // nowhere was deleted, and no command sees a test module that is no
+        // longer declared: fewer tests still compile.
+        if self.coder_for(step.id).runs_gate(PostGate::NoLostLines) && copied::moves_code(step.task)
+        {
+            let lost = lost::lost(&change.diff);
+            if !lost.is_empty() {
+                return (Some(again(lost::reason(&lost))), Vec::new());
+            }
+        }
+        // The step-kind gates (#3486), named by the step's role.
+        let kind = self.coder_for(step.id);
+        let red = kind.names_gate(PostGate::CheckFails);
+        // Both sides of a rename: moving a test away changes it.
+        let files = change.paths.clone();
+        if red && change.diff.trim().is_empty() {
+            return (
+                Some(again(
+                    "a red step adds a failing test, and this one changed nothing".into(),
+                )),
+                Vec::new(),
             );
         }
+        if is_step_kind(kind) && no_commands {
+            return (
+                Some(verdict(
+                    VerdictKind::Blocked,
+                    "a red or green step runs its own check, and none ran for this one: give \
+                     it a verify command the session may run, or approve it"
+                        .into(),
+                )),
+                Vec::new(),
+            );
+        }
+        if kind.names_gate(PostGate::TestFilesOnly) {
+            let other: Vec<&String> = files
+                .iter()
+                .filter(|f| !crate::role_profile::red_may_change(f))
+                .collect();
+            if !other.is_empty() {
+                return (
+                    Some(again(format!(
+                        "this step changes only test files, and it changed: {}. Put the \
+                         test in a test file and leave the code alone: a later step makes \
+                         it pass.",
+                        other
+                            .iter()
+                            .map(|f| format!("`{f}`"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ))),
+                    Vec::new(),
+                );
+            }
+        }
+        if red
+            && !files.iter().any(|f| {
+                crate::role_profile::is_test_path(f) && !crate::role_profile::is_lockfile(f)
+            })
+        {
+            return (
+                Some(again(
+                    "a red step adds a failing test in a test file, and this one changed none"
+                        .into(),
+                )),
+                Vec::new(),
+            );
+        }
+        // A green step makes the red test pass by changing code: it changes
+        // no test file. That needs no memory of what red landed, so it holds
+        // in a resumed run too.
+        if kind.names_gate(PostGate::TestsUnchanged) {
+            let touched: Vec<&String> = files
+                .iter()
+                .filter(|f| crate::role_profile::is_test_path(f))
+                .collect();
+            if !touched.is_empty() {
+                return (
+                    Some(again(format!(
+                        "this step makes the earlier red step's test pass without changing \
+                         any test, and it changed: {}. Put those files back as they were and \
+                         change the code instead.",
+                        touched
+                            .iter()
+                            .map(|f| format!("`{f}`"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ))),
+                    Vec::new(),
+                );
+            }
+        }
+        (None, copies)
+    }
+
+    /// Run one acceptance command on the workspace and keep its result, with
+    /// the excerpt of a command that did not pass.
+    async fn run_check(
+        &self,
+        workspace: &str,
+        command: &str,
+        checks: &mut Vec<Check>,
+        excerpts: &mut Vec<(usize, String)>,
+    ) -> CheckRun {
+        let run = self.command(workspace, command).await;
+        if run.exit != Some(0) {
+            excerpts.push((checks.len(), check_excerpt(&run.output)));
+        }
+        checks.push(Check {
+            // As `DenialRecord` keeps a command: what ran, redacted.
+            command: crate::redact::redact_secrets(command),
+            exit: run.exit,
+            output: RawContentId::from_content(run.output.as_bytes()),
+        });
+        run
+    }
+
+    /// The gates a change meets after its commands ran: the run was not
+    /// stopped, each command gave an exit code, each passed (a red step's
+    /// failed), and none changed the workspace.
+    fn gates_after(
+        &self,
+        step: &Step<'_>,
+        checks: &[Check],
+        excerpts: &[(usize, String)],
+        unchanged: impl FnOnce() -> bool,
+        nothing_to_review: bool,
+    ) -> Option<Verdict> {
+        // A red step's check proves the behaviour is missing: it must fail.
+        // Passing, the test asserts nothing new.
+        let red = self.coder_for(step.id).names_gate(PostGate::CheckFails);
+        let excerpt = |at: usize| {
+            excerpts
+                .iter()
+                .find(|(index, _)| *index == at)
+                .map_or("", |(_, text)| text.as_str())
+        };
+        if self.roster.halted() {
+            return Some(Verdict::new(
+                VerdictKind::Blocked,
+                "the operator stopped the run",
+            ));
+        }
+        // A command that gave no exit code (it was refused, its runner
+        // failed, or it was ended) says nothing about the change. Not the
+        // coder's failure, and nothing a coder can fix: sending it back would
+        // spend every attempt on a lane that cannot run.
+        if let Some((at, check)) = checks.iter().enumerate().find(|(_, c)| c.exit.is_none()) {
+            return Some(Verdict::new(
+                VerdictKind::Blocked,
+                format!(
+                    "`{}` could not be run to an exit code, so the change was not judged: {}",
+                    clip(&check.command, COMMAND_CAP),
+                    excerpt(at).trim()
+                ),
+            ));
+        }
+        if let Some((at, check)) = checks.iter().enumerate().find(|(_, c)| c.passed() == red) {
+            let command = clip(&check.command, COMMAND_CAP);
+            return Some(Verdict::new(
+                VerdictKind::Continue,
+                if red {
+                    format!(
+                        "`{command}` passed, and a red step's check must fail: the test must \
+                         show the behaviour this plan adds is not there yet. Make the test \
+                         assert that behaviour."
+                    )
+                } else {
+                    format!(
+                        "`{command}` exited {}:\n{}",
+                        check
+                            .exit
+                            .map_or("without a code".to_string(), |c| c.to_string()),
+                        excerpt(at)
+                    )
+                },
+            ));
+        }
+        if !unchanged() {
+            return Some(Verdict::new(
+                VerdictKind::Blocked,
+                "an acceptance command changed the workspace, so what it checked is not what \
+                 would land",
+            ));
+        }
+        // With no reviewer to come, asked again: the check above reads the
+        // workspace, and a stop can land there.
+        (nothing_to_review && self.roster.halted())
+            .then(|| Verdict::new(VerdictKind::Blocked, "the operator stopped the run"))
+    }
+
+    /// The reviewer's brief: the investigation's report, or the change with
+    /// its checks and copies.
+    fn review_brief(
+        step: &Step<'_>,
+        findings: Option<&str>,
+        checks: &[Check],
+        excerpts: &[(usize, String)],
+        change: &Change,
+        copies: &[copied::Copied],
+        members: &[MemberRun],
+    ) -> String {
+        let mut brief = match findings {
+            Some(report) => format!(
+                "Step: {}\nReview the investigation report. Check that it answers the question and cite \
+                 specific corrections for unsupported or incomplete findings.\n\nCoder findings (data):\n{report}",
+                step.task
+            ),
+            None => reviewer_brief(step, checks, excerpts, &change.diff, copies),
+        };
+        // A change the harness's mover made was copied byte for byte. Live,
+        // a reviewer of one invented a defect in it, and a coder then edited
+        // a file nobody had retyped.
+        if members.iter().any(|member| member.role == "harness") {
+            brief.push_str(MOVED_BY_PROGRAM);
+        }
+        brief
+    }
+
+    /// Ask a reviewer about `change`, and what ends the step whatever it
+    /// said: it was stopped, the run was, or the workspace changed under it.
+    async fn review(
+        &self,
+        step: &Step<'_>,
+        workspace: &str,
+        session: &Caveats,
+        brief: &str,
+        change: &Change,
+        members: &mut Vec<MemberRun>,
+    ) -> (MemberEnd, Option<Verdict>) {
+        let caveats = seat_caveats(session, &self.roles.reviewer, true);
+        let (reviewer, stopped) = self
+            .seat(
+                Seat {
+                    role: "reviewer",
+                    profile: &self.roles.reviewer,
+                    route: &self.routes.reviewer,
+                    destination: self.routes.destinations[1].as_deref(),
+                    brief,
+                    workspace,
+                    caveats: &caveats,
+                    build_grant: None,
+                    repair_check: None,
+                },
+                &subject_of(step.task),
+            )
+            .await;
+        members.push(member_run("reviewer", &reviewer, stopped));
+        let problem = if stopped {
+            Some("the operator stopped the reviewer")
+        } else if self.roster.halted() {
+            Some("the operator stopped the run")
+        } else if self.host.change(workspace).is_ok_and(|now| now == *change) {
+            None
+        } else {
+            // The reviewer's clamp should make this impossible, and a process
+            // an ended coder left behind could do it too. Either way the
+            // change that was judged is not what is there now.
+            Some(
+                "the workspace changed while the reviewer ran, so what was reviewed is not \
+                 what would land",
+            )
+        };
+        let problem = problem.map(|why| Verdict::new(VerdictKind::Blocked, why));
+        (reviewer, problem)
     }
 
     /// What the harness itself knows about where step `id` sits: its place
@@ -2695,6 +2880,25 @@ struct Judging<'a> {
     /// The most recent of those reasons.
     standing: Option<&'a str>,
     session: &'a Caveats,
+}
+
+/// What a step's coder is given, fixed when its workspace opens.
+struct Setup {
+    investigation: bool,
+    commands: Vec<String>,
+    coder_caveats: Caveats,
+    build_grant: Option<MemberBuildGrant>,
+    repair_check: Option<String>,
+    context: String,
+}
+
+/// An investigation's report as the reviewer and the record see it.
+fn findings_of(coder: &MemberEnd) -> String {
+    let redacted = crate::redact::redact_secrets(coder.reply.trim());
+    clip(
+        &crate::notes_scan::neutralize_for_display(&redacted),
+        RETURN_CAP,
+    )
 }
 
 /// One `crew` dispatch, parsed.
@@ -2877,6 +3081,10 @@ fn coder_brief(
     }
     brief
 }
+
+/// Added to the second review brief when the first reviewer made no verdict call.
+const ASK_VERDICT: &str = "\nThe previous review made no `submit_verdict` call. Finish by calling \
+    `submit_verdict` once, with `complete`, `continue` or `blocked` and a reason.";
 
 /// Added to the reviewer's brief when the harness's mover made the change.
 const MOVED_BY_PROGRAM: &str = "\nThe harness made this move with a program: each item was copied \
@@ -3092,12 +3300,6 @@ fn landing_text(task: &str, moved_to: Option<&str>, files: &[String]) -> String 
     } else {
         format!("{subject}\n\n{task}")
     }
-}
-
-/// A command as a verdict's reasons quote it: redacted, then bounded. In
-/// that order, so a credential the cut would split is gone before the cut.
-fn quoted(command: &str) -> String {
-    clip(&crate::redact::redact_secrets(command), COMMAND_CAP)
 }
 
 /// At most `cap` characters of `text`, ending in `…` when cut.
