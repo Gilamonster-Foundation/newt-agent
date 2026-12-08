@@ -1443,6 +1443,32 @@ struct ClassifiedProposal {
     summary: String,
 }
 
+/// What the spinner says while the harness asks the model whether a flagged
+/// sentence needs the operator at all.
+const SIDE_CALL_CHECKING: &str = "checking whether this needs your input…";
+/// What it says while the harness asks the model which decision an answer
+/// without an ordinal was about.
+const SIDE_CALL_READING: &str = "reading your answer…";
+
+/// Run a side call the harness makes outside the model's turn (#3546).
+///
+/// These calls stream nothing, so without this the surface is blank for as long
+/// as the backend takes and the session reads as hung. The spinner holds the
+/// in-progress row for exactly the call (it ticks on its own thread, so a
+/// blocking call cannot freeze it) and lifecycle observers are told a request
+/// is in flight.
+fn with_side_call_activity<T>(
+    caps: newt_core::tty::LineCaps,
+    label: &str,
+    color: bool,
+    call: impl FnOnce() -> T,
+) -> T {
+    newt_core::lifecycle::emit(newt_core::lifecycle::LifecycleEvent::Thinking);
+    let _spinner =
+        newt_core::tty::Spinner::start_with_caps(caps, label, newt_core::tty::Sink::Stdout, color);
+    call()
+}
+
 /// Ask a bounded, tool-less side call to read a clarification reply that
 /// carried no explicit ordinal against the pending batch, and return what it
 /// proposed, if anything (#2517, "confirm-then-lock").
@@ -9578,12 +9604,19 @@ fn session_body(
                             Some(mem_budget),
                             color,
                         );
-                        let (adjudicated, failure) = tokio::task::block_in_place(|| {
-                            rt.block_on(newt_core::agentic::adjudicate_decisions(
-                                &prompt_intake,
-                                &adjudicator,
-                            ))
-                        });
+                        let (adjudicated, failure) = with_side_call_activity(
+                            newt_core::tty::LineCaps::detect(),
+                            SIDE_CALL_CHECKING,
+                            color,
+                            || {
+                                tokio::task::block_in_place(|| {
+                                    rt.block_on(newt_core::agentic::adjudicate_decisions(
+                                        &prompt_intake,
+                                        &adjudicator,
+                                    ))
+                                })
+                            },
+                        );
                         prompt_intake = adjudicated;
                         // A silent degrade is indistinguishable from a feature
                         // that never ran. Say so, then fall through to the
@@ -9702,8 +9735,17 @@ fn session_body(
                                         Some(mem_budget),
                                         color,
                                     );
-                                    tokio::task::block_in_place(|| rt.block_on(side_call(prompt)))
-                                        .map(|(text, _usage)| text)
+                                    with_side_call_activity(
+                                        newt_core::tty::LineCaps::detect(),
+                                        SIDE_CALL_READING,
+                                        color,
+                                        || {
+                                            tokio::task::block_in_place(|| {
+                                                rt.block_on(side_call(prompt))
+                                            })
+                                        },
+                                    )
+                                    .map(|(text, _usage)| text)
                                 })
                             {
                                 prompt_intake = prompt_intake
