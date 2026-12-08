@@ -13,10 +13,10 @@ fn named(description: &str, role: Option<&str>) -> StepSpec {
     }
 }
 
+both!(a_step_that_names_a_role_runs_its_coder_as_that_role);
 /// #3409 slice 1b: a step that names a role runs its coder as that role:
 /// its prompt, its narrower caveats, and the trial records which role and
 /// which text of it. The step that names none runs as the default coder.
-#[tokio::test]
 async fn a_step_that_names_a_role_runs_its_coder_as_that_role() {
     let roster = roster();
     let (runner, host) = runner(FakeHost::new(&roster), &roster);

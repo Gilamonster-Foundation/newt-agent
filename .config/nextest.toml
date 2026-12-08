@@ -1,0 +1,15 @@
+# nextest configuration. `cargo test` ignores this file.
+
+[test-groups]
+# The shepherd's workflow-script tests each start a confined python3 (#3409).
+# They are the named exception to the fully mocked unit tier (CLAUDE.md,
+# "Testing strategy"); this group caps how many run at once.
+script-runner = { max-threads = 4 }
+
+[[profile.default.overrides]]
+filter = '''package(newt-core) & kind(lib) & (
+    test(/^agentic::shepherd::tests::.*::script$/)
+    | test(=agentic::shepherd::tests::both_runners_journal_the_same_trials)
+    | test(=agentic::shepherd::script::tests::the_script_cannot_write_connect_or_open_a_socket)
+)'''
+test-group = 'script-runner'
