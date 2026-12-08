@@ -87,12 +87,12 @@ pub(crate) enum SurfaceRequest {
         reply: SyncSender<anyhow::Result<ReadOutcome>>,
     },
     /// "Present this pending clarification and read the answer" (#2524 item
-    /// 7). Carries a rendered `batch`/`hint` STRING rather than the
+    /// 7). Carries the rendered question and its options rather than the
     /// `PromptIntake`, matching `ReadLine`'s own choice: the far side only
     /// ever draws it, never re-derives the batch text.
     PresentClarification {
         batch: String,
-        hint: String,
+        options: Vec<String>,
         prompt: String,
         color: bool,
         verbose: bool,
@@ -433,7 +433,7 @@ impl crate::chat::InputSurface for RemoteSurface {
     fn present_clarification(
         &mut self,
         batch: &str,
-        hint: &str,
+        options: &[String],
         prompt: &str,
         color: bool,
         verbose: bool,
@@ -442,7 +442,7 @@ impl crate::chat::InputSurface for RemoteSurface {
         self.ask(
             |reply| SurfaceRequest::PresentClarification {
                 batch: batch.to_string(),
-                hint: hint.to_string(),
+                options: options.to_vec(),
                 prompt: prompt.to_string(),
                 color,
                 verbose,
@@ -598,14 +598,14 @@ pub(crate) fn pump_surface(
             }
             SurfaceRequest::PresentClarification {
                 batch,
-                hint,
+                options,
                 prompt,
                 color,
                 verbose,
                 reply,
             } => {
                 let _ = reply
-                    .send(surface.present_clarification(&batch, &hint, &prompt, color, verbose));
+                    .send(surface.present_clarification(&batch, &options, &prompt, color, verbose));
             }
             SurfaceRequest::Reload { reply } => {
                 let _ = reply.send(surface.reload());
@@ -993,7 +993,7 @@ mod tests {
             surface.reload().expect("served");
             surface.read_line("› ").expect("served");
             surface
-                .present_clarification("1: pick a lane", "/discuss", "› ", false, false)
+                .present_clarification("1: pick a lane", &[], "› ", false, false)
                 .expect("served");
             let flag = || std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             surface.turn_started(flag());
@@ -1265,7 +1265,7 @@ mod tests {
         fn present_clarification(
             &mut self,
             _batch: &str,
-            _hint: &str,
+            _options: &[String],
             _prompt: &str,
             _color: bool,
             _verbose: bool,

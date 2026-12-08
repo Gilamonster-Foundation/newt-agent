@@ -619,7 +619,7 @@ fn clarification_input_case() {
     cockpit
         .handle_request(SurfaceRequest::PresentClarification {
             batch: "CLAR_ROUND_ONE\n1: keep the index\n2: rebuild it".into(),
-            hint: "ordinal locks it".into(),
+            options: Vec::new(),
             prompt: String::new(),
             color: false,
             verbose: false,
@@ -648,7 +648,7 @@ fn clarification_input_case() {
     cockpit
         .handle_request(SurfaceRequest::PresentClarification {
             batch: "CLAR_ROUND_TWO\n1: keep the index".into(),
-            hint: "ordinal locks it".into(),
+            options: Vec::new(),
             prompt: String::new(),
             color: false,
             verbose: false,
@@ -673,7 +673,7 @@ fn clarification_input_case() {
     cockpit
         .handle_request(SurfaceRequest::PresentClarification {
             batch: "CLAR_ROUND_THREE\n1: keep the index".into(),
-            hint: "ordinal locks it".into(),
+            options: Vec::new(),
             prompt: String::new(),
             color: false,
             verbose: false,
@@ -694,13 +694,16 @@ fn clarification_input_case() {
     // 4: the terminal narrows while the modal is open (a pane split beside
     // it). The modal used to keep drawing at the old width into the rows it
     // was lent, so the terminal clipped it and nothing repainted. It must
-    // draw itself again at the new size and keep what was typed.
+    // draw itself again at the new size and keep what was chosen: the dialog
+    // is a list now, and the answer is the option under the cursor.
     let (reply4, received4) = std::sync::mpsc::sync_channel(1);
     let (opened, redrawn) = std::thread::scope(|scope| {
         let operator = scope.spawn(|| {
             let patience = std::time::Duration::from_secs(2);
             let opened = tty.wait_for_painted_after(0, "CLAR_ROUND_FOUR", patience);
-            tty.type_bytes(b"1");
+            // Down: the second option. A real arrow key, as the terminal
+            // sends it.
+            tty.type_bytes(b"\x1b[B");
             let before = tty.painted().len();
             let size = libc::winsize {
                 ws_row: 24,
@@ -722,7 +725,7 @@ fn clarification_input_case() {
             .handle_request(SurfaceRequest::PresentClarification {
                 batch: "CLAR_ROUND_FOUR\n1: keep the index the last run built, do not rebuild it"
                     .into(),
-                hint: "ordinal locks it".into(),
+                options: vec!["keep it".into(), "rebuild it".into()],
                 prompt: String::new(),
                 color: false,
                 verbose: false,
@@ -737,8 +740,8 @@ fn clarification_input_case() {
         "a resize under the open modal must repaint it at the new size"
     );
     assert!(
-        matches!(received4.try_recv(), Ok(Ok(ReadOutcome::Line(line))) if line == "1"),
-        "what was typed before the resize is still the answer after it"
+        matches!(received4.try_recv(), Ok(Ok(ReadOutcome::Line(line))) if line == "1: rebuild it"),
+        "the option chosen before the resize is still the answer after it"
     );
     assert_eq!((cockpit.screen.cols, cockpit.screen.rows), (40, 24));
 

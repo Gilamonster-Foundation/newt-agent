@@ -1726,7 +1726,7 @@ impl InputSurface for RichSurface {
     }
 
     /// #2524 item 7: draw the pending clarification inside `modal::frame`
-    /// chrome around a free-text reader
+    /// chrome, as a list to pick from
     /// (`clarification_modal::present`), rather than the trait default's
     /// print-then-`read_line`. `prompt`/`color`/`verbose` go unused, like
     /// `read_line`'s own `_prompt` above: this surface always renders its
@@ -1734,7 +1734,7 @@ impl InputSurface for RichSurface {
     fn present_clarification(
         &mut self,
         batch: &str,
-        hint: &str,
+        options: &[String],
         _prompt: &str,
         _color: bool,
         _verbose: bool,
@@ -1743,7 +1743,7 @@ impl InputSurface for RichSurface {
             return Ok(ReadOutcome::EndAndQuit);
         }
         let _guard = RawPasteGuard::enter()?;
-        Ok(crate::clarification_modal::present(batch, hint)?)
+        Ok(crate::clarification_modal::present(batch, options)?)
     }
 
     fn add_history(&mut self, entry: &str) {

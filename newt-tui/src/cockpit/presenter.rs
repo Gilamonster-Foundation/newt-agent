@@ -1460,7 +1460,7 @@ impl Presenter {
             // chat editor `ReadLine` queues into.
             SurfaceRequest::PresentClarification {
                 batch,
-                hint,
+                options,
                 prompt: _,
                 color: _,
                 verbose: _,
@@ -1484,7 +1484,7 @@ impl Presenter {
                     self.draw()?;
                 }
                 let requested_rows =
-                    crate::clarification_modal::requested_rows(&batch, self.screen.cols);
+                    crate::clarification_modal::requested_rows(&batch, &options, self.screen.cols);
                 let rows = self.take_modal_rows(requested_rows)?;
                 let area = self.lent_area(&rows);
                 self.chat_inactive = true;
@@ -1506,7 +1506,7 @@ impl Presenter {
                     .try_clone()
                     .and_then(|out| crate::inline_viewport::cockpit_panel_terminal(out, area))
                     .and_then(|mut terminal| {
-                        crate::clarification_modal::present_in(&mut terminal, &batch, &hint)
+                        crate::clarification_modal::present_in(&mut terminal, &batch, &options)
                     });
                 drop(window);
                 let modal_cleanup = self.finish_modal(Some(rows));

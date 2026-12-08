@@ -13,6 +13,9 @@ pub(crate) struct TurnSystemParts<'a> {
     /// Empty adds no bytes.
     pub communication_style: &'a str,
     pub is_clarification_answer: bool,
+    /// Where each decision the harness raised on this request stands
+    /// (`PromptIntake::decision_notes`). Empty adds no bytes.
+    pub decision_notes: &'a str,
     /// `[prompt] components`: a piece whose component is off is not sent.
     pub components: &'a newt_core::prompt_components::ComponentSet,
 }
@@ -109,6 +112,21 @@ pub(crate) fn assemble_turn_system(p: &TurnSystemParts<'_>) -> TurnSystem {
              </clarification_context>\n\n{text}"
         );
     }
+    // The operator answers the harness's question to the harness. The model
+    // gets the reply as typed (`1:`); this is what that reply settled.
+    if !p.decision_notes.is_empty() {
+        notes.push(note(
+            "decision notes",
+            "newt-core PromptIntake::decision_notes",
+            p.decision_notes,
+        ));
+        text = format!(
+            "<decisions>\n\
+             Before this turn the harness raised these points of the request with the operator. Where each stands:\n\
+             {}</decisions>\n\n{text}",
+            p.decision_notes
+        );
+    }
     TurnSystem { text, notes }
 }
 
@@ -140,8 +158,29 @@ mod tests {
             session_controls: "CTL",
             communication_style: style,
             is_clarification_answer: clar,
+            decision_notes: "",
             components,
         }
+    }
+
+    /// A reply to the harness's question reaches the model as typed. Seen
+    /// live: the model got a bare `1:`, took it for an answer to a question
+    /// of its own, and asked whether the message had been cut off.
+    #[test]
+    fn decision_notes_lead_the_turn_system_when_there_are_any() {
+        let (runtime, set) = (runtime(), ComponentSet::default());
+        let mut p = parts("", true, &runtime, &set);
+        let quiet = assemble_turn_system(&p).text;
+        assert!(!quiet.contains("<decisions>"), "empty adds no bytes");
+        p.decision_notes = "- \"A or B\": the operator answered: B\n";
+        let told = assemble_turn_system(&p);
+        assert!(
+            told.text.starts_with("<decisions>\n") && told.text.ends_with(&quiet),
+            "{}",
+            told.text
+        );
+        assert!(told.text.contains("the operator answered: B\n</decisions>"));
+        assert!(told.notes.iter().any(|n| n.label == "decision notes"));
     }
 
     fn assembled(style: &str, clar: bool, set: &ComponentSet) -> TurnSystem {

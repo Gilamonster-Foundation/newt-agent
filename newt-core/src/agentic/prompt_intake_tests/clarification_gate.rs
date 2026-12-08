@@ -88,13 +88,10 @@ fn a_decimal_number_is_not_mistaken_for_a_dot_numbered_ordinal() {
     let resolved = intake.resolve_with_operator_answer("1: sqlite\n2: polling\n3.14");
     assert_eq!(
         resolved.manifest.pending_decision_count(),
-        expected,
+        expected - 2,
         "a bare decimal must not silently lock the third decision"
     );
-    match resolved.last_rejection().expect("must record why") {
-        ClarificationRejection::Incomplete { answered, .. } => assert_eq!(*answered, 2),
-        other => panic!("expected Incomplete, got {other:?}"),
-    }
+    assert_eq!(resolved.disposition(), PromptDisposition::Ask);
 }
 
 /// …but a reply carrying NO ordinals and reading as a question is still
@@ -138,19 +135,16 @@ fn a_partial_answer_reports_how_many_were_missing() {
     let resolved = intake.resolve_with_operator_answer("1: sqlite");
     assert_eq!(
         resolved.manifest.pending_decision_count(),
-        expected,
-        "locking is all-or-nothing"
+        expected - 1,
+        "an answer locks the decision it names"
     );
-    match resolved.last_rejection().expect("must record why") {
-        ClarificationRejection::Incomplete {
-            answered,
-            expected: e,
-        } => {
-            assert_eq!(*answered, 1);
-            assert_eq!(*e, expected);
-        }
-        other => panic!("expected Incomplete, got {other:?}"),
-    }
+    assert!(resolved.last_rejection().is_none());
+    assert_eq!(
+        resolved.disposition(),
+        PromptDisposition::Ask,
+        "the rest are still asked"
+    );
+    assert_eq!(resolved.newly_locked_lines(&intake), ["locked 1: sqlite"]);
 }
 
 /// An out-of-range ordinal is reported as such — and only matters when the
@@ -243,37 +237,84 @@ fn every_displayed_ordinal_is_one_the_resolver_accepts() {
     );
 }
 
-/// #2517: `/discuss` is the escape hatch — it must not be treated as a
-/// malformed answer, must not lock or reject anything, and must hand the
-/// harness the text to run through a side call.
+/// `/discuss` leaves the gate. The operator stayed in it before: one side
+/// call ran, the same batch came back, and only `/new` got out. Now every
+/// pending decision is recorded as left open and the turn that follows
+/// explains instead of acting. Seen live: `/discuss` typed at a pending
+/// clarification, and the dialog simply reopened.
 #[test]
-fn discuss_leaves_the_batch_untouched_and_surfaces_the_text() {
-    let mut resolved = one_decision()
-        .resolve_with_operator_answer("/discuss why does this need a decision at all?");
-    assert_eq!(
-        resolved.manifest.pending_decision_count(),
-        1,
-        "a discussion request locks nothing"
-    );
-    assert!(
-        resolved.last_rejection().is_none(),
-        "a discussion request is not a rejection"
-    );
-    assert_eq!(
-        resolved.take_pending_discussion().as_deref(),
-        Some("why does this need a decision at all?")
-    );
-    // Taken once, gone — it must not replay on the next unrelated turn.
-    assert!(resolved.take_pending_discussion().is_none());
+fn discuss_leaves_the_gate_for_a_conversation() {
+    for reply in ["/discuss why does this need a decision at all?", "/discuss"] {
+        let resolved = one_decision().resolve_with_operator_answer(reply);
+        assert_eq!(resolved.manifest.pending_decision_count(), 0, "{reply}");
+        assert_eq!(resolved.disposition(), PromptDisposition::Explain);
+        assert!(resolved.last_rejection().is_none());
+        assert!(resolved.next_clarification().is_none());
+        assert!(
+            resolved
+                .decision_notes()
+                .contains("left open by the operator"),
+            "the model must be told the decision is open, not made: {}",
+            resolved.decision_notes()
+        );
+        let lines = resolved.newly_locked_lines(&one_decision());
+        assert!(lines[0].starts_with("left open 1: "), "{lines:?}");
+    }
 }
 
-/// Bare `/discuss` (no text after it) still counts — the operator may just
-/// want the batch re-explained rather than have a specific question typed.
+/// A reply such as `1` is addressed to the harness. The model saw only the
+/// bare `1:` and took it for an answer to a question of its own; the turn's
+/// notes now say what each reply settled.
 #[test]
-fn bare_discuss_still_counts_as_a_discussion_request() {
-    let mut resolved = one_decision().resolve_with_operator_answer("/discuss");
-    assert_eq!(resolved.manifest.pending_decision_count(), 1);
-    assert_eq!(resolved.take_pending_discussion().as_deref(), Some(""));
+fn the_model_is_told_what_an_answer_settled() {
+    let confirmed = one_decision().resolve_with_operator_answer("1");
+    assert!(
+        confirmed
+            .decision_notes()
+            .ends_with("the operator confirmed it as written\n"),
+        "{}",
+        confirmed.decision_notes()
+    );
+    let answered = one_decision().resolve_with_operator_answer("1: by configuration");
+    assert!(answered
+        .decision_notes()
+        .ends_with("the operator answered: by configuration\n"));
+    assert_eq!(
+        one_decision().decision_notes(),
+        "",
+        "nothing is settled yet"
+    );
+}
+
+/// The dialog asks one decision at a time. With nothing written for it, the
+/// decision is put in the operator's own words with one offer; the count
+/// appears only when more than one is pending.
+#[test]
+fn the_next_clarification_is_the_first_pending_decision() {
+    let one = one_decision().next_clarification().expect("pending");
+    assert_eq!(one.options, ["as I wrote it"]);
+    assert!(!one.text.contains("Decision 1 of"), "{}", one.text);
+
+    let intake = PromptIntake::analyze(
+        "Should we use SQLite or Postgres for the cache?\n\
+         Pick either the polling or the streaming transport.",
+    );
+    let first = intake.next_clarification().expect("pending");
+    assert!(
+        first.text.starts_with("Decision 1 of 2. "),
+        "{}",
+        first.text
+    );
+    assert!(first.text.contains("SQLite or Postgres"));
+    let second = intake
+        .resolve_with_operator_answer("1: sqlite")
+        .next_clarification()
+        .expect("one left");
+    assert!(
+        second.text.contains("polling or the streaming"),
+        "{}",
+        second.text
+    );
 }
 
 /// `/chat` is accepted as a synonym, but a command that merely starts with
@@ -282,7 +323,7 @@ fn bare_discuss_still_counts_as_a_discussion_request() {
 #[test]
 fn only_the_exact_command_word_triggers_discussion() {
     let resolved = one_decision().resolve_with_operator_answer("/chat what about the fallback?");
-    assert_eq!(resolved.manifest.pending_decision_count(), 1);
+    assert_eq!(resolved.disposition(), PromptDisposition::Explain);
     assert!(resolved.last_rejection().is_none());
 
     let resolved = one_decision().resolve_with_operator_answer("/discussion-of-tradeoffs");

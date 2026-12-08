@@ -56,7 +56,7 @@ fn the_default_forwards_the_unmodified_prompt_to_read_line() {
     let outcome = fake
         .present_clarification(
             "1: which lane?\n   a) build\n   b) ship",
-            "reply with an ordinal — or /discuss",
+            &[],
             "› ",
             true,
             false,
@@ -71,7 +71,7 @@ fn the_default_forwards_the_unmodified_prompt_to_read_line() {
 #[test]
 fn the_default_reads_exactly_once() {
     let mut fake = RecordingFake::default();
-    let _ = fake.present_clarification("batch", "hint", "prompt", false, false);
+    let _ = fake.present_clarification("batch", &[], "prompt", false, false);
     assert_eq!(fake.read_line_calls.len(), 1);
 }
 
@@ -93,8 +93,19 @@ fn every_read_outcome_variant_passes_through_unchanged() {
             ..Default::default()
         };
         let got = fake
-            .present_clarification("batch", "hint", "prompt", false, false)
+            .present_clarification("batch", &[], "prompt", false, false)
             .expect("default body never errors on a fake surface");
         assert_eq!(format!("{got:?}"), expect_debug);
     }
+}
+
+/// A surface with no dialog still shows the answers on offer and the way out.
+#[test]
+fn the_plain_rendering_lists_the_options_and_the_way_out() {
+    let text = plain_clarification("Which database?", &["SQLite".into(), "Postgres".into()]);
+    assert!(
+        text.starts_with("Which database?\n  - SQLite\n  - Postgres\n"),
+        "{text}"
+    );
+    assert!(text.contains("/discuss"), "{text}");
 }

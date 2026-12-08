@@ -1,18 +1,16 @@
-//! **RichTUI free-text modal for a pending clarification batch** (#2524
-//! item 7).
+//! **RichTUI dialog for a pending clarification** (#2524 item 7).
 //!
-//! `interaction_view::ModalInput` assumes a fixed set of discrete choices
-//! (`ControlKind::Choice`); a clarification batch is answered in free text —
-//! an ordinal (`2: ...`), `/discuss`, `/new`, or a bare `yes` taking an
-//! outstanding proposal — so this is a small purpose-built reader instead of
-//! stretching that widget to cover a shape it was not built for (Option 1 of
-//! the addendum to #2515, approved by Shawn 2026-09-22).
+//! One decision at a time: the question, the answers on offer, and a row to
+//! type one. The list works as radio buttons (move, Enter) or as check boxes
+//! (Space ticks several, Enter sends them); its last row leaves the question
+//! open and goes back to chat, as Esc and `/discuss` do. Whatever the
+//! operator does comes out as the one line the intake already reads
+//! (`1: <answer>`, or `/discuss`), so every surface answers the same way.
 //!
 //! It draws the SAME [`crate::modal::frame`] chrome every other modal in this
-//! crate wears. `/discuss` and the ordinal shape are named in the chrome's
-//! HINT rather than appended to the scrollable batch text — the F4-inspect
-//! bug #2524 records for that pattern (a hint folded into scrollable content
-//! scrolls away with it instead of staying pinned).
+//! crate wears, with the keys in the chrome's HINT rather than in the
+//! scrollable text — the F4-inspect bug #2524 records for that pattern (a
+//! hint folded into scrollable content scrolls away with it).
 //!
 //! Inline viewport only, never the alternate screen —
 //! `docs/decisions/plain_scroller_tui.md`; this module follows
@@ -27,25 +25,38 @@ use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use newt_core::tty::raw_mode::RawModeGuard;
 use newt_core::tty::OnCollision;
 use ratatui::layout::{Constraint, Layout};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::{Paragraph, Wrap};
 
 use crate::chat::ReadOutcome;
 use crate::inline_viewport::InlineTerm;
 
-/// Rows the modal needs: the wrapped batch, two borders, a hint legend, and
-/// one row for the free-text answer.
-pub(crate) fn requested_rows(batch: &str, cols: u16) -> u16 {
+/// The keys, most needed first: the legend is one row and is cut on the right.
+const LEGEND: &str = "Enter confirm · Esc back to chat · ↑↓ move · Space tick · or type an answer";
+
+/// The last row of every list: the way out that answers nothing.
+const TALK: &str = "talk it through in chat (leaves this open)";
+
+/// Rows the modal needs: the wrapped question and list, two borders, the
+/// legend, and one row for a typed answer.
+pub(crate) fn requested_rows(batch: &str, options: &[String], cols: u16) -> u16 {
     let width = usize::from(cols.saturating_sub(2)).max(1);
-    let body_rows: usize = batch
-        .lines()
+    let body_rows: usize = Dialog::new(options)
+        .body(batch)
+        .iter()
         .map(|line| newt_core::tty::wrap_line(line, width).len().max(1))
         .sum();
     u16::try_from(body_rows + 4).unwrap_or(u16::MAX)
 }
 
-/// One free-text read, in progress: what the operator has typed so far.
-struct FreeTextInput {
+/// One read in progress: where the operator is in the list, what is ticked,
+/// and what has been typed.
+struct Dialog {
+    options: Vec<String>,
+    /// A row of the list: an option, or one past them, [`TALK`].
+    cursor: usize,
+    ticked: Vec<bool>,
     answer: String,
 }
 
@@ -56,7 +67,79 @@ enum Step {
     Done(ReadOutcome),
 }
 
-impl FreeTextInput {
+impl Dialog {
+    fn new(options: &[String]) -> Self {
+        Self {
+            options: options.to_vec(),
+            cursor: 0,
+            ticked: vec![false; options.len()],
+            answer: String::new(),
+        }
+    }
+
+    /// The text above the answer row: the question, then the list. Radio
+    /// marks until something is ticked, check boxes after.
+    fn body(&self, batch: &str) -> Vec<String> {
+        let any = self.ticked.contains(&true);
+        let rows = self.options.iter().map(String::as_str).chain([TALK]);
+        let list = rows.enumerate().map(|(row, label)| {
+            let at = if row == self.cursor { '›' } else { ' ' };
+            let mark = match self.ticked.get(row) {
+                Some(true) => "[x]",
+                Some(false) if any => "[ ]",
+                _ if row == self.cursor => "(•)",
+                _ => "( )",
+            };
+            // An option answers to its number; the way out has none.
+            let key = match row < self.options.len() {
+                true => (row + 1).to_string(),
+                false => " ".to_string(),
+            };
+            format!("{at} {key} {mark} {label}")
+        });
+        batch
+            .lines()
+            .map(str::to_string)
+            .chain([String::new()])
+            .chain(list)
+            .collect()
+    }
+
+    /// The line this read answers with. Typed text wins: an option's number
+    /// picks it, a `/command` goes as typed, anything else is the answer.
+    /// Then what is ticked; then the row the cursor is on.
+    fn line(&self) -> String {
+        let typed = self.answer.trim();
+        let numbered = typed
+            .parse::<usize>()
+            .ok()
+            .and_then(|n| self.options.get(n.checked_sub(1)?));
+        let ticked: Vec<&str> = self
+            .options
+            .iter()
+            .zip(&self.ticked)
+            .filter_map(|(option, ticked)| ticked.then_some(option.as_str()))
+            .collect();
+        // `1: …` typed out in full is already the line.
+        let after_digits = typed.trim_start_matches(|c: char| c.is_ascii_digit());
+        let spelled_out = after_digits.len() < typed.len()
+            && [":", ")", ". "]
+                .iter()
+                .any(|sep| after_digits.starts_with(sep));
+        let value = match (numbered, typed) {
+            (Some(option), _) => option.clone(),
+            (None, line) if line.starts_with('/') || spelled_out => return line.to_string(),
+            (None, "") if !ticked.is_empty() => ticked.join("; "),
+            (None, "") => match self.options.get(self.cursor) {
+                Some(option) => option.clone(),
+                None => return "/discuss".to_string(),
+            },
+            (None, answer) => answer.to_string(),
+        };
+        // The dialog shows the first pending decision: ordinal 1.
+        format!("1: {value}")
+    }
+
     fn event(&mut self, event: Event) -> Step {
         match event {
             Event::Paste(text) => {
@@ -66,6 +149,7 @@ impl FreeTextInput {
             }
             Event::Key(key) if key.kind == KeyEventKind::Press => {
                 let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+                let rows = self.options.len() + 1;
                 match key.code {
                     KeyCode::Char('c' | 'd') if ctrl => {
                         let outcome = if key.code == KeyCode::Char('c') {
@@ -75,16 +159,27 @@ impl FreeTextInput {
                         };
                         Step::Done(outcome)
                     }
-                    KeyCode::Enter => {
-                        Step::Done(ReadOutcome::Line(std::mem::take(&mut self.answer)))
-                    }
-                    // #2540 round 2 item 1: dismiss to the ordinary read — the
-                    // SAME shape the trait default's `present_clarification`
-                    // produces (`print_newt(batch); self.read_line(prompt)`),
-                    // an empty answer that resolves as a fresh operator turn
-                    // rather than trapping the operator inside a batch they
-                    // want out of.
+                    KeyCode::Enter => Step::Done(ReadOutcome::Line(self.line())),
+                    // Esc answers nothing: the empty line the chat loop reads
+                    // as leaving the question open and going back to chat.
+                    // It used to come straight back to this dialog.
                     KeyCode::Esc => Step::Done(ReadOutcome::Line(String::new())),
+                    KeyCode::Up => {
+                        self.cursor = (self.cursor + rows - 1) % rows;
+                        Step::Continue
+                    }
+                    KeyCode::Down => {
+                        self.cursor = (self.cursor + 1) % rows;
+                        Step::Continue
+                    }
+                    // Space ticks the option under the cursor; once an answer
+                    // is being typed it is a space in that answer.
+                    KeyCode::Char(' ') if self.answer.is_empty() => {
+                        if let Some(ticked) = self.ticked.get_mut(self.cursor) {
+                            *ticked = !*ticked;
+                        }
+                        Step::Continue
+                    }
                     // #2540 round 2 item 1: Ctrl-U clears the whole line, the
                     // same accelerator the mounted editor and the permission
                     // modal's own free-text mode both honor.
@@ -108,22 +203,31 @@ impl FreeTextInput {
     }
 }
 
-/// Draw the chrome + batch + answer line into `frame`.
-fn draw(frame: &mut ratatui::Frame, batch: &str, hint: &str, answer: &str) {
+/// Draw the chrome, the question and list, and the answer line into `frame`.
+fn draw(frame: &mut ratatui::Frame, batch: &str, input: &Dialog) {
     let body = crate::modal::frame(
         frame,
         frame.area(),
         &crate::modal::Chrome {
-            title: "clarification",
-            subtitle: Some("· 1 of 1".to_string()),
-            hint: Some(hint),
+            title: "decision required",
+            hint: Some(LEGEND),
+            ..Default::default()
         },
     );
     let [text, answer_area] =
         Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(body);
-    let lines: Vec<Line<'static>> = batch.lines().map(|l| Line::from(l.to_string())).collect();
+    let question_rows = batch.lines().count() + 1;
+    let lines: Vec<Line<'static>> = input
+        .body(batch)
+        .into_iter()
+        .enumerate()
+        .map(|(row, line)| match row == question_rows + input.cursor {
+            true => Line::styled(line, Style::new().add_modifier(Modifier::BOLD)),
+            false => Line::from(line),
+        })
+        .collect();
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), text);
-    let shown = format!("> {answer}");
+    let shown = format!("> {}", input.answer);
     frame.render_widget(Paragraph::new(shown.as_str()), answer_area);
     if answer_area.width > 0 && answer_area.height > 0 {
         frame.set_cursor_position((
@@ -143,12 +247,10 @@ fn draw(frame: &mut ratatui::Frame, batch: &str, hint: &str, answer: &str) {
 /// it dead (measured on the Windows CI leg). The classic [`present`] opens
 /// its own frame per pass and drives [`read_until_resize`] directly.
 #[cfg(unix)]
-fn run(terminal: &mut InlineTerm, batch: &str, hint: &str) -> io::Result<ReadOutcome> {
-    let mut input = FreeTextInput {
-        answer: String::new(),
-    };
+fn run(terminal: &mut InlineTerm, batch: &str, options: &[String]) -> io::Result<ReadOutcome> {
+    let mut input = Dialog::new(options);
     loop {
-        if let Some(outcome) = read_until_resize(terminal, batch, hint, &mut input)? {
+        if let Some(outcome) = read_until_resize(terminal, batch, &mut input)? {
             return Ok(outcome);
         }
         // The presenter lent these rows at the old width, where the batch
@@ -156,7 +258,7 @@ fn run(terminal: &mut InlineTerm, batch: &str, hint: &str) -> io::Result<ReadOut
         // new screen, as `interaction_view`'s reader does; the presenter
         // cleans up after a dialog that moved (`Presenter::finish_modal_rows`).
         let (cols, rows) = crossterm::terminal::size()?;
-        let height = requested_rows(batch, cols).min(rows);
+        let height = requested_rows(batch, options, cols).min(rows);
         terminal.clear()?;
         terminal.resize(ratatui::layout::Rect::new(
             0,
@@ -172,11 +274,10 @@ fn run(terminal: &mut InlineTerm, batch: &str, hint: &str) -> io::Result<ReadOut
 fn read_until_resize(
     terminal: &mut InlineTerm,
     batch: &str,
-    hint: &str,
-    input: &mut FreeTextInput,
+    input: &mut Dialog,
 ) -> io::Result<Option<ReadOutcome>> {
     loop {
-        terminal.draw(|f| draw(f, batch, hint, &input.answer))?;
+        terminal.draw(|f| draw(f, batch, input))?;
         if !event::poll(Duration::from_millis(250))? {
             continue;
         }
@@ -212,24 +313,22 @@ fn read_until_resize(
 pub(crate) fn present_in(
     terminal: &mut InlineTerm,
     batch: &str,
-    hint: &str,
+    options: &[String],
 ) -> io::Result<ReadOutcome> {
     let _raw = RawModeGuard::enter()?;
-    run(terminal, batch, hint)
+    run(terminal, batch, options)
 }
 
 /// Present the modal on a freshly leased region of the classic (non-cockpit)
 /// terminal, mirroring `interaction_view::present`.
-pub(crate) fn present(batch: &str, hint: &str) -> io::Result<ReadOutcome> {
+pub(crate) fn present(batch: &str, options: &[String]) -> io::Result<ReadOutcome> {
     let _raw = RawModeGuard::enter()?;
-    let mut input = FreeTextInput {
-        answer: String::new(),
-    };
+    let mut input = Dialog::new(options);
     // Each pass opens the frame afresh; a resize ends a pass, and the answer
     // typed so far carries over to the next.
     loop {
         let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
-        let height = requested_rows(batch, cols).min(rows).max(1);
+        let height = requested_rows(batch, options, cols).min(rows).max(1);
         let lease = crate::inline_viewport::lease_below_transcript(height, OnCollision::Shift)?;
         // Rows the arbiter placed come blank and are erased when the lease
         // drops, with the cursor returned to the transcript
@@ -243,7 +342,7 @@ pub(crate) fn present(batch: &str, hint: &str) -> io::Result<ReadOutcome> {
         if erase_here {
             terminal.clear()?;
         }
-        let outcome = read_until_resize(&mut terminal, batch, hint, &mut input);
+        let outcome = read_until_resize(&mut terminal, batch, &mut input);
         if erase_here {
             let _ = terminal.clear();
         }
@@ -259,9 +358,36 @@ mod tests {
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
 
-    fn rendered(batch: &str, hint: &str, answer: &str, w: u16, h: u16) -> Vec<String> {
+    fn options() -> Vec<String> {
+        vec!["SQLite".to_string(), "Postgres".to_string()]
+    }
+
+    fn key(code: KeyCode) -> Event {
+        Event::Key(crossterm::event::KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    fn typed(input: &mut Dialog, text: &str) {
+        for ch in text.chars() {
+            input.event(key(KeyCode::Char(ch)));
+        }
+    }
+
+    /// What Enter sends, after `keys`.
+    fn sent(keys: &[KeyCode], text: &str) -> String {
+        let mut input = Dialog::new(&options());
+        for code in keys {
+            input.event(key(*code));
+        }
+        typed(&mut input, text);
+        match input.event(key(KeyCode::Enter)) {
+            Step::Done(ReadOutcome::Line(line)) => line,
+            _ => panic!("Enter ends the read with a line"),
+        }
+    }
+
+    fn rendered(batch: &str, input: &Dialog, w: u16, h: u16) -> Vec<String> {
         let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
-        term.draw(|f| draw(f, batch, hint, answer)).unwrap();
+        term.draw(|f| draw(f, batch, input)).unwrap();
         let buf = term.backend().buffer().clone();
         (0..h)
             .map(|y| {
@@ -272,113 +398,140 @@ mod tests {
             .collect()
     }
 
-    /// **The rich path renders the batch inside chrome with `/discuss` in
-    /// the hint** — the red-first assertion for item 7's rendering half.
+    /// The dialog is a question with answers to pick from, and a way out.
+    /// It was the operator's own sentence and a blank line to type in.
     #[test]
-    fn the_batch_renders_inside_chrome_with_discuss_in_the_hint() {
-        let rows = rendered(
-            "1: which lane?\n   a) build\n   b) ship",
-            "reply with an ordinal — or /discuss to talk it through",
-            "",
-            60,
-            10,
-        );
+    fn the_question_renders_with_its_options_and_the_way_out() {
+        let rows = rendered("Which database?", &Dialog::new(&options()), 90, 10);
         let text = rows.join("\n");
-        assert!(text.contains("clarification"), "title: {text}");
-        assert!(text.contains("1: which lane?"), "batch body: {text}");
-        assert!(text.contains("/discuss"), "hint names /discuss: {text}");
+        assert!(text.contains("decision required"), "title: {text}");
+        assert!(text.contains("Which database?"), "question: {text}");
+        assert!(text.contains("› 1 (•) SQLite"), "cursor row: {text}");
+        assert!(text.contains("  2 ( ) Postgres"), "{text}");
+        assert!(text.contains("( ) talk it through in chat"), "{text}");
+        assert!(text.contains("Esc back to chat"), "legend: {text}");
         assert!(rows[0].starts_with('╭'), "modal chrome edge: {:?}", rows[0]);
     }
 
-    /// The typed answer shows on the answer row, prefixed the same way
-    /// `ModalInput`'s free-text mode prefixes its own — `> `.
+    /// Radio: Enter sends the row under the cursor.
+    #[test]
+    fn enter_sends_the_option_under_the_cursor() {
+        assert_eq!(sent(&[], ""), "1: SQLite");
+        assert_eq!(sent(&[KeyCode::Down], ""), "1: Postgres");
+        // Up from the top wraps to the way out, which answers nothing.
+        assert_eq!(sent(&[KeyCode::Up], ""), "/discuss");
+        assert_eq!(sent(&[KeyCode::Down, KeyCode::Down], ""), "/discuss");
+    }
+
+    /// Check boxes: Space ticks, and Enter sends every ticked option
+    /// wherever the cursor has moved to since.
+    #[test]
+    fn space_ticks_options_and_enter_sends_them_all() {
+        let space = KeyCode::Char(' ');
+        assert_eq!(
+            sent(&[space, KeyCode::Down, space, KeyCode::Down], ""),
+            "1: SQLite; Postgres"
+        );
+        // Ticked twice is not ticked.
+        assert_eq!(sent(&[space, space, KeyCode::Down], ""), "1: Postgres");
+        let mut input = Dialog::new(&options());
+        input.event(key(KeyCode::Down));
+        input.event(key(space));
+        let text = rendered("Which database?", &input, 90, 10).join("\n");
+        assert!(text.contains("  1 [ ] SQLite"), "{text}");
+        assert!(text.contains("› 2 [x] Postgres"), "{text}");
+    }
+
+    /// A typed answer is the answer: no ordinal to remember. Seen live: a
+    /// decision answered in plain words was refused for lacking `N:`.
+    #[test]
+    fn a_typed_answer_wins_and_needs_no_ordinal() {
+        assert_eq!(
+            sent(&[], "by configuration, data driven"),
+            "1: by configuration, data driven"
+        );
+        assert_eq!(sent(&[], "2"), "1: Postgres", "a number picks an option");
+        assert_eq!(sent(&[], "7"), "1: 7", "no such option: it is an answer");
+        assert_eq!(sent(&[], "/discuss why ask?"), "/discuss why ask?");
+        assert_eq!(sent(&[], "/new"), "/new");
+        assert_eq!(sent(&[], "1: mine"), "1: mine", "already spelled out");
+        assert_eq!(sent(&[], "3.5 seconds"), "1: 3.5 seconds");
+    }
+
+    /// With nothing to pick from, the list is the way out alone.
+    #[test]
+    fn a_decision_with_no_options_still_offers_the_way_out() {
+        let mut input = Dialog::new(&[]);
+        assert!(matches!(
+            input.event(key(KeyCode::Enter)),
+            Step::Done(ReadOutcome::Line(line)) if line == "/discuss"
+        ));
+    }
+
     #[test]
     fn the_typed_answer_is_shown_on_the_answer_row() {
-        let rows = rendered("1: which lane?", "hint", "2", 40, 6);
+        let mut input = Dialog::new(&options());
+        typed(&mut input, "2");
+        let rows = rendered("Which database?", &input, 60, 9);
         assert!(rows.iter().any(|r| r.contains("> 2")), "{rows:?}");
     }
 
     #[test]
-    fn requested_rows_grows_with_a_wrapped_batch() {
-        let short = requested_rows("one line", 40);
-        let long = requested_rows(&"x".repeat(200), 40);
-        assert!(long > short);
-    }
-
-    #[test]
-    fn enter_submits_the_typed_answer() {
-        let mut input = FreeTextInput {
-            answer: "2".to_string(),
-        };
-        let step = input.event(Event::Key(crossterm::event::KeyEvent::new(
-            KeyCode::Enter,
-            KeyModifiers::NONE,
-        )));
-        assert!(matches!(step, Step::Done(ReadOutcome::Line(a)) if a == "2"));
+    fn requested_rows_grows_with_the_question_and_the_list() {
+        let short = requested_rows("one line", &[], 40);
+        assert!(requested_rows(&"x".repeat(200), &[], 40) > short);
+        assert_eq!(requested_rows("one line", &options(), 40), short + 2);
     }
 
     #[test]
     fn ctrl_c_interrupts_and_ctrl_d_is_eof() {
-        let mut input = FreeTextInput {
-            answer: String::new(),
+        let mut input = Dialog::new(&options());
+        let ctrl = |ch| {
+            Event::Key(crossterm::event::KeyEvent::new(
+                KeyCode::Char(ch),
+                KeyModifiers::CONTROL,
+            ))
         };
-        let ctrl_c = Event::Key(crossterm::event::KeyEvent::new(
-            KeyCode::Char('c'),
-            KeyModifiers::CONTROL,
-        ));
         assert!(matches!(
-            input.event(ctrl_c),
+            input.event(ctrl('c')),
             Step::Done(ReadOutcome::Interrupted)
         ));
-        let ctrl_d = Event::Key(crossterm::event::KeyEvent::new(
-            KeyCode::Char('d'),
-            KeyModifiers::CONTROL,
+        assert!(matches!(
+            input.event(ctrl('d')),
+            Step::Done(ReadOutcome::Eof)
         ));
-        assert!(matches!(input.event(ctrl_d), Step::Done(ReadOutcome::Eof)));
     }
 
     #[test]
     fn typed_text_accumulates_and_backspace_removes_it() {
-        let mut input = FreeTextInput {
-            answer: String::new(),
-        };
-        for ch in ['/', 'd', 'i', 's', 'c'] {
-            input.event(Event::Key(crossterm::event::KeyEvent::new(
-                KeyCode::Char(ch),
-                KeyModifiers::NONE,
-            )));
-        }
+        let mut input = Dialog::new(&options());
+        typed(&mut input, "/disc");
         assert_eq!(input.answer, "/disc");
-        input.event(Event::Key(crossterm::event::KeyEvent::new(
-            KeyCode::Backspace,
-            KeyModifiers::NONE,
-        )));
+        input.event(key(KeyCode::Backspace));
         assert_eq!(input.answer, "/dis");
+        // A space inside an answer is a space, not a tick.
+        typed(&mut input, " it");
+        assert_eq!(input.answer, "/dis it");
+        assert!(!input.ticked.contains(&true));
     }
 
-    /// #2540 round 2 item 1: Esc ends the modal read with an empty answer.
-    /// The chat loop skips an empty line and, with the batch still pending,
-    /// shows the same batch again: Esc leaves nothing locked and loses
-    /// nothing, but it does not leave the gate (only an answer, `/discuss`,
-    /// `/new` or `/exit` does).
+    /// Esc ends the read with an empty answer, whatever was typed or ticked.
+    /// The chat loop reads that as leaving the question open
+    /// (`chat::leave_pending_clarification`).
     #[test]
     fn esc_dismisses_with_an_empty_answer() {
-        let mut input = FreeTextInput {
-            answer: "partial".to_string(),
-        };
-        let step = input.event(Event::Key(crossterm::event::KeyEvent::new(
-            KeyCode::Esc,
-            KeyModifiers::NONE,
-        )));
+        let mut input = Dialog::new(&options());
+        input.event(key(KeyCode::Char(' ')));
+        typed(&mut input, "partial");
+        let step = input.event(key(KeyCode::Esc));
         assert!(matches!(step, Step::Done(ReadOutcome::Line(a)) if a.is_empty()));
     }
 
     /// #2540 round 2 item 1: Ctrl-U clears the whole line, not just one char.
     #[test]
     fn ctrl_u_clears_the_whole_answer() {
-        let mut input = FreeTextInput {
-            answer: "/discuss why the plan changed".to_string(),
-        };
+        let mut input = Dialog::new(&options());
+        typed(&mut input, "/discuss why the plan changed");
         let step = input.event(Event::Key(crossterm::event::KeyEvent::new(
             KeyCode::Char('u'),
             KeyModifiers::CONTROL,
