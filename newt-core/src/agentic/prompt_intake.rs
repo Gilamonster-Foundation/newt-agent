@@ -791,7 +791,14 @@ impl PromptIntake {
         let outstanding_proposal = resolved.proposed_answer.clone();
         if let Some(proposal) = outstanding_proposal.clone() {
             let normalized = answer.trim().to_ascii_lowercase();
-            if CONFIRMATION_WORDS.contains(&normalized.as_str()) {
+            // The notice numbers its reading ("choosing 2: …"), so that
+            // number alone accepts it, the same as `yes`.
+            let names_proposal = normalized
+                .trim_end_matches(ORDINAL_SEPARATORS)
+                .trim_end()
+                .parse()
+                == Ok(resolved.proposal_ordinal(&proposal));
+            if names_proposal || CONFIRMATION_WORDS.contains(&normalized.as_str()) {
                 resolved.proposed_answer = None;
                 if let Some(decision) = resolved.manifest.decisions.get_mut(proposal.index) {
                     decision.status = DecisionStatus::Locked;
@@ -2078,13 +2085,24 @@ fn explicit_answer_outcome(
         // rejecting a perfectly explicit ordinal over punctuation choice.
         // `.` is guarded against a decimal number ("3.14"): a digit
         // immediately after the dot means it was never a list marker.
-        let Some((ordinal, value)) = ORDINAL_SEPARATORS.iter().find_map(|sep| {
-            let (ordinal, value) = line.split_once(*sep)?;
-            if *sep == '.' && value.starts_with(|c: char| c.is_ascii_digit()) {
-                return None;
-            }
-            Some((ordinal, value))
-        }) else {
+        let Some((ordinal, value)) = ORDINAL_SEPARATORS
+            .iter()
+            .find_map(|sep| {
+                let (ordinal, value) = line.split_once(*sep)?;
+                if *sep == '.' && value.starts_with(|c: char| c.is_ascii_digit()) {
+                    return None;
+                }
+                Some((ordinal, value))
+            })
+            // A line that is only a number is the ordinal with no punctuation:
+            // the modal's hint says "ordinal locks it", and `1` is what that asks
+            // for. Anything else on the line makes it prose again.
+            .or_else(|| {
+                line.bytes()
+                    .all(|b| b.is_ascii_digit())
+                    .then_some((line, ""))
+            })
+        else {
             continue;
         };
         let Ok(ordinal) = ordinal.trim().parse::<usize>() else {

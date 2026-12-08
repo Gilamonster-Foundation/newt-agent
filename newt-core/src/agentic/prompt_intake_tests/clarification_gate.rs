@@ -536,3 +536,59 @@ fn locking_a_confirmed_proposal_names_the_proposal_not_the_question() {
     let lines = resolved.newly_locked_lines(&batch);
     assert_eq!(lines, vec!["locked 1: keep the index".to_string()]);
 }
+
+/// The modal's hint reads "ordinal locks it", and an operator took it at its
+/// word: they replied `1` to a one-item batch. The parser wanted `1:`, `1.`
+/// or `1)`, so the reply was refused as carrying no ordinal and the same
+/// batch came back. A line that is only a number is the ordinal.
+#[test]
+fn an_ordinal_with_no_punctuation_locks() {
+    let batch = one_decision();
+    let resolved = batch.resolve_with_operator_answer("1");
+    assert_eq!(resolved.manifest.pending_decision_count(), 0);
+    assert!(resolved.last_rejection().is_none());
+    assert_eq!(resolved.newly_locked_lines(&batch).len(), 1);
+}
+
+/// A number inside prose is still prose: only a line that is nothing but the
+/// number is read as an ordinal.
+#[test]
+fn a_number_inside_prose_is_not_an_ordinal() {
+    let resolved = one_decision().resolve_with_operator_answer("use 1 retry");
+    assert_eq!(resolved.manifest.pending_decision_count(), 1);
+    assert_eq!(
+        resolved.last_rejection(),
+        Some(&ClarificationRejection::NoOrdinals)
+    );
+}
+
+/// The proposal notice numbers its reading ("I read that as choosing 2: …"),
+/// so replying with that number accepts it, exactly as `yes` does: the one
+/// proposed decision locks, with the proposal's text as its answer. Before,
+/// `2` against a three-item batch was refused as an incomplete answer and the
+/// proposal was thrown away.
+#[test]
+fn the_ordinal_a_proposal_names_confirms_it() {
+    let batch = PromptIntake::analyze(
+        "Should we use SQLite or Postgres for the cache?\n\
+         Pick either the polling or the streaming transport.\n\
+         Choose the retention window.",
+    );
+    let expected = batch.manifest.pending_decision_count();
+    assert!(expected >= 3, "fixture needs at least three decisions");
+    let proposed = batch.propose_answer(2, "the polling transport");
+    for reply in ["2", "2:", " 2. "] {
+        let resolved = proposed.resolve_with_operator_answer(reply);
+        assert_eq!(
+            resolved.manifest.pending_decision_count(),
+            expected - 1,
+            "`{reply}` must lock the proposed decision and only that one"
+        );
+        assert!(resolved.last_rejection().is_none(), "`{reply}`");
+        assert_eq!(
+            resolved.newly_locked_lines(&proposed),
+            vec!["locked 2: the polling transport".to_string()],
+            "`{reply}`"
+        );
+    }
+}
