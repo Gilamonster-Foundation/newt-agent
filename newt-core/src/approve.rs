@@ -269,7 +269,8 @@ fn finish(mut p: Prompt, ctx: &[&str]) -> Prompt {
 /// A numbered menu must end within four non-blank lines of the bottom; a
 /// `[Y/n]` prompt must be on the last non-blank line.
 pub fn detect(screen: &str) -> Option<Prompt> {
-    let text: Vec<&str> = screen.lines().map(clean).collect();
+    let raw: Vec<&str> = screen.lines().collect();
+    let text: Vec<&str> = raw.iter().map(|l| clean(l)).collect();
     let nonblank: Vec<usize> = (0..text.len()).filter(|&i| !text[i].is_empty()).collect();
     let last_row = *nonblank.last()?;
     let bottom = &nonblank[nonblank.len().saturating_sub(4)..];
@@ -280,8 +281,13 @@ pub fn detect(screen: &str) -> Option<Prompt> {
         while j >= 0 {
             let line = text[j as usize];
             if !line.is_empty() {
-                let Some(m) = MENU.captures(line) else { break };
-                opts.push((j as usize, m));
+                match MENU.captures(line) {
+                    Some(m) => opts.push((j as usize, m)),
+                    // A long option wraps onto lines indented past the option
+                    // column; they belong to the option above them.
+                    None if raw[j as usize].starts_with("     ") => {}
+                    None => break,
+                }
             }
             j -= 1;
         }

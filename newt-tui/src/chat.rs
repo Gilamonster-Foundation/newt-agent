@@ -2006,12 +2006,25 @@ fn persist_incomplete_turn(
     }
 }
 
+/// The rows a job asks the surface to draw. Only a name in `{:?}`.
+#[derive(Clone)]
+pub(crate) struct DockSource(
+    std::sync::Arc<dyn Fn() -> Vec<crate::agent_list::ListLine> + Send + Sync>,
+);
+
+impl std::fmt::Debug for DockSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DockSource")
+    }
+}
+
 /// Cloneable liveness state for work owned by the harness but rendered by an
 /// [`InputSurface`]. Workers only flip the state; the active surface remains
 /// the sole terminal writer.
 #[cfg_attr(not(feature = "rich-tui"), allow(dead_code))]
 #[derive(Clone, Debug)]
 pub(crate) struct BackgroundJob {
+    dock: Option<DockSource>,
     last_poll: Option<std::sync::Arc<std::sync::Mutex<std::time::Instant>>>,
     label: std::sync::Arc<str>,
     running: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -2021,10 +2034,28 @@ pub(crate) struct BackgroundJob {
 impl BackgroundJob {
     pub(crate) fn start(label: impl Into<String>) -> Self {
         Self {
+            dock: None,
             last_poll: None,
             label: std::sync::Arc::from(label.into()),
             running: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
         }
+    }
+
+    /// Rows the RichTUI draws under the prompt while the job runs, read fresh
+    /// each frame so a pulse is a fact about now and not about the last event.
+    pub(crate) fn with_dock(
+        mut self,
+        rows: impl Fn() -> Vec<crate::agent_list::ListLine> + Send + Sync + 'static,
+    ) -> Self {
+        self.dock = Some(DockSource(std::sync::Arc::new(rows)));
+        self
+    }
+
+    pub(crate) fn dock_lines(&self) -> Vec<crate::agent_list::ListLine> {
+        self.dock
+            .as_ref()
+            .filter(|_| self.is_running())
+            .map_or_else(Vec::new, |rows| (rows.0)())
     }
 
     pub(crate) fn polling(label: String) -> Self {

@@ -20,6 +20,9 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   The model never approves a live prompt: a deterministic classifier in
   `newt_core::approve` decides, and pane text cannot change the grant. The
   watcher lives and dies with the session; `/approve off` prints the ledger.
+  The RichTUI shows a dock under the prompt (a summary row and one pulsing row
+  per watched pane), and every decision is appended, redacted, to
+  `approve-ledger.jsonl` in the newt config directory (mode 0600).
 - **Shepherd mode** (#3370). `/shepherding on|off` (default `off`,
   `[tui] shepherd`) decides who implements an approved plan. Under `on` the
   planner keeps its read-only clamp and the harness hands each open plan step to a fresh **coder** in its

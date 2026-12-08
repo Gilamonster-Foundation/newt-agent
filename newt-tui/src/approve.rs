@@ -9,7 +9,7 @@ use crate::devops::{backend, clean_line, Herdr};
 use anyhow::{bail, ensure, Context, Result};
 use newt_core::approve::{decide, detect, Class, Grant};
 use serde_json::{json, Value};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -36,6 +36,20 @@ pub(crate) struct Spec {
 }
 
 impl Spec {
+    /// A short form for the dock: `local-read+web-read · this tab`.
+    fn brief(&self) -> String {
+        let classes: Vec<_> = self.grant.classes().map(Class::name).collect();
+        format!(
+            "{} · {}",
+            classes.join("+"),
+            if self.all_tabs {
+                "all tabs"
+            } else {
+                "this tab"
+            }
+        )
+    }
+
     fn describe(&self) -> String {
         let scope = if self.all_tabs {
             "every Herdr tab"
@@ -247,6 +261,23 @@ struct State {
     next: usize,
     recent: VecDeque<Instant>,
     approved: usize,
+    /// One row per watched agent pane, for the dock.
+    rows: BTreeMap<String, Row>,
+    /// Where each decision is also written (a JSONL file in production).
+    sink: Option<Sink>,
+}
+
+/// Receives one JSON line per decision.
+type Sink = Box<dyn Fn(&str) + Send>;
+
+/// What the dock shows for one watched pane.
+struct Row {
+    name: String,
+    blocked: bool,
+    note: String,
+    /// When it last changed, and how many times: the beat count alternates the
+    /// pulse's colour so two quick decisions do not look like one.
+    at: Option<(Instant, u32)>,
 }
 
 impl State {
@@ -262,6 +293,8 @@ impl State {
             next: 1,
             recent: VecDeque::new(),
             approved: 0,
+            rows: BTreeMap::new(),
+            sink: None,
         }
     }
 
@@ -295,14 +328,97 @@ impl State {
         if self.ledger.len() >= KEEP {
             self.ledger.pop_front();
         }
+        if let Some(sink) = &self.sink {
+            let unix = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            // Prompt text can carry a secret; nothing leaves this process unredacted.
+            sink(
+                &json!({"unix":unix,"pane":e.pane,"approved":e.approved,"class":e.class.name(),
+                    "what":newt_core::redact_secrets(&e.what),"why":newt_core::redact_secrets(&e.why)})
+                .to_string(),
+            );
+        }
         self.ledger.push_back(e);
     }
 
-    fn approved(&mut self, pane: &str, class: Class, what: &str, why: &str) -> String {
+    /// Track the agent panes in scope; a pane that left scope leaves the dock.
+    fn observe(&mut self, panes: &[&PaneInfo]) {
+        self.rows.retain(|id, _| panes.iter().any(|p| &p.id == id));
+        for p in panes {
+            let row = self.rows.entry(p.id.clone()).or_insert_with(|| Row {
+                name: String::new(),
+                blocked: false,
+                note: String::new(),
+                at: None,
+            });
+            row.name = clean_line(&p.name);
+            row.blocked = p.blocked;
+        }
+    }
+
+    fn touch(&mut self, pane_id: &str, note: String) {
+        if let Some(row) = self.rows.get_mut(pane_id) {
+            row.note = clean_line(&note);
+            row.at = Some((Instant::now(), row.at.map_or(1, |(_, n)| n + 1)));
+        }
+    }
+
+    /// The dock: a summary row, then one row per watched pane. The mark is the
+    /// third character, and it is lit only for a moment after something happens
+    /// in that pane, so motion is evidence and not decoration.
+    fn dock(&self, now: Instant) -> Vec<crate::agent_list::ListLine> {
+        use crate::agent_list::{ListLine, Pulse};
+        let left = self.deadline.map_or("until stopped".into(), |d| {
+            format!(
+                "{} min left",
+                d.saturating_duration_since(now).as_secs().div_ceil(60)
+            )
+        });
+        let mut rows = vec![ListLine {
+            text: format!(
+                "❯ approve{} · {} · {left} · {} approved · {} waiting for you",
+                if self.paused { " (paused)" } else { "" },
+                self.spec.brief(),
+                self.approved,
+                self.held.len()
+            ),
+            pulse: None,
+        }];
+        for row in self.rows.values().take(6) {
+            let since = row.at.map(|(t, n)| (now.saturating_duration_since(t), n));
+            let state = match since {
+                Some((age, _)) if age < Duration::from_secs(90) => row.note.as_str(),
+                _ if row.blocked => "waiting on a prompt",
+                _ => "watching",
+            };
+            let pulse = since.and_then(|(age, beats)| match age {
+                a if a < Duration::from_millis(400) => Some(Pulse::Flash(beats % 2 == 0)),
+                a if a < Duration::from_secs(3) => Some(Pulse::Warm),
+                _ => None,
+            });
+            let text: String = format!("  ● {} · {state}", row.name)
+                .chars()
+                .take(110)
+                .collect();
+            rows.push(ListLine { text, pulse });
+        }
+        rows
+    }
+
+    fn approved(
+        &mut self,
+        pane_id: &str,
+        pane: &str,
+        class: Class,
+        what: &str,
+        why: &str,
+    ) -> String {
         self.recent.push_back(Instant::now());
         self.approved += 1;
         let e = self.entry(pane, true, class, what, why);
         let line = format!("approved [{}] {} ({})", e.pane, e.what, e.class.name());
+        self.touch(pane_id, format!("approved {}", e.what));
         self.log(e);
         line
     }
@@ -318,6 +434,7 @@ impl State {
     ) -> String {
         let e = self.entry(pane, false, class, what, why);
         let line = format!("HELD #{} [{}] {} - {}", self.next, e.pane, e.what, e.why);
+        self.touch(pane_id, format!("HELD #{} {}", self.next, e.why));
         self.log(e.clone());
         self.held.retain(|h| h.pane_id != pane_id);
         self.held.push(Held {
@@ -417,6 +534,7 @@ pub(crate) struct PaneInfo {
     terminal: String,
     name: String,
     blocked: bool,
+    agent: bool,
 }
 
 /// The terminals the watcher reads and answers. Herdr in production, a fake in tests.
@@ -446,6 +564,7 @@ impl Terminals for Herdr {
                     .unwrap_or("pane")
                     .to_owned(),
                 blocked: p["agent"].as_str().is_some() && p["agent_status"] == "blocked",
+                agent: p["agent"].as_str().is_some(),
             })
             .collect())
     }
@@ -502,6 +621,12 @@ fn tick(
     };
     let panes = t.panes()?;
     seen.retain(|id, _| panes.iter().any(|p| &p.id == id && p.blocked));
+    lock(state).observe(
+        &panes
+            .iter()
+            .filter(|p| p.agent && p.id != me.0 && (all_tabs || p.tab == me.1))
+            .collect::<Vec<_>>(),
+    );
     if paused {
         return Ok(());
     }
@@ -513,7 +638,10 @@ fn tick(
         std::thread::sleep(settle);
         let screen = t.read(&p.id)?;
         let key = tail(&screen);
-        if first != screen || seen.get(&p.id) == Some(&key) {
+        // Stable means the BOTTOM of the screen agrees across the two reads. Claude
+        // Code blinks a bullet in the scrollback above its dialog, so comparing
+        // the whole screen would never settle.
+        if tail(&first) != key || seen.get(&p.id) == Some(&key) {
             continue;
         }
         seen.insert(p.id.clone(), key.clone());
@@ -563,7 +691,7 @@ fn tick(
             });
             let mut s = lock(state);
             say(&if cleared {
-                s.approved(&p.name, d.class, &what, &d.reason)
+                s.approved(&p.id, &p.name, d.class, &what, &d.reason)
             } else {
                 s.hold(
                     &p.id,
@@ -608,10 +736,33 @@ fn say(text: &str) {
     });
 }
 
+/// Every decision is appended, redacted, to `approve-ledger.jsonl` in the
+/// user's newt config directory, readable by the operator only.
+fn file_sink() -> Option<Sink> {
+    let path = newt_core::Config::user_config_dir()?.join("approve-ledger.jsonl");
+    Some(Box::new(move |line| {
+        use std::io::Write;
+        let mut open = std::fs::OpenOptions::new();
+        open.create(true).append(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Ok(mut file) = open.open(&path) {
+            let _ = writeln!(file, "{line}");
+        }
+    }))
+}
+
 fn start(host: Herdr, spec: Spec) -> Running {
-    let state = Arc::new(Mutex::new(State::new(spec)));
+    let mut first = State::new(spec);
+    first.sink = file_sink();
+    let state = Arc::new(Mutex::new(first));
     let stop = Arc::new(AtomicBool::new(false));
-    let job = crate::chat::BackgroundJob::polling("approve".into());
+    let shown = state.clone();
+    let job = crate::chat::BackgroundJob::polling("approve".into())
+        .with_dock(move || lock(&shown).dock(Instant::now()));
     let (st, flag, marker, h) = (state.clone(), stop.clone(), job.clone(), host.clone());
     let thread = std::thread::spawn(move || {
         let (pane, tab) = (
@@ -780,36 +931,43 @@ impl Approve {
     /// The operator's one-time answer to a held prompt. It does not become a rule.
     fn answer_once(&mut self, id: Option<usize>) -> Result<String> {
         let r = self.run.as_ref().context("approve is off.")?;
-        let (pane_id, key, what) = {
-            let s = lock(&r.state);
-            let h = match id {
-                Some(n) => s.held.iter().find(|h| h.id == n),
-                None => s.held.last(),
-            }
-            .context("No such held prompt. /approve held lists them.")?;
-            (h.pane_id.clone(), h.key.clone(), h.entry.what.clone())
-        };
-        let screen = r.host.read(&pane_id)?;
-        ensure!(
-            tail(&screen) == key,
-            "That prompt has changed or gone, so I did nothing."
-        );
-        let keys = detect(&screen)
-            .and_then(|p| p.keys)
-            .context("I can't tell how to answer that prompt safely. Answer it in its own pane.")?;
-        r.host.send(&pane_id, &keys)?;
-        let mut s = lock(&r.state);
-        s.held.retain(|h| h.pane_id != pane_id);
-        let e = s.entry(
-            &pane_id,
-            true,
-            Class::Unknown,
-            &format!("{what} (you said yes)"),
-            "one-time answer",
-        );
-        s.log(e);
-        Ok(format!("Answered once: {what}"))
+        answer_held(&r.host, &r.state, id)
     }
+}
+
+/// The operator's one-time answer to a held prompt. The screen is re-read and
+/// must still be the prompt that was held; the answer is the one-shot Yes,
+/// never a persistent option, and it is logged with the held prompt's own class.
+fn answer_held(t: &dyn Terminals, state: &Mutex<State>, id: Option<usize>) -> Result<String> {
+    let (pane_id, key, entry) = {
+        let s = lock(state);
+        let h = match id {
+            Some(n) => s.held.iter().find(|h| h.id == n),
+            None => s.held.last(),
+        }
+        .context("No such held prompt. /approve held lists them.")?;
+        (h.pane_id.clone(), h.key.clone(), h.entry.clone())
+    };
+    let screen = t.read(&pane_id)?;
+    ensure!(
+        tail(&screen) == key,
+        "That prompt has changed or gone, so I did nothing."
+    );
+    let keys = detect(&screen)
+        .and_then(|p| p.keys)
+        .context("I can't tell how to answer that prompt safely. Answer it in its own pane.")?;
+    t.send(&pane_id, &keys)?;
+    let mut s = lock(state);
+    s.held.retain(|h| h.pane_id != pane_id);
+    let e = s.entry(
+        &entry.pane,
+        true,
+        entry.class,
+        &format!("{} (you said yes)", entry.what),
+        "one-time answer",
+    );
+    s.log(e);
+    Ok(format!("Answered once: {}", entry.what))
 }
 
 #[cfg(test)]

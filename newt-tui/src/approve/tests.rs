@@ -57,6 +57,7 @@ impl Terminals for Fake {
                 terminal: format!("term-{id}"),
                 name: format!("name-{id}"),
                 blocked: *blocked && self.screens.borrow().get(*id).is_none_or(|s| s != "$ "),
+                agent: true,
             })
             .collect())
     }
@@ -65,6 +66,19 @@ impl Terminals for Fake {
         if pane == "w:flicker" {
             *self.flicker.borrow_mut() += 1;
             text.push_str(&self.flicker.borrow().to_string());
+        }
+        if pane == "w:blink" {
+            // A blinking mark far above the dialog, as Claude Code draws one.
+            *self.flicker.borrow_mut() += 1;
+            let mark = if self.flicker.borrow().is_multiple_of(2) {
+                "⏺"
+            } else {
+                " "
+            };
+            text = format!(
+                "{mark} Creating empty file\n{}\n{text}",
+                "output line\n".repeat(20)
+            );
         }
         Ok(text)
     }
@@ -377,4 +391,185 @@ fn nothing_is_sent_once_the_grant_is_paused_off_or_expired() {
     lock(&st).deadline = Some(Instant::now());
     assert!(run(&t, &st, &mut HashMap::new()).is_empty());
     assert!(t.sent.borrow().is_empty());
+}
+
+fn dock_text(
+    st: &Mutex<State>,
+    after: Duration,
+) -> Vec<(String, Option<crate::agent_list::Pulse>)> {
+    lock(st)
+        .dock(Instant::now() + after)
+        .into_iter()
+        .map(|l| (l.text, l.pulse))
+        .collect()
+}
+
+#[test]
+fn the_dock_has_a_summary_row_and_one_pulsing_row_per_watched_pane() {
+    let panes = [
+        ("w:a", "t1", true),
+        ("w:b", "t1", true),
+        ("w:c", "t1", false),
+        ("w:x", "t2", true),
+    ];
+    let screens = [
+        ("w:a", menu("ls")),
+        ("w:b", menu("git push")),
+        ("w:c", String::new()),
+        ("w:x", menu("ls")),
+    ];
+    let t = Fake::new(&panes, &screens);
+    let st = state(&[Class::LocalRead], false);
+    run(&t, &st, &mut HashMap::new());
+    let rows = dock_text(&st, Duration::ZERO);
+    assert!(
+        rows[0].0.starts_with("❯ approve · local-read · this tab"),
+        "{rows:?}"
+    );
+    assert!(
+        rows[0].0.contains("1 approved") && rows[0].0.contains("1 waiting for you"),
+        "{rows:?}"
+    );
+    assert_eq!(
+        rows.len(),
+        4,
+        "a summary and the three agent panes in this tab, not the other tab's: {rows:?}"
+    );
+    let pulses = |name: &str| rows.iter().find(|(t, _)| t.contains(name)).unwrap().clone();
+    assert!(pulses("name-w:a").0.contains("approved ls") && pulses("name-w:a").1.is_some());
+    assert!(pulses("name-w:b").0.contains("HELD #1") && pulses("name-w:b").1.is_some());
+    assert!(pulses("name-w:c").0.ends_with("watching") && pulses("name-w:c").1.is_none());
+    assert!(
+        rows[1..].iter().all(|(t, _)| t.chars().nth(2) == Some('●')),
+        "the mark is the third character: {rows:?}"
+    );
+}
+
+#[test]
+fn a_pulse_fades_and_a_note_gives_way_to_the_pane_state() {
+    let t = Fake::new(&[("w:a", "t1", true)], &[("w:a", menu("ls"))]);
+    let st = state(&[Class::LocalRead], false);
+    let mut seen = HashMap::new();
+    run(&t, &st, &mut seen);
+    run(&t, &st, &mut seen); // the next pass sees the pane unblocked
+    use crate::agent_list::Pulse;
+    assert!(matches!(
+        dock_text(&st, Duration::ZERO)[1].1,
+        Some(Pulse::Flash(_))
+    ));
+    assert_eq!(
+        dock_text(&st, Duration::from_secs(1))[1].1,
+        Some(Pulse::Warm)
+    );
+    let calm = dock_text(&st, Duration::from_secs(10));
+    assert!(
+        calm[1].1.is_none() && calm[1].0.contains("approved ls"),
+        "{calm:?}"
+    );
+    assert!(dock_text(&st, Duration::from_secs(120))[1]
+        .0
+        .ends_with("watching"));
+}
+
+#[test]
+fn every_decision_is_written_to_the_ledger_sink_with_secrets_redacted() {
+    let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+    let out = lines.clone();
+    let st = state(&[Class::WebRead], false);
+    lock(&st).sink = Some(Box::new(move |l| out.lock().unwrap().push(l.to_owned())));
+    let panes = [("w:a", "t1", true), ("w:b", "t1", true)];
+    let screens = [
+        (
+            "w:a",
+            menu("curl -H 'Authorization: Bearer abcdefghij0123456789' https://example.com"),
+        ),
+        ("w:b", menu("git push origin main")),
+    ];
+    run(&Fake::new(&panes, &screens), &st, &mut HashMap::new());
+    let written = lines.lock().unwrap().clone();
+    assert_eq!(written.len(), 2, "{written:?}");
+    let first: Value = serde_json::from_str(&written[0]).unwrap();
+    assert_eq!(
+        (first["approved"].clone(), first["class"].clone()),
+        (json!(true), json!("web-read"))
+    );
+    assert!(first["unix"].as_u64().unwrap() > 1_700_000_000);
+    assert!(
+        !written[0].contains("abcdefghij0123456789") && written[0].contains("[REDACTED]"),
+        "{}",
+        written[0]
+    );
+    let second: Value = serde_json::from_str(&written[1]).unwrap();
+    assert_eq!(
+        (second["approved"].clone(), second["class"].clone()),
+        (json!(false), json!("remote-write"))
+    );
+}
+
+#[test]
+fn a_job_draws_its_dock_only_while_it_runs() {
+    let job = crate::chat::BackgroundJob::polling("approve".into()).with_dock(|| {
+        vec![crate::agent_list::ListLine {
+            text: "❯ approve".into(),
+            pulse: None,
+        }]
+    });
+    assert_eq!(job.dock_lines().len(), 1);
+    job.finish();
+    assert!(job.dock_lines().is_empty());
+}
+
+#[test]
+fn a_blinking_mark_in_the_scrollback_does_not_stop_the_dialog_settling() {
+    let t = Fake::new(
+        &[("w:blink", "t1", true)],
+        &[("w:blink", menu("touch a.txt"))],
+    );
+    let st = state(&[Class::LocalWrite], false);
+    let lines = run(&t, &st, &mut HashMap::new());
+    assert!(lines[0].starts_with("approved"), "{lines:?}");
+    assert_eq!(t.sent.borrow().len(), 1);
+}
+
+#[test]
+fn a_held_prompt_is_answered_once_with_the_one_shot_yes_and_logged_by_its_class() {
+    let t = Fake::new(&[("w:a", "t1", true)], &[("w:a", menu("rm old.txt"))]);
+    let st = state(&[Class::LocalWrite], false);
+    run(&t, &st, &mut HashMap::new());
+    assert!(t.sent.borrow().is_empty(), "the floor held it");
+    let said = answer_held(&t, &st, Some(1)).unwrap();
+    assert_eq!(said, "Answered once: rm old.txt");
+    assert_eq!(
+        t.sent.borrow().as_slice(),
+        [("w:a".to_owned(), vec!["enter".to_owned()])]
+    );
+    let s = lock(&st);
+    assert!(
+        s.held.is_empty() && s.approved == 0,
+        "an operator's yes is not an auto-approval"
+    );
+    let last = s.ledger.back().unwrap();
+    assert_eq!(
+        (last.class, last.pane.as_str(), last.approved),
+        (Class::Destructive, "name-w:a", true)
+    );
+}
+
+#[test]
+fn a_held_prompt_that_changed_is_never_answered() {
+    let t = Fake::new(&[("w:a", "t1", true)], &[("w:a", menu("rm old.txt"))]);
+    let st = state(&[Class::LocalWrite], false);
+    run(&t, &st, &mut HashMap::new());
+    t.screens
+        .borrow_mut()
+        .insert("w:a".into(), menu("rm something-else.txt"));
+    assert!(answer_held(&t, &st, Some(1))
+        .unwrap_err()
+        .to_string()
+        .contains("changed"));
+    assert!(t.sent.borrow().is_empty());
+    assert!(
+        answer_held(&t, &st, Some(9)).is_err(),
+        "no such held prompt"
+    );
 }

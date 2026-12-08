@@ -250,3 +250,43 @@ fn commands_that_run_other_programs_or_leak_the_environment_are_not_reads() {
         assert!(verdict(&g, ok).0, "{ok} should be approved");
     }
 }
+
+/// The screen as Herdr returned it from a real Claude Code dialog: option 2
+/// wraps onto indented lines, which once hid options 1 and 2 from the parser
+/// and left the prompt "unrecognised". Only the scratch path is scrubbed.
+const WRAPPED_MENU: &str = "\
+─────────────────────────────────────────────────────────────────────────────────
+ Bash command
+ Create empty file
+
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ touch approve-smoke-a.txt
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and always allow access to
+      /tmp/scratch/approve-smoke from this
+      project
+   3. Yes, and switch to auto mode · auto mode handles these prompts for you
+   4. No
+
+ Tab to amend · ctrl+x r to report unwanted prompt · Esc to cancel
+";
+
+#[test]
+fn an_option_that_wraps_onto_indented_lines_does_not_hide_the_menu() {
+    let p = detect(WRAPPED_MENU).expect("the wrapped menu is a prompt");
+    assert_eq!(p.command.as_deref(), Some("touch approve-smoke-a.txt"));
+    assert_eq!(
+        p.keys,
+        Some(vec!["enter"]),
+        "the one-shot Yes, never the 'always allow' option"
+    );
+    assert_eq!(
+        decide(&grant(&[Class::LocalWrite]), &p).class,
+        Class::LocalWrite
+    );
+    assert!(decide(&grant(&[Class::LocalWrite]), &p).approve);
+    assert!(!decide(&grant(&[Class::LocalRead]), &p).approve);
+}

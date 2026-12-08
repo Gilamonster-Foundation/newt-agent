@@ -76,6 +76,7 @@ pub(crate) struct MountedEditor {
     /// whether the list has the keys, and the list's lines for the size
     /// `wanted_rows` was last asked about (what `draw` then paints).
     agents: crate::agent_list::AgentList,
+    dock_cap: usize,
     agent_focus: Option<crate::agent_list::Focus>,
     agent_lines: Vec<crate::agent_list::ListLine>,
 }
@@ -166,6 +167,7 @@ impl MountedEditor {
             palette,
             turn_running: false,
             agents: crate::agent_list::AgentList::default(),
+            dock_cap: 0,
             agent_focus: None,
             agent_lines: Vec::new(),
         }
@@ -326,7 +328,20 @@ impl MountedEditor {
         // no lines → the height math is the pre-list shape.
         self.agent_lines =
             crate::agent_list::lines(&self.agents, self.agent_focus.as_ref(), term_w, term_h);
-        let agent_extra = self.agent_lines.len() as u16;
+        // A job's dock (`/approve`) is counted the same way, with the same cap
+        // `draw` applies: one summary row on a short terminal, a bounded few
+        // otherwise.
+        self.dock_cap = if term_h < crate::agent_list::MIN_FULL_HEIGHT {
+            1
+        } else {
+            7
+        };
+        let dock_extra: usize = chrome
+            .background_jobs
+            .iter()
+            .map(|job| job.dock_lines().len().min(self.dock_cap))
+            .sum();
+        let agent_extra = (self.agent_lines.len() + dock_extra) as u16;
         let base = (rows + ex_extra).clamp(1, MAX_INPUT_ROWS)
             + 2
             + background_extra
@@ -361,6 +376,7 @@ impl MountedEditor {
                 tools: chrome.tools,
                 palette: Some(&self.palette),
                 agents: &self.agent_lines,
+                dock_cap: self.dock_cap,
                 // The prompt recedes while the list has the keys, as it does
                 // under a modal: the draft stays, only the marker dims.
                 chat_inactive: chat_inactive || self.agent_focus.is_some(),
