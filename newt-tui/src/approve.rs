@@ -509,10 +509,7 @@ impl State {
             self.ledger.len()
         );
         for (c, yes, no) in counts.iter().filter(|(_, y, n)| y + n > 0) {
-            out.push_str(&format!(
-                "  {:<12} approved {yes:>3}   held {no:>3}\n",
-                c.name()
-            ));
+            out.push_str(&format!("  {:<12} approved {yes}, held {no}\n", c.name()));
         }
         for e in self.ledger.iter().rev().take(8).rev() {
             out.push_str(&format!(
