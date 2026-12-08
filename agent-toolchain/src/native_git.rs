@@ -36,6 +36,13 @@ pub trait CommitPolicy: Send + Sync {
         None
     }
 
+    /// The active model's co-author line, owed by every commit like the
+    /// operator line: the finalizer renders it on each commit of a chain,
+    /// while accumulated contributors are consumed by the first.
+    fn model_line(&self) -> Option<String> {
+        None
+    }
+
     /// Whether the operator requires a signature for this invocation.
     fn signing_required(&self) -> bool;
 

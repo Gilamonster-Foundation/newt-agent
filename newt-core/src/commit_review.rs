@@ -20,9 +20,9 @@ pub(crate) struct Expected {
     /// Address tags (`<…>`) that belong to newt's own machinery.
     newt_tags: Vec<String>,
     /// Lines EVERY commit claiming newt provenance owes: the policy's
-    /// explicit operator by-line plus the provenance line. Model trailers
-    /// (newt's or a foreign harness's) are consumed after the first commit
-    /// of a chain, so they are never required.
+    /// explicit operator by-line and active-model line, plus the provenance
+    /// line. Accumulated contributors (newt's or a foreign harness's) are
+    /// consumed after the first commit of a chain, so they are never required.
     required: Vec<String>,
     vouched: bool,
 }
@@ -56,11 +56,11 @@ impl Expected {
             .filter(|l| !l.is_empty())
             .map(str::to_owned)
             .collect();
-        let operator = policy.operator_line();
+        let owed = [policy.operator_line(), policy.model_line()];
         let required = lines
             .iter()
             .filter(|l| {
-                crate::attribution::is_newt_provenance(l) || operator.as_deref() == Some(l.as_str())
+                crate::attribution::is_newt_provenance(l) || owed.iter().flatten().any(|o| o == *l)
             })
             .cloned()
             .collect();
@@ -655,9 +655,9 @@ pub(crate) fn check_trailers(message: &str, expected: &Expected) -> Vec<Finding>
         .map(|l| Finding::Forged((*l).into()))
         .collect();
     if !claims.is_empty() {
-        // Model trailers are not required: a later commit in one chained
-        // invocation legitimately carries only the unconsumed contributor
-        // tail. Operator by-line and provenance are owed by every one.
+        // Accumulated contributors are not required: a later commit in one
+        // chained invocation legitimately carries only the unconsumed tail.
+        // Operator by-line, active model and provenance are owed by every one.
         findings.extend(
             expected
                 .required
@@ -686,6 +686,9 @@ mod tests {
         }
         fn operator_line(&self) -> Option<String> {
             self.0.operator_trailer()
+        }
+        fn model_line(&self) -> Option<String> {
+            Some(self.0.model_trailer())
         }
         fn signing_required(&self) -> bool {
             false
@@ -747,6 +750,23 @@ mod tests {
         assert!(message.contains(&typed), "precondition: finalizer kept it");
         let findings = check_trailers(&message, &expected(custom));
         assert_eq!(findings, vec![Finding::Forged(typed)]);
+    }
+
+    /// Live run, host-shell route: the review named only the operator and
+    /// provenance lines as missing, the model added exactly those, and the
+    /// amended commit passed with no credit for the model that wrote it.
+    #[test]
+    fn provenance_without_the_active_model_line_is_flagged() {
+        let a = ledger(NEWT);
+        let message = format!(
+            "fix: thing\n\n{}\n{}\n",
+            a.operator_trailer().unwrap(),
+            a.provenance_line()
+        );
+        assert_eq!(
+            check_trailers(&message, &expected(NEWT)),
+            vec![Finding::Missing(a.model_trailer())]
+        );
     }
 
     #[test]
