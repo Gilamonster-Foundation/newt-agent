@@ -1749,6 +1749,20 @@ pub(crate) trait ToolPresentation: Send {
     fn display_source(&mut self, _full: String) {}
 }
 
+impl<W: Write> ToolDisplay<W> {
+    /// Write a line a tool emits MID-CALL as a permanent one. The tool
+    /// spinner holds the bottom row for the whole call (#1727), so a raw
+    /// write lands on its frame; the arbiter erases that row first and the
+    /// spinner repaints below the line.
+    fn emit_permanent(&mut self, write: impl FnOnce(&mut W) -> io::Result<()>) {
+        let writer = &mut self.writer;
+        crate::tty::Terminal::emit_line(crate::tty::Sink::Stdout, |_| {
+            write(writer)?;
+            writer.flush()
+        });
+    }
+}
+
 impl<W: Write + Send> ToolPresentation for ToolDisplay<W> {
     fn preview(&mut self, output: &str, max_lines: usize) {
         let lines: Vec<&str> = output.lines().collect();
@@ -1769,27 +1783,27 @@ impl<W: Write + Send> ToolPresentation for ToolDisplay<W> {
             return;
         }
         let rendered = bounded_spill_rows(&rendered, self.cols).join("\n");
-        if self.color {
+        let color = self.color;
+        self.emit_permanent(|writer| {
+            if !color {
+                return writeln!(writer, "{rendered}");
+            }
             // Each physical row is independently styled: the cockpit resets
             // attributes between committed rows, including spill fold markers.
             for line in rendered.lines() {
                 execute!(
-                    &mut self.writer,
+                    writer,
                     Print(crate::tty::theme::active().ansi(crate::tty::theme::Role::Spill)),
                     Print(format!("{line}\n")),
                     crossterm::style::SetAttribute(crossterm::style::Attribute::Reset),
-                )
-                .ok();
+                )?;
             }
-        } else {
-            writeln!(&mut self.writer, "{rendered}").ok();
-        }
-        self.writer.flush().ok();
+            Ok(())
+        });
     }
 
     fn document(&mut self, output: &str) {
-        writeln!(&mut self.writer, "{output}").ok();
-        self.writer.flush().ok();
+        self.emit_permanent(|writer| writeln!(writer, "{output}"));
     }
 
     fn override_result(&mut self, output: String) {
