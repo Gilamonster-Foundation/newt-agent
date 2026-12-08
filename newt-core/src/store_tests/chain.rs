@@ -212,11 +212,12 @@ fn concurrent_store_connections_serialize_prompt_predecessors() {
     let barrier = std::sync::Arc::new(std::sync::Barrier::new(3));
     let mut workers = Vec::new();
     for label in ["left", "right"] {
-        let root_path = root.path().to_path_buf();
-        let workspace_path = workspace.path().to_path_buf();
+        // Open on THIS thread: a failed open (e.g. EMFILE) must panic the test
+        // here, not a worker that would never reach `barrier.wait()` and leave
+        // the test hanging. Still two separate connections, released together.
+        let store = ConversationStore::new(root.path(), workspace.path(), 100).unwrap();
         let barrier = barrier.clone();
         workers.push(std::thread::spawn(move || {
-            let store = ConversationStore::new(root_path, workspace_path, 100).unwrap();
             barrier.wait();
             store
                 .begin_prompt(
