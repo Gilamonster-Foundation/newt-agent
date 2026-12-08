@@ -100,3 +100,36 @@ fn the_classifier_prompt_carries_the_batch_and_the_reply() {
         "{seen_prompt}"
     );
 }
+
+/// #3546: a side call the harness makes before the model's turn (deciding
+/// whether a flagged sentence needs the operator, reading an answer with no
+/// ordinal) printed nothing while it ran, so a slow backend looked like a dead
+/// session. While the call runs it now holds the spinner row and has told
+/// lifecycle observers an inference request is in flight; the row comes free
+/// when the call returns.
+#[serial_test::serial(tty_arbiter)]
+#[test]
+fn a_side_call_shows_activity_while_it_runs() {
+    use newt_core::lifecycle::LifecycleEvent;
+    use newt_core::tty::{LineCaps, Sink, Spinner};
+    let announced = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = announced.clone();
+    let _subscription = newt_core::lifecycle::subscribe(move |envelope| {
+        if matches!(envelope.event, LifecycleEvent::Thinking) {
+            seen.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    });
+    let second_writer = || Spinner::start_with_caps(LineCaps::Own, "other…", Sink::Stdout, false);
+
+    let (row_was_held, was_announced) =
+        with_side_call_activity(LineCaps::Own, SIDE_CALL_CHECKING, false, || {
+            (
+                second_writer().is_none(),
+                announced.load(std::sync::atomic::Ordering::Relaxed),
+            )
+        });
+
+    assert!(row_was_held, "the spinner row is taken while the call runs");
+    assert!(was_announced, "observers were told before the call began");
+    assert!(second_writer().is_some(), "the row is free once it returns");
+}

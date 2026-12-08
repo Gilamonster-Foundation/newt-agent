@@ -312,6 +312,11 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 
 ### Fixed
 
+- The session showed nothing while the harness asked the model whether a
+  flagged sentence needed your input, or which decision an answer without a
+  number was about. On a slow backend that looked like a hang. A spinner now
+  says what is happening for as long as the call runs, and tools that watch the
+  session (herdr) see it as busy (#3546).
 - `newt auth` could not sign in to a server whose authorization server only
   accepts a fixed callback path. Newt registers a callback path of its own per
   issuer, the browser answered `redirect_uri not allowed for this client`, and
