@@ -303,10 +303,19 @@ fn review_commits(commits: &[(String, String)], expected: &Expected) -> Option<S
         return None;
     }
     if out.contains("provenance does not match") {
-        out.push_str(
-            "  Attribution is harness-owned: `/byline` shows the exact block; amend the \
-             message to match it or drop the newt-address lines.\n",
-        );
+        // The block itself, not a pointer to `/byline`: the model reading
+        // this result cannot run an operator command.
+        if expected.lines.is_empty() {
+            out.push_str("  Attribution is harness-owned: drop the newt-address lines.\n");
+        } else {
+            out.push_str(
+                "  Attribution is harness-owned: amend the message to end with exactly \
+                 this block, or drop the newt-address lines.\n",
+            );
+            for line in &expected.lines {
+                out.push_str(&format!("    {line}\n"));
+            }
+        }
     }
     Some(out)
 }
@@ -817,8 +826,36 @@ mod tests {
             !report.contains("oid-two") && !report.contains("oid-one"),
             "{report}"
         );
+        assert!(report.contains("9ba3d8e3"), "{report}");
+    }
+
+    /// Live run: told only that `/byline` "shows the exact block", a model
+    /// that cannot run an operator command retyped the trailer from memory
+    /// and was flagged again. The report carries the block, and a message
+    /// ending with it as printed passes.
+    #[test]
+    fn the_report_carries_the_block_that_passes_review() {
+        let bad = format!("bad\n\nCo-authored-by: m (v0.8.0 9ba3d8e3) <{NEWT}>\n");
+        let repo = FakeRepo(vec![("oid-new".into(), bad)]);
+        let report = review_landed(&repo, None, &expected(NEWT)).expect("flagged");
+        assert!(!report.contains("/byline"), "{report}");
+        let block: Vec<&str> = report
+            .lines()
+            .filter_map(|l| l.strip_prefix("    "))
+            .collect();
+        assert!(!block.is_empty(), "{report}");
+        let amended = format!("bad\n\n{}\n", block.join("\n"));
+        assert_eq!(check_trailers(&amended, &expected(NEWT)), Vec::new());
+    }
+
+    /// With no ledger there is no block to offer, only the lines to drop.
+    #[test]
+    fn without_a_ledger_the_report_offers_no_block() {
+        let bad = format!("bad\n\nCo-authored-by: m (v0.8.0 abc) <{NEWT}>\n");
+        let repo = FakeRepo(vec![("oid-new".into(), bad)]);
+        let report = review_landed(&repo, None, &Expected::from_policy(None)).expect("flagged");
         assert!(
-            report.contains("9ba3d8e3") && report.contains("/byline"),
+            report.ends_with("harness-owned: drop the newt-address lines.\n"),
             "{report}"
         );
     }
@@ -994,7 +1031,7 @@ mod tests {
             report.contains("oid-new message content") && report.contains("/home/alice/x"),
             "{report}"
         );
-        assert!(!report.contains("/byline"), "{report}");
+        assert!(!report.contains("harness-owned"), "{report}");
     }
 
     #[test]
