@@ -354,6 +354,23 @@ fn commit_trailer_credits_the_served_model() {
     }
 }
 
+/// The line a review owes every commit is the one the finalizer renders for
+/// the served model. RED before: the policy named no model line, so a commit
+/// carrying newt's provenance without its model's credit passed review.
+#[test]
+fn the_owed_model_line_is_the_one_the_finalizer_renders() {
+    let tool = tool(Path::new("unused"));
+    tool.note_served_model("routed/model-x");
+    let policy = tool.native_commit_policy().unwrap();
+    let line = policy.model_line().expect("an envelope names its model");
+    assert!(
+        line.starts_with("Co-authored-by: routed/model-x ("),
+        "{line}"
+    );
+    let message = policy.finalize_message("subject").unwrap();
+    assert!(message.lines().any(|l| l == line), "{message}");
+}
+
 /// #2936 review round 2: a router can serve model A for an edit and model B
 /// for the round that commits, in one turn. The commit credits both. RED
 /// before: only the active model B (and the turn-start snapshot) appeared.

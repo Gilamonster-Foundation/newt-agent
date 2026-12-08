@@ -1568,6 +1568,18 @@ fn forget_credited(served: &ServedModel, upto: u64) {
     }
 }
 
+/// The envelope with the model the router is serving now as its active model.
+fn serving(
+    attribution: &newt_core::attribution::CommitAttribution,
+    served: &ServedState,
+) -> newt_core::attribution::CommitAttribution {
+    let mut a = attribution.clone();
+    if let Some(model) = &served.active {
+        a.model = model.clone();
+    }
+    a
+}
+
 fn finalize_commit_message(
     attribution: &Option<newt_core::attribution::CommitAttribution>,
     served: &ServedState,
@@ -1584,10 +1596,7 @@ fn finalize_commit_message(
         // #1709 family: the snapshot is CONSUMED at the commit boundary;
         // `consumed` is the cursor into the frozen `contributors`.
         Some(a) => {
-            let mut a = a.clone();
-            if let Some(model) = &served.active {
-                a.model = model.clone();
-            }
+            let a = serving(a, served);
             let cursor = consumed.load(std::sync::atomic::Ordering::Relaxed);
             let start = cursor.min(a.contributors.len());
             let mut contributors = a.contributors[start..].to_vec();
@@ -1666,6 +1675,10 @@ impl agent_toolchain::native_git::CommitPolicy for NativeCommitPolicy {
 
     fn operator_line(&self) -> Option<String> {
         self.attribution.as_ref()?.operator_trailer()
+    }
+
+    fn model_line(&self) -> Option<String> {
+        Some(serving(self.attribution.as_ref()?, &self.served()).model_trailer())
     }
 
     fn signing_required(&self) -> bool {
