@@ -159,17 +159,28 @@ use super::*;
 /// names the command in its own question, so an operator can answer discuss,
 /// type it and approve the same plan again; a settings field could not be
 /// typed at that moment. It is the plan's growth, so the bound rises by one.
+///
+/// # 48/59 → 49/60: `/approve` (#3548)
+///
+/// It is not a field of `/settings`: it performs. Confirming starts a
+/// background watcher, `yes N` sends one answer into another pane, and
+/// `off` ends the session's authority to answer anything. A settings value
+/// cannot start a watcher or answer a prompt. It is not a subcommand of
+/// `/devops` either, because DevOps shares one pane the operator chose with
+/// the model, while `/approve` answers prompts that OTHER agents raise in
+/// panes the model never reads from. Different subject, different grant, and
+/// a grant the operator must be able to type while a DevOps session is off.
 #[test]
 fn the_registered_surface_only_shrinks() {
     assert!(
-        slash_commands().count() <= 48,
+        slash_commands().count() <= 49,
         "the slash surface GREW to {} commands. #1981 is a reduction: a \
          new command needs an argument for why it is not a field of \
          /settings or a subcommand of an existing verb",
         slash_commands().count()
     );
     assert!(
-        slash_tokens().len() <= 59,
+        slash_tokens().len() <= 60,
         "the slash surface GREW to {} tokens",
         slash_tokens().len()
     );

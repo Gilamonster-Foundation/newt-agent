@@ -7,6 +7,7 @@
 //!
 //! Model: GPT-5 | Harness: Codex | Operator: Shawn Hartsock | Time: 16:53 EDT | Date: 2026-08-12
 
+mod approve;
 mod auth_command;
 mod brand;
 mod chat;

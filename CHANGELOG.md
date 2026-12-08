@@ -11,6 +11,15 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 
 ### Added
 
+- **`/approve`** (#3548). Answer other agents' approval prompts in your Herdr
+  panes within a grant you confirm: `/approve reads local-writes all for 2h`,
+  or describe it in words and confirm the grant the model drafts. A background
+  watcher answers only prompts the grant covers; unrecognised prompts, remote
+  writes you did not grant, and destructive, credential and privilege actions
+  always wait for you (`/approve held`, `/approve yes N` answers one once).
+  The model never approves a live prompt: a deterministic classifier in
+  `newt_core::approve` decides, and pane text cannot change the grant. The
+  watcher lives and dies with the session; `/approve off` prints the ledger.
 - **Shepherd mode** (#3370). `/shepherding on|off` (default `off`,
   `[tui] shepherd`) decides who implements an approved plan. Under `on` the
   planner keeps its read-only clamp and the harness hands each open plan step to a fresh **coder** in its
