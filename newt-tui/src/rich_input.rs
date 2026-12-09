@@ -1329,6 +1329,9 @@ pub(crate) struct RichSurface {
     /// #3334: the session's sub-agents. Read each frame; written only to ask
     /// a member to stop.
     agents: Option<std::sync::Arc<newt_core::agentic::roster::Roster>>,
+    /// #3569: the durable sub-agents; what a line typed while switched into
+    /// one is sent through.
+    flock: Option<std::sync::Arc<newt_core::agentic::flock::Flock>>,
     /// #2932: the tool-profile label for the footer; empty under the open
     /// default so the bracket is omitted entirely.
     tools: String,
@@ -1439,6 +1442,7 @@ impl RichSurface {
             gauge: None,
             background_jobs: Vec::new(),
             agents: None,
+            flock: None,
             tools: String::new(),
             tabs: Vec::new(),
             session: String::new(),
@@ -1476,6 +1480,12 @@ impl RichSurface {
                 headline: roster.headline(),
             })
             .unwrap_or_default()
+    }
+
+    /// #3569: the durable sub-agents, for a line sent to one.
+    #[cfg(unix)]
+    pub(crate) fn flock(&self) -> Option<&std::sync::Arc<newt_core::agentic::flock::Flock>> {
+        self.flock.as_ref()
     }
 
     /// #3334: the roster behind the list, for the one write a surface may
@@ -1802,6 +1812,10 @@ impl InputSurface for RichSurface {
 
     fn set_agents(&mut self, roster: std::sync::Arc<newt_core::agentic::roster::Roster>) {
         self.agents = Some(roster);
+    }
+
+    fn set_flock(&mut self, flock: std::sync::Arc<newt_core::agentic::flock::Flock>) {
+        self.flock = Some(flock);
     }
 
     fn set_tool_policy(&mut self, label: Option<String>) {

@@ -7,13 +7,13 @@ use serde::{Deserialize, Serialize};
 
 use super::{BackendOverride, Config};
 
-/// The session override `/shepherding on|off` writes.
+/// The session override `/flock shepherd on|off` writes.
 pub const SHEPHERD_ENV: &str = "NEWT_SHEPHERD";
 
-/// What shepherding is, in the operator's words: `/shepherding` prints it,
+/// What shepherding is, in the operator's words: `/flock shepherd` prints it,
 /// and while shepherding is off plan approval shows it for a plan that
 /// shepherding would hand to members, so the operator can answer discuss,
-/// type `/shepherding on` and approve the same plan again.
+/// type `/flock shepherd on` and approve the same plan again.
 pub const SHEPHERDING_HINT: &str = "Shepherding lets newt manage a flock of sub-agents, \
      in workflows it scripts. You approve each workflow before it runs.";
 
@@ -22,7 +22,7 @@ pub const SHEPHERDING_HINT: &str = "Shepherding lets newt manage a flock of sub-
 #[serde(rename_all = "lowercase")]
 pub enum ShepherdSetting {
     /// The context that wrote the plan implements it. The default: plan
-    /// approval names `/shepherding on` for a plan of more than one step.
+    /// approval names `/flock shepherd on` for a plan of more than one step.
     /// The retired `ask` reads as `off`, so an older config still loads.
     #[default]
     #[serde(alias = "ask")]

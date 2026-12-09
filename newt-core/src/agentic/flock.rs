@@ -61,6 +61,25 @@ fn valid(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+/// None survive the session: when the last handle goes, every member is asked
+/// to stop.
+impl Drop for Flock {
+    fn drop(&mut self) {
+        let seats = self.seats.get_mut().unwrap_or_else(PoisonError::into_inner);
+        for seat in seats.iter() {
+            self.roster.stop(seat.id);
+        }
+    }
+}
+
+impl std::fmt::Debug for Flock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Flock")
+            .field("members", &self.list())
+            .finish_non_exhaustive()
+    }
+}
+
 impl Flock {
     #[must_use]
     pub fn new(roster: Arc<Roster>, launcher: Arc<dyn FlockLauncher>) -> Self {

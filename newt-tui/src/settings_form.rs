@@ -1532,7 +1532,7 @@ fn journalled_personality(
     .unwrap_or_else(|never| (never, None))
 }
 
-/// Shepherding as this session resolves it: the `/shepherding` override,
+/// Shepherding as this session resolves it: the `/flock shepherd` override,
 /// else `[tui] shepherd`, else off.
 pub(crate) fn shepherding() -> newt_core::config::ShepherdSetting {
     let cfg =
@@ -1541,7 +1541,7 @@ pub(crate) fn shepherding() -> newt_core::config::ShepherdSetting {
     newt_core::config::shepherd_setting(&cfg)
 }
 
-/// `/shepherding on|off` (#3370) and the `/psyche` panel's toggle: the session
+/// `/flock shepherd on|off` (#3370) and the `/psyche` panel's toggle: the session
 /// override the next plan approval reads, recorded like any other setting.
 pub(crate) fn set_shepherding(to: newt_core::config::ShepherdSetting, via: &str) -> String {
     recorded_values("shepherding", shepherding().as_str().into(), via, || {

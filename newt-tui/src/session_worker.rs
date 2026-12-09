@@ -115,6 +115,8 @@ pub(crate) enum SurfaceRequest {
     /// once; the surface snapshots it each frame and never writes to it,
     /// except to ask a member to stop.
     SetAgents(std::sync::Arc<newt_core::agentic::roster::Roster>),
+    /// #3569: the durable sub-agents the surface may give the keys to.
+    SetFlock(std::sync::Arc<newt_core::agentic::flock::Flock>),
     SetToolPolicy(Option<String>),
     SetTabs(Vec<crate::tab_bar::TabCell>),
     #[cfg(feature = "live-spill")]
@@ -484,6 +486,10 @@ impl crate::chat::InputSurface for RemoteSurface {
         self.notify(SurfaceRequest::SetAgents(roster));
     }
 
+    fn set_flock(&mut self, flock: std::sync::Arc<newt_core::agentic::flock::Flock>) {
+        self.notify(SurfaceRequest::SetFlock(flock));
+    }
+
     fn set_tool_policy(&mut self, label: Option<String>) {
         self.notify(SurfaceRequest::SetToolPolicy(label));
     }
@@ -620,6 +626,7 @@ pub(crate) fn pump_surface(
             } => surface.set_runtime_context(&model, &endpoint, gauge, &session),
             SurfaceRequest::SetBackgroundJobs(jobs) => surface.set_background_jobs(jobs),
             SurfaceRequest::SetAgents(roster) => surface.set_agents(roster),
+            SurfaceRequest::SetFlock(flock) => surface.set_flock(flock),
             SurfaceRequest::SetToolPolicy(label) => surface.set_tool_policy(label),
             SurfaceRequest::SetTabs(tabs) => surface.set_tabs(tabs),
             #[cfg(feature = "live-spill")]

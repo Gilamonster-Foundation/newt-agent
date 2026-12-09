@@ -99,7 +99,7 @@ enum Row {
     Tenacity,
     Initiative,
     Personality(PersonalityTrait),
-    /// `/shepherding on|off` (#3370), the same session override.
+    /// `/flock shepherd on|off` (#3370), the same session override.
     Shepherding,
 }
 
@@ -964,7 +964,7 @@ impl PanelState {
         let shepherding = RowView {
             label: "shepherding",
             value: self.shepherding.value().to_string(),
-            provenance: "/shepherding on|off".to_string(),
+            provenance: "/flock shepherd on|off".to_string(),
             selected: ROWS[self.sel] == Row::Shepherding,
             editable: true,
         };
@@ -2681,7 +2681,7 @@ Read the code and explain findings. Do not edit files or run commands.
     }
 
     /// #3370 invariant 5: the panel shows shepherding and toggles it through
-    /// the `/shepherding` override; browsing the row writes nothing.
+    /// the `/flock shepherd` override; browsing the row writes nothing.
     #[test]
     fn the_panel_toggles_shepherding_through_the_session_override() {
         use newt_core::config::SHEPHERD_ENV;

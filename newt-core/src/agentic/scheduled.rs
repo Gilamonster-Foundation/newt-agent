@@ -1305,7 +1305,7 @@ mod tests {
     }
 
     /// #3370: nothing reads a plan-level `shepherd` request since the
-    /// `/shepherding` setting alone decides, so the schema does not offer one
+    /// `/flock shepherd` setting alone decides, so the schema does not offer one
     /// and a model that still sends it leaves no trace in the plan.
     #[test]
     fn update_plan_offers_and_keeps_no_shepherd_request() {

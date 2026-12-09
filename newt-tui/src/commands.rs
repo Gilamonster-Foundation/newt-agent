@@ -5,6 +5,7 @@
 //! behavior is identical to the inline arms these modules replace.
 
 pub(crate) mod crew;
+pub(crate) mod flock;
 pub(crate) mod meta;
 pub(crate) mod model;
 pub(crate) mod settings;

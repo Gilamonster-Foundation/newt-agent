@@ -592,15 +592,26 @@ pub(crate) const COMMANDS: &[SlashCommand] = &[
         Receipt::Journal,
         Surface::Native,
     ),
-    cmd(
-        // #3370: `/shepherding on|off` — the operator's word for who carries
-        // out an approved plan, typed at plan approval's own hint. It replaced
-        // the `/settings shepherd` field row.
+    cmd_on(
+        // #3370: `/shepherding on|off` was the operator's word for who carries
+        // out an approved plan. It moved under `/flock` (#3569), which is what
+        // a flock of sub-agents is; the row stays so the old word answers with
+        // a pointer and the setting's receipt keeps its home.
         "shepherding",
         &[],
         Family::Session,
         Disposition::Keep,
         Receipt::Journal,
+        Surface::Retired("/flock shepherd"),
+    ),
+    cmd(
+        // #3569: durable sub-agents. `/flock`, `/flock new [name]`,
+        // `/flock stop <name>`, and `/flock shepherd [on|off]`.
+        "flock",
+        &[],
+        Family::Session,
+        Disposition::Keep,
+        Receipt::Missing,
     ),
     // #3370: the backend and model each shepherd seat runs on. Field rows; on
     // a rich TTY `/settings shepherd-<seat>` alone opens the picker, and typed

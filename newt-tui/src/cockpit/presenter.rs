@@ -1559,6 +1559,7 @@ impl Presenter {
                 self.surface.set_agents(roster);
                 self.dirty = true;
             }
+            SurfaceRequest::SetFlock(flock) => self.surface.set_flock(flock),
             SurfaceRequest::SetToolPolicy(label) => {
                 self.surface.set_tool_policy(label);
                 self.dirty = true;

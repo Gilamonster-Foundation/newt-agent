@@ -201,6 +201,15 @@ fn workspace_editor_is_advertised_with_its_signed_policy_receipt() {
 /// debt is real rather than hiding it; a real receipt destination (a journal
 /// of proposals made) is still owed.
 ///
+/// # 19 → 20: `/flock new` and `/flock stop` (#3569)
+///
+/// They start and stop a confined child process of the session. Nothing
+/// durable changes (no member outlives the session), so there is no setting
+/// to receipt, but the operation is real and the event journal has no row for
+/// it yet. Named here rather than registered read-only: it is `Missing` on the
+/// same basis as `/permissions` and `/mcp`. `/flock shepherd on|off` is not
+/// part of this: it writes the same settings receipt `/shepherding` did.
+///
 /// Q8's recommendation, taken: *"Approve. The alternative is a mutator
 /// that stays invisible because registering it would embarrass a number."*
 /// Raising a ratchet is allowed exactly when the growth is the plan and
@@ -213,7 +222,7 @@ fn the_receiptless_state_mutators_are_counted_and_only_shrink() {
         .filter(|c| matches!(c.receipt, Receipt::Missing))
         .count();
     assert!(
-        missing <= 19,
+        missing <= 20,
         "{missing} state-mutating commands record nothing durable — that \
          is more than when #1981 armed this. A new state mutator needs a \
          receipt destination, not another silent write"

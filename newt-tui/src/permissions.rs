@@ -811,7 +811,7 @@ pub(crate) const SLASH_COMMAND_PROMPT_NOTICE: &str =
     "(slash commands aren't answers; press Esc, then use the command at the chat prompt)";
 
 /// The plan approval's discussion field. It is the one prompt where a slash
-/// command is an answer: `/shepherding` there runs as at the chat prompt, and
+/// command is an answer: `/flock shepherd` there runs as at the chat prompt, and
 /// the approval of the same plan is asked again (#3370).
 pub(crate) const PLAN_DISCUSS_QUESTION: &str = "What should change? ";
 

@@ -555,7 +555,7 @@ struct PlanApprovalEffects {
     /// return turn descends from. The clamp stays, and nothing is queued: the
     /// loop runs the members first.
     shepherd: Option<Box<newt_core::TurnPromptContext>>,
-    /// #3370: the discussion answer was a `/shepherding` line, already run:
+    /// #3370: the discussion answer was a `/flock shepherd` line, already run:
     /// its reply (receipt, state or usage). The loop shows it and asks about
     /// the same plan again, with no turn in between.
     shepherding: Option<String>,
@@ -692,7 +692,7 @@ fn finish_plan_approval(
 }
 
 /// #3370: a plan whose approval question is asked again, because
-/// `/shepherding on|off` in its discussion field changed what approving it does.
+/// `/flock shepherd on|off` in its discussion field changed what approving it does.
 #[derive(Clone)]
 struct AwaitingApproval {
     entry: newt_core::agentic::PlanEntry,
@@ -2190,6 +2190,9 @@ pub(crate) trait InputSurface {
     /// prompt. Default no-op: a plain or piped surface shows a member only as
     /// the committed lines the session writes when it starts and ends.
     fn set_agents(&mut self, _roster: std::sync::Arc<newt_core::agentic::roster::Roster>) {}
+    /// #3569: the session's durable sub-agents. Default no-op: only the rich
+    /// surface can give the prompt to one.
+    fn set_flock(&mut self, _flock: std::sync::Arc<newt_core::agentic::flock::Flock>) {}
     /// #2932: the operator's tool-profile label for the footer (`pi`,
     /// `read-only`, `3 tools`), or `None` when the model sees every tool and
     /// there is nothing to show. Sent at each loop head beside
@@ -4097,12 +4100,12 @@ fn session_body(
     // stopped run stands, and the roster its members are listed on.
     let mut last_member_host: Option<crate::ShepherdHost> = None;
     let mut pending_shepherd: Option<crate::shepherd_run::ShepherdStart> = None;
-    // #3370: a plan to ask about again at once, because `/shepherding on|off`
+    // #3370: a plan to ask about again at once, because `/flock shepherd on|off`
     // in its discussion field changed what approving it does.
     let mut pending_reapproval: Option<AwaitingApproval> = None;
     /// #3370: ask whether to approve the plan in the step ledger, and act on
     /// the answer. One body for the question at a plan turn's end and for the
-    /// same question asked again after `/shepherding on|off`.
+    /// same question asked again after `/flock shepherd on|off`.
     macro_rules! ask_plan_approval {
         ($gate:expr, $entry:expr, $ledger_now:expr, $ledger_plan:expr, $show_checks:expr, $member_caveats:expr $(,)?) => {{
             let entry: newt_core::agentic::PlanEntry = $entry;
@@ -4241,7 +4244,7 @@ fn session_body(
                 pending_plan_turn = Some(queued);
             }
             print_newt(&effects.notice, color, verbose);
-            // #3370: `/shepherding` in the discussion field ran there; the
+            // #3370: `/flock shepherd` in the discussion field ran there; the
             // same plan is asked about again. At the chat prompt the command
             // only changes the setting.
             if let Some(reply) = effects.shepherding {
@@ -4255,6 +4258,19 @@ fn session_body(
     }
     let roster = newt_core::agentic::roster::Roster::monotonic();
     surface.set_agents(roster.clone());
+    // #3569: durable sub-agents, where the host can confine one.
+    let flock = shepherd_host
+        .as_ref()
+        .and_then(|host| host.flock_launcher())
+        .map(|launcher| {
+            std::sync::Arc::new(newt_core::agentic::flock::Flock::new(
+                roster.clone(),
+                launcher,
+            ))
+        });
+    if let Some(flock) = &flock {
+        surface.set_flock(flock.clone());
+    }
 
     // PR4 (#461): the embedded `git` tool. Built once per session and injected
     // into every turn's ChatCtx. It is now ALWAYS advertised — previously it was
@@ -4464,7 +4480,7 @@ fn session_body(
         // input. The run leaves the planner exactly one bounded turn.
         // Carry both the approved worktree base and the approved seat routes
         // through launch. The child checks its destination before inference.
-        // #3370: `/shepherding on|off` changed what approving the unanswered
+        // #3370: `/flock shepherd on|off` changed what approving the unanswered
         // plan does, so its question is asked again here, before any input.
         if let Some(awaiting) = pending_reapproval.take() {
             let ledger_now = newt_core::StepLedger::snapshot(&step_ledger);
@@ -5472,6 +5488,15 @@ fn session_body(
                                 color,
                                 verbose,
                             ),
+                        }
+                        println!();
+                        continue;
+                    }
+                    // #3569: durable sub-agents, and `/flock shepherd` (what
+                    // `/shepherding` was).
+                    if slash_body == "flock" || slash_body.starts_with("flock ") {
+                        for said in crate::commands::flock::run(slash_body, flock.as_deref()) {
+                            print_newt(&said, color, verbose);
                         }
                         println!();
                         continue;

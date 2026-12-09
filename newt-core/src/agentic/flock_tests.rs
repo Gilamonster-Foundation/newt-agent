@@ -119,3 +119,13 @@ fn an_answer_is_logged_under_a_heading_and_stripped_of_escapes() {
     fake.inboxes.lock().unwrap()[0].2.say("one\n\x1b[31mtwo");
     assert_eq!(roster.log(id), ["── member said ──", "one", "two"]);
 }
+
+#[test]
+fn none_survive_the_session_dropping_the_flock_asks_every_member_to_stop() {
+    let (flock, fake, _roster) = flock(Fake::default());
+    flock.start(Some("a")).unwrap();
+    flock.start(Some("b")).unwrap();
+    drop(flock);
+    let members = fake.inboxes.lock().unwrap();
+    assert!(members.iter().all(|(_, _, m)| m.stop_requested()));
+}
