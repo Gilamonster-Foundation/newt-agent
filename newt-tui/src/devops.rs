@@ -81,7 +81,7 @@ impl Herdr {
         )
     }
 
-    pub(crate) fn pane(&self, id: &str) -> Result<Pane> {
+    fn pane(&self, id: &str) -> Result<Pane> {
         let reply = self.rpc("pane.get", json!({"pane_id":id}))?;
         Ok(serde_json::from_value(reply["pane"].clone())?)
     }
@@ -131,7 +131,7 @@ impl Herdr {
         Ok(())
     }
 
-    pub(crate) fn read(&self, pane: &Pane) -> Result<(u64, String)> {
+    fn read(&self, pane: &Pane) -> Result<(u64, String)> {
         self.check(pane)?;
         let reply = self.rpc(
             "pane.read",
