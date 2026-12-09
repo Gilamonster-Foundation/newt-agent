@@ -3974,6 +3974,10 @@ impl RepeatCallGuard {
         execution: Option<crate::ExecOutcome>,
     ) -> Option<RepeatMemo> {
         if !ok {
+            // The operator's no is a decision to report, not an error to correct.
+            if name == "herdr_panes" && result.contains(OPERATOR_DENIED) {
+                return None;
+            }
             let lower = result.to_ascii_lowercase();
             return Some(RepeatMemo::Failure {
                 first_line: first_line(result),
@@ -4870,7 +4874,15 @@ const CONFINEMENT_DENIAL_NEEDLES: [&str; 3] = [
 /// an exec-denial claim; they do not prescribe how the agent should recover.
 const OS_PERMISSION_DENIAL_NEEDLES: [&str; 2] = ["permission denied", "permission-denied"];
 
+/// How a `herdr_panes` result begins when the operator said no to a grant or an
+/// execute (#3570). One phrase, shared with the TUI that writes it, so the
+/// denial guard and the retry guard recognise it as a fact, not an error.
+pub const OPERATOR_DENIED: &str = "The operator denied this.";
+
 fn run_command_result_is_denial(tool_name: &str, ok: bool, result: &str) -> bool {
+    if tool_name == "herdr_panes" {
+        return !ok && result.contains(OPERATOR_DENIED);
+    }
     if tool_name != "run_command" || ok {
         return false;
     }
