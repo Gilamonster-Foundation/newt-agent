@@ -193,6 +193,9 @@ mod mcp_manager;
 mod mcp_panel;
 mod mcp_token;
 pub mod probe;
+#[cfg(feature = "rich-tui")]
+mod runbook_panel;
+mod runbook_setup;
 pub mod terminal_hyperlink;
 mod window_discovery;
 mod workspace_state;

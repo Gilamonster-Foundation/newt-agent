@@ -150,7 +150,7 @@ fn permission_policy(
     // which the prompt does not say. Offer allow-once/deny only.
     // #3187: a data-loss confirmation (#1191) is asked every time, so it is one-shot
     // too: a session allow would silence the next delete.
-    let one_shot = req.operation_egress() || req.confirms_data_loss();
+    let one_shot = req.operation_egress() || req.confirms_data_loss() || req.asks_every_call();
     if !one_shot && (tier == danger::DangerTier::Low || req.kind == DenialKind::Build) {
         actions.push(OfferedAction {
             action: PromptChoice::AllowSession,
@@ -2354,6 +2354,9 @@ impl<F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> PromptPermiss
         preapproved: bool,
     ) -> Result<ControlFlow<(), newt_core::Caveats>, PermissionRefusal<'r>> {
         let first = requests.first();
+        // An "Ask first" runbook tool (#3547) is asked every call, so full
+        // access does not pre-approve it.
+        let preapproved = preapproved && !requests.iter().any(|r| r.asks_every_call());
         if operation_only
             && (requests.len() != 1
                 || !requests[0].operation_egress()
@@ -2556,6 +2559,7 @@ impl<F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> PromptPermiss
             // whatever an earlier session saved.
             if !operation_only
                 && !req.confirms_data_loss()
+                && !req.asks_every_call()
                 && session_grant_covers(&self.state.session_grants, req)
             {
                 // An exact match needs no further widening — it is already

@@ -83,6 +83,16 @@ pub(crate) fn devops_pane_definition() -> serde_json::Value {
     }})
 }
 
+/// `devops_pane`'s read, with nothing to get wrong: no arguments, no way to
+/// type (#3547). The model's first instinct, "look at the screen", works.
+pub(crate) fn devops_read_pane_definition() -> serde_json::Value {
+    serde_json::json!({"type":"function","function":{
+        "name":"devops_read_pane",
+        "description":"Read the operator's shared terminal screen. Takes no arguments and cannot type.",
+        "parameters":{"type":"object","properties":{},"additionalProperties":false}
+    }})
+}
+
 #[cfg(test)]
 mod tests {
     use super::select_operating_mode_tool_definition;

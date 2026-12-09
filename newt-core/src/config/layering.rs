@@ -134,6 +134,10 @@ pub(crate) const CONTROL_PLANE_KEYS: &[&str] = &[
     // authority, so the whole `[tui]` table is stripped from an untrusted config
     // (convergence-audit finding: repo-controlled posture escalation).
     "tui",
+    // `[runbook.tools]` names which MCP tools the DevOps engine puts in the
+    // model's reach, and at what level (#3547). A repo has no business
+    // widening the operator's tool surface.
+    "runbook",
 ];
 
 /// Control-plane keys nested inside an otherwise benign table, as key paths.

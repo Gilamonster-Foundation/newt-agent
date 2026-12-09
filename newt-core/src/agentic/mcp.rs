@@ -119,6 +119,9 @@ pub fn classify_mcp_effect(tool: &str) -> McpEffect {
 pub enum McpGrant {
     /// A present human `PermissionGate` approved THIS specific call.
     HumanApproved,
+    /// The operator's own `[runbook]` config marked this tool read-only
+    /// (#3547). The operator wrote it; a server hint or a tool name never does.
+    OperatorRead,
 }
 
 /// Witness that a single MCP tool call passed the call-time leash. The private
