@@ -106,3 +106,117 @@ async fn a_durable_member_answers_each_message_in_one_context_until_stdin_ends()
     drop(stdin);
     assert!(child.wait().is_ok());
 }
+
+/// First asks to write `target`, then, once it has the tool's result, says so.
+#[cfg(unix)]
+struct WriteThenSay {
+    target: std::path::PathBuf,
+}
+
+#[cfg(unix)]
+impl Respond for WriteThenSay {
+    fn respond(&self, request: &Request) -> ResponseTemplate {
+        let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+        let has_result = body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["role"] == "tool");
+        let frames = if has_result {
+            vec![
+                serde_json::json!({"choices": [{"delta": {"content": "wrote it"}, "finish_reason": "stop"}]}).to_string(),
+            ]
+        } else {
+            let args = serde_json::json!({"path": self.target, "content": "x"}).to_string();
+            vec![
+                serde_json::json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "write_file", "arguments": args}}]}}]}).to_string(),
+                r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#.to_string(),
+            ]
+        };
+        let sse: String = frames
+            .iter()
+            .chain(std::iter::once(&"[DONE]".to_string()))
+            .map(|f| format!("data: {f}\n\n"))
+            .collect();
+        ResponseTemplate::new(200).set_body_raw(sse.into_bytes(), "text/event-stream")
+    }
+}
+
+/// Real fence tier: a durable member asked to write at `target` (relative to
+/// the workspace or absolute) answers, and the file is there or not.
+#[cfg(unix)]
+async fn write_through_a_durable_member(inside: bool) -> bool {
+    use std::io::Write as _;
+    let root = common::isolated_root();
+    let workspace = root.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    // The isolated root is the child's temp dir, which its fence admits, so
+    // "outside" is a directory the fence names nowhere.
+    let elsewhere = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let target = if inside {
+        workspace.join("inside.txt")
+    } else {
+        elsewhere.path().join("outside.txt")
+    };
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(WriteThenSay {
+            target: target.clone(),
+        })
+        .mount(&server)
+        .await;
+    let config = root.path().join("config.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "default_backend = \"fixture\"\n[[backends]]\nname = \"fixture\"\nendpoint = \"{}\"\nmodel = \"fixture\"\nkind = \"openai\"\n",
+            server.uri()
+        ),
+    )
+    .unwrap();
+    let message = workspace.join("message.md");
+    let events = root.path().join("events.jsonl");
+    std::fs::write(&message, "").unwrap();
+    let mut command = std::process::Command::new(assert_cmd::cargo::cargo_bin("newt"));
+    common::isolate(&mut command, root.path());
+    let mut child = command
+        .arg("--config")
+        .arg(&config)
+        .args(["headless", "--confined", "--member", "--member-durable", "--cwd"])
+        .arg(&workspace)
+        .arg("--instruction-file")
+        .arg(&message)
+        .arg("--events")
+        .arg(&events)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    std::fs::write(&message, "write the file").unwrap();
+    stdin.write_all(b"\n").unwrap();
+    stdin.flush().unwrap();
+    let mut waited = 0;
+    while answers(&events).is_empty() {
+        assert!(waited < 1200, "no answer");
+        waited += 1;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    drop(stdin);
+    let _ = child.wait();
+    target.exists()
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_durable_member_writes_inside_its_grant() {
+    assert!(write_through_a_durable_member(true).await, "the control write must land");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_durable_member_cannot_write_outside_its_grant() {
+    assert!(!write_through_a_durable_member(false).await);
+}
