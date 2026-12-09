@@ -115,8 +115,7 @@ impl PyTier {
 #[pyclass(
     name = "Classification",
     module = "newt_agent._newt_agent.core",
-    frozen,
-    skip_from_py_object
+    frozen
 )]
 #[derive(Clone)]
 pub struct PyClassification {
@@ -189,12 +188,7 @@ impl PyRouter {
 // ---- ModelId ----
 
 /// Strongly-typed model identifier for audit-trail purposes.
-#[pyclass(
-    name = "ModelId",
-    module = "newt_agent._newt_agent.core",
-    frozen,
-    skip_from_py_object
-)]
+#[pyclass(name = "ModelId", module = "newt_agent._newt_agent.core", frozen)]
 #[derive(Clone)]
 pub struct PyModelId {
     pub inner: ModelId,
@@ -239,12 +233,7 @@ impl PyModelId {
 // ---- SessionId ----
 
 /// Opaque session identifier (UUID v4).
-#[pyclass(
-    name = "SessionId",
-    module = "newt_agent._newt_agent.core",
-    frozen,
-    skip_from_py_object
-)]
+#[pyclass(name = "SessionId", module = "newt_agent._newt_agent.core", frozen)]
 #[derive(Clone, Copy)]
 pub struct PySessionId {
     pub inner: SessionId,
@@ -291,12 +280,7 @@ impl PySessionId {
 // ---- BackendConfig ----
 
 /// One inference backend entry.
-#[pyclass(
-    name = "BackendConfig",
-    module = "newt_agent._newt_agent.core",
-    frozen,
-    skip_from_py_object
-)]
+#[pyclass(name = "BackendConfig", module = "newt_agent._newt_agent.core", frozen)]
 #[derive(Clone)]
 pub struct PyBackendConfig {
     pub inner: BackendConfig,
@@ -349,8 +333,7 @@ impl PyBackendConfig {
 #[pyclass(
     name = "ProviderConfig",
     module = "newt_agent._newt_agent.core",
-    frozen,
-    skip_from_py_object
+    frozen
 )]
 #[derive(Clone)]
 pub struct PyProviderConfig {
@@ -413,11 +396,7 @@ impl PyProviderConfig {
 // ---- Config ----
 
 /// Top-level newt-agent configuration.
-#[pyclass(
-    name = "Config",
-    module = "newt_agent._newt_agent.core",
-    skip_from_py_object
-)]
+#[pyclass(name = "Config", module = "newt_agent._newt_agent.core")]
 pub struct PyConfig {
     pub inner: Config,
 }
