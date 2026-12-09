@@ -152,6 +152,10 @@ crossterm = { git = "https://github.com/hartsock/crossterm", rev = "76069c65405f
 # prompt (#3334) and guided toolchain admission (#3371).
 version = "0.9.0"
 edition = "2021"
+# MSRV 1.91 -> 1.98 (2026-12-09, operator decision). The interpreters weighed
+# for #3409's embedded workflow engine declare up to 1.98. Verified by
+# `cargo +1.98.0 check --workspace --all-targets` with CI's features.
+#
 # MSRV 1.90 -> 1.91 (2026-10-20, operator decision). The agent-mesh flock
 # crates newt's flock inbox depends on declare 1.91 (iroh 1.3). The CI `msrv`
 # job builds the workspace on the declared floor.
@@ -170,7 +174,7 @@ edition = "2021"
 # time 0.3.x deps top out at 1.88) with no dep pins. The diffy 0.4 / rusqlite
 # 0.31 pins below were forced by the old 1.75 floor and MAY now be relaxed in a
 # separate follow-up; left as-is here to keep this change minimal.
-rust-version = "1.91"
+rust-version = "1.98"
 license = "Apache-2.0"
 repository = "https://github.com/hartsock/newt-agent"
 homepage = "https://github.com/hartsock/newt-agent"
@@ -309,7 +313,7 @@ grit-lib = "0.4"
 # and the tests/store.rs FTS suite fail loudly if the bundled build ever
 # stops shipping it.
 # 0.41 (libsqlite3-sys 0.39): RUSTSEC-2026-0459 is a bundled-SQLite CVE fixed
-# only in libsqlite3-sys >= 0.39. Needs Rust 1.89, under the 1.91 floor.
+# only in libsqlite3-sys >= 0.39. Needs Rust 1.89, under the 1.98 floor.
 rusqlite = { version = "0.41", features = ["bundled"] }
 
 # CSV ingest for the Phase 21 `newt-data` engine (docs/design/centaur-data-scientist.md).
@@ -450,8 +454,8 @@ plugins-protocol  = { path = "plugins-protocol",  version = "=0.9.0" }
 # The umbrella crate `newt-agent-py` is the only consumer that turns
 # these on; default-feature builds of the rest of the workspace stay
 # Python-free.
-pyo3 = { version = "0.28", default-features = false, features = ["macros"] }
-pyo3-async-runtimes = { version = "0.28", default-features = false, features = ["tokio-runtime"] }
+pyo3 = { version = "0.30", default-features = false, features = ["macros"] }
+pyo3-async-runtimes = { version = "0.30", default-features = false, features = ["tokio-runtime"] }
 
 # Prometheus metrics (opt-in, used by newt-acp-worker for /metrics endpoint)
 prometheus = { version = "0.13", default-features = false }

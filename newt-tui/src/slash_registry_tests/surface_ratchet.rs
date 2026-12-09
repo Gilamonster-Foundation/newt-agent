@@ -160,7 +160,7 @@ use super::*;
 /// type it and approve the same plan again; a settings field could not be
 /// typed at that moment. It is the plan's growth, so the bound rises by one.
 ///
-/// # 48/59 → 49/60: `/approve` (#3548)
+/// # 48/60 → 49/61: `/approve` (#3548)
 ///
 /// It is not a field of `/settings`: it performs. Confirming starts a
 /// background watcher, `yes N` sends one answer into another pane, and
@@ -180,7 +180,7 @@ fn the_registered_surface_only_shrinks() {
         slash_commands().count()
     );
     assert!(
-        slash_tokens().len() <= 60,
+        slash_tokens().len() <= 61, // /auth took the surface to 60; /approve is the 61st.
         "the slash surface GREW to {} tokens",
         slash_tokens().len()
     );
@@ -318,3 +318,5 @@ fn the_help_corpus_guard_can_tell_listed_from_unlisted() {
          is the row whose loss this guard was written for"
     );
 }
+
+// Model: GPT-6 | Harness: Codex | Operator: S Hartsock | Time: 18:28 EST | Date: 2026-12-08

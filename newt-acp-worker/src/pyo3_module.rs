@@ -22,12 +22,7 @@ use pyo3::types::{PyModule, PyType};
 // ---- Session ----
 
 /// Per-session ACP state.
-#[pyclass(
-    name = "Session",
-    module = "newt_agent._newt_agent.acp_worker",
-    frozen,
-    skip_from_py_object
-)]
+#[pyclass(name = "Session", module = "newt_agent._newt_agent.acp_worker", frozen)]
 #[derive(Clone)]
 pub struct PySession {
     pub inner: Session,
@@ -79,8 +74,7 @@ impl PySession {
 #[pyclass(
     name = "TaskReply",
     module = "newt_agent._newt_agent.acp_worker",
-    frozen,
-    skip_from_py_object
+    frozen
 )]
 #[derive(Clone)]
 pub struct PyTaskReply {

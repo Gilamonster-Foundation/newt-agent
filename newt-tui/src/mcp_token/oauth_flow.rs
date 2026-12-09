@@ -7,6 +7,29 @@
 
 use super::*;
 
+#[derive(Debug)]
+pub(crate) struct CredentialInBrowserUrl;
+
+impl std::fmt::Display for CredentialInBrowserUrl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Browser login requires URLs without embedded credentials. Configure the credential separately.")
+    }
+}
+
+impl std::error::Error for CredentialInBrowserUrl {}
+
+fn require_public_browser_url(value: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !newt_core::config::url_carries_secrets(value),
+        CredentialInBrowserUrl
+    );
+    Ok(())
+}
+
+fn validate_browser_resource(resource: &str) -> anyhow::Result<()> {
+    require_public_browser_url(validate_https_resource(resource)?.as_str())
+}
+
 struct PkceChallenge {
     verifier: String,
     challenge: String,
@@ -97,7 +120,7 @@ pub(super) fn validate_discovery_hop_with_policy(
     let url = validate_endpoint_url(endpoint, kind, allow_test_loopback_http)?;
     let host = url
         .host_str()
-        .ok_or_else(|| anyhow::anyhow!("OAuth {kind} URL has no host: {endpoint}"))?;
+        .ok_or_else(|| anyhow::anyhow!("OAuth {kind} URL has no host"))?;
     // The test flag admits only the loopback mock servers, so a test can still
     // exercise a host-scope denial beside them.
     if !(policy.permits_host(host)
@@ -131,7 +154,7 @@ fn validate_resource_url(
     allow_test_loopback_http: bool,
 ) -> anyhow::Result<reqwest::Url> {
     let url = reqwest::Url::parse(resource_url)
-        .map_err(|e| anyhow::anyhow!("invalid MCP resource URL `{resource_url}`: {e}"))?;
+        .map_err(|e| anyhow::anyhow!("invalid MCP resource URL: {e}"))?;
     let loopback_http = cfg!(test)
         && allow_test_loopback_http
         && url.scheme() == "http"
@@ -139,13 +162,13 @@ fn validate_resource_url(
             .host_str()
             .is_some_and(newt_mcp_client::host_is_loopback);
     if url.scheme() != "https" && !loopback_http {
-        anyhow::bail!("MCP OAuth resource URL must use https: {resource_url}");
+        anyhow::bail!("MCP OAuth resource URL must use https");
     }
     if url.host_str().is_none() || url.username() != "" || url.password().is_some() {
-        anyhow::bail!("invalid MCP OAuth resource URL: {resource_url}");
+        anyhow::bail!("invalid MCP OAuth resource URL");
     }
     if url.fragment().is_some() {
-        anyhow::bail!("MCP OAuth resource URL must not contain a fragment: {resource_url}");
+        anyhow::bail!("MCP OAuth resource URL must not contain a fragment");
     }
     Ok(url)
 }
@@ -188,8 +211,8 @@ fn validate_endpoint_url(
     kind: &str,
     allow_test_loopback_http: bool,
 ) -> anyhow::Result<reqwest::Url> {
-    let url = reqwest::Url::parse(endpoint)
-        .map_err(|e| anyhow::anyhow!("invalid OAuth {kind} `{endpoint}`: {e}"))?;
+    let url =
+        reqwest::Url::parse(endpoint).map_err(|e| anyhow::anyhow!("invalid OAuth {kind}: {e}"))?;
     let loopback_http = cfg!(test)
         && allow_test_loopback_http
         && url.scheme() == "http"
@@ -202,7 +225,7 @@ fn validate_endpoint_url(
         || url.password().is_some()
         || url.fragment().is_some()
     {
-        anyhow::bail!("OAuth {kind} must be an absolute https URL without credentials or fragment: {endpoint}");
+        anyhow::bail!("OAuth {kind} must be an absolute https URL without credentials or fragment");
     }
     Ok(url)
 }
@@ -267,7 +290,7 @@ fn authorization_server_metadata_url_with_policy(
 ) -> anyhow::Result<String> {
     let issuer = validate_endpoint_url(issuer, "issuer", allow_test_loopback_http)?;
     if issuer.query().is_some() {
-        anyhow::bail!("OAuth issuer must not contain a query: {issuer}");
+        anyhow::bail!("OAuth issuer must not contain a query");
     }
     let mut metadata = issuer.clone();
     let issuer_path = issuer.path();
@@ -284,7 +307,7 @@ fn openid_configuration_urls_with_policy(
 ) -> anyhow::Result<Vec<String>> {
     let issuer = validate_endpoint_url(issuer, "issuer", allow_test_loopback_http)?;
     if issuer.query().is_some() {
-        anyhow::bail!("OAuth issuer must not contain a query: {issuer}");
+        anyhow::bail!("OAuth issuer must not contain a query");
     }
     let path_suffix = if issuer.path() == "/" {
         String::new()
@@ -482,6 +505,9 @@ fn prior_scope_for_binding(
 /// Text the server supplied, cut to a length a message can carry. Callers print
 /// it with `{:?}`, so control characters arrive escaped.
 fn clip(text: &str) -> String {
+    if newt_core::config::url_carries_secrets(text) || text.contains('#') {
+        return "[redacted URL]".into();
+    }
     text.chars().take(200).collect()
 }
 
@@ -504,6 +530,7 @@ fn resource_mismatch_error(
     } else {
         ""
     };
+    let expected = clip(expected);
     let head = format!(
         "protected resource metadata resource mismatch: expected `{expected}`{approval}, got"
     );
@@ -559,6 +586,8 @@ fn resource_mismatch_error(
 /// the server's metadata, so it is clipped and printed escaped; the approval and
 /// `url` are the operator's own and were validated.
 fn approved_resource_notice(approved: &str, issuer: &str, server_url: &str) -> String {
+    let approved = clip(approved);
+    let server_url = clip(server_url);
     format!(
         "Approved resource (oauth_resource): tokens issued for `{approved}` by {:?} will be \
          sent to `{server_url}`.",
@@ -1768,6 +1797,11 @@ fn build_authorization_url(
     scope: Option<&str>,
 ) -> anyhow::Result<String> {
     let mut url = validate_https_endpoint(endpoint, "authorization endpoint")?;
+    // The browser and copyable fallback must receive the same usable request.
+    // Check nested URL values before form encoding hides their query keys.
+    for value in [url.as_str(), resource, client_id, redirect_uri] {
+        require_public_browser_url(value)?;
+    }
     {
         let mut pairs = url.query_pairs_mut();
         pairs
@@ -2106,6 +2140,7 @@ pub(crate) async fn run_oauth_flow_cancellable(
 ) -> anyhow::Result<()> {
     progress.enter(LoginPhase::Prepare);
     check_login_cancel(cancel.as_deref())?;
+    validate_browser_resource(server_url)?;
     let dir = {
         let home = platform_home_dir()
             .ok_or_else(|| anyhow::anyhow!("neither HOME nor USERPROFILE is set"))?;
@@ -2114,7 +2149,6 @@ pub(crate) async fn run_oauth_flow_cancellable(
         d
     };
 
-    validate_https_resource(server_url)?;
     // Validate the Hermes compatibility paths and case-fold identity before any
     // discovery or browser side effect.
     let _ = portable_credential_paths(&dir, server_name)?;
@@ -2188,7 +2222,8 @@ pub(crate) async fn run_oauth_flow_cancellable(
     progress.enter(LoginPhase::Callback);
     // Bind the callback listener NOW (before opening the browser) so the port
     // is guaranteed to be open when the browser redirects back.
-    let listener = TcpListener::bind(callback.bind_addr)?;
+    let listener = TcpListener::bind(callback.bind_addr)
+        .map_err(|error| CallbackBindFailed::new(callback.bind_addr.port(), error.kind()))?;
     let actual_port = listener.local_addr()?.port();
 
     // If the stored redirect_uri had no fixed port, use the OS-selected port.

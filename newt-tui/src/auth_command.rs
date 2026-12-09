@@ -57,28 +57,57 @@ pub(crate) fn login_all(
     stop: &dyn Fn() -> bool,
     out: &mut dyn FnMut(&str),
 ) -> anyhow::Result<()> {
-    let (mut attempted, mut failed) = (0, 0);
-    for entry in targets {
+    login_batch(
+        targets,
+        |entry| &entry.name,
+        |entry| BatchOutcome::Attempted(login(entry)),
+        stop,
+        out,
+    )
+}
+
+pub(crate) enum BatchOutcome {
+    Attempted(Result<(), String>),
+    Skipped,
+    Stopped,
+}
+
+pub(crate) fn login_batch<T>(
+    targets: &[T],
+    name: impl Fn(&T) -> &str,
+    mut step: impl FnMut(&T) -> BatchOutcome,
+    stop: &dyn Fn() -> bool,
+    out: &mut dyn FnMut(&str),
+) -> anyhow::Result<()> {
+    let (mut signed_in, mut failed, mut skipped) = (0, 0, 0);
+    for target in targets {
         if stop() {
             break;
         }
-        attempted += 1;
-        match login(entry) {
-            Ok(()) => out(&format!("  ✓  {}", entry.name)),
-            Err(reason) => {
+        let name = name(target).escape_debug();
+        match step(target) {
+            BatchOutcome::Stopped => break,
+            BatchOutcome::Skipped => {
+                skipped += 1;
+                out(&format!("  –  {name}  skipped"));
+            }
+            BatchOutcome::Attempted(Ok(())) => {
+                signed_in += 1;
+                out(&format!("  ✓  {name}"));
+            }
+            BatchOutcome::Attempted(Err(reason)) => {
                 failed += 1;
-                out(&format!("  ✗  {}  {reason}", entry.name));
+                out(&format!("  ✗  {name}  {reason}"));
             }
         }
     }
-    let not_attempted = targets.len() - attempted;
-    let mut summary = format!(
-        "signed in to {} of {} server(s)",
-        attempted - failed,
-        targets.len()
-    );
+    let not_attempted = targets.len() - signed_in - failed - skipped;
+    let mut summary = format!("signed in to {signed_in} of {} server(s)", targets.len());
     if failed > 0 {
         summary.push_str(&format!("; {failed} failed"));
+    }
+    if skipped > 0 {
+        summary.push_str(&format!("; {skipped} skipped"));
     }
     if not_attempted > 0 {
         summary.push_str(&format!("; stopped, {not_attempted} not attempted"));
@@ -411,6 +440,39 @@ mod tests {
         assert_eq!(
             out.last().unwrap(),
             "signed in to 1 of 3 server(s); stopped, 2 not attempted"
+        );
+    }
+
+    #[test]
+    fn batch_answers_preserve_order_and_distinguish_skip_failure_and_stop() {
+        let mut visited = Vec::new();
+        let mut lines = Vec::new();
+        let result = login_batch(
+            &["one", "two", "three", "four", "five"],
+            |name| name,
+            |name| {
+                visited.push(*name);
+                match *name {
+                    "one" => BatchOutcome::Skipped,
+                    "two" => BatchOutcome::Attempted(Ok(())),
+                    "three" => BatchOutcome::Attempted(Err("HTTP 403".into())),
+                    "four" => BatchOutcome::Stopped,
+                    _ => unreachable!(),
+                }
+            },
+            &|| false,
+            &mut |line| lines.push(line.to_owned()),
+        );
+        assert!(result.is_err());
+        assert_eq!(visited, ["one", "two", "three", "four"]);
+        assert_eq!(
+            lines,
+            [
+                "  –  one  skipped",
+                "  ✓  two",
+                "  ✗  three  HTTP 403",
+                "signed in to 1 of 5 server(s); 1 failed; 1 skipped; stopped, 2 not attempted",
+            ]
         );
     }
 

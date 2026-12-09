@@ -1325,7 +1325,6 @@ fn direct_authorization_window() -> PromptWindow {
 }
 
 impl<F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> PromptPermissionGate<'_, F> {
-    #[cfg(feature = "rich-tui")]
     pub(crate) fn retained_net_hosts(&self) -> Vec<String> {
         self.state.retained_net_hosts()
     }

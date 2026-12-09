@@ -545,7 +545,7 @@ behavior; reserve expensive tiers for what only they can catch.
   confinement probe and the parity test) run in the per-PR unit run although
   each starts a real `python3`. They are allowed there because the
   interpreter is local, confined to no writes and no network, and the tests
-  wait on its pipes, never on time. They run on Linux only. Under nextest
+  wait on its pipes, never on time. They run on Linux and macOS. Under nextest
   (the pre-push hook and local runs) the `script-runner` group in
   `.config/nextest.toml` caps how many run at once; CI's `cargo test` ignores
   that file and is bounded only by its test-thread count. No other real-subprocess test may cite this exception.

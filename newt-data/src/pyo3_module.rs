@@ -39,12 +39,7 @@ fn data_err_to_py(e: DataError) -> PyErr {
 /// What [`load_csv_to_sqlite`] did: the table it (re)created plus the inferred
 /// per-column schema. Mirrors [`IngestReport`]; frozen because ingest reports
 /// are immutable facts.
-#[pyclass(
-    name = "IngestReport",
-    module = "newt_agent._newt_agent.data",
-    frozen,
-    skip_from_py_object
-)]
+#[pyclass(name = "IngestReport", module = "newt_agent._newt_agent.data", frozen)]
 #[derive(Clone)]
 pub struct PyIngestReport {
     pub inner: IngestReport,
@@ -95,12 +90,7 @@ impl PyIngestReport {
 }
 
 /// One column's inferred schema, exposed inside a [`PyIngestReport`].
-#[pyclass(
-    name = "ColumnInfo",
-    module = "newt_agent._newt_agent.data",
-    frozen,
-    skip_from_py_object
-)]
+#[pyclass(name = "ColumnInfo", module = "newt_agent._newt_agent.data", frozen)]
 #[derive(Clone)]
 pub struct PyColumnInfo {
     name: String,

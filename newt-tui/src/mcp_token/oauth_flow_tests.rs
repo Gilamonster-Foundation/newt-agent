@@ -698,6 +698,68 @@ fn authorization_url_preserves_existing_query_and_adds_scope() {
 }
 
 #[test]
+fn browser_url_rejects_embedded_credentials_and_preserves_public_query_parameters() {
+    let authorize = "https://example.test/authorize?audience=internal";
+    let resource = "https://example.test/mcp?tenant=blue";
+    let redirect = "http://localhost/callback";
+    let build = |endpoint, resource, client, redirect| {
+        build_authorization_url(
+            endpoint,
+            client,
+            redirect,
+            "challenge",
+            resource,
+            "state",
+            None,
+        )
+    };
+    let signed = "https://example.test/path?client%5Fsecret=private-value";
+    assert!(validate_browser_resource(signed)
+        .unwrap_err()
+        .is::<CredentialInBrowserUrl>());
+    assert!(validate_browser_resource(resource).is_ok());
+    for (endpoint, resource, client, redirect) in [
+        (signed, resource, "client", redirect),
+        (authorize, signed, "client", redirect),
+        (authorize, resource, signed, redirect),
+        (
+            authorize,
+            resource,
+            "client",
+            "http://localhost/callback?token=private-value",
+        ),
+    ] {
+        let err = build(endpoint, resource, client, redirect).unwrap_err();
+        assert!(err.is::<CredentialInBrowserUrl>());
+        assert!(!format!("{err:#}").contains("private-value"));
+    }
+    let pairs = query_pairs(&build(authorize, resource, "client", redirect).unwrap());
+    assert_eq!(pairs["audience"], "internal");
+    assert_eq!(pairs["resource"], resource);
+    assert_eq!(pairs["state"], "state");
+    assert_eq!(pairs["code_challenge"], "challenge");
+}
+
+#[test]
+fn oauth_url_diagnostics_hide_credentials() {
+    let signed = "https://example.test/mcp?token=private-value";
+    let invalid = "https://user:private-value@example.test/auth";
+    let fragment = "https://example.test/mcp#access_token=private-value";
+    for message in [
+        approved_resource_notice(fragment, fragment, fragment),
+        resource_mismatch_error(fragment, false, fragment, fragment).to_string(),
+        approved_resource_notice(signed, signed, signed),
+        resource_mismatch_error(signed, false, signed, signed).to_string(),
+        validate_https_resource(invalid).unwrap_err().to_string(),
+        validate_https_endpoint(invalid, "authorization endpoint")
+            .unwrap_err()
+            .to_string(),
+    ] {
+        assert!(!message.contains("private-value"), "{message}");
+    }
+}
+
+#[test]
 fn authorization_response_enforces_issuer_before_error() {
     let mismatch = CallbackParams {
         state: Some("state".into()),

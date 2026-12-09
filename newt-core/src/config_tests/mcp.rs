@@ -1473,7 +1473,7 @@ fn set_mcp_server_enabled_in_file_refuses_a_changed_owner_or_a_concurrent_edit()
 
     std::fs::remove_file(&config).unwrap();
     let edited = format!("# edited meanwhile\n{entry}");
-    let error = Config::set_mcp_server_enabled_in_file_with(&mcp, "docs", false, || {
+    let error = Config::set_mcp_server_enabled_in_file_with(&mcp, "docs", false, None, || {
         std::fs::write(&mcp, &edited).unwrap();
     })
     .unwrap_err()
@@ -1961,5 +1961,17 @@ fn a_codex_stdio_client_id_is_not_a_key_the_source_decides() {
     assert_eq!(
         Config::with_mcp_server_merged(local, fs, &report.provided["fs"]).unwrap(),
         local
+    );
+}
+
+#[test]
+fn mcp_auth_enable_checks_the_selected_entry_before_writing() {
+    let original =
+        "[[mcp_servers]]\nname='docs'\ntype='http'\nurl='urn:example:original'\nenabled=false\n";
+    let selected = mcp_entry(original, "docs").unwrap().unwrap().1;
+    assert!(Config::with_mcp_enabled_if_unchanged(original, "docs", true, Some(&selected)).is_ok());
+    let replaced = original.replace("urn:example:original", "urn:example:replacement");
+    assert!(
+        Config::with_mcp_enabled_if_unchanged(&replaced, "docs", true, Some(&selected)).is_err()
     );
 }

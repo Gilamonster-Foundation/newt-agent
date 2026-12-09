@@ -240,8 +240,8 @@ content, timeout, model_id correctly returned.
 **Touches:** `newt-inference/src/local.rs`.
 **Implements:**
 - `LocalOllamaBackend::discover()` — try in order:
-  in-cluster proxy → `REDACTED-HOST` → `REDACTED-HOST` →
-  `REDACTED-HOST` → `http://127.0.0.1:11434`. First reachable wins.
+  the built-in list, `http://127.0.0.1:11434` only (#3554); cluster and
+  LAN endpoints come from configuration. First reachable wins.
 - Reachability = HTTP GET `/api/tags` succeeds within 500ms.
 **Tests:** 5+ — first wins, fallthrough on 5xx, all-down returns
 NoEndpoint error, override via env var, custom list via config.

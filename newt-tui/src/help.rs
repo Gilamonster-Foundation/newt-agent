@@ -11,6 +11,7 @@ pub(super) fn canonical_help_topic(cmd: &str) -> &str {
         "quit" => "exit",
         "end" | "restart" | "clear" => "new",
         "allow" => "permissions",
+        "auth" => "mcp",
         "plan" => "roadmap",
         "compact" => "compress",
         "vi" | "vim" | "emacs" | "nano" | "edit-mode" => "editor",
@@ -523,6 +524,7 @@ Use /help for the in-session command list."
   /mcp on [name]               unmute this session (bare = unmute all)
   /mcp disable <name>          durable: write enabled=false to config + drop now
   /mcp enable <name>           durable: write enabled=true; choose Reconnect in MCP
+  /mcp auth  (or /auth)        choose a server to sign in, or press a for all
   /mcp auth <name>             how to (re)authenticate (`newt auth <name>`)
   /mcp login-all               sign in to every server that needs a login, in
                                turn (`newt auth --all`); Ctrl-C stops the run
@@ -895,7 +897,8 @@ pub(crate) fn help_lines() -> &'static [&'static str] {
         "  /nudge <on|off|status>   - action-pressure nudges (narration rescue etc.); off = answer-in-peace mode",
         "  /psyche                  - effort dial panel: cognition, tenacity, initiative, persona (Esc exits; /psyche obsessive = max)",
         "  /shepherding [on|off]    - a flock of sub-agents carries out an approved plan of several steps (default off)",
-        "  /mcp [on|off|enable|disable|auth|login-all] [name] - MCP manager; session mute (on/off), durable config (enable/disable), or sign in to every server (login-all)",
+        "  /mcp [on|off|enable|disable|auth|login-all] [name] - MCP manager; session mute (on/off), durable config (enable/disable), or choose servers to sign in (auth)",
+        "  /auth                     - choose MCP servers to sign in",
         "  /spill [status|N|reset|summary|excerpt|last|open [ID]] - tool output",
         "  /prompt                  - list prompt tokens ($MODEL, $DATE, …) + current prompt",
         "  /prompt set \"<template>\"  - set the prompt for this session; /prompt reset to revert",
