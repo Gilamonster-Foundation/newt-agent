@@ -139,7 +139,7 @@ Endgame surfaces: **VERB** (exception) · **Native** (a settings field, no slash
 | token | endgame | note |
 |---|---|---|
 | `/cd` | **VERB**, registered; `strip_prefix` shape rewritten into the counted interception form | PR2 |
-| `/new` `/clear` `/end` `/restart` `/start` | registered **after a semantics read** — chat.rs:4487–4504 shows `/start` switches *without* finalizing while `/new` finalizes with note extraction. Only tokens proven identical become aliases; distinct behaviors keep distinct rows or become `/new` arguments | PR2 |
+| `/new` `/clear` `/end` `/restart` `/start` | registered **after a semantics read** — chat.rs:4487–4504 shows `/start` switches *without* finalizing while `/new` finalizes with note extraction. Only tokens proven identical become aliases; distinct behaviors keep distinct rows or become `/new` arguments | PR2; `/end` → pointer to `/new` and `/start` → `/new --keep [title]` (#3571) |
 | nav alias `inspect` | registered alias of `/nav type` | PR11 |
 | `!` bang escape | untouched — not a slash command | — |
 
