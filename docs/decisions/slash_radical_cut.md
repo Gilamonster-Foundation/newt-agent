@@ -135,7 +135,7 @@ Endgame surfaces: **VERB** (exception) · **Native** (a settings field, no slash
 | `/tenacity` | Native (landed; retired redirect stands) | Journal (landed) | done |
 | `/thinking` | Native (landed) | Journal (landed) | done |
 
-**#3571:** `/edit-mode` (`/vi` `/emacs` `/nano`), `/detail`, `/markdown`, `/nudge`, `/posture` and `/prompt` are now pointers at their `/settings` fields. `/rounds` stays until `double`, `unlimited` and `config` are values of its field, and `/summarizer` stays until it has a field.
+**#3571:** `/edit-mode` (`/vi` `/emacs` `/nano`), `/detail`, `/markdown`, `/nudge`, `/posture` and `/prompt` are now pointers at their `/settings` fields. `/rounds` (`/tool-rounds` `/max-rounds`) and `/summarizer` are pointers too, reached through line doors: `/settings rounds <n|double|unlimited|config|reset|show>` rewrites onto the existing `/rounds` arm and `/settings summarizer [args]` onto the existing `/summarizer` arm (`status_topics::settings_door`), so the configured round baseline and the summarizer config still come from where they always did. A bare `/settings rounds` still opens the form. Both rows keep their receipt column. `/models` is visible through `/status models`; a model list inside the Backends section is not built, because that section is a link row to the `/backends` panel (see Out of scope in the PR) and hosts no read of its own.
 
 ### Ghost annex (unregistered today — outside every ratchet)
 | token | endgame | note |
