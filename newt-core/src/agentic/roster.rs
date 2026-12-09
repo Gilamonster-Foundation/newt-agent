@@ -305,6 +305,18 @@ impl Roster {
         }
     }
 
+    /// Append one line to member `id`'s log as written, for a line the
+    /// harness writes on a member's behalf (the operator's words to it).
+    pub fn record(&self, id: u64, line: &str) {
+        let line: String = line.chars().filter(|c| !c.is_control()).collect();
+        self.update(id, |entry| {
+            if entry.log.len() == LOG_LINES {
+                entry.log.pop_front();
+            }
+            entry.log.push_back(line);
+        });
+    }
+
     /// A copy of every row, oldest first.
     #[must_use]
     pub fn rows(&self) -> Vec<MemberRow> {
@@ -630,6 +642,23 @@ impl Member {
             }
             entry.log.push_back(line);
         });
+    }
+
+    /// A durable member's answer (#3569): untrusted text, so it is made safe
+    /// for a terminal as the crawl is, and each line is logged under a
+    /// heading that says whose words they are.
+    pub fn say(&self, text: &str) {
+        self.record("── member said ──");
+        for line in crawl_text(text).lines() {
+            self.record(line);
+        }
+        self.heard();
+    }
+
+    /// Show what the member is doing now, without logging it.
+    pub fn activity(&self, activity: &str) {
+        self.roster
+            .update(self.id, |entry| entry.row.activity = one_line(activity));
     }
 
     /// The model the member ran on, as the member itself reported it. A row

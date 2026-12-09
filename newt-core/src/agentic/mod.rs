@@ -194,6 +194,7 @@ mod note_sink;
 mod observation;
 mod operating_mode;
 mod plan_mode;
+pub mod flock;
 pub mod roster;
 pub mod shepherd;
 pub mod smart_harness;
