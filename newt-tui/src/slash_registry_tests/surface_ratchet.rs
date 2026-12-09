@@ -160,11 +160,11 @@ use super::*;
 /// type it and approve the same plan again; a settings field could not be
 /// typed at that moment. It is the plan's growth, so the bound rises by one.
 ///
-/// # 48/59 held: `/flock` replaces `/shepherding` (#3569)
+/// # 48/60 held: `/flock` replaces `/shepherding` (#3569)
 ///
 /// `/flock` is new (durable sub-agents: list, new, stop) and `/shepherding`
 /// moved under it as `/flock shepherd [on|off]`, so the old word is a retired
-/// row that answers with a pointer. One command in, one out: no raise.
+/// row that answers with a pointer. One command in, one out: no raise (main's `/auth` alias already put the token count at 60).
 #[test]
 fn the_registered_surface_only_shrinks() {
     assert!(
