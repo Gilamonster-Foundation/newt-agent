@@ -896,9 +896,10 @@ fn search_commands_parse_expected_forms() {
 /// collapsing** — the control moves the wrong way on its first use, which is
 /// the worst possible first impression for a toggle.
 ///
-/// Seeding removes the second variable, so the phase cannot exist.
+/// Seeding removes the second variable, so the phase cannot exist. (`/detail`,
+/// the toggle, retired to `/settings detail` in #3571; the seed stays.)
 #[test]
-fn trace_seeds_the_detail_knob_so_the_first_toggle_collapses() {
+fn trace_seeds_the_detail_knob_unbounded() {
     const CONFIGURED: usize = 3;
 
     // Without --trace the knob simply follows config.
@@ -912,39 +913,6 @@ fn trace_seeds_the_detail_knob_so_the_first_toggle_collapses() {
     let seeded = initial_spill_override(true);
     assert_eq!(seeded, Some(0), "--trace means show me everything");
     assert_eq!(effective_spill_lines(CONFIGURED, seeded), 0);
-
-    // … and the first toggle press must COLLAPSE, not expand again.
-    let after_first_press = toggle_spill_detail(seeded, CONFIGURED);
-    assert_eq!(
-        effective_spill_lines(CONFIGURED, after_first_press),
-        CONFIGURED,
-        "the first toggle after --trace went the wrong way — this is pi's phase \
-         bug, and seeding exists precisely to make it unrepresentable"
-    );
-
-    // And it flips back.
-    let after_second_press = toggle_spill_detail(after_first_press, CONFIGURED);
-    assert_eq!(effective_spill_lines(CONFIGURED, after_second_press), 0);
-}
-
-/// #1434: the toggle is defined over the same `Option<usize>` `/spill` mutates,
-/// so a `/spill N` mid-session and a toggle cannot disagree.
-#[test]
-fn detail_toggle_shares_state_with_the_spill_command() {
-    // Operator sets an explicit height, then toggles.
-    let explicit = Some(7);
-    let expanded = toggle_spill_detail(explicit, 3);
-    assert_eq!(effective_spill_lines(3, expanded), 0, "toggle expands");
-
-    // Toggling back returns to the CONFIGURED height, not the explicit 7 —
-    // the toggle is a two-state control, and `/spill 7` is how you get 7 back.
-    let collapsed = toggle_spill_detail(expanded, 3);
-    assert_eq!(effective_spill_lines(3, collapsed), 3);
-
-    // A configured height of 0 must not make the toggle a no-op that reads as
-    // a broken control.
-    let from_zero_config = toggle_spill_detail(Some(0), 0);
-    assert!(effective_spill_lines(0, from_zero_config) > 0);
 }
 
 #[test]
@@ -1831,6 +1799,49 @@ fn retired_dials_through_the_real_router_mutate_nothing() {
     // proving the routing distinction, not just shared inertness.
     assert!(dispatch_slash("/psyche tenacity relentless", "/ws", false, false, false).unwrap());
     assert_eq!(cli_tenacity(), Some(Tenacity::Relentless));
+}
+
+/// #3571: six value-setting shims retire to pointers at their `/settings`
+/// fields. Each token answers with its new home, the field it names really
+/// exists, the receipt still lands in the settings journal where it did before,
+/// and the retired spelling through the real router changes nothing.
+#[test]
+fn retired_value_shims_point_at_a_real_field_and_mutate_nothing() {
+    let _g = newt_core::test_guard::GlobalSettingsGuard::acquire();
+    let edit_before = std::env::var("NEWT_EDIT_MODE").ok();
+    let markdown_before = std::env::var("NEWT_MARKDOWN").ok();
+    for (token, field) in [
+        ("edit-mode", "edit-mode"),
+        ("vi", "edit-mode"),
+        ("emacs", "edit-mode"),
+        ("nano", "edit-mode"),
+        ("detail", "detail"),
+        ("markdown", "markdown"),
+        ("nudge", "nudge"),
+        ("posture", "posture"),
+        ("prompt", "prompt"),
+    ] {
+        let msg = slash_registry::fallthrough_message(token);
+        assert!(
+            msg.contains("retired") && msg.contains(&format!("/settings {field}")),
+            "/{token}: {msg}"
+        );
+        assert!(
+            settings_form::Field::from_token(field).is_some(),
+            "/settings {field} must exist for /{token} to point at it"
+        );
+        let row = slash_registry::lookup(token).expect("still registered");
+        assert!(matches!(row.surface, slash_registry::Surface::Retired(_)));
+        assert_eq!(
+            slash_registry::receipt_for(field),
+            slash_registry::Receipt::Journal,
+            "/settings {field} records where /{token} did"
+        );
+        assert!(dispatch_slash(&format!("/{token} on"), "/ws", false, false, false).unwrap());
+    }
+    assert_eq!(std::env::var("NEWT_EDIT_MODE").ok(), edit_before);
+    assert_eq!(std::env::var("NEWT_MARKDOWN").ok(), markdown_before);
+    assert!(!settings_form::nudges_off());
 }
 
 /// #3571: `/new --keep [title]` is what `/start` was — it leaves the outgoing

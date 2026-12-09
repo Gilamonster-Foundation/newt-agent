@@ -237,12 +237,14 @@ const fn cmd_on(
 
 /// Every top-level slash command, walked from the dispatch (#1981).
 pub(crate) const COMMANDS: &[SlashCommand] = &[
-    cmd(
+    cmd_on(
+        // #3571: retired to its `/settings` field; the receipt row stays Journal.
         "edit-mode",
         &["vi", "emacs", "nano"],
         Family::Editor,
         Disposition::Absorb,
         Receipt::Journal,
+        Surface::Retired("/settings edit-mode"),
     ),
     cmd_on(
         "memory",
@@ -902,17 +904,19 @@ pub(crate) const COMMANDS: &[SlashCommand] = &[
         Receipt::Journal,
         Surface::Native,
     ),
-    cmd(
+    cmd_on(
         // Absorbed as `/settings detail` (#2009 PR7b) and still a
         // typed verb: `/detail` toggles, the field sets a count.
         // Journal, because the write goes through `apply_and_record`
         // like every other field — which is what the relocation of
         // the override out of `run_chat` bought.
+        // #3571: retired to its `/settings` field; the receipt row stays Journal.
         "detail",
         &[],
         Family::Tuning,
         Disposition::Absorb,
         Receipt::Journal,
+        Surface::Retired("/settings detail"),
     ),
     cmd_on(
         "loadout",
@@ -922,16 +926,18 @@ pub(crate) const COMMANDS: &[SlashCommand] = &[
         Receipt::None_,
         Surface::Retired("/status loadout"),
     ),
-    cmd(
+    cmd_on(
         // Absorbed as a `/settings` field in #2009 PR4 — and still a typed
         // verb, exactly like `/edit-mode`: absorbing moves the STATE, the
         // window close (PR14a) moves the row. Journal, because the field
         // writes a receipt through `apply_and_record` like every other.
+        // #3571: retired to its `/settings` field; the receipt row stays Journal.
         "markdown",
         &[],
         Family::Tuning,
         Disposition::Absorb,
         Receipt::Journal,
+        Surface::Retired("/settings markdown"),
     ),
     cmd(
         // Absorbed as a `/settings` field in #2009 PR4b, and still a
@@ -943,12 +949,14 @@ pub(crate) const COMMANDS: &[SlashCommand] = &[
         Disposition::Absorb,
         Receipt::Journal,
     ),
-    cmd(
+    cmd_on(
+        // #3571: retired to its `/settings` field; the receipt row stays Journal.
         "nudge",
         &[],
         Family::Tuning,
         Disposition::Absorb,
         Receipt::Journal,
+        Surface::Retired("/settings nudge"),
     ),
     cmd(
         "persona",
@@ -965,15 +973,17 @@ pub(crate) const COMMANDS: &[SlashCommand] = &[
         Receipt::None_,
         Surface::Retired("/roadmap"),
     ),
-    cmd(
+    cmd_on(
         // #2009 PR10c: absorbed as `/settings posture` once the
         // posture moved to core — the relocation is what lets
         // `apply_and_record` read a real from→to.
+        // #3571: retired to its `/settings` field; the receipt row stays Journal.
         "posture",
         &[],
         Family::Tuning,
         Disposition::Absorb,
         Receipt::Journal,
+        Surface::Retired("/settings posture"),
     ),
     cmd_on(
         // #2938: the operator's system prompt file, a `/settings` field that
@@ -1023,14 +1033,16 @@ pub(crate) const COMMANDS: &[SlashCommand] = &[
         Receipt::Journal,
         Surface::Native,
     ),
-    cmd(
+    cmd_on(
         // Absorbed as the form's first `Text` field in #2009 PR5, and
         // still a typed verb until the window closes.
+        // #3571: retired to its `/settings` field; the receipt row stays Journal.
         "prompt",
         &[],
         Family::Tuning,
         Disposition::Absorb,
         Receipt::Journal,
+        Surface::Retired("/settings prompt"),
     ),
     cmd_on(
         "retrieval",

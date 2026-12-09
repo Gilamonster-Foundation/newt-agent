@@ -5684,9 +5684,6 @@ fn session_body(
                         println!();
                         continue;
                     }
-                    // #307: `/posture <name>` — atomically preload a skill body,
-                    // apply a named permission preset (an authority floor), and
-                    // carry its guidance into each live turn. All three or none.
                     let slash_command = task.trim_start_matches('/');
                     // #1749: reopen a decision the harness authorized on its
                     // own. This reverses ONLY model adjudication — an operator
@@ -5741,13 +5738,6 @@ fn session_body(
                                 print_newt("no assumption is open to reopen", color, verbose);
                             }
                         }
-                        surface.save_history();
-                        println!();
-                        continue;
-                    }
-                    if slash_command == "posture" || slash_command.starts_with("posture ") {
-                        let arg = slash_command.strip_prefix("posture").unwrap_or("").trim();
-                        handle_posture_command(arg, &cfg, color, verbose);
                         surface.save_history();
                         println!();
                         continue;
@@ -6041,92 +6031,8 @@ fn session_body(
                         println!();
                         continue;
                     }
-                    // Step 25.4 (#568): `/markdown [on|off|auto]` — session override
-                    // of `[tui].markdown`. No arg reports the effective state.
+                    // `/markdown` and `/detail` retired to `/settings` fields (#3571).
                     let slash_md = task.trim_start_matches('/');
-                    if slash_md == "markdown" || slash_md.starts_with("markdown ") {
-                        let arg = slash_md.strip_prefix("markdown").unwrap_or("").trim();
-                        if arg.is_empty() {
-                            let on = markdown_enabled(&cfg, color);
-                            let src = if newt_core::config::markdown_is_session_pinned() {
-                                "session"
-                            } else {
-                                "config"
-                            };
-                            print_newt(
-                                &format!(
-                                    "markdown is {} ({src}) — use /markdown on|off|auto",
-                                    if on { "on" } else { "off" }
-                                ),
-                                color,
-                                verbose,
-                            );
-                        } else if let Some(mode) = newt_core::MarkdownMode::from_keyword(arg) {
-                            // Through the SAME writer `/settings markdown`
-                            // uses, so the verb and the field cannot set
-                            // different things.
-                            newt_core::process_env::set_var("NEWT_MARKDOWN", mode.keyword());
-                            let on = markdown_enabled(&cfg, color);
-                            print_newt(
-                                &format!(
-                                    "markdown → {} (now {})",
-                                    mode.keyword(),
-                                    if on { "on" } else { "off" }
-                                ),
-                                color,
-                                verbose,
-                            );
-                        } else {
-                            print_newt(
-                                &format!("unknown /markdown arg '{arg}' — use on|off|auto"),
-                                color,
-                                verbose,
-                            );
-                        }
-                        surface.save_history();
-                        println!();
-                        continue;
-                    }
-                    // #1434: `/detail` flips the session detail level between the
-                    // configured height and unbounded. It shares
-                    // the session spill override with `/spill`, so the two controls
-                    // cannot disagree — there is no second detail state.
-                    //
-                    // A slash command, not only a chord, because the chord path
-                    // is terminal-dependent: on macOS Option is a compose key by
-                    // default, so `Alt+t` needs a per-terminal setting. This
-                    // always works. (The chord itself waits on #294's action
-                    // table — binding it inline here is exactly the sprawl that
-                    // issue exists to prevent.)
-                    if slash_md == "detail" {
-                        let configured = spill_lines(&cfg);
-                        // Still ONE pure transition; the caller reads and
-                        // writes the shared value instead of owning it.
-                        newt_core::config::set_session_spill_lines(crate::toggle_spill_detail(
-                            newt_core::config::session_spill_lines(),
-                            configured,
-                        ));
-                        print_newt(
-                            &spill_status(
-                                configured,
-                                newt_core::config::session_spill_lines(),
-                                crate::effective_spill_summary(
-                                    crate::summary_recovery_available(
-                                        surface_is_rich,
-                                        terminal_owns_turn,
-                                    ),
-                                    spill_summary_override,
-                                ),
-                                surface_is_rich,
-                                live_spill_eligibility(terminal_owns_turn),
-                            ),
-                            color,
-                            verbose,
-                        );
-                        surface.save_history();
-                        println!();
-                        continue;
-                    }
                     if slash_md == "spill" || slash_md.starts_with("spill ") {
                         let configured = spill_lines(&cfg);
                         match parse_spill_command(task) {

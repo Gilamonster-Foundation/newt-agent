@@ -4288,7 +4288,7 @@ fn help_lists_the_permissions_command() {
 #[test]
 fn help_lists_the_mode_and_posture_commands() {
     assert!(help_lines().iter().any(|l| l.contains("/mode")));
-    assert!(help_lines().iter().any(|l| l.contains("/posture")));
+    assert!(help_lines().iter().any(|l| l.contains("/settings posture")));
 }
 
 #[test]

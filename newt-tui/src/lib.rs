@@ -354,8 +354,8 @@ use prompt::resolve_gutter_setting;
 #[cfg(feature = "rich-tui")]
 use prompt::rich_surface_selected;
 use prompt::{
-    current_prompt_and_preview, debug_mode, footer_mode, footer_rich_enabled, prompt_str,
-    prompt_token_help, resolve_edit_mode, strip_one_quote_pair, trace_mode, verbose_mode,
+    debug_mode, footer_mode, footer_rich_enabled, prompt_str, resolve_edit_mode, trace_mode,
+    verbose_mode,
 };
 pub use prompt::{DEFAULT_LEAN_PROMPT, DEFAULT_RICH_PROMPT, PROMPT_TOKENS};
 use workspace_state::workspace_state_block;
@@ -2056,7 +2056,9 @@ fn operating_mode_prompt(configured: OperatingMode, effective: OperatingMode) ->
 // section's write half, and a pure `settings_form::apply` cannot read a
 // `run_chat` local. These aliases keep every reference in this crate reading
 // as it did.
-pub(crate) use newt_policy::posture::{build_posture, ActivePosture};
+#[cfg(test)]
+pub(crate) use newt_policy::posture::build_posture;
+pub(crate) use newt_policy::posture::ActivePosture;
 
 /// Compose posture guidance from current session state on every turn. It is
 /// deliberately not appended to the frozen base prompt: switching or clearing
@@ -6597,113 +6599,6 @@ fn handle_operating_mode_command(
     }
 }
 
-fn posture_status_lines(
-    cfg: &newt_core::Config,
-    active_posture: Option<&ActivePosture>,
-    include_available: bool,
-) -> Vec<String> {
-    let active = match active_posture {
-        Some(posture) if posture.permission_clamp().is_none() => {
-            format!(
-                "active permission posture: {} (no permission clamp)",
-                posture.name
-            )
-        }
-        Some(posture) => format!(
-            "active permission posture: {} — preset '{}' floor: {}",
-            posture.name, posture.preset_name, posture.clamp_summary
-        ),
-        None => "no active permission posture".to_string(),
-    };
-    let mut lines = vec![active];
-    if include_available {
-        let names: Vec<&str> = cfg.modes.keys().map(String::as_str).collect();
-        lines.push(if names.is_empty() {
-            "available permission postures: (none configured — define [modes.<name>] in your newt config)"
-                .to_string()
-        } else {
-            format!("available permission postures: {}", names.join(", "))
-        });
-    }
-    lines
-}
-
-/// #307: handle `/posture <name>`. Atomically preloads any named skill body,
-/// applies an optional named permission preset as an authority floor, and
-/// carries framing into the live per-turn prompt. Installs the shared binding only
-/// after every configured component resolves successfully.
-fn handle_posture_command(arg: &str, cfg: &newt_core::Config, color: bool, verbose: bool) {
-    // Bare `/posture` and `/posture list` are discovery surfaces. `show` and
-    // `status` keep the concise active-only form.
-    if matches!(arg, "" | "list" | "show" | "status") {
-        let include_available = matches!(arg, "" | "list");
-        let mut lines = posture_status_lines(
-            cfg,
-            newt_policy::posture::active_posture().as_ref(),
-            include_available,
-        )
-        .into_iter();
-        if let Some(first) = lines.next() {
-            print_newt(&first, color, verbose);
-        }
-        for line in lines {
-            println!("{line}");
-        }
-        return;
-    }
-
-    // Drop the clamp and its prompt guidance for the rest of the session.
-    if matches!(arg, "off" | "clear" | "reset") {
-        let was_active = newt_policy::posture::active_posture().is_some();
-        newt_policy::posture::set_active_posture(None);
-        if was_active {
-            print_newt(
-                "permission posture cleared — authority returns to the session base",
-                color,
-                verbose,
-            );
-        } else {
-            print_newt("no active permission posture to clear", color, verbose);
-        }
-        return;
-    }
-
-    // Resolve + validate WITHOUT mutating. The skill loader reuses the SAME
-    // `use_skill` path (`load_body_from` over the configured search dirs) —
-    // skill dirs are config-rooted, exactly as the `use_skill` tool resolves.
-    let posture = build_posture(arg, &cfg.modes, &cfg.permission_presets, |skill_name| {
-        cfg.load_skill_body(skill_name)
-    });
-    let posture = match posture {
-        Ok(posture) => posture,
-        Err(e) => {
-            print_newt(&format!("error: {e}"), color, verbose);
-            return;
-        }
-    };
-
-    if let Some(body) = &posture.skill_body {
-        print_newt(
-            &format!("loaded skill for permission posture '{arg}':\n{body}"),
-            color,
-            verbose,
-        );
-    }
-    let report = if posture.permission_clamp().is_none() {
-        format!(
-            "permission posture '{}' active (no permission clamp)",
-            posture.name
-        )
-    } else {
-        format!(
-            "permission posture '{}' active — preset '{}' clamps authority (floor): {}",
-            posture.name, posture.preset_name, posture.clamp_summary
-        )
-    };
-    newt_policy::posture::set_active_posture(Some(posture));
-    print_newt(&report, color, verbose);
-}
-
 fn persona_status(active: Option<&Persona>) -> String {
     let Some(persona) = active else {
         return "No active persona.".to_string();
@@ -8685,23 +8580,6 @@ fn initial_spill_override(trace: bool) -> Option<usize> {
     trace.then_some(0)
 }
 
-/// #1434: flip the session detail level between unbounded and the configured
-/// height. The single action behind `/detail` (and, once #294's action table
-/// exists, behind a chord).
-///
-/// Returns the new override. Deliberately expressed over the SAME
-/// `Option<usize>` the `/spill` command already mutates, so there is no second
-/// piece of detail state to drift — see `initial_spill_override`.
-fn toggle_spill_detail(current: Option<usize>, configured: usize) -> Option<usize> {
-    if effective_spill_lines(configured, current) == 0 {
-        // Unbounded → back to the configured height. `max(1)` so a configured
-        // 0 cannot make the toggle a no-op that looks broken.
-        Some(configured.max(1))
-    } else {
-        Some(0)
-    }
-}
-
 /// Why the live spill viewport is, or is not, available right now (#1412).
 ///
 /// The predicate used to be a bare `bool`, so `/spill` could say only
@@ -10339,8 +10217,7 @@ fn dispatch_slash_with_ask(
         "exit" | "quit" | "help" | "version" | "workspace" | "config" => {
             commands::meta::dispatch(cmd, arg1, workspace, color, verbose, markdown)
         }
-        "prompt" | "vi" | "emacs" | "nano" | "edit-mode" | "thinking" | "nudge" | "tenacity"
-        | "cognition" | "psyche" | "shepherding" => {
+        "thinking" | "tenacity" | "cognition" | "psyche" | "shepherding" => {
             commands::settings::dispatch(cmd, arg1, input, workspace, color, verbose)
         }
         "models" | "probe" | "model" | "backend" | "backends" | "summarizer" => {

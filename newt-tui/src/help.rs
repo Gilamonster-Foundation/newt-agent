@@ -527,7 +527,7 @@ Up/Down navigates, Esc returns one level. Login reconnects after successful
 authentication; Reconnect refreshes the child/catalog; Test lists tools only.
 Tool effect hints are metadata, never permission grants.
 
-on/off is session-scoped (like /nudge) — use it while testing schema budget.
+on/off is session-scoped (like /settings nudge) — use it while testing schema budget.
 enable/disable rewrites ~/.newt/config.toml."
         }
         "devops" => crate::devops::HELP,
@@ -550,15 +550,12 @@ grants authority or bypasses the active permission posture."
         }
         "posture" => {
             "\
-/posture [name] — show or choose a configured permission posture
+/settings posture [name] — show or choose a configured permission posture
+(/posture is retired, #3571: it answers with a pointer here.)
 
-  /posture              show the active posture and configured names
-  /posture list         same as bare /posture
-  /posture show         show only the active posture
-  /posture status       same as /posture show
-  /posture <name>       preload skill/framing and apply its optional preset floor
-  /posture off          clear the active posture
-  /posture clear
+  /settings posture            choose from the configured postures (and `off`)
+  /settings posture <name>     preload skill/framing and apply its optional preset floor
+  /settings posture off        clear the active posture
 
 Configured postures continue to use [modes.<name>] entries for compatibility.
 A configured preset can only NARROW authority, never widen it; a posture with
@@ -625,11 +622,12 @@ api_key_file/env values are redacted."
         }
         "prompt" => {
             "\
-/prompt · /prompt set \"<tmpl>\" · /prompt reset — customize the input prompt
+/settings prompt \"<template>\" · /settings prompt reset — customize the input prompt
+(/prompt is retired, #3571: it answers with a pointer here.)
 
-  /prompt                  list tokens ($MODEL/$DATE/…, \\m/\\t/\\M/…) + current
-  /prompt set \"<template>\"  set the prompt for this session
-  /prompt reset            revert to [tui] prompt / the built-in default
+  /settings prompt                  show the current template
+  /settings prompt \"<template>\"    set the prompt for this session
+  /settings prompt reset            revert to [tui] prompt / the built-in default
 
 Tokens: \\t time · \\m model · \\M edit mode · \\w workspace · \\u user · \\h host ·
 \\v version. Persist by putting a template in [tui] prompt (prefer the $NAME
@@ -637,11 +635,12 @@ macros there to dodge TOML escaping)."
         }
         "editor" => {
             "\
-/vi · /emacs · /nano — switch line-editor key bindings for this session
+/settings edit-mode <vi|emacs|nano> — switch line-editor key bindings for this session
+(/vi · /emacs · /nano · /edit-mode are retired, #3571: they answer with a pointer here.)
 
-  /vi      modal vi keys (Esc=NORMAL; i/a/o insert; :w send, :wq send+end+quit)
-  /emacs   emacs/readline keys (Enter sends; Ctrl-O newline; C-x C-c exit)
-  /nano    nano-style (Enter sends; ^X exit; ^G help)
+  vi      modal vi keys (Esc=NORMAL; i/a/o insert; :w send, :wq send+end+quit)
+  emacs   emacs/readline keys (Enter sends; Ctrl-O newline; C-x C-c exit)
+  nano    nano-style (Enter sends; ^X exit; ^G help)
 
 Persist with [tui] edit_mode. Press Ctrl-h/^G/:help in-editor for the cheatsheet."
         }
@@ -864,7 +863,7 @@ pub(crate) fn help_lines() -> &'static [&'static str] {
          pasted keys are stored encrypted",
         "  /mode [name]             - show/set operating style: chat, dev, devops, admin, plan, diagnose, auto, full-auto; /mode default returns to chat",
         "  /devops [action]         - share a Herdr shell: on for coaching, watch for progress, drive for hands-on help, off to leave",
-        "  /posture [name]          - show/set configured posture; permission floor is optional",
+        "  /settings posture [name] - show/set configured posture; permission floor is optional",
         "  /permissions             - prompted decisions + active permission posture",
         "  /ocap propose            - show this session's grant candidates from its flight-recorder capture",
         "  /ocap propose save       - also write them, unsigned, to approve.toml (existing entries kept)",
@@ -877,15 +876,14 @@ pub(crate) fn help_lines() -> &'static [&'static str] {
         "  /dock [status|disable|enable] - remote-HTMX docking kill-switch (req 7): disable forcibly undocks THIS box from every hub; status lists approved peers",
         "  /settings permissions allow - same as /permissions (/allow is retired)",
         "  /settings permissions decisions reopen <n> - reopen a decision the harness made on its own (was /undo-lock)",
-        "  /nudge <on|off|status>   - action-pressure nudges (narration rescue etc.); off = answer-in-peace mode",
+        "  /settings nudge <on|off> - action-pressure nudges (narration rescue etc.); off = answer-in-peace mode",
         "  /psyche                  - effort dial panel: cognition, tenacity, initiative, persona (Esc exits; /psyche obsessive = max)",
         "  /shepherding [on|off]    - a flock of sub-agents carries out an approved plan of several steps (default off)",
         "  /mcp [on|off|enable|disable|auth|login-all] [name] - MCP manager; session mute (on/off), durable config (enable/disable), or choose servers to sign in (auth)",
         "  /auth                     - choose MCP servers to sign in",
         "  /spill [status|N|reset|summary|excerpt|last|open [ID]] - tool output",
-        "  /prompt                  - list prompt tokens ($MODEL, $DATE, …) + current prompt",
-        "  /prompt set \"<template>\"  - set the prompt for this session; /prompt reset to revert",
-        "  /vi  /emacs  /nano       - switch line-editor key bindings for this session",
+        "  /settings prompt \"<template>\" - set the prompt for this session; reset to revert",
+        "  /settings edit-mode <vi|emacs|nano> - switch line-editor key bindings for this session",
         "  ! <command>              - run a host command interactively (e.g. ! pa login) — you, not the agent",
         "  /cd [dir]                - change the session working dir (shown in prompt), confined below the start dir; bare /cd returns to the root — use ! for pwd/ls/rm/…",
         "  Esc                      - while the agent is working: interrupt the turn, back to your prompt",

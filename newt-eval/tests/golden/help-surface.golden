@@ -44,7 +44,7 @@
   /setup [host]            - configure an inference backend (wizard, or probe a host); pasted keys are stored encrypted
   /mode [name]             - show/set operating style: chat, dev, devops, admin, plan, diagnose, auto, full-auto; /mode default returns to chat
   /devops [action]         - share a Herdr shell: on for coaching, watch for progress, drive for hands-on help, off to leave
-  /posture [name]          - show/set configured posture; permission floor is optional
+  /settings posture [name] - show/set configured posture; permission floor is optional
   /permissions             - prompted decisions + active permission posture
   /ocap propose            - show this session's grant candidates from its flight-recorder capture
   /ocap propose save       - also write them, unsigned, to approve.toml (existing entries kept)
@@ -57,15 +57,14 @@
   /dock [status|disable|enable] - remote-HTMX docking kill-switch (req 7): disable forcibly undocks THIS box from every hub; status lists approved peers
   /settings permissions allow - same as /permissions (/allow is retired)
   /settings permissions decisions reopen <n> - reopen a decision the harness made on its own (was /undo-lock)
-  /nudge <on|off|status>   - action-pressure nudges (narration rescue etc.); off = answer-in-peace mode
+  /settings nudge <on|off> - action-pressure nudges (narration rescue etc.); off = answer-in-peace mode
   /psyche                  - effort dial panel: cognition, tenacity, initiative, persona (Esc exits; /psyche obsessive = max)
   /shepherding [on|off]    - a flock of sub-agents carries out an approved plan of several steps (default off)
   /mcp [on|off|enable|disable|auth|login-all] [name] - MCP manager; session mute (on/off), durable config (enable/disable), or choose servers to sign in (auth)
   /auth                     - choose MCP servers to sign in
   /spill [status|N|reset|summary|excerpt|last|open [ID]] - tool output
-  /prompt                  - list prompt tokens ($MODEL, $DATE, …) + current prompt
-  /prompt set "<template>"  - set the prompt for this session; /prompt reset to revert
-  /vi  /emacs  /nano       - switch line-editor key bindings for this session
+  /settings prompt "<template>" - set the prompt for this session; reset to revert
+  /settings edit-mode <vi|emacs|nano> - switch line-editor key bindings for this session
   ! <command>              - run a host command interactively (e.g. ! pa login) — you, not the agent
   /cd [dir]                - change the session working dir (shown in prompt), confined below the start dir; bare /cd returns to the root — use ! for pwd/ls/rm/…
   Esc                      - while the agent is working: interrupt the turn, back to your prompt

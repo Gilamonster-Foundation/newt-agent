@@ -60,7 +60,10 @@ fn help_documents_compress_command() {
 #[test]
 fn help_lists_name_alias_and_resume_grammar() {
     let lines = help_lines();
-    assert!(lines.iter().any(|l| l.contains("/new --keep")), "missing /new --keep");
+    assert!(
+        lines.iter().any(|l| l.contains("/new --keep")),
+        "missing /new --keep"
+    );
     assert!(
         lines.iter().any(|l| l.contains("/resume")),
         "missing /resume"

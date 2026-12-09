@@ -295,9 +295,18 @@ mod tests {
         }
         for (line, want) in [
             ("/settings permissions allow", Some("/allow")),
-            ("/settings permissions allow audit 5", Some("/allow audit 5")),
-            ("/settings permissions decisions reopen 2", Some("/undo-lock 2")),
-            ("/settings  permissions  decisions  reopen", Some("/undo-lock")),
+            (
+                "/settings permissions allow audit 5",
+                Some("/allow audit 5"),
+            ),
+            (
+                "/settings permissions decisions reopen 2",
+                Some("/undo-lock 2"),
+            ),
+            (
+                "/settings  permissions  decisions  reopen",
+                Some("/undo-lock"),
+            ),
             ("/settings permissions", None),
             ("/settings permissions allowed", None),
             ("/settings permissions decisions", None),
