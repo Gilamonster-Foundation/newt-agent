@@ -89,7 +89,7 @@ impl Herdr {
     }
 
     #[cfg(not(unix))]
-    fn rpc(&self, _method: &str, _params: Value) -> Result<Value> {
+    pub(crate) fn rpc(&self, _method: &str, _params: Value) -> Result<Value> {
         bail!(
             "{PREREQUISITE} Use Herdr in WSL on Windows (socket {}).",
             self.socket.display()
