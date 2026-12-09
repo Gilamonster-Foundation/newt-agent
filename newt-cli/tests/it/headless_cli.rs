@@ -7,6 +7,8 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
 use crate::common;
+#[path = "headless_cli/durable_member.rs"]
+mod durable_member;
 #[path = "headless_cli/smart_startup.rs"]
 mod smart_startup;
 

@@ -140,6 +140,9 @@ pub struct HeadlessArgs {
     /// `--member`: this run is a shepherd member (#3370). It reports each tool
     /// call on stderr and ends its trace with one `member_end` record.
     pub member: bool,
+    /// `--member-durable` (#3569): the member waits for each message and
+    /// answers it, across turns, until its stdin ends.
+    pub member_durable: bool,
 }
 
 /// The one name that is not a `[prompt] preset`: the bare `Workspace root:` message.
@@ -934,33 +937,80 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
             .ok()
     });
     let started = Instant::now();
-    driver
-        .submit(instruction.trim())
-        .map_err(|e| anyhow::anyhow!("submit failed: {e:?}"))?;
+    // #3569: a durable member answers messages until its stdin ends.
+    anyhow::ensure!(
+        !args.member_durable || lane == HeadlessLane::Confined,
+        "--member-durable requires a confined member"
+    );
+    if !args.member_durable {
+        driver
+            .submit(instruction.trim())
+            .map_err(|e| anyhow::anyhow!("submit failed: {e:?}"))?;
+    }
     // A `headless` run IS a real model turn — announce it through the seam so the
     // pane shows Working for the duration of the driver loop.
     newt_core::lifecycle::emit(newt_core::lifecycle::LifecycleEvent::TurnStarted);
 
     // A member's stdin is its lifeline (#3370). Its shepherd holds the other
     // end open and writes nothing, so the end of the stream means "end now",
-    // or that the shepherd is gone.
-    let cut = args.member.then(|| lifeline(std::io::stdin()).0);
-    let outcome = loop {
-        match driver.poll() {
-            TurnStatus::Completed(o) => break Ok(o),
-            TurnStatus::Failed(e) => break Err(e),
-            TurnStatus::Idle | TurnStatus::Running => {
-                if cut
-                    .as_ref()
-                    .is_some_and(|cut| cut.load(std::sync::atomic::Ordering::SeqCst))
-                {
-                    // Dropping the turn is what ends the tool processes it
-                    // started; killing this process would leave them running.
-                    driver.cancel();
-                    break Err("ended by its shepherd".to_string());
+    // or that the shepherd is gone. A durable member's shepherd also writes
+    // one byte per message (#3569): the instruction file then holds it.
+    let (cut, ticks) = match args.member.then(|| lifeline(std::io::stdin())) {
+        Some((cut, ticks, _)) => (Some(cut), Some(ticks)),
+        None => (None, None),
+    };
+    let ended = |cut: &Option<std::sync::Arc<std::sync::atomic::AtomicBool>>| {
+        cut.as_ref()
+            .is_some_and(|cut| cut.load(std::sync::atomic::Ordering::SeqCst))
+    };
+    let mut answered = 0usize;
+    let outcome = 'turns: loop {
+        if args.member_durable {
+            let ticks = ticks.as_ref().expect("a durable member is a member");
+            loop {
+                if ended(&cut) {
+                    break 'turns Err("ended by its shepherd".to_string());
+                }
+                if ticks.load(std::sync::atomic::Ordering::SeqCst) > answered {
+                    answered += 1;
+                    break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             }
+            let message = std::fs::read_to_string(&instruction_file)
+                .with_context(|| format!("reading {}", instruction_file.display()))?;
+            driver
+                .submit(message.trim())
+                .map_err(|e| anyhow::anyhow!("submit failed: {e:?}"))?;
+        }
+        let outcome = loop {
+            match driver.poll() {
+                TurnStatus::Completed(o) => break Ok(o),
+                TurnStatus::Failed(e) => break Err(e),
+                TurnStatus::Idle | TurnStatus::Running => {
+                    if ended(&cut) {
+                        // Dropping the turn is what ends the tool processes it
+                        // started; killing this process would leave them running.
+                        driver.cancel();
+                        break Err("ended by its shepherd".to_string());
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+            }
+        };
+        match (&outcome, args.member_durable, &args.events) {
+            (Ok(o), true, Some(events)) => {
+                // One typed record per answer: the host reads it as it does a
+                // member's last line.
+                let mut f = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(events)
+                    .with_context(|| format!("opening --events {}", events.display()))?;
+                writeln!(f, "{}", durable_answer(o, &model)).context("writing events line")?;
+            }
+            (Ok(_), true, None) => {}
+            _ => break 'turns outcome,
         }
     };
     // #2937: a successful dump-and-stop returns PrepareOnly; the file was written
@@ -1456,28 +1506,53 @@ fn calibrate_headless_filesystem(baseline: &mut Caveats, build: &Caveats, smart:
 
 /// Watch `stream` on its own thread and raise the returned flag when it
 /// ends. A read error ends it too: a member that cannot tell whether its
-/// shepherd is there does not keep working. Returns the watcher as well, so
-/// a test can wait for it.
+/// shepherd is there does not keep working. The second value counts the
+/// bytes read, which a durable member reads as messages waiting (#3569).
+/// Returns the watcher as well, so a test can wait for it.
 fn lifeline(
     mut stream: impl std::io::Read + Send + 'static,
 ) -> (
     std::sync::Arc<std::sync::atomic::AtomicBool>,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
     std::thread::JoinHandle<()>,
 ) {
     let cut = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let flag = std::sync::Arc::clone(&cut);
+    let ticks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = std::sync::Arc::clone(&ticks);
     let watcher = std::thread::spawn(move || {
         let mut sink = [0u8; 64];
         loop {
             match stream.read(&mut sink) {
-                Ok(read) if read > 0 => {}
+                Ok(read) if read > 0 => {
+                    count.fetch_add(read, std::sync::atomic::Ordering::SeqCst);
+                }
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
                 _ => break,
             }
         }
         flag.store(true, std::sync::atomic::Ordering::SeqCst);
     });
-    (cut, watcher)
+    (cut, ticks, watcher)
+}
+
+/// The record a durable member writes after each answer (#3569): the typed
+/// [`MemberEnd`](newt_core::agentic::shepherd::MemberEnd) a step member
+/// writes last, once per turn.
+fn durable_answer(o: &newt_core::agentic::TurnOutcome, model: &str) -> serde_json::Value {
+    let totals = o.attempts;
+    newt_core::agentic::shepherd::MemberEnd {
+        model: o.served_model.clone().unwrap_or_else(|| model.to_string()),
+        end: o.end_reason,
+        tokens_in: totals.map_or(0, |t| t.in_tokens),
+        tokens_out: totals.map_or(0, |t| t.out_tokens),
+        tool_calls: o.tool_events.len() as u32,
+        write_calls: 0,
+        reply: newt_core::agentic::model_reply_for_history(&o.reply),
+        verdict_calls: None,
+        error: o.error.clone(),
+    }
+    .trace_line()
 }
 
 /// A shepherd member's authority (#3370): what this lane grants, narrowed to
@@ -2784,7 +2859,7 @@ mod tests {
         }
         let (shepherd, member) = std::sync::mpsc::channel();
         let (reading, reads) = std::sync::mpsc::channel();
-        let (cut, watcher) = lifeline(Held(member, reading));
+        let (cut, ticks, watcher) = lifeline(Held(member, reading));
         // Bytes on the lifeline are not its end. The second read is the
         // watcher back to wait after it took the byte: had the byte, or
         // merely starting, cut the lifeline, the flag would be up by then.
@@ -2792,6 +2867,8 @@ mod tests {
         reads.recv().unwrap();
         reads.recv().unwrap();
         assert!(!cut.load(std::sync::atomic::Ordering::SeqCst));
+        // #3569: and a byte is a message waiting, for a durable member.
+        assert_eq!(ticks.load(std::sync::atomic::Ordering::SeqCst), 1);
 
         drop(shepherd);
         watcher.join().unwrap();
