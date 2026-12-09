@@ -445,12 +445,14 @@ This startup choice does not change a running session's authority.
 Usage:
   /permissions                overview of this session's prompt flow
   /permissions audit [N]      newest N audit rows from the persisted permission log
-  /allow                      alias for /permissions
+  /settings permissions allow   same as /permissions (/allow is retired)
+  /settings permissions decisions reopen <n>
+                              reopen an `Assuming:` decision the harness made (was /undo-lock)
 
 Examples:
   /permissions                # show current session decisions
   /permissions audit 25       # show newest 25 rows from permission-log.jsonl
-  /allow                      # alias for /permissions"
+  /settings permissions allow # same as /permissions"
         }
         "status" => {
             "\
@@ -873,7 +875,8 @@ pub(crate) fn help_lines() -> &'static [&'static str] {
         "  /status                  - session and environment summary (the default view)",
         "  /status <topic>          - config · version · workspace · loadout · byline · memory · models · info",
         "  /dock [status|disable|enable] - remote-HTMX docking kill-switch (req 7): disable forcibly undocks THIS box from every hub; status lists approved peers",
-        "  /allow                   - alias for /permissions",
+        "  /settings permissions allow - same as /permissions (/allow is retired)",
+        "  /settings permissions decisions reopen <n> - reopen a decision the harness made on its own (was /undo-lock)",
         "  /nudge <on|off|status>   - action-pressure nudges (narration rescue etc.); off = answer-in-peace mode",
         "  /psyche                  - effort dial panel: cognition, tenacity, initiative, persona (Esc exits; /psyche obsessive = max)",
         "  /shepherding [on|off]    - a flock of sub-agents carries out an approved plan of several steps (default off)",

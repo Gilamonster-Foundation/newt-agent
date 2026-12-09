@@ -179,17 +179,26 @@ use super::*;
 /// that rewrite (`status_topics::retired_typed_read`), so `/models` and
 /// `/models capabilities` answer with their new home while the topic runs the
 /// one implementation. A read owes no receipt, so the debt count is unchanged.
+///
+/// # 44/55 → 42/53: `/allow` and `/undo-lock` become `/settings permissions` doors (#3571)
+///
+/// `/allow` was only ever an alias of `/permissions`, and `/undo-lock` reopens
+/// a decision the harness made. Both are now retired pointers; their doors are
+/// `SectionAction` rows, which the ratchet does not count. **The receipts moved
+/// with the mutations**: the reopen door carries `Receipt::Event` and is wired
+/// to `event_receipt::decision_reopened`, and the allow door carries the
+/// `Receipt::Missing` `/allow` carried, so the debt count does not move.
 #[test]
 fn the_registered_surface_only_shrinks() {
     assert!(
-        slash_commands().count() <= 44,
+        slash_commands().count() <= 42,
         "the slash surface GREW to {} commands. #1981 is a reduction: a \
          new command needs an argument for why it is not a field of \
          /settings or a subcommand of an existing verb",
         slash_commands().count()
     );
     assert!(
-        slash_tokens().len() <= 56, // /auth opens the existing MCP command at its sign-in picker.
+        slash_tokens().len() <= 54, // /auth opens the existing MCP command at its sign-in picker.
         "the slash surface GREW to {} tokens",
         slash_tokens().len()
     );
@@ -268,7 +277,7 @@ fn the_number_of_slash_interception_sites_is_pinned() {
 #[test]
 fn every_typeable_command_is_listed_in_the_help_corpus() {
     /// Typeable today, absent from the corpus. This list may only SHRINK.
-    const KNOWN_UNDOCUMENTED: &[&str] = &["detail", "edit-mode", "markdown", "tab", "undo-lock"];
+    const KNOWN_UNDOCUMENTED: &[&str] = &["detail", "edit-mode", "markdown", "tab"];
 
     let corpus = crate::help::help_lines().join("\n");
     let mut undocumented: Vec<&str> = slash_commands()

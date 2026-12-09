@@ -547,12 +547,26 @@ pub(crate) const COMMANDS: &[SlashCommand] = &[
         Receipt::None_,
         Surface::Retired("/nav uses"),
     ),
-    cmd(
+    cmd_on(
+        // #3571: only ever an alias of `/permissions`; retired to the door the
+        // record assigned. The debt moved with the door, below.
         "allow",
         &[],
         Family::Session,
         Disposition::Keep,
+        Receipt::None_,
+        Surface::Retired("/settings permissions allow"),
+    ),
+    cmd_on(
+        // `/settings permissions allow [tail]` — a line door onto the
+        // `/permissions` arm (`status_topics::settings_door`). It owes the
+        // receipt `/allow` owed, which was none (#1965).
+        "settings permissions allow",
+        &[],
+        Family::Session,
+        Disposition::Keep,
         Receipt::Missing,
+        Surface::SectionAction,
     ),
     cmd(
         // #2085 PR-E2. Both spellings journal, and as two different events:
@@ -739,15 +753,28 @@ pub(crate) const COMMANDS: &[SlashCommand] = &[
         Receipt::None_,
         Surface::Retired("/roadmap tree"),
     ),
-    cmd(
-        // #2085 PR-E2: reopening a decision the harness adjudicated on its own
-        // (#1749). §7 Q7's other named reason for the journal — a reversal
-        // nobody witnessed is the one an audit most needs to see.
+    cmd_on(
+        // #3571: retired to the door the record assigned. The receipt moved
+        // with the mutation, to the row below.
         "undo-lock",
         &[],
         Family::Session,
         Disposition::Keep,
+        Receipt::None_,
+        Surface::Retired("/settings permissions decisions reopen"),
+    ),
+    cmd_on(
+        // #2085 PR-E2: reopening a decision the harness adjudicated on its own
+        // (#1749). §7 Q7's other named reason for the journal — a reversal
+        // nobody witnessed is the one an audit most needs to see. A LINE door
+        // (`status_topics::settings_door`), so it works mid-flow where a modal
+        // cannot, and it journals exactly as `/undo-lock` did.
+        "settings permissions decisions reopen",
+        &[],
+        Family::Session,
+        Disposition::Keep,
         Receipt::Event,
+        Surface::SectionAction,
     ),
     // ------------------------------------------------------------------
     // **The ghosts** (#2009 PR2). Five shipped, advertised, state-mutating

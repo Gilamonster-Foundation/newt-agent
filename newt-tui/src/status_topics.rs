@@ -145,7 +145,49 @@ pub(crate) fn route(input: &str) -> Route {
 /// home, and the topic runs the one implementation.
 pub(crate) fn retired_typed_read(input: &str) -> Option<String> {
     let verb = input.trim().strip_prefix('/')?.split_whitespace().next()?;
-    (verb == "models").then(|| crate::slash_registry::fallthrough_message(verb))
+    // `/allow` and `/undo-lock` (#3571) work the same way: their arms stay
+    // (reached through `settings_door`'s rewrite) and the typed word points.
+    matches!(verb, "models" | "allow" | "undo-lock")
+        .then(|| crate::slash_registry::fallthrough_message(verb))
+}
+
+/// The `/settings permissions` doors (#3571), rewritten onto the arms that
+/// run them. `Some(line)` is the equivalent of what the retired verb was:
+///
+/// - `/settings permissions allow [tail]` → `/allow [tail]` (an alias of
+///   `/permissions [tail]`, which never had a behaviour of its own);
+/// - `/settings permissions decisions reopen [n]` → `/undo-lock [n]`.
+///
+/// It stays a LINE rewrite rather than a `settings_form` field because the
+/// reopen needs the session loop's `last_adjudicated`, and a line the loop
+/// catches works mid-flow where a modal form cannot.
+pub(crate) fn settings_door(input: &str) -> Option<String> {
+    let rest = input
+        .trim()
+        .strip_prefix('/')?
+        .strip_prefix("settings")?
+        .strip_prefix(char::is_whitespace)?
+        .trim_start()
+        .strip_prefix("permissions")?
+        .strip_prefix(char::is_whitespace)?
+        .trim_start();
+    let (verb, tail) = if let Some(tail) = whole_word(rest, "allow") {
+        ("allow", tail)
+    } else {
+        let after = whole_word(rest, "decisions")?.trim_start();
+        ("undo-lock", whole_word(after, "reopen")?)
+    };
+    Some(if tail.is_empty() {
+        format!("/{verb}")
+    } else {
+        format!("/{verb} {tail}")
+    })
+}
+
+/// `word` at the start of `s`, as a whole word; the trimmed remainder.
+fn whole_word<'a>(s: &'a str, word: &str) -> Option<&'a str> {
+    let rest = s.strip_prefix(word)?;
+    (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
 }
 
 /// The refusal for an unrecognized topic, naming every topic that exists.
@@ -237,6 +279,34 @@ mod tests {
             route("/status models capabilities"),
             Route::Topic("/models capabilities".to_string())
         );
+    }
+
+    /// #3571: `/allow` and `/undo-lock` answer with their new home when typed,
+    /// and the `/settings permissions` doors reach the same arms.
+    #[test]
+    fn allow_and_undo_lock_point_and_their_settings_doors_rewrite() {
+        for (line, home) in [
+            ("/allow", "/settings permissions allow"),
+            ("/allow audit 5", "/settings permissions allow"),
+            ("/undo-lock 2", "/settings permissions decisions reopen"),
+        ] {
+            let msg = retired_typed_read(line).expect(line);
+            assert!(msg.contains(home), "{msg}");
+        }
+        for (line, want) in [
+            ("/settings permissions allow", Some("/allow")),
+            ("/settings permissions allow audit 5", Some("/allow audit 5")),
+            ("/settings permissions decisions reopen 2", Some("/undo-lock 2")),
+            ("/settings  permissions  decisions  reopen", Some("/undo-lock")),
+            ("/settings permissions", None),
+            ("/settings permissions allowed", None),
+            ("/settings permissions decisions", None),
+            ("/settings permissions decisions reopened 2", None),
+            ("/settings posture strict", None),
+            ("/permissions allow", None),
+        ] {
+            assert_eq!(settings_door(line).as_deref(), want, "{line}");
+        }
     }
 
     /// Whole-word matching, in both directions.

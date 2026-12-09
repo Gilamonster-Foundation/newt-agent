@@ -3774,7 +3774,7 @@ fn session_body(
     let mut interrupted_objective: Option<newt_core::TurnPromptContext> = None;
     let mut pending_clarification: Option<PendingClarification> = None;
     // The last turn whose decisions were settled by model adjudication, kept
-    // so `/undo-lock` can reopen one. An auto-authorized assumption is only
+    // so `/settings permissions decisions reopen` can reopen one. An auto-authorized assumption is only
     // legitimate because it is cheaply reversible (#1749).
     let mut last_adjudicated: Option<PendingClarification> = None;
 
@@ -4965,7 +4965,13 @@ fn session_body(
                         println!();
                         continue;
                     }
-                    let task = match crate::status_topics::route(&task) {
+                    // #3571: `/settings permissions allow` and `… decisions
+                    // reopen` are line doors onto the `/allow` and `/undo-lock`
+                    // arms below, rewritten here for the same reason.
+                    let routed = crate::status_topics::settings_door(&task)
+                        .map(crate::status_topics::Route::Topic)
+                        .unwrap_or_else(|| crate::status_topics::route(&task));
+                    let task = match routed {
                         crate::status_topics::Route::Topic(rewritten) => {
                             std::borrow::Cow::Owned(rewritten)
                         }
@@ -5726,7 +5732,7 @@ fn session_body(
                             (None, previous) => {
                                 last_adjudicated = previous;
                                 print_newt(
-                                    "usage: /undo-lock <n>, where <n> is the ordinal from an `Assuming:` line",
+                                    "usage: /settings permissions decisions reopen <n>, where <n> is the ordinal from an `Assuming:` line",
                                     color,
                                     verbose,
                                 );

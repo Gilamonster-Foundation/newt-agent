@@ -161,7 +161,6 @@ fn every_registry_command_is_advertised_or_ratcheted() {
         "rename",
         "tab",
         "tenacity",
-        "undo-lock",
     ];
 
     // **Matched by NAME, not by word count.** This took the first
