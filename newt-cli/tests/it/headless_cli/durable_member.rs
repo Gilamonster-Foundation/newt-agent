@@ -236,3 +236,63 @@ async fn a_durable_member_writes_inside_its_grant() {
 async fn a_durable_member_cannot_write_outside_its_grant() {
     assert!(!write_through_a_durable_member(false).await);
 }
+
+/// A durable member only ever runs on the confined lane. Without the check,
+/// `--member-durable --unsafe-host-exec` would start a long-lived member with
+/// full host access; it must refuse before any turn begins.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_durable_member_off_the_confined_lane_is_refused_and_starts_no_turn() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(CountUserTurns)
+        .mount(&server)
+        .await;
+    let root = common::isolated_root();
+    let workspace = root.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let config = root.path().join("config.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "default_backend = \"fixture\"\n[[backends]]\nname = \"fixture\"\nendpoint = \"{}\"\nmodel = \"fixture\"\nkind = \"openai\"\n",
+            server.uri()
+        ),
+    )
+    .unwrap();
+    let message = workspace.join("message.md");
+    std::fs::write(&message, "do something").unwrap();
+    let events = root.path().join("events.jsonl");
+    let mut command = std::process::Command::new(assert_cmd::cargo::cargo_bin("newt"));
+    common::isolate(&mut command, root.path());
+    let out = command
+        .arg("--config")
+        .arg(&config)
+        .args([
+            "headless",
+            "--unsafe-host-exec",
+            "--member",
+            "--member-durable",
+            "--cwd",
+        ])
+        .arg(&workspace)
+        .arg("--instruction-file")
+        .arg(&message)
+        .arg("--events")
+        .arg(&events)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("--member-durable requires a confined member"),
+        "{stderr}"
+    );
+    assert!(
+        server.received_requests().await.unwrap().is_empty(),
+        "no turn may start"
+    );
+    assert!(answers(&events).is_empty());
+}
