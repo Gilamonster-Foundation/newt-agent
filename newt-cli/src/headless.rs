@@ -998,19 +998,22 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
                 }
             }
         };
-        match (&outcome, args.member_durable, &args.events) {
-            (Ok(o), true, Some(events)) => {
-                // One typed record per answer: the host reads it as it does a
-                // member's last line.
-                let mut f = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(events)
-                    .with_context(|| format!("opening --events {}", events.display()))?;
-                writeln!(f, "{}", durable_answer(o, &model)).context("writing events line")?;
-            }
-            (Ok(_), true, None) => {}
-            _ => break 'turns outcome,
+        if !args.member_durable || ended(&cut) {
+            break 'turns outcome;
+        }
+        // One typed record per answer, a failed turn's included: the host
+        // reads it as it does a member's last line, and the member stays.
+        if let Some(events) = &args.events {
+            let line = match &outcome {
+                Ok(o) => durable_answer(o, &model),
+                Err(error) => durable_failure(&model, error),
+            };
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(events)
+                .with_context(|| format!("opening --events {}", events.display()))?;
+            writeln!(f, "{line}").context("writing events line")?;
         }
     };
     // #2937: a successful dump-and-stop returns PrepareOnly; the file was written
@@ -1534,6 +1537,17 @@ fn lifeline(
         flag.store(true, std::sync::atomic::Ordering::SeqCst);
     });
     (cut, ticks, watcher)
+}
+
+/// What a durable member writes when a turn failed: the same record, with the
+/// error and no reply.
+fn durable_failure(model: &str, error: &str) -> serde_json::Value {
+    newt_core::agentic::shepherd::MemberEnd {
+        model: model.to_string(),
+        error: Some(error.to_string()),
+        ..Default::default()
+    }
+    .trace_line()
 }
 
 /// The record a durable member writes after each answer (#3569): the typed

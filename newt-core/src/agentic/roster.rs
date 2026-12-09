@@ -575,6 +575,36 @@ impl Roster {
     }
 }
 
+/// A cloneable way to write to one member's row from another task: a durable
+/// member's host reads its answers on a task of its own (#3569) while the
+/// [`Member`] itself waits for a stop.
+#[derive(Clone)]
+pub struct MemberLog {
+    roster: Arc<Roster>,
+    id: u64,
+}
+
+impl MemberLog {
+    /// A durable member's answer: untrusted text, so it is made safe for a
+    /// terminal as the crawl is, and each line is logged under a heading
+    /// that says whose words they are.
+    pub fn say(&self, text: &str) {
+        self.roster.record(self.id, "── member said ──");
+        for line in crawl_text(text).lines() {
+            self.roster.record(self.id, line);
+        }
+        let now = self.roster.now();
+        self.roster
+            .update(self.id, |entry| heard(&mut entry.row, now));
+    }
+
+    /// Show what the member is doing now, without logging it.
+    pub fn activity(&self, activity: &str) {
+        self.roster
+            .update(self.id, |entry| entry.row.activity = one_line(activity));
+    }
+}
+
 /// A started member's reporting handle. Dropping it without
 /// [`finish`](Self::finish) records a failure, so a row can never stay live
 /// after its host has gone.
@@ -644,21 +674,18 @@ impl Member {
         });
     }
 
-    /// A durable member's answer (#3569): untrusted text, so it is made safe
-    /// for a terminal as the crawl is, and each line is logged under a
-    /// heading that says whose words they are.
-    pub fn say(&self, text: &str) {
-        self.record("── member said ──");
-        for line in crawl_text(text).lines() {
-            self.record(line);
+    /// A handle other tasks can write this member's row through.
+    #[must_use]
+    pub fn log_handle(&self) -> MemberLog {
+        MemberLog {
+            roster: Arc::clone(&self.roster),
+            id: self.id,
         }
-        self.heard();
     }
 
-    /// Show what the member is doing now, without logging it.
-    pub fn activity(&self, activity: &str) {
-        self.roster
-            .update(self.id, |entry| entry.row.activity = one_line(activity));
+    /// See [`MemberLog::say`].
+    pub fn say(&self, text: &str) {
+        self.log_handle().say(text);
     }
 
     /// The model the member ran on, as the member itself reported it. A row

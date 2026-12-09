@@ -39,6 +39,8 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader};
 
 use crate::crew::{crew_normalize_commands, worktree_id, WorktreeWorkspace};
 mod checkout;
+mod flock;
+pub use flock::FlockHost;
 use checkout::plan_checkout;
 mod publication;
 
