@@ -799,26 +799,52 @@ fn local_read(w: &[String]) -> bool {
 fn local_write(w: &[String]) -> bool {
     let (head, sub) = (w[0].as_str(), sub(w));
     // An option that names a program, config or directory to run is not judged.
-    let runs_other = flag(w, |a| {
-        let name = a.split('=').next().unwrap_or_default();
-        matches!(
-            name,
-            "--exec"
-                | "--receive-pack"
-                | "--manifest-path"
-                | "--config"
-                | "--rootdir"
-                | "--basetemp"
-                | "--justfile"
-                | "--makefile"
-                | "--file"
-                | "--prefix"
-        ) || (matches!(head, "make" | "just") && a.starts_with(['-']) && short(a, "Cf"))
+    // Matched on the name with its dashes stripped, so `-exec`, `--exec` and
+    // `-exec=x` are one entry.
+    let runs_other = flag(&w[1..], |a| {
+        let name = a
+            .split('=')
+            .next()
+            .unwrap_or_default()
+            .trim_start_matches('-');
+        a.starts_with('-')
+            && (matches!(
+                name,
+                "exec"
+                    | "toolexec"
+                    | "vettool"
+                    | "modfile"
+                    | "overlay"
+                    | "receive-pack"
+                    | "manifest-path"
+                    | "config"
+                    | "rootdir"
+                    | "basetemp"
+                    | "justfile"
+                    | "makefile"
+                    | "file"
+                    | "prefix"
+                    | "C"
+            ) || (!a.starts_with("--") && a.starts_with("-C"))
+                || (matches!(head, "make" | "just") && short(a, "Cf")))
     });
     if runs_other {
         return false;
     }
-    let script = w.get(2).map_or("", String::as_str);
+    // A task runner runs every target it is given: each must be an allowed one.
+    let positional = |from: usize| w[from..].iter().filter(|a| !a.starts_with('-'));
+    let target = |t: &String| {
+        matches!(
+            t.as_str(),
+            "check" | "test" | "tests" | "fmt" | "format" | "lint" | "build"
+        )
+    };
+    let script_ok = |t: &String| {
+        matches!(
+            t.as_str(),
+            "test" | "lint" | "format" | "fmt" | "typecheck" | "check"
+        )
+    };
     (head == "git" && matches!(sub, "add" | "commit" | "switch" | "checkout" | "merge"))
         || (head == "cargo"
             && matches!(
@@ -826,17 +852,11 @@ fn local_write(w: &[String]) -> bool {
                 "test" | "nextest" | "check" | "clippy" | "fmt" | "build" | "doc"
             ))
         || (matches!(head, "just" | "make")
-            && matches!(
-                sub,
-                "check" | "test" | "tests" | "fmt" | "format" | "lint" | "build"
-            ))
+            && positional(1).next().is_some()
+            && positional(1).all(target))
         || (matches!(head, "npm" | "pnpm" | "yarn" | "bun")
             && (sub == "test"
-                || sub == "run"
-                    && matches!(
-                        script,
-                        "test" | "lint" | "format" | "fmt" | "typecheck" | "check"
-                    )))
+                || sub == "run" && positional(2).next().is_some() && positional(2).all(script_ok)))
         || (head == "go" && matches!(sub, "test" | "vet" | "fmt" | "build"))
         || LOCAL_WRITE_CMD.is_match(head)
 }
