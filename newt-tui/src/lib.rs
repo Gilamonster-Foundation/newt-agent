@@ -10318,7 +10318,7 @@ fn dispatch_slash_with_ask(
         | "cognition" | "psyche" | "shepherding" => {
             commands::settings::dispatch(cmd, arg1, input, workspace, color, verbose)
         }
-        "models" | "probe" | "model" | "backend" | "backends" | "summarizer" | "dgx" => {
+        "models" | "probe" | "model" | "backend" | "backends" | "summarizer" => {
             commands::model::dispatch(cmd, arg1, arg2, color, verbose)
         }
         // #1981: the typed settings form. Absorbs the knob verbs; every route

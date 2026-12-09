@@ -159,17 +159,22 @@ use super::*;
 /// names the command in its own question, so an operator can answer discuss,
 /// type it and approve the same plan again; a settings field could not be
 /// typed at that moment. It is the plan's growth, so the bound rises by one.
+///
+/// # 48/59 → 47/58: `/dgx` retires to the `newt dgx` shell command (#3571)
+///
+/// The shell command already offers the same eight operations, so nothing was
+/// built under `/backends`. The row stays as a permanent pointer.
 #[test]
 fn the_registered_surface_only_shrinks() {
     assert!(
-        slash_commands().count() <= 48,
+        slash_commands().count() <= 47,
         "the slash surface GREW to {} commands. #1981 is a reduction: a \
          new command needs an argument for why it is not a field of \
          /settings or a subcommand of an existing verb",
         slash_commands().count()
     );
     assert!(
-        slash_tokens().len() <= 60, // /auth opens the existing MCP command at its sign-in picker.
+        slash_tokens().len() <= 59, // /auth opens the existing MCP command at its sign-in picker.
         "the slash surface GREW to {} tokens",
         slash_tokens().len()
     );

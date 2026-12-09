@@ -364,7 +364,16 @@ pub(crate) const COMMANDS: &[SlashCommand] = &[
         Disposition::Panel,
         Receipt::Missing,
     ),
-    cmd("dgx", &[], Family::Model, Disposition::Keep, Receipt::None_),
+    cmd_on(
+        // #3571: the `newt dgx` shell command offers the same eight
+        // operations; nothing was built under `/backends`.
+        "dgx",
+        &[],
+        Family::Model,
+        Disposition::Keep,
+        Receipt::None_,
+        Surface::Retired("newt dgx"),
+    ),
     cmd(
         "model",
         &[],
@@ -1097,6 +1106,12 @@ pub(crate) fn fallthrough_message(token: &str) -> String {
         // **A retired row is authoritative about where it went**, whatever its
         // disposition — the destination is data on the row, so this cannot
         // drift from the table the way a per-arm string would.
+        Some(SlashCommand {
+            surface: Surface::Retired(dest),
+            ..
+        }) if dest.starts_with("newt ") => {
+            format!("/{token} is retired — run `{dest}` in a shell")
+        }
         Some(SlashCommand {
             surface: Surface::Retired(dest),
             ..

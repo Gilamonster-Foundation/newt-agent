@@ -1486,8 +1486,8 @@ fn render_help_is_byte_identical_to_the_plain_help_corpus() {
         );
 
         // Per-command detail pages: a representative command, an alias that
-        // folds to a shared page, and the #548 `/dgx` target.
-        for cmd in ["dgx", "help", "exit", "quit", "emacs"] {
+        // folds to a shared page.
+        for cmd in ["help", "exit", "quit", "emacs"] {
             let page = command_help_page(cmd).expect("help page exists");
             let mut want = newt_line(
                 &format!("/{} help", canonical_help_topic(cmd)),
@@ -1833,8 +1833,9 @@ fn retired_dials_through_the_real_router_mutate_nothing() {
 }
 
 #[test]
-fn slash_dgx_no_subcmd_returns_true() {
-    assert!(dispatch_slash("/dgx", "/ws", false, false, false).unwrap());
+fn slash_dgx_is_retired_to_a_pointer_and_keeps_the_session() {
+    assert!(dispatch_slash("/dgx status", "/ws", false, false, false).unwrap());
+    assert!(slash_registry::fallthrough_message("dgx").contains("newt dgx"));
 }
 
 // Model: GPT-5 | Harness: Codex | Operator: Shawn Hartsock | Time: 13:18 EDT | Date: 2026-08-12
