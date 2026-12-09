@@ -4,6 +4,7 @@
 use crate::config_panel::{hint_line, render_panel, RowView};
 use crate::list_cursor::ListCursor;
 use crate::mcp::{Confinement, McpStatus};
+use crate::mcp_manager::ActionKind;
 use crate::panel::{Flow, Key, Screen};
 use newt_core::mcp::{McpServerEntry, McpSource, TransportKind};
 use newt_mcp_client::RemoteTool;
@@ -16,13 +17,6 @@ pub(crate) struct ServerView {
     pub tools: Vec<RemoteTool>,
     pub muted: bool,
     pub conflict: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ActionKind {
-    Login,
-    Reconnect,
-    Test,
 }
 
 pub(crate) struct Action {
@@ -123,10 +117,10 @@ fn connection(server: &ServerView) -> String {
             if server.muted { " · muted" } else { "" }
         ),
         Some(McpStatus::Disabled) => "disabled".into(),
-        Some(McpStatus::Rejected(_)) => {
+        Some(McpStatus::Rejected { .. }) => {
             format!("login required · {}", crate::mcp::LOGIN_REMEDIATION)
         }
-        Some(McpStatus::Skipped(_)) => "disconnected · reconnect to diagnose".into(),
+        Some(McpStatus::Skipped { .. }) => "disconnected · reconnect to diagnose".into(),
         None => "not connected".into(),
     }
 }

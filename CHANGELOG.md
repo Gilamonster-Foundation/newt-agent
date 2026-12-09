@@ -11,6 +11,10 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 
 ### Added
 
+- Use `/mcp auth` or `/auth` to pick an MCP server for browser sign-in.
+  Choose all to work through servers one at a time. Successful connections
+  make their tools available in the current session under its exposure policy.
+
 - **Shepherd mode** (#3370). `/shepherding on|off` (default `off`,
   `[tui] shepherd`) decides who implements an approved plan. Under `on` the
   planner keeps its read-only clamp and the harness hands each open plan step to a fresh **coder** in its
@@ -1613,3 +1617,5 @@ support per model family.
   sub-workspace is versioned in lockstep.
 - crates.io publish requires the agent-bridle **stub-shell** toggle (`just
   shell-stub`); `main`/release must not carry the brush git dep.
+
+Model: GPT-6 | Harness: Codex | Operator: S Hartsock | Time: 18:17 EST | Date: 2026-12-08

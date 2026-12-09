@@ -1170,7 +1170,14 @@ mod tests {
             !selected.provenance.is_empty(),
             "the selected row explains its value"
         );
+        // Dial the first row off whatever it opened on. It is process-global
+        // state, so it may already sit on the last option, where stepping right
+        // clamps and changes nothing; step left from there instead.
+        let opened = panel.view_rows()[0].value.clone();
         panel.key(Key::Right);
+        if panel.view_rows()[0].value == opened {
+            panel.key(Key::Left);
+        }
         panel.key(Key::Down);
         let moved_off = &panel.view_rows()[0];
         assert!(

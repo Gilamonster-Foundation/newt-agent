@@ -406,11 +406,26 @@ fn parse_token_response(body: &[u8]) -> anyhow::Result<TokenResponse> {
 }
 
 fn safe_oauth_error_code(code: &str) -> Option<&str> {
-    (!code.is_empty()
-        && code.len() <= 64
-        && code
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')))
+    // An issuer can echo confidential material in any response field, including
+    // `error`. Only protocol-defined codes are safe to copy into a diagnostic.
+    matches!(
+        code,
+        "invalid_request"
+            | "invalid_client"
+            | "invalid_grant"
+            | "unauthorized_client"
+            | "unsupported_grant_type"
+            | "invalid_scope"
+            | "access_denied"
+            | "unsupported_response_type"
+            | "server_error"
+            | "temporarily_unavailable"
+            | "invalid_target"
+            | "invalid_redirect_uri"
+            | "invalid_client_metadata"
+            | "invalid_software_statement"
+            | "unapproved_software_statement"
+    )
     .then_some(code)
 }
 
@@ -2038,16 +2053,39 @@ fn token_has_exact_binding(token: &TokenFile, meta: &MetaFile) -> bool {
 // Interactive OAuth flow
 // ---------------------------------------------------------------------------
 
+#[derive(Debug)]
+pub(crate) struct CallbackBindFailed {
+    port: u16,
+    kind: std::io::ErrorKind,
+}
+
+impl CallbackBindFailed {
+    pub(crate) fn new(port: u16, kind: std::io::ErrorKind) -> Self {
+        Self { port, kind }
+    }
+}
+
+impl std::fmt::Display for CallbackBindFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "could not bind the loopback callback listener (port {}): {}",
+            self.port, self.kind
+        )
+    }
+}
+
+impl std::error::Error for CallbackBindFailed {}
+
 mod oauth_flow;
 
 // `lib.rs` calls this as `mcp_token::run_oauth_flow`; the path is preserved.
-#[cfg(feature = "rich-tui")]
 pub(crate) use oauth_flow::run_oauth_flow_cancellable;
 pub(crate) use oauth_flow::{run_oauth_flow, ConfiguredOAuth};
 // The management panel reads these to say which part of a login failed.
-#[cfg(feature = "rich-tui")]
 pub(crate) use oauth_flow::{
-    LoginPhase, LoginProgress, StaticClientNeedsIssuerParameter, TokenExchangeRefused,
+    CredentialInBrowserUrl, LoginPhase, LoginProgress, StaticClientNeedsIssuerParameter,
+    TokenExchangeRefused,
 };
 // Reached by the sections above, which stayed behind.
 use oauth_flow::{
@@ -2072,3 +2110,5 @@ fn test_oauth_policy() -> OAuthHopPolicy {
 mod tests;
 
 // Model: GPT-6 | Harness: Codex | Operator: S Hartsock | Time: 12:24 EDT | Date: 2026-09-15
+
+// Model: GPT-6 | Harness: Codex | Operator: S Hartsock | Time: 18:28 EST | Date: 2026-12-08

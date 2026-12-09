@@ -216,7 +216,7 @@ UPDATE_DOCS=1 cargo test -p newt-tui the_target_set_doc_is_generated_from_this_r
 | `/dock` | — | `/` command | Session | keep — it performs | `~/.newt/events.jsonl` (chained) |
 | `/end` | — | `/` command | Session | keep — it performs | **none — #1965** |
 | `/settings index` | — | field of `/settings` | Session | absorb → `/settings index` | `~/.newt/receipts.jsonl` |
-| `/mcp` | — | `/` command | Session | panel — a chooser, needs a region (#1979) | **none — #1965** |
+| `/mcp` | `/auth` | `/` command | Session | panel — a chooser, needs a region (#1979) | **none — #1965** |
 | `/new` | `/clear` | `/` command | Session | keep — it performs | **none — #1965** |
 | `/ocap` | — | `/` command | Session | keep — it performs | **none — #1965** |
 | `/permissions` | — | `/` command | Session | panel — a chooser, needs a region (#1979) | **none — #1965** |
@@ -258,6 +258,8 @@ UPDATE_DOCS=1 cargo test -p newt-tui the_target_set_doc_is_generated_from_this_r
 | `/thinking` | — | retired → `/settings thinking` | Tuning | absorb → `/settings thinking` | `~/.newt/receipts.jsonl` |
 | `/settings tools` | — | field of `/settings` | Tuning | absorb → `/settings tools` | `~/.newt/receipts.jsonl` |
 
-**90 registered, 48 of them typed as `/` commands (59 tokens).** Absorb 27 · keep 59 · panel 4. Receipts: settings 27 · events 7 · workspace policies 1 · read-only 36 · **missing 19**.
+**90 registered, 48 of them typed as `/` commands (60 tokens).** Absorb 27 · keep 59 · panel 4. Receipts: settings 27 · events 7 · workspace policies 1 · read-only 36 · **missing 19**.
 
 <!-- END GENERATED -->
+
+Model: GPT-6 | Harness: Codex | Operator: S Hartsock | Time: 18:17 EST | Date: 2026-12-08

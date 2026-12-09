@@ -44,33 +44,54 @@ pub(crate) enum McpStatus {
         net: NetGate,
     },
     /// Skipped at launch (timeout, spawn error, legacy SSE…).
-    Skipped(String),
+    Skipped {
+        reason: String,
+        http_status: Option<u16>,
+    },
     /// The server refused the credential: a typed HTTP 401 in the connection
     /// error (#3028). The one skip that a fresh login fixes.
-    Rejected(String),
+    Rejected { reason: String, invalid_grant: bool },
     /// `enabled = false` in config — not attempted.
     Disabled,
 }
 
+pub(crate) fn closed_during_initialize(reason: &str) -> bool {
+    reason.contains("closed the connection during `initialize`")
+        || reason.contains("closed the connection during initialize")
+}
+
 impl McpStatus {
+    pub(crate) fn skipped(reason: String) -> Self {
+        Self::Skipped {
+            reason,
+            http_status: None,
+        }
+    }
+
     /// The status a failed connection records. `Rejected` only on typed
     /// evidence (the HTTP status carried in the error chain), never because
     /// the error text happens to mention "auth" or "401". A typed host-grant
     /// cause is not `Rejected`: an approval, not a login, recovers it.
     pub(crate) fn from_error(error: &anyhow::Error) -> Self {
         let reason = format!("{error:#}");
-        let needs_login = newt_mcp_client::http_error_status(error) == Some(401)
-            || error
-                .downcast_ref::<crate::mcp_token::OAuthGrantRejected>()
-                .is_some();
-        if needs_login
+        let http_status = newt_mcp_client::http_error_status(error);
+        let invalid_grant = error
+            .downcast_ref::<crate::mcp_token::OAuthGrantRejected>()
+            .is_some();
+        if (http_status == Some(401) || invalid_grant)
             && error
                 .downcast_ref::<newt_mcp_client::HttpNetGrantRequired>()
                 .is_none()
         {
-            Self::Rejected(reason)
+            Self::Rejected {
+                reason,
+                invalid_grant,
+            }
         } else {
-            Self::Skipped(reason)
+            Self::Skipped {
+                reason,
+                http_status,
+            }
         }
     }
 }
@@ -172,11 +193,12 @@ pub(crate) struct McpLaunchAuthority<'a> {
 
 pub(crate) struct Mcp {
     /// Startup protection also applies when replacing or reconnecting servers.
-    #[cfg(any(feature = "rich-tui", test))]
     protection: Option<std::sync::Arc<newt_core::workspace_protection::WorkspaceProtection>>,
     /// (server name, launch outcome) for every DISCOVERED entry — the `/mcp`
     /// status table (#1149). Includes disabled + skipped servers.
     pub(crate) statuses: Vec<(String, McpStatus)>,
+    // A name can be reused for a different endpoint while the session is open.
+    status_endpoints: std::collections::BTreeMap<String, (TransportKind, Option<String>)>,
     servers: Vec<ReconnectableServer>,
     /// Session-scoped mute set (`/mcp off <name>`). Muted servers stay
     /// *connected* (so `/mcp on` is instant) but their tools leave the
@@ -766,6 +788,17 @@ fn apply_transport_security(
 }
 
 impl Mcp {
+    pub(crate) fn status_for_entry(&self, entry: &McpServerEntry) -> Option<&McpStatus> {
+        let (transport, url) = self.status_endpoints.get(&entry.name)?;
+        if *transport != entry.transport || *url != entry.url {
+            return None;
+        }
+        self.statuses
+            .iter()
+            .find(|(name, _)| *name == entry.name)
+            .map(|(_, status)| status)
+    }
+
     /// Remove a live server by name (`/mcp disable`, #1149): its tools leave
     /// the surface immediately; config persistence is the caller's job.
     /// Also clears any session mute for that name (the connection is gone).
@@ -823,8 +856,8 @@ impl Mcp {
                         )
                     }
                 }
-                McpStatus::Skipped(r) => format!("  {n}  ✗ skipped: {r}"),
-                McpStatus::Rejected(r) => format!(
+                McpStatus::Skipped { reason: r, .. } => format!("  {n}  ✗ skipped: {r}"),
+                McpStatus::Rejected { reason: r, .. } => format!(
                     "  {n}  ✗ skipped: {r} — {LOGIN_REMEDIATION} (shell: `newt auth {n}`)"
                 ),
                 McpStatus::Disabled => {
@@ -851,7 +884,6 @@ impl Mcp {
     }
 
     /// Keep what the latest login to `name` came to, for [`Self::status_json`].
-    #[cfg(any(feature = "rich-tui", test))]
     pub(crate) fn record_login(&mut self, name: &str, outcome: String) {
         self.last_login.insert(name.to_string(), outcome);
     }
@@ -871,8 +903,8 @@ impl Mcp {
                             ("muted", None, *tools)
                         }
                         McpStatus::Connected { tools, .. } => ("connected", None, *tools),
-                        McpStatus::Skipped(reason) => ("skipped", Some(reason), 0),
-                        McpStatus::Rejected(reason) => ("rejected", Some(reason), 0),
+                        McpStatus::Skipped { reason, .. } => ("skipped", Some(reason), 0),
+                        McpStatus::Rejected { reason, .. } => ("rejected", Some(reason), 0),
                         McpStatus::Disabled => ("disabled", None, 0),
                     };
                     serde_json::json!({
@@ -960,6 +992,7 @@ impl Mcp {
     pub(crate) fn empty() -> Self {
         Self {
             statuses: Vec::new(),
+            status_endpoints: Default::default(),
             servers: Vec::new(),
             protection: None,
             session_muted: std::collections::BTreeSet::new(),
@@ -1026,7 +1059,7 @@ impl Mcp {
                     if !connected_prefixes.insert(prefix.clone()) {
                         let reason = format!("emitted namespace `{prefix}` is already connected");
                         tracing::warn!("MCP server `{}` skipped: {reason}", connected.live.name);
-                        statuses.push((entry.name.clone(), McpStatus::Skipped(reason)));
+                        statuses.push((entry.name.clone(), McpStatus::skipped(reason)));
                         continue;
                     }
                     statuses.push((
@@ -1048,8 +1081,11 @@ impl Mcp {
         synchronize_http_reconnect_policy(&mut servers, &http_startup);
         Self {
             statuses,
+            status_endpoints: entries
+                .into_iter()
+                .map(|entry| (entry.name, (entry.transport, entry.url)))
+                .collect(),
             servers,
-            #[cfg(any(feature = "rich-tui", test))]
             protection,
             session_muted: std::collections::BTreeSet::new(),
             last_login: std::collections::BTreeMap::new(),
@@ -1357,6 +1393,24 @@ mod tests {
             .any(|method| method == "tools/call"));
     }
 
+    #[test]
+    fn mcp_auth_replaced_endpoint_does_not_inherit_an_old_502() {
+        let entry = crate::auth_command::test_http_entry("docs");
+        let mut mcp = Mcp::empty();
+        mcp.status_endpoints
+            .insert(entry.name.clone(), (entry.transport, entry.url.clone()));
+        mcp.statuses.push((
+            entry.name.clone(),
+            McpStatus::from_error(&anyhow::Error::new(newt_mcp_client::HttpStatusError::new(
+                502, "", "",
+            ))),
+        ));
+        assert!(mcp.status_for_entry(&entry).is_some());
+        let mut replacement = entry;
+        replacement.url.as_mut().unwrap().push_str("/replacement");
+        assert!(mcp.status_for_entry(&replacement).is_none());
+    }
+
     #[tokio::test]
     async fn management_reconnect_does_not_bypass_admission_or_disabled_state() {
         let mut entry = http_entry("https://uncontacted.example.test/mcp");
@@ -1374,6 +1428,10 @@ mod tests {
             .await
             .is_err());
         assert!(mcp.is_empty());
+        assert!(matches!(
+            mcp.status_for_entry(&entry),
+            Some(McpStatus::Disabled)
+        ));
     }
 
     #[test]
@@ -2277,7 +2335,7 @@ mod tests {
                 ),
                 (
                     "other".to_string(),
-                    McpStatus::Skipped("connect timeout".to_string()),
+                    McpStatus::skipped("connect timeout".to_string()),
                 ),
                 ("off".to_string(), McpStatus::Disabled),
             ];
@@ -2352,7 +2410,7 @@ mod tests {
                 ),
                 (
                     "drive".to_string(),
-                    McpStatus::Skipped("timeout".to_string()),
+                    McpStatus::skipped("timeout".to_string()),
                 ),
             ];
         // The bulk login: mail fails in discovery, drive signs in, and
@@ -2418,7 +2476,7 @@ mod tests {
                 ),
                 (
                     "slow".to_string(),
-                    McpStatus::Skipped("connect timeout".to_string()),
+                    McpStatus::skipped("connect timeout".to_string()),
                 ),
                 ("off".to_string(), McpStatus::Disabled),
             ];
@@ -2465,7 +2523,7 @@ mod tests {
             host: "authorization.example.test".into(),
             private: true,
         };
-        mcp.statuses = vec![("review".into(), McpStatus::Skipped(denial.to_string()))];
+        mcp.statuses = vec![("review".into(), McpStatus::skipped(denial.to_string()))];
         let line = &mcp.status_lines(|_| None)[1];
         assert!(line.contains("authorization.example.test"));
         assert!(line.contains("[tui.permissions] net"));
