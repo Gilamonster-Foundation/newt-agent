@@ -160,19 +160,19 @@ use super::*;
 /// type it and approve the same plan again; a settings field could not be
 /// typed at that moment. It is the plan's growth, so the bound rises by one.
 ///
-/// # 48/59 → 47/58: `/dgx` retires to the `newt dgx` shell command (#3571)
+/// # 48/60 → 47/59: `/dgx` retires to the `newt dgx` shell command (#3571)
 ///
 /// The shell command already offers the same eight operations, so nothing was
 /// built under `/backends`. The row stays as a permanent pointer.
 ///
-/// # 47/58 → 45/56: `/end` and `/start` fold into `/new` (#3571)
+/// # 47/59 → 45/57: `/end` and `/start` fold into `/new` (#3571)
 ///
 /// `/end` differed from `/new` only in the `end_reason` it recorded, so it is
 /// a pointer to `/new`. `/start` switched without finalizing, so it became the
 /// argument `/new --keep [title]`. Both rows stay as pointers and keep their
 /// `Receipt::Missing` debt, so the receipt-debt count does not move.
 ///
-/// # 45/56 → 44/55: `/models` retires to `/status models` (#3571)
+/// # 45/57 → 44/56: `/models` retires to `/status models` (#3571)
 ///
 /// #2009 PR3 tried this and the pointer looped, because `/status models`
 /// rewrites onto the `/models` arm. The typed spelling is now caught before
@@ -180,7 +180,7 @@ use super::*;
 /// `/models capabilities` answer with their new home while the topic runs the
 /// one implementation. A read owes no receipt, so the debt count is unchanged.
 ///
-/// # 44/55 → 42/53: `/allow` and `/undo-lock` become `/settings permissions` doors (#3571)
+/// # 44/56 → 42/54: `/allow` and `/undo-lock` become `/settings permissions` doors (#3571)
 ///
 /// `/allow` was only ever an alias of `/permissions`, and `/undo-lock` reopens
 /// a decision the harness made. Both are now retired pointers; their doors are
@@ -189,7 +189,7 @@ use super::*;
 /// to `event_receipt::decision_reopened`, and the allow door carries the
 /// `Receipt::Missing` `/allow` carried, so the debt count does not move.
 ///
-/// # 42/53 → 36/44: six value-setting shims retire to `/settings` fields (#3571)
+/// # 42/54 → 36/45: six value-setting shims retire to `/settings` fields (#3571)
 ///
 /// `/edit-mode` (with `/vi` `/emacs` `/nano`), `/detail`, `/markdown`, `/nudge`,
 /// `/posture` and `/prompt` become pointers; the field of each already existed
@@ -199,7 +199,7 @@ use super::*;
 /// `config` derivations are not yet values of the field) and `/summarizer`
 /// (no `/settings` field exists for it).
 ///
-/// # 36/44 → 34/40: `/rounds` and `/summarizer` become `/settings` line doors (#3571)
+/// # 36/45 → 34/41: `/rounds` and `/summarizer` become `/settings` line doors (#3571)
 ///
 /// `/rounds` (with `/tool-rounds`, `/max-rounds`) and `/summarizer` become
 /// pointers. `/settings rounds <value>` and `/settings summarizer [args]`
