@@ -6,6 +6,12 @@
 
 use newt_core::agentic::flock::Flock;
 
+/// What the confined lane grants a member (`confined_bench_caveats`): writes
+/// only inside the workspace and its scratch; reads, commands and network are
+/// not fenced by it.
+const FENCE: &str =
+    "confined: it may write only inside the workspace it was started in and its scratch";
+
 /// What every `/flock` answer says about getting in and out.
 const SWITCH_HINT: &str = "select it in the list (ctrl+space a, then enter) to talk to it; \
                            ctrl+space m returns to main";
@@ -52,7 +58,7 @@ pub(crate) fn run(line: &str, flock: Option<&Flock>) -> Reply {
         (None, []) => list(flock).into(),
         (Some("new"), [] | [_]) => match flock.start(rest.first().copied()) {
             Ok(name) => Reply {
-                lines: vec![format!("{name} started, confined; {SWITCH_HINT}")],
+                lines: vec![format!("{name} started, {FENCE}; {SWITCH_HINT}")],
                 started: Some(name),
                 ..Reply::default()
             },
@@ -127,6 +133,17 @@ mod tests {
             ["asked scout to stop"]
         );
         assert!(run("/flock stop nobody", Some(&flock)).lines[0].contains("no running"));
+    }
+
+    /// #3569 review: the answer names the fence the member runs under.
+    #[test]
+    fn a_new_member_is_announced_with_its_fence() {
+        let flock = flock();
+        let said = &run("/flock new scout", Some(&flock)).lines[0];
+        assert!(
+            said.contains("may write only inside the workspace"),
+            "{said}"
+        );
     }
 
     /// The state change a line made is reported, so it can be journaled.
