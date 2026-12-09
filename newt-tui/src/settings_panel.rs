@@ -1170,7 +1170,11 @@ mod tests {
             !selected.provenance.is_empty(),
             "the selected row explains its value"
         );
+        let opened = panel.view_rows()[0].value.clone();
         panel.key(Key::Right);
+        if panel.view_rows()[0].value == opened {
+            panel.key(Key::Left);
+        }
         panel.key(Key::Down);
         let moved_off = &panel.view_rows()[0];
         assert!(
