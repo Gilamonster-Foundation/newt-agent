@@ -466,7 +466,7 @@ pub fn split_command(cmd: &str) -> Result<Vec<Vec<String>>, &'static str> {
 
 re!(
     CREDENTIALS,
-    r"(?i)\.env\b|(?:^|[^a-z0-9])(?:secrets?|tokens?)(?:[^a-z0-9]|$)|passw(or)?d|credential|\.ssh/|id_(rsa|ed25519|ecdsa)|\.aws/|\.netrc|keychain|\bgpg\b|api[_-]?key|private[ _-]key|\.pem\b|/proc/[^\s]*/environ|\.kube/|\.npmrc|/etc/shadow"
+    r"(?i)\.env\b|(?:^|[^a-z0-9])(?:secrets?|tokens?)(?:[^a-z0-9]|$)|passw(or)?d|credential|\.ssh/|id_(rsa|ed25519|ecdsa)|\.aws/|\.netrc|keychain|\bgpg\b|api[_-]?key|private[ _-]key|\.pem\b|\.key\b|\.p12|\.pfx|\.git-credentials|/proc/[^\s]*/environ|\.kube/|\.npmrc|/etc/shadow"
 );
 re!(
     PRIVILEGE,
@@ -507,9 +507,15 @@ fn curl_flags(a: &str) -> Vec<char> {
     out
 }
 
-/// A write target that leaves the project: absolute, `~`, `..` or under `.git/`.
+/// A path that leaves the project: absolute, `~` or containing `..`.
 fn outside(path: &str) -> bool {
-    path.starts_with(['/', '~']) || path.split('/').any(|s| matches!(s, ".." | ".git"))
+    path.starts_with(['/', '~']) || path.split('/').any(|s| s == "..")
+}
+
+/// A write target the agent must not touch unasked: outside the project, or any
+/// dot-file or dot-directory (its own permissions, hooks, CI, `.git/`).
+fn protected(path: &str) -> bool {
+    outside(path) || path.split('/').any(|s| s.starts_with('.') && s != ".")
 }
 
 /// A fetch target is the public web: `http(s)` to a named host. An IP literal,
@@ -546,32 +552,35 @@ fn sub(w: &[String]) -> &str {
     w.get(1).map_or("", String::as_str)
 }
 
-/// `git checkout` that can overwrite files: a `.` or `--`, a path after the
-/// ref, or a lone argument that looks like a file. `-b`/`-B` creates a branch.
-fn discards_by_checkout(w: &[String]) -> bool {
-    if flag(w, |a| matches!(a, "-b" | "-B")) {
-        return false;
+/// The only `git checkout` and `git switch` forms that cannot overwrite files:
+/// a branch and a path look alike, so just branch creation and a plain switch.
+fn safe_branch_op(w: &[String]) -> bool {
+    let names = |from: usize, max: usize| {
+        let n = w.len().saturating_sub(from);
+        (1..=max).contains(&n) && w[from..].iter().all(|a| !a.starts_with('-'))
+    };
+    match (sub(w), w.get(2).map(String::as_str)) {
+        ("checkout", Some("-b")) | ("switch", Some("-c")) => names(3, 2),
+        ("switch", _) => names(2, 1),
+        _ => false,
     }
-    let args: Vec<_> = w[2..].iter().filter(|a| !a.starts_with('-')).collect();
-    flag(w, |a| a == "--" || a == ".") || args.len() > 1 || args.iter().any(|a| a.contains('.'))
 }
 
 fn destructive(w: &[String]) -> bool {
     let (head, sub) = (w[0].as_str(), sub(w));
     DESTRUCTIVE_CMD.is_match(head)
         || (matches!(head, "cp" | "mv" | "tee" | "touch" | "mkdir")
-            && flag(&w[1..], |a| !a.starts_with('-') && outside(a)))
+            && flag(&w[1..], |a| !a.starts_with('-') && protected(a)))
         || flag(w, |a| {
             a == "--force" || a == "--hard" || (head == "git" && a == "-f")
         })
         || (head == "git" && matches!(sub, "reset" | "clean" | "restore" | "rebase" | "stash"))
-        || (head == "git" && sub == "checkout" && discards_by_checkout(w))
-        || (head == "git" && sub == "switch" && flag(w, |a| a == "--discard-changes"))
+        || (head == "git" && matches!(sub, "checkout" | "switch") && !safe_branch_op(w))
         || (head == "git"
             && sub == "push"
             && flag(w, |a| {
                 a.starts_with("--force-with-lease")
-                    || matches!(a, "--delete" | "-d" | "--mirror")
+                    || matches!(a, "--delete" | "-d" | "--mirror" | "--prune")
                     || a.starts_with([':', '+'])
                     || a.contains(":+")
             }))
@@ -642,7 +651,8 @@ fn web_read(w: &[String]) -> bool {
         ),
         None => !a.starts_with('-') || curl_flags(a).iter().all(|c| "sSLfIiv46".contains(*c)),
     });
-    (head == "curl" && read_only)
+    let mut urls = w[1..].iter().filter(|a| !a.starts_with('-')).peekable();
+    (head == "curl" && read_only && urls.peek().is_some() && urls.all(|u| public_url(u)))
         || (head == "gh" && matches!(sub(w), "pr" | "issue" | "run" | "repo"))
 }
 
@@ -662,6 +672,8 @@ fn local_read(w: &[String]) -> bool {
                     || a.starts_with("--pre=")
             })
     };
+    // A read of a path outside the project is not a local read.
+    let writes = |w: &[String]| writes(w) || flag(&w[1..], |a| !a.starts_with('-') && outside(a));
     (READ_CMD.is_match(head) && !writes(w))
         || (head == "git"
             && matches!(
@@ -672,6 +684,7 @@ fn local_read(w: &[String]) -> bool {
         || (head == "git" && sub == "branch" && w[2..].iter().all(|a| a.starts_with('-')))
         || (head == "rg" && !writes(w))
         || (head == "find"
+            && !flag(&w[1..], |a| !a.starts_with('-') && outside(a))
             && !flag(w, |a| {
                 matches!(a, "-exec" | "-execdir" | "-delete" | "-ok")
                     || a.starts_with("-fprint")
@@ -744,7 +757,7 @@ pub fn classify(p: &Prompt) -> (Class, String) {
     if let Some(path) = &p.edit_path {
         return if CREDENTIALS.is_match(path) {
             (Class::Credentials, format!("edit of {path}"))
-        } else if outside(path) {
+        } else if protected(path) {
             (
                 Class::Destructive,
                 format!("edit outside the project: {path}"),
