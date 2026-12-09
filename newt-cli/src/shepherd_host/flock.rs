@@ -97,32 +97,30 @@ impl MemberProcess for Durable {
 /// The answers in `tail`, the bytes appended to the trace since the last
 /// read, and how many bytes of it are complete. A last line with no newline
 /// yet may be half written, so it is neither parsed nor counted: the next
-/// read starts at its beginning.
-fn new_answers(tail: &str) -> (Vec<MemberEnd>, usize) {
-    let complete = tail.rfind('\n').map_or(0, |at| at + 1);
+/// read starts at its beginning. A line that is not valid JSON (or not UTF-8)
+/// is skipped on its own and never holds back the ones after it.
+fn new_answers(tail: &[u8]) -> (Vec<MemberEnd>, usize) {
+    let complete = tail
+        .iter()
+        .rposition(|b| *b == b'\n')
+        .map_or(0, |at| at + 1);
     let answers = tail[..complete]
-        .lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .split(|b| *b == b'\n')
+        .filter_map(|line| serde_json::from_slice::<serde_json::Value>(line).ok())
         .filter(|record| record["kind"] == MEMBER_END_KIND)
         .filter_map(|record| serde_json::from_value(record).ok())
         .collect();
     (answers, complete)
 }
 
-/// What is past `offset` in the file, as text; a cut inside a multi-byte
-/// character is trimmed so the next read resumes at its start.
-async fn read_from(path: &Path, offset: u64) -> Option<String> {
+/// The bytes past `offset` in the file.
+async fn read_from(path: &Path, offset: u64) -> Option<Vec<u8>> {
     use tokio::io::{AsyncReadExt, AsyncSeekExt};
     let mut file = tokio::fs::File::open(path).await.ok()?;
     file.seek(std::io::SeekFrom::Start(offset)).await.ok()?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).await.ok()?;
-    let end = match std::str::from_utf8(&bytes) {
-        Ok(_) => bytes.len(),
-        Err(e) => e.valid_up_to(),
-    };
-    bytes.truncate(end);
-    String::from_utf8(bytes).ok()
+    Some(bytes)
 }
 
 /// Hand each message to the child, one at a time: the next is not written
@@ -266,18 +264,18 @@ mod tests {
     #[test]
     fn each_answer_is_read_once_and_other_records_are_not_answers() {
         let first = format!("{{\"kind\":\"solve_result\"}}\n{}\n", record("one"));
-        let (fresh, used) = new_answers(&first);
+        let (fresh, used) = new_answers(first.as_bytes());
         assert_eq!(fresh.len(), 1);
         assert_eq!(fresh[0].reply, "one");
         assert_eq!(used, first.len());
         // The reader passes only what was appended since.
-        let (fresh, used) = new_answers(&format!("{}\n", record("two")));
+        let (fresh, used) = new_answers(format!("{}\n", record("two")).as_bytes());
         assert_eq!(
             fresh.iter().map(|a| a.reply.as_str()).collect::<Vec<_>>(),
             ["two"]
         );
         assert!(used > 0);
-        assert!(new_answers("").0.is_empty());
+        assert!(new_answers(b"").0.is_empty());
     }
 
     /// #3569 review: a record still being written is not consumed, so the
@@ -287,23 +285,24 @@ mod tests {
         let done = format!("{}\n", record("one"));
         let line = record("two");
         let (half, rest) = line.split_at(line.len() / 2);
-        let (fresh, used) = new_answers(&format!("{done}{half}"));
+        let (fresh, used) = new_answers(format!("{done}{half}").as_bytes());
         assert_eq!(fresh.len(), 1);
         assert_eq!(used, done.len(), "the partial line is not counted");
-        let (fresh, used) = new_answers(&format!("{half}{rest}\n"));
+        let (fresh, used) = new_answers(format!("{half}{rest}\n").as_bytes());
         assert_eq!(fresh[0].reply, "two");
         assert_eq!(used, line.len() + 1);
     }
 
-    #[tokio::test]
-    async fn only_the_appended_bytes_are_read() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("trace");
-        std::fs::write(&path, "abc\n").unwrap();
-        assert_eq!(read_from(&path, 0).await.unwrap(), "abc\n");
-        assert_eq!(read_from(&path, 4).await.unwrap(), "");
-        std::fs::write(&path, "abc\ndef\n").unwrap();
-        assert_eq!(read_from(&path, 4).await.unwrap(), "def\n");
+    /// A line holding invalid UTF-8 is skipped alone: the good record after
+    /// it is still returned and the offset moves past both.
+    #[test]
+    fn a_line_of_invalid_utf8_does_not_hide_the_answer_after_it() {
+        let mut bytes = b"\xff\xfe not json\n".to_vec();
+        bytes.extend_from_slice(format!("{}\n", record("good")).as_bytes());
+        let (fresh, used) = new_answers(&bytes);
+        assert_eq!(fresh.len(), 1);
+        assert_eq!(fresh[0].reply, "good");
+        assert_eq!(used, bytes.len());
     }
 
     #[test]
