@@ -90,7 +90,7 @@ Endgame surfaces: **VERB** (exception) · **Native** (a settings field, no slash
 | `/backends` (`/backend`) | Section `/settings backends` — **Q2 fold #1** (§3.5); LINK-mode fallback if the locals precondition slips | Journal on the resolved choice via `apply_and_record`; Missing −1 | PR9 |
 | `/dgx` | **Retired → `newt dgx` shell command** (Q2 reversed, #3571); nothing built under `/backends` | None_ | #3571 |
 | `/model` | Native (runtime-seeded Choice built at ask time) | Journal; Missing −1 | PR9 |
-| `/models` | Retired → `/status models` **and** visible in the Backends section (headless read vocabulary stays uniform) | None_ | PR3 |
+| `/models` | Retired → `/status models` **and** visible in the Backends section (headless read vocabulary stays uniform) | None_ | PR3; the typed verb answers with a pointer since #3571 (`/models capabilities` goes with it) |
 | `/probe` | SectionAction `/settings backends probe`; `probe reset` is a real state wipe | reads None_; **`probe reset` is a truthing raise in PR1** — an unrecorded mutator registered as Missing, destination = event journal | PR1, PR9 |
 | `/summarizer` | Native field(s) | Journal; Missing −1 | PR9 |
 
