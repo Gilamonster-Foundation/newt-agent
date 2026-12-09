@@ -4016,6 +4016,7 @@ async fn execute_authorized_tool(
         experience_store,
         step_ledger,
         devops_pane,
+        herdr_panes,
         operating_mode_control,
         plan_mode_control,
         plan_draft_sink,
@@ -4557,6 +4558,17 @@ async fn execute_authorized_tool(
                 None => "error: no operator-shared DevOps pane on this turn".into(),
             })
         }
+        "herdr_panes" => {
+            if args["action"] == "execute" {
+                if let Some(denied) = super::deny::deny_check("run_command", &serde_json::json!({"command": args["text"]})) {
+                    return host_return(denied.reason);
+                }
+            }
+            host_return(match herdr_panes {
+                Some(call) => call(args).unwrap_or_else(|e| format!("error: {e}")),
+                None => "error: herdr_panes is available only inside Herdr with shepherding on".into(),
+            })
+        }
         "select_operating_mode" => {
             let mode = args
                 .get("mode")
@@ -4731,7 +4743,7 @@ async fn execute_authorized_tool(
                     code_search.is_some(),
                     experience_store.is_some(),
                     step_ledger.is_some(),
-                    super::operating_mode::ModeTools {auto:operating_mode_control.is_some(), devops:devops_pane.is_some()},
+                    super::operating_mode::ModeTools {auto:operating_mode_control.is_some(), devops:devops_pane.is_some(), herdr:herdr_panes.is_some()},
                     plan_mode_control.is_some(),
                     plan_mode_control.is_some_and(super::PlanModeControl::is_plan_mode),
                     command_budget,

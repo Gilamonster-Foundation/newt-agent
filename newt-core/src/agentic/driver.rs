@@ -902,6 +902,7 @@ async fn run_one_turn(
         git_tool: None,
         crew_runner: runtime.crew_runner.as_deref(),
         devops_pane: None,
+        herdr_panes: None,
         operating_mode_control: None,
         plan_mode_control: None,
         plan_draft_sink: None,

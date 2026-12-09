@@ -72,6 +72,9 @@ const EXPOSURE_CLASSES: &[(&str, ExposureClass)] = &[
     ("tool_search", ExposureClass::Kernel),
     // The defining tool of an explicitly shared terminal session.
     ("devops_pane", ExposureClass::Kernel),
+    // Offered only inside Herdr under shepherding, and the operator's grants
+    // are its whole point; a budget clip must not hide it.
+    ("herdr_panes", ExposureClass::Kernel),
     // Any tool result can spill, before intent or recent use can promote its
     // reader. Keep recovery callable whenever its source and authority allow it.
     ("memory_fetch", ExposureClass::Kernel),

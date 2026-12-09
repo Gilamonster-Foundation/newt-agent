@@ -829,6 +829,8 @@ pub(super) enum Gate {
     ScheduledPlanMode,
     OperatingMode,
     DevOps,
+    /// Shepherding inside Herdr (#3570).
+    Herdr,
     /// At least one MCP server was discovered (#3036).
     Mcp,
 }
@@ -1055,6 +1057,11 @@ pub(super) const EXTENDED_TOOL_REGISTRY: &[ToolSpec] = &[
         gate: Gate::DevOps,
     },
     ToolSpec {
+        name: "herdr_panes",
+        definition: super::super::operating_mode::herdr_panes_definition,
+        gate: Gate::Herdr,
+    },
+    ToolSpec {
         name: "select_operating_mode",
         definition: super::super::operating_mode::select_operating_mode_tool_definition,
         gate: Gate::OperatingMode,
@@ -1140,6 +1147,7 @@ fn gate_satisfied(
         Gate::ScheduledPlanMode => with_scheduled && with_plan_mode_control,
         Gate::OperatingMode => mode_tools.auto,
         Gate::DevOps => mode_tools.devops,
+        Gate::Herdr => mode_tools.herdr,
         Gate::Mcp => with_mcp,
     }
 }
