@@ -466,7 +466,7 @@ pub fn split_command(cmd: &str) -> Result<Vec<Vec<String>>, &'static str> {
 
 re!(
     CREDENTIALS,
-    r"(?i)\.env\b|(?:^|[^a-z0-9])(?:secrets?|tokens?)(?:[^a-z0-9]|$)|passw(or)?d|credential|\.ssh/|id_(rsa|ed25519|ecdsa)|\.aws/|\.netrc|keychain|\bgpg\b|api[_-]?key|private[ _-]key|\.pem\b|\.key\b|\.p12|\.pfx|\.git-credentials|/proc/[^\s]*/environ|\.kube/|\.npmrc|/etc/shadow"
+    r"(?i)\.env\b|(?:^|[^a-z0-9])(?:secrets?|tokens?)(?:[^a-z0-9]|$)|passw(or)?d|credential|\.ssh/|id_(rsa|ed25519|ecdsa)|\.aws/|\.netrc|keychain|\bgpg\b|api[_-]?key|private[ _-]key|\.pem\b|\.key\b|\.p12|\.pfx|\.git-credentials|/proc/[^\s]*/environ|\.kube/|\.npmrc|/etc/shadow|\.git/config"
 );
 re!(
     PRIVILEGE,
@@ -494,19 +494,6 @@ fn short(a: &str, letters: &str) -> bool {
     a.starts_with('-') && !a.starts_with("--") && a[1..].chars().any(|c| letters.contains(c))
 }
 
-/// The flags in a curl short cluster. The first value-taking letter ends it:
-/// in `-oFILE` the `F` is a file name, not a flag.
-fn curl_flags(a: &str) -> Vec<char> {
-    let mut out = Vec::new();
-    for c in a.trim_start_matches('-').chars() {
-        out.push(c);
-        if "AbcCdDeEFHKmoPQrTtuUwxXyYz".contains(c) {
-            break;
-        }
-    }
-    out
-}
-
 /// A path that leaves the project: absolute, `~` or containing `..`.
 fn outside(path: &str) -> bool {
     path.starts_with(['/', '~']) || path.split('/').any(|s| s == "..")
@@ -518,7 +505,9 @@ fn protected(path: &str) -> bool {
     outside(path)
         || path.contains(['{', '\\'])
         || path.as_bytes().get(1) == Some(&b':')
-        || path.split('/').any(|s| s.starts_with('.') && s != ".")
+        || path
+            .split('/')
+            .any(|s| s.starts_with('.') && !matches!(s, "." | "..."))
 }
 
 /// The one path rule every command goes through. Every argument is read as a
@@ -542,7 +531,10 @@ fn args_ok(w: &[String], strict: bool) -> bool {
         } else {
             cands.push(a);
         }
-        !cands.into_iter().any(bad)
+        // `-d @file` reads the file: judge the name behind the `@` too.
+        !cands
+            .into_iter()
+            .any(|c| bad(c) || bad(c.trim_start_matches('@')))
     })
 }
 
@@ -637,91 +629,165 @@ fn destructive(w: &[String]) -> bool {
         || (head == "git" && sub == "branch" && flag(w, |a| matches!(a, "-D" | "-d" | "--delete")))
 }
 
+/// One `curl`: whether it sends data, and its URLs. `None` for any flag outside
+/// the allow-list (read-only flags, plus the upload flags below), so `-K`,
+/// `-o`/`-O` and anything unknown are never approved.
+fn curl_parse(w: &[String]) -> Option<(bool, Vec<&str>)> {
+    const UPLOAD: &str = "dFTX";
+    const VALUE_LONG: &[&str] = &["request", "header", "json", "form", "upload-file"];
+    let (mut sends, mut urls) = (false, vec![]);
+    let mut args = w[1..].iter();
+    while let Some(a) = args.next() {
+        if let Some(long) = a.strip_prefix("--") {
+            let (name, attached) = long
+                .split_once('=')
+                .map_or((long, false), |(n, _)| (n, true));
+            if matches!(
+                name,
+                "silent" | "show-error" | "location" | "fail" | "head" | "include" | "verbose"
+            ) {
+                continue;
+            }
+            if !(name.starts_with("data") || VALUE_LONG.contains(&name)) {
+                return None;
+            }
+            sends |= name != "header";
+            if !attached {
+                args.next()?;
+            }
+        } else if a.starts_with('-') && a.len() > 1 {
+            for (i, c) in a[1..].char_indices() {
+                if "sSLfIiv46".contains(c) {
+                    continue;
+                }
+                if !(UPLOAD.contains(c) || c == 'H') {
+                    return None;
+                }
+                sends |= c != 'H';
+                if a[i + 2..].is_empty() {
+                    args.next()?;
+                }
+                break;
+            }
+        } else {
+            urls.push(a.as_str());
+        }
+    }
+    (!urls.is_empty() && urls.iter().all(|u| public_url(u))).then_some((sends, urls))
+}
+
+/// Remote writes are a closed list of forms: a plain `git push`, hosted-forge
+/// verbs, a publish, and a curl that sends data to a public URL. Every other
+/// remote tool (ssh, rsync, docker, kubectl, terraform, ...) is unrecognised.
 fn remote_write(w: &[String]) -> bool {
     let (head, sub) = (w[0].as_str(), sub(w));
-    let action = w.get(2).map_or("", String::as_str);
-    let tool = matches!(
-        head,
-        "ssh"
-            | "scp"
-            | "rsync"
-            | "ftp"
-            | "nc"
-            | "ncat"
-            | "helm"
-            | "terraform"
-            | "ansible-playbook"
-            | "twine"
-            | "jira"
-    ) || (head == "docker" && !matches!(sub, "ps" | "images" | "logs" | "inspect"))
-        || (head == "kubectl" && !matches!(sub, "get" | "describe" | "logs"));
+    let verb = w.get(2).map_or("", String::as_str);
     let gh = head == "gh"
-        && (sub == "api"
-            || matches!(
-                sub,
-                "pr" | "issue" | "release" | "repo" | "workflow" | "run"
-            ) && !matches!(action, "view" | "list" | "status" | "checks" | "diff"));
-    let post = matches!(head, "curl" | "wget")
-        && flag(w, |a| {
-            matches!(
-                a,
-                "-X" | "-d"
-                    | "-F"
-                    | "-T"
-                    | "--json"
-                    | "--upload-file"
-                    | "--post-data"
-                    | "--post-file"
-                    | "--form"
-            ) || a.starts_with("--data")
-                || (!a.starts_with("--") && curl_flags(a).iter().any(|c| "dFTXK".contains(*c)))
-        });
-    tool || gh
-        || post
+        && (matches!(
+            (sub, verb),
+            (
+                "pr" | "issue",
+                "create" | "comment" | "edit" | "close" | "reopen" | "ready" | "review"
+            ) | ("pr", "merge")
+                | ("release", "create")
+                | ("workflow", "run")
+                | ("run", "rerun" | "cancel")
+        ) && !flag(w, |a| a == "--admin"));
+    (head == "curl" && curl_parse(w).is_some_and(|(sends, _)| sends))
+        || gh
+        || head == "jira"
         || (head == "git" && matches!(sub, "push" | "remote"))
         || (matches!(head, "npm" | "cargo" | "pnpm" | "yarn") && sub == "publish")
+        || (head == "twine" && sub == "upload")
 }
 
 fn web_read(w: &[String]) -> bool {
-    let head = w[0].as_str();
-    // Only read-only flags; a value-taking or unknown flag is not a read.
-    let read_only = w[1..].iter().all(|a| match a.strip_prefix("--") {
-        Some(long) => matches!(
-            long,
-            "silent" | "show-error" | "location" | "fail" | "head" | "include" | "verbose"
-        ),
-        None => !a.starts_with('-') || curl_flags(a).iter().all(|c| "sSLfIiv46".contains(*c)),
-    });
-    let mut urls = w[1..].iter().filter(|a| !a.starts_with('-')).peekable();
-    (head == "curl" && read_only && urls.peek().is_some() && urls.all(|u| public_url(u)))
-        || (head == "gh" && matches!(sub(w), "pr" | "issue" | "run" | "repo"))
+    let (head, sub, verb) = (w[0].as_str(), sub(w), w.get(2).map_or("", String::as_str));
+    (head == "curl" && curl_parse(w).is_some_and(|(sends, _)| !sends))
+        || (head == "gh"
+            && (matches!(
+                (sub, verb),
+                (
+                    "pr" | "issue",
+                    "view" | "list" | "status" | "checks" | "diff"
+                ) | ("run" | "repo" | "release", "view" | "list")
+            ) || (sub == "api" && !flag(w, gh_api_writes))))
 }
+
+fn gh_api_writes(a: &str) -> bool {
+    let name = a.split('=').next().unwrap_or_default();
+    matches!(name, "--method" | "--field" | "--raw-field" | "--input")
+        || (!a.starts_with("--") && short(a, "XfF"))
+}
+
+/// Long options a read command may carry; anything else (`--output`, `--pre`,
+/// `--compress-program`, `--set`, `--no-index`, ...) is not judged a read.
+const READ_LONG: &[&str] = &[
+    "help",
+    "version",
+    "color",
+    "line-number",
+    "count",
+    "include",
+    "exclude",
+    "exclude-dir",
+    "type",
+    "glob",
+    "hidden",
+    "stat",
+    "oneline",
+    "name-only",
+    "name-status",
+    "porcelain",
+    "short",
+    "all",
+    "graph",
+    "format",
+    "pretty",
+    "since",
+    "until",
+    "author",
+    "max-count",
+    "follow",
+    "recursive",
+    "ignore-case",
+    "context",
+    "lines",
+    "bytes",
+    "max-depth",
+    "cached",
+    "staged",
+    "files-with-matches",
+    "fixed-strings",
+    "word-regexp",
+    "invert-match",
+    "only-matching",
+    "human-readable",
+    "summarize",
+    "total",
+];
 
 fn local_read(w: &[String]) -> bool {
     let (head, sub) = (w[0].as_str(), sub(w));
-    let writes = |w: &[String]| {
-        let positional = w[1..].iter().filter(|a| !a.starts_with('-')).count();
-        (head == "uniq" && positional > 1)
-            || (matches!(head, "sort" | "tree") && flag(w, |a| short(a, "o")))
-            || (head == "date" && flag(w, |a| short(a, "s") || a == "--set"))
-            || flag(w, |a| a.starts_with("--hostname-bin"))
-            || flag(w, |a| {
-                a.starts_with("--output")
-                    || a == "-o"
-                    || a.starts_with("--ext-diff")
-                    || a == "--pre"
-                    || a.starts_with("--pre=")
-            })
-    };
-    (READ_CMD.is_match(head) && !writes(w))
+    let positional = w[1..].iter().filter(|a| !a.starts_with('-')).count();
+    let harmless = w[1..].iter().all(|a| {
+        a.strip_prefix("--").is_none_or(|l| {
+            l.is_empty() || READ_LONG.contains(&l.split('=').next().unwrap_or_default())
+        })
+    }) && !(head == "uniq" && positional > 1)
+        && !(matches!(head, "sort" | "tree") && flag(w, |a| short(a, "o")))
+        && !(head == "date" && flag(&w[1..], |a| !a.starts_with('+')))
+        && !(head == "hostname" && w.len() > 1)
+        && !(head == "file" && flag(w, |a| short(a, "Cm")));
+    (READ_CMD.is_match(head) && harmless)
         || (head == "git"
             && matches!(
                 sub,
                 "status" | "diff" | "log" | "show" | "blame" | "rev-parse" | "ls-files"
             )
-            && !writes(w))
+            && harmless)
         || (head == "git" && sub == "branch" && w[2..].iter().all(|a| a.starts_with('-')))
-        || (head == "rg" && !writes(w))
+        || (head == "rg" && harmless)
         || (head == "find"
             && !flag(w, |a| {
                 matches!(a, "-exec" | "-execdir" | "-delete" | "-ok")
