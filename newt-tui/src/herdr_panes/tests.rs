@@ -351,3 +351,27 @@ fn an_operator_denial_is_said_plainly_in_the_phrase_the_guards_know() {
     assert!(denied.contains("Do not run it anywhere else"), "{denied}");
     assert!(f.sent.lock().unwrap().is_empty());
 }
+
+/// #3570 live run: the model typed the text with write and then executed the
+/// same text, which would have sent it twice. The write result says what to do.
+#[test]
+fn a_write_result_says_to_use_execute_alone_to_run_a_command() {
+    let mut f = fake();
+    say(
+        &mut f.panes,
+        json!({"action":"grant","pane":"build","right":"write"}),
+        &yes,
+    )
+    .unwrap();
+    let said = say(
+        &mut f.panes,
+        json!({"action":"write","pane":"build","text":"ls"}),
+        &|_| panic!(),
+    )
+    .unwrap();
+    assert!(said.contains("without pressing Enter"), "{said}");
+    assert!(
+        said.contains("use execute alone") && said.contains("types the text itself"),
+        "{said}"
+    );
+}

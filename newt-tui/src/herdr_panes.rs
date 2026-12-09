@@ -276,7 +276,9 @@ impl Panes {
                 let text = literal(args)?;
                 self.read(&entry.pane)?;
                 self.send(&entry.pane, text, false)?;
-                Ok(format!("Typed into {label} without pressing Enter."))
+                Ok(format!(
+                    "Typed into {label} without pressing Enter. To run a command use execute alone: it types the text itself."
+                ))
             }
             "execute" => {
                 // A write grant makes the pane typable; it never makes it runnable.
