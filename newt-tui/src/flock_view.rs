@@ -85,6 +85,12 @@ impl Switch {
         let Some(seat) = &self.0 else {
             return Routed::Main;
         };
+        // A line the session reads as a command stays the session's: it is
+        // how the operator stops this member or leaves it, and it is never
+        // text for the member (the same test `hand_over` applies).
+        if crate::chat::operator_task(line).starts_with('/') {
+            return Routed::Main;
+        }
         match flock.map(|flock| flock.send(seat.id, line)) {
             Some(Ok(())) => Routed::Sent,
             Some(Err(_)) | None => {
@@ -158,6 +164,26 @@ mod tests {
         assert!(switch.switch_out().unwrap().contains("a keeps running"));
         assert_eq!(switch.route(Some(&flock), "hi"), Routed::Main);
         assert!(fake.held.lock().unwrap()[0].1.try_recv().is_err());
+    }
+
+    /// #3569 review: while switched in, a slash line is `main`'s (so
+    /// `/flock stop` still works) and a plain line is the member's.
+    #[test]
+    fn while_switched_in_a_slash_line_is_mains_and_a_plain_line_is_the_members() {
+        let (roster, flock, fake) = setup();
+        flock.start(Some("a")).unwrap();
+        let id = flock.id_of("a").unwrap();
+        let mut switch = Switch::default();
+        switch.switch_in(&roster, id);
+        assert_eq!(switch.route(Some(&flock), "/flock stop a"), Routed::Main);
+        assert_eq!(switch.route(Some(&flock), "  /help"), Routed::Main);
+        assert!(fake.held.lock().unwrap()[0].1.try_recv().is_err());
+        assert_eq!(switch.route(Some(&flock), "plain words"), Routed::Sent);
+        assert_eq!(
+            fake.held.lock().unwrap()[0].1.try_recv().unwrap(),
+            "plain words"
+        );
+        assert_eq!(switch.name(), Some("a"), "still switched in");
     }
 
     #[test]
