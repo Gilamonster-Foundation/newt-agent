@@ -475,14 +475,11 @@ fn a_pulse_fades_and_a_note_gives_way_to_the_pane_state() {
 fn every_decision_is_written_to_the_ledger_sink_with_secrets_redacted() {
     let lines = Arc::new(Mutex::new(Vec::<String>::new()));
     let out = lines.clone();
-    let st = state(&[Class::WebRead], false);
+    let st = state(&[Class::LocalRead], false);
     lock(&st).sink = Some(Box::new(move |l| out.lock().unwrap().push(l.to_owned())));
     let panes = [("w:a", "t1", true), ("w:b", "t1", true)];
     let screens = [
-        (
-            "w:a",
-            menu("curl -H 'Authorization: Bearer abcdefghij0123456789' https://example.com"),
-        ),
+        ("w:a", menu("echo Bearer abcdefghij0123456789")),
         ("w:b", menu("git push origin main")),
     ];
     run(&Fake::new(&panes, &screens), &st, &mut HashMap::new());
@@ -491,7 +488,7 @@ fn every_decision_is_written_to_the_ledger_sink_with_secrets_redacted() {
     let first: Value = serde_json::from_str(&written[0]).unwrap();
     assert_eq!(
         (first["approved"].clone(), first["class"].clone()),
-        (json!(true), json!("web-read"))
+        (json!(true), json!("local-read"))
     );
     assert!(first["unix"].as_u64().unwrap() > 1_700_000_000);
     assert!(
@@ -572,4 +569,98 @@ fn a_held_prompt_that_changed_is_never_answered() {
         answer_held(&t, &st, Some(9)).is_err(),
         "no such held prompt"
     );
+}
+
+/// Wraps the fake so the world changes on the read just before the answer.
+struct Late {
+    inner: Fake,
+    reads: std::cell::Cell<u32>,
+    st: Arc<Mutex<State>>,
+    change_screen: Option<String>,
+    tighten: bool,
+}
+
+impl Terminals for Late {
+    fn panes(&self) -> Result<Vec<PaneInfo>> {
+        self.inner.panes()
+    }
+    fn read(&self, pane: &str) -> Result<String> {
+        self.reads.set(self.reads.get() + 1);
+        if self.reads.get() == 3 {
+            if self.tighten {
+                lock(&self.st).spec.grant = Grant::new([], false);
+            }
+            if let Some(s) = &self.change_screen {
+                self.inner
+                    .screens
+                    .borrow_mut()
+                    .insert(pane.into(), s.clone());
+            }
+        }
+        self.inner.read(pane)
+    }
+    fn terminal(&self, pane: &str) -> Result<String> {
+        self.inner.terminal(pane)
+    }
+    fn send(&self, pane: &str, keys: &[&str]) -> Result<()> {
+        self.inner.send(pane, keys)
+    }
+}
+
+fn late(change_screen: Option<String>, tighten: bool) -> (Late, Arc<Mutex<State>>) {
+    let st = Arc::new(state(&[Class::LocalRead], false));
+    let t = Late {
+        inner: Fake::new(&[("w:a", "t1", true)], &[("w:a", menu("ls"))]),
+        reads: std::cell::Cell::new(0),
+        st: Arc::clone(&st),
+        change_screen,
+        tighten,
+    };
+    (t, st)
+}
+
+fn run_late(t: &Late, st: &Mutex<State>) -> Vec<String> {
+    let lines = RefCell::new(Vec::new());
+    tick(
+        t,
+        ("w:me", "t1"),
+        st,
+        &mut HashMap::new(),
+        Duration::ZERO,
+        &|l| {
+            lines.borrow_mut().push(l.to_owned());
+        },
+    )
+    .unwrap();
+    lines.into_inner()
+}
+
+#[test]
+fn a_screen_that_changed_after_the_decision_is_not_answered() {
+    let (t, st) = late(Some(menu("git push --force")), false);
+    let lines = run_late(&t, &st);
+    assert!(t.inner.sent.borrow().is_empty(), "{lines:?}");
+    assert!(lines[0].contains("screen changed"), "{lines:?}");
+}
+
+#[test]
+fn a_grant_tightened_mid_pass_is_honoured_before_the_answer() {
+    let (t, st) = late(None, true);
+    let lines = run_late(&t, &st);
+    assert!(t.inner.sent.borrow().is_empty(), "{lines:?}");
+    assert!(lines[0].contains("grant changed"), "{lines:?}");
+}
+
+#[test]
+fn agent_name_falls_back_to_agent_session() {
+    let blocked = |v: Value| pane_info(&v);
+    let newt = blocked(json!({"pane_id":"a","agent":"newt","agent_status":"blocked"}));
+    let claude =
+        blocked(json!({"pane_id":"b","agent_session":{"agent":"claude"},"agent_status":"blocked"}));
+    let shell = blocked(json!({"pane_id":"c","agent_status":"blocked"}));
+    let idle =
+        blocked(json!({"pane_id":"d","agent_session":{"agent":"codex"},"agent_status":"idle"}));
+    assert!(newt.blocked && claude.blocked && claude.agent);
+    assert!(!shell.blocked && !shell.agent);
+    assert!(idle.agent && !idle.blocked);
 }
