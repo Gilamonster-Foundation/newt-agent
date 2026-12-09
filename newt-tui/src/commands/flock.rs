@@ -8,9 +8,8 @@ use newt_core::agentic::flock::Flock;
 
 /// What the confined lane grants a member (`confined_bench_caveats`): writes
 /// only inside the workspace and its scratch; reads, commands and network are
-/// not fenced by it.
-const FENCE: &str =
-    "confined: it may write only inside the workspace it was started in and its scratch";
+/// not fenced by it. The answer says both halves.
+const FENCE: &str = "confined: writes only inside its workspace and scratch; reads, commands and network are not fenced";
 
 /// What every `/flock` answer says about getting in and out.
 const SWITCH_HINT: &str = "select it in the list (ctrl+space a, then enter) to talk to it; \
@@ -141,7 +140,8 @@ mod tests {
         let flock = flock();
         let said = &run("/flock new scout", Some(&flock)).lines[0];
         assert!(
-            said.contains("may write only inside the workspace"),
+            said.contains("writes only inside its workspace and scratch")
+                && said.contains("reads, commands and network are not fenced"),
             "{said}"
         );
     }
