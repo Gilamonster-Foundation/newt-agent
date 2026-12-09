@@ -240,6 +240,7 @@ pub type DevOpsPane<'a> = dyn Fn(&serde_json::Value) -> Result<String, String> +
 // shell reaches (`cat`/`ls`/`find` + read-only `git`) to a silent rewrite onto
 // the governed built-ins, gate the rest. The route/gate split is pure DATA.
 mod routing;
+mod runbook;
 // #725: the `tool_search` discovery tool — find a real tool by intent instead
 // of fabricating a foreign name (the structural complement to the #716 alias
 // seam + #717 phantom telemetry).

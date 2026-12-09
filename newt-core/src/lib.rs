@@ -144,6 +144,7 @@ pub mod psyche;
 pub mod psyche_import;
 pub mod reasoning;
 mod redact;
+pub mod runbook_setup;
 pub use redact::redact_secrets;
 pub mod responses_wire;
 pub mod retry;
@@ -304,7 +305,7 @@ pub use config::{
     ProbeObservation, ProbeWriteback, ProbedServing, ProfilePick, PromptConfig, ProviderConfig,
     RequestMeter, RequestMode, ResolvedBackend, ResolvedConfig, RunCommandBudget, ScratchConfig,
     SemanticConfig, Serving, ShellConfig, ShellEngine, SkillsConfig, SummarizerConfig,
-    SystemPromptOverride, ThinkingMode, ToolExposureConfig, ToolPermissions, TuiConfig,
+    SystemPromptOverride, ThinkingMode, ToolExposureConfig, ToolLevel, ToolPermissions, TuiConfig,
     PI_PRESET_TOOLS, SYSTEM_PROMPT_FILE_ENV,
 };
 pub use conversation::{

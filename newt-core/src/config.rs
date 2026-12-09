@@ -54,6 +54,7 @@ pub use profile::{
     KNOWN_TECHNIQUES,
 };
 pub use prompt::{ComponentDeltas, PromptConfig, SystemPromptOverride, SYSTEM_PROMPT_FILE_ENV};
+pub use runbook::{name_words, sends_outward, RunbookConfig, ToolLevel};
 pub use semantic::{OnEmbedFailure, SemanticConfig};
 pub use skills::SkillsConfig;
 pub(crate) use smart_harness::validate_stable_anchor;
@@ -85,6 +86,7 @@ pub use shepherd::{
     seat_model, shepherd_setting, AtApproval, SeatModel, ShepherdSeat, ShepherdSetting,
     SHEPHERDING_HINT, SHEPHERD_ENV,
 };
+mod runbook;
 mod skills;
 mod smart_harness;
 mod summarizer;
@@ -260,6 +262,12 @@ pub struct Config {
     /// authorized catalog). See [`ToolExposureConfig`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_exposure: Option<ToolExposureConfig>,
+
+    /// `[runbook]` — the tools the DevOps runbook engine may offer the model
+    /// (#3547). `None` → no tools beyond pane reads. Control-plane: stripped
+    /// from an untrusted project overlay. See [`RunbookConfig`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runbook: Option<RunbookConfig>,
 
     /// `[prompt]` — `file` replaces the assembled system prompt entirely
     /// (#2938). `None` → newt assembles its own.
@@ -1523,6 +1531,7 @@ impl Default for Config {
             tools: None,
             initiative: None,
             tool_exposure: None,
+            runbook: None,
             prompt: None,
             pricing: None,
             memory: None,
@@ -1967,6 +1976,11 @@ impl Config {
             .unwrap_or_else(default_max_output_tokens)
     }
 
+    /// The resolved `[runbook]` policy: no tools when the section is absent.
+    pub fn runbook(&self) -> RunbookConfig {
+        self.runbook.clone().unwrap_or_default()
+    }
+
     /// The resolved `[tool_exposure]` policy, or the identity (`Full`) default
     /// when the section is absent. See [`ToolExposureConfig`].
     pub fn tool_exposure(&self) -> ToolExposureConfig {
@@ -2369,6 +2383,37 @@ impl Config {
                 toml_edit::value(array)
             }),
         )
+    }
+
+    /// Replace `[runbook.tools]` (#3547) with `levels`, preserving the rest of
+    /// the document. PURE: the caller owns the filesystem write.
+    pub fn with_runbook_tools(
+        text: &str,
+        levels: &std::collections::BTreeMap<String, ToolLevel>,
+    ) -> Result<String> {
+        let mut doc = text
+            .parse::<toml_edit::DocumentMut>()
+            .map_err(|e| NewtError::Config(format!("config is not valid TOML: {e}")))?;
+        let runbook = doc
+            .as_table_mut()
+            .entry("runbook")
+            .or_insert_with(|| {
+                let mut table = toml_edit::Table::new();
+                table.set_implicit(true);
+                toml_edit::Item::Table(table)
+            })
+            .as_table_mut()
+            .ok_or_else(|| NewtError::Config("`runbook` is not a table".to_string()))?;
+        let mut tools = toml_edit::Table::new();
+        for (name, level) in levels {
+            let word = match level {
+                ToolLevel::Read => "read",
+                ToolLevel::Ask => "ask",
+            };
+            tools.insert(name, toml_edit::value(word));
+        }
+        runbook.insert("tools", toml_edit::Item::Table(tools));
+        Ok(doc.to_string())
     }
 
     /// Set `[tool_exposure] read_only` (#2932), preserving the rest of the
