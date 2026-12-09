@@ -22,10 +22,10 @@ pub(crate) const HELP: &str = "\
 /mode default                                 Return to normal chat from any mode";
 
 #[derive(Clone, Deserialize)]
-struct Pane {
-    pane_id: String,
-    terminal_id: String,
-    tab_id: String,
+pub(crate) struct Pane {
+    pub(crate) pane_id: String,
+    pub(crate) terminal_id: String,
+    pub(crate) tab_id: String,
 }
 
 impl Pane {
@@ -38,14 +38,14 @@ impl Pane {
 }
 
 #[derive(Clone)]
-struct Herdr {
-    socket: PathBuf,
-    parent: String,
+pub(crate) struct Herdr {
+    pub(crate) socket: PathBuf,
+    pub(crate) parent: String,
 }
 
 impl Herdr {
     #[cfg(unix)]
-    fn rpc(&self, method: &str, params: Value) -> Result<Value> {
+    pub(crate) fn rpc(&self, method: &str, params: Value) -> Result<Value> {
         use std::io::{BufRead, BufReader, Read, Write};
         use std::os::unix::net::UnixStream;
         use std::time::Duration;
@@ -74,14 +74,14 @@ impl Herdr {
     }
 
     #[cfg(not(unix))]
-    fn rpc(&self, _method: &str, _params: Value) -> Result<Value> {
+    pub(crate) fn rpc(&self, _method: &str, _params: Value) -> Result<Value> {
         bail!(
             "{PREREQUISITE} Use Herdr in WSL on Windows (socket {}).",
             self.socket.display()
         )
     }
 
-    fn pane(&self, id: &str) -> Result<Pane> {
+    pub(crate) fn pane(&self, id: &str) -> Result<Pane> {
         let reply = self.rpc("pane.get", json!({"pane_id":id}))?;
         Ok(serde_json::from_value(reply["pane"].clone())?)
     }
@@ -131,7 +131,7 @@ impl Herdr {
         Ok(())
     }
 
-    fn read(&self, pane: &Pane) -> Result<(u64, String)> {
+    pub(crate) fn read(&self, pane: &Pane) -> Result<(u64, String)> {
         self.check(pane)?;
         let reply = self.rpc(
             "pane.read",
@@ -411,7 +411,7 @@ impl DevOps {
     }
 }
 
-fn literal(args: &Value) -> Result<&str> {
+pub(crate) fn literal(args: &Value) -> Result<&str> {
     let text = args["text"].as_str().context("text is required")?;
     ensure!(
         !text.is_empty() && text.len() <= 4096 && !text.chars().any(char::is_control),

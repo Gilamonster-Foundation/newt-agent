@@ -15,6 +15,7 @@ mod color;
 mod context_window;
 mod crew_form;
 mod devops;
+mod herdr_panes;
 mod flock_intake;
 #[cfg(feature = "flock")]
 mod flock_ui;
