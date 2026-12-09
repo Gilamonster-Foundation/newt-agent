@@ -40,8 +40,8 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader};
 use crate::crew::{crew_normalize_commands, worktree_id, WorktreeWorkspace};
 mod checkout;
 mod flock;
-pub use flock::FlockHost;
 use checkout::plan_checkout;
+pub use flock::FlockHost;
 mod publication;
 
 /// How long one member, or one acceptance command, may run before the host
@@ -630,7 +630,9 @@ fn landing_message(
 
 #[async_trait]
 impl MemberHost for WorktreeHost {
-    fn flock_launcher(&self) -> Option<std::sync::Arc<dyn newt_core::agentic::flock::FlockLauncher>> {
+    fn flock_launcher(
+        &self,
+    ) -> Option<std::sync::Arc<dyn newt_core::agentic::flock::FlockLauncher>> {
         let host = FlockHost::new(self.dir.clone(), self.runtime.clone()?).ok()?;
         Some(std::sync::Arc::new(host))
     }

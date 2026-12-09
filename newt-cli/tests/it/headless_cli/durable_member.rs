@@ -18,7 +18,8 @@ impl Respond for CountUserTurns {
             .filter(|m| m["role"] == "user")
             .count();
         let text = format!("seen {users}");
-        let frame = serde_json::json!({"choices": [{"delta": {"content": text}, "finish_reason": "stop"}]});
+        let frame =
+            serde_json::json!({"choices": [{"delta": {"content": text}, "finish_reason": "stop"}]});
         let usage = serde_json::json!({"choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": 7}});
         let sse = format!("data: {frame}\n\ndata: {usage}\n\ndata: [DONE]\n\n");
         ResponseTemplate::new(200).set_body_raw(sse.into_bytes(), "text/event-stream")
@@ -71,7 +72,13 @@ async fn a_durable_member_answers_each_message_in_one_context_until_stdin_ends()
     command
         .arg("--config")
         .arg(&config)
-        .args(["headless", "--confined", "--member", "--member-durable", "--cwd"])
+        .args([
+            "headless",
+            "--confined",
+            "--member",
+            "--member-durable",
+            "--cwd",
+        ])
         .arg(&workspace)
         .arg("--instruction-file")
         .arg(&message)
@@ -183,7 +190,13 @@ async fn write_through_a_durable_member(inside: bool) -> bool {
     let mut child = command
         .arg("--config")
         .arg(&config)
-        .args(["headless", "--confined", "--member", "--member-durable", "--cwd"])
+        .args([
+            "headless",
+            "--confined",
+            "--member",
+            "--member-durable",
+            "--cwd",
+        ])
         .arg(&workspace)
         .arg("--instruction-file")
         .arg(&message)
@@ -212,7 +225,10 @@ async fn write_through_a_durable_member(inside: bool) -> bool {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_durable_member_writes_inside_its_grant() {
-    assert!(write_through_a_durable_member(true).await, "the control write must land");
+    assert!(
+        write_through_a_durable_member(true).await,
+        "the control write must land"
+    );
 }
 
 #[cfg(unix)]

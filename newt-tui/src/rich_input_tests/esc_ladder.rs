@@ -148,3 +148,48 @@ fn every_vi_pending_contributor_claims_esc() {
         );
     }
 }
+
+/// #3569: Enter on a durable sub-agent's row asks the driver to switch in and
+/// hands the keys back to the prompt, so what is typed next is the draft the
+/// driver routes; on a step member's row it only views, and the list keeps
+/// the keys.
+#[cfg(unix)]
+#[test]
+fn enter_on_a_durable_row_switches_in_and_returns_the_keys_to_the_prompt() {
+    use crate::agent_list::ListAction;
+    let roster = newt_core::agentic::roster::Roster::monotonic();
+    let _step = roster.start("coder", None, "step");
+    let _durable = roster.start("flock:scout", None, "waiting for a message");
+    let rows = roster.rows();
+    let mut mounted = MountedEditor::new(Edit::Vi, Some(1), Vec::new(), "");
+    mounted.set_agents(crate::agent_list::AgentList {
+        members: rows.clone(),
+        now: roster.now(),
+        headline: None,
+    });
+    assert!(mounted.toggle_agent_focus());
+    let mut sink = RecordingSink::default();
+    let mut press = |mounted: &mut MountedEditor, code| {
+        mounted
+            .on_event(Event::Key(special(code)), &mut sink)
+            .unwrap()
+    };
+    press(&mut mounted, KeyCode::Down);
+    assert_eq!(
+        press(&mut mounted, KeyCode::Enter),
+        Some(EditorOutcome::Agent(ListAction::View(rows[0].id)))
+    );
+    assert!(
+        mounted.claim_set().is_live("agent-list"),
+        "a view keeps the list"
+    );
+    press(&mut mounted, KeyCode::Down);
+    assert_eq!(
+        press(&mut mounted, KeyCode::Enter),
+        Some(EditorOutcome::Agent(ListAction::SwitchIn(rows[1].id)))
+    );
+    assert!(
+        !mounted.claim_set().is_live("agent-list"),
+        "the prompt has the keys again"
+    );
+}

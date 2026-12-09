@@ -252,7 +252,10 @@ mod tests {
         assert_eq!(fresh[0].reply, "one");
         let trace = format!("{trace}{}\n", record("two"));
         let fresh = new_answers(&trace, &mut seen);
-        assert_eq!(fresh.iter().map(|a| a.reply.as_str()).collect::<Vec<_>>(), ["two"]);
+        assert_eq!(
+            fresh.iter().map(|a| a.reply.as_str()).collect::<Vec<_>>(),
+            ["two"]
+        );
         assert!(new_answers(&trace, &mut seen).is_empty());
     }
 
@@ -263,10 +266,15 @@ mod tests {
             trace: "t".into(),
         };
         let argv = argv(Path::new("/w"), &files);
-        let argv: Vec<_> = argv.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        let argv: Vec<_> = argv
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
         assert!(argv.contains(&"--confined".to_string()));
         assert!(argv.contains(&"--member-durable".to_string()));
-        assert!(!argv.iter().any(|a| a.contains("unsafe") || a.contains("yolo")));
+        assert!(!argv
+            .iter()
+            .any(|a| a.contains("unsafe") || a.contains("yolo")));
         // A `Files` that was never created must not delete anything on drop.
         std::mem::forget(files);
     }

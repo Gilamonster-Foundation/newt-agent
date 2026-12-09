@@ -604,7 +604,7 @@ fn the_discussion_field_parses_shepherding_as_the_dispatcher_does() {
         refused,
         crate::commands::settings::shepherding_command("/flock shepherd maybe")
     );
-    assert!(refused.starts_with("usage: /shepherding"), "{refused}");
+    assert!(refused.starts_with("usage: /flock shepherd"), "{refused}");
     assert!(std::env::var(SHEPHERD_ENV).is_err(), "nothing written");
 }
 

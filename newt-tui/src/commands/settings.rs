@@ -460,8 +460,7 @@ pub(crate) fn parse_shepherding(
 /// state and what shepherding is; `on`/`off`, set and the receipt; else the
 /// usage.
 pub(crate) fn shepherding_command(line: &str) -> String {
-    match parse_shepherding(line).unwrap_or_else(|| Err("usage: /flock shepherd [on|off]".into()))
-    {
+    match parse_shepherding(line).unwrap_or_else(|| Err("usage: /flock shepherd [on|off]".into())) {
         Ok(None) => format!(
             "shepherding is {} (/flock shepherd on|off).\n{}",
             settings_form::shepherding(),

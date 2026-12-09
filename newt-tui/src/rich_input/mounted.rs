@@ -124,6 +124,11 @@ impl MountedEditor {
                 self.agent_focus = None;
                 None
             }
+            // The prompt is the sub-agent's now; the keys go back to it.
+            action @ ListAction::SwitchIn(_) => {
+                self.agent_focus = None;
+                Some(EditorOutcome::Agent(action))
+            }
             action => Some(EditorOutcome::Agent(action)),
         }
     }

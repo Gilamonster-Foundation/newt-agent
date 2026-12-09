@@ -21,6 +21,8 @@ pub(crate) enum MetaAction {
     Agents,
     /// #3334: stop every sub-agent.
     StopAgents,
+    /// #3569: give the prompt back to `main` from a durable sub-agent.
+    Main,
 }
 
 impl MetaAction {
@@ -32,6 +34,7 @@ impl MetaAction {
             "help" => Some(Self::Help),
             "agents" => Some(Self::Agents),
             "stop-agents" => Some(Self::StopAgents),
+            "main" => Some(Self::Main),
             _ => None,
         }
     }
@@ -44,6 +47,7 @@ impl MetaAction {
             Self::Help => "help",
             Self::Agents => "agents",
             Self::StopAgents => "stop-agents",
+            Self::Main => "main",
         }
     }
 }

@@ -309,6 +309,24 @@ fn enter_views_a_member_and_leaves_from_main() {
     );
 }
 
+/// #3569: Enter on a durable sub-agent's row gives it the prompt; a step
+/// member's row still only views. Fails if the durable role is not read.
+#[test]
+fn enter_switches_into_a_durable_member_and_only_views_a_step_member() {
+    let list = list(&[("coder", "step", None), ("flock:scout", "waiting", None)]);
+    let mut focus = Focus::default();
+    focus.key(ListKey::Down, &list);
+    assert_eq!(
+        focus.key(ListKey::Enter, &list),
+        ListAction::View(list.members[0].id)
+    );
+    focus.key(ListKey::Down, &list);
+    assert_eq!(
+        focus.key(ListKey::Enter, &list),
+        ListAction::SwitchIn(list.members[1].id)
+    );
+}
+
 #[test]
 fn stop_names_the_selected_live_member_and_nothing_else() {
     let list = list(&[
@@ -409,7 +427,7 @@ proptest! {
             let action = focus.key(key, &list);
             prop_assert!(focus.selected(&list) <= list.members.len());
             match action {
-                ListAction::Stop(id) | ListAction::View(id) => {
+                ListAction::Stop(id) | ListAction::View(id) | ListAction::SwitchIn(id) => {
                     let selected = &list.members[at - 1];
                     prop_assert_eq!(selected.id, id);
                     if matches!(action, ListAction::Stop(_)) {

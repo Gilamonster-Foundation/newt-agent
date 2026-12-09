@@ -102,7 +102,9 @@ impl Flock {
             .iter()
             .filter_map(|seat| {
                 let row = rows.iter().find(|row| row.id == seat.id)?;
-                row.state.is_live().then(|| (seat.name.clone(), row.clone()))
+                row.state
+                    .is_live()
+                    .then(|| (seat.name.clone(), row.clone()))
             })
             .collect()
     }

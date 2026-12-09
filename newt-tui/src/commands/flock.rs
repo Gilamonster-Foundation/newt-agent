@@ -35,8 +35,10 @@ pub(crate) fn run(line: &str, flock: Option<&Flock>) -> Vec<String> {
             vec![format!("asked {name} to stop")]
         }
         (Some("stop"), [name]) => vec![format!("no running sub-agent is called `{name}`")],
-        _ => vec!["usage: /flock · /flock new [name] · /flock stop <name> · /flock shepherd [on|off]"
-            .into()],
+        _ => vec![
+            "usage: /flock · /flock new [name] · /flock stop <name> · /flock shepherd [on|off]"
+                .into(),
+        ],
     }
 }
 
@@ -91,8 +93,14 @@ mod tests {
         assert!(run("/flock new scout", Some(&flock))[0].starts_with("scout started, confined"));
         assert!(run("/flock new", Some(&flock))[0].starts_with("flock-1 started"));
         let listed = run("/flock", Some(&flock));
-        assert!(listed[0].contains("scout") && listed[1].contains("flock-1"), "{listed:?}");
-        assert_eq!(run("/flock stop scout", Some(&flock)), ["asked scout to stop"]);
+        assert!(
+            listed[0].contains("scout") && listed[1].contains("flock-1"),
+            "{listed:?}"
+        );
+        assert_eq!(
+            run("/flock stop scout", Some(&flock)),
+            ["asked scout to stop"]
+        );
         assert!(run("/flock stop nobody", Some(&flock))[0].contains("no running"));
     }
 
@@ -125,8 +133,14 @@ mod tests {
         let _guard = newt_core::test_guard::GlobalSettingsGuard::acquire();
         let said = run("/flock shepherd on", None);
         assert!(said[0].contains("shepherding"), "{said:?}");
-        assert_eq!(std::env::var(newt_core::config::SHEPHERD_ENV).as_deref(), Ok("on"));
+        assert_eq!(
+            std::env::var(newt_core::config::SHEPHERD_ENV).as_deref(),
+            Ok("on")
+        );
         run("/flock shepherd off", None);
-        assert_eq!(std::env::var(newt_core::config::SHEPHERD_ENV).as_deref(), Ok("off"));
+        assert_eq!(
+            std::env::var(newt_core::config::SHEPHERD_ENV).as_deref(),
+            Ok("off")
+        );
     }
 }

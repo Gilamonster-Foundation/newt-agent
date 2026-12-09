@@ -1193,6 +1193,8 @@ pub(crate) struct Presenter {
     /// dispatch that asked: the view reads keys itself, and reading them
     /// while the dispatcher still owns stdin deadlocks.
     pending_agent_view: Option<u64>,
+    /// #3569: whether the prompt is `main`'s or a durable sub-agent's.
+    switch: crate::flock_view::Switch,
     dirty: bool,
     last_draw: Instant,
     /// The meta prefix at the prompt (`ctrl+space` then a key), fed before the
@@ -1388,6 +1390,7 @@ impl Presenter {
             serving_command: false,
             chat_inactive: false,
             pending_agent_view: None,
+            switch: crate::flock_view::Switch::default(),
             dirty: true,
             meta: crate::prefix::Sequencer::new(crate::prefix::current()),
             last_draw: Instant::now(),
@@ -2022,6 +2025,11 @@ impl Presenter {
                 }
                 "there are no sub-agents in this session".to_string()
             }
+            // #3569: the one key back to `main` from a durable sub-agent.
+            Step::Act(MetaAction::Main) => self
+                .switch
+                .switch_out()
+                .unwrap_or_else(|| "the prompt is already main's".to_string()),
             Step::Act(MetaAction::StopAgents) => {
                 match self.surface.roster().map(|roster| roster.stop_all()) {
                     Some(n) if n > 0 => format!("asked {n} sub-agent(s) to stop"),
@@ -2255,9 +2263,23 @@ impl Presenter {
             }
             // Only noted here. `poll_keys` opens it after it lets go of stdin.
             ListAction::View(id) => self.pending_agent_view = Some(id),
+            // #3569: a durable sub-agent takes the prompt; `main` runs on.
+            ListAction::SwitchIn(id) => {
+                let rows = self.switch.switch_in(&roster, id);
+                self.show_rows(rows)?;
+            }
             ListAction::None | ListAction::Leave => {}
         }
         Ok(())
+    }
+
+    /// Commit lines to the scrollback as the session's own rows.
+    fn show_rows(&mut self, lines: Vec<String>) -> io::Result<()> {
+        if lines.is_empty() {
+            return Ok(());
+        }
+        self.screen
+            .insert_rows(lines.into_iter().map(String::into_bytes).collect())
     }
 
     /// Show a sub-agent's log and what is arriving from it, read-only, on
@@ -2367,6 +2389,16 @@ impl Presenter {
                 return;
             }
         }
+        // #3569: while switched into a sub-agent the line is its, whether or
+        // not `main` is mid-turn; `main` never sees it.
+        match self.switch.route(self.surface.flock().map(|f| &**f), &body) {
+            crate::flock_view::Routed::Main => {}
+            crate::flock_view::Routed::Sent => return,
+            crate::flock_view::Routed::Gone(note) => {
+                let _ = self.show_rows(vec![note]);
+                return;
+            }
+        }
         if let Some(reply) = self.pending_read.take() {
             self.hand_over(&body);
             let _ = reply.send(Ok(ReadOutcome::Line(body)));
@@ -2444,7 +2476,18 @@ impl Presenter {
     fn draw(&mut self) -> io::Result<()> {
         // #3334: the list shows the roster as of this frame. The clock tick
         // already redraws, so a running sub-agent's row moves by itself.
-        self.editor.set_agents(self.surface.agent_list());
+        if let Some(roster) = self.surface.roster().cloned() {
+            let news = self.switch.news(&roster);
+            self.show_rows(news)?;
+        }
+        let mut agents = self.surface.agent_list();
+        if let Some(headline) = self
+            .switch
+            .headline(&crate::prefix::chord_label(crate::prefix::current()))
+        {
+            agents.headline = Some(headline);
+        }
+        self.editor.set_agents(agents);
         // Whatever the session is still printing on its own line comes first.
         if let (Some(since), true) = (self.closing, self.stream.partial().is_empty()) {
             let spent = since.elapsed();
