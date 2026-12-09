@@ -100,7 +100,7 @@ Endgame surfaces: **VERB** (exception) · **Native** (a settings field, no slash
 ### Session
 | cmd | endgame | receipt | slice |
 |---|---|---|---|
-| `/allow` | SectionAction `/settings permissions allow …` (resolves the fake-alias registration) | grants are events, not value transitions → **parked Missing row retained**, destination = event journal | PR10 |
+| `/allow` | SectionAction `/settings permissions allow …` (resolves the fake-alias registration) | grants are events, not value transitions → **parked Missing row retained**, destination = event journal | PR10; landed #3571 as a line door onto the `/permissions` arm (`/allow` was only ever its alias) |
 | `/compress` (`/compact`) | **VERB** (action half); trigger/policy knobs → Context fields | run derivation, deliberately out of the settings journal; **parked Missing, not reclassified** | PR7 splits |
 | `/context` | Section Context (strategy, features, trigger as fields; stats as view) | Journal per field; Missing −1 | PR7 |
 | `/conversation` | Retired → `/resume` (list/show/restore/rename/delete as chooser actions) | parked Missing → event journal | PR6 |
@@ -115,7 +115,7 @@ Endgame surfaces: **VERB** (exception) · **Native** (a settings field, no slash
 | `/tab` | **VERB** (OPERATOR-CALL Q3) | parked Missing (view state) | survives |
 | `/transcript` | **VERB** | None_ | — |
 | `/tree` | Retired → `/roadmap tree` | None_ | PR12 |
-| `/undo-lock` | SectionAction `/settings permissions decisions reopen` — deep link is line-based so it works mid-flow where the modal cannot | **row retained as parked Missing** (#1749 reversals stay counted until the event journal lands) | PR10 |
+| `/undo-lock` | SectionAction `/settings permissions decisions reopen` — deep link is line-based so it works mid-flow where the modal cannot | **row retained as parked Missing** (#1749 reversals stay counted until the event journal lands) | PR10; landed #3571: the `/settings permissions decisions reopen` row carries `Receipt::Event` and journals as `/undo-lock` did |
 
 ### Tuning
 | cmd | endgame | receipt | slice |
