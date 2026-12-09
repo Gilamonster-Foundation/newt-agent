@@ -870,13 +870,6 @@ const CATEGORIES: &[Category] = &[
             // cannot interleave prose between rows — D3c's `tuning_cmd`
             // reason, in a different command.
             ("newt-tui/src/lib.rs", 2),
-            // `/prompt`'s token help. Uniform three columns, and still
-            // declined: `PROMPT_TOKENS` is one source of truth rendered in
-            // TWO places, and the other is `newt-cli/src/config_cmd.rs` above
-            // — already declined because "a pipe table inside `#` comments is
-            // a worse config file". Migrating only this one would split one
-            // list into two shapes for no gain.
-            ("newt-tui/src/prompt.rs", 1),
         ],
         rationale: "hand-laid column rows: one string literal padding two or \
                     more fields to a width. The A0 inventory recorded these \
