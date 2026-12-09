@@ -744,6 +744,19 @@ mod tests {
     }
 
     #[test]
+    fn typed_mcp_auth_passes_enter_through_to_submit() {
+        let mut palette = PaletteState::from_corpus();
+        let command = "/mcp auth";
+        for end in 1..=command.len() {
+            palette.on_buffer_change(&command[..end - 1], &command[..end]);
+        }
+        assert_eq!(
+            press(&mut palette, KeyCode::Enter),
+            PaletteStep::PassThrough
+        );
+    }
+
+    #[test]
     fn devops_drive_and_watch_are_reachable_directly_in_the_palette() {
         for verb in ["drive", "watch", "off"] {
             let mut palette = PaletteState::from_corpus();
@@ -1408,12 +1421,13 @@ mod tests {
         assert!(footer_rich_enabled(FooterMode::On, false));
         // …but the rich SURFACE (and with it the palette) is refused off a
         // TTY in every mode:
-        assert!(!rich_surface_selected(FooterMode::On, false));
-        assert!(!rich_surface_selected(FooterMode::Auto, false));
-        assert!(!rich_surface_selected(FooterMode::Off, false));
+        assert!(!rich_surface_selected(FooterMode::On, true, false));
+        assert!(!rich_surface_selected(FooterMode::Auto, true, false));
+        assert!(!rich_surface_selected(FooterMode::Off, true, false));
+        assert!(!rich_surface_selected(FooterMode::On, false, true));
         // On a TTY, the footer mode decides (Off = --plain stays lean):
-        assert!(rich_surface_selected(FooterMode::On, true));
-        assert!(rich_surface_selected(FooterMode::Auto, true));
-        assert!(!rich_surface_selected(FooterMode::Off, true));
+        assert!(rich_surface_selected(FooterMode::On, true, true));
+        assert!(rich_surface_selected(FooterMode::Auto, true, true));
+        assert!(!rich_surface_selected(FooterMode::Off, true, true));
     }
 }

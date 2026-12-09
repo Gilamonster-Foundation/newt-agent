@@ -660,7 +660,7 @@ pub(crate) const COMMANDS: &[SlashCommand] = &[
     ),
     cmd(
         "mcp",
-        &[],
+        &["auth"],
         Family::Session,
         Disposition::Panel,
         Receipt::Missing,

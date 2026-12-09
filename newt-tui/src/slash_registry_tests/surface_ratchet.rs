@@ -180,7 +180,7 @@ fn the_registered_surface_only_shrinks() {
         slash_commands().count()
     );
     assert!(
-        slash_tokens().len() <= 60,
+        slash_tokens().len() <= 61, // /auth opens the existing MCP command at its sign-in picker; /approve is #3548.
         "the slash surface GREW to {} tokens",
         slash_tokens().len()
     );
@@ -318,3 +318,5 @@ fn the_help_corpus_guard_can_tell_listed_from_unlisted() {
          is the row whose loss this guard was written for"
     );
 }
+
+// Model: GPT-6 | Harness: Codex | Operator: S Hartsock | Time: 18:28 EST | Date: 2026-12-08

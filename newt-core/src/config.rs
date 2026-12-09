@@ -2502,8 +2502,22 @@ impl Config {
     /// (no I/O) like [`with_net_host`](Self::with_net_host); the caller does
     /// the read/write. Errors when the server name isn't present.
     pub fn with_mcp_enabled(text: &str, name: &str, enabled: bool) -> Result<String> {
+        Self::with_mcp_enabled_if_unchanged(text, name, enabled, None)
+    }
+
+    fn with_mcp_enabled_if_unchanged(
+        text: &str,
+        name: &str,
+        enabled: bool,
+        expected: Option<&crate::mcp::McpServerEntry>,
+    ) -> Result<String> {
         let (index, entry) = mcp_entry(text, name)?
             .ok_or_else(|| NewtError::Config(format!("no [[mcp_servers]] entry named `{name}`")))?;
+        if expected.is_some_and(|selected| *selected != entry) {
+            return Err(NewtError::Config(
+                "MCP entry changed during login; reopen authentication".into(),
+            ));
+        }
         // Decided from the typed entry, so a section the writers cannot edit
         // (an inline array) refuses only a real change.
         if entry.enabled == enabled {
@@ -2905,7 +2919,16 @@ impl Config {
         name: &str,
         enabled: bool,
     ) -> anyhow::Result<()> {
-        Self::set_mcp_server_enabled_in_file_with(path, name, enabled, || {})
+        Self::set_mcp_server_enabled_in_file_with(path, name, enabled, None, || {})
+    }
+
+    /// Enable the entry the operator selected before leaving for browser login.
+    /// The existing owner and content checks run under the config writer's lock.
+    pub fn enable_mcp_server_after_login(
+        path: &Path,
+        expected: &crate::mcp::McpServerEntry,
+    ) -> anyhow::Result<()> {
+        Self::set_mcp_server_enabled_in_file_with(path, &expected.name, true, Some(expected), || {})
     }
 
     /// [`Self::set_mcp_server_enabled_in_file`], running `before_recheck`
@@ -2914,6 +2937,7 @@ impl Config {
         path: &Path,
         name: &str,
         enabled: bool,
+        expected: Option<&crate::mcp::McpServerEntry>,
         before_recheck: impl FnOnce(),
     ) -> anyhow::Result<()> {
         let destination = crate::atomic_fs::ResolvedPath::resolve(path).map_err(|error| {
@@ -2931,7 +2955,7 @@ impl Config {
         }
         let original = std::fs::read_to_string(destination.as_path())
             .map_err(|error| anyhow::anyhow!("reading MCP config {}: {error}", path.display()))?;
-        let updated = Self::with_mcp_enabled(&original, name, enabled)
+        let updated = Self::with_mcp_enabled_if_unchanged(&original, name, enabled, expected)
             .map_err(|error| anyhow::anyhow!("updating MCP config {}: {error}", path.display()))?;
         if updated == original {
             return Ok(());
@@ -3521,3 +3545,5 @@ mod retired_soul_tests {
         );
     }
 }
+
+// Model: GPT-6 | Harness: Codex | Operator: S Hartsock | Time: 18:28 EST | Date: 2026-12-08

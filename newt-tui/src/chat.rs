@@ -1443,6 +1443,32 @@ struct ClassifiedProposal {
     summary: String,
 }
 
+/// What the spinner says while the harness asks the model whether a flagged
+/// sentence needs the operator at all.
+const SIDE_CALL_CHECKING: &str = "checking whether this needs your input…";
+/// What it says while the harness asks the model which decision an answer
+/// without an ordinal was about.
+const SIDE_CALL_READING: &str = "reading your answer…";
+
+/// Run a side call the harness makes outside the model's turn (#3546).
+///
+/// These calls stream nothing, so without this the surface is blank for as long
+/// as the backend takes and the session reads as hung. The spinner holds the
+/// in-progress row for exactly the call (it ticks on its own thread, so a
+/// blocking call cannot freeze it) and lifecycle observers are told a request
+/// is in flight.
+fn with_side_call_activity<T>(
+    caps: newt_core::tty::LineCaps,
+    label: &str,
+    color: bool,
+    call: impl FnOnce() -> T,
+) -> T {
+    newt_core::lifecycle::emit(newt_core::lifecycle::LifecycleEvent::Thinking);
+    let _spinner =
+        newt_core::tty::Spinner::start_with_caps(caps, label, newt_core::tty::Sink::Stdout, color);
+    call()
+}
+
 /// Ask a bounded, tool-less side call to read a clarification reply that
 /// carried no explicit ordinal against the pending batch, and return what it
 /// proposed, if anything (#2517, "confirm-then-lock").
@@ -2556,9 +2582,13 @@ pub(crate) fn run_chat(
         #[cfg(feature = "rich-tui")]
         {
             // The rich-surface gate (`rich_surface_selected`): footer resolves
-            // rich AND stdout is a TTY. Kept as a named pure predicate so the
+            // rich AND both input and output are terminals. Kept as a named pure predicate so the
             // #1674 palette's gating test pins exactly this composition.
-            if rich_surface_selected(footer_mode(), io::stdout().is_terminal()) {
+            if rich_surface_selected(
+                footer_mode(),
+                io::stdin().is_terminal(),
+                io::stdout().is_terminal(),
+            ) {
                 surface_is_rich = true;
                 Box::new(rich_input::RichSurface::new(history_path.clone())?)
             } else {
@@ -4993,7 +5023,6 @@ fn session_body(
                         println!();
                         continue;
                     }
-                    #[cfg(feature = "rich-tui")]
                     macro_rules! manage_mcp {
                         () => {
                             manage_mcp!(crate::mcp_manager::run)
@@ -5007,6 +5036,7 @@ fn session_body(
                             let mut gate = PromptPermissionGate {
                                 pending_command_retries: Default::default(),
                                 ask_surface: Some(&ask_surface),
+                                #[cfg(feature = "rich-tui")]
                                 open_panel: terminal_owns_turn.then_some(&open_permission_panel),
                                 state: &mut permission_state,
                                 base: operating_mode_caveats(
@@ -5075,6 +5105,11 @@ fn session_body(
                         let (c, rest) = w
                             .split_once(char::is_whitespace)
                             .map_or((w, ""), |(a, b)| (a, b.trim()));
+                        let (c, rest) = if c == "auth" && rest.is_empty() {
+                            ("mcp", "auth")
+                        } else {
+                            (c, rest)
+                        };
                         if c == "mcp" {
                             let (verb, name) = rest
                                 .split_once(char::is_whitespace)
@@ -5221,6 +5256,7 @@ fn session_body(
                                         verbose,
                                     );
                                 }
+                                ("auth", "") => manage_mcp!(crate::mcp_auth::run),
                                 ("auth", n) if !n.is_empty() => print_newt(
                                     &format!("run `newt auth {n}` in a shell to (re)authenticate, then relaunch"),
                                     color,
@@ -9645,12 +9681,19 @@ fn session_body(
                             Some(mem_budget),
                             color,
                         );
-                        let (adjudicated, failure) = tokio::task::block_in_place(|| {
-                            rt.block_on(newt_core::agentic::adjudicate_decisions(
-                                &prompt_intake,
-                                &adjudicator,
-                            ))
-                        });
+                        let (adjudicated, failure) = with_side_call_activity(
+                            newt_core::tty::LineCaps::detect(),
+                            SIDE_CALL_CHECKING,
+                            color,
+                            || {
+                                tokio::task::block_in_place(|| {
+                                    rt.block_on(newt_core::agentic::adjudicate_decisions(
+                                        &prompt_intake,
+                                        &adjudicator,
+                                    ))
+                                })
+                            },
+                        );
                         prompt_intake = adjudicated;
                         // A silent degrade is indistinguishable from a feature
                         // that never ran. Say so, then fall through to the
@@ -9769,8 +9812,17 @@ fn session_body(
                                         Some(mem_budget),
                                         color,
                                     );
-                                    tokio::task::block_in_place(|| rt.block_on(side_call(prompt)))
-                                        .map(|(text, _usage)| text)
+                                    with_side_call_activity(
+                                        newt_core::tty::LineCaps::detect(),
+                                        SIDE_CALL_READING,
+                                        color,
+                                        || {
+                                            tokio::task::block_in_place(|| {
+                                                rt.block_on(side_call(prompt))
+                                            })
+                                        },
+                                    )
+                                    .map(|(text, _usage)| text)
                                 })
                             {
                                 prompt_intake = prompt_intake

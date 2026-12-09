@@ -594,15 +594,16 @@ mod b0b2 {
             (PermissionAction::AllowOnce, Audience::Terminal),
             (PermissionAction::Deny, Audience::Web),
         ] {
-            let root_path = root.path().to_path_buf();
-            let ws_path = ws.path().to_path_buf();
+            // A FRESH store: its own connection, as a web request gets.
+            // Two threads sharing ONE store would only exercise its
+            // `Arc<Mutex<Connection>>` and prove nothing about SQLite.
+            // Opened on THIS thread: a failed open (e.g. EMFILE) must panic
+            // the test here, not a worker that would never reach
+            // `barrier.wait()` and leave the test hanging.
+            let store = ConversationStore::new(root.path(), ws.path(), 100).unwrap();
             let (conv, id) = (conv.clone(), id.clone());
             let barrier = Arc::clone(&barrier);
             workers.push(std::thread::spawn(move || {
-                // A FRESH store: its own connection, as a web request gets.
-                // Two threads sharing ONE store would only exercise its
-                // `Arc<Mutex<Connection>>` and prove nothing about SQLite.
-                let store = ConversationStore::new(root_path, ws_path, 100).unwrap();
                 let answering = audience.clone();
                 barrier.wait();
                 (

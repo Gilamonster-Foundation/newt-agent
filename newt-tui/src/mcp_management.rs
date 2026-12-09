@@ -74,7 +74,7 @@ pub(super) fn connect_record(
         None => (McpConnectOutcome::Connected, None),
         Some(error) => (
             match McpStatus::from_error(error) {
-                McpStatus::Rejected(_) => McpConnectOutcome::Rejected,
+                McpStatus::Rejected { .. } => McpConnectOutcome::Rejected,
                 _ => McpConnectOutcome::Skipped,
             },
             newt_mcp_client::http_error_status(error),
@@ -87,7 +87,6 @@ pub(super) fn connect_record(
     }
 }
 
-#[cfg(any(feature = "rich-tui", test))]
 impl Mcp {
     /// Replace only this server. A failed reconnect cannot leave stale tools advertised.
     pub(crate) async fn reconnect(
@@ -115,6 +114,8 @@ impl Mcp {
             "server namespace conflict"
         );
         self.servers.retain(|server| server.live.name != entry.name);
+        self.status_endpoints
+            .insert(entry.name.clone(), (entry.transport, entry.url.clone()));
         let mut policy = (caveats.clone(), explicit_hosts.to_vec());
         let result = connect_entry(
             entry,
@@ -156,6 +157,7 @@ impl Mcp {
     }
 
     /// Metadata-only health check. Never invokes any server tool.
+    #[cfg(any(feature = "rich-tui", test))]
     pub(crate) async fn test_connection(&mut self, name: &str) -> anyhow::Result<usize> {
         let server = self
             .servers
@@ -184,7 +186,6 @@ impl Mcp {
 
     /// OAuth uses the same admission and exact-host prompt as connection. A login
     /// can cross several distinct discovery/token hosts, each approved separately.
-    #[cfg(feature = "rich-tui")]
     pub(crate) async fn login_http(
         &mut self,
         entry: &McpServerEntry,
@@ -192,6 +193,7 @@ impl Mcp {
         allow_insecure_hosts: &[String],
         mut grant_net: Option<&mut McpNetGrantPrompt<'_>>,
         cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        after_login: impl FnOnce() -> anyhow::Result<()>,
     ) -> anyhow::Result<usize> {
         anyhow::ensure!(entry.enabled, "server is disabled in configuration");
         newt_core::mcp::admit(entry).map_err(|denied| anyhow::anyhow!("{denied}"))?;
@@ -272,6 +274,7 @@ impl Mcp {
             !cancel.load(std::sync::atomic::Ordering::Relaxed),
             "MCP login cancelled"
         );
+        after_login()?;
         // Reconnect still re-admits and validates the original resource. It may
         // need its own grant when discovery reached a different origin.
         let result = crate::mcp_manager::until_cancelled(
@@ -293,12 +296,11 @@ impl Mcp {
         result.map_err(|error| error.context(crate::mcp_token::LoginPhase::Reconnect))
     }
 
-    #[cfg(feature = "rich-tui")]
     pub(crate) fn cancel_connection(&mut self, name: &str) {
         self.servers.retain(|server| server.live.name != name);
         self.set_status(
             name,
-            McpStatus::Skipped("connection operation cancelled".into()),
+            McpStatus::skipped("connection operation cancelled".into()),
         );
     }
 
@@ -319,7 +321,6 @@ impl Mcp {
     }
 }
 
-#[cfg(any(feature = "rich-tui", test))]
 fn apply_login_net_grant(
     operation: &mut (newt_core::Caveats, Vec<String>),
     reconnect: &mut (newt_core::Caveats, Vec<String>),

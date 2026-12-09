@@ -158,8 +158,7 @@ impl Default for PyChatRequest {
 #[pyclass(
     name = "ChatReply",
     module = "newt_agent._newt_agent.inference",
-    frozen,
-    skip_from_py_object
+    frozen
 )]
 #[derive(Clone)]
 pub struct PyChatReply {
@@ -209,8 +208,7 @@ impl PyChatReply {
 #[pyclass(
     name = "ModelInfo",
     module = "newt_agent._newt_agent.inference",
-    frozen,
-    skip_from_py_object
+    frozen
 )]
 #[derive(Clone)]
 pub struct PyModelInfo {

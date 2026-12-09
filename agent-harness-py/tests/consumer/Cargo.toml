@@ -4,7 +4,7 @@ version = "0.0.0"
 edition = "2021"
 # A standalone [workspace]: it cannot inherit the root's rust-version, so this
 # one copy must be kept equal to [workspace.package] in the root Cargo.toml.
-rust-version = "1.90"
+rust-version = "1.98"
 publish = false
 readme = "README.md"
 license = "Apache-2.0"
@@ -18,4 +18,4 @@ crate-type = ["cdylib"]
 
 [dependencies]
 agent-harness-py = { path = "../.." }
-pyo3 = { version = "0.28", default-features = false, features = ["macros", "extension-module"] }
+pyo3 = { version = "0.30", default-features = false, features = ["macros", "extension-module"] }

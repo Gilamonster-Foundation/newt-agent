@@ -31,12 +31,7 @@ use std::sync::Arc;
 
 // ---- MockResponse ----
 
-#[pyclass(
-    name = "MockResponse",
-    module = "newt_agent._newt_agent.eval",
-    frozen,
-    skip_from_py_object
-)]
+#[pyclass(name = "MockResponse", module = "newt_agent._newt_agent.eval", frozen)]
 #[derive(Clone)]
 pub struct PyMockResponse {
     pub inner: MockResponse,
@@ -59,12 +54,7 @@ impl PyMockResponse {
 
 // ---- TestCase ----
 
-#[pyclass(
-    name = "TestCase",
-    module = "newt_agent._newt_agent.eval",
-    frozen,
-    skip_from_py_object
-)]
+#[pyclass(name = "TestCase", module = "newt_agent._newt_agent.eval", frozen)]
 #[derive(Clone)]
 pub struct PyTestCase {
     pub inner: TestCase,
@@ -162,12 +152,7 @@ impl PyTestCase {
 
 // ---- EvalResult ----
 
-#[pyclass(
-    name = "EvalResult",
-    module = "newt_agent._newt_agent.eval",
-    frozen,
-    skip_from_py_object
-)]
+#[pyclass(name = "EvalResult", module = "newt_agent._newt_agent.eval", frozen)]
 #[derive(Clone)]
 pub struct PyEvalResult {
     pub inner: EvalResult,
@@ -232,11 +217,7 @@ impl PyEvalResult {
 
 // ---- CaseScorecard ----
 
-#[pyclass(
-    name = "CaseScorecard",
-    module = "newt_agent._newt_agent.eval",
-    skip_from_py_object
-)]
+#[pyclass(name = "CaseScorecard", module = "newt_agent._newt_agent.eval")]
 pub struct PyCaseScorecard {
     pub inner: CaseScorecard,
 }

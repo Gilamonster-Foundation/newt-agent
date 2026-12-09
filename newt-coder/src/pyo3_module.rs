@@ -39,12 +39,7 @@ fn coder_err_to_py(e: CoderError) -> PyErr {
 /// Use the `kind` getter to distinguish; payloads are exposed via
 /// `as_whole_files() -> dict[str, str] | None`, `as_unified_diff()
 /// -> str | None`, `as_prose() -> str | None`.
-#[pyclass(
-    name = "Emission",
-    module = "newt_agent._newt_agent.coder",
-    frozen,
-    skip_from_py_object
-)]
+#[pyclass(name = "Emission", module = "newt_agent._newt_agent.coder", frozen)]
 #[derive(Clone)]
 pub struct PyEmission {
     pub inner: Emission,
@@ -119,12 +114,7 @@ impl PyEmission {
 
 /// Built prompt: `system` + `user` strings ready for inference, plus
 /// the list of files actually injected.
-#[pyclass(
-    name = "CoderPrompt",
-    module = "newt_agent._newt_agent.coder",
-    frozen,
-    skip_from_py_object
-)]
+#[pyclass(name = "CoderPrompt", module = "newt_agent._newt_agent.coder", frozen)]
 #[derive(Clone)]
 pub struct PyCoderPrompt {
     pub inner: CoderPrompt,

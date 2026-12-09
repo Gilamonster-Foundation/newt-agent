@@ -21,8 +21,12 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   `newt_core::approve` decides, and pane text cannot change the grant. The
   watcher lives and dies with the session; `/approve off` prints the ledger.
   The RichTUI shows a dock under the prompt (a summary row and one pulsing row
-  per watched pane), and every decision is appended, redacted, to
+  per watched pane), and every decision is appended, redacted, as a chained journal line to
   `approve-ledger.jsonl` in the newt config directory (mode 0600).
+- Use `/mcp auth` or `/auth` to pick an MCP server for browser sign-in.
+  Choose all to work through servers one at a time. Successful connections
+  make their tools available in the current session under its exposure policy.
+
 - **Shepherd mode** (#3370). `/shepherding on|off` (default `off`,
   `[tui] shepherd`) decides who implements an approved plan. Under `on` the
   planner keeps its read-only clamp and the harness hands each open plan step to a fresh **coder** in its
@@ -324,6 +328,11 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 
 ### Fixed
 
+- The session showed nothing while the harness asked the model whether a
+  flagged sentence needed your input, or which decision an answer without a
+  number was about. On a slow backend that looked like a hang. A spinner now
+  says what is happening for as long as the call runs, and tools that watch the
+  session (herdr) see it as busy (#3546).
 - `newt auth` could not sign in to a server whose authorization server only
   accepts a fixed callback path. Newt registers a callback path of its own per
   issuer, the browser answered `redirect_uri not allowed for this client`, and
@@ -1620,3 +1629,5 @@ support per model family.
   sub-workspace is versioned in lockstep.
 - crates.io publish requires the agent-bridle **stub-shell** toggle (`just
   shell-stub`); `main`/release must not carry the brush git dep.
+
+Model: GPT-6 | Harness: Codex | Operator: S Hartsock | Time: 18:17 EST | Date: 2026-12-08

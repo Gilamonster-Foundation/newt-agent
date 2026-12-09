@@ -52,8 +52,9 @@ impl RunAllowance {
     /// attempt's audit trail requires.
     pub fn try_reserve(&self) -> Result<(), RunAllowanceExhausted> {
         // `AtomicU32::fetch_update` is deprecated since Rust 1.99 in favour of
-        // `try_update`, which exists only from 1.95; the declared MSRV is 1.91,
-        // so this is `fetch_update`'s own compare-exchange loop, spelled out.
+        // `try_update`, which exists from 1.95 (the floor was 1.91 when this was
+        // written; at 1.98 a follow-up can switch to it), so this is
+        // `fetch_update`'s own compare-exchange loop, spelled out.
         let mut remaining = self.remaining.load(Ordering::Relaxed);
         loop {
             let next = remaining.checked_sub(1).ok_or(RunAllowanceExhausted)?;

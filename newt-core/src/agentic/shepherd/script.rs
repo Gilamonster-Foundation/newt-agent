@@ -574,20 +574,44 @@ impl ShepherdRunner {
     }
 }
 
-/// Why the script runner does not run on `os`. It runs on Linux only: on
-/// macOS an Xcode `python3` shim cannot start under the fence, and Windows
-/// has no fence for it. `None` on Linux.
+/// Why the script runner does not run on `os`. It runs on Linux and macOS:
+/// Windows has no fence for it. `None` where it runs.
 fn unsupported_on(os: &str) -> Option<String> {
-    (os != "linux")
-        .then(|| format!("{RUNNER_ENV}=script runs on Linux only, and this host is {os}"))
+    (!matches!(os, "linux" | "macos"))
+        .then(|| format!("{RUNNER_ENV}=script runs on Linux and macOS only, and this host is {os}"))
 }
 
-/// Off Linux, or without confinement, there is no script runner: the switch
+/// Where macOS keeps the Xcode `python3` shim. It is not an interpreter: it
+/// writes an xcrun cache and execs the real one, which the fence forbids.
+#[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "confine"))]
+const XCODE_SHIM: &str = "/usr/bin/python3";
+
+/// The interpreter to confine for the `python3` that `PATH` found. On macOS
+/// the Xcode shim is replaced by the `python3` in the selected developer
+/// tool directory (`tools`); with none, the switch refuses. It never runs the
+/// shim, and never runs unconfined.
+#[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "confine"))]
+fn unshimmed(
+    found: std::path::PathBuf,
+    os: &str,
+    tools: impl FnOnce() -> Option<std::path::PathBuf>,
+) -> Result<std::path::PathBuf, String> {
+    let shim = std::path::Path::new(XCODE_SHIM);
+    if os != "macos" || found != shim {
+        return Ok(found);
+    }
+    tools()
+        .and_then(|tools| std::fs::canonicalize(tools.join("python3")).ok())
+        .filter(|real| real != shim)
+        .ok_or_else(|| format!("{RUNNER_ENV}=script: python3 is the Xcode shim; install a python3"))
+}
+
+/// Off Linux and macOS, or without confinement, there is no script runner: the switch
 /// refuses rather than run the script unconfined.
-#[cfg(not(all(target_os = "linux", feature = "confine")))]
+#[cfg(not(all(any(target_os = "linux", target_os = "macos"), feature = "confine")))]
 pub(super) enum Child {}
 
-#[cfg(not(all(target_os = "linux", feature = "confine")))]
+#[cfg(not(all(any(target_os = "linux", target_os = "macos"), feature = "confine")))]
 impl Child {
     pub(super) fn spawn(_source: &str) -> Result<Self, String> {
         Err(unsupported_on(std::env::consts::OS).unwrap_or_else(|| {
@@ -609,7 +633,7 @@ impl Child {
 
 /// A running workflow script: its stdin, its stdout as lines, and the tail
 /// of its stderr. Dropping it kills the child.
-#[cfg(all(target_os = "linux", feature = "confine"))]
+#[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "confine"))]
 pub(super) struct Child {
     _child: agent_bridle::ConfinedTokioChild,
     stdin: tokio::net::unix::pipe::Sender,
@@ -617,14 +641,22 @@ pub(super) struct Child {
     stderr: tokio::task::JoinHandle<String>,
 }
 
-#[cfg(all(target_os = "linux", feature = "confine"))]
+#[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "confine"))]
 impl Child {
-    /// The python3 `path` (a `PATH` value) finds, symlinks resolved.
+    /// The python3 `path` (a `PATH` value) finds, symlinks resolved, and
+    /// on macOS the real interpreter in place of the Xcode shim.
     pub(super) fn interpreter(
         path: Option<&std::ffi::OsStr>,
     ) -> Result<std::path::PathBuf, String> {
-        crate::toolchains::launch::resolve_on_path(path, "python3")
-            .ok_or_else(|| format!("{RUNNER_ENV}=script needs python3 on PATH, and none was found"))
+        let found =
+            crate::toolchains::launch::resolve_on_path(path, "python3").ok_or_else(|| {
+                format!("{RUNNER_ENV}=script needs python3 on PATH, and none was found")
+            })?;
+        #[cfg(target_os = "macos")]
+        let tools = crate::confined_exec::developer_tool_directory;
+        #[cfg(not(target_os = "macos"))]
+        let tools = || None;
+        unshimmed(found, std::env::consts::OS, tools)
     }
 
     /// Start `python3 -I -B -c <source>` with no write, no network and no
@@ -646,10 +678,15 @@ impl Child {
             .parent()
             .and_then(std::path::Path::parent)
             .unwrap_or(&python);
+        // A macOS framework launcher re-spawns its Python.app: admit it too.
+        let mut exec = vec![python.to_string_lossy().into_owned()];
+        exec.extend(crate::confined_exec::exec_grant_companions(
+            exec.clone().iter(),
+        ));
         let caveats = Caveats {
             fs_read: Scope::only([prefix.to_string_lossy().into_owned()]),
             fs_write: Scope::none(),
-            exec: Scope::only([python.to_string_lossy().into_owned()]),
+            exec: Scope::only(exec),
             net: Scope::none(),
             ..Caveats::top()
         };

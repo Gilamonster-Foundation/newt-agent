@@ -381,14 +381,9 @@ impl LocalOllamaBackend {
     }
 
     /// The built-in fallback endpoint list for [`discover`](Self::discover).
+    /// Loopback only: a cluster or LAN endpoint belongs in configuration (#3554).
     pub fn default_endpoints() -> Vec<String> {
-        vec![
-            "http://ollama-proxy.inference.svc.cluster.local:11434".to_string(),
-            "http://REDACTED-HOST:11434".to_string(),
-            "http://REDACTED-HOST:11434".to_string(),
-            "http://REDACTED-HOST:11434".to_string(),
-            "http://127.0.0.1:11434".to_string(),
-        ]
+        vec!["http://127.0.0.1:11434".to_string()]
     }
 
     async fn probe(client: &reqwest::Client, endpoint: &str) -> bool {
@@ -721,3 +716,25 @@ impl InferenceBackend for LocalVllmBackend {
 #[cfg(test)]
 #[path = "local_timing_tests.rs"]
 mod timing_tests;
+
+#[cfg(test)]
+mod default_endpoint_tests {
+    use super::LocalOllamaBackend;
+    use std::net::IpAddr;
+
+    /// Regression for #3554: a built-in endpoint with a hostname needs a name
+    /// lookup, and on macOS a `.local` name takes ~5 s to give up, holding
+    /// `newt doctor` open after it has printed. Every built-in endpoint must
+    /// be a loopback IP literal so discovery never resolves a name.
+    #[test]
+    fn default_endpoints_are_loopback_ip_literals() {
+        for ep in LocalOllamaBackend::default_endpoints() {
+            let url = reqwest::Url::parse(&ep).expect("built-in endpoint parses");
+            let host = url.host_str().expect("built-in endpoint has a host");
+            let ip: IpAddr = host
+                .parse()
+                .unwrap_or_else(|_| panic!("{ep}: host {host:?} is a name, not an IP literal"));
+            assert!(ip.is_loopback(), "{ep}: not loopback");
+        }
+    }
+}
