@@ -73,6 +73,8 @@ pub struct WorktreeHost {
     /// The session's worktree for what a run landed, while it exists.
     task: Mutex<Option<PathBuf>>,
     checks: Mutex<publication::LandingChecks>,
+    /// The runtime this host was built on, for durable sub-agents' tasks.
+    runtime: Option<tokio::runtime::Handle>,
 }
 
 impl WorktreeHost {
@@ -100,6 +102,7 @@ impl WorktreeHost {
             open: Mutex::default(),
             task: Mutex::default(),
             checks: Mutex::default(),
+            runtime: tokio::runtime::Handle::try_current().ok(),
         })
     }
 
@@ -627,6 +630,11 @@ fn landing_message(
 
 #[async_trait]
 impl MemberHost for WorktreeHost {
+    fn flock_launcher(&self) -> Option<std::sync::Arc<dyn newt_core::agentic::flock::FlockLauncher>> {
+        let host = FlockHost::new(self.dir.clone(), self.runtime.clone()?).ok()?;
+        Some(std::sync::Arc::new(host))
+    }
+
     fn root(&self) -> String {
         self.dir.to_string_lossy().into_owned()
     }
@@ -1561,6 +1569,7 @@ mod tests {
             open: Mutex::default(),
             task: Mutex::default(),
             checks: Mutex::default(),
+            runtime: None,
         };
 
         let (first, kept) = host.task_worktree("HEAD", None).unwrap();

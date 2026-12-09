@@ -434,3 +434,21 @@ async fn a_member_started_while_the_run_is_halted_is_already_stopped() {
     roster.reset();
     assert!(!roster.start("coder", None, "a step").stop_requested());
 }
+
+#[test]
+fn log_since_returns_only_the_lines_after_the_last_seen_even_once_the_log_wraps() {
+    let (roster, _now) = roster();
+    let member = roster.start("flock:a", None, "x");
+    member.record("one");
+    member.record("two");
+    let (lines, seen) = roster.log_since(member.id(), 0);
+    assert_eq!(lines, ["one", "two"]);
+    assert!(roster.log_since(member.id(), seen).0.is_empty());
+    for n in 0..LOG_LINES {
+        member.record(&format!("l{n}"));
+    }
+    // The log holds LOG_LINES and has wrapped; the newest line is still new.
+    let (lines, after) = roster.log_since(member.id(), seen + LOG_LINES as u64 - 1);
+    assert_eq!(lines, [format!("l{}", LOG_LINES - 1)]);
+    assert_eq!(after, seen + LOG_LINES as u64);
+}

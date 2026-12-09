@@ -196,11 +196,24 @@ pub type Clock = Arc<dyn Fn() -> Duration + Send + Sync>;
 struct Entry {
     row: MemberRow,
     log: VecDeque<String>,
+    /// Lines ever logged, so a reader can ask for those after the last it saw
+    /// even once the log has wrapped.
+    logged: u64,
     /// What is arriving from the member now, under its heading. Kept apart
     /// from `log`: it is not harness-written, it changes several times a
     /// second, and it is not part of the record a member leaves.
     crawl: (String, String),
     stop: watch::Sender<bool>,
+}
+
+impl Entry {
+    fn push_log(&mut self, line: String) {
+        if self.log.len() == LOG_LINES {
+            self.log.pop_front();
+        }
+        self.log.push_back(line);
+        self.logged += 1;
+    }
 }
 
 #[derive(Default)]
@@ -295,6 +308,7 @@ impl Roster {
         state.members.push(Entry {
             row,
             log: VecDeque::new(),
+            logged: 0,
             crawl: (String::new(), String::new()),
             stop,
         });
@@ -310,10 +324,7 @@ impl Roster {
     pub fn record(&self, id: u64, line: &str) {
         let line: String = line.chars().filter(|c| !c.is_control()).collect();
         self.update(id, |entry| {
-            if entry.log.len() == LOG_LINES {
-                entry.log.pop_front();
-            }
-            entry.log.push_back(line);
+            entry.push_log(line);
         });
     }
 
@@ -350,6 +361,20 @@ impl Roster {
             .find(|e| e.row.id == id)
             .map(|e| e.log.iter().cloned().collect())
             .unwrap_or_default()
+    }
+
+    /// The lines logged for member `id` after the first `seen` ever logged,
+    /// and the count to pass next time. A reader that falls more than
+    /// [`LOG_LINES`] behind misses the lines that wrapped away.
+    #[must_use]
+    pub fn log_since(&self, id: u64, seen: u64) -> (Vec<String>, u64) {
+        let state = self.lock();
+        let Some(entry) = state.members.iter().find(|e| e.row.id == id) else {
+            return (Vec::new(), seen);
+        };
+        let fresh = usize::try_from(entry.logged.saturating_sub(seen)).unwrap_or(usize::MAX);
+        let skip = entry.log.len().saturating_sub(fresh);
+        (entry.log.iter().skip(skip).cloned().collect(), entry.logged)
     }
 
     /// Ask member `id` to stop. `true` when a live member received the request.
@@ -625,10 +650,7 @@ impl Member {
         let line = one_line(line);
         let now = self.roster.now();
         self.roster.update(self.id, |entry| {
-            if entry.log.len() == LOG_LINES {
-                entry.log.pop_front();
-            }
-            entry.log.push_back(line.clone());
+            entry.push_log(line.clone());
             entry.row.activity = line;
             // A tool call starting ends whatever was arriving before it.
             entry.crawl = (String::new(), String::new());
@@ -667,10 +689,7 @@ impl Member {
     pub fn record(&self, line: &str) {
         let line: String = line.chars().filter(|c| !c.is_control()).collect();
         self.roster.update(self.id, |entry| {
-            if entry.log.len() == LOG_LINES {
-                entry.log.pop_front();
-            }
-            entry.log.push_back(line);
+            entry.push_log(line);
         });
     }
 

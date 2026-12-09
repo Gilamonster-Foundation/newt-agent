@@ -163,9 +163,9 @@ pub struct FlockHost {
 
 impl FlockHost {
     /// # Errors
-    /// No kernel fence to confine a member with, no async runtime to run
-    /// its tasks on, or the running binary's path cannot be resolved.
-    pub fn new(dir: PathBuf) -> anyhow::Result<Self> {
+    /// No kernel fence to confine a member with, or the running binary's
+    /// path cannot be resolved.
+    pub fn new(dir: PathBuf, runtime: tokio::runtime::Handle) -> anyhow::Result<Self> {
         anyhow::ensure!(
             newt_core::confined_exec::kernel_fs_fence_available(),
             "a durable sub-agent needs the confined lane, which this host cannot run \
@@ -174,7 +174,7 @@ impl FlockHost {
         Ok(Self {
             dir: dunce::simplified(&dir.canonicalize()?).to_path_buf(),
             newt: std::env::current_exe()?,
-            runtime: tokio::runtime::Handle::try_current()?,
+            runtime,
         })
     }
 }

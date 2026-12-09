@@ -952,6 +952,11 @@ pub trait MemberHost: Send + Sync {
     ) -> Result<(Arc<dyn MemberHost>, String), String> {
         Err("this host cannot resolve a plan checkout".into())
     }
+    /// What starts durable sub-agents (#3569) beside this host's members, or
+    /// `None` where the host cannot confine one.
+    fn flock_launcher(&self) -> Option<Arc<dyn super::flock::FlockLauncher>> {
+        None
+    }
     /// A fresh workspace at `base_ref`. Returns its handle.
     fn open(&self, base_ref: &str) -> Result<String, String>;
     /// Run one member to its end, reporting through `member`.

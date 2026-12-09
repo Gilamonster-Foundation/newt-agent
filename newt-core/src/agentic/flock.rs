@@ -19,6 +19,12 @@ use super::roster::{Member, MemberRow, Roster};
 
 /// The row role every durable member carries, followed by its name.
 pub const ROLE_PREFIX: &str = "flock:";
+/// The name a durable member's row role carries, or `None` for a step member.
+#[must_use]
+pub fn durable_name(role: &str) -> Option<&str> {
+    role.strip_prefix(ROLE_PREFIX)
+}
+
 /// Longest name accepted.
 const NAME_MAX: usize = 32;
 
