@@ -1,8 +1,6 @@
 use super::*;
 use newt_policy::HumanQuestionOutcome::{Answer, Cancelled};
 use std::cell::Cell;
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixListener;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
@@ -11,14 +9,11 @@ struct Fake {
     sent: Arc<Mutex<Vec<Value>>>,
     revision: Arc<AtomicU64>,
     requests: Arc<AtomicU64>,
-    _dir: tempfile::TempDir,
 }
 
-/// A Herdr that knows newt's own pane, two peers and one pane in another tab.
+/// A Herdr that knows newt's own pane, peers and one pane in another tab. It
+/// answers in memory through the `Rpc` seam: no socket, no temp files.
 fn fake() -> Fake {
-    let dir = tempfile::tempdir().unwrap();
-    let socket = dir.path().join("herdr.sock");
-    let listener = UnixListener::bind(&socket).unwrap();
     let sent = Arc::new(Mutex::new(Vec::new()));
     let revision = Arc::new(AtomicU64::new(1));
     let requests = Arc::new(AtomicU64::new(0));
@@ -41,42 +36,27 @@ fn fake() -> Fake {
         },
         info("p3", "other", json!("elsewhere"), Value::Null),
     ];
-    std::thread::spawn(move || {
-        for conn in listener.incoming() {
-            let mut conn = conn.unwrap();
-            let mut line = String::new();
-            BufReader::new(&conn).read_line(&mut line).unwrap();
-            let req: Value = serde_json::from_str(&line).unwrap();
-            count.fetch_add(1, Relaxed);
-            let p = &req["params"];
-            let result = match req["method"].as_str().unwrap() {
-                "pane.get" => {
-                    let id = p["pane_id"].as_str().unwrap();
-                    json!({"pane":all.iter().find(|i| i["pane_id"] == id).unwrap()})
-                }
-                "pane.list" => json!({"panes":all}),
-                "pane.read" => json!({"read":{"text":"$ make","revision":rev.load(Relaxed)}}),
-                "pane.send_input" => {
-                    log.lock().unwrap().push(p.clone());
-                    json!({})
-                }
-                other => panic!("unexpected Herdr method: {other}"),
-            };
-            writeln!(conn, "{}", json!({"id":"devops","result":result})).unwrap();
-        }
+    let rpc: Rpc = Box::new(move |method, p| {
+        count.fetch_add(1, Relaxed);
+        Ok(match method {
+            "pane.get" => {
+                let id = p["pane_id"].as_str().unwrap();
+                json!({"pane":all.iter().find(|i| i["pane_id"] == id).unwrap()})
+            }
+            "pane.list" => json!({"panes":all}),
+            "pane.read" => json!({"read":{"text":"$ make","revision":rev.load(Relaxed)}}),
+            "pane.send_input" => {
+                log.lock().unwrap().push(p);
+                json!({})
+            }
+            other => panic!("unexpected Herdr method: {other}"),
+        })
     });
-    let env = |k: &str| match k {
-        "HERDR_ENV" => Some("1".to_owned()),
-        "HERDR_SOCKET_PATH" => Some(socket.display().to_string()),
-        "HERDR_PANE_ID" => Some("own".to_owned()),
-        _ => None,
-    };
     Fake {
-        panes: Panes::open(env, true).unwrap(),
+        panes: Panes::with_rpc(rpc, "own".into()),
         sent,
         revision,
         requests,
-        _dir: dir,
     }
 }
 
@@ -94,11 +74,10 @@ fn yes(
 fn no_panes_outside_herdr_or_with_shepherding_off() {
     let inside = |k: &str| match k {
         "HERDR_ENV" => Some("1".to_owned()),
-        "HERDR_SOCKET_PATH" => Some("/nowhere".to_owned()),
+        "HERDR_SOCKET_PATH" => Some("unused".to_owned()),
         "HERDR_PANE_ID" => Some("own".to_owned()),
         _ => None,
     };
-    assert!(Panes::open(inside, true).is_some());
     assert!(Panes::open(inside, false).is_none(), "shepherding off");
     assert!(Panes::open(|_| None, true).is_none(), "outside Herdr");
 }
@@ -306,13 +285,8 @@ fn the_per_turn_note_makes_no_request_after_open() {
 
 #[test]
 fn the_note_still_orients_the_model_if_the_first_listing_failed() {
-    let env = |k: &str| match k {
-        "HERDR_ENV" => Some("1".to_owned()),
-        "HERDR_SOCKET_PATH" => Some("/nowhere/herdr.sock".to_owned()),
-        "HERDR_PANE_ID" => Some("own".to_owned()),
-        _ => None,
-    };
-    let note = Panes::open(env, true).unwrap().note();
+    let down: Rpc = Box::new(|_, _| anyhow::bail!("Herdr is not answering"));
+    let note = Panes::with_rpc(down, "own".into()).note();
     assert!(
         note.contains("inside a Herdr terminal") && note.contains("action=list"),
         "{note}"

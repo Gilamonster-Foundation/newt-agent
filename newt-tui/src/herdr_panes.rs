@@ -38,8 +38,13 @@ struct Entry {
     what: String,
 }
 
+/// The one seam: (method, params) to Herdr's reply. Production wraps
+/// `Herdr::rpc`; tests answer in memory.
+type Rpc = Box<dyn Fn(&str, Value) -> Result<Value> + Send>;
+
 pub(crate) struct Panes {
-    host: Herdr,
+    rpc: Rpc,
+    parent: String,
     /// The last listing. The per-turn note renders this and never waits on Herdr.
     seen: Option<Vec<Entry>>,
     /// Keyed by terminal, so a pane moved or replaced under a label is not granted.
@@ -61,24 +66,61 @@ impl Panes {
         if !cfg!(unix) || !shepherding || env("HERDR_ENV").as_deref() != Some("1") {
             return None;
         }
+        let host = Herdr {
+            socket: env("HERDR_SOCKET_PATH")?.into(),
+            parent: env("HERDR_PANE_ID")?,
+        };
+        let parent = host.parent.clone();
+        Some(Self::with_rpc(
+            Box::new(move |method, params| host.rpc(method, params)),
+            parent,
+        ))
+    }
+
+    fn with_rpc(rpc: Rpc, parent: String) -> Self {
         let mut panes = Self {
-            host: Herdr {
-                socket: env("HERDR_SOCKET_PATH")?.into(),
-                parent: env("HERDR_PANE_ID")?,
-            },
+            rpc,
+            parent,
             seen: None,
             rights: HashMap::new(),
         };
         let _ = panes.refresh();
-        Some(panes)
+        panes
+    }
+
+    fn pane(&self, id: &str) -> Result<Pane> {
+        let reply = (self.rpc)("pane.get", json!({"pane_id":id}))?;
+        Ok(serde_json::from_value(reply["pane"].clone())?)
+    }
+
+    /// The screen's revision and tail, for a pane still in newt's tab.
+    fn read(&self, pane: &Pane) -> Result<(u64, String)> {
+        let live = self.pane(&pane.pane_id)?;
+        ensure!(
+            live.terminal_id == pane.terminal_id && live.tab_id == self.pane(&self.parent)?.tab_id,
+            "The terminal was moved or replaced. List the panes again."
+        );
+        let reply = (self.rpc)(
+            "pane.read",
+            json!({"pane_id":pane.pane_id,"source":"recent_unwrapped","lines":80}),
+        )?;
+        let read = &reply["read"];
+        let revision = read["revision"]
+            .as_u64()
+            .context("Herdr omitted the screen revision")?;
+        let text = read["text"]
+            .as_str()
+            .context("Herdr omitted terminal text")?;
+        let tail = text.char_indices().rev().nth(8191).map_or(0, |(i, _)| i);
+        Ok((revision, text[tail..].to_owned()))
     }
 
     /// Panes in newt's tab other than newt's own, each with a stable label.
     fn entries(&self) -> Result<Vec<Entry>> {
-        let tab = self.host.pane(&self.host.parent)?.tab_id;
-        let reply = self.host.rpc("pane.list", json!({}))?;
+        let tab = self.pane(&self.parent)?.tab_id;
+        let reply = (self.rpc)("pane.list", json!({}))?;
         let mut infos: Vec<Info> = serde_json::from_value(reply["panes"].clone())?;
-        infos.retain(|i| i.tab_id == tab && i.pane_id != self.host.parent);
+        infos.retain(|i| i.tab_id == tab && i.pane_id != self.parent);
         infos.sort_by(|a, b| a.pane_id.cmp(&b.pane_id));
         let mut seen: HashMap<String, usize> = HashMap::new();
         Ok(infos
@@ -216,7 +258,7 @@ impl Panes {
                     held.read,
                     "No read grant on {label}. Ask with action=grant."
                 );
-                let (_, text) = self.host.read(&entry.pane)?;
+                let (_, text) = self.read(&entry.pane)?;
                 Ok(newt_core::agentic::wrap_untrusted(
                     "Herdr pane screen",
                     &text,
@@ -228,7 +270,7 @@ impl Panes {
                     "No write grant on {label}. Ask with action=grant."
                 );
                 let text = literal(args)?;
-                self.host.read(&entry.pane)?;
+                self.read(&entry.pane)?;
                 self.send(&entry.pane, text, false)?;
                 Ok(format!("Typed into {label} without pressing Enter."))
             }
@@ -239,7 +281,7 @@ impl Panes {
                     "No write grant on {label}. Ask with action=grant."
                 );
                 let text = literal(args)?;
-                let (revision, _) = self.host.read(&entry.pane)?;
+                let (revision, _) = self.read(&entry.pane)?;
                 let q = format!(
                     "Execute in {label} ({}, {}) and press Enter?\n{}",
                     entry.pane.pane_id,
@@ -251,7 +293,7 @@ impl Panes {
                     "Operator denied the execute."
                 );
                 ensure!(
-                    self.host.read(&entry.pane)?.0 == revision,
+                    self.read(&entry.pane)?.0 == revision,
                     "Pane changed before delivery. Read it and ask again."
                 );
                 self.send(&entry.pane, text, true)?;
@@ -263,7 +305,7 @@ impl Panes {
 
     fn send(&self, pane: &Pane, text: &str, enter: bool) -> Result<()> {
         let keys = if enter { vec!["Enter"] } else { vec![] };
-        self.host.rpc(
+        (self.rpc)(
             "pane.send_input",
             json!({"pane_id":pane.pane_id,"text":text,"keys":keys}),
         )?;
@@ -299,5 +341,5 @@ fn ask_once(
     crate::settings_form::ask_choice(ask, &form.definition)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests;
