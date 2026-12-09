@@ -6816,38 +6816,67 @@ fn new_conversation_message(active_persona: Option<&Persona>) -> String {
     }
 }
 
-/// The line printed after a `/new` · `/end` · `/restart` · `/start` rotation
+/// How a conversation-boundary verb rotates the session (#1030, #3571).
+///
+/// `/new` (alias `/clear`) and `/restart` FINALIZE the outgoing conversation.
+/// `/new --keep [title]` SWITCHES without finalizing: it leaves the outgoing
+/// conversation OPEN and resumable and skips close-time note extraction. That
+/// was `/start`, which #3571 folded into `/new` as an argument. `/end` is a
+/// retired pointer and is not a rotation at all.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Rotation<'a> {
+    /// The `end_reason` / [`close_out_message`] word: `new`, `restart`, `keep`.
+    pub reason: &'static str,
+    /// The pre-title for a `--keep` conversation (empty otherwise).
+    pub title: &'a str,
+}
+
+impl Rotation<'_> {
+    /// Whether the outgoing conversation is closed out: note extraction and
+    /// `end_conversation`. `--keep` does neither.
+    pub(crate) fn finalizes(&self) -> bool {
+        self.reason != "keep"
+    }
+}
+
+/// The rotation a typed verb asks for, or `None` if it is not one.
+pub(crate) fn rotation<'a>(verb: &str, arg: &'a str) -> Option<Rotation<'a>> {
+    match verb {
+        "new" | "clear" => Some(match arg.strip_prefix("--keep") {
+            Some(rest) if rest.is_empty() || rest.starts_with(char::is_whitespace) => Rotation {
+                reason: "keep",
+                title: rest.trim(),
+            },
+            _ => Rotation {
+                reason: "new",
+                title: "",
+            },
+        }),
+        "restart" => Some(Rotation {
+            reason: "restart",
+            title: "",
+        }),
+        _ => None,
+    }
+}
+
+/// The line printed after a `/new` · `/new --keep` · `/restart` rotation
 /// (#1030). `started` is [`new_conversation_message`]. `/new` keeps its bare
-/// historical message; the finalizers (`/end`, `/restart`) note the old
-/// conversation is saved and `/resume`-able; `/start` notes it stays OPEN. The
+/// historical message; `/restart` notes the old conversation is saved and
+/// `/resume`-able; `--keep` notes it stays OPEN. The
 /// old "won't resume next launch" wording is retired — with fresh-on-launch
 /// nothing auto-resumes, so `/resume` is how you get back either way.
 ///
 /// `outgoing_durable` is true when a durable conversation row exists: an
 /// accepted prompt receipt, a completed turn, or an explicitly titled
-/// `/start`. A prompt-only failed/cancelled turn is therefore resumable. It is
+/// `/new --keep`. A prompt-only failed/cancelled turn is therefore resumable. It is
 /// false only when nothing was recorded or the session is ephemeral.
 pub(crate) fn close_out_message(reason: &str, started: &str, outgoing_durable: bool) -> String {
-    // #1165/#1170: `/end` must LEAD with the ending regardless of whether the
-    // outgoing conversation was durable — the operator typed "end" and
-    // expects ending language, not "Started a new conversation." A truly
-    // untouched conversation had nothing to save, so drop the "/resume to
-    // reopen" that it cannot honor; prompt-only durable content keeps it.
-    if reason == "end" {
-        return if outgoing_durable {
-            "Conversation ended and saved — /resume to reopen it, /exit to leave newt. \
-             (A fresh conversation is now open.)"
-                .to_string()
-        } else {
-            "Conversation ended — /exit to leave newt. (A fresh conversation is now open.)"
-                .to_string()
-        };
-    }
     if !outgoing_durable {
         return started.to_string();
     }
     match reason {
-        "start" => {
+        "keep" => {
             format!("{started} The previous conversation stays open — /resume to return to it.")
         }
         "new" => started.to_string(),
@@ -10210,28 +10239,24 @@ fn help_request(task: &str) -> Option<String> {
         return rest.first().map(|c| c.to_string());
     }
     let is_help_token = |a: &&str| matches!(*a, "--help" | "-h" | "help");
-    // #1030: `/start`, `/rename` and its `/name` alias take a free-text TITLE,
+    // #1030: `/new --keep`, `/rename` and its `/name` alias take a free-text TITLE,
     // so a `help`/`-h`/`--help` token INSIDE a title must NOT be read as a help
     // request — only an invocation whose SOLE argument is the help token asks
-    // for help (folded to the page documenting each: /start under /new,
+    // for help (folded to the page documenting each: /new --keep under /new,
     // /rename under /conversation).
     //
     // **`/name` was missing from this list** until #2009 PR5, so `/name help me
     // debug` opened a help page instead of retitling the conversation. A list
     // of verb names is exactly the shape that goes stale when an alias is
     // added, which is why the settings arm below asks the FIELD instead.
-    if matches!(cmd, "start" | "rename" | "name") {
+    if matches!(cmd, "rename" | "name") {
         if rest.len() == 1 && is_help_token(&rest[0]) {
-            return Some(
-                if cmd == "start" {
-                    "new"
-                } else {
-                    "conversation"
-                }
-                .to_string(),
-            );
+            return Some("conversation".to_string());
         }
         return None;
+    }
+    if matches!(cmd, "new" | "clear") && rest.first() == Some(&"--keep") {
+        return (rest.len() == 2 && is_help_token(&rest[1])).then(|| "new".to_string());
     }
     // The same rule for a free-text SETTING, arriving through a different
     // door: `/settings prompt "help me"` is a template. Asked of the field, so

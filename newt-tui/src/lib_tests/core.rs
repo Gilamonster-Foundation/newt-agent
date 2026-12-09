@@ -1299,14 +1299,15 @@ fn help_request_recognizes_every_form() {
 }
 
 #[test]
-fn help_request_treats_start_and_rename_titles_as_titles_not_help() {
-    // #1030: /start and /rename take a free-text title, so a help token INSIDE
+fn help_request_treats_keep_and_rename_titles_as_titles_not_help() {
+    // #1030: /new --keep and /rename take a free-text title, so a help token INSIDE
     // the title must not be swallowed by the help interceptor.
-    assert_eq!(help_request("/start help me debug"), None);
+    assert_eq!(help_request("/new --keep help me debug"), None);
     assert_eq!(help_request("/rename fix the -h flag"), None);
-    assert_eq!(help_request("/start My Title"), None);
+    assert_eq!(help_request("/new --keep My Title"), None);
     // A SOLE help token still asks for help, folded to the documenting page.
-    assert_eq!(help_request("/start --help").as_deref(), Some("new"));
+    assert_eq!(help_request("/new --keep --help").as_deref(), Some("new"));
+    assert_eq!(help_request("/new --help").as_deref(), Some("new"));
     assert_eq!(help_request("/rename -h").as_deref(), Some("conversation"));
 
     // **`/name` is `/rename`'s alias and was NOT carved out** — the list named
@@ -1830,6 +1831,37 @@ fn retired_dials_through_the_real_router_mutate_nothing() {
     // proving the routing distinction, not just shared inertness.
     assert!(dispatch_slash("/psyche tenacity relentless", "/ws", false, false, false).unwrap());
     assert_eq!(cli_tenacity(), Some(Tenacity::Relentless));
+}
+
+/// #3571: `/new --keep [title]` is what `/start` was — it leaves the outgoing
+/// conversation open and skips finalization — and bare `/new` is unchanged.
+#[test]
+fn new_keep_leaves_the_conversation_open_and_plain_new_finalizes() {
+    let keep = rotation("new", "--keep My Title").expect("a rotation");
+    assert_eq!((keep.reason, keep.title), ("keep", "My Title"));
+    assert!(!keep.finalizes(), "--keep must skip finalization");
+    assert_eq!(rotation("clear", "--keep").unwrap().title, "");
+    assert!(!rotation("clear", "--keep").unwrap().finalizes());
+    // `--keepers` is a word, not the flag; bare `/new` still finalizes.
+    for arg in ["", "--keepers", "keep", "some title"] {
+        let plain = rotation("new", arg).expect("a rotation");
+        assert_eq!((plain.reason, plain.title), ("new", ""), "{arg:?}");
+        assert!(plain.finalizes());
+    }
+    assert!(rotation("restart", "").unwrap().finalizes());
+    // The retired spellings are no longer rotations.
+    assert!(rotation("end", "").is_none());
+    assert!(rotation("start", "t").is_none());
+}
+
+/// #3571: `/end` and `/start` answer with their new home, never "unknown".
+#[test]
+fn end_and_start_are_pointers_that_keep_the_session() {
+    for (token, home) in [("end", "/new"), ("start", "/new --keep")] {
+        assert!(dispatch_slash(&format!("/{token} x"), "/ws", false, false, false).unwrap());
+        let msg = slash_registry::fallthrough_message(token);
+        assert!(msg.contains("retired") && msg.contains(home), "{msg}");
+    }
 }
 
 #[test]

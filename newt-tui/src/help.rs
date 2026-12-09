@@ -9,7 +9,7 @@ use newt_core::role_profile::Cognition;
 pub(super) fn canonical_help_topic(cmd: &str) -> &str {
     match cmd {
         "quit" => "exit",
-        "end" | "restart" | "clear" => "new",
+        "end" | "start" | "restart" | "clear" => "new",
         "allow" => "permissions",
         "auth" => "mcp",
         "plan" => "roadmap",
@@ -320,13 +320,14 @@ NOTES). Survives /new. View usage with /memory.
         }
         "new" => {
             "\
-/new · /end · /restart · /start — begin a new conversation
+/new · /restart — begin a new conversation
 
-/new, /end, and /restart FINALIZE the current conversation (its summary is
-extracted to memory) and start a fresh one, staying in the session. /start
+/new and /restart FINALIZE the current conversation (its summary is extracted
+to memory) and start a fresh one, staying in the session. /new --keep [title]
 switches to a fresh one too but leaves the previous conversation OPEN so you can
-/resume it. /start <title> and /rename <title> name a conversation so it is easy
-to find in /resume. Nothing auto-resumes on next launch (#1030) — use /resume to
+/resume it. /new --keep <title> and /rename <title> name a conversation so it is
+easy to find in /resume. /end and /start are retired: use /new and
+/new --keep. Nothing auto-resumes on next launch (#1030) — use /resume to
 reopen a past conversation. /exit · /quit · vi :wq leave the session."
         }
         "conversation" => {
@@ -837,9 +838,8 @@ pub(crate) fn help_lines() -> &'static [&'static str] {
         "  /discuss [text]          - leave a pending decision open and talk it through in chat instead (alias: /chat); \
          says so if nothing is pending",
         "  /new                     - finalize this conversation and start a fresh one (stays in the session; alias: /clear)",
-        "  /end                     - the same, recorded as ended by /end rather than /new (it no longer exits — use /exit)",
         "  /restart                 - the same, recorded as a restart",
-        "  /start [title]           - begin a new conversation, leaving the current one open to /resume",
+        "  /new --keep [title]      - begin a new conversation, leaving the current one open to /resume",
         "  /resume [name|search|n|id] - find & reopen a past conversation: bare lists recent, then match by name/title, id, or full-text search",
         "  /resume find [query]     - search conversations WITHOUT reopening one (bare: browse)",
         "  /resume list             - list saved conversations",

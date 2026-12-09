@@ -22,9 +22,8 @@
   /remember <fact>         - add a fact to persistent NOTES.md
   /discuss [text]          - leave a pending decision open and talk it through in chat instead (alias: /chat); says so if nothing is pending
   /new                     - finalize this conversation and start a fresh one (stays in the session; alias: /clear)
-  /end                     - the same, recorded as ended by /end rather than /new (it no longer exits — use /exit)
   /restart                 - the same, recorded as a restart
-  /start [title]           - begin a new conversation, leaving the current one open to /resume
+  /new --keep [title]      - begin a new conversation, leaving the current one open to /resume
   /resume [name|search|n|id] - find & reopen a past conversation: bare lists recent, then match by name/title, id, or full-text search
   /resume find [query]     - search conversations WITHOUT reopening one (bare: browse)
   /resume list             - list saved conversations

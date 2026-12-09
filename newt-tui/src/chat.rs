@@ -7020,26 +7020,22 @@ fn session_body(
                         println!();
                         continue;
                     }
-                    // `/new` · `/end` · `/restart` finalize the current
-                    // conversation and drop into a fresh one; `/start [title]`
-                    // SWITCHES to a fresh one but leaves the outgoing OPEN and
-                    // resumable (#1030). All stay in the session — `/exit` ·
-                    // `/quit` · vi `:wq` leave. The `end_reason`, the message,
-                    // and (for /start) an optional pre-title are what differ.
+                    // `/new` · `/restart` finalize the current conversation and
+                    // drop into a fresh one; `/new --keep [title]` SWITCHES to a
+                    // fresh one but leaves the outgoing OPEN and resumable
+                    // (#1030, #3571; it was `/start`). All stay in the session —
+                    // `/exit` · `/quit` · vi `:wq` leave. `/end` is a retired
+                    // pointer. The `end_reason`, the message, and (for --keep)
+                    // an optional pre-title are what differ.
                     let slash_verb = task.trim_start_matches('/');
                     let (verb, verb_arg) = slash_verb
                         .split_once(char::is_whitespace)
                         .map_or((slash_verb, ""), |(v, a)| (v, a.trim()));
-                    let close_word = match verb {
-                        // `/clear` is the Claude-Code-parity alias for `/new`.
-                        "new" | "clear" => Some("new"),
-                        "end" => Some("end"),
-                        "restart" => Some("restart"),
-                        "start" => Some("start"),
-                        _ => None,
-                    };
-                    if let Some(reason) = close_word {
-                        // #1030: /start SWITCHES (leaves the outgoing conversation
+                    let rotation = crate::rotation(verb, verb_arg);
+                    if let Some(rotation) = rotation {
+                        let reason = rotation.reason;
+                        let verb_arg = rotation.title;
+                        // #1030: `/new --keep` SWITCHES (leaves the outgoing conversation
                         // OPEN), so it does NOT finalize — skip close-time note
                         // extraction, which is a finalization action (running it on
                         // a still-open conversation also double-extracts when it is
@@ -7047,7 +7043,7 @@ fn session_body(
                         // /restart) extract as before; 19.4: extraction runs BEFORE
                         // the reset below wipes the history it reads, and failure
                         // never blocks the reset.
-                        if reason != "start" && smart_config.is_none() {
+                        if rotation.finalizes() && smart_config.is_none() {
                             let close_complete = build_session_summarizer(
                                 &sum_cfg,
                                 &cfg,
@@ -7088,7 +7084,7 @@ fn session_body(
                             // when durable content exists — a truly untouched
                             // conversation has no row to resolve, while a
                             // prompt-only conversation does.
-                            if reason != "start" && outgoing_durable {
+                            if rotation.finalizes() && outgoing_durable {
                                 if let Err(e) = store.end_conversation(&outgoing_id, reason) {
                                     print_newt(
                                         &format!("warning: could not mark conversation ended: {e}"),
@@ -7154,7 +7150,7 @@ fn session_body(
                         // new conversation for THIS process (a brand-new id — the
                         // claim is always granted).
                         if let Some(store) = conversation_store.as_ref() {
-                            if reason == "start" && !verb_arg.is_empty() {
+                            if reason == "keep" && !verb_arg.is_empty() {
                                 let _ = store.create_with_id(
                                     &active_conversation_id,
                                     verb_arg,

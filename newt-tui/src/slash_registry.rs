@@ -771,13 +771,12 @@ pub(crate) const COMMANDS: &[SlashCommand] = &[
         Disposition::Keep,
         Receipt::Missing,
     ),
-    cmd(
-        // **NOT an alias of `/new`, though the help said so for two years.**
-        // `end_reason` is a persisted column (`store.rs:2017`), and these
-        // write different values into it. Two rows, because the difference
-        // outlives the session that made it.
+    cmd_on(
+        // #3571: differed from `/new` only in the `end_reason` it recorded, so
+        // it is a pointer. The row stays so `/end` never answers "unknown".
         "end",
         &[],
+        Surface::Retired("/new"),
         Family::Session,
         Disposition::Keep,
         Receipt::Missing,
@@ -801,12 +800,12 @@ pub(crate) const COMMANDS: &[SlashCommand] = &[
         Disposition::Keep,
         Receipt::None_,
     ),
-    cmd(
-        // The one that is obviously distinct: `/start` SWITCHES without
-        // finalizing — it skips close-time note extraction, leaves the
-        // outgoing conversation OPEN and resumable, and takes a title.
+    cmd_on(
+        // #3571: `/start` SWITCHED without finalizing, so it is not an alias
+        // of `/new`; it became the argument `/new --keep [title]`.
         "start",
         &[],
+        Surface::Retired("/new --keep"),
         Family::Session,
         Disposition::Keep,
         Receipt::Missing,

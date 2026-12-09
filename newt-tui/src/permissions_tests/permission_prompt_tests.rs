@@ -4292,38 +4292,23 @@ fn help_lists_the_mode_and_posture_commands() {
 }
 
 #[test]
-fn help_lists_the_start_and_rename_commands() {
+fn help_lists_the_keep_and_rename_commands() {
     // #1030 lifecycle verbs must be discoverable in /help.
-    assert!(help_lines().iter().any(|l| l.contains("/start")));
+    assert!(help_lines().iter().any(|l| l.contains("/new --keep")));
     assert!(help_lines().iter().any(|l| l.contains("/rename")));
 }
 
 #[test]
 fn close_out_message_reflects_the_rotation_kind() {
-    // Persisted outgoing: /new is bare; /start says stays-open; the finalizers
-    // point at /resume (no more "won't resume next launch").
+    // Persisted outgoing: /new is bare; --keep says stays-open; /restart
+    // points at /resume (no more "won't resume next launch").
     assert_eq!(close_out_message("new", "NEW", true), "NEW");
-    assert!(close_out_message("start", "NEW", true).contains("stays open"));
-    assert!(close_out_message("start", "NEW", true).contains("/resume"));
-    // #1165: /end LEADS with the ending, never "Started a new conversation".
-    let end = close_out_message("end", "NEW", true);
-    assert!(end.starts_with("Conversation ended"), "{end}");
-    assert!(end.contains("/resume to reopen"), "{end}");
-    assert!(
-        !end.starts_with("NEW"),
-        "end must not headline the new conversation: {end}"
-    );
+    assert!(close_out_message("keep", "NEW", true).contains("stays open"));
+    assert!(close_out_message("keep", "NEW", true).contains("/resume"));
     assert!(close_out_message("restart", "NEW", true).contains("/resume to reopen"));
     // Nothing persisted (empty conversation or ephemeral session): no
-    // resume promise — the plain new-conversation line for start/new/
-    // restart, but /end STILL leads with the ending (#1170 UAT gap).
-    assert_eq!(close_out_message("start", "NEW", false), "NEW");
-    let end_empty = close_out_message("end", "NEW", false);
-    assert!(end_empty.starts_with("Conversation ended"), "{end_empty}");
-    assert!(
-        !end_empty.contains("/resume"),
-        "nothing to reopen: {end_empty}"
-    );
+    // resume promise — the plain new-conversation line.
+    assert_eq!(close_out_message("keep", "NEW", false), "NEW");
 }
 
 /// **C4b (#1944): the terminal is a responder, not just an abort key.**
