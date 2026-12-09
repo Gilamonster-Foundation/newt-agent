@@ -84,7 +84,7 @@ def test_diff_nonempty_evaluator_fails_on_empty() -> None:
     assert not res.passed
 
 
-def test_default_evaluator_names_includes_five() -> None:
+def test_default_evaluator_names_includes_six() -> None:
     names = evalmod.default_evaluator_names()
     assert set(names) == {
         "diff_nonempty",
@@ -92,6 +92,7 @@ def test_default_evaluator_names_includes_five() -> None:
         "rust_compiles",
         "tests_pass",
         "pattern_match",
+        "python_imports",
     }
 
 
