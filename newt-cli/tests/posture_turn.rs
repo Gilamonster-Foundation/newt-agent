@@ -38,7 +38,7 @@ fn final_response(streaming: bool) -> ResponseTemplate {
 
 /// Grounds the command/settings state tests in the actual `run_chat` accepted
 /// turn: settings must affect BOTH the next system prompt and real filesystem
-/// dispatch, and `/posture off` must release only that clamp. Piped stdin uses
+/// dispatch, and `/settings posture off` must release only that clamp. Piped stdin uses
 /// the real lean surface and slash dispatcher without PTY rendering timing.
 ///
 /// Action nudges are explicitly off to isolate posture enforcement from the
@@ -228,7 +228,7 @@ scheduled = false
     input
         .write_all(
             format!(
-                "/settings posture locked\n{LOCKED_TASK}\n/posture off\n{RELEASED_TASK}\n/quit\n"
+                "/settings posture locked\n{LOCKED_TASK}\n/settings posture off\n{RELEASED_TASK}\n/quit\n"
             )
             .as_bytes(),
         )

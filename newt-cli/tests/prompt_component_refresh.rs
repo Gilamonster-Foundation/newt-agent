@@ -414,7 +414,7 @@ async fn an_off_skill_leaves_the_active_posture_and_bare_skills_lists() {
     let mut input = child.stdin.take().unwrap();
     input
         .write_all(
-            b"/posture guided\nTURN_ONE\n/settings skills off alpha\nTURN_TWO\n/settings skills\nTURN_THREE\n/quit\n",
+            b"/settings posture guided\nTURN_ONE\n/settings skills off alpha\nTURN_TWO\n/settings skills\nTURN_THREE\n/quit\n",
         )
         .await
         .unwrap();
