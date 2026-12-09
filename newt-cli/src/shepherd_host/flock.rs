@@ -94,17 +94,35 @@ impl MemberProcess for Durable {
     }
 }
 
-/// The answers in `trace` after the first `seen` records.
-fn new_answers(trace: &str, seen: &mut usize) -> Vec<MemberEnd> {
-    let answers: Vec<MemberEnd> = trace
+/// The answers in `tail`, the bytes appended to the trace since the last
+/// read, and how many bytes of it are complete. A last line with no newline
+/// yet may be half written, so it is neither parsed nor counted: the next
+/// read starts at its beginning.
+fn new_answers(tail: &str) -> (Vec<MemberEnd>, usize) {
+    let complete = tail.rfind('\n').map_or(0, |at| at + 1);
+    let answers = tail[..complete]
         .lines()
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
         .filter(|record| record["kind"] == MEMBER_END_KIND)
         .filter_map(|record| serde_json::from_value(record).ok())
         .collect();
-    let fresh = answers.get(*seen..).unwrap_or_default().to_vec();
-    *seen = answers.len();
-    fresh
+    (answers, complete)
+}
+
+/// What is past `offset` in the file, as text; a cut inside a multi-byte
+/// character is trimmed so the next read resumes at its start.
+async fn read_from(path: &Path, offset: u64) -> Option<String> {
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+    let mut file = tokio::fs::File::open(path).await.ok()?;
+    file.seek(std::io::SeekFrom::Start(offset)).await.ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).await.ok()?;
+    let end = match std::str::from_utf8(&bytes) {
+        Ok(_) => bytes.len(),
+        Err(e) => e.valid_up_to(),
+    };
+    bytes.truncate(end);
+    String::from_utf8(bytes).ok()
 }
 
 /// Hand each message to the child, one at a time: the next is not written
@@ -138,13 +156,15 @@ async fn deliver(
 
 /// Read the trace for answers and show each on the member's row.
 async fn read_answers(trace: PathBuf, log: MemberLog, answered: UnboundedSender<()>) {
-    let mut seen = 0;
+    let mut offset = 0u64;
     loop {
         tokio::time::sleep(ANSWER_POLL).await;
-        let Ok(text) = tokio::fs::read_to_string(&trace).await else {
+        let Some(tail) = read_from(&trace, offset).await else {
             continue;
         };
-        for answer in new_answers(&text, &mut seen) {
+        let (fresh, consumed) = new_answers(&tail);
+        offset += consumed as u64;
+        for answer in fresh {
             match &answer.error {
                 Some(error) => log.say(&format!("(the turn failed: {error})")),
                 None => log.say(&answer.reply),
@@ -245,18 +265,45 @@ mod tests {
 
     #[test]
     fn each_answer_is_read_once_and_other_records_are_not_answers() {
-        let mut seen = 0;
-        let trace = format!("{{\"kind\":\"solve_result\"}}\n{}\n", record("one"));
-        let fresh = new_answers(&trace, &mut seen);
+        let first = format!("{{\"kind\":\"solve_result\"}}\n{}\n", record("one"));
+        let (fresh, used) = new_answers(&first);
         assert_eq!(fresh.len(), 1);
         assert_eq!(fresh[0].reply, "one");
-        let trace = format!("{trace}{}\n", record("two"));
-        let fresh = new_answers(&trace, &mut seen);
+        assert_eq!(used, first.len());
+        // The reader passes only what was appended since.
+        let (fresh, used) = new_answers(&format!("{}\n", record("two")));
         assert_eq!(
             fresh.iter().map(|a| a.reply.as_str()).collect::<Vec<_>>(),
             ["two"]
         );
-        assert!(new_answers(&trace, &mut seen).is_empty());
+        assert!(used > 0);
+        assert!(new_answers("").0.is_empty());
+    }
+
+    /// #3569 review: a record still being written is not consumed, so the
+    /// offset does not move past it and it is read whole next time.
+    #[test]
+    fn a_half_written_last_line_is_left_for_the_next_read() {
+        let done = format!("{}\n", record("one"));
+        let line = record("two");
+        let (half, rest) = line.split_at(line.len() / 2);
+        let (fresh, used) = new_answers(&format!("{done}{half}"));
+        assert_eq!(fresh.len(), 1);
+        assert_eq!(used, done.len(), "the partial line is not counted");
+        let (fresh, used) = new_answers(&format!("{half}{rest}\n"));
+        assert_eq!(fresh[0].reply, "two");
+        assert_eq!(used, line.len() + 1);
+    }
+
+    #[tokio::test]
+    async fn only_the_appended_bytes_are_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trace");
+        std::fs::write(&path, "abc\n").unwrap();
+        assert_eq!(read_from(&path, 0).await.unwrap(), "abc\n");
+        assert_eq!(read_from(&path, 4).await.unwrap(), "");
+        std::fs::write(&path, "abc\ndef\n").unwrap();
+        assert_eq!(read_from(&path, 4).await.unwrap(), "def\n");
     }
 
     #[test]
