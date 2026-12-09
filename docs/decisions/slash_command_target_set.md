@@ -215,7 +215,7 @@ UPDATE_DOCS=1 cargo test -p newt-tui the_target_set_doc_is_generated_from_this_r
 | `/discuss` | `/chat` | `/` command | Session | keep — it performs | — read-only |
 | `/dock` | — | `/` command | Session | keep — it performs | `~/.newt/events.jsonl` (chained) |
 | `/end` | — | `/` command | Session | keep — it performs | **none — #1965** |
-| `/flock` | — | `/` command | Session | keep — it performs | **none — #1965** |
+| `/flock` | — | `/` command | Session | keep — it performs | `~/.newt/events.jsonl` (chained) |
 | `/settings index` | — | field of `/settings` | Session | absorb → `/settings index` | `~/.newt/receipts.jsonl` |
 | `/mcp` | — | `/` command | Session | panel — a chooser, needs a region (#1979) | **none — #1965** |
 | `/new` | `/clear` | `/` command | Session | keep — it performs | **none — #1965** |
@@ -259,6 +259,6 @@ UPDATE_DOCS=1 cargo test -p newt-tui the_target_set_doc_is_generated_from_this_r
 | `/thinking` | — | retired → `/settings thinking` | Tuning | absorb → `/settings thinking` | `~/.newt/receipts.jsonl` |
 | `/settings tools` | — | field of `/settings` | Tuning | absorb → `/settings tools` | `~/.newt/receipts.jsonl` |
 
-**91 registered, 48 of them typed as `/` commands (59 tokens).** Absorb 27 · keep 60 · panel 4. Receipts: settings 27 · events 7 · workspace policies 1 · read-only 36 · **missing 20**.
+**91 registered, 48 of them typed as `/` commands (59 tokens).** Absorb 27 · keep 60 · panel 4. Receipts: settings 27 · events 8 · workspace policies 1 · read-only 36 · **missing 19**.
 
 <!-- END GENERATED -->

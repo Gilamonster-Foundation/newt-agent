@@ -611,7 +611,7 @@ pub(crate) const COMMANDS: &[SlashCommand] = &[
         &[],
         Family::Session,
         Disposition::Keep,
-        Receipt::Missing,
+        Receipt::Event,
     ),
     // #3370: the backend and model each shepherd seat runs on. Field rows; on
     // a rich TTY `/settings shepherd-<seat>` alone opens the picker, and typed

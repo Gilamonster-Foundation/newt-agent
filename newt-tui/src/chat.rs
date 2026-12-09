@@ -5495,8 +5495,15 @@ fn session_body(
                     // #3569: durable sub-agents, and `/flock shepherd` (what
                     // `/shepherding` was).
                     if slash_body == "flock" || slash_body.starts_with("flock ") {
-                        for said in crate::commands::flock::run(slash_body, flock.as_deref()) {
-                            print_newt(&said, color, verbose);
+                        let reply = crate::commands::flock::run(slash_body, flock.as_deref());
+                        if let Some(name) = &reply.started {
+                            crate::event_receipt::flock_started(name);
+                        }
+                        if let Some(name) = &reply.stopped {
+                            crate::event_receipt::flock_stopped(name);
+                        }
+                        for said in &reply.lines {
+                            print_newt(said, color, verbose);
                         }
                         println!();
                         continue;

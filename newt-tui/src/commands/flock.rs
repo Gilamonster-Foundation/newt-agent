@@ -10,42 +10,65 @@ use newt_core::agentic::flock::Flock;
 const SWITCH_HINT: &str = "select it in the list (ctrl+space a, then enter) to talk to it; \
                            ctrl+space m returns to main";
 
+/// What a typed `/flock` line answered with, and the state change it made, so
+/// the caller can journal it where the event journal is reachable.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Reply {
+    pub lines: Vec<String>,
+    /// The member this line started.
+    pub started: Option<String>,
+    /// The member this line asked to stop.
+    pub stopped: Option<String>,
+}
+
+impl From<Vec<String>> for Reply {
+    fn from(lines: Vec<String>) -> Self {
+        Self {
+            lines,
+            ..Self::default()
+        }
+    }
+}
+
 /// Run one typed `/flock` line against the session's `flock` (`None` where
-/// the host cannot confine a member), returning the lines to show.
-pub(crate) fn run(line: &str, flock: Option<&Flock>) -> Vec<String> {
+/// the host cannot confine a member).
+pub(crate) fn run(line: &str, flock: Option<&Flock>) -> Reply {
     let body = line.trim_start().trim_start_matches('/');
     let mut words = body.split_whitespace().skip(1);
     let sub = words.next();
     if sub == Some("shepherd") {
-        return vec![super::settings::shepherding_command(line)];
+        return vec![super::settings::shepherding_command(line)].into();
     }
     let Some(flock) = flock else {
         return vec![
             "durable sub-agents need the confined lane, which this session cannot run \
              (it needs Landlock on Linux or Seatbelt on macOS)"
                 .into(),
-        ];
+        ]
+        .into();
     };
     let rest: Vec<&str> = words.collect();
     match (sub, rest.as_slice()) {
-        (None, []) => list(flock),
-        (Some("new"), []) => started(flock.start(None)),
-        (Some("new"), [name]) => started(flock.start(Some(name))),
-        (Some("stop"), [name]) if flock.stop(name) => {
-            vec![format!("asked {name} to stop")]
-        }
-        (Some("stop"), [name]) => vec![format!("no running sub-agent is called `{name}`")],
+        (None, []) => list(flock).into(),
+        (Some("new"), [] | [_]) => match flock.start(rest.first().copied()) {
+            Ok(name) => Reply {
+                lines: vec![format!("{name} started, confined; {SWITCH_HINT}")],
+                started: Some(name),
+                ..Reply::default()
+            },
+            Err(why) => vec![format!("not started: {why}")].into(),
+        },
+        (Some("stop"), [name]) if flock.stop(name) => Reply {
+            lines: vec![format!("asked {name} to stop")],
+            stopped: Some((*name).to_string()),
+            ..Reply::default()
+        },
+        (Some("stop"), [name]) => vec![format!("no running sub-agent is called `{name}`")].into(),
         _ => vec![
             "usage: /flock · /flock new [name] · /flock stop <name> · /flock shepherd [on|off]"
                 .into(),
-        ],
-    }
-}
-
-fn started(result: Result<String, String>) -> Vec<String> {
-    match result {
-        Ok(name) => vec![format!("{name} started, confined; {SWITCH_HINT}")],
-        Err(why) => vec![format!("not started: {why}")],
+        ]
+        .into(),
     }
 }
 
@@ -89,34 +112,56 @@ mod tests {
     #[test]
     fn new_list_and_stop_walk_through_one_members_life() {
         let flock = flock();
-        assert!(run("/flock", Some(&flock))[0].starts_with("no durable"));
-        assert!(run("/flock new scout", Some(&flock))[0].starts_with("scout started, confined"));
-        assert!(run("/flock new", Some(&flock))[0].starts_with("flock-1 started"));
-        let listed = run("/flock", Some(&flock));
+        assert!(run("/flock", Some(&flock)).lines[0].starts_with("no durable"));
+        assert!(
+            run("/flock new scout", Some(&flock)).lines[0].starts_with("scout started, confined")
+        );
+        assert!(run("/flock new", Some(&flock)).lines[0].starts_with("flock-1 started"));
+        let listed = run("/flock", Some(&flock)).lines;
         assert!(
             listed[0].contains("scout") && listed[1].contains("flock-1"),
             "{listed:?}"
         );
         assert_eq!(
-            run("/flock stop scout", Some(&flock)),
+            run("/flock stop scout", Some(&flock)).lines,
             ["asked scout to stop"]
         );
-        assert!(run("/flock stop nobody", Some(&flock))[0].contains("no running"));
+        assert!(run("/flock stop nobody", Some(&flock)).lines[0].contains("no running"));
+    }
+
+    /// The state change a line made is reported, so it can be journaled.
+    #[test]
+    fn a_start_and_a_stop_report_the_member_they_changed_and_a_refusal_reports_none() {
+        let flock = flock();
+        let new = run("/flock new scout", Some(&flock));
+        assert_eq!((new.started.as_deref(), new.stopped), (Some("scout"), None));
+        let again = run("/flock new scout", Some(&flock));
+        assert_eq!(again.started, None, "a refused start changed nothing");
+        let stop = run("/flock stop scout", Some(&flock));
+        assert_eq!(
+            (stop.stopped.as_deref(), stop.started),
+            (Some("scout"), None)
+        );
+        assert_eq!(run("/flock stop nobody", Some(&flock)).stopped, None);
+        assert_eq!(
+            run("/flock", Some(&flock)),
+            Reply::from(run("/flock", Some(&flock)).lines)
+        );
     }
 
     #[test]
     fn a_session_that_cannot_confine_says_so_and_starts_nothing() {
-        assert!(run("/flock new", None)[0].contains("confined lane"));
-        assert!(run("/flock", None)[0].contains("confined lane"));
+        assert!(run("/flock new", None).lines[0].contains("confined lane"));
+        assert!(run("/flock", None).lines[0].contains("confined lane"));
     }
 
     #[test]
     fn a_duplicate_name_or_a_stray_argument_is_refused_in_words() {
         let flock = flock();
         run("/flock new a", Some(&flock));
-        assert!(run("/flock new a", Some(&flock))[0].contains("already running"));
-        assert!(run("/flock new a b", Some(&flock))[0].starts_with("usage:"));
-        assert!(run("/flock bogus", Some(&flock))[0].starts_with("usage:"));
+        assert!(run("/flock new a", Some(&flock)).lines[0].contains("already running"));
+        assert!(run("/flock new a b", Some(&flock)).lines[0].starts_with("usage:"));
+        assert!(run("/flock bogus", Some(&flock)).lines[0].starts_with("usage:"));
     }
 
     /// `/shepherding` moved here; the old word must point, not say "unknown".
@@ -131,7 +176,7 @@ mod tests {
     #[test]
     fn shepherd_is_the_old_shepherding_command_and_needs_no_flock() {
         let _guard = newt_core::test_guard::GlobalSettingsGuard::acquire();
-        let said = run("/flock shepherd on", None);
+        let said = run("/flock shepherd on", None).lines;
         assert!(said[0].contains("shepherding"), "{said:?}");
         assert_eq!(
             std::env::var(newt_core::config::SHEPHERD_ENV).as_deref(),
