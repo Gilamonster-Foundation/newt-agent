@@ -454,8 +454,8 @@ plugins-protocol  = { path = "plugins-protocol",  version = "=0.9.0" }
 # The umbrella crate `newt-agent-py` is the only consumer that turns
 # these on; default-feature builds of the rest of the workspace stay
 # Python-free.
-pyo3 = { version = "0.28", default-features = false, features = ["macros"] }
-pyo3-async-runtimes = { version = "0.28", default-features = false, features = ["tokio-runtime"] }
+pyo3 = { version = "0.30", default-features = false, features = ["macros"] }
+pyo3-async-runtimes = { version = "0.30", default-features = false, features = ["tokio-runtime"] }
 
 # Prometheus metrics (opt-in, used by newt-acp-worker for /metrics endpoint)
 prometheus = { version = "0.13", default-features = false }
