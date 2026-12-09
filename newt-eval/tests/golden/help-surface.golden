@@ -1,8 +1,8 @@
 === newt help (top) ===
 >  Available commands:
   /settings [field value]  - main settings index: Session · Permissions · Audit · Backends · Themes; text setters also work
-  /models                  - list the models the active backend serves, marking the active one
-  /models capabilities     - the same list as a matrix: tool use, thinking, context window, tuning
+  /status models           - list the models the active backend serves, marking the active one
+  /status models capabilities - the same list as a matrix: tool use, thinking, context window, tuning
   /model [name]            - pick a model, or switch by name (sticks across runs)
   /backends [name]         - backend panel on a rich TTY (choose · edit · add · remove); text: list, or switch by name
   /backend                 - alias of /backends

@@ -4960,6 +4960,11 @@ fn session_body(
                     // they ARE the same line by the time anything matches on
                     // it. A second renderer per topic is the sprawl this cut
                     // exists to remove.
+                    if let Some(pointer) = crate::status_topics::retired_typed_read(&task) {
+                        print_newt(&pointer, color, verbose);
+                        println!();
+                        continue;
+                    }
                     let task = match crate::status_topics::route(&task) {
                         crate::status_topics::Route::Topic(rewritten) => {
                             std::borrow::Cow::Owned(rewritten)

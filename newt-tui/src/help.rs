@@ -134,11 +134,12 @@ The text form works everywhere; bare /settings uses it outside a rich terminal:
         }
         "models" => {
             "\
-/models · /models capabilities — inspect the active endpoint's models
+/status models · /status models capabilities — inspect the active endpoint's models
+(/models is retired, #3571: it answers with a pointer here.)
 
-  /models                arrow-key model picker on a rich terminal; text list otherwise
-  /models capabilities   the matrix: Tool Use, Think (reasoning), Ctx Win,
-                         Safe Ctx, tuning Conf, and tested date
+  /status models                arrow-key model picker on a rich terminal; text list otherwise
+  /status models capabilities   the matrix: Tool Use, Think (reasoning), Ctx Win,
+                                Safe Ctx, tuning Conf, and tested date
 
 Untested rows show '—'; classify one with /probe <model>. Per-model overrides
 live in [model_tuning] (see /config)."
@@ -150,13 +151,13 @@ live in [model_tuning] (see /config)."
 Changes the model newt talks to. The choice sticks across runs (saved to
 ~/.newt/settings.toml) but does not edit config; switching backends clears it.
 On a rich terminal, /model opens the live model list: arrows move, Enter
-selects, Esc cancels. /models opens the same picker. Resident models show a
+selects, Esc cancels. /status models opens the same picker. Resident models show a
 [loaded] badge after the name; the active model and badge use theme colors.
 On a llama.cpp router: l loads the highlighted model, u unloads it, x unloads
 other resident models then loads the highlighted one. Unloading requires
 confirmation. These controls change memory residency, not files; Enter picks
 the model for chat. r refreshes server state.
-In a lean or piped session, /models prints the list and /model <name> switches.
+In a lean or piped session, /status models prints the list and /model <name> switches.
   /model qwen3:30b"
         }
         "backend" => {
@@ -250,7 +251,7 @@ include the crew this session."
             "\
 /probe [model|all] · /probe window <model> · /probe reset
 
-Classify models empirically; results feed /models capabilities.
+Classify models empirically; results feed /status models capabilities.
   /probe <model>        warm up, then test: tool conformance, context window,
                         thinking quirk, token calibration
   /probe                probe the active model
@@ -816,8 +817,8 @@ pub fn render_help(topic: Option<&str>, color: bool, verbose: bool) -> String {
 pub(crate) fn help_lines() -> &'static [&'static str] {
     &[
         "  /settings [field value]  - main settings index: Session · Permissions · Audit · Backends · Themes; text setters also work",
-        "  /models                  - list the models the active backend serves, marking the active one",
-        "  /models capabilities     - the same list as a matrix: tool use, thinking, context window, tuning",
+        "  /status models           - list the models the active backend serves, marking the active one",
+        "  /status models capabilities - the same list as a matrix: tool use, thinking, context window, tuning",
         "  /model [name]            - pick a model, or switch by name (sticks across runs)",
         "  /backends [name]         - backend panel on a rich TTY (choose · edit · add · remove); text: list, or switch by name",
         "  /backend                 - alias of /backends",

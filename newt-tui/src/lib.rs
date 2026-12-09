@@ -4691,12 +4691,12 @@ fn finish_adoption_with_picker(
                 lines.push(match adoption.model.as_deref() {
                     Some(m) => format!(
                         "requested model isn't on {} — falling back to {}; was it a typo, \
-                         or removed from the endpoint? /models to list",
+                         or removed from the endpoint? /status models to list",
                         choice.url, m
                     ),
                     None => format!(
                         "requested model isn't on {} — falling back (was it a typo, or \
-                         removed from the endpoint?); /models to list",
+                         removed from the endpoint?); /status models to list",
                         choice.url
                     ),
                 });
@@ -4781,7 +4781,7 @@ fn finish_adoption_with_picker(
                             }
                             None => lines.push(format!(
                                 "{} has {} models loaded ({}) and none is configured — \
-                                 pick one with /model <name>; /models to list",
+                                 pick one with /model <name>; /status models to list",
                                 choice.url,
                                 adoption.ambiguous_warm.len(),
                                 adoption.ambiguous_warm.join(", ")

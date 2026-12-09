@@ -135,6 +135,19 @@ pub(crate) fn route(input: &str) -> Route {
     }
 }
 
+/// The pointer a TYPED `/models` gets (#3571), or `None` for any other line.
+///
+/// `/models` is retired to `/status models`, but `/status models` is this
+/// module's rewrite onto the existing `/models` arm, so by the time the arm
+/// runs the two lines are identical. The typed spelling is therefore caught
+/// BEFORE the rewrite, the way `/workspace` is caught by
+/// `workspace_settings::requested`: the retired verb answers with its new
+/// home, and the topic runs the one implementation.
+pub(crate) fn retired_typed_read(input: &str) -> Option<String> {
+    let verb = input.trim().strip_prefix('/')?.split_whitespace().next()?;
+    (verb == "models").then(|| crate::slash_registry::fallthrough_message(verb))
+}
+
 /// The refusal for an unrecognized topic, naming every topic that exists.
 ///
 /// Built from `TOPICS` so it cannot list a topic the router does not accept —
@@ -206,6 +219,24 @@ mod tests {
         for topic in TOPICS {
             assert!(msg.contains(topic.name), "{msg} omits {}", topic.name);
         }
+    }
+
+    /// #3571: typed `/models` (bare or `capabilities`) answers with its new
+    /// home, while `/status models` still routes to the one implementation.
+    #[test]
+    fn typed_models_is_a_pointer_and_the_topic_still_routes() {
+        for line in ["/models", "/models capabilities", "  /models  "] {
+            let msg = retired_typed_read(line).expect(line);
+            assert!(msg.contains("/status models"), "{msg}");
+            assert!(!msg.contains("unknown command"), "{msg}");
+        }
+        for line in ["/status models", "/model", "/modelsx", "models", "/status"] {
+            assert_eq!(retired_typed_read(line), None, "{line}");
+        }
+        assert_eq!(
+            route("/status models capabilities"),
+            Route::Topic("/models capabilities".to_string())
+        );
     }
 
     /// Whole-word matching, in both directions.

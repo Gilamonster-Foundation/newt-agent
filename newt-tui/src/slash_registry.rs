@@ -381,20 +381,17 @@ pub(crate) const COMMANDS: &[SlashCommand] = &[
         Disposition::Absorb,
         Receipt::Missing,
     ),
-    // NOT retired. #2009 PR3 retired this row to `/status models`, but that
-    // destination is `status_topics`' rewrite BACK to `/models`, which is the
-    // live implementation and always has been (`lib.rs`'s dispatch match names
-    // `"models"` explicitly, so the row never reached `fallthrough_message`).
-    // The retirement therefore pointed a command at itself, and — because the
-    // help corpus was pruned to match — took the only listing verb out of
-    // `/help` and the palette. An operator could switch models but not see
-    // them. Reads print (`status_topics`' own rule); this one is not retired.
-    cmd(
+    // #3571: retired to `/status models`. #2009 PR3 first tried this and the
+    // pointer looped, because `/status models` rewrites onto the `/models`
+    // arm. The typed spelling is now caught before that rewrite
+    // (`status_topics::retired_typed_read`), so the pointer is real.
+    cmd_on(
         "models",
         &[],
         Family::Model,
         Disposition::Keep,
         Receipt::None_,
+        Surface::Retired("/status models"),
     ),
     cmd(
         "probe",
@@ -776,10 +773,10 @@ pub(crate) const COMMANDS: &[SlashCommand] = &[
         // it is a pointer. The row stays so `/end` never answers "unknown".
         "end",
         &[],
-        Surface::Retired("/new"),
         Family::Session,
         Disposition::Keep,
         Receipt::Missing,
+        Surface::Retired("/new"),
     ),
     cmd(
         "restart",
@@ -805,10 +802,10 @@ pub(crate) const COMMANDS: &[SlashCommand] = &[
         // of `/new`; it became the argument `/new --keep [title]`.
         "start",
         &[],
-        Surface::Retired("/new --keep"),
         Family::Session,
         Disposition::Keep,
         Receipt::Missing,
+        Surface::Retired("/new --keep"),
     ),
     cmd(
         // The one human navigation command (#1096). Moves `session_cwd`,

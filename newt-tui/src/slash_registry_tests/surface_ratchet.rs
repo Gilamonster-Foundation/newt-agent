@@ -171,17 +171,25 @@ use super::*;
 /// a pointer to `/new`. `/start` switched without finalizing, so it became the
 /// argument `/new --keep [title]`. Both rows stay as pointers and keep their
 /// `Receipt::Missing` debt, so the receipt-debt count does not move.
+///
+/// # 45/56 → 44/55: `/models` retires to `/status models` (#3571)
+///
+/// #2009 PR3 tried this and the pointer looped, because `/status models`
+/// rewrites onto the `/models` arm. The typed spelling is now caught before
+/// that rewrite (`status_topics::retired_typed_read`), so `/models` and
+/// `/models capabilities` answer with their new home while the topic runs the
+/// one implementation. A read owes no receipt, so the debt count is unchanged.
 #[test]
 fn the_registered_surface_only_shrinks() {
     assert!(
-        slash_commands().count() <= 45,
+        slash_commands().count() <= 44,
         "the slash surface GREW to {} commands. #1981 is a reduction: a \
          new command needs an argument for why it is not a field of \
          /settings or a subcommand of an existing verb",
         slash_commands().count()
     );
     assert!(
-        slash_tokens().len() <= 57, // /auth opens the existing MCP command at its sign-in picker.
+        slash_tokens().len() <= 56, // /auth opens the existing MCP command at its sign-in picker.
         "the slash surface GREW to {} tokens",
         slash_tokens().len()
     );
@@ -314,7 +322,7 @@ fn the_help_corpus_guard_can_tell_listed_from_unlisted() {
         "the detector must report an absent command as absent"
     );
     assert!(
-        corpus.contains("/models"),
+        corpus.contains("/status models"),
         "the detector must report a listed command as listed — and /models \
          is the row whose loss this guard was written for"
     );
