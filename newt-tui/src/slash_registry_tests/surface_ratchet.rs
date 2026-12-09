@@ -198,17 +198,26 @@ use super::*;
 /// the eight the issue names stay: `/rounds` (its `double`, `unlimited` and
 /// `config` derivations are not yet values of the field) and `/summarizer`
 /// (no `/settings` field exists for it).
+///
+/// # 36/44 → 34/40: `/rounds` and `/summarizer` become `/settings` line doors (#3571)
+///
+/// `/rounds` (with `/tool-rounds`, `/max-rounds`) and `/summarizer` become
+/// pointers. `/settings rounds <value>` and `/settings summarizer [args]`
+/// rewrite onto the arms that already did the work (`status_topics::settings_door`),
+/// so `double`, `unlimited`, `config` and the configured baseline come from
+/// where they always did. Each row keeps its receipt column, so the debt
+/// count does not move.
 #[test]
 fn the_registered_surface_only_shrinks() {
     assert!(
-        slash_commands().count() <= 36,
+        slash_commands().count() <= 34,
         "the slash surface GREW to {} commands. #1981 is a reduction: a \
          new command needs an argument for why it is not a field of \
          /settings or a subcommand of an existing verb",
         slash_commands().count()
     );
     assert!(
-        slash_tokens().len() <= 45, // /auth opens the existing MCP command at its sign-in picker.
+        slash_tokens().len() <= 41, // /auth opens the existing MCP command at its sign-in picker.
         "the slash surface GREW to {} tokens",
         slash_tokens().len()
     );

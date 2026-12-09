@@ -62,7 +62,7 @@ static TENACITY_PAGE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| 
   /psyche tenacity list      list every level
 
 Tenacity is how long the agent pursues the task. `relentless` lifts the
-initial tool-round allowance; an explicit `/rounds` overrides that initial value.
+initial tool-round allowance; an explicit `/settings rounds` overrides that initial value.
 Fresh progress can renew either allowance; `workflow_grace_rounds = 0` makes
 it a hard cap. Tenacity is set only explicitly (flag, /psyche, a conversation's pin, obsessive), never by a
 persona or config. How soon the agent acts is initiative: /help initiative.",
@@ -279,37 +279,39 @@ toward a topic. Runs automatically when the window fills; this forces it early.
         }
         "summarizer" => {
             "\
-/summarizer [subcommand] — inspect or manage the mid-loop summarizer
+/settings summarizer [subcommand] — inspect or manage the mid-loop summarizer
+(/summarizer is retired, #3571: it answers with a pointer here.)
 
-  /summarizer                  show the effective backend + knobs
-  /summarizer setup [alias]    provision the default/named embedded mini-model
-  /summarizer embedded [alias] pin an explicit embedded summarizer override
-  /summarizer fallback <m>     set fallback_model (use 'none' to clear)
-  /summarizer timeout <secs>   set timeout_secs
-  /summarizer retries <n>      set retries
-  /summarizer keep-alive <v>   set keep_alive (use 'none' to clear)
-  /summarizer clear            remove summarizer.toml, return to built-in default
+  /settings summarizer                  show the effective backend + knobs
+  /settings summarizer setup [alias]    provision the default/named embedded mini-model
+  /settings summarizer embedded [alias] pin an explicit embedded summarizer override
+  /settings summarizer fallback <m>     set fallback_model (use 'none' to clear)
+  /settings summarizer timeout <secs>   set timeout_secs
+  /settings summarizer retries <n>      set retries
+  /settings summarizer keep-alive <v>   set keep_alive (use 'none' to clear)
+  /settings summarizer clear            remove summarizer.toml, return to built-in default
 
 This is the interactive wrapper around `newt summarizer ...`."
         }
         "rounds" => {
             "\
-/rounds [show|<n>|double|reset|config|unlimited] — initial tool-call round allowance
+/settings rounds <n|double|reset|config|unlimited> — initial tool-call round allowance
+(/rounds · /tool-rounds · /max-rounds are retired, #3571: they answer with a pointer here.)
 
 Human-only override for the initial allowance in each turn. Fresh evidence,
 workspace changes, and new verification can renew it automatically without
 operator nudges. Set `workflow_grace_rounds = 0` for a hard round cap.
 Explicit inference budgets, cancellation, and the no-progress brake still apply.
 This command does not edit config and lasts only for this session.
-  /rounds             show the initial allowance
-  /rounds 50          start with 50 tool-call rounds per turn
-  /rounds double      double the current initial allowance
-  /rounds reset       clear the override; derive from tenacity + config/model
+  /settings rounds show        show the initial allowance
+  /settings rounds 50          start with 50 tool-call rounds per turn
+  /settings rounds double      double the current initial allowance
+  /settings rounds reset       clear the override; derive from tenacity + config/model
                       (`default` and `auto` are aliases)
-  /rounds config      use config/model tuning even under relentless tenacity
-  /rounds unlimited   raise to at least 10000 rounds (effectively run-until-finished)
+  /settings rounds config      use config/model tuning even under relentless tenacity
+  /settings rounds unlimited   raise to at least 10000 rounds (effectively run-until-finished)
 
-Aliases: /tool-rounds, /max-rounds."
+A bare `/settings rounds` opens the settings form."
         }
         "remember" => {
             "\
@@ -827,8 +829,8 @@ pub(crate) fn help_lines() -> &'static [&'static str] {
         "  /probe window [model]    - empirical input-boundary search (records max input at High confidence)",
         "  /probe reset             - wipe all learned probe values (conformance, windows, calibration)",
         "  /compress [focus]        - compress context now, optionally focused on a topic (alias: /compact)",
-        "  /summarizer              - show or change the summarizer backend and knobs",
-        "  /rounds [n|double|reset|config|unlimited] - set this session's initial tool-call round allowance",
+        "  /settings summarizer     - show or change the summarizer backend and knobs",
+        "  /settings rounds <n|double|reset|config|unlimited> - set this session's initial tool-call round allowance",
         "  /context                 - show the active context manager + features",
         "  /context manager [preset] - show or set the strategy preset (standard; progressive/distributed pending #546)",
         "  /context feature <name> [on|off] - toggle a composable context feature (all pending #582-#586)",

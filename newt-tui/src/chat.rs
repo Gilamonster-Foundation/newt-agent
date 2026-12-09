@@ -282,7 +282,7 @@ fn failed_turn_footer(
 }
 
 fn round_cap_pause_footer() -> &'static str {
-    "⏸ If work remains, reply `continue` to resume this objective, or use `/rounds <n>` first to change the per-turn limit."
+    "⏸ If work remains, reply `continue` to resume this objective, or use `/settings rounds <n>` first to change the per-turn limit."
 }
 
 /// Whether a turn paused its objective at the round cap: a `RoundCap` exit, or

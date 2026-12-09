@@ -427,12 +427,18 @@ pub(crate) const COMMANDS: &[SlashCommand] = &[
         Receipt::Missing,
         Surface::SectionAction,
     ),
-    cmd(
+    cmd_on(
+        // #3571: retired to `/settings summarizer`, a line door onto the same
+        // arm (`status_topics::settings_door`). The receipt column stays
+        // `Missing` — the debt moves with the mutation, it does not grow.
         "summarizer",
         &[],
         Family::Model,
-        Disposition::Absorb,
+        // `Keep`, not `Absorb`: `/settings summarizer` is a line door, not a
+        // `settings_form` field, so there is no field for an absorb claim.
+        Disposition::Keep,
         Receipt::Missing,
+        Surface::Retired("/settings summarizer"),
     ),
     cmd(
         // #2009 PR11: thirteen navigator verbs plus `/retrieval` retire into
@@ -1052,12 +1058,16 @@ pub(crate) const COMMANDS: &[SlashCommand] = &[
         Receipt::None_,
         Surface::Retired("/nav retrieval"),
     ),
-    cmd(
+    cmd_on(
+        // #3571: retired to `/settings rounds <n|double|unlimited|config>`, a
+        // line door onto the same arm. It still journals through
+        // `settings_form::apply_and_record`, which reads this row's receipt.
         "rounds",
         &["tool-rounds", "max-rounds"],
         Family::Tuning,
         Disposition::Absorb,
         Receipt::Journal,
+        Surface::Retired("/settings rounds"),
     ),
     cmd_on(
         "tenacity",

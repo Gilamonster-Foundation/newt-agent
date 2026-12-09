@@ -147,8 +147,11 @@ pub(crate) fn retired_typed_read(input: &str) -> Option<String> {
     let verb = input.trim().strip_prefix('/')?.split_whitespace().next()?;
     // `/allow` and `/undo-lock` (#3571) work the same way: their arms stay
     // (reached through `settings_door`'s rewrite) and the typed word points.
-    matches!(verb, "models" | "allow" | "undo-lock")
-        .then(|| crate::slash_registry::fallthrough_message(verb))
+    matches!(
+        verb,
+        "models" | "allow" | "undo-lock" | "rounds" | "tool-rounds" | "max-rounds" | "summarizer"
+    )
+    .then(|| crate::slash_registry::fallthrough_message(verb))
 }
 
 /// The `/settings permissions` doors (#3571), rewritten onto the arms that
@@ -167,21 +170,45 @@ pub(crate) fn settings_door(input: &str) -> Option<String> {
         .strip_prefix('/')?
         .strip_prefix("settings")?
         .strip_prefix(char::is_whitespace)?
-        .trim_start()
-        .strip_prefix("permissions")?
-        .strip_prefix(char::is_whitespace)?
         .trim_start();
+    // `/settings rounds <value>` and `/settings summarizer [args]` (#3571)
+    // rewrite onto the `/rounds` and `/summarizer` arms, so the configured
+    // baseline and the summarizer config still come from where they do today.
+    // A bare `/settings rounds` is left to the settings form.
+    for (word, verb, needs_tail) in [
+        ("rounds", "rounds", true),
+        ("summarizer", "summarizer", false),
+    ] {
+        if let Some(tail) = whole_word(rest, word) {
+            if needs_tail && tail.is_empty() {
+                return None;
+            }
+            return Some(door_line(verb, tail));
+        }
+    }
+    let rest = whole_word_rest(rest, "permissions")?;
     let (verb, tail) = if let Some(tail) = whole_word(rest, "allow") {
         ("allow", tail)
     } else {
         let after = whole_word(rest, "decisions")?.trim_start();
         ("undo-lock", whole_word(after, "reopen")?)
     };
-    Some(if tail.is_empty() {
+    Some(door_line(verb, tail))
+}
+
+fn door_line(verb: &str, tail: &str) -> String {
+    if tail.is_empty() {
         format!("/{verb}")
     } else {
         format!("/{verb} {tail}")
-    })
+    }
+}
+
+/// `word` as a whole word at the start of `s`; the remainder, left-trimmed.
+/// Unlike `whole_word` it requires something to follow.
+fn whole_word_rest<'a>(s: &'a str, word: &str) -> Option<&'a str> {
+    let rest = s.strip_prefix(word)?;
+    rest.strip_prefix(char::is_whitespace).map(str::trim_start)
 }
 
 /// `word` at the start of `s`, as a whole word; the trimmed remainder.
@@ -313,6 +340,39 @@ mod tests {
             ("/settings permissions decisions reopened 2", None),
             ("/settings posture strict", None),
             ("/permissions allow", None),
+        ] {
+            assert_eq!(settings_door(line).as_deref(), want, "{line}");
+        }
+    }
+
+    /// #3571: `/rounds` (and its aliases) and `/summarizer` point when typed;
+    /// their `/settings` doors rewrite onto the arms that do the work.
+    #[test]
+    fn rounds_and_summarizer_point_and_their_settings_doors_rewrite() {
+        for (line, home) in [
+            ("/rounds", "/settings rounds"),
+            ("/rounds 50", "/settings rounds"),
+            ("/tool-rounds double", "/settings rounds"),
+            ("/max-rounds unlimited", "/settings rounds"),
+            ("/summarizer", "/settings summarizer"),
+            ("/summarizer timeout 30", "/settings summarizer"),
+        ] {
+            let msg = retired_typed_read(line).expect(line);
+            assert!(msg.contains(home), "{line}: {msg}");
+        }
+        for (line, want) in [
+            ("/settings rounds 50", Some("/rounds 50")),
+            ("/settings rounds double", Some("/rounds double")),
+            ("/settings rounds unlimited", Some("/rounds unlimited")),
+            ("/settings rounds config", Some("/rounds config")),
+            ("/settings rounds", None),
+            ("/settings roundsx 5", None),
+            ("/settings summarizer", Some("/summarizer")),
+            (
+                "/settings summarizer timeout 30",
+                Some("/summarizer timeout 30"),
+            ),
+            ("/settings summarizerx", None),
         ] {
             assert_eq!(settings_door(line).as_deref(), want, "{line}");
         }

@@ -561,6 +561,39 @@ fn the_typed_rounds_verb_survives_the_parse() {
     assert_eq!(tool_round_limit_command("/round 10"), None);
 }
 
+/// **#3571: the `/settings rounds` door lands on the arm the old word reached.**
+///
+/// The door rewrites the line to `/rounds <value>`, and that line must parse to
+/// exactly what typing the old word did — including the relative `double`,
+/// `unlimited` and `config` values the settings form cannot express.
+#[test]
+fn the_settings_rounds_door_parses_like_the_old_word() {
+    for (typed, old) in [
+        ("/settings rounds 50", "/rounds 50"),
+        ("/settings rounds double", "/rounds double"),
+        ("/settings rounds unlimited", "/rounds unlimited"),
+        ("/settings rounds config", "/rounds config"),
+        ("/settings rounds reset", "/rounds reset"),
+        ("/settings rounds show", "/rounds show"),
+    ] {
+        let door = crate::status_topics::settings_door(typed).expect(typed);
+        assert_eq!(door, old, "{typed}");
+        assert_eq!(
+            parse_tool_round_limit_command(&door).unwrap(),
+            parse_tool_round_limit_command(old).unwrap(),
+            "{typed}"
+        );
+    }
+    // The old words change nothing: they are caught as pointers before any
+    // arm sees them.
+    for old in ["/rounds 50", "/tool-rounds double", "/max-rounds unlimited"] {
+        assert!(
+            crate::status_topics::retired_typed_read(old).is_some(),
+            "{old}"
+        );
+    }
+}
+
 #[test]
 fn tool_round_limit_override_resolves_and_reports() {
     use newt_core::Tenacity;
