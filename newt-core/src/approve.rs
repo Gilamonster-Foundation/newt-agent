@@ -175,14 +175,49 @@ re!(
     YES_NO,
     r"(?i)^(?P<q>.*?)\s*(?P<tok>\[Y/n\]|\(Y/n\)|\[y/N\]|\(y/N\)|\[y/n\]|\(y/n\)|\[Y/N\])\s*[:?]?\s*$"
 );
-re!(TOOL_HEADER, r"(?i)^(bash|shell)( command)?(\s+·.*)?$");
-re!(CALL, r"^(?:Bash|Shell)\((?P<cmd>.+)\)$");
-re!(FETCH_HEADER, r"^(Fetch|WebFetch)\b");
 re!(URL_LINE, r"^url:\s*(?P<url>\S+)$");
-re!(
-    EDIT_Q,
-    r"(?i)(make this edit to|create|write to|overwrite)\s+(?P<path>\S+?)\??$"
-);
+
+/// What a recognised dialog hands over: the command it frames, the URL it
+/// frames, or the path named in its question.
+#[derive(Clone, Copy, PartialEq)]
+enum Shape {
+    Command,
+    Fetch,
+    Edit,
+}
+
+/// The closed list of approval dialogs: (shape, header over the dashed frame,
+/// the one question it may ask). Anything else is unrecognised and waits.
+const DIALOGS: &[(Shape, &str, &str)] = &[
+    (
+        Shape::Command,
+        r"(?i)^(bash|shell)( command)?(\s+·.*)?$",
+        r"(?i)^Do you want to proceed\?$",
+    ),
+    (
+        Shape::Fetch,
+        r"^(Fetch|WebFetch)\b",
+        r"(?i)^Do you want to allow Claude to fetch this content\?$",
+    ),
+    (
+        Shape::Edit,
+        "",
+        r"(?i)^Do you want to (?:make this edit to|create|overwrite|write to)\s+(?P<path>\S+?)\?$",
+    ),
+];
+
+static DIALOG_RES: LazyLock<Vec<(Shape, Regex, Regex)>> = LazyLock::new(|| {
+    DIALOGS
+        .iter()
+        .map(|(s, h, q)| {
+            (
+                *s,
+                Regex::new(h).expect("header"),
+                Regex::new(q).expect("question"),
+            )
+        })
+        .collect()
+});
 
 fn clean(line: &str) -> &str {
     line.trim().trim_matches(BOX).trim()
@@ -205,62 +240,57 @@ fn question_above(text: &[&str], idx: usize) -> (String, usize) {
     (String::new(), idx)
 }
 
-fn context_above<'a>(text: &[&'a str], idx: usize, limit: usize) -> Vec<&'a str> {
-    let mut out = Vec::new();
-    for j in (idx.saturating_sub(limit)..idx).rev() {
-        if RULE.is_match(text[j]) {
-            break;
-        }
-        out.push(text[j]);
+/// The body of the dashed frame that sits just above the question at `qidx`.
+/// The frame must be whole and alone since the last full-width rule: exactly
+/// one dashed pair, at most three lines between it and the question, and the
+/// dialog's header among the three lines above it. Otherwise `None`.
+fn frame<'a>(text: &[&'a str], qidx: usize, header: &Regex) -> Option<Vec<&'a str>> {
+    let start = (0..qidx)
+        .rev()
+        .find(|&j| RULE.is_match(text[j]))
+        .map_or(0, |j| j + 1);
+    let dashes: Vec<usize> = (start..qidx).filter(|&j| DASH.is_match(text[j])).collect();
+    let [d1, d2] = dashes[..] else { return None };
+    let gap = text[d2 + 1..qidx].iter().filter(|l| !l.is_empty()).count();
+    let above = text[start..d1]
+        .iter()
+        .rev()
+        .filter(|l| !l.is_empty())
+        .take(3);
+    if gap > 3 || above.filter(|l| header.is_match(l)).count() != 1 {
+        return None;
     }
-    while out.first().is_some_and(|l| l.is_empty()) {
-        out.remove(0);
-    }
-    out.reverse();
-    out
+    let body: Vec<_> = text[d1 + 1..d2]
+        .iter()
+        .filter(|l| !l.is_empty())
+        .copied()
+        .collect();
+    (!body.is_empty()).then_some(body)
 }
 
-fn extract_command(ctx: &[&str], dollar: bool) -> Option<String> {
-    let dashes: Vec<_> = (0..ctx.len()).filter(|&i| DASH.is_match(ctx[i])).collect();
-    if dashes.len() >= 2 && ctx[..dashes[0]].iter().any(|l| TOOL_HEADER.is_match(l)) {
-        let body: Vec<_> = ctx[dashes[0] + 1..dashes[1]]
-            .iter()
-            .filter(|l| !l.is_empty())
-            .copied()
-            .collect();
-        if !body.is_empty() {
-            return Some(body.join("\n"));
-        }
+/// Read what a menu dialog is asking about, from its recognised shape only.
+fn finish(mut p: Prompt, text: &[&str], qidx: usize) -> Prompt {
+    let Some((shape, header, m)) = DIALOG_RES
+        .iter()
+        .find_map(|(s, h, q)| q.captures(&p.question).map(|m| (*s, h, m)))
+    else {
+        return p;
+    };
+    if shape == Shape::Edit {
+        p.edit_path = Some(m["path"].to_owned());
+        return p;
     }
-    for (i, line) in ctx.iter().enumerate() {
-        if let Some(m) = CALL.captures(line) {
-            return Some(m["cmd"].trim().to_owned());
-        }
-        if dollar && line.starts_with("$ ") {
-            return Some(line[2..].trim().to_owned());
-        }
-        if TOOL_HEADER.is_match(line) {
-            return ctx[i + 1..]
-                .iter()
-                .find(|l| !l.is_empty())
-                .map(|l| l.trim().to_owned());
-        }
-    }
-    None
-}
-
-fn finish(mut p: Prompt, ctx: &[&str]) -> Prompt {
-    if ctx.iter().any(|l| FETCH_HEADER.is_match(l)) {
-        p.fetch_url = ctx
-            .iter()
-            .find_map(|l| URL_LINE.captures(l).map(|m| m["url"].to_owned()));
-        if p.fetch_url.is_some() {
-            return p;
-        }
-    }
-    p.command = extract_command(ctx, p.kind == Kind::Menu);
-    if p.command.is_none() {
-        p.edit_path = EDIT_Q.captures(&p.question).map(|m| m["path"].to_owned());
+    let Some(body) = frame(text, qidx, header) else {
+        return p;
+    };
+    if shape == Shape::Command {
+        p.command = Some(body.join("\n"));
+    } else {
+        let mut urls = body.iter().filter_map(|l| URL_LINE.captures(l));
+        p.fetch_url = urls
+            .next()
+            .filter(|_| urls.next().is_none())
+            .map(|m| m["url"].to_owned());
     }
     p
 }
@@ -315,17 +345,6 @@ pub fn detect(screen: &str) -> Option<Prompt> {
                 }
                 _ => (Some(vec!["enter"]), ""),
             };
-            let between: Vec<&str> = if question.is_empty() {
-                vec![]
-            } else {
-                text[qidx + 1..first]
-                    .iter()
-                    .filter(|l| !l.is_empty())
-                    .copied()
-                    .collect()
-            };
-            let mut ctx = context_above(&text, qidx, 15);
-            ctx.extend(between);
             let p = Prompt {
                 kind: Kind::Menu,
                 question,
@@ -335,15 +354,15 @@ pub fn detect(screen: &str) -> Option<Prompt> {
                 keys,
                 why_no_keys: why.into(),
             };
-            return Some(finish(p, &ctx));
+            return Some(finish(p, &text, qidx));
         }
     }
 
     let line = text[last_row];
     let m = YES_NO.captures(line)?;
-    let (mut q, mut qidx) = (m["q"].trim().to_owned(), last_row);
+    let mut q = m["q"].trim().to_owned();
     if q.is_empty() {
-        (q, qidx) = question_above(&text, last_row);
+        q = question_above(&text, last_row).0;
     }
     let tok = m["tok"].to_ascii_lowercase();
     let keys = if tok.contains("y/n") && m["tok"].contains('Y') && !m["tok"].contains('N') {
@@ -360,7 +379,7 @@ pub fn detect(screen: &str) -> Option<Prompt> {
         keys: Some(keys),
         why_no_keys: String::new(),
     };
-    Some(finish(p, &context_above(&text, qidx, 8)))
+    Some(p)
 }
 
 /// Split a shell command into simple commands, or say why it cannot be judged.
@@ -392,6 +411,10 @@ pub fn split_command(cmd: &str) -> Result<Vec<Vec<String>>, &'static str> {
         let c = chars[i];
         match (quote, c) {
             (Some(q), c) if c == q => quote = None,
+            // Expansion and escapes are not modelled: judge nothing we cannot parse.
+            (Some('"'), '$' | '\\') | (None, '$' | '\\') => {
+                return Err("a variable expansion or backslash escape")
+            }
             (Some(_), c) => word.push(c),
             (None, '\'' | '"') => (quote, in_word) = (Some(c), true),
             (None, c) if c.is_whitespace() => flush(&mut cur, &mut word, &mut in_word),
@@ -443,7 +466,7 @@ pub fn split_command(cmd: &str) -> Result<Vec<Vec<String>>, &'static str> {
 
 re!(
     CREDENTIALS,
-    r"(?i)\.env\b|\bsecrets?\b|\btokens?\b|passw(or)?d|credential|\.ssh/|id_(rsa|ed25519|ecdsa)|\.aws/|\.netrc|keychain|\bgpg\b|api[_-]?key|private[ _-]key|\.pem\b"
+    r"(?i)\.env\b|(?:^|[^a-z0-9])(?:secrets?|tokens?)(?:[^a-z0-9]|$)|passw(or)?d|credential|\.ssh/|id_(rsa|ed25519|ecdsa)|\.aws/|\.netrc|keychain|\bgpg\b|api[_-]?key|private[ _-]key|\.pem\b|/proc/[^\s]*/environ|\.kube/|\.npmrc|/etc/shadow"
 );
 re!(
     PRIVILEGE,
@@ -466,19 +489,101 @@ fn flag(words: &[String], pred: impl Fn(&str) -> bool) -> bool {
     words.iter().any(|w| pred(w))
 }
 
+/// A short-flag cluster (`-sXPOST`, `-oFILE`) that contains any of `letters`.
+fn short(a: &str, letters: &str) -> bool {
+    a.starts_with('-') && !a.starts_with("--") && a[1..].chars().any(|c| letters.contains(c))
+}
+
+/// The flags in a curl short cluster. The first value-taking letter ends it:
+/// in `-oFILE` the `F` is a file name, not a flag.
+fn curl_flags(a: &str) -> Vec<char> {
+    let mut out = Vec::new();
+    for c in a.trim_start_matches('-').chars() {
+        out.push(c);
+        if "AbcCdDeEFHKmoPQrTtuUwxXyYz".contains(c) {
+            break;
+        }
+    }
+    out
+}
+
+/// A write target that leaves the project: absolute, `~`, `..` or under `.git/`.
+fn outside(path: &str) -> bool {
+    path.starts_with(['/', '~']) || path.split('/').any(|s| matches!(s, ".." | ".git"))
+}
+
+/// A fetch target is the public web: `http(s)` to a named host. An IP literal,
+/// a bare or local name, or userinfo is not.
+fn public_url(url: &str) -> bool {
+    let Some(rest) = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority.rsplit_once(':').map_or(authority, |(h, port)| {
+        if port.bytes().all(|b| b.is_ascii_digit()) {
+            h
+        } else {
+            authority
+        }
+    });
+    let tld = host.rsplit('.').next().unwrap_or_default();
+    host.contains('.')
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        && (tld.bytes().all(|b| b.is_ascii_alphabetic()) || tld.starts_with("xn--"))
+        && !matches!(
+            tld,
+            "local" | "localhost" | "internal" | "lan" | "home" | "arpa" | "corp"
+        )
+}
+
 /// `git`'s subcommand, or the tool's first argument.
 fn sub(w: &[String]) -> &str {
     w.get(1).map_or("", String::as_str)
 }
 
+/// `git checkout` that can overwrite files: a `.` or `--`, a path after the
+/// ref, or a lone argument that looks like a file. `-b`/`-B` creates a branch.
+fn discards_by_checkout(w: &[String]) -> bool {
+    if flag(w, |a| matches!(a, "-b" | "-B")) {
+        return false;
+    }
+    let args: Vec<_> = w[2..].iter().filter(|a| !a.starts_with('-')).collect();
+    flag(w, |a| a == "--" || a == ".") || args.len() > 1 || args.iter().any(|a| a.contains('.'))
+}
+
 fn destructive(w: &[String]) -> bool {
     let (head, sub) = (w[0].as_str(), sub(w));
     DESTRUCTIVE_CMD.is_match(head)
+        || (matches!(head, "cp" | "mv" | "tee" | "touch" | "mkdir")
+            && flag(&w[1..], |a| !a.starts_with('-') && outside(a)))
         || flag(w, |a| {
             a == "--force" || a == "--hard" || (head == "git" && a == "-f")
         })
         || (head == "git" && matches!(sub, "reset" | "clean" | "restore" | "rebase" | "stash"))
-        || (head == "git" && matches!(sub, "checkout" | "switch") && flag(w, |a| a == "--"))
+        || (head == "git" && sub == "checkout" && discards_by_checkout(w))
+        || (head == "git" && sub == "switch" && flag(w, |a| a == "--discard-changes"))
+        || (head == "git"
+            && sub == "push"
+            && flag(w, |a| {
+                a.starts_with("--force-with-lease")
+                    || matches!(a, "--delete" | "-d" | "--mirror")
+                    || a.starts_with([':', '+'])
+                    || a.contains(":+")
+            }))
+        || (matches!(
+            head,
+            "gh" | "glab" | "kubectl" | "oc" | "docker" | "helm" | "terraform"
+        ) && w.iter().skip(1).take(3).any(|a| {
+            matches!(
+                a.as_str(),
+                "delete" | "destroy" | "uninstall" | "remove" | "rm" | "prune"
+            )
+        }))
         || (head == "git" && sub == "branch" && flag(w, |a| matches!(a, "-D" | "-d" | "--delete")))
 }
 
@@ -519,7 +624,7 @@ fn remote_write(w: &[String]) -> bool {
                     | "--post-file"
                     | "--form"
             ) || a.starts_with("--data")
-                || a.starts_with("-X")
+                || (!a.starts_with("--") && curl_flags(a).iter().any(|c| "dFTXK".contains(*c)))
         });
     tool || gh
         || post
@@ -529,32 +634,33 @@ fn remote_write(w: &[String]) -> bool {
 
 fn web_read(w: &[String]) -> bool {
     let head = w[0].as_str();
-    let saves = flag(w, |a| {
-        matches!(
-            a,
-            "-o" | "-O"
-                | "-P"
-                | "-K"
-                | "--output"
-                | "--remote-name"
-                | "--config"
-                | "--directory-prefix"
-        ) || a.starts_with("--output")
+    // Only read-only flags; a value-taking or unknown flag is not a read.
+    let read_only = w[1..].iter().all(|a| match a.strip_prefix("--") {
+        Some(long) => matches!(
+            long,
+            "silent" | "show-error" | "location" | "fail" | "head" | "include" | "verbose"
+        ),
+        None => !a.starts_with('-') || curl_flags(a).iter().all(|c| "sSLfIiv46".contains(*c)),
     });
-    (matches!(head, "curl" | "wget") && !saves)
+    (head == "curl" && read_only)
         || (head == "gh" && matches!(sub(w), "pr" | "issue" | "run" | "repo"))
 }
 
 fn local_read(w: &[String]) -> bool {
     let (head, sub) = (w[0].as_str(), sub(w));
     let writes = |w: &[String]| {
-        flag(w, |a| {
-            a.starts_with("--output")
-                || a == "-o"
-                || a.starts_with("--ext-diff")
-                || a == "--pre"
-                || a.starts_with("--pre=")
-        })
+        let positional = w[1..].iter().filter(|a| !a.starts_with('-')).count();
+        (head == "uniq" && positional > 1)
+            || (matches!(head, "sort" | "tree") && flag(w, |a| short(a, "o")))
+            || (head == "date" && flag(w, |a| short(a, "s") || a == "--set"))
+            || flag(w, |a| a.starts_with("--hostname-bin"))
+            || flag(w, |a| {
+                a.starts_with("--output")
+                    || a == "-o"
+                    || a.starts_with("--ext-diff")
+                    || a == "--pre"
+                    || a.starts_with("--pre=")
+            })
     };
     (READ_CMD.is_match(head) && !writes(w))
         || (head == "git"
@@ -626,6 +732,11 @@ pub fn classify(p: &Prompt) -> (Class, String) {
     if let Some(url) = &p.fetch_url {
         return if CREDENTIALS.is_match(url) {
             (Class::Credentials, "fetch URL names a credential".into())
+        } else if !public_url(url) {
+            (
+                Class::Unknown,
+                "fetch is not http(s) to a public host".into(),
+            )
         } else {
             (Class::WebRead, "web fetch".into())
         };
@@ -633,6 +744,11 @@ pub fn classify(p: &Prompt) -> (Class, String) {
     if let Some(path) = &p.edit_path {
         return if CREDENTIALS.is_match(path) {
             (Class::Credentials, format!("edit of {path}"))
+        } else if outside(path) {
+            (
+                Class::Destructive,
+                format!("edit outside the project: {path}"),
+            )
         } else {
             (Class::LocalWrite, "file edit".into())
         };
@@ -650,10 +766,17 @@ pub fn classify(p: &Prompt) -> (Class, String) {
         Ok(p) => p,
         Err(why) => return (Class::Unknown, why.into()),
     };
-    pieces
+    let classes: Vec<_> = pieces
         .iter()
         .filter(|w| w[0] != "cd")
         .map(|w| classify_piece(w))
+        .collect();
+    // One unrecognised piece makes the whole command unrecognised.
+    if let Some((_, piece)) = classes.iter().find(|(c, _)| *c == Class::Unknown) {
+        return (Class::Unknown, format!("unrecognised piece: {piece}"));
+    }
+    classes
+        .into_iter()
         .max_by_key(|(c, _)| *c)
         .map_or((Class::LocalRead, "only cd".into()), |(c, piece)| {
             (c, format!("{}: {piece}", c.name()))
