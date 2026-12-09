@@ -49,7 +49,7 @@ fn slug(text: &str) -> String {
 impl Panes {
     /// Some only inside Herdr with shepherding on. `env` is the lookup seam.
     pub(crate) fn open(env: impl Fn(&str) -> Option<String>, shepherding: bool) -> Option<Self> {
-        if !shepherding || env("HERDR_ENV").as_deref() != Some("1") {
+        if !cfg!(unix) || !shepherding || env("HERDR_ENV").as_deref() != Some("1") {
             return None;
         }
         Some(Self {
@@ -93,7 +93,10 @@ impl Panes {
     }
 
     fn rights_of(&self, e: &Entry) -> Rights {
-        self.rights.get(&e.pane.terminal_id).copied().unwrap_or_default()
+        self.rights
+            .get(&e.pane.terminal_id)
+            .copied()
+            .unwrap_or_default()
     }
 
     fn listing(&self) -> Result<String> {
@@ -141,7 +144,9 @@ impl Panes {
             !read_only || action == "read",
             "Read-only tool profile: only list and read are available."
         );
-        let label = args["pane"].as_str().context("pane (a label) is required")?;
+        let label = args["pane"]
+            .as_str()
+            .context("pane (a label) is required")?;
         let entry = self
             .entries()?
             .into_iter()
@@ -175,12 +180,21 @@ impl Panes {
                 Ok(format!("{right} on {label} granted for this session."))
             }
             "read" => {
-                ensure!(held.read, "No read grant on {label}. Ask with action=grant.");
+                ensure!(
+                    held.read,
+                    "No read grant on {label}. Ask with action=grant."
+                );
                 let (_, text) = self.host.read(&entry.pane)?;
-                Ok(newt_core::agentic::wrap_untrusted("Herdr pane screen", &text))
+                Ok(newt_core::agentic::wrap_untrusted(
+                    "Herdr pane screen",
+                    &text,
+                ))
             }
             "write" => {
-                ensure!(held.write, "No write grant on {label}. Ask with action=grant.");
+                ensure!(
+                    held.write,
+                    "No write grant on {label}. Ask with action=grant."
+                );
                 let text = literal(args)?;
                 self.host.read(&entry.pane)?;
                 self.send(&entry.pane, text, false)?;
@@ -188,7 +202,10 @@ impl Panes {
             }
             "execute" => {
                 // A write grant makes the pane typable; it never makes it runnable.
-                ensure!(held.write, "No write grant on {label}. Ask with action=grant.");
+                ensure!(
+                    held.write,
+                    "No write grant on {label}. Ask with action=grant."
+                );
                 let text = literal(args)?;
                 let (revision, _) = self.host.read(&entry.pane)?;
                 let q = format!(
@@ -223,14 +240,28 @@ impl Panes {
 }
 
 /// Deny or one allow, nothing longer-lived. `Some("allow")` only on the allow key.
-fn ask_once(ask: crate::settings_form::Ask<'_>, question: &str, allow: &'static str) -> Option<String> {
+fn ask_once(
+    ask: crate::settings_form::Ask<'_>,
+    question: &str,
+    allow: &'static str,
+) -> Option<String> {
     use newt_interaction::SemanticRole::{Allow, Deny};
     use newt_policy::permissions::ChoiceSpec;
     let form = crate::permissions::choice_form(
         question,
         &[
-            ChoiceSpec { id: "deny", label: "Deny", key: "n", role: Deny },
-            ChoiceSpec { id: "allow", label: allow, key: "y", role: Allow },
+            ChoiceSpec {
+                id: "deny",
+                label: "Deny",
+                key: "n",
+                role: Deny,
+            },
+            ChoiceSpec {
+                id: "allow",
+                label: allow,
+                key: "y",
+                role: Allow,
+            },
         ],
     );
     crate::settings_form::ask_choice(ask, &form.definition)

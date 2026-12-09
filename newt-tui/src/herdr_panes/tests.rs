@@ -21,9 +21,7 @@ fn fake() -> Fake {
     let sent = Arc::new(Mutex::new(Vec::new()));
     let revision = Arc::new(AtomicU64::new(1));
     let (log, rev) = (sent.clone(), revision.clone());
-    let info = |id: &str, tab: &str, label: Value, agent: Value| {
-        json!({"pane_id":id,"terminal_id":format!("t-{id}"),"tab_id":tab,"label":label,"agent":agent})
-    };
+    let info = |id: &str, tab: &str, label: Value, agent: Value| json!({"pane_id":id,"terminal_id":format!("t-{id}"),"tab_id":tab,"label":label,"agent":agent});
     let all = vec![
         info("own", "tab", json!("newt-self"), Value::Null),
         info("p1", "tab", json!("build"), Value::Null),
@@ -71,7 +69,9 @@ fn say(panes: &mut Panes, args: Value, ask: crate::settings_form::Ask<'_>) -> Re
     panes.call(&args, false, ask)
 }
 
-fn yes(_: &newt_core::interaction_surface::SurfaceInteraction) -> newt_policy::HumanQuestionOutcome {
+fn yes(
+    _: &newt_core::interaction_surface::SurfaceInteraction,
+) -> newt_policy::HumanQuestionOutcome {
     Answer("allow".into())
 }
 
@@ -95,7 +95,12 @@ fn an_ungranted_pane_is_refused_and_nothing_is_sent() {
         let args = json!({"action":action,"pane":"build","text":"ls"});
         assert!(say(&mut f.panes, args, &|_| panic!("no prompt for a refusal")).is_err());
     }
-    assert!(say(&mut f.panes, json!({"action":"read","pane":"nope"}), &|_| panic!()).is_err());
+    assert!(say(
+        &mut f.panes,
+        json!({"action":"read","pane":"nope"}),
+        &|_| panic!()
+    )
+    .is_err());
     assert!(f.sent.lock().unwrap().is_empty());
 }
 
@@ -114,11 +119,29 @@ fn a_grant_needs_the_operator_and_unlocks_read_only_that_pane() {
     let mut f = fake();
     let grant = json!({"action":"grant","pane":"build","right":"read"});
     assert!(say(&mut f.panes, grant.clone(), &|_| Cancelled).is_err());
-    assert!(say(&mut f.panes, json!({"action":"read","pane":"build"}), &|_| panic!()).is_err());
+    assert!(say(
+        &mut f.panes,
+        json!({"action":"read","pane":"build"}),
+        &|_| panic!()
+    )
+    .is_err());
     say(&mut f.panes, grant, &yes).unwrap();
-    let screen = say(&mut f.panes, json!({"action":"read","pane":"build"}), &|_| panic!()).unwrap();
-    assert!(screen.contains("$ make") && screen.contains("untrusted"), "{screen}");
-    assert!(say(&mut f.panes, json!({"action":"read","pane":"claude"}), &|_| panic!()).is_err());
+    let screen = say(
+        &mut f.panes,
+        json!({"action":"read","pane":"build"}),
+        &|_| panic!(),
+    )
+    .unwrap();
+    assert!(
+        screen.contains("$ make") && screen.contains("untrusted"),
+        "{screen}"
+    );
+    assert!(say(
+        &mut f.panes,
+        json!({"action":"read","pane":"claude"}),
+        &|_| panic!()
+    )
+    .is_err());
 }
 
 #[test]
@@ -131,8 +154,18 @@ fn execute_cannot_be_granted() {
 #[test]
 fn write_types_without_enter() {
     let mut f = fake();
-    say(&mut f.panes, json!({"action":"grant","pane":"build","right":"write"}), &yes).unwrap();
-    say(&mut f.panes, json!({"action":"write","pane":"build","text":"ls"}), &|_| panic!()).unwrap();
+    say(
+        &mut f.panes,
+        json!({"action":"grant","pane":"build","right":"write"}),
+        &yes,
+    )
+    .unwrap();
+    say(
+        &mut f.panes,
+        json!({"action":"write","pane":"build","text":"ls"}),
+        &|_| panic!(),
+    )
+    .unwrap();
     let sent = f.sent.lock().unwrap();
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0]["pane_id"], "p1");
@@ -142,7 +175,12 @@ fn write_types_without_enter() {
 #[test]
 fn every_execute_asks_and_offers_only_deny_or_allow_once() {
     let mut f = fake();
-    say(&mut f.panes, json!({"action":"grant","pane":"build","right":"write"}), &yes).unwrap();
+    say(
+        &mut f.panes,
+        json!({"action":"grant","pane":"build","right":"write"}),
+        &yes,
+    )
+    .unwrap();
     let asked = Cell::new(0);
     let ask = |q: &newt_core::interaction_surface::SurfaceInteraction| {
         asked.set(asked.get() + 1);
@@ -164,7 +202,12 @@ fn every_execute_asks_and_offers_only_deny_or_allow_once() {
 #[test]
 fn text_is_not_delivered_if_the_screen_changed_after_approval() {
     let mut f = fake();
-    say(&mut f.panes, json!({"action":"grant","pane":"build","right":"write"}), &yes).unwrap();
+    say(
+        &mut f.panes,
+        json!({"action":"grant","pane":"build","right":"write"}),
+        &yes,
+    )
+    .unwrap();
     let rev = f.revision.clone();
     let args = json!({"action":"execute","pane":"build","text":"rm x"});
     let moved = |_: &newt_core::interaction_surface::SurfaceInteraction| {
@@ -180,7 +223,10 @@ fn the_model_sees_labels_and_never_pane_ids() {
     let f = fake();
     let note = f.panes.note();
     assert!(note.contains("build") && note.contains("claude"), "{note}");
-    assert!(!note.contains("p1") && !note.contains("t-p1") && !note.contains("herdr.sock"), "{note}");
+    assert!(
+        !note.contains("p1") && !note.contains("t-p1") && !note.contains("herdr.sock"),
+        "{note}"
+    );
 }
 
 #[test]
