@@ -289,7 +289,8 @@ mod tests {
             .expect("batch is within bounds");
         assert_eq!(resolved.manifest().pending_decision_count(), 0);
         assert_eq!(resolved.authorized_assumption_count(), 1);
-        assert!(resolved.authorized_assumption_notices()[0].contains("/settings permissions decisions reopen 1"));
+        assert!(resolved.authorized_assumption_notices()[0]
+            .contains("/settings permissions decisions reopen 1"));
         assert!(resolved
             .decision_notes()
             .contains("assumed, and shown to the operator: The operator chose Postgres."));
@@ -533,8 +534,14 @@ mod tests {
 
         // The two assumption ordinals are their own numbering, 1 and 2.
         let notices = resolved.authorized_assumption_notices();
-        assert!(notices[0].contains("/settings permissions decisions reopen 1"), "{notices:?}");
-        assert!(notices[1].contains("/settings permissions decisions reopen 2"), "{notices:?}");
+        assert!(
+            notices[0].contains("/settings permissions decisions reopen 1"),
+            "{notices:?}"
+        );
+        assert!(
+            notices[1].contains("/settings permissions decisions reopen 2"),
+            "{notices:?}"
+        );
 
         // The still-pending operator decision answers on ordinal 1.
         let answered = resolved.resolve_with_operator_answer("1: use Postgres");
