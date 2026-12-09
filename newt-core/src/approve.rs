@@ -412,7 +412,7 @@ pub fn split_command(cmd: &str) -> Result<Vec<Vec<String>>, &'static str> {
         match (quote, c) {
             (Some(q), c) if c == q => quote = None,
             // Expansion and escapes are not modelled: judge nothing we cannot parse.
-            (Some('"'), '$' | '\\') | (None, '$' | '\\') => {
+            (Some('"'), '$' | '\\') | (None, '$' | '\\' | '{') => {
                 return Err("a variable expansion or backslash escape")
             }
             (Some(_), c) => word.push(c),
@@ -515,7 +515,54 @@ fn outside(path: &str) -> bool {
 /// A write target the agent must not touch unasked: outside the project, or any
 /// dot-file or dot-directory (its own permissions, hooks, CI, `.git/`).
 fn protected(path: &str) -> bool {
-    outside(path) || path.split('/').any(|s| s.starts_with('.') && s != ".")
+    outside(path)
+        || path.contains(['{', '\\'])
+        || path.as_bytes().get(1) == Some(&b':')
+        || path.split('/').any(|s| s.starts_with('.') && s != ".")
+}
+
+/// The one path rule every command goes through. Every argument is read as a
+/// bare word, as the value after `=`, and as anything attached to a short
+/// option; none may name a path outside the project, and for a write class
+/// (`strict`) none may name a dot-file or dot-directory either.
+fn args_ok(w: &[String], strict: bool) -> bool {
+    let bad = |c: &str| if strict { protected(c) } else { outside(c) };
+    w[1..].iter().all(|a| {
+        let mut cands = vec![];
+        if let Some((_, v)) = a.split_once('=') {
+            cands.push(v);
+        }
+        if a.starts_with("--") {
+        } else if a.starts_with('-') {
+            cands.extend(
+                (1..a.len())
+                    .filter(|&i| a.is_char_boundary(i))
+                    .map(|i| &a[i..]),
+            );
+        } else {
+            cands.push(a);
+        }
+        !cands.into_iter().any(bad)
+    })
+}
+
+/// A `git push` that names no URL, refspec or hook: optional `-u`, an optional
+/// remote that is a plain name, optional plain branch names.
+fn closed_push(w: &[String]) -> bool {
+    let plain = |a: &str| {
+        a.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && a.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "._-/".contains(c))
+            && !a.contains("//")
+    };
+    let mut names = 0;
+    w[2..].iter().all(|a| {
+        if a.starts_with('-') {
+            return matches!(a.as_str(), "-u" | "--set-upstream");
+        }
+        names += 1;
+        plain(a) && (names > 1 || !a.contains('/'))
+    })
 }
 
 /// A fetch target is the public web: `http(s)` to a named host. An IP literal,
@@ -569,21 +616,15 @@ fn safe_branch_op(w: &[String]) -> bool {
 fn destructive(w: &[String]) -> bool {
     let (head, sub) = (w[0].as_str(), sub(w));
     DESTRUCTIVE_CMD.is_match(head)
-        || (matches!(head, "cp" | "mv" | "tee" | "touch" | "mkdir")
-            && flag(&w[1..], |a| !a.starts_with('-') && protected(a)))
+        || (head == "git" && flag(w, |a| a == "--no-verify"))
+        || (head == "git" && sub == "commit" && flag(w, |a| short(a, "n")))
+        || (head == "git" && sub == "remote" && w.len() > 2 && w[2..] != ["-v"])
         || flag(w, |a| {
             a == "--force" || a == "--hard" || (head == "git" && a == "-f")
         })
         || (head == "git" && matches!(sub, "reset" | "clean" | "restore" | "rebase" | "stash"))
         || (head == "git" && matches!(sub, "checkout" | "switch") && !safe_branch_op(w))
-        || (head == "git"
-            && sub == "push"
-            && flag(w, |a| {
-                a.starts_with("--force-with-lease")
-                    || matches!(a, "--delete" | "-d" | "--mirror" | "--prune")
-                    || a.starts_with([':', '+'])
-                    || a.contains(":+")
-            }))
+        || (head == "git" && sub == "push" && !closed_push(w))
         || (matches!(
             head,
             "gh" | "glab" | "kubectl" | "oc" | "docker" | "helm" | "terraform"
@@ -672,8 +713,6 @@ fn local_read(w: &[String]) -> bool {
                     || a.starts_with("--pre=")
             })
     };
-    // A read of a path outside the project is not a local read.
-    let writes = |w: &[String]| writes(w) || flag(&w[1..], |a| !a.starts_with('-') && outside(a));
     (READ_CMD.is_match(head) && !writes(w))
         || (head == "git"
             && matches!(
@@ -684,7 +723,6 @@ fn local_read(w: &[String]) -> bool {
         || (head == "git" && sub == "branch" && w[2..].iter().all(|a| a.starts_with('-')))
         || (head == "rg" && !writes(w))
         || (head == "find"
-            && !flag(&w[1..], |a| !a.starts_with('-') && outside(a))
             && !flag(w, |a| {
                 matches!(a, "-exec" | "-execdir" | "-delete" | "-ok")
                     || a.starts_with("-fprint")
@@ -694,6 +732,26 @@ fn local_read(w: &[String]) -> bool {
 
 fn local_write(w: &[String]) -> bool {
     let (head, sub) = (w[0].as_str(), sub(w));
+    // An option that names a program, config or directory to run is not judged.
+    let runs_other = flag(w, |a| {
+        let name = a.split('=').next().unwrap_or_default();
+        matches!(
+            name,
+            "--exec"
+                | "--receive-pack"
+                | "--manifest-path"
+                | "--config"
+                | "--rootdir"
+                | "--basetemp"
+                | "--justfile"
+                | "--makefile"
+                | "--file"
+                | "--prefix"
+        ) || (matches!(head, "make" | "just") && a.starts_with(['-']) && short(a, "Cf"))
+    });
+    if runs_other {
+        return false;
+    }
     let script = w.get(2).map_or("", String::as_str);
     (head == "git" && matches!(sub, "add" | "commit" | "switch" | "checkout" | "merge"))
         || (head == "cargo"
@@ -723,6 +781,8 @@ fn classify_piece(w: &[String]) -> (Class, String) {
         Class::Privilege
     } else if CREDENTIALS.is_match(&joined) {
         Class::Credentials
+    } else if w[0] == "cd" {
+        Class::LocalRead
     } else if destructive(w) {
         Class::Destructive
     } else if remote_write(w) {
@@ -736,6 +796,17 @@ fn classify_piece(w: &[String]) -> (Class, String) {
     } else {
         Class::Unknown
     };
+    let strict = matches!(class, Class::LocalWrite | Class::RemoteWrite) || w[0] == "cd";
+    let judged = matches!(
+        class,
+        Class::LocalRead | Class::WebRead | Class::LocalWrite | Class::RemoteWrite
+    );
+    if judged && !args_ok(w, strict) {
+        return (
+            Class::Destructive,
+            format!("path outside the project: {joined}"),
+        );
+    }
     (class, joined)
 }
 
@@ -779,11 +850,7 @@ pub fn classify(p: &Prompt) -> (Class, String) {
         Ok(p) => p,
         Err(why) => return (Class::Unknown, why.into()),
     };
-    let classes: Vec<_> = pieces
-        .iter()
-        .filter(|w| w[0] != "cd")
-        .map(|w| classify_piece(w))
-        .collect();
+    let classes: Vec<_> = pieces.iter().map(|w| classify_piece(w)).collect();
     // One unrecognised piece makes the whole command unrecognised.
     if let Some((_, piece)) = classes.iter().find(|(c, _)| *c == Class::Unknown) {
         return (Class::Unknown, format!("unrecognised piece: {piece}"));
