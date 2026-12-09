@@ -52,3 +52,25 @@ ships a token in cleartext. "No https" is a warning by default, full stop.
 - stdio MCP servers are local-process and out of scope.
 - IPv6 loopback is recognized as `::1` (bracketed `[::1]` in URLs); exotic URL
   forms that don't parse fall through to *withhold* (the safe default).
+
+## In-session browser sign-in
+
+`/mcp auth` and `/auth` open the same server list. On a rich terminal,
+use the arrows and Enter to choose a row, or press `a` then Enter for all
+servers that need a login. Piped and lean sessions show numbered choices.
+The batch visits one server at a time. Each prompt offers sign in, skip,
+or stop, and the summary counts each outcome.
+
+The picker returns the terminal before starting the existing browser PKCE
+flow. It checks that the selected server still matches its configuration
+before reconnecting. Disabled servers that need login also appear in the batch.
+Their confirmation reads “Sign in and enable”. Newt writes the enable to the
+owning configuration after successful sign-in. Skipping leaves the entry disabled.
+
+Reconnect uses the session's existing admission, network approvals, mute
+state, and tool exposure rules. A saved login can survive a failed reconnect.
+If an endpoint changes during a session, the replacement starts with fresh
+connection status. The browser flow rejects URLs containing recognized
+credential parameters before printing its copyable authorization link.
+
+Model: GPT-6 | Harness: Codex | Operator: S Hartsock | Time: 18:28 EST | Date: 2026-12-08

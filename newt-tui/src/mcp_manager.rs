@@ -1,8 +1,11 @@
 //! The MCP panel's action boundary: terminal leases end before login or networking.
 
 use crate::chat::InputSurface;
-use crate::mcp::{Mcp, McpStatus};
-use crate::mcp_panel::{ActionKind, McpPanel, ServerView};
+use crate::mcp::Mcp;
+#[cfg(feature = "rich-tui")]
+use crate::mcp::McpStatus;
+#[cfg(feature = "rich-tui")]
+use crate::mcp_panel::{McpPanel, ServerView};
 use crate::permissions::{PromptChoice, PromptPermissionGate};
 use newt_core::interaction_surface::SurfaceInteraction;
 use newt_core::mcp::{McpServerEntry, TransportKind};
@@ -12,6 +15,15 @@ use std::sync::{
     Arc,
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ActionKind {
+    Login,
+    #[cfg(feature = "rich-tui")]
+    Reconnect,
+    #[cfg(feature = "rich-tui")]
+    Test,
+}
+
 pub(crate) struct Context<'a> {
     pub cfg: &'a newt_core::Config,
     pub workspace: &'a str,
@@ -20,22 +32,24 @@ pub(crate) struct Context<'a> {
     pub terminal_owns_turn: bool,
 }
 
-fn discovery(context: &Context<'_>) -> newt_core::mcp::McpDiscoveryReport {
+pub(crate) fn discovery(
+    cfg: &newt_core::Config,
+    workspace: &str,
+) -> newt_core::mcp::McpDiscoveryReport {
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
     let file = newt_core::Config::user_config_dir().map(|dir| dir.join("mcp.toml"));
     newt_core::mcp::discover_report_with_namespace_mode(
-        &context.cfg.mcp_servers,
+        &cfg.mcp_servers,
         file.as_deref(),
         home.as_deref(),
-        std::path::Path::new(context.workspace),
-        context
-            .cfg
-            .tui
+        std::path::Path::new(workspace),
+        cfg.tui
             .as_ref()
             .is_none_or(|tui| tui.sanitize_mcp_server_names),
     )
 }
 
+#[cfg(feature = "rich-tui")]
 fn authentication(entry: &McpServerEntry) -> String {
     if newt_core::mcp::admit(entry).is_err() {
         return "not inspected; configuration not admitted".into();
@@ -63,6 +77,7 @@ fn authentication(entry: &McpServerEntry) -> String {
     .into()
 }
 
+#[cfg(feature = "rich-tui")]
 fn views(mcp: &Mcp, report: &newt_core::mcp::McpDiscoveryReport) -> Vec<ServerView> {
     let mut views = report
         .servers
@@ -113,7 +128,10 @@ fn views(mcp: &Mcp, report: &newt_core::mcp::McpDiscoveryReport) -> Vec<ServerVi
 /// login names the phase it stood in (#3448): fifteen different failures used
 /// to read as one sentence, and an operator could not tell a missing network
 /// approval from a refused code from a server that would not reconnect.
-fn failure_message(error: &anyhow::Error) -> String {
+pub(crate) fn failure_message(error: &anyhow::Error) -> String {
+    if let Some(changed) = error.downcast_ref::<crate::mcp_auth::ConfigFailure>() {
+        return changed.to_string();
+    }
     let phase = error.downcast_ref::<crate::mcp_token::LoginPhase>();
     match (phase, failure_reason(error)) {
         (_, Some(reason)) if reason == CANCELLED => reason,
@@ -136,6 +154,12 @@ fn failure_reason(error: &anyhow::Error) -> Option<String> {
     // copied into the panel. Typed protocol/network errors remain actionable.
     // A host-grant cause wins over the 401 it explains: an approval, not a
     // login, recovers a refresh blocked by the net grant.
+    if let Some(credential) = error.downcast_ref::<crate::mcp_token::CredentialInBrowserUrl>() {
+        return Some(credential.to_string());
+    }
+    if let Some(bind) = error.downcast_ref::<crate::mcp_token::CallbackBindFailed>() {
+        return Some(bind.to_string());
+    }
     if let Some(required) = error.downcast_ref::<newt_mcp_client::HttpNetGrantRequired>() {
         return Some(format!(
             "OCAP network approval needed for {}",
@@ -188,13 +212,18 @@ fn failure_reason(error: &anyhow::Error) -> Option<String> {
             crate::mcp::LOGIN_REMEDIATION
         ));
     }
-    // The whole chain, so a phase laid over an error does not hide it; and
-    // without backticks, which the transport puts around a method name
-    // (#3447: "during `initialize`" was never matched).
-    let reason = format!("{error:#}").replace('`', "");
+    if let (Some(_), Some(io)) = (
+        error.downcast_ref::<crate::mcp_token::LoginPhase>(),
+        error
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<std::io::Error>()),
+    ) {
+        return Some(format!("I/O error: {}", io.kind()));
+    }
+    let reason = format!("{error:#}");
     let known = if reason.contains("cancelled") {
         CANCELLED
-    } else if reason.contains("closed the connection during initialize") {
+    } else if crate::mcp::closed_during_initialize(&reason) {
         "Server exited during initialization; check its runtime and filesystem grants."
     } else if reason.contains("disabled") {
         "Server is disabled in configuration."
@@ -210,6 +239,7 @@ fn failure_reason(error: &anyhow::Error) -> Option<String> {
     Some(known.into())
 }
 
+#[cfg(feature = "rich-tui")]
 fn confirm_login(
     surface: &mut dyn InputSurface,
     entry: &McpServerEntry,
@@ -226,11 +256,13 @@ fn confirm_login(
 /// until the next page change, and `emit` commits it to scrollback so a
 /// finished operation is distinguishable from a hung one once the panel closes.
 /// Every outcome goes through here; nothing sets `panel.message` directly.
+#[cfg(feature = "rich-tui")]
 fn outcome(panel: &mut McpPanel, message: String, emit: &mut dyn FnMut(&str)) {
     emit(&message);
     panel.message = message;
 }
 
+#[cfg(feature = "rich-tui")]
 pub(crate) fn run<F>(
     mcp: &mut Mcp,
     surface: &mut dyn InputSurface,
@@ -240,7 +272,7 @@ pub(crate) fn run<F>(
 where
     F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice,
 {
-    let report = discovery(&context);
+    let report = discovery(context.cfg, context.workspace);
     let mut panel = McpPanel::new(
         views(mcp, &report),
         context
@@ -259,7 +291,7 @@ where
         let Some(action) = panel.take_action() else {
             return Ok(());
         };
-        let report = discovery(&context);
+        let report = discovery(context.cfg, context.workspace);
         let Some(server) = report
             .servers
             .iter()
@@ -317,13 +349,13 @@ where
                 }
             }
         }
-        let result = perform(mcp, surface, gate, &context, entry, action.kind)?;
+        let result = perform(mcp, surface, gate, &context, entry, action.kind, || Ok(()))?;
         let message = match result {
             Ok(count) => format!("Success · {count} tools available"),
             Err(error) => failure_message(&error),
         };
         outcome(&mut panel, message, &mut commit);
-        let report = discovery(&context);
+        let report = discovery(context.cfg, context.workspace);
         panel.refresh(views(mcp, &report));
         panel.notices = report.diagnostics;
         if gate.exit.is_some_and(|exit| exit.load(Ordering::Relaxed)) {
@@ -355,13 +387,14 @@ pub(crate) async fn until_cancelled<T>(
 /// grants and Ctrl-C watch whichever surface asked (the panel, or
 /// `/mcp login-all`). The outer error is the gate's; the inner is the
 /// operation's.
-fn perform<F>(
+pub(crate) fn perform<F>(
     mcp: &mut Mcp,
     surface: &mut dyn InputSurface,
     gate: &mut PromptPermissionGate<'_, F>,
     context: &Context<'_>,
     entry: &McpServerEntry,
     kind: ActionKind,
+    after_login: impl FnOnce() -> anyhow::Result<()>,
 ) -> anyhow::Result<anyhow::Result<usize>>
 where
     F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice,
@@ -398,6 +431,7 @@ where
                             insecure,
                             Some(&mut grant_net),
                             context.cancel.clone(),
+                            after_login,
                         )
                         .await;
                     // What the model is shown about this server afterwards is
@@ -412,12 +446,12 @@ where
                     outcome
                 } else {
                     let result = until_cancelled(&context.cancel, async {
+                        #[cfg(feature = "rich-tui")]
                         if kind == ActionKind::Test {
-                            mcp.test_connection(&entry.name).await
-                        } else {
-                            mcp.reconnect(entry, &caveats, &hosts, insecure, Some(&mut grant_net))
-                                .await
+                            return mcp.test_connection(&entry.name).await;
                         }
+                        mcp.reconnect(entry, &caveats, &hosts, insecure, Some(&mut grant_net))
+                            .await
                     })
                     .await;
                     if context.cancel.load(Ordering::Relaxed) {
@@ -436,6 +470,7 @@ where
 /// `/mcp login-all` (#3028): sign in to every admitted HTTP server that needs
 /// it, one after another, through the panel's own Login path. Ctrl-C stops the
 /// run; logins that already finished stay saved.
+#[cfg(feature = "rich-tui")]
 pub(crate) fn login_all<F>(
     mcp: &mut Mcp,
     surface: &mut dyn InputSurface,
@@ -445,7 +480,7 @@ pub(crate) fn login_all<F>(
 where
     F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice,
 {
-    let entries: Vec<McpServerEntry> = discovery(&context)
+    let entries: Vec<McpServerEntry> = discovery(context.cfg, context.workspace)
         .servers
         .into_iter()
         .map(|server| server.entry)
@@ -461,7 +496,15 @@ where
     // The summary is already printed; a failed run is not a panel error.
     let _ = crate::auth_command::login_all(
         &targets,
-        |entry| match perform(mcp, surface, gate, &context, entry, ActionKind::Login) {
+        |entry| match perform(
+            mcp,
+            surface,
+            gate,
+            &context,
+            entry,
+            ActionKind::Login,
+            || Ok(()),
+        ) {
             Ok(Ok(_)) => Ok(()),
             Ok(Err(error)) => Err(failure_message(&error)),
             Err(error) => Err(error.to_string()),
@@ -521,6 +564,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "rich-tui")]
     fn an_outcome_is_committed_to_scrollback_as_well_as_the_panel() {
         let mut panel = McpPanel::new(Vec::new(), true);
         let mut committed = Vec::new();
@@ -652,6 +696,52 @@ mod tests {
         );
     }
 
+    #[test]
+    fn browser_url_refusal_reports_the_typed_cause_without_the_url() {
+        use crate::mcp_token::{CredentialInBrowserUrl, LoginPhase};
+        let error = anyhow::Error::new(CredentialInBrowserUrl)
+            .context("private URL and query")
+            .context(LoginPhase::Callback);
+        assert_eq!(
+            failure_message(&error),
+            format!("browser authorization: {CredentialInBrowserUrl}")
+        );
+    }
+
+    #[test]
+    fn callback_bind_failure_names_the_port_and_os_cause_without_error_text() {
+        use crate::mcp_token::{CallbackBindFailed, LoginPhase};
+        use std::io::{Error, ErrorKind};
+
+        for kind in [ErrorKind::AddrInUse, ErrorKind::PermissionDenied] {
+            let os_error = Error::new(kind, "private callback details");
+            let error = anyhow::Error::new(os_error)
+                .context(CallbackBindFailed::new(8123, kind))
+                .context(LoginPhase::Callback);
+            assert_eq!(failure_message(&error), format!(
+                "browser authorization: could not bind the loopback callback listener (port 8123): {kind}"
+            ));
+        }
+    }
+
+    #[test]
+    fn oauth_storage_failure_shows_only_the_typed_io_cause() {
+        use std::io::{Error, ErrorKind};
+        let error = anyhow::Error::new(Error::new(
+            ErrorKind::PermissionDenied,
+            "private credential path under untrusted",
+        ))
+        .context("private context")
+        .context(crate::mcp_token::LoginPhase::Save);
+        assert_eq!(
+            failure_message(&error),
+            format!(
+                "saving the login: I/O error: {}",
+                ErrorKind::PermissionDenied
+            )
+        );
+    }
+
     /// #3447: the transport quotes the method name, and the panel's check for
     /// a server that exited during `initialize` never matched it.
     #[test]
@@ -688,7 +778,7 @@ mod tests {
         assert!(
             !matches!(
                 crate::mcp::McpStatus::from_error(&blocked_refresh),
-                crate::mcp::McpStatus::Rejected(_)
+                crate::mcp::McpStatus::Rejected { .. }
             ),
             "a login does not recover a host denial"
         );

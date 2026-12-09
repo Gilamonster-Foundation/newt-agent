@@ -2551,9 +2551,13 @@ pub(crate) fn run_chat(
         #[cfg(feature = "rich-tui")]
         {
             // The rich-surface gate (`rich_surface_selected`): footer resolves
-            // rich AND stdout is a TTY. Kept as a named pure predicate so the
+            // rich AND both input and output are terminals. Kept as a named pure predicate so the
             // #1674 palette's gating test pins exactly this composition.
-            if rich_surface_selected(footer_mode(), io::stdout().is_terminal()) {
+            if rich_surface_selected(
+                footer_mode(),
+                io::stdin().is_terminal(),
+                io::stdout().is_terminal(),
+            ) {
                 surface_is_rich = true;
                 Box::new(rich_input::RichSurface::new(history_path.clone())?)
             } else {
@@ -4986,7 +4990,6 @@ fn session_body(
                         println!();
                         continue;
                     }
-                    #[cfg(feature = "rich-tui")]
                     macro_rules! manage_mcp {
                         () => {
                             manage_mcp!(crate::mcp_manager::run)
@@ -5000,6 +5003,7 @@ fn session_body(
                             let mut gate = PromptPermissionGate {
                                 pending_command_retries: Default::default(),
                                 ask_surface: Some(&ask_surface),
+                                #[cfg(feature = "rich-tui")]
                                 open_panel: terminal_owns_turn.then_some(&open_permission_panel),
                                 state: &mut permission_state,
                                 base: operating_mode_caveats(
@@ -5068,6 +5072,11 @@ fn session_body(
                         let (c, rest) = w
                             .split_once(char::is_whitespace)
                             .map_or((w, ""), |(a, b)| (a, b.trim()));
+                        let (c, rest) = if c == "auth" && rest.is_empty() {
+                            ("mcp", "auth")
+                        } else {
+                            (c, rest)
+                        };
                         if c == "mcp" {
                             let (verb, name) = rest
                                 .split_once(char::is_whitespace)
@@ -5214,6 +5223,7 @@ fn session_body(
                                         verbose,
                                     );
                                 }
+                                ("auth", "") => manage_mcp!(crate::mcp_auth::run),
                                 ("auth", n) if !n.is_empty() => print_newt(
                                     &format!("run `newt auth {n}` in a shell to (re)authenticate, then relaunch"),
                                     color,
