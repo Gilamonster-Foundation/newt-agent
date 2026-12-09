@@ -135,6 +135,8 @@ Endgame surfaces: **VERB** (exception) · **Native** (a settings field, no slash
 | `/tenacity` | Native (landed; retired redirect stands) | Journal (landed) | done |
 | `/thinking` | Native (landed) | Journal (landed) | done |
 
+**#3571:** `/edit-mode` (`/vi` `/emacs` `/nano`), `/detail`, `/markdown`, `/nudge`, `/posture` and `/prompt` are now pointers at their `/settings` fields. `/rounds` stays until `double`, `unlimited` and `config` are values of its field, and `/summarizer` stays until it has a field.
+
 ### Ghost annex (unregistered today — outside every ratchet)
 | token | endgame | note |
 |---|---|---|
