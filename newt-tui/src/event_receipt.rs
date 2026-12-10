@@ -76,6 +76,18 @@ pub(crate) fn devops_control(conversation_id: &str, action: &'static str) -> Opt
     )
 }
 
+/// A local change to the conversation's `/approve` watcher. The action comes
+/// from the parsed command, never from pane contents, a pane ID or a prompt.
+pub(crate) fn approve_control(conversation_id: &str, action: &'static str) -> Option<JournalEvent> {
+    record(
+        EventKind::ConversationOp,
+        "approve",
+        conversation_id,
+        action,
+        "/approve",
+    )
+}
+
 /// `/remember <fact>` — a fact appended to the note store.
 ///
 /// **`bytes`, not the fact.** The note's text is the operator's, and the whole

@@ -86,35 +86,7 @@ impl DevOps {
         let url = &choice.url;
         let key = choice.api_key.clone();
         let filter = newt_core::ocap::session_disclosure_filter(key.as_deref());
-        use newt_inference::{
-            local::{LocalOllamaBackend, LocalVllmBackend},
-            AnthropicBackend, ResponsesBackend,
-        };
-        let backend: Box<dyn InferenceBackend> = match (choice.kind, choice.api) {
-            (BackendKind::Ollama, _) => Box::new(
-                LocalOllamaBackend::new(url, model)
-                    .with_api_key(key)
-                    .with_retry_policy(newt_inference::RetryPolicy::immediate(0)),
-            ),
-            (BackendKind::Anthropic, _) => Box::new(
-                AnthropicBackend::new(url, model)
-                    .with_api_key(key)
-                    .with_retry_policy(newt_inference::RetryPolicy::immediate(0)),
-            ),
-            (BackendKind::Openai, OpenAiApi::Responses) => Box::new(
-                ResponsesBackend::new(url, model)
-                    .with_api_key(key)
-                    .with_retry_policy(newt_inference::RetryPolicy::immediate(0)),
-            ),
-            (BackendKind::Openai, OpenAiApi::ChatCompletions) => Box::new(
-                LocalVllmBackend::new(url, model)
-                    .with_api_key(key)
-                    .with_retry_policy(newt_inference::RetryPolicy::immediate(0)),
-            ),
-            (BackendKind::Embedded, _) => {
-                bail!("Pane watch requires a selected HTTP inference backend.")
-            }
-        };
+        let backend = backend(choice, model)?;
         let (_, mut previous) = self.host.read(&self.operator)?;
         self.watch = None;
         let live = Arc::new(Mutex::new(true));
@@ -170,6 +142,44 @@ impl DevOps {
     }
 }
 
+/// The selected HTTP inference backend, with no retries: a watch or a policy
+/// draft that fails should say so, not stall.
+pub(crate) fn backend(
+    choice: &crate::BackendChoice,
+    model: &str,
+) -> Result<Box<dyn InferenceBackend>> {
+    let (url, key) = (&choice.url, choice.api_key.clone());
+    use newt_inference::{
+        local::{LocalOllamaBackend, LocalVllmBackend},
+        AnthropicBackend, ResponsesBackend,
+    };
+    Ok(match (choice.kind, choice.api) {
+        (BackendKind::Ollama, _) => Box::new(
+            LocalOllamaBackend::new(url, model)
+                .with_api_key(key)
+                .with_retry_policy(newt_inference::RetryPolicy::immediate(0)),
+        ),
+        (BackendKind::Anthropic, _) => Box::new(
+            AnthropicBackend::new(url, model)
+                .with_api_key(key)
+                .with_retry_policy(newt_inference::RetryPolicy::immediate(0)),
+        ),
+        (BackendKind::Openai, OpenAiApi::Responses) => Box::new(
+            ResponsesBackend::new(url, model)
+                .with_api_key(key)
+                .with_retry_policy(newt_inference::RetryPolicy::immediate(0)),
+        ),
+        (BackendKind::Openai, OpenAiApi::ChatCompletions) => Box::new(
+            LocalVllmBackend::new(url, model)
+                .with_api_key(key)
+                .with_retry_policy(newt_inference::RetryPolicy::immediate(0)),
+        ),
+        (BackendKind::Embedded, _) => {
+            bail!("This needs a selected HTTP inference backend.")
+        }
+    })
+}
+
 async fn snapshot(host: Herdr, pane: Pane) -> Result<String> {
     Ok(tokio::task::spawn_blocking(move || host.read(&pane))
         .await??
@@ -197,7 +207,7 @@ fn changed_lines<'a>(before: &str, after: &'a str) -> &'a str {
     &after[matched..]
 }
 
-fn clean_line(text: &str) -> String {
+pub(crate) fn clean_line(text: &str) -> String {
     let clean = newt_core::tty::width::strip_ansi(text);
     clean
         .split_whitespace()

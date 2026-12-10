@@ -10,6 +10,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use watch::Watch;
+pub(crate) use watch::{backend, clean_line};
 
 const PREREQUISITE: &str =
     "Launch newt inside a Herdr terminal with its local API socket to use /devops.";
@@ -39,14 +40,28 @@ impl Pane {
 }
 
 #[derive(Clone)]
-struct Herdr {
+pub(crate) struct Herdr {
     socket: PathBuf,
-    parent: String,
+    pub(crate) parent: String,
 }
 
 impl Herdr {
+    /// The Herdr session this Newt runs inside, from the environment Herdr injects.
+    pub(crate) fn from_env() -> Result<Self> {
+        ensure!(
+            std::env::var("HERDR_ENV").as_deref() == Ok("1"),
+            "{PREREQUISITE}"
+        );
+        Ok(Self {
+            socket: std::env::var_os("HERDR_SOCKET_PATH")
+                .context(PREREQUISITE)?
+                .into(),
+            parent: std::env::var("HERDR_PANE_ID").context(PREREQUISITE)?,
+        })
+    }
+
     #[cfg(unix)]
-    fn rpc(&self, method: &str, params: Value) -> Result<Value> {
+    pub(crate) fn rpc(&self, method: &str, params: Value) -> Result<Value> {
         use std::io::{BufRead, BufReader, Read, Write};
         use std::os::unix::net::UnixStream;
         use std::time::Duration;
@@ -75,7 +90,7 @@ impl Herdr {
     }
 
     #[cfg(not(unix))]
-    fn rpc(&self, _method: &str, _params: Value) -> Result<Value> {
+    pub(crate) fn rpc(&self, _method: &str, _params: Value) -> Result<Value> {
         bail!(
             "{PREREQUISITE} Use Herdr in WSL on Windows (socket {}).",
             self.socket.display()
@@ -165,16 +180,7 @@ pub(crate) struct DevOps {
 
 impl DevOps {
     pub fn open(options: &str, cwd: &Path, conversation: &str) -> Result<Self> {
-        ensure!(
-            std::env::var("HERDR_ENV").as_deref() == Ok("1"),
-            "{PREREQUISITE}"
-        );
-        let host = Herdr {
-            socket: std::env::var_os("HERDR_SOCKET_PATH")
-                .context(PREREQUISITE)?
-                .into(),
-            parent: std::env::var("HERDR_PANE_ID").context(PREREQUISITE)?,
-        };
+        let host = Herdr::from_env()?;
         let parent = host.pane(&host.parent)?;
         let operator = match options.split_whitespace().collect::<Vec<_>>().as_slice() {
             [] | ["vertical"] => host.split("right", cwd)?,
