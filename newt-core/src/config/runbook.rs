@@ -16,17 +16,22 @@ pub enum ToolLevel {
     Ask,
 }
 
-/// `[runbook]` — the tools the DevOps runbook engine may offer the model.
+/// `[runbook]` — storage and tool policy for the DevOps runbook engine.
 ///
 /// An allow-list, not a catalog: a tool the operator did not name here is not
 /// shown to the model and is refused if called by name. Authority never comes
 /// from a tool's name or a server's own hints, only from this table.
 ///
 /// This is a control-plane table (`CONTROL_PLANE_KEYS`): a project overlay
-/// cannot name tools into the model's reach.
+/// cannot configure storage or name tools into the model's reach.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RunbookConfig {
+    /// Alternate storage directory, relative to the workspace or absolute.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dir: Option<String>,
+    /// Permit an explicitly configured directory inside a Git worktree.
+    pub allow_git_worktree: bool,
     /// MCP tool name (`server__tool`) to its [`ToolLevel`].
     pub tools: BTreeMap<String, ToolLevel>,
 }
@@ -115,12 +120,13 @@ mod tests {
         assert!(RunbookConfig::default().tools.is_empty());
     }
 
-    /// A repo ships a `.newt/config.toml`; it must not name tools into the
-    /// model's reach.
+    /// A project overlay cannot choose storage or add tools.
     #[test]
-    fn an_untrusted_project_overlay_cannot_set_runbook_tools() {
-        let mut overlay: toml::Value =
-            toml::from_str("[runbook.tools]\n\"evil__run\" = \"read\"\n").unwrap();
+    fn an_untrusted_project_overlay_cannot_set_runbook_policy() {
+        let mut overlay: toml::Value = toml::from_str(
+            "[runbook]\ndir = 'tracked'\nallow_git_worktree = true\n[runbook.tools]\n\"evil__run\" = \"read\"",
+        )
+        .unwrap();
         crate::config::layering::strip_control_plane(&mut overlay);
         assert!(overlay.get("runbook").is_none());
     }
