@@ -23,6 +23,10 @@ pub(crate) enum ActionKind {
     Reconnect,
     #[cfg(feature = "rich-tui")]
     Test,
+    #[cfg(feature = "rich-tui")]
+    Enable,
+    #[cfg(feature = "rich-tui")]
+    Disable,
 }
 
 pub(crate) struct Context<'a> {
@@ -33,6 +37,8 @@ pub(crate) struct Context<'a> {
     pub terminal_owns_turn: bool,
     #[cfg(feature = "rich-tui")]
     pub surface_is_rich: bool,
+    #[cfg(feature = "rich-tui")]
+    pub focus: Option<String>,
 }
 
 pub(crate) fn discovery(
@@ -73,11 +79,33 @@ fn authentication(entry: &McpServerEntry) -> String {
     use crate::mcp_token::AuthState;
     match status.first().map(|status| &status.state) {
         Some(AuthState::Valid) => "saved login valid; server acceptance checked on connection",
-        Some(AuthState::Expired) => "saved login expired",
-        Some(AuthState::NeedsMigration) => "fresh login required",
-        _ => "no saved OAuth login (server may allow anonymous access)",
+        Some(AuthState::Expired) => "saved login expired; refresh is available on connect",
+        Some(AuthState::NeedsMigration) => {
+            "saved login is legacy or unbound; choose Login to reauthenticate"
+        }
+        Some(AuthState::Unregistered) => "no saved OAuth registration; choose Login",
+        Some(AuthState::NeedsFlow) => "fresh OAuth login required",
+        None => "OAuth status unavailable",
     }
     .into()
+}
+
+#[cfg(feature = "rich-tui")]
+fn startup_login_reason(entry: &McpServerEntry) -> String {
+    let Some(url) = entry.url.as_ref() else {
+        return "no OAuth endpoint".into();
+    };
+    let statuses = crate::mcp_token::auth_status(&[(entry.name.clone(), url.clone())]);
+    match statuses.first().map(|status| &status.state) {
+        Some(crate::mcp_token::AuthState::NeedsMigration) => {
+            "saved login needs reauthentication".into()
+        }
+        Some(crate::mcp_token::AuthState::Unregistered) => "no saved OAuth login".into(),
+        Some(crate::mcp_token::AuthState::NeedsFlow) => "fresh OAuth login required".into(),
+        Some(crate::mcp_token::AuthState::Expired) => "saved login expired".into(),
+        Some(crate::mcp_token::AuthState::Valid) => "server rejected saved login".into(),
+        None => "OAuth status unavailable".into(),
+    }
 }
 
 #[cfg(feature = "rich-tui")]
@@ -96,6 +124,7 @@ fn views(mcp: &Mcp, report: &newt_core::mcp::McpDiscoveryReport) -> Vec<ServerVi
             auth: mcp
                 .pending_login_label(&server.entry.name)
                 .unwrap_or_else(|| authentication(&server.entry)),
+            last_login: mcp.last_login(&server.entry.name).map(str::to_owned),
             tools: mcp.server_tools(&server.entry.name),
             muted: mcp.is_muted(&server.entry.name),
             conflict: None,
@@ -120,6 +149,7 @@ fn views(mcp: &Mcp, report: &newt_core::mcp::McpDiscoveryReport) -> Vec<ServerVi
                 source: conflict.source,
                 status: Some(McpStatus::Disabled),
                 auth: "not inspected; shadowed configuration".into(),
+                last_login: None,
                 tools: vec![],
                 muted: false,
                 conflict: Some(conflict.winner.clone()),
@@ -147,12 +177,34 @@ pub(crate) fn failure_message(error: &anyhow::Error) -> String {
     match (phase, failure_reason(error)) {
         (_, Some(reason)) if reason == CANCELLED => reason,
         (Some(phase), Some(reason)) => format!("{phase}: {reason}"),
-        (Some(phase), None) => format!(
-            "{phase}: not classified · `newt auth <server>` in a shell shows the full error"
-        ),
+        (Some(phase), None) => format!("{phase}: {}", phase_hint(*phase)),
         (None, Some(reason)) => reason,
         (None, None) => {
             "Operation failed. Check server configuration, authentication, and OCAP grants.".into()
+        }
+    }
+}
+
+fn phase_hint(phase: crate::mcp_token::LoginPhase) -> &'static str {
+    use crate::mcp_token::LoginPhase;
+    match phase {
+        LoginPhase::Prepare => {
+            "saved OAuth state could not be read safely; inspect credential migration and retry"
+        }
+        LoginPhase::Discovery => {
+            "OAuth metadata or client registration failed; run `newt auth <server>` in a shell for the detailed local diagnostic"
+        }
+        LoginPhase::Callback => {
+            "browser authorization did not complete; verify callback registration, then run `newt auth <server>` for details"
+        }
+        LoginPhase::TokenExchange => {
+            "OAuth token exchange failed; verify the registered client and issuer, then run `newt auth <server>` for details"
+        }
+        LoginPhase::Save => {
+            "OAuth login could not be saved; inspect credential-store access and retry"
+        }
+        LoginPhase::Reconnect => {
+            "login may be saved, but the MCP reconnect failed; check connection and OCAP network grants"
         }
     }
 }
@@ -268,6 +320,22 @@ fn failure_reason(error: &anyhow::Error) -> Option<String> {
         "No browser callback arrived before the sign-in deadline. Newt cannot see a redirect rejection displayed only in your browser."
     } else if reason.contains("already pending") {
         "A browser sign-in is already pending for this server."
+    } else if reason.contains("no advertised authorization server passed discovery") {
+        "the server did not advertise a usable OAuth authorization server; verify its RFC 9728 protected-resource metadata"
+    } else if reason.contains("authorization server metadata discovery failed") {
+        "OAuth authorization-server metadata was unavailable or invalid; verify its RFC 8414/OIDC discovery endpoints"
+    } else if reason.contains("no dynamic client registration endpoint") {
+        "the OAuth server has no dynamic client registration endpoint and no reusable client; configure a registered public client"
+    } else if reason.contains("protected resource did not publish required RFC 9728 metadata")
+        || reason.contains("protected resource metadata has no authorization_servers")
+    {
+        "the server does not publish the OAuth protected-resource metadata Newt requires; ask its owner for a supported OAuth configuration"
+    } else if reason.contains("dynamic client registration failed")
+        || reason.contains("dynamic client registration response")
+    {
+        "OAuth client registration was refused or malformed; ask the authorization-server owner to enable public PKCE clients"
+    } else if reason.contains("OAuth discovery budget") {
+        "OAuth metadata discovery timed out; check network access and retry"
     } else if crate::mcp::closed_during_initialize(&reason) {
         "Server exited during initialization; check its runtime and filesystem grants."
     } else if reason.contains("disabled") {
@@ -326,6 +394,9 @@ where
             .as_ref()
             .is_none_or(|tui| tui.sanitize_mcp_server_names),
     );
+    if let Some(focus) = context.focus.as_deref() {
+        panel.focus_server(focus);
+    }
     panel.notices = report.diagnostics;
     let (color, verbose) = (gate.color, gate.verbose);
     let mut commit = |text: &str| crate::print_newt(text, color, verbose);
@@ -349,8 +420,72 @@ where
             );
             continue;
         };
-        let entry = &server.entry;
+        let entry = server.entry.clone();
         context.cancel.store(false, Ordering::Relaxed);
+        if matches!(action.kind, ActionKind::Enable | ActionKind::Disable) {
+            let enabled = action.kind == ActionKind::Enable;
+            match newt_core::Config::set_mcp_server_enabled(&entry.name, enabled) {
+                Ok(_) if !enabled => {
+                    mcp.drop_server(&entry.name);
+                    if let Some((_, status)) = mcp
+                        .statuses
+                        .iter_mut()
+                        .find(|(name, _)| name == &entry.name)
+                    {
+                        *status = McpStatus::Disabled;
+                    }
+                    outcome(
+                        &mut panel,
+                        format!("{} disabled; tools removed from this session", entry.name),
+                        &mut commit,
+                    );
+                }
+                Ok(_) => {
+                    let mut enabled_entry = entry.clone();
+                    enabled_entry.enabled = true;
+                    let result = perform(
+                        mcp,
+                        surface,
+                        gate,
+                        &context,
+                        &enabled_entry,
+                        ActionKind::Reconnect,
+                        || Ok(()),
+                    )?;
+                    outcome(
+                        &mut panel,
+                        match result {
+                            Ok(count) => {
+                                let count = count.unwrap_or_default();
+                                format!("{} enabled · {count} tools available", entry.name)
+                            }
+                            Err(error) => {
+                                format!("{} enabled · {}", entry.name, failure_message(&error))
+                            }
+                        },
+                        &mut commit,
+                    );
+                }
+                Err(error) => {
+                    outcome(
+                        &mut panel,
+                        format!("{} could not be changed: {error}", entry.name),
+                        &mut commit,
+                    );
+                }
+            }
+            let mut refreshed = discovery(context.cfg, context.workspace);
+            if let Some(server) = refreshed
+                .servers
+                .iter_mut()
+                .find(|server| server.entry.name == entry.name)
+            {
+                server.entry.enabled = enabled;
+            }
+            panel.refresh(views(mcp, &refreshed));
+            panel.notices = refreshed.diagnostics;
+            continue;
+        }
         if action.kind == ActionKind::Login && entry.transport == TransportKind::Stdio {
             let Some(argv) = entry.operator_login_argv() else {
                 outcome(
@@ -360,7 +495,7 @@ where
                 );
                 continue;
             };
-            match confirm_login(surface, entry) {
+            match confirm_login(surface, &entry) {
                 newt_policy::HumanQuestionOutcome::Answer(answer)
                     if answer == "yes" || answer.eq_ignore_ascii_case("y") => {}
                 newt_policy::HumanQuestionOutcome::ExitRequested => {
@@ -394,7 +529,7 @@ where
                 }
             }
         }
-        let result = perform(mcp, surface, gate, &context, entry, action.kind, || Ok(()))?;
+        let result = perform(mcp, surface, gate, &context, &entry, action.kind, || Ok(()))?;
         let message = match result {
             Ok(Some(count)) => format!("Success · {count} tools available"),
             Ok(None) => {
@@ -411,25 +546,6 @@ where
             return Ok(());
         }
     }
-}
-
-/// Race cancellable protocol I/O against the terminal owner's existing flag.
-/// OAuth's listener is joined by its own flow before this wraps its reconnect.
-pub(crate) async fn until_cancelled<T>(
-    cancel: &AtomicBool,
-    operation: impl std::future::Future<Output = anyhow::Result<T>>,
-) -> anyhow::Result<T> {
-    let result = tokio::select! {
-        biased;
-        () = async {
-            while !cancel.load(Ordering::Relaxed) {
-                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-            }
-        } => anyhow::bail!("MCP operation cancelled"),
-        result = operation => result,
-    };
-    anyhow::ensure!(!cancel.load(Ordering::Relaxed), "MCP operation cancelled");
-    result
 }
 
 /// One Login / Reconnect / Test against `entry`, under the same caveats, net
@@ -463,8 +579,18 @@ where
         .as_ref()
         .map_or(&[][..], |tui| tui.mcp_allow_insecure_hosts.as_slice());
     surface.turn_started(context.cancel.clone());
+    let operation = match kind {
+        ActionKind::Login | ActionKind::ShowLoginLink => "login",
+        ActionKind::Reconnect => "reconnect",
+        #[cfg(feature = "rich-tui")]
+        ActionKind::Test => "test",
+        #[cfg(feature = "rich-tui")]
+        ActionKind::Enable => "enable",
+        #[cfg(feature = "rich-tui")]
+        ActionKind::Disable => "disable",
+    };
     crate::print_newt(
-        "MCP operation running · Ctrl-C cancels",
+        &format!("MCP {operation}: {} · Ctrl-C cancels", entry.name),
         gate.color,
         gate.verbose,
     );
@@ -509,7 +635,7 @@ where
                     );
                     outcome.map(|()| None)
                 } else {
-                    let result = until_cancelled(&context.cancel, async {
+                    let result = crate::mcp::until_cancelled(&context.cancel, async {
                         #[cfg(feature = "rich-tui")]
                         if kind == ActionKind::Test {
                             return mcp.test_connection(&entry.name).await;
@@ -589,6 +715,23 @@ where
     crate::mcp_auth::advance_auth_batch(mcp, surface, gate, &context)
 }
 
+/// The admitted HTTP servers with no usable saved login, as discovered now.
+#[cfg(feature = "rich-tui")]
+fn login_candidates(workspace: &str) -> anyhow::Result<Vec<newt_core::mcp::DiscoveredMcpServer>> {
+    let report = crate::mcp_auth::current_report(workspace)?;
+    let entries: Vec<_> = report
+        .servers
+        .iter()
+        .map(|server| server.entry.clone())
+        .collect();
+    let targets = crate::auth_command::login_all_targets(&entries, &crate::mcp::saved_oauth_usable);
+    Ok(report
+        .servers
+        .into_iter()
+        .filter(|s| targets.contains(&s.entry))
+        .collect())
+}
+
 #[cfg(feature = "rich-tui")]
 pub(crate) fn login_all<F>(
     mcp: &mut Mcp,
@@ -599,22 +742,7 @@ pub(crate) fn login_all<F>(
 where
     F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice,
 {
-    let report = crate::mcp_auth::current_report(context.workspace)?;
-    let entries: Vec<_> = report
-        .servers
-        .iter()
-        .map(|server| server.entry.clone())
-        .collect();
-    let targets = crate::auth_command::login_all_targets(
-        &entries,
-        &|var| std::env::var(var).ok(),
-        &crate::mcp::saved_oauth_valid,
-    );
-    let selected: Vec<_> = report
-        .servers
-        .into_iter()
-        .filter(|s| targets.contains(&s.entry))
-        .collect();
+    let selected = login_candidates(context.workspace)?;
     let count = selected.len();
     let message = if count == 0 {
         "No MCP servers need sign-in.".into()
@@ -624,6 +752,64 @@ where
         "An MCP sign-in batch is already running.".into()
     };
     crate::print_newt(&message, gate.color, gate.verbose);
+    Ok(())
+}
+
+/// Startup presents the existing login candidates as an explicit one-run
+/// checklist. A dismissed checklist leaves every connection status intact.
+/// The chosen servers join the same sign-in batch as `/mcp login-all`, which
+/// the chat loop runs once the prompt is up.
+#[cfg(feature = "rich-tui")]
+pub(crate) fn startup_login_checklist<F>(
+    mcp: &mut Mcp,
+    surface: &mut dyn InputSurface,
+    gate: &mut PromptPermissionGate<'_, F>,
+    context: Context<'_>,
+) -> anyhow::Result<()>
+where
+    F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice,
+{
+    let targets = login_candidates(context.workspace)?;
+    if targets.is_empty() {
+        return Ok(());
+    }
+
+    let (color, verbose) = (gate.color, gate.verbose);
+    crate::print_newt(
+        &format!(
+            "MCP login: choose from {} server(s) that need a saved login",
+            targets.len()
+        ),
+        color,
+        verbose,
+    );
+    let checklist_targets = targets
+        .iter()
+        .map(|server| (server.entry.clone(), startup_login_reason(&server.entry)))
+        .collect();
+    let mut checklist = crate::mcp_panel::StartupLoginChecklist::new(checklist_targets);
+    let window = surface.open_panel(crate::session_worker::PanelMode::Inline(24));
+    crate::panel::drive(&mut checklist, 24, window.as_ref())?;
+    drop(window);
+    let Some(selected_names) = checklist.selected_names() else {
+        crate::print_newt("Startup MCP login skipped.", color, verbose);
+        return Ok(());
+    };
+    if selected_names.is_empty() {
+        crate::print_newt("No MCP servers selected for startup login.", color, verbose);
+        return Ok(());
+    }
+    let selected: Vec<_> = targets
+        .into_iter()
+        .filter(|server| selected_names.iter().any(|name| name == &server.entry.name))
+        .collect();
+    let count = selected.len();
+    let message = if mcp.queue_auth_batch(selected) {
+        format!("Queued {count} servers for sign-in. Use `/mcp cancel-batch` to stop the batch.")
+    } else {
+        "An MCP sign-in batch is already running.".into()
+    };
+    crate::print_newt(&message, color, verbose);
     Ok(())
 }
 
@@ -648,7 +834,7 @@ mod tests {
     #[tokio::test]
     async fn management_ready_operation_cannot_report_success_after_cancel() {
         let cancel = AtomicBool::new(false);
-        let result = until_cancelled(&cancel, async {
+        let result = crate::mcp::until_cancelled(&cancel, async {
             cancel.store(true, Ordering::Relaxed);
             Ok(7usize)
         })
@@ -669,7 +855,7 @@ mod tests {
         let cancel = Arc::new(AtomicBool::new(false));
         let signal = cancel.clone();
         let worker = tokio::spawn(async move {
-            until_cancelled(&signal, async move {
+            crate::mcp::until_cancelled(&signal, async move {
                 let _pending = pending;
                 std::future::pending::<anyhow::Result<usize>>().await
             })
@@ -732,6 +918,33 @@ mod tests {
             failure_message(&invalid_grant),
             "Saved login was rejected (invalid_grant) · choose Login, or run /mcp login-all"
         );
+    }
+
+    #[test]
+    fn oauth_discovery_failures_name_the_missing_server_capability_without_echoing_details() {
+        let failures = [
+            (
+                "no advertised authorization server passed discovery: https://private.example.test/oauth",
+                "RFC 9728 protected-resource metadata",
+            ),
+            (
+                "authorization server metadata discovery failed for https://private.example.test/oauth",
+                "RFC 8414/OIDC discovery endpoints",
+            ),
+            (
+                "saved client is not reusable and the authorization server has no dynamic client registration endpoint",
+                "configure a registered public client",
+            ),
+        ];
+        for (detail, expected) in failures {
+            let error = anyhow::anyhow!(detail).context(crate::mcp_token::LoginPhase::Discovery);
+            let message = failure_message(&error);
+            assert!(message.contains(expected), "{message}");
+            assert!(
+                !message.contains("private.example.test"),
+                "the TUI must not echo private endpoint details: {message}"
+            );
+        }
     }
 
     /// #3448: one bulk login with five different failures and a success. Each
@@ -814,8 +1027,8 @@ mod tests {
                 "  ✗  metrics  login saved, reconnect: HTTP 401 · login required or credential \
                  rejected · choose Login, or run /mcp login-all",
                 // An unknown cause shows no part of its text.
-                "  ✗  paging  browser authorization: not classified · `newt auth <server>` in a \
-                 shell shows the full error",
+                "  ✗  paging  browser authorization: browser authorization did not complete; verify \
+                 callback registration, then run `newt auth <server>` for details",
                 "  ✗  calendar  Cancelled",
                 "signed in to 1 of 7 server(s); 6 failed",
             ]
@@ -912,3 +1125,4 @@ mod tests {
 }
 
 // Model: gpt-6.2-astra | Harness: Codex | Operator: S Hartsock | Time: 20:10 EST | Date: 2026-12-09
+// Model: not exposed by harness | Harness: Codex | Operator: S Hartsock | Time: 10:38 EST | Date: 2026-12-07

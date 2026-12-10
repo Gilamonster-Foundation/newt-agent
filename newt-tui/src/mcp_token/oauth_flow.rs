@@ -885,14 +885,13 @@ async fn fetch_authorization_server_meta(
 }
 
 /// Failures across alternative discovery attempts. Every one is kept as text
-/// for the aggregate; the first host denial is also kept typed, so when no
-/// alternative succeeds the /mcp panel can still downcast it and offer the
-/// exact-host prompt. A denial never ends the search early: alternatives can
-/// sit on other, permitted hosts.
+/// for the aggregate. The panel needs the typed cause to offer a host grant
+/// or explain why a static client needs a different registered callback.
 #[derive(Default)]
 struct DiscoveryFailures {
     notes: Vec<String>,
     host_denial: Option<newt_mcp_client::HttpNetGrantRequired>,
+    static_callback: Option<StaticClientNeedsIssuerParameter>,
 }
 
 impl DiscoveryFailures {
@@ -903,12 +902,21 @@ impl DiscoveryFailures {
                 .downcast_ref::<newt_mcp_client::HttpNetGrantRequired>()
                 .cloned()
         });
+        if self.static_callback.is_none() {
+            self.static_callback = error
+                .downcast_ref::<StaticClientNeedsIssuerParameter>()
+                .cloned();
+        }
     }
 
     fn into_error(self, summary: &str) -> anyhow::Error {
         let aggregate = format!("{summary}: {}", self.notes.join("; "));
-        match self.host_denial {
-            Some(denial) => anyhow::Error::new(denial).context(aggregate),
+        let cause = self
+            .host_denial
+            .map(anyhow::Error::new)
+            .or_else(|| self.static_callback.map(anyhow::Error::new));
+        match cause {
+            Some(cause) => cause.context(aggregate),
             None => anyhow::anyhow!(aggregate),
         }
     }
@@ -1040,6 +1048,15 @@ async fn discover_oauth_meta_within_budget_for_client(
                 ));
             }
             Ok(metadata) => {
+                if let Err(error) = validate_issuer_callback(
+                    &issuer,
+                    configured.callback_path.as_deref(),
+                    metadata.authorization_response_iss_parameter_supported,
+                    configured.client_id.is_some(),
+                ) {
+                    failures.record(&issuer, &error);
+                    continue;
+                }
                 let stored_reusable = client.is_some_and(|client| {
                     let portable = client_is_portable_cimd(client);
                     let issuer_compatible = client.issuer.as_deref() == Some(issuer.as_str())
@@ -1051,12 +1068,13 @@ async fn discover_oauth_meta_within_budget_for_client(
                         && registration_supported
                         && client_auth_is_usable(client)
                         && dcr_registration_is_eligible(client, requested_scope.as_deref()).is_ok()
-                        && saved_redirect_is_reusable(
+                        && callback_target(
                             client,
                             &issuer,
                             metadata.authorization_response_iss_parameter_supported,
                             configured.callback_path.as_deref(),
                         )
+                        .is_ok()
                 });
                 if allow_re_registration
                     && !stored_reusable
@@ -1236,14 +1254,20 @@ struct CallbackTarget {
     path: String,
 }
 
-/// The loopback redirect URI a login listens on. Under a pinned callback path
-/// (`oauth_callback_path`) only a redirect on that path qualifies, so a client
-/// that carries several is served on the one registered for the pin and not on
-/// whichever usable one comes first.
+/// Select the actual listener URI for both saved-client eligibility and login.
 fn callback_target(
     client: &ClientFile,
+    issuer: &str,
+    iss_supported: bool,
     pinned_path: Option<&str>,
 ) -> anyhow::Result<CallbackTarget> {
+    validate_issuer_callback(issuer, pinned_path, iss_supported, client_is_static(client))?;
+    anyhow::ensure!(
+        iss_supported || !client_is_portable_cimd(client),
+        "portable MCP OAuth clients require issuer identification in the authorization response"
+    );
+    let issuer_path = issuer_callback_path(issuer);
+    let required_path = pinned_path.or((!iss_supported).then_some(issuer_path.as_str()));
     if client.redirect_uris.is_empty() {
         anyhow::bail!(
             "no usable local callback redirect URI; the saved client has no registered redirect_uris"
@@ -1256,7 +1280,13 @@ fn callback_target(
             failures.push(format!("invalid URI `{candidate}`"));
             continue;
         };
-        if pinned_path.is_some_and(|path| url.path() != path) {
+        if callback_path_conflicts_with_issuer(url.path(), &issuer_path) {
+            failures.push(format!(
+                "redirect `{candidate}` belongs to a different issuer"
+            ));
+            continue;
+        }
+        if required_path.is_some_and(|path| url.path() != path) {
             failures.push(format!(
                 "redirect `{candidate}` is not on the pinned callback path"
             ));
@@ -1579,13 +1609,44 @@ async fn register_public_client(
     Ok(registration)
 }
 
+const ISSUER_CALLBACK_PREFIX: &str = "/callback/newt-";
+
 fn issuer_callback_path(issuer: &str) -> String {
     let digest = Sha256::digest(issuer.as_bytes());
     let hash: String = digest[..16]
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    format!("/callback/newt-{hash}")
+    format!("{ISSUER_CALLBACK_PREFIX}{hash}")
+}
+
+fn callback_path_conflicts_with_issuer(path: &str, issuer_path: &str) -> bool {
+    path != issuer_path
+        && path
+            .strip_prefix(ISSUER_CALLBACK_PREFIX)
+            .is_some_and(|hash| hash.len() == 32 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// Check the path before selecting an issuer or reusing a saved registration.
+/// Neither a static nor a dynamic client may pin a path reserved for a peer.
+fn validate_issuer_callback(
+    issuer: &str,
+    path: Option<&str>,
+    iss_supported: bool,
+    static_client: bool,
+) -> anyhow::Result<()> {
+    let issuer_path = issuer_callback_path(issuer);
+    anyhow::ensure!(
+        !path.is_some_and(|path| callback_path_conflicts_with_issuer(path, &issuer_path)),
+        "configured OAuth callback path (`oauth_callback_path`) belongs to a different issuer"
+    );
+    if static_client && !iss_supported && path != Some(issuer_path.as_str()) {
+        return Err(StaticClientNeedsIssuerParameter {
+            issuer: issuer.to_owned(),
+        }
+        .into());
+    }
+    Ok(())
 }
 
 /// The loopback redirect URI to register: the path the operator pinned
@@ -1600,23 +1661,14 @@ fn registration_redirect_uris(issuer: &str, callback_path: Option<&str>) -> Vec<
 /// ID (Claude's `oauth.clientId`). No dynamic registration round-trip: the
 /// authorization server already knows this pre-registered public client.
 ///
-/// The redirect URI is the one such a client is registered with —
-/// `http://localhost:PORT/callback`, Claude Code's documented form, with the
-/// configured port or an ephemeral one (RFC 8252 §7.3) — never newt's
-/// issuer-specific path, which the authorization server has not registered.
-/// A shared path gives no issuer separation, so the RFC 9207 `iss` response
-/// parameter is required as the mix-up defense.
+/// Discovery checked the registered path against the selected issuer.
+/// Without an explicit path, preserve the existing localhost `/callback`.
 fn static_public_client(
     client_id: &str,
-    callback_port: Option<u16>,
-    discovered: &DiscoveredOAuthMeta,
+    configured: &ConfiguredOAuth,
+    issuer: &str,
 ) -> anyhow::Result<ClientFile> {
-    if !discovered.authorization_response_iss_parameter_supported {
-        return Err(StaticClientNeedsIssuerParameter {
-            issuer: discovered.issuer.clone(),
-        }
-        .into());
-    }
+    let path = configured.callback_path.as_deref().unwrap_or("/callback");
     let mut extra = BTreeMap::new();
     extra.insert(
         "token_endpoint_auth_method".into(),
@@ -1629,10 +1681,10 @@ fn static_public_client(
     let client = ClientFile {
         client_id: client_id.to_string(),
         redirect_uris: vec![format!(
-            "http://localhost:{}/callback",
-            callback_port.unwrap_or(0)
+            "http://localhost:{}{path}",
+            configured.callback_port.unwrap_or(0)
         )],
-        issuer: Some(discovered.issuer.clone()),
+        issuer: Some(issuer.to_owned()),
         extra,
     };
     if !client_auth_is_usable(&client) {
@@ -1683,64 +1735,18 @@ fn validate_configured_oauth(configured: &ConfiguredOAuth) -> anyhow::Result<()>
             "configured OAuth callback port applies only to a static client ID with a nonzero port"
         );
     }
-    if let Some(path) = &configured.callback_path {
-        if !newt_core::mcp::valid_oauth_callback_path(path) {
-            anyhow::bail!(
-                "configured OAuth callback path (`oauth_callback_path`) must be an absolute path \
-                 of non-empty segments of ASCII letters, digits and `-._~`, none of them `.` or \
-                 `..`, at most 128 bytes (for example `/callback`)"
-            );
-        }
-        if configured.client_id.is_some() {
-            anyhow::bail!(
-                "configured OAuth callback path (`oauth_callback_path`) applies only to dynamic \
-                 registration, and a static client ID (`oauth_client_id`) uses its callback port \
-                 and `/callback`; remove one of the two"
-            );
-        }
+    if configured
+        .callback_path
+        .as_deref()
+        .is_some_and(|path| !newt_core::mcp::valid_oauth_callback_path(path))
+    {
+        anyhow::bail!(
+            "configured OAuth callback path (`oauth_callback_path`) must be an absolute path \
+             of non-empty segments of ASCII letters, digits and `-._~`, none of them `.` or \
+             `..`, at most 128 bytes (for example `/callback`)"
+        );
     }
     Ok(())
-}
-
-fn client_has_redirect_path(client: &ClientFile, expected_path: &str) -> bool {
-    client.redirect_uris.iter().any(|redirect| {
-        reqwest::Url::parse(redirect).is_ok_and(|url| {
-            url.scheme() == "http"
-                && url
-                    .host_str()
-                    .is_some_and(newt_mcp_client::host_is_loopback)
-                && url.path() == expected_path
-                && url.query().is_none()
-                && url.fragment().is_none()
-        })
-    })
-}
-
-/// Whether a saved client's redirect still suits this login: it has a callback
-/// this CLI can serve (on the pinned path when one is pinned), and that callback
-/// keeps one server's response from being taken for another's (RFC 9700 §4.4).
-/// A pin accepts losing the per-issuer path for this server. Otherwise the
-/// client needs the per-issuer path unless the server advertises `iss` support
-/// (RFC 9207). A portable client's redirects come from its metadata document
-/// and are shared by every issuer, so it always needs `iss`. Discovery and
-/// registration share this one predicate, so the two cannot disagree about
-/// whether a saved client's redirect suits this login. The rest of what a saved
-/// client must satisfy (`client_auth_is_usable`, `dcr_registration_is_eligible`)
-/// is checked beside it at both sites.
-fn saved_redirect_is_reusable(
-    client: &ClientFile,
-    issuer: &str,
-    iss_supported: bool,
-    callback_path: Option<&str>,
-) -> bool {
-    let separated = match (client_is_portable_cimd(client), callback_path) {
-        (true, _) => iss_supported,
-        (false, Some(_)) => true,
-        (false, None) => {
-            iss_supported || client_has_redirect_path(client, &issuer_callback_path(issuer))
-        }
-    };
-    separated && callback_target(client, callback_path).is_ok()
 }
 
 async fn resolve_client_registration(
@@ -1753,12 +1759,14 @@ async fn resolve_client_registration(
 ) -> anyhow::Result<(ClientFile, bool)> {
     match stored {
         Some(client) if client_is_portable_cimd(&client) => {
-            if saved_redirect_is_reusable(
+            if callback_target(
                 &client,
                 &discovered.issuer,
                 discovered.authorization_response_iss_parameter_supported,
                 callback_path,
-            ) && metadata_supports_cimd(&discovered.extra)
+            )
+            .is_ok()
+                && metadata_supports_cimd(&discovered.extra)
                 && valid_client_metadata_document_id(&client.client_id)
                 && client_auth_is_usable(&client)
                 && dcr_registration_is_eligible(&client, requested_scope).is_ok()
@@ -1794,12 +1802,14 @@ async fn resolve_client_registration(
                 metadata_supports_cimd(&discovered.extra),
             );
             if let Ok((client, migrated)) = bound {
-                if saved_redirect_is_reusable(
+                if callback_target(
                     &client,
                     &discovered.issuer,
                     discovered.authorization_response_iss_parameter_supported,
                     callback_path,
-                ) && client_auth_is_usable(&client)
+                )
+                .is_ok()
+                    && client_auth_is_usable(&client)
                     && dcr_registration_is_eligible(&client, requested_scope).is_ok()
                 {
                     return Ok((client, migrated));
@@ -2082,10 +2092,9 @@ impl LoginProgress {
     }
 }
 
-/// A pre-registered client cannot be used with this issuer: its shared
-/// `/callback` path needs the RFC 9207 `iss` response parameter, and the
-/// issuer does not advertise it. No local permission supplies that.
-#[derive(Debug)]
+/// The configured static client has no issuer-specific redirect and the
+/// issuer does not advertise RFC 9207 response identification.
+#[derive(Clone, Debug)]
 pub(crate) struct StaticClientNeedsIssuerParameter {
     pub(crate) issuer: String,
 }
@@ -2095,9 +2104,11 @@ impl std::fmt::Display for StaticClientNeedsIssuerParameter {
         write!(
             f,
             "authorization server `{}` does not advertise the RFC 9207 `iss` response parameter; \
-             a static OAuth client on the shared `/callback` path needs it to defend against \
-             authorization-server mix-up",
-            self.issuer
+             a static OAuth client needs it on a shared callback. To use an issuer-specific \
+             redirect, register the loopback path `{}` for this client with the issuer and set \
+             `oauth_callback_path` to that exact path",
+            self.issuer,
+            issuer_callback_path(&self.issuer)
         )
     }
 }
@@ -2138,8 +2149,7 @@ pub struct ConfiguredOAuth {
     /// advertises a `resource` other than its URL (#3489). The metadata must
     /// still equal it exactly.
     pub resource: Option<String>,
-    /// Fixed path of the loopback callback to register, for a server that only
-    /// accepts a fixed `redirect_uri` path. Dynamic registration only.
+    /// Loopback path to register dynamically or match to a static registration.
     pub callback_path: Option<String>,
 }
 
@@ -2210,7 +2220,7 @@ async fn select_oauth_client(
     // authorization server already knows this pre-registered public PKCE
     // client, so newt builds the client file directly and skips DCR.
     let client = match configured.client_id.as_deref() {
-        Some(client_id) => static_public_client(client_id, configured.callback_port, &discovered)?,
+        Some(client_id) => static_public_client(client_id, configured, &discovered.issuer)?,
         None => {
             resolve_client_registration(
                 stored_client,
@@ -2357,7 +2367,12 @@ async fn prepare_login(
     let token_endpoint = discovered.token_endpoint.clone();
     let issuer = discovered.issuer.clone();
     let meta = discovered.saved_meta();
-    let callback = callback_target(&client, configured.callback_path.as_deref())?;
+    let callback = callback_target(
+        &client,
+        &discovered.issuer,
+        discovered.authorization_response_iss_parameter_supported,
+        configured.callback_path.as_deref(),
+    )?;
 
     progress.enter(LoginPhase::Callback);
     // Bind the callback listener NOW (before opening the browser) so the port
@@ -2560,15 +2575,18 @@ fn callback_path_note_once(
 
 /// What a login says about the callback path. A rejected `redirect_uri` is a
 /// page in the browser that newt never sees, so a login with no path pinned
-/// says what to try. A login on a pinned path says so, because the pin gives up
-/// newt's per-issuer callback separation for this server. A static client gets
-/// nothing: a pin does not apply to it.
+/// says what to try. With a pin, identify which mix-up defense applies.
 fn callback_path_note(
     server_name: &str,
     configured: &ConfiguredOAuth,
     client: &ClientFile,
 ) -> Option<String> {
     match configured.callback_path.as_deref() {
+        Some(path) if client.issuer.as_deref().is_some_and(|issuer| path == issuer_callback_path(issuer)) =>
+            Some(format!("Callback path (oauth_callback_path): `{path}` is specific to the selected issuer.")),
+        Some(path) if client_is_static(client) => Some(format!(
+            "Callback path (oauth_callback_path): `{path}`. Newt requires the selected issuer's `iss` in the authorization response."
+        )),
         Some(path) => Some(format!(
             "Callback path (oauth_callback_path): `{path}`. Newt's per-issuer callback \
              separation is off for `{server_name}`; the `state` check and, when the server \
@@ -2639,3 +2657,4 @@ fn urlencoding_encode(s: &str) -> String {
 mod tests;
 
 // Model: gpt-6.2-astra | Harness: Codex | Operator: S Hartsock | Time: 20:10 EST | Date: 2026-12-09
+// Model: gpt-6.2-astra | Harness: Codex | Operator: S Hartsock | Time: 18:29 EST | Date: 2026-12-07

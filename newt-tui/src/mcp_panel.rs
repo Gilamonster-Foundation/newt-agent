@@ -14,6 +14,7 @@ pub(crate) struct ServerView {
     pub source: McpSource,
     pub status: Option<McpStatus>,
     pub auth: String,
+    pub last_login: Option<String>,
     pub tools: Vec<RemoteTool>,
     pub muted: bool,
     pub conflict: Option<String>,
@@ -141,7 +142,7 @@ impl McpPanel {
             server: ListCursor::new(servers.len(), 16, 0),
             servers,
             tools,
-            actions: ListCursor::new(4, 16, 0),
+            actions: ListCursor::new(5, 16, 0),
             page: Page::Servers,
             scroll: ListCursor::new(0, 16, 0),
             width: std::cell::Cell::new(76),
@@ -154,6 +155,18 @@ impl McpPanel {
 
     pub(crate) fn take_action(&mut self) -> Option<Action> {
         self.action.take()
+    }
+
+    pub(crate) fn focus_server(&mut self, name: &str) -> bool {
+        let Some(index) = self
+            .servers
+            .iter()
+            .position(|server| server.entry.name == name)
+        else {
+            return false;
+        };
+        self.server = ListCursor::new(self.servers.len(), 16, index);
+        true
     }
 
     pub(crate) fn refresh(&mut self, servers: Vec<ServerView>) {
@@ -312,6 +325,9 @@ impl McpPanel {
                     row(format!("OCAP: {ocap}"), false),
                     row(format!("Endpoint: {}", endpoint(&server.entry)), false),
                 ];
+                if let Some(last_login) = &server.last_login {
+                    rows.push(row(format!("Last login: {last_login}"), false));
+                }
                 if let Some(winner) = &server.conflict {
                     rows.push(row(
                         format!(
@@ -320,15 +336,18 @@ impl McpPanel {
                         false,
                     ));
                 } else {
-                    for (i, label) in [
-                        "Tools — inspect metadata",
-                        "Login",
-                        "Reconnect — fresh connection",
-                        "Test — list tools only",
-                    ]
-                    .iter()
-                    .enumerate()
-                    {
+                    let labels: &[&str] = if server.entry.enabled {
+                        &[
+                            "Tools — inspect metadata",
+                            "Login",
+                            "Reconnect — fresh connection",
+                            "Test — list tools only",
+                            "Disable in configuration",
+                        ]
+                    } else {
+                        &["Tools — inspect metadata", "Enable in configuration"]
+                    };
+                    for (i, label) in labels.iter().enumerate() {
                         rows.push(row((*label).into(), self.actions.at() == i));
                     }
                 }
@@ -405,17 +424,29 @@ impl Screen for McpPanel {
             self.page = match self.page {
                 Page::Servers => {
                     self.message.clear();
+                    let count = if self.servers[self.server.at()].entry.enabled {
+                        5
+                    } else {
+                        2
+                    };
+                    self.actions = ListCursor::new(count, 16, 0);
                     Page::Server
                 }
                 Page::Server => {
                     if self.servers[self.server.at()].conflict.is_some() {
                         return Flow::Stay;
                     }
-                    match self.actions.at() {
-                        0 => Page::Tools,
-                        1 => return self.request(ActionKind::Login),
-                        2 => return self.request(ActionKind::Reconnect),
-                        _ => return self.request(ActionKind::Test),
+                    match (
+                        self.servers[self.server.at()].entry.enabled,
+                        self.actions.at(),
+                    ) {
+                        (_, 0) => Page::Tools,
+                        (true, 1) => return self.request(ActionKind::Login),
+                        (true, 2) => return self.request(ActionKind::Reconnect),
+                        (true, 3) => return self.request(ActionKind::Test),
+                        (true, 4) => return self.request(ActionKind::Disable),
+                        (false, 1) => return self.request(ActionKind::Enable),
+                        _ => return Flow::Stay,
                     }
                 }
                 Page::Tools => {
@@ -434,12 +465,116 @@ impl Screen for McpPanel {
         };
         match self.page {
             Page::Servers => self.server.step(delta),
-            Page::Server => self.actions.step(delta),
+            Page::Server => {
+                let count = if self.servers[self.server.at()].entry.enabled {
+                    5
+                } else {
+                    2
+                };
+                self.actions = ListCursor::new(count, 16, self.actions.at());
+                self.actions.step(delta);
+            }
             Page::Tools => self.tools[self.server.at()].step(delta),
             Page::Tool => {
                 self.scroll = ListCursor::new(self.tool_lines().len(), 16, self.scroll.at());
                 self.scroll.step(delta);
             }
+        }
+        Flow::Stay
+    }
+}
+
+/// One-run choice of which configured HTTP MCP servers should start OAuth.
+pub(crate) struct StartupLoginChecklist {
+    servers: Vec<McpServerEntry>,
+    reasons: Vec<String>,
+    selected: Vec<bool>,
+    cursor: ListCursor,
+    confirmed: bool,
+}
+
+impl StartupLoginChecklist {
+    pub(crate) fn new(servers: Vec<(McpServerEntry, String)>) -> Self {
+        let (servers, reasons): (Vec<_>, Vec<_>) = servers.into_iter().unzip();
+        let selected = vec![false; servers.len()];
+        let cursor = ListCursor::new(servers.len(), 16, 0);
+        Self {
+            servers,
+            reasons,
+            selected,
+            cursor,
+            confirmed: false,
+        }
+    }
+
+    pub(crate) fn selected_names(&self) -> Option<Vec<String>> {
+        self.confirmed.then(|| {
+            self.servers
+                .iter()
+                .zip(&self.selected)
+                .filter(|(_, selected)| **selected)
+                .map(|(server, _)| server.name.clone())
+                .collect()
+        })
+    }
+
+    fn rows(&self) -> Vec<RowView> {
+        let mut rows = vec![RowView {
+            label: "",
+            value: "Choose which MCP servers to authenticate before chat starts".into(),
+            provenance: String::new(),
+            selected: false,
+            editable: false,
+        }];
+        rows.extend(self.servers.iter().enumerate().map(|(i, server)| RowView {
+            label: "",
+            value: format!(
+                "{} {} · {}",
+                if self.selected[i] { "☑" } else { "☐" },
+                clean(&server.name),
+                self.reasons[i]
+            ),
+            provenance: String::new(),
+            selected: self.cursor.at() == i,
+            editable: false,
+        }));
+        rows
+    }
+}
+
+impl Screen for StartupLoginChecklist {
+    fn draw(&self, frame: &mut ratatui::Frame) {
+        render_panel(
+            frame,
+            "MCP login at startup",
+            &self.rows(),
+            hint_line("↑↓ move · Space/Enter toggle · A all · L log in selected · Esc skip"),
+            0,
+            0,
+        );
+    }
+
+    fn key(&mut self, key: Key) -> Flow {
+        match key {
+            Key::Esc | Key::Ctrl('c') => return Flow::Close(false),
+            Key::Char('a' | 'A') => {
+                let next = !self.selected.iter().all(|selected| *selected);
+                self.selected.fill(next);
+                return Flow::Stay;
+            }
+            Key::Char('l' | 'L') => {
+                self.confirmed = true;
+                return Flow::Close(true);
+            }
+            Key::Char(' ') | Key::Enter => {
+                if let Some(selected) = self.selected.get_mut(self.cursor.at()) {
+                    *selected = !*selected;
+                }
+                return Flow::Stay;
+            }
+            Key::Up | Key::Char('k') => self.cursor.step(-1),
+            Key::Down | Key::Char('j') => self.cursor.step(1),
+            _ => {}
         }
         Flow::Stay
     }
@@ -467,6 +602,7 @@ mod tests {
                 net: NetGate::Gated(1),
             }),
             auth: "saved login valid".into(),
+            last_login: None,
             tools: vec![
                 RemoteTool {
                     name: "lookup".into(),
@@ -547,6 +683,83 @@ mod tests {
             text.contains("fixture")
                 && text.contains("exit status 2 · stderr: configuration missing")
         );
+    }
+
+    #[test]
+    fn startup_login_checklist_returns_only_servers_chosen_for_this_run() {
+        let mut checklist = StartupLoginChecklist::new(vec![
+            (
+                crate::auth_command::test_http_entry("calendar"),
+                "fresh login".into(),
+            ),
+            (
+                crate::auth_command::test_http_entry("documents"),
+                "fresh login".into(),
+            ),
+        ]);
+        assert_eq!(checklist.selected_names(), None);
+        checklist.key(Key::Char(' '));
+        checklist.key(Key::Down);
+        checklist.key(Key::Enter);
+        assert_eq!(checklist.key(Key::Char('l')), Flow::Close(true));
+        assert_eq!(
+            checklist.selected_names(),
+            Some(vec!["calendar".into(), "documents".into()])
+        );
+    }
+
+    #[test]
+    fn startup_login_checklist_escape_skips_and_select_all_can_be_cleared() {
+        let mut checklist = StartupLoginChecklist::new(vec![
+            (
+                crate::auth_command::test_http_entry("calendar"),
+                "fresh login".into(),
+            ),
+            (
+                crate::auth_command::test_http_entry("documents"),
+                "fresh login".into(),
+            ),
+        ]);
+        checklist.key(Key::Char('a'));
+        checklist.key(Key::Char('a'));
+        checklist.key(Key::Char('l'));
+        assert_eq!(checklist.selected_names(), Some(Vec::new()));
+
+        let mut cancelled = StartupLoginChecklist::new(vec![(
+            crate::auth_command::test_http_entry("calendar"),
+            "fresh login".into(),
+        )]);
+        assert_eq!(cancelled.key(Key::Esc), Flow::Close(false));
+        assert_eq!(cancelled.selected_names(), None);
+    }
+
+    #[test]
+    fn login_command_can_focus_a_server_in_the_existing_manager() {
+        let mut panel = McpPanel::new(vec![server("first"), server("second")], true);
+        assert!(panel.focus_server("second"));
+        assert_eq!(panel.server.at(), 1);
+        assert!(!panel.focus_server("missing"));
+        assert_eq!(panel.server.at(), 1);
+    }
+
+    #[test]
+    fn manager_offers_durable_enable_and_disable_actions() {
+        let mut enabled = McpPanel::new(vec![server("calendar")], true);
+        enabled.key(Key::Enter);
+        for _ in 0..4 {
+            enabled.key(Key::Down);
+        }
+        assert_eq!(enabled.key(Key::Enter), Flow::Close(true));
+        assert_eq!(enabled.take_action().unwrap().kind, ActionKind::Disable);
+
+        let mut disabled_server = server("calendar");
+        disabled_server.entry.enabled = false;
+        disabled_server.status = Some(McpStatus::Disabled);
+        let mut disabled = McpPanel::new(vec![disabled_server], true);
+        disabled.key(Key::Enter);
+        assert_eq!(disabled.key(Key::Down), Flow::Stay);
+        assert_eq!(disabled.key(Key::Enter), Flow::Close(true));
+        assert_eq!(disabled.take_action().unwrap().kind, ActionKind::Enable);
     }
 
     #[test]
@@ -665,3 +878,5 @@ mod tests {
         assert!(notice < text.find("documents").expect(&text), "{text}");
     }
 }
+
+// Model: not exposed by harness | Harness: Codex | Operator: S Hartsock | Time: 10:38 EST | Date: 2026-12-07

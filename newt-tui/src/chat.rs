@@ -3286,7 +3286,7 @@ fn session_body(
     explicit_net_hosts.dedup();
     let startup_caveats =
         permission_state.recalled_caveats(cap.caveats(), cap.delegation().map(|d| d.caveats()))?;
-    let startup_cancel = std::sync::atomic::AtomicBool::new(false);
+    let startup_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let startup_exit = std::sync::atomic::AtomicBool::new(false);
     permission_state.mcp_net_prompt_default = cfg
         .tui
@@ -3317,7 +3317,7 @@ fn session_body(
             verbose,
             authorization_prompts_enabled: prompt_permissions_enabled,
             web_decision_timeout: crate::permissions::WEB_DECISION_TIMEOUT,
-            cancel: Some(&startup_cancel),
+            cancel: Some(startup_cancel.as_ref()),
             exit: Some(&startup_exit),
             ask_human: prompt_permission_choice
                 as fn(
@@ -3335,21 +3335,51 @@ fn session_body(
             }
             permission_gate.as_mut()?.ask_mcp_net_grant(request)
         };
-        Ok(rt.block_on(Mcp::connect(
-            workspace,
-            &cfg_mcp_servers,
-            sanitize_mcp,
-            &allow_insecure_hosts,
-            // #1243 Leg 3: the full session leash (not just its net axis) so a
-            // spawned stdio MCP server is confined to the session's authority.
-            crate::mcp::McpLaunchAuthority {
-                caveats: &connect_caveats,
-                protection: workspace_settings.protection.clone(),
-                session: Some(lifecycle_session.as_str()),
-            },
-            &explicit_net_hosts,
-            Some((&mut grant_net, &startup_cancel)),
-        )))
+        surface.turn_started(startup_cancel.clone());
+        #[allow(unused_mut)] // `rich-tui` adds startup OAuth management below.
+        let mut mcp =
+            crate::with_interrupt_watch(!terminal_owns_turn, startup_cancel.as_ref(), || {
+                rt.block_on(Mcp::connect(
+                    workspace,
+                    &cfg_mcp_servers,
+                    sanitize_mcp,
+                    &allow_insecure_hosts,
+                    // #1243 Leg 3: the full session leash (not just its net axis) so a
+                    // spawned stdio MCP server is confined to the session's authority.
+                    crate::mcp::McpLaunchAuthority {
+                        caveats: &connect_caveats,
+                        protection: workspace_settings.protection.clone(),
+                        session: Some(lifecycle_session.as_str()),
+                    },
+                    &explicit_net_hosts,
+                    Some((&mut grant_net, startup_cancel.as_ref())),
+                    |progress| print_newt(&progress.line(), color, verbose),
+                ))
+            });
+        surface.turn_ended();
+        #[cfg(feature = "rich-tui")]
+        if !startup_cancel.load(std::sync::atomic::Ordering::Relaxed)
+            && !startup_exit.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            if let Some(gate) = permission_gate.as_mut() {
+                crate::mcp_manager::startup_login_checklist(
+                    &mut mcp,
+                    surface.as_mut(),
+                    gate,
+                    crate::mcp_manager::Context {
+                        cfg: &cfg,
+                        workspace,
+                        runtime: &rt,
+                        cancel: startup_cancel.clone(),
+                        terminal_owns_turn,
+                        surface_is_rich,
+                        focus: None,
+                    },
+                )?;
+            }
+        }
+        print_newt(&mcp.startup_ready_summary().line(), color, verbose);
+        Ok(mcp)
     })?;
     if startup_exit.load(std::sync::atomic::Ordering::Relaxed) {
         return Ok(());
@@ -4366,7 +4396,10 @@ fn session_body(
         () => {
             manage_mcp!(crate::mcp_manager::run)
         };
-        ($operation:path) => {{
+        ($operation:path) => {
+            manage_mcp!($operation, None)
+        };
+        ($operation:path, $focus:expr) => {{
             reresolve(&mut cfg, color, verbose);
             let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let exit = std::sync::atomic::AtomicBool::new(false);
@@ -4423,6 +4456,8 @@ fn session_body(
                     terminal_owns_turn,
                     #[cfg(feature = "rich-tui")]
                     surface_is_rich,
+                    #[cfg(feature = "rich-tui")]
+                    focus: $focus,
                 },
             ) {
                 print_newt(&format!("MCP panel unavailable: {error}"), color, verbose);
@@ -5291,14 +5326,33 @@ fn session_body(
                                         verbose,
                                     );
                                 }
+                                // `/mcp login [name]` opens the same manager as
+                                // `/mcp`, on the named server when one is given.
+                                ("login", "") => {
+                                    #[cfg(feature = "rich-tui")]
+                                    {
+                                        manage_mcp!();
+                                    }
+                                    #[cfg(not(feature = "rich-tui"))]
+                                    print_newt(
+                                        "MCP login manager requires the rich terminal feature; use `newt auth --all` in a shell",
+                                        color,
+                                        verbose,
+                                    );
+                                }
+                                ("login", n) | ("auth", n) if !n.is_empty() => {
+                                    #[cfg(feature = "rich-tui")]
+                                    manage_mcp!(crate::mcp_manager::run, Some(n.to_string()));
+                                    #[cfg(not(feature = "rich-tui"))]
+                                    print_newt(
+                                        "MCP login manager requires the rich terminal feature; use `newt auth <server>` in a shell",
+                                        color,
+                                        verbose,
+                                    );
+                                }
                                 ("auth", "") => manage_mcp!(crate::mcp_auth::run),
-                                ("auth", n) if !n.is_empty() => print_newt(
-                                    &format!("run `newt auth {n}` in a shell to (re)authenticate, then relaunch"),
-                                    color,
-                                    verbose,
-                                ),
                                 _ => print_newt(
-                                    "usage: /mcp [on|off|enable|disable|auth|login-all|cancel|cancel-batch] [name]\n  on/off = this session (instant); enable/disable = config (durable)",
+                                    "usage: /mcp [on|off|enable|disable|auth|login|login-all|cancel|cancel-batch] [name]\n  login opens the MCP manager; on/off = this session (instant); enable/disable = config (durable)",
                                     color,
                                     verbose,
                                 ),
@@ -12035,3 +12089,4 @@ mod incomplete_turn_persistence_tests;
 mod memory_retrieval_tests;
 
 // Model: gpt-6.2-astra | Harness: Codex | Operator: S Hartsock | Time: 20:10 EST | Date: 2026-12-09
+// Model: not exposed by harness | Harness: Codex | Operator: S Hartsock | Time: 10:38 EST | Date: 2026-12-07

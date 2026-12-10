@@ -746,7 +746,6 @@ unchanged baseline caveats, asserts one approval, and retains its three-tool,
 zero-shell sequence. The symlink fixture checks each original line exactly
 once while allowing the TOML editor to keep a trailing comment at EOF.
 
-Model: GPT-6 | Harness: Codex CLI v0.154.0 | Operator: S Hartsock | Time: 01:24 EDT | Date: 2026-09-18
 
 ## Step 10.5 — Settings-led themes and responsive cockpit input
 
@@ -813,6 +812,26 @@ HTTP and PTY checks ground connection lifecycle and terminal ownership.
 **Out of scope:** copying another client's credentials, granting authority from
 server annotations or tool names, arbitrary tool invocation as a connection
 test, and replacing the existing OCAP or modal framework.
+
+## Step 10.8 — MCP startup progress and operator-selected login
+
+**Branch:** `step-10.8-mcp-startup-login`
+
+**Tracks:** #2918; related to #1148 and #2919.
+**Touches:** interactive startup connection reporting, the existing MCP
+manager, OAuth login selection, and startup cancellation.
+**Implements:** show per-server connection progress and a complete count of
+connected, login-required, unavailable, disabled, and unattempted servers.
+Before the chat prompt appears, offer a one-run checklist of HTTP MCP servers
+without a usable saved login; authenticate only the selected servers through
+the existing OAuth and OCAP permission path. `/mcp login [server]` and
+`/mcp login-all` open the MCP manager, where an operator can inspect servers,
+login, enable or disable, reconnect, and see a safe last-login diagnosis.
+Refreshable saved OAuth credentials are not prompted for again.
+**Tests:** startup progress counts and cancellation, selected checklist and
+skip behavior, login target readiness, manager focus and enable/disable actions,
+and safe OAuth failure guidance.
+**Out of scope:** parallel MCP startup and concurrent chat turns.
 
 ## Step 10.9 — Operator-directed workflow recovery
 
@@ -887,9 +906,7 @@ a harmless temporary executable outside trusted system directories.
 **Out of scope:** ambient PATH resolution, broader exec or filesystem presets,
 sticky interpreter approval, and changes to sandbox enforcement.
 
-Model: GPT-6 | Harness: Codex CLI v0.154.0 | Operator: S Hartsock | Time: 22:06 EDT | Date: 2026-09-17
 
-Model: GPT-6 | Harness: Codex CLI v0.154.0 | Operator: S Hartsock | Time: 02:02 EDT | Date: 2026-09-18
 
 ---
 
@@ -934,7 +951,6 @@ its process-wide counter. Its policy and no-construction assertions remain.
 by Bridle, Windows AppContainer runtime proof (agent-bridle#387), and micro-VM
 timezone materialization (agent-bridle#388).
 
-Model: GPT-6 | Harness: Codex CLI v0.154.0 | Operator: S Hartsock | Time: 05:48 EDT | Date: 2026-09-18
 
 ---
 
@@ -2422,26 +2438,4 @@ phase when it's ready to schedule.
 - **Bookkeeping:** as each step lands, tick it in this file or in the linked
   GitHub Project board (TBD when remote exists).
 
-Model: GPT-6 | Harness: Codex | Operator: S Hartsock | Time: 17:30 EDT | Date: 2026-09-15
-
-Model: GPT-6 | Harness: Codex | Operator: S Hartsock | Time: 11:30 EDT | Date: 2026-09-16
-
-Model: GPT-6 | Harness: Codex | Operator: Shawn Hartsock | Time: 16:52 EDT | Date: 2026-09-16
-
-Model: GPT-6 | Harness: Codex CLI v0.154.0 | Operator: Shawn Hartsock | Time: 18:19 EDT | Date: 2026-09-16
-
-Model: GPT-6 | Harness: Codex CLI v0.154.0 | Operator: Shawn Hartsock | Time: 18:41 EDT | Date: 2026-09-16
-
-Model: GPT-6 | Harness: Codex CLI v0.154.0 | Operator: Shawn Hartsock | Time: 21:03 EDT | Date: 2026-09-16
-
-Model: GPT-6 | Harness: Codex CLI v0.154.0 | Operator: Shawn Hartsock | Time: 22:51 EDT | Date: 2026-09-16
-
-Model: GPT-6 | Harness: Codex CLI v0.154.0 | Operator: Shawn Hartsock | Time: 23:19 EDT | Date: 2026-09-16
-
-Model: GPT-6 | Harness: Codex CLI v0.154.0 | Operator: S Hartsock | Time: 15:24 EDT | Date: 2026-09-17
-
-Model: GPT-6 | Harness: Codex CLI v0.154.0 | Operator: S Hartsock | Time: 19:26 EDT | Date: 2026-09-17
-
-Model: GPT-6 | Harness: Codex CLI v0.154.0 | Operator: S Hartsock | Time: 21:43 EDT | Date: 2026-09-17
-
-Model: GPT-6 | Harness: Codex CLI v0.154.0 | Operator: S Hartsock | Time: 22:47 EDT | Date: 2026-09-17
+Model: not exposed by harness | Harness: Codex | Operator: S Hartsock | Time: 10:38 EST | Date: 2026-12-07
