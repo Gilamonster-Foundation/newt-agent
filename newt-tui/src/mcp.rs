@@ -123,13 +123,6 @@ pub(crate) enum McpStartupProgress {
         disabled: usize,
         not_attempted: usize,
     },
-    StartupReady {
-        connected: usize,
-        login_required: usize,
-        unavailable: usize,
-        disabled: usize,
-        not_attempted: usize,
-    },
 }
 
 impl McpStartupProgress {
@@ -160,16 +153,6 @@ impl McpStartupProgress {
                 not_attempted,
             } => format!(
                 "MCP connections complete: {connected} connected, {login_required} need login, \
-                 {unavailable} unavailable, {disabled} disabled, {not_attempted} not attempted"
-            ),
-            Self::StartupReady {
-                connected,
-                login_required,
-                unavailable,
-                disabled,
-                not_attempted,
-            } => format!(
-                "MCP startup ready: {connected} connected, {login_required} need login, \
                  {unavailable} unavailable, {disabled} disabled, {not_attempted} not attempted"
             ),
         }
@@ -328,7 +311,6 @@ pub(crate) struct Mcp {
     pub(crate) statuses: Vec<(String, McpStatus)>,
     // A name can be reused for a different endpoint while the session is open.
     status_entries: std::collections::BTreeMap<String, McpServerEntry>,
-    not_attempted: usize,
     servers: Vec<ReconnectableServer>,
     /// Session-scoped mute set (`/mcp off <name>`). Muted servers stay
     /// *connected* (so `/mcp on` is instant) but their tools leave the
@@ -1252,7 +1234,6 @@ impl Mcp {
         Self {
             statuses: Vec::new(),
             status_entries: Default::default(),
-            not_attempted: 0,
             servers: Vec::new(),
             protection: None,
             session_muted: std::collections::BTreeSet::new(),
@@ -1395,7 +1376,6 @@ impl Mcp {
         let mut mcp = Self {
             statuses,
             status_entries: Default::default(),
-            not_attempted,
             servers,
             protection,
             session_muted: std::collections::BTreeSet::new(),
@@ -1421,25 +1401,6 @@ impl Mcp {
             .iter()
             .map(|s| (s.live.name.clone(), s.live.tools.len()))
             .collect()
-    }
-
-    pub(crate) fn startup_ready_summary(&self) -> McpStartupProgress {
-        let (mut connected, mut login_required, mut unavailable, mut disabled) = (0, 0, 0, 0);
-        for (_, status) in &self.statuses {
-            match status {
-                McpStatus::Connected { .. } => connected += 1,
-                McpStatus::Rejected { .. } => login_required += 1,
-                McpStatus::Skipped { .. } => unavailable += 1,
-                McpStatus::Disabled => disabled += 1,
-            }
-        }
-        McpStartupProgress::StartupReady {
-            connected,
-            login_required,
-            unavailable,
-            disabled,
-            not_attempted: self.not_attempted,
-        }
     }
 
     /// OpenAI-style function tool definitions for every remote tool, with names
@@ -3053,17 +3014,6 @@ mod tests {
             }
             .line(),
             "MCP connections complete: 2 connected, 1 need login, 1 unavailable, 1 disabled, 0 not attempted"
-        );
-        assert_eq!(
-            McpStartupProgress::StartupReady {
-                connected: 2,
-                login_required: 1,
-                unavailable: 1,
-                disabled: 1,
-                not_attempted: 0,
-            }
-            .line(),
-            "MCP startup ready: 2 connected, 1 need login, 1 unavailable, 1 disabled, 0 not attempted"
         );
     }
 }

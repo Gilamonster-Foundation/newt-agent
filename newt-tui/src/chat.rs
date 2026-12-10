@@ -3378,7 +3378,6 @@ fn session_body(
                 )?;
             }
         }
-        print_newt(&mcp.startup_ready_summary().line(), color, verbose);
         Ok(mcp)
     })?;
     if startup_exit.load(std::sync::atomic::Ordering::Relaxed) {
