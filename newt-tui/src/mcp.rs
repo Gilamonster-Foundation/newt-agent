@@ -1069,11 +1069,6 @@ impl Mcp {
             .map(|last| last.message.as_str())
     }
 
-    #[cfg(feature = "rich-tui")]
-    pub(crate) fn last_login(&self, name: &str) -> Option<&str> {
-        self.last_login.get(name).map(|last| last.message.as_str())
-    }
-
     /// The same statuses as [`Self::status_lines`], as data for the model's
     /// read-only `mcp_status` tool (#3036): `{name, state, last_error,
     /// tool_count, last_login}` per discovered server. `last_login` is that

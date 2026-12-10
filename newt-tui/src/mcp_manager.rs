@@ -106,7 +106,7 @@ fn views(mcp: &Mcp, report: &newt_core::mcp::McpDiscoveryReport) -> Vec<ServerVi
             auth: mcp
                 .pending_login_label(&server.entry.name)
                 .unwrap_or_else(|| authentication(&server.entry)),
-            last_login: mcp.last_login(&server.entry.name).map(str::to_owned),
+            last_login: mcp.picker_outcome(server),
             tools: mcp.server_tools(&server.entry.name),
             muted: mcp.is_muted(&server.entry.name),
             conflict: None,
