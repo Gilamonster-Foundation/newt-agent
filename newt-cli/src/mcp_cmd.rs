@@ -949,14 +949,18 @@ fn installable_server(
     }
     // `oauth_resource` decides which resource a login asks the authorization
     // server for (#3489); `oauth_callback_path` gives up a server's per-issuer
-    // callback. A catalog is shareable data, a project one is repo-supplied, so
-    // only the operator's own configuration may approve either. That is not
+    // callback; `model_access` is a standing grant of the server's tools to the
+    // model, and `suppress_import` hides a borrowed registration (#3589). A
+    // catalog is shareable data, a project one is repo-supplied, so only the
+    // operator's own configuration may approve any of them. That is not
     // wherever `newt mcp add` writes by default: it writes the ambient
     // `newt.toml` in the working directory first, and that is a project file, so
     // the refusal names the files that do approve.
     for (key, set) in [
         ("oauth_resource", server.oauth_resource.is_some()),
         ("oauth_callback_path", server.oauth_callback_path.is_some()),
+        ("model_access", server.model_access),
+        ("suppress_import", server.suppress_import),
     ] {
         if set {
             bail!(

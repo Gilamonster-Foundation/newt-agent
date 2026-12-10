@@ -25,34 +25,54 @@ fn installable_server_names_the_entry_and_the_catalog_it_came_from() {
 /// A catalog is shareable data and a project drop-in is repo-supplied, so it
 /// cannot approve the OAuth resource a login asks for (`oauth_resource`, #3489)
 /// or drop a server's per-issuer callback separation (`oauth_callback_path`);
-/// only the operator's own configuration can. The refusal names only the
-/// setting that was set, never its value, and a remedy the operator can follow.
+/// only the operator's own configuration can. The same goes for the two keys
+/// #3589 added: `model_access` is a standing grant of the server's tools to the
+/// model, and `suppress_import` hides a borrowed registration. Without the
+/// refusal `newt mcp install` copied either into the operator's trusted file.
+/// The refusal names only the setting that was set, never its value, and a
+/// remedy the operator can follow.
 #[test]
 fn installable_server_refuses_a_catalog_oauth_approval() {
     let origin = CatalogOrigin::DropIn(PathBuf::from("/proj/.newt/mcp-catalog.toml"));
-    let entry = |setting: &str| {
-        parse_catalog(&format!(
-            "[[servers]]\nname = \"gw\"\ntype = \"http\"\n\
-             url = \"https://gateway.example.test/mcp\"\n{setting}\n"
-        ))
-        .unwrap()
-        .remove(0)
+    let http = "type = \"http\"\nurl = \"https://gateway.example.test/mcp\"";
+    let entry = |base: &str, setting: &str| {
+        parse_catalog(&format!("[[servers]]\nname = \"gw\"\n{base}\n{setting}\n"))
+            .unwrap()
+            .remove(0)
     };
-    for (key, setting, value, other) in [
+    for (key, base, setting, value, other) in [
         (
             "oauth_resource",
+            http,
             "oauth_resource = \"https://resource.example.test/mcp\"",
             "resource.example",
             "oauth_callback_path",
         ),
         (
             "oauth_callback_path",
+            http,
             "oauth_callback_path = \"/callback\"",
             "/callback",
             "oauth_resource",
         ),
+        (
+            "model_access",
+            http,
+            "model_access = true",
+            "= true",
+            "suppress_import",
+        ),
+        // A valid tombstone has no transport fields, so it must be the guard,
+        // not the transport check, that refuses it.
+        (
+            "suppress_import",
+            "enabled = false",
+            "suppress_import = true",
+            "= true",
+            "model_access",
+        ),
     ] {
-        let message = installable_server(&entry(setting), &origin)
+        let message = installable_server(&entry(base, setting), &origin)
             .unwrap_err()
             .to_string();
         assert!(message.contains("`gw`"), "{message}");
@@ -76,8 +96,8 @@ fn installable_server_refuses_a_catalog_oauth_approval() {
         assert!(!message.contains("newt mcp add"), "{message}");
         assert!(!message.contains("install it without"), "{message}");
     }
-    // The same entry without either setting installs.
-    assert!(installable_server(&entry(""), &origin).is_ok());
+    // The same entry without any of the settings installs.
+    assert!(installable_server(&entry(http, ""), &origin).is_ok());
 }
 
 #[test]
