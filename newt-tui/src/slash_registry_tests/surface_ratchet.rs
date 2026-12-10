@@ -160,7 +160,7 @@ use super::*;
 /// type it and approve the same plan again; a settings field could not be
 /// typed at that moment. It is the plan's growth, so the bound rises by one.
 ///
-/// # 48/59 → 49/60: `/approve` (#3548)
+/// # 48/60 → 49/61: `/approve` (#3548)
 ///
 /// It is not a field of `/settings`: it performs. Confirming starts a
 /// background watcher, `yes N` sends one answer into another pane, and
