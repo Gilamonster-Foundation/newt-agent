@@ -5050,6 +5050,8 @@ fn session_body(
                                     runtime: &rt,
                                     cancel: cancel.clone(),
                                     terminal_owns_turn,
+                                    #[cfg(feature = "rich-tui")]
+                                    surface_is_rich,
                                 },
                             ) {
                                 print_newt(

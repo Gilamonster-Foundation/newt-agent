@@ -818,6 +818,7 @@ mod tests {
             McpServerEntry {
                 name: "h".into(),
                 enabled: true,
+                model_access: false,
                 transport,
                 command: None,
                 args: vec![],
@@ -859,6 +860,7 @@ mod tests {
         let ref_entry = McpServerEntry {
             name: "h".into(),
             enabled: true,
+            model_access: false,
             transport: TransportKind::Http,
             command: None,
             args: vec![],
@@ -913,6 +915,7 @@ mod tests {
             McpServerEntry {
                 name: "h".into(),
                 enabled: true,
+                model_access: false,
                 transport: TransportKind::Http,
                 command: None,
                 args: vec![],
@@ -991,6 +994,7 @@ mod tests {
         let entry = |headers| McpServerEntry {
             name: "h".into(),
             enabled: true,
+            model_access: false,
             transport: TransportKind::Http,
             command: None,
             args: vec![],
@@ -1057,6 +1061,7 @@ mod tests {
         let entry = McpServerEntry {
             name: "sse-server".into(),
             enabled: true,
+            model_access: false,
             transport: TransportKind::Sse,
             command: None,
             args: vec![],
@@ -1101,6 +1106,7 @@ mod tests {
         let entry = McpServerEntry {
             name: "example-server".into(),
             enabled: true,
+            model_access: false,
             transport: TransportKind::Http,
             command: None,
             args: vec![],
@@ -1165,6 +1171,7 @@ mod tests {
         let env_entry = McpServerEntry {
             name: "env-server".into(),
             enabled: true,
+            model_access: false,
             transport: TransportKind::Http,
             command: None,
             args: vec![],
@@ -1194,6 +1201,7 @@ mod tests {
         let file_entry = McpServerEntry {
             name: "file-server".into(),
             enabled: true,
+            model_access: false,
             transport: TransportKind::Http,
             command: None,
             args: vec![],
@@ -1223,6 +1231,7 @@ mod tests {
         let cmd_entry = McpServerEntry {
             name: "cmd-server".into(),
             enabled: true,
+            model_access: false,
             transport: TransportKind::Http,
             command: None,
             args: vec![],
@@ -1282,6 +1291,7 @@ mod tests {
         let entry = |headers| McpServerEntry {
             name: "h".into(),
             enabled: true,
+            model_access: false,
             transport: TransportKind::Http,
             command: None,
             args: vec![],
@@ -1330,6 +1340,7 @@ mod tests {
         let entry = |headers| McpServerEntry {
             name: "h".into(),
             enabled: true,
+            model_access: false,
             transport: TransportKind::Http,
             command: None,
             args: vec![],
@@ -1378,6 +1389,7 @@ mod tests {
         let entry = |headers| McpServerEntry {
             name: "h".into(),
             enabled: true,
+            model_access: false,
             transport: TransportKind::Http,
             command: None,
             args: vec![],
@@ -1425,6 +1437,7 @@ mod tests {
         let entry = |headers| McpServerEntry {
             name: "h".into(),
             enabled: true,
+            model_access: false,
             transport: TransportKind::Http,
             command: None,
             args: vec![],
@@ -1492,6 +1505,7 @@ mod tests {
         let entry = |headers| McpServerEntry {
             name: "example-server".into(),
             enabled: true,
+            model_access: false,
             transport: TransportKind::Http,
             command: None,
             args: vec![],

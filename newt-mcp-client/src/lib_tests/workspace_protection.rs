@@ -143,6 +143,7 @@ async fn protected_stdio_refuses_before_native_process_effects() {
     let entry = McpServerEntry {
         name: "protected-stdio-fixture".into(),
         enabled: true,
+        model_access: false,
         transport: TransportKind::Stdio,
         command: Some(alias.to_string_lossy().into_owned()),
         args: vec![
@@ -191,6 +192,7 @@ fn the_advisory_arm_refuses_a_protected_session_before_any_process_exists() {
     let entry = McpServerEntry {
         name: "advisory-protected".into(),
         enabled: true,
+        model_access: false,
         transport: TransportKind::Stdio,
         command: Some("/nonexistent/newt-never-run".into()),
         args: Vec::new(),

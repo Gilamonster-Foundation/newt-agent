@@ -172,6 +172,7 @@ fn mcp_entry(name: &str) -> crate::mcp::McpServerEntry {
     crate::mcp::McpServerEntry {
         name: name.into(),
         enabled: true,
+        model_access: false,
         transport: crate::mcp::TransportKind::Stdio,
         command: Some("true".into()),
         args: vec![],

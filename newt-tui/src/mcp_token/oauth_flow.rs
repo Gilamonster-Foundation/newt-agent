@@ -511,6 +511,28 @@ fn clip(text: &str) -> String {
     text.chars().take(200).collect()
 }
 
+#[derive(Debug)]
+pub(crate) struct ResourceMismatch {
+    pub(crate) advertised: String,
+    pub(crate) encoded_slash: bool,
+    approvable: bool,
+    message: String,
+}
+
+impl ResourceMismatch {
+    pub(crate) fn approvable_resource(&self) -> Option<&str> {
+        self.approvable.then_some(self.advertised.as_str())
+    }
+}
+
+impl std::fmt::Display for ResourceMismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ResourceMismatch {}
+
 /// The failure for a server whose RFC 9728 metadata names a different resource
 /// than newt expects (#3489). `advertised` and `metadata_url` come from the
 /// server, so `advertised` is echoed as something to paste only when it is an
@@ -530,11 +552,32 @@ fn resource_mismatch_error(
     } else {
         ""
     };
+    let has_encoded_slash = |value: &str| {
+        value
+            .as_bytes()
+            .windows(3)
+            .any(|escape| escape.eq_ignore_ascii_case(b"%2f"))
+    };
+    let encoded_slash = has_encoded_slash(expected) != has_encoded_slash(advertised);
+    let approvable = newt_core::mcp::valid_oauth_resource(advertised);
+    let shown = if approvable {
+        advertised.to_owned()
+    } else {
+        format!("{:?}", clip(advertised))
+    };
+    let error = |message| {
+        anyhow::Error::new(ResourceMismatch {
+            advertised: shown,
+            approvable,
+            encoded_slash,
+            message,
+        })
+    };
     let expected = clip(expected);
     let head = format!(
         "protected resource metadata resource mismatch: expected `{expected}`{approval}, got"
     );
-    if !newt_core::mcp::valid_oauth_resource(advertised) {
+    if !approvable {
         // With an approval in force the gateway should advertise what was
         // approved; without one, the URL clients use.
         let ask = if approved {
@@ -542,23 +585,23 @@ fn resource_mismatch_error(
         } else {
             "the URL clients use"
         };
-        return anyhow::anyhow!(
+        return error(format!(
             "{head} {:?}, which is not an https URL newt can approve; ask the gateway \
              owner to advertise {ask}",
             clip(advertised)
-        );
+        ));
     }
     let caution =
         "The server supplied that value, so confirm it with the gateway owner before using it.";
     // With an approval in force the approval is what is compared, so `url` is
     // not the lever.
     if approved {
-        return anyhow::anyhow!(
+        return error(format!(
             "{head} `{advertised}` (metadata from {:?}). {caution} If the gateway now names \
              the server that way, change `oauth_resource` on this server's entry to it. \
              Otherwise ask the gateway owner to advertise the identifier you approved",
             clip(metadata_url)
-        );
+        ));
     }
     // A `url` is compared in the form the URL parser gives it, so it can only
     // spell an identifier that is already in that form.
@@ -571,7 +614,7 @@ fn resource_mismatch_error(
     };
     // The setting goes on the entry that defines this server: mcp.toml, or
     // config.toml when the server is defined there.
-    anyhow::anyhow!(
+    error(format!(
         "{head} `{advertised}` (metadata from {:?}). {caution} {set_url}If the server is \
          reached through a gateway that names it that way, `oauth_resource = \"{advertised}\"` \
          on this server's entry (in mcp.toml, or in config.toml where the server is defined) \
@@ -579,7 +622,7 @@ fn resource_mismatch_error(
          sends the token only to this server's `url`. Otherwise ask the gateway owner to \
          advertise the URL clients use",
         clip(metadata_url)
-    )
+    ))
 }
 
 /// The line a login prints when an approval is in force. The issuer comes from
@@ -1071,6 +1114,17 @@ fn parse_callback(path: &str) -> CallbackParams {
     out
 }
 
+#[derive(Debug)]
+pub(crate) struct AuthorizationRejected(String);
+
+impl std::fmt::Display for AuthorizationRejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "OAuth authorization was rejected: {}", self.0)
+    }
+}
+
+impl std::error::Error for AuthorizationRejected {}
+
 fn validate_authorization_response(
     callback: &CallbackParams,
     expected_state: &str,
@@ -1094,7 +1148,7 @@ fn validate_authorization_response(
     }
     if let Some(error) = callback.error.as_deref() {
         if let Some(error) = safe_oauth_error_code(error) {
-            anyhow::bail!("OAuth authorization was rejected: {error}");
+            return Err(AuthorizationRejected(error.to_owned()).into());
         }
         anyhow::bail!("OAuth authorization was rejected");
     }
@@ -1909,6 +1963,7 @@ pub async fn run_oauth_flow(
     server_url: &str,
     configured: &ConfiguredOAuth,
     policy: &OAuthHopPolicy,
+    show_url: bool,
 ) -> anyhow::Result<()> {
     run_oauth_flow_cancellable(
         server_name,
@@ -1916,7 +1971,7 @@ pub async fn run_oauth_flow(
         configured,
         policy,
         None,
-        &LoginProgress::default(),
+        &LoginProgress::with_authorization_link(show_url),
     )
     .await
 }
@@ -1970,17 +2025,27 @@ impl std::fmt::Display for LoginPhase {
 /// The phase a running login has reached, read by its caller when it fails.
 /// The flow's own errors keep their text; the phase rides beside them.
 #[derive(Debug, Default)]
-pub(crate) struct LoginProgress(std::sync::atomic::AtomicU8);
+pub(crate) struct LoginProgress {
+    phase: std::sync::atomic::AtomicU8,
+    show_url: bool,
+}
 
 impl LoginProgress {
+    pub(crate) fn with_authorization_link(show_url: bool) -> Self {
+        Self {
+            show_url,
+            ..Self::default()
+        }
+    }
+
     fn enter(&self, phase: LoginPhase) {
-        self.0
+        self.phase
             .store(phase as u8, std::sync::atomic::Ordering::Relaxed);
     }
 
     #[cfg_attr(not(feature = "rich-tui"), allow(dead_code))]
     pub(crate) fn phase(&self) -> LoginPhase {
-        LoginPhase::ALL[usize::from(self.0.load(std::sync::atomic::Ordering::Relaxed))]
+        LoginPhase::ALL[usize::from(self.phase.load(std::sync::atomic::Ordering::Relaxed))]
     }
 }
 
@@ -2260,14 +2325,18 @@ pub(crate) async fn run_oauth_flow_cancellable(
             approved_resource_notice(approved, &issuer, server_url)
         );
     }
-    println!("Opening your browser to complete the login…\n");
-    println!("  {auth_url}\n");
-    println!("(If the browser did not open, paste the URL above manually.)");
-    if let Some(note) = callback_path_note(server_name, configured, &client) {
+    println!(
+        "{}",
+        authorization_link_notice(&issuer, &auth_url, progress.show_url)
+    );
+    static CALLBACK_HINT_SHOWN: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    if let Some(note) =
+        callback_path_note_once(server_name, configured, &client, &CALLBACK_HINT_SHOWN)
+    {
         println!("{note}");
     }
 
-    // Best-effort browser open — failure is not fatal; the user can paste.
     let _ = open_browser(&auth_url);
 
     // ── 6. Wait for callback ──────────────────────────────────────────────
@@ -2350,6 +2419,32 @@ pub(crate) async fn run_oauth_flow_cancellable(
 
     println!("✓ Authenticated `{server_name}`. Newt credential generation saved privately.");
     Ok(())
+}
+
+fn authorization_link_notice(issuer: &str, auth_url: &str, show_url: bool) -> String {
+    let host = reqwest::Url::parse(issuer)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .unwrap_or_else(|| "unknown issuer".into());
+    if show_url {
+        format!("Opening your browser for {host}…\n{auth_url}")
+    } else {
+        format!(
+            "Opening your browser for {host}…\nUse Show sign-in link in the picker or `newt auth --show-url <server>` to display the link."
+        )
+    }
+}
+
+fn callback_path_note_once(
+    server_name: &str,
+    configured: &ConfiguredOAuth,
+    client: &ClientFile,
+    shown: &std::sync::atomic::AtomicBool,
+) -> Option<String> {
+    callback_path_note(server_name, configured, client).filter(|_| {
+        configured.callback_path.is_some()
+            || !shown.swap(true, std::sync::atomic::Ordering::Relaxed)
+    })
 }
 
 /// What a login says about the callback path. A rejected `redirect_uri` is a

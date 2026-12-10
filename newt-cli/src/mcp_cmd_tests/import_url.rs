@@ -6,6 +6,7 @@ fn exact_http_hosts_are_normalized_and_deduplicated() {
         McpServerEntry {
             name: "one".into(),
             enabled: true,
+            model_access: false,
             transport: TransportKind::Http,
             command: None,
             args: vec![],
@@ -30,6 +31,7 @@ fn exact_http_hosts_are_normalized_and_deduplicated() {
         McpServerEntry {
             name: "disabled".into(),
             enabled: false,
+            model_access: false,
             transport: TransportKind::Http,
             command: None,
             args: vec![],
@@ -60,6 +62,7 @@ fn http_url_is_canonicalized_once_for_persistence_and_grants() {
     let mut entry = McpServerEntry {
         name: "one".into(),
         enabled: true,
+        model_access: false,
         transport: TransportKind::Http,
         command: None,
         args: vec![],
@@ -96,6 +99,7 @@ fn import_url_validation_is_independent_of_network_grants_and_rejects_fragments(
         let entry = McpServerEntry {
             name: "review".into(),
             enabled: true,
+            model_access: false,
             transport: TransportKind::Http,
             command: None,
             args: Vec::new(),
@@ -131,6 +135,7 @@ fn the_cross_file_refusal_grants_a_paused_copy_once_it_is_enabled() {
     let refusal = |enabled: bool| {
         let copy = McpServerEntry {
             enabled,
+            model_access: false,
             ..entry.clone()
         };
         let (breakout, target) = (Path::new("mcp.toml"), Path::new("config.toml"));

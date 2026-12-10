@@ -710,6 +710,7 @@ fn build_entry(
     Ok(McpServerEntry {
         name,
         enabled: true,
+        model_access: false,
         transport,
         command,
         args,

@@ -5,6 +5,7 @@ fn invalid_entries_are_dropped() {
     // stdio with no command, and sse with no url — both invalid.
     let stdio_no_cmd = McpServerEntry {
         enabled: true,
+        model_access: false,
         name: "a".into(),
         transport: TransportKind::Stdio,
         command: None,
@@ -44,6 +45,7 @@ fn newt_entry_wins_on_name_clash_and_dedups() {
     let newt = vec![
         McpServerEntry {
             enabled: true,
+            model_access: false,
             name: "dup".into(),
             transport: TransportKind::Stdio,
             command: Some("newt-one".into()),
@@ -63,6 +65,7 @@ fn newt_entry_wins_on_name_clash_and_dedups() {
         },
         McpServerEntry {
             enabled: true,
+            model_access: false,
             name: "dup".into(),
             transport: TransportKind::Stdio,
             command: Some("newt-two".into()),

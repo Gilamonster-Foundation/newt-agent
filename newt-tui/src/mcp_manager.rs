@@ -18,6 +18,8 @@ use std::sync::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ActionKind {
     Login,
+    #[cfg_attr(not(feature = "rich-tui"), allow(dead_code))]
+    ShowLoginLink,
     #[cfg(feature = "rich-tui")]
     Reconnect,
     #[cfg(feature = "rich-tui")]
@@ -30,6 +32,8 @@ pub(crate) struct Context<'a> {
     pub runtime: &'a tokio::runtime::Handle,
     pub cancel: Arc<AtomicBool>,
     pub terminal_owns_turn: bool,
+    #[cfg(feature = "rich-tui")]
+    pub surface_is_rich: bool,
 }
 
 pub(crate) fn discovery(
@@ -129,6 +133,12 @@ fn views(mcp: &Mcp, report: &newt_core::mcp::McpDiscoveryReport) -> Vec<ServerVi
 /// to read as one sentence, and an operator could not tell a missing network
 /// approval from a refused code from a server that would not reconnect.
 pub(crate) fn failure_message(error: &anyhow::Error) -> String {
+    if error
+        .downcast_ref::<crate::mcp_token::ResourceMismatch>()
+        .is_some()
+    {
+        return "protected resource mismatch".into();
+    }
     if let Some(changed) = error.downcast_ref::<crate::mcp_auth::ConfigFailure>() {
         return changed.to_string();
     }
@@ -148,6 +158,27 @@ pub(crate) fn failure_message(error: &anyhow::Error) -> String {
 
 const CANCELLED: &str = "Cancelled";
 
+fn no_callback_received(error: &anyhow::Error) -> bool {
+    use crate::mcp_token::LoginPhase;
+    error.downcast_ref::<LoginPhase>() == Some(&LoginPhase::Callback)
+        && error
+            .chain()
+            .any(|cause| cause.to_string() == "timed out waiting for OAuth callback")
+}
+
+fn skip_after_login_failure(error: &anyhow::Error) -> bool {
+    use crate::mcp_token::{
+        AuthorizationRejected, ResourceMismatch, StaticClientNeedsIssuerParameter,
+        TokenExchangeRefused,
+    };
+    error.is::<AuthorizationRejected>()
+        || error.is::<ResourceMismatch>()
+        || error.is::<StaticClientNeedsIssuerParameter>()
+        || error.is::<TokenExchangeRefused>()
+        || error.is::<newt_mcp_client::HttpNetGrantRequired>()
+        || no_callback_received(error)
+}
+
 /// The safe, specific reason for a failure, when one is known.
 fn failure_reason(error: &anyhow::Error) -> Option<String> {
     // No arbitrary transport body, credential-bearing URL, or child stderr is
@@ -159,6 +190,9 @@ fn failure_reason(error: &anyhow::Error) -> Option<String> {
     }
     if let Some(bind) = error.downcast_ref::<crate::mcp_token::CallbackBindFailed>() {
         return Some(bind.to_string());
+    }
+    if let Some(refused) = error.downcast_ref::<crate::mcp_token::AuthorizationRejected>() {
+        return Some(refused.to_string());
     }
     if let Some(required) = error.downcast_ref::<newt_mcp_client::HttpNetGrantRequired>() {
         return Some(format!(
@@ -219,6 +253,9 @@ fn failure_reason(error: &anyhow::Error) -> Option<String> {
             .find_map(|cause| cause.downcast_ref::<std::io::Error>()),
     ) {
         return Some(format!("I/O error: {}", io.kind()));
+    }
+    if no_callback_received(error) {
+        return Some("no callback received. The browser may have shown a provider error such as redirect not allowed.".into());
     }
     let reason = format!("{error:#}");
     let known = if reason.contains("cancelled") {
@@ -423,25 +460,31 @@ where
     let result = crate::with_interrupt_watch(!context.terminal_owns_turn, &context.cancel, || {
         tokio::task::block_in_place(|| {
             context.runtime.block_on(async {
-                if kind == ActionKind::Login && entry.transport == TransportKind::Http {
+                if matches!(kind, ActionKind::Login | ActionKind::ShowLoginLink)
+                    && entry.transport == TransportKind::Http
+                {
                     let outcome = mcp
                         .login_http(
                             entry,
                             (caveats, hosts),
                             insecure,
                             Some(&mut grant_net),
-                            context.cancel.clone(),
+                            (
+                                context.cancel.clone(),
+                                crate::mcp_token::LoginProgress::with_authorization_link(
+                                    kind == ActionKind::ShowLoginLink,
+                                ),
+                            ),
                             after_login,
                         )
                         .await;
-                    // What the model is shown about this server afterwards is
-                    // what the operator was shown (#3449).
                     mcp.record_login(
-                        &entry.name,
+                        entry,
                         match &outcome {
                             Ok(_) => "signed in".to_string(),
                             Err(error) => failure_message(error),
                         },
+                        outcome.as_ref().err().is_some_and(skip_after_login_failure),
                     );
                     outcome
                 } else {
@@ -480,10 +523,11 @@ pub(crate) fn login_all<F>(
 where
     F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice,
 {
-    let entries: Vec<McpServerEntry> = discovery(context.cfg, context.workspace)
+    let report = crate::mcp_auth::current_report(context.workspace)?;
+    let entries: Vec<_> = report
         .servers
-        .into_iter()
-        .map(|server| server.entry)
+        .iter()
+        .map(|server| server.entry.clone())
         .collect();
     let targets = crate::auth_command::login_all_targets(
         &entries,
@@ -493,31 +537,74 @@ where
     let (color, verbose) = (gate.color, gate.verbose);
     context.cancel.store(false, Ordering::Relaxed);
     let cancel = context.cancel.clone();
-    // The summary is already printed; a failed run is not a panel error.
-    let _ = crate::auth_command::login_all(
+    use crate::auth_command::BatchOutcome;
+    use crate::mcp_auth_panel::{batch_answer, BatchAnswer};
+    let mut summary = Vec::new();
+    let _ = crate::auth_command::login_batch(
         &targets,
-        |entry| match perform(
-            mcp,
-            surface,
-            gate,
-            &context,
-            entry,
-            ActionKind::Login,
-            || Ok(()),
-        ) {
-            Ok(Ok(_)) => Ok(()),
-            Ok(Err(error)) => Err(failure_message(&error)),
-            Err(error) => Err(error.to_string()),
+        |entry| &entry.name,
+        |entry| {
+            if let Some(reason) = mcp.batch_skip_reason(entry) {
+                return BatchOutcome::Skipped(Some(reason.to_owned()));
+            }
+            match batch_answer(&entry.name, |menu| surface.present_interaction(menu)) {
+                BatchAnswer::Skip => BatchOutcome::Skipped(None),
+                BatchAnswer::Stop => BatchOutcome::Stopped,
+                BatchAnswer::Exit => {
+                    if let Some(exit) = gate.exit {
+                        exit.store(true, Ordering::Relaxed);
+                    }
+                    BatchOutcome::Stopped
+                }
+                BatchAnswer::Login => {
+                    let mut selected = report
+                        .servers
+                        .iter()
+                        .find(|server| server.entry.name == entry.name)
+                        .cloned()
+                        .expect("login targets came from this discovery report");
+                    BatchOutcome::Attempted(
+                        crate::mcp_auth::login(
+                            &mut selected,
+                            mcp,
+                            surface,
+                            gate,
+                            &context,
+                            ActionKind::Login,
+                        )
+                        .map(|_| ())
+                        .map_err(|error| crate::mcp_auth::login_failure(&selected.entry, &error)),
+                    )
+                }
+            }
         },
         &|| cancel.load(Ordering::Relaxed),
-        &mut |line| crate::print_newt(line, color, verbose),
+        &mut |line| summary.push(line.to_owned()),
     );
+    crate::print_newt("MCP sign-in results", color, verbose);
+    for line in summary {
+        crate::print_newt(&line, color, verbose);
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mcp_callback_deadline_explains_a_possible_unseen_browser_error() {
+        let error = anyhow::anyhow!("timed out waiting for OAuth callback")
+            .context(crate::mcp_token::LoginPhase::Callback);
+        assert_eq!(
+            failure_message(&error),
+            "browser authorization: no callback received. The browser may have shown a provider error such as redirect not allowed."
+        );
+        assert!(skip_after_login_failure(&error));
+        let cancelled =
+            anyhow::anyhow!("MCP login cancelled").context(crate::mcp_token::LoginPhase::Callback);
+        assert!(!skip_after_login_failure(&cancelled));
+    }
 
     #[tokio::test]
     async fn management_ready_operation_cannot_report_success_after_cancel() {

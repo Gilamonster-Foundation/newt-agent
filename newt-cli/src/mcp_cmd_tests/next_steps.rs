@@ -7,6 +7,7 @@ fn http_entry(name: &str) -> McpServerEntry {
     McpServerEntry {
         name: name.into(),
         enabled: true,
+        model_access: false,
         transport: TransportKind::Http,
         command: None,
         args: vec![],

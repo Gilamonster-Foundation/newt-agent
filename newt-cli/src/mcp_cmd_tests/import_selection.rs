@@ -15,6 +15,7 @@ fn import_sanitizer_preserves_only_safe_secret_references() {
     let mut entry = McpServerEntry {
         name: "review".into(),
         enabled: true,
+        model_access: false,
         transport: TransportKind::Http,
         command: None,
         args: vec![],
@@ -63,6 +64,7 @@ fn import_validator_rejects_literal_url_and_arg_credentials_without_echoing_them
         McpServerEntry {
             name: "userinfo".into(),
             enabled: true,
+            model_access: false,
             transport: TransportKind::Http,
             command: None,
             args: vec![],
@@ -99,6 +101,7 @@ fn import_validator_rejects_literal_url_and_arg_credentials_without_echoing_them
         McpServerEntry {
             name: "url-reference".into(),
             enabled: true,
+            model_access: false,
             transport: TransportKind::Http,
             command: None,
             args: vec![],

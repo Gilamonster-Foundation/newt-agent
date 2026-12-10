@@ -1705,6 +1705,37 @@ fn duplicate_issuer_and_hostile_callback_error_are_rejected_safely() {
 }
 
 #[test]
+fn callback_error_reaches_the_picker_only_after_validation_and_allow_listing() {
+    let issuer = "https://192.0.2.1";
+    let entry = crate::auth_command::test_http_entry("docs");
+    for (code, state, expected_issuer, shown) in [
+        ("server_error", "fixture-state", issuer, true),
+        ("fixture-unknown", "fixture-state", issuer, false),
+        ("server_error", "wrong-state", issuer, false),
+        ("server_error", "fixture-state", "https://192.0.2.2", false),
+    ] {
+        let target = format!("/fixture-callback?state=fixture-state&code=fixture-code&error={code}&error_description=fixture-description&iss={issuer}");
+        let error =
+            validate_authorization_response(&parse_callback(&target), state, expected_issuer, true)
+                .unwrap_err()
+                .context(LoginPhase::Callback);
+        let picker = crate::mcp_auth::login_failure(&entry, &error);
+        assert_eq!(picker.contains("server_error"), shown, "{picker}");
+        for text in [picker, error.to_string(), format!("{error:#?}")] {
+            for forbidden in [
+                "fixture-callback",
+                "fixture-state",
+                "fixture-code",
+                "fixture-description",
+                "fixture-unknown",
+            ] {
+                assert!(!text.contains(forbidden), "{text}");
+            }
+        }
+    }
+}
+
+#[test]
 fn confidential_cimd_registration_is_never_portable() {
     let mut extra = BTreeMap::new();
     extra.insert("registration_method".into(), serde_json::json!("cimd"));
@@ -2459,10 +2490,12 @@ async fn discover_gateway(
 #[tokio::test]
 async fn gateway_resource_mismatch_fails_closed_and_names_the_remedy() {
     let topology = gateway_topology().await;
-    let error = discover_gateway(&topology, None)
-        .await
-        .unwrap_err()
-        .to_string();
+    let failure = discover_gateway(&topology, None).await.unwrap_err();
+    assert_eq!(
+        crate::mcp_manager::failure_message(&failure),
+        "protected resource mismatch"
+    );
+    let error = failure.to_string();
     assert!(error.contains("resource mismatch"), "{error}");
     assert!(error.contains(&topology.configured_url), "{error}");
     assert!(error.contains(&topology.advertised), "{error}");
@@ -2476,6 +2509,29 @@ async fn gateway_resource_mismatch_fails_closed_and_names_the_remedy() {
     assert!(error.contains("set `url` to it"), "{error}");
     // Fail closed: the authorization server was never consulted.
     assert!(topology.auth.received_requests().await.unwrap().is_empty());
+}
+
+#[test]
+fn resource_mismatch_describes_encoded_slash_without_normalizing() {
+    let endpoint = "https://192.0.2.1/mcp/gateway%2Fproxy";
+    let changed = "https://192.0.2.1/mcp/gateway/proxy";
+    let mut entry = crate::auth_command::test_http_entry("docs");
+    entry.url = Some(endpoint.into());
+    let error = resource_mismatch_error(endpoint, false, changed, endpoint);
+    let mismatch = error.downcast_ref::<ResourceMismatch>().unwrap();
+    assert_eq!(mismatch.approvable_resource(), Some(changed));
+    let row = crate::mcp_auth::login_failure(&entry, &error);
+    assert!(row.contains(changed), "{row}");
+    assert!(row.contains("an encoded slash (%2F)"), "{row}");
+    assert_eq!(entry.url.as_deref(), Some(endpoint));
+
+    let hostile = "https://192.0.2.2/mcp?token=fixture";
+    let error = resource_mismatch_error(endpoint, false, hostile, endpoint);
+    let mismatch = error.downcast_ref::<ResourceMismatch>().unwrap();
+    assert_eq!(mismatch.approvable_resource(), None);
+    let row = crate::mcp_auth::login_failure(&entry, &error);
+    assert!(row.contains("[redacted URL]"), "{row}");
+    assert!(!row.contains(hostile), "{row}");
 }
 
 #[tokio::test]
@@ -3353,6 +3409,32 @@ fn configured_callback_path_must_be_a_plain_path_and_dynamic_only() {
 /// to try and what that costs; the trigger is no pin and a client that is not a
 /// static one. With one pinned it says so, because the pin turns per-issuer
 /// separation off. A static client gets nothing: a pin does not apply to it.
+#[test]
+fn oauth_link_is_opt_in_and_callback_hint_is_once_per_run() {
+    let issuer = "https://192.0.2.1/issuer";
+    let auth = "https://192.0.2.1/authorize?state=fixture-state&client_id=fixture-client";
+    let default = authorization_link_notice(issuer, auth, false);
+    assert!(default.contains("192.0.2.1"), "{default}");
+    assert!(default.contains("Show sign-in link"), "{default}");
+    assert!(!default.contains(issuer), "{default}");
+    assert!(!default.contains(auth), "{default}");
+    assert!(!default.contains("fixture-state") && !default.contains("fixture-client"));
+    assert!(authorization_link_notice(issuer, auth, true).contains(auth));
+
+    let shown = std::sync::atomic::AtomicBool::new(false);
+    let client = ClientFile {
+        client_id: "fixture-client".into(),
+        redirect_uris: registration_redirect_uris(issuer, None),
+        issuer: Some(issuer.into()),
+        extra: BTreeMap::from([("registration_method".into(), serde_json::json!("dcr"))]),
+    };
+    let cfg = ConfiguredOAuth::default();
+    assert!(callback_path_note_once("first", &cfg, &client, &shown)
+        .unwrap()
+        .contains("oauth_callback_path"));
+    assert!(callback_path_note_once("second", &cfg, &client, &shown).is_none());
+}
+
 #[test]
 fn the_callback_path_note_says_what_to_try_or_what_is_pinned() {
     let client = |method: &str| ClientFile {

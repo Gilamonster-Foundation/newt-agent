@@ -3,9 +3,12 @@
 use crate::auth_command::{login_batch, BatchOutcome};
 use crate::chat::InputSurface;
 use crate::mcp::Mcp;
-use crate::mcp_auth_panel::{batch_answer, pick, BatchAnswer, Pick};
+use crate::mcp_auth_panel::{batch_answer, pick, resource_approval, BatchAnswer, Pick};
+#[cfg(feature = "rich-tui")]
+use crate::mcp_auth_panel::{confirm_removal, server_action, ModelAccess, ServerAction};
 use crate::mcp_auth_state::{classify, RowState};
 use crate::mcp_manager::{discovery, failure_message, perform, ActionKind, Context};
+use crate::mcp_token::ResourceMismatch;
 use crate::permissions::{PromptChoice, PromptPermissionGate};
 use newt_core::interaction_surface::SurfaceInteraction;
 use newt_core::mcp::{
@@ -14,6 +17,8 @@ use newt_core::mcp::{
 use newt_core::tty::PromptWindow;
 use newt_core::Config;
 use std::collections::BTreeMap;
+#[cfg(feature = "rich-tui")]
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
 #[derive(Debug)]
@@ -27,7 +32,7 @@ impl std::fmt::Display for ConfigFailure {
 
 impl std::error::Error for ConfigFailure {}
 
-fn current_report(workspace: &str) -> anyhow::Result<McpDiscoveryReport> {
+pub(crate) fn current_report(workspace: &str) -> anyhow::Result<McpDiscoveryReport> {
     let cfg = crate::migration_notices::read(Config::resolve_runtime_unpublished)
         .map_err(|_| ConfigFailure("Could not read the effective MCP configuration."))?;
     Ok(discovery(&cfg, workspace))
@@ -66,46 +71,253 @@ fn row_state(mcp: &Mcp, entry: &McpServerEntry) -> RowState {
     )
 }
 
-fn login<F>(
+pub(crate) fn login_failure(entry: &McpServerEntry, error: &anyhow::Error) -> String {
+    if let Some(mismatch) = error.downcast_ref::<ResourceMismatch>() {
+        let host = entry
+            .url
+            .as_deref()
+            .and_then(|url| reqwest::Url::parse(url).ok())
+            .and_then(|url| url.host_str().map(str::to_owned))
+            .unwrap_or_else(|| "unknown host".into());
+        let reason = if mismatch.approvable_resource().is_none() {
+            "the advertised identifier cannot be approved"
+        } else if mismatch.encoded_slash {
+            "an encoded slash (%2F) and a path separator (/) are distinct"
+        } else {
+            "the advertised identifier differs from the expected resource"
+        };
+        format!(
+            "{host} · advertised resource {} · refused because {reason}",
+            mismatch.advertised
+        )
+    } else {
+        failure_message(error)
+    }
+}
+
+pub(crate) fn login<F>(
+    selected: &mut DiscoveredMcpServer,
+    mcp: &mut Mcp,
+    surface: &mut dyn InputSurface,
+    gate: &mut PromptPermissionGate<'_, F>,
+    context: &Context<'_>,
+    kind: ActionKind,
+) -> anyhow::Result<usize>
+where
+    F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice,
+{
+    let error = match login_once(selected, mcp, surface, gate, context, kind) {
+        Ok(count) => return Ok(count),
+        Err(error) => error,
+    };
+    let Some(resource) = error
+        .downcast_ref::<ResourceMismatch>()
+        .and_then(ResourceMismatch::approvable_resource)
+    else {
+        return Err(error);
+    };
+    if context.cancel.load(Ordering::Relaxed) {
+        return Err(error);
+    }
+    still_selected(&current_report(context.workspace)?, selected)?;
+    let Ok(owner) = Config::mcp_server_edit_path(&selected.entry.name, false, |_| {
+        "approve this resource in its owning file".into()
+    }) else {
+        return Err(error);
+    };
+    let title = format!(
+        "{} · {}\nConfirm the server-supplied identifier with the gateway owner. \
+         Approval saves it on this entry and retries. The token goes only to the configured endpoint.",
+        selected.entry.name.escape_debug(),
+        login_failure(&selected.entry, &error)
+    );
+    match resource_approval(&title, |menu| surface.present_interaction(menu)) {
+        Some(true) if !context.cancel.load(Ordering::Relaxed) => {}
+        None => {
+            context.cancel.store(true, Ordering::Relaxed);
+            if let Some(exit) = gate.exit {
+                exit.store(true, Ordering::Relaxed);
+            }
+            return Err(error);
+        }
+        _ => return Err(error),
+    }
+    still_selected(&current_report(context.workspace)?, selected)?;
+    Config::approve_mcp_oauth_resource(&owner, &selected.entry, resource).map_err(|_| {
+        ConfigFailure("Could not save approval for the selected entry. Reopen authentication.")
+    })?;
+    selected.entry.oauth_resource = Some(resource.to_owned());
+    login_once(selected, mcp, surface, gate, context, kind)
+}
+
+fn login_once<F>(
     selected: &DiscoveredMcpServer,
     mcp: &mut Mcp,
     surface: &mut dyn InputSurface,
     gate: &mut PromptPermissionGate<'_, F>,
     context: &Context<'_>,
+    kind: ActionKind,
 ) -> anyhow::Result<usize>
 where
     F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice,
 {
     still_selected(&current_report(context.workspace)?, selected)?;
     let mut entry = selected.entry.clone();
-    let owner = if entry.enabled {
-        None
-    } else {
-        // The operator selected sign-in and enable. Remember the
-        // editable owner now and defer its atomic change until OAuth has succeeded.
-        let path = Config::mcp_server_edit_path(&entry.name, false, |_| {
-            "enable this entry in its owning file".into()
-        })
-        .map_err(|_| ConfigFailure("Cannot enable this server in its owning configuration."))?;
-        entry.enabled = true;
-        Some(path)
+    entry.enabled = true;
+    perform(mcp, surface, gate, context, &entry, kind, || {
+        still_selected(&current_report(context.workspace)?, selected)
+    })?
+}
+
+#[cfg(feature = "rich-tui")]
+fn model_access(mcp: &Mcp, entry: &McpServerEntry) -> Option<ModelAccess> {
+    (entry.trust == McpTrust::Trusted && entry.transport != TransportKind::Sse).then(|| {
+        if !mcp.model_access_on(entry) {
+            ModelAccess::Off
+        } else if entry.model_access {
+            ModelAccess::Always
+        } else {
+            ModelAccess::Session
+        }
+    })
+}
+
+#[cfg(feature = "rich-tui")]
+fn set_model_access(
+    selected: &DiscoveredMcpServer,
+    workspace: &str,
+    mcp: &mut Mcp,
+    access: ModelAccess,
+) -> anyhow::Result<()> {
+    still_selected(&current_report(workspace)?, selected)?;
+    anyhow::ensure!(
+        model_access(mcp, &selected.entry).is_some(),
+        "Model access requires a trusted registration."
+    );
+    let mut entry = selected.entry.clone();
+    let always = access == ModelAccess::Always;
+    if entry.model_access != always || (always && !entry.enabled) {
+        let owner = Config::mcp_server_edit_path(&entry.name, false, |_| {
+            "set model access in the registration's owning file".into()
+        })?;
+        Config::set_mcp_model_access(&owner, &entry, always)
+            .map_err(|_| ConfigFailure("Could not save model access in the owning file."))?;
+        entry.model_access = always;
+        entry.enabled |= always;
+    }
+    mcp.set_model_access(&entry, access != ModelAccess::Off);
+    Ok(())
+}
+
+#[cfg(feature = "rich-tui")]
+fn source_path(
+    source: newt_core::mcp::McpSource,
+    name: &str,
+    workspace: &str,
+    shadow_of_same_name: bool,
+) -> anyhow::Result<PathBuf> {
+    use newt_core::mcp::McpSource;
+    let path = match source {
+        McpSource::Configuration if shadow_of_same_name => Config::mcp_server_shadow_path(name)?,
+        McpSource::Configuration => Config::mcp_server_owner_path(name)?,
+        McpSource::UserMcpFile => Config::user_config_dir().map(|dir| dir.join("mcp.toml")),
+        McpSource::ClaudeUser => {
+            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".claude.json"))
+        }
+        McpSource::ClaudeProject => Some(PathBuf::from(workspace).join(".mcp.json")),
     };
-    perform(
-        mcp,
-        surface,
-        gate,
-        context,
-        &entry,
-        ActionKind::Login,
-        || {
-            still_selected(&current_report(context.workspace)?, selected)?;
-            if let Some(path) = owner {
-                Config::enable_mcp_server_after_login(&path, &selected.entry)
-                .map_err(|_| ConfigFailure("Login saved. Could not enable the selected entry in its owning configuration."))?;
+    path.ok_or_else(|| {
+        ConfigFailure("Could not determine the file that owns this registration.").into()
+    })
+}
+
+#[cfg(feature = "rich-tui")]
+fn next_definition(
+    report: &McpDiscoveryReport,
+    selected: &DiscoveredMcpServer,
+    workspace: &str,
+) -> anyhow::Result<Option<(String, PathBuf)>> {
+    report
+        .conflicts
+        .iter()
+        .find(|conflict| conflict.winner == selected.entry.name)
+        .map(|conflict| {
+            let path = source_path(
+                conflict.source,
+                &conflict.name,
+                workspace,
+                selected.source == conflict.source && selected.entry.name == conflict.name,
+            )?;
+            Ok((conflict.name.clone(), path))
+        })
+        .transpose()
+}
+
+#[cfg(feature = "rich-tui")]
+fn remove_registration(
+    report: &McpDiscoveryReport,
+    selected: &DiscoveredMcpServer,
+    workspace: &str,
+    mcp: &mut Mcp,
+    surface: &mut dyn InputSurface,
+    exit: Option<&std::sync::atomic::AtomicBool>,
+) -> anyhow::Result<bool> {
+    let name = &selected.entry.name;
+    let owner = source_path(selected.source, name, workspace, false)?;
+    anyhow::ensure!(
+        selected.entry.trust == McpTrust::Trusted,
+        "Registration is managed by {}. Remove it at that source to change what Newt discovers.",
+        owner.display().to_string().escape_debug()
+    );
+    let editable = Config::mcp_server_edit_path(name, false, |_| {
+        "remove it at that source to change what Newt discovers".into()
+    })?;
+    anyhow::ensure!(
+        editable == owner,
+        "The registration owner changed. Reopen the picker."
+    );
+    let label = owner.display().to_string().escape_debug().to_string();
+    let snapshot = std::fs::read_to_string(&owner)
+        .map_err(|_| anyhow::anyhow!("Could not read the registration file {label}."))?;
+    anyhow::ensure!(
+        !std::fs::metadata(&owner)?.permissions().readonly(),
+        "The registration file {label} is read-only."
+    );
+    let survivor = next_definition(report, selected, workspace)?;
+    let mut body = format!(
+        "Remove {} from {label}?\nSaved sign-in and other definitions are kept.",
+        name.escape_debug()
+    );
+    if let Some((name, path)) = &survivor {
+        body.push_str(&format!(
+            "\n{} in {} will become visible.",
+            name.escape_debug(),
+            path.display().to_string().escape_debug()
+        ));
+    }
+    match confirm_removal(&body, |menu| surface.present_interaction(menu)) {
+        Some(true) => {}
+        None => {
+            if let Some(exit) = exit {
+                exit.store(true, Ordering::Relaxed);
             }
-            Ok(())
-        },
-    )?
+            return Ok(false);
+        }
+        Some(false) => return Ok(false),
+    }
+    let current = current_report(workspace)?;
+    still_selected(&current, selected)?;
+    anyhow::ensure!(
+        next_definition(&current, selected, workspace)? == survivor,
+        "The definitions behind this registration changed. Reopen the picker."
+    );
+    Config::remove_mcp_registration(&owner, &selected.entry, &snapshot).map_err(|_| {
+        ConfigFailure(
+            "Could not remove the registration. Check its owning file and reopen the picker.",
+        )
+    })?;
+    mcp.forget_registration(name);
+    Ok(true)
 }
 
 pub(crate) fn run<F>(
@@ -125,7 +337,11 @@ where
         if !report.diagnostics.is_empty() {
             print("An MCP configuration file could not be loaded. Its servers are missing from this list.");
         }
-        let mut rows: Vec<_> = report
+        #[cfg(feature = "rich-tui")]
+        let manage = context.surface_is_rich;
+        #[cfg(not(feature = "rich-tui"))]
+        let manage = false;
+        let rows: Vec<_> = report
             .servers
             .iter()
             .map(|server| {
@@ -136,20 +352,42 @@ where
                     (previous.source == server.source && previous_entry == *entry)
                         .then(|| message.clone())
                 });
+                #[cfg(feature = "rich-tui")]
+                let last = if let Some(access) = manage.then(|| model_access(mcp, entry)).flatten()
+                {
+                    let mut text = format!("Model access {}", access.label());
+                    if let Some(last) = last {
+                        text.push_str(" · ");
+                        text.push_str(&last);
+                    }
+                    Some(text)
+                } else {
+                    last
+                };
                 (entry.name.clone(), row_state(mcp, entry), last)
             })
             .collect();
-        rows.extend(
-            report
-                .conflicts
-                .iter()
-                .map(|conflict| (conflict.name.clone(), RowState::shadowed(), None)),
-        );
-        let pick = pick(&rows, |menu| surface.present_interaction(menu));
+        let pick = pick(&rows, &report.conflicts, manage, |menu| {
+            surface.present_interaction(menu)
+        });
         context.cancel.store(false, Ordering::Relaxed);
-        let mut attempt = |server: &DiscoveredMcpServer, surface: &mut dyn InputSurface| {
-            let result = login(server, mcp, surface, gate, &context)
-                .map_err(|error| failure_message(&error));
+        let remembered_failures: BTreeMap<_, _> = report
+            .servers
+            .iter()
+            .filter_map(|server| {
+                mcp.batch_skip_reason(&server.entry)
+                    .map(|reason| (server.entry.name.as_str(), reason.to_owned()))
+            })
+            .collect();
+        #[cfg(feature = "rich-tui")]
+        let selected_access = match pick {
+            Pick::Server(i) if manage => model_access(mcp, &report.servers[i].entry),
+            _ => None,
+        };
+        let mut attempt = |server: &DiscoveredMcpServer, surface: &mut dyn InputSurface, kind| {
+            let mut selected = server.clone();
+            let result = login(&mut selected, mcp, surface, gate, &context, kind)
+                .map_err(|error| login_failure(&selected.entry, &error));
             let message = match &result {
                 Ok(count) if mcp.is_muted(&server.entry.name) => {
                     format!("Signed in · {count} tools connected · muted this session")
@@ -157,12 +395,68 @@ where
                 Ok(count) => format!("Signed in · {count} tools connected"),
                 Err(reason) => reason.clone(),
             };
-            outcomes.insert(server.entry.name.clone(), (server.clone(), message.clone()));
+            outcomes.insert(selected.entry.name.clone(), (selected, message.clone()));
             result.map(|_| message)
         };
         match pick {
             Pick::Server(i) => {
-                let message = attempt(&report.servers[i], surface).unwrap_or_else(|reason| reason);
+                let kind = ActionKind::Login;
+                #[cfg(feature = "rich-tui")]
+                let mut kind = kind;
+                #[cfg(feature = "rich-tui")]
+                if manage {
+                    let selected = &report.servers[i];
+                    match server_action(
+                        &selected.entry.name,
+                        rows[i].1.can_login(),
+                        selected_access,
+                        |menu| surface.present_interaction(menu),
+                    ) {
+                        ServerAction::SignIn => {}
+                        ServerAction::ShowLoginLink => kind = ActionKind::ShowLoginLink,
+                        ServerAction::Back => continue,
+                        ServerAction::Exit => {
+                            if let Some(exit) = exit {
+                                exit.store(true, Ordering::Relaxed);
+                            }
+                            return Ok(());
+                        }
+                        ServerAction::Access(access) => {
+                            if let Err(error) =
+                                set_model_access(selected, context.workspace, mcp, access)
+                            {
+                                print(&error.to_string());
+                            }
+                            continue;
+                        }
+                        ServerAction::Remove => {
+                            match remove_registration(
+                                &report,
+                                selected,
+                                context.workspace,
+                                mcp,
+                                surface,
+                                exit,
+                            ) {
+                                Ok(true) => {
+                                    outcomes.remove(&selected.entry.name);
+                                    print(&format!(
+                                        "Removed {}.",
+                                        selected.entry.name.escape_debug()
+                                    ));
+                                }
+                                Ok(false) => {}
+                                Err(error) => print(&error.to_string()),
+                            }
+                            if exit.is_some_and(|exit| exit.load(Ordering::Relaxed)) {
+                                return Ok(());
+                            }
+                            continue;
+                        }
+                    }
+                }
+                let message =
+                    attempt(&report.servers[i], surface, kind).unwrap_or_else(|reason| reason);
                 print(&message);
             }
             Pick::All => {
@@ -176,19 +470,24 @@ where
                 let _ = login_batch(
                     &targets,
                     |server| &server.entry.name,
-                    |server| match batch_answer(&server.entry.name, server.entry.enabled, |menu| {
-                        surface.present_interaction(menu)
-                    }) {
-                        BatchAnswer::Login => {
-                            BatchOutcome::Attempted(attempt(server, surface).map(|_| ()))
+                    |server| {
+                        if let Some(reason) = remembered_failures.get(server.entry.name.as_str()) {
+                            return BatchOutcome::Skipped(Some(reason.clone()));
                         }
-                        BatchAnswer::Skip => BatchOutcome::Skipped,
-                        BatchAnswer::Stop => BatchOutcome::Stopped,
-                        BatchAnswer::Exit => {
-                            if let Some(exit) = exit {
-                                exit.store(true, Ordering::Relaxed);
+                        match batch_answer(&server.entry.name, |menu| {
+                            surface.present_interaction(menu)
+                        }) {
+                            BatchAnswer::Login => BatchOutcome::Attempted(
+                                attempt(server, surface, ActionKind::Login).map(|_| ()),
+                            ),
+                            BatchAnswer::Skip => BatchOutcome::Skipped(None),
+                            BatchAnswer::Stop => BatchOutcome::Stopped,
+                            BatchAnswer::Exit => {
+                                if let Some(exit) = exit {
+                                    exit.store(true, Ordering::Relaxed);
+                                }
+                                BatchOutcome::Stopped
                             }
-                            BatchOutcome::Stopped
                         }
                     },
                     &|| {

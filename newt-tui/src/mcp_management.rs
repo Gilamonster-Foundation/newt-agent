@@ -114,8 +114,7 @@ impl Mcp {
             "server namespace conflict"
         );
         self.servers.retain(|server| server.live.name != entry.name);
-        self.status_endpoints
-            .insert(entry.name.clone(), (entry.transport, entry.url.clone()));
+        self.track_entry(entry.clone());
         let mut policy = (caveats.clone(), explicit_hosts.to_vec());
         let result = connect_entry(
             entry,
@@ -192,7 +191,10 @@ impl Mcp {
         mut policy: (newt_core::Caveats, Vec<String>),
         allow_insecure_hosts: &[String],
         mut grant_net: Option<&mut McpNetGrantPrompt<'_>>,
-        cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        (cancel, progress): (
+            std::sync::Arc<std::sync::atomic::AtomicBool>,
+            crate::mcp_token::LoginProgress,
+        ),
         after_login: impl FnOnce() -> anyhow::Result<()>,
     ) -> anyhow::Result<usize> {
         anyhow::ensure!(entry.enabled, "server is disabled in configuration");
@@ -211,8 +213,6 @@ impl Mcp {
             .ok_or_else(|| anyhow::anyhow!("missing server endpoint"))?;
         let mut reconnect_policy = policy.clone();
         let mut approved = std::collections::BTreeSet::new();
-        // Where the flow stands, so a failure can say which part failed (#3448).
-        let progress = crate::mcp_token::LoginProgress::default();
         // An OAuth failure is an auth outcome the recorder sees (#3037); a
         // successful login is recorded by the reconnect below.
         let flow: anyhow::Result<()> = async {

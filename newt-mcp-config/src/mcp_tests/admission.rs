@@ -46,6 +46,7 @@ fn admit_denies_untrusted_and_disabled_admits_trusted() {
     // visibility switch, not a trust decision).
     let disabled = McpServerEntry {
         enabled: false,
+        model_access: false,
         ..stdio("off", "/bin/echo")
     };
     assert!(matches!(admit(&disabled), Err(AdmissionDenied::Disabled)));

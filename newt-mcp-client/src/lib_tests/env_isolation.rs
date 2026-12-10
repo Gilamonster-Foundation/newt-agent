@@ -1,6 +1,81 @@
 use super::*;
 use newt_mcp_config::mcp::{McpServerEntry, TransportKind};
 
+#[cfg(unix)]
+struct RestoreEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
+
+#[cfg(unix)]
+impl RestoreEnv {
+    fn capture(keys: &[&'static str]) -> Self {
+        Self(
+            keys.iter()
+                .map(|&key| (key, std::env::var_os(key)))
+                .collect(),
+        )
+    }
+}
+
+#[cfg(unix)]
+impl Drop for RestoreEnv {
+    fn drop(&mut self) {
+        for (key, value) in &self.0 {
+            match value {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+    }
+}
+
+/// Grounds the in-memory stderr/exit tests with more data than an OS pipe can
+/// hold before the child reads initialize, then a final line and a real exit.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "real stdio subprocess; weekly/release lane, single-threaded"]
+async fn stdio_initialize_close_reports_real_exit_and_last_stderr() {
+    let config = tempfile::tempdir().unwrap();
+    let _restore = RestoreEnv::capture(&["NEWT_CONFIG_DIR", "NEWT_AMBIENT"]);
+    std::env::set_var("NEWT_CONFIG_DIR", config.path());
+    std::env::remove_var("NEWT_AMBIENT");
+    let fixture = r#"
+        printf '%1048576s\n' x >&2
+        IFS= read -r request || exit 4
+        case "$request" in
+            *'"method"'*'"initialize"'*) printf 'missing fixture module' >&2; exit 23 ;;
+            *) exit 5 ;;
+        esac
+    "#;
+    let entry: McpServerEntry = serde_json::from_value(json!({
+        "name": "exit-probe",
+        "command": "/bin/sh",
+        "args": ["-c", fixture]
+    }))
+    .unwrap();
+    let admitted = newt_mcp_config::mcp::admit(&entry).unwrap();
+    let err = connect_stdio(&admitted, &Caveats::top())
+        .await
+        .err()
+        .expect("fixture exits during initialize");
+    let detail = stdio_close_diagnostic(&err).expect("typed startup diagnostic");
+    assert!(
+        detail.contains("closed the connection during `initialize`"),
+        "{detail}"
+    );
+    assert!(detail.contains("exit code 23"), "{detail}");
+    assert!(
+        detail.ends_with("stderr: missing fixture module"),
+        "{detail}"
+    );
+    for general in [
+        format!("{err}"),
+        format!("{err:#}"),
+        format!("{err:?}"),
+        format!("{err:#?}"),
+    ] {
+        assert!(!general.contains("missing fixture module"), "{general}");
+    }
+}
+
 // A real subprocess is the ONLY way to observe env leakage (this is the
 // security boundary, not mockable logic) — kept out of the mocked unit
 // tier by #[ignore]; run explicitly / on the integration lane.
@@ -12,6 +87,7 @@ async fn stdio_spawn_does_not_leak_secret_env() {
     let entry = McpServerEntry {
         name: "envprobe".into(),
         enabled: true,
+        model_access: false,
         transport: TransportKind::Stdio,
         command: Some("sh".into()),
         args: vec!["-c".into(), "env; sleep 0.1".into()],
@@ -56,28 +132,13 @@ async fn stdio_spawn_does_not_leak_secret_env() {
 #[tokio::test]
 #[ignore = "real confined stdio subprocess; integration tier, single-threaded"]
 async fn stdio_timezone_preserves_parent_and_server_override() {
-    struct Restore(Vec<(&'static str, Option<std::ffi::OsString>)>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            for (key, value) in &self.0 {
-                match value {
-                    Some(value) => std::env::set_var(key, value),
-                    None => std::env::remove_var(key),
-                }
-            }
-        }
-    }
-    let _restore = Restore(
-        ["TZ", "NEWT_CONFIG_DIR"]
-            .into_iter()
-            .map(|key| (key, std::env::var_os(key)))
-            .collect(),
-    );
+    let _restore = RestoreEnv::capture(&["TZ", "NEWT_CONFIG_DIR"]);
     let config = tempfile::tempdir().unwrap();
     std::env::set_var("NEWT_CONFIG_DIR", config.path());
     let mut entry = McpServerEntry {
         name: "timezone-probe".into(),
         enabled: true,
+        model_access: false,
         transport: TransportKind::Stdio,
         command: Some("/bin/sh".into()),
         args: vec!["-c".into(), "printf '%s:%s\\n' \"${TZ+x}\" \"$TZ\"".into()],
@@ -175,6 +236,7 @@ async fn lean_stdio_spawn_does_not_inherit_an_ambient_descriptor() {
     let entry = McpServerEntry {
         name: "fd-probe".into(),
         enabled: true,
+        model_access: false,
         transport: TransportKind::Stdio,
         command: Some("ls".into()),
         args: vec![table.into()],
@@ -237,6 +299,7 @@ async fn stdio_spawn_under_net_none_does_not_l3_bound_refuse() {
     let entry = McpServerEntry {
         name: "net-none-probe".into(),
         enabled: true,
+        model_access: false,
         transport: TransportKind::Stdio,
         command: Some("true".into()),
         args: vec![],
@@ -284,6 +347,7 @@ async fn stdio_spawn_under_a_host_scoped_net_grant_is_narrowed_and_not_l3_bound_
     let entry = McpServerEntry {
         name: "net-grant-probe".into(),
         enabled: true,
+        model_access: false,
         transport: TransportKind::Stdio,
         command: Some("true".into()),
         args: vec![],
@@ -312,8 +376,8 @@ async fn stdio_spawn_under_a_host_scoped_net_grant_is_narrowed_and_not_l3_bound_
 }
 
 /// #3033 GROUNDING TEST (macOS, weekly/release lane). Grounds the mocked
-/// `confined_spawn_helper_tests::mcp_spawn_declares_audited_piped_piped_null_stdio`:
-/// with the stdio declared `ConfinedStdio::Piped/Piped/Null` by name, a real
+/// `confined_spawn_helper_tests::mcp_spawn_declares_three_audited_stdio_pipes`:
+/// with all three descriptors declared `ConfinedStdio::Piped` by name, a real
 /// stdio MCP child under `net:none` passes Seatbelt admission, and the report
 /// for the mechanism it ran under says net `Kernel`. Admission refuses an
 /// `Unknown` net projection regardless of floor, so the spawn succeeding is
@@ -335,6 +399,7 @@ async fn stdio_spawn_under_net_none_is_admitted_with_net_kernel_on_seatbelt() {
     let entry = McpServerEntry {
         name: "seatbelt-net-none-probe".into(),
         enabled: true,
+        model_access: false,
         transport: TransportKind::Stdio,
         command: Some("/bin/cat".into()),
         args: vec![],

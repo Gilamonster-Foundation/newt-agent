@@ -2213,6 +2213,14 @@ mod tokio_spawn {
             self.stderr.take()
         }
 
+        /// Read the child's exit status if available, without waiting or taking ownership.
+        pub fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+            self.child
+                .as_mut()
+                .expect("child owned until drop")
+                .try_wait()
+        }
+
         /// Whether this child's egress is fenced through the loopback proxy
         /// (#257): kernel-fenced to loopback, per-host allow-list enforced by
         /// the proxy it is pointed at via `*_PROXY` env.

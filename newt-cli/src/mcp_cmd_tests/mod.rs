@@ -17,6 +17,7 @@ fn stdio_entry(name: &str, command: Option<&str>) -> McpServerEntry {
     McpServerEntry {
         name: name.into(),
         enabled: true,
+        model_access: false,
         transport: TransportKind::Stdio,
         command: command.map(str::to_string),
         args: vec![],

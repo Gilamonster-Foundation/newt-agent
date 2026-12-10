@@ -2084,8 +2084,8 @@ pub(crate) use oauth_flow::run_oauth_flow_cancellable;
 pub(crate) use oauth_flow::{run_oauth_flow, ConfiguredOAuth};
 // The management panel reads these to say which part of a login failed.
 pub(crate) use oauth_flow::{
-    CredentialInBrowserUrl, LoginPhase, LoginProgress, StaticClientNeedsIssuerParameter,
-    TokenExchangeRefused,
+    AuthorizationRejected, CredentialInBrowserUrl, LoginPhase, LoginProgress, ResourceMismatch,
+    StaticClientNeedsIssuerParameter, TokenExchangeRefused,
 };
 // Reached by the sections above, which stayed behind.
 use oauth_flow::{

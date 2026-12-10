@@ -68,7 +68,7 @@ pub(crate) fn login_all(
 
 pub(crate) enum BatchOutcome {
     Attempted(Result<(), String>),
-    Skipped,
+    Skipped(Option<String>),
     Stopped,
 }
 
@@ -87,9 +87,12 @@ pub(crate) fn login_batch<T>(
         let name = name(target).escape_debug();
         match step(target) {
             BatchOutcome::Stopped => break,
-            BatchOutcome::Skipped => {
+            BatchOutcome::Skipped(reason) => {
                 skipped += 1;
-                out(&format!("  –  {name}  skipped"));
+                match reason {
+                    Some(reason) => out(&format!("  –  {name}  skipped · {reason}")),
+                    None => out(&format!("  –  {name}  skipped")),
+                }
             }
             BatchOutcome::Attempted(Ok(())) => {
                 signed_in += 1;
@@ -124,6 +127,7 @@ pub(crate) fn login_batch<T>(
 fn login_one(
     entry: &newt_core::mcp::McpServerEntry,
     oauth_policy: &mcp_token::OAuthHopPolicy,
+    show_url: bool,
 ) -> anyhow::Result<()> {
     let name = entry.name.as_str();
     newt_core::mcp::admit(entry).map_err(|denied| {
@@ -154,6 +158,7 @@ fn login_one(
             &url,
             &configured_oauth,
             oauth_policy,
+            show_url,
         ))
     })
 }
@@ -164,7 +169,7 @@ fn login_one(
 /// `server_name = None` → print a status table and exit.
 /// `server_name = Some(name)` → run the full browser-based flow for `name`.
 /// `all` → run that flow for every server [`login_all_targets`] selects.
-pub fn run_auth(server_name: Option<&str>, all: bool) -> anyhow::Result<()> {
+pub fn run_auth(server_name: Option<&str>, all: bool, show_url: bool) -> anyhow::Result<()> {
     // Discover the HTTP MCP servers from ~/.claude.json and ~/.newt/config.toml.
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
@@ -199,7 +204,7 @@ pub fn run_auth(server_name: Option<&str>, all: bool) -> anyhow::Result<()> {
         // each finished login is already saved.
         return login_all(
             &targets,
-            |entry| login_one(entry, &oauth_policy).map_err(|error| format!("{error:#}")),
+            |entry| login_one(entry, &oauth_policy, false).map_err(|error| format!("{error:#}")),
             &|| false,
             &mut |line| println!("{line}"),
         );
@@ -263,7 +268,7 @@ pub fn run_auth(server_name: Option<&str>, all: bool) -> anyhow::Result<()> {
                          Run `newt auth` (no argument) to list available servers."
                     )
                 })?;
-            login_one(url, &oauth_policy)
+            login_one(url, &oauth_policy, show_url)
         }
     }
 }
@@ -273,6 +278,7 @@ pub fn run_auth(server_name: Option<&str>, all: bool) -> anyhow::Result<()> {
 pub(crate) fn test_http_entry(name: &str) -> newt_core::mcp::McpServerEntry {
     newt_core::mcp::McpServerEntry {
         enabled: true,
+        model_access: false,
         name: name.into(),
         transport: newt_core::mcp::TransportKind::Http,
         command: None,
@@ -453,7 +459,7 @@ mod tests {
             |name| {
                 visited.push(*name);
                 match *name {
-                    "one" => BatchOutcome::Skipped,
+                    "one" => BatchOutcome::Skipped(None),
                     "two" => BatchOutcome::Attempted(Ok(())),
                     "three" => BatchOutcome::Attempted(Err("HTTP 403".into())),
                     "four" => BatchOutcome::Stopped,
@@ -547,7 +553,7 @@ mod tests {
         entry.oauth_callback_path = Some("/callback".into());
         let policy =
             oauth_policy_from_config(&newt_core::Config::default(), std::path::Path::new("."));
-        let error = login_one(&entry, &policy).unwrap_err().to_string();
+        let error = login_one(&entry, &policy, false).unwrap_err().to_string();
         assert!(
             error.contains("Server `project` is not admitted for authentication"),
             "{error}"

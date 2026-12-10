@@ -638,6 +638,7 @@ async fn probe_stdio(
         let entry = McpServerEntry {
             name: placeholder.clone(),
             enabled: true,
+            model_access: false,
             transport: TransportKind::Stdio,
             command: Some(command.to_string()),
             args: candidate.clone(),
@@ -710,6 +711,7 @@ async fn probe_url(
     let entry = McpServerEntry {
         name: derive_name(args.name.as_deref(), None, target),
         enabled: true,
+        model_access: false,
         transport: TransportKind::Http,
         command: None,
         args: vec![],
@@ -1087,6 +1089,7 @@ mod tests {
             entry: McpServerEntry {
                 name: "scrybe".into(),
                 enabled: true,
+                model_access: false,
                 transport: TransportKind::Stdio,
                 command: Some("scrybe-mcp-server".into()),
                 args: vec!["stdio".into()],

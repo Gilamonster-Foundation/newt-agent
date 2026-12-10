@@ -381,6 +381,10 @@ pub struct McpServerEntry {
     #[serde(default = "default_true")]
     pub enabled: bool,
 
+    /// Explicit persistent authorization to expose this server's tools in the TUI.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub model_access: bool,
+
     /// Transport. Defaults to [`TransportKind::Stdio`] when absent.
     #[serde(default, rename = "type")]
     pub transport: TransportKind,
@@ -559,6 +563,9 @@ pub fn entry_to_toml_table(
     }
     if !entry.enabled {
         table["enabled"] = toml_edit::value(false);
+    }
+    if entry.model_access {
+        table["model_access"] = toml_edit::value(true);
     }
     if entry.transport != TransportKind::Stdio {
         table["type"] = toml_edit::value(entry.transport.as_str());
@@ -742,6 +749,7 @@ impl ClaudeOAuth {
         // survive. Each approves something for newt's own configuration only.
         entry.oauth_resource = None;
         entry.oauth_callback_path = None;
+        entry.model_access = false;
     }
 }
 
@@ -1353,6 +1361,7 @@ pub fn parse_codex_mcp_toml(text: &str) -> Vec<McpServerEntry> {
                     Some(McpServerEntry {
                         name: name.clone(),
                         enabled: enabled.unwrap_or(true),
+                        model_access: false,
                         transport: TransportKind::Http,
                         command: None,
                         args: Vec::new(),
@@ -1410,6 +1419,7 @@ pub fn parse_codex_mcp_toml(text: &str) -> Vec<McpServerEntry> {
                     Some(McpServerEntry {
                         name: name.clone(),
                         enabled: enabled.unwrap_or(true),
+                        model_access: false,
                         transport: TransportKind::Stdio,
                         command: Some(command),
                         args: args.unwrap_or_default(),
