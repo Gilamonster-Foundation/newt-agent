@@ -34,6 +34,7 @@ fn configuration_file(base: Option<PathBuf>, project: Option<PathBuf>) -> String
 pub(crate) fn pick(
     rows: &[(String, RowState, Option<String>)],
     conflicts: &[McpConflict],
+    manage: bool,
     ask: impl FnMut(&SurfaceInteraction) -> HumanQuestionOutcome,
 ) -> Pick {
     let config_file = LazyCell::new(|| {
@@ -71,7 +72,7 @@ pub(crate) fn pick(
             (
                 (i + 1).to_string(),
                 label,
-                state.can_login().then_some(Pick::Server(i)),
+                (manage || state.can_login()).then_some(Pick::Server(i)),
             )
         })
         .collect();
@@ -98,14 +99,9 @@ pub(crate) fn pick(
 
 pub(crate) fn batch_answer(
     name: &str,
-    enabled: bool,
     ask: impl FnMut(&SurfaceInteraction) -> HumanQuestionOutcome,
 ) -> BatchAnswer {
-    let action = if enabled {
-        "Sign in"
-    } else {
-        "Sign in and enable"
-    };
+    let action = "Sign in";
     menu(
         &format!("{action}: {}?", name.escape_debug()),
         &[
@@ -131,19 +127,143 @@ pub(crate) fn resource_approval(
     title: &str,
     ask: impl FnMut(&SurfaceInteraction) -> HumanQuestionOutcome,
 ) -> Option<bool> {
-    menu(
+    confirm_action(
         title,
-        &[
+        ("n", "Keep the current resource"),
+        ("a", "Approve this resource and retry"),
+        ask,
+    )
+}
+
+#[cfg(feature = "rich-tui")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ServerAction {
+    Back,
+    SignIn,
+    ShowLoginLink,
+    Access(ModelAccess),
+    Remove,
+    Exit,
+}
+
+#[cfg(feature = "rich-tui")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ModelAccess {
+    Off,
+    Session,
+    Always,
+}
+
+#[cfg(feature = "rich-tui")]
+impl ModelAccess {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Session => "Session",
+            Self::Always => "Always",
+        }
+    }
+}
+
+#[cfg(feature = "rich-tui")]
+pub(crate) fn server_action(
+    name: &str,
+    can_login: bool,
+    pending_link: bool,
+    access: Option<ModelAccess>,
+    suppressed: bool,
+    ask: impl FnMut(&SurfaceInteraction) -> HumanQuestionOutcome,
+) -> ServerAction {
+    let mut choices = vec![("q".into(), "Back".into(), Some(ServerAction::Back))];
+    if can_login {
+        choices.push(("l".into(), "Sign in".into(), Some(ServerAction::SignIn)));
+    }
+    if can_login || pending_link {
+        choices.push((
+            "u".into(),
+            "Show sign-in link".into(),
+            Some(ServerAction::ShowLoginLink),
+        ));
+    }
+    let mut title = name.escape_debug().to_string();
+    if let Some(access) = access {
+        title.push_str(&format!(" · Model access {}", access.label()));
+        choices.extend([
             (
-                "n".into(),
-                "Keep the current resource".into(),
-                Some(Some(false)),
+                "o".into(),
+                "Off".into(),
+                Some(ServerAction::Access(ModelAccess::Off)),
+            ),
+            (
+                "s".into(),
+                "Session".into(),
+                Some(ServerAction::Access(ModelAccess::Session)),
             ),
             (
                 "a".into(),
-                "Approve this resource and retry".into(),
-                Some(Some(true)),
+                "Always".into(),
+                Some(ServerAction::Access(ModelAccess::Always)),
             ),
+        ]);
+    }
+    choices.push((
+        "r".into(),
+        if suppressed {
+            "Restore import"
+        } else {
+            "Remove registration"
+        }
+        .into(),
+        Some(ServerAction::Remove),
+    ));
+    menu(
+        &title,
+        &choices,
+        ServerAction::Back,
+        ServerAction::Exit,
+        ask,
+    )
+}
+
+#[cfg(feature = "rich-tui")]
+pub(crate) fn confirm_removal(
+    title: &str,
+    restore: bool,
+    ask: impl FnMut(&SurfaceInteraction) -> HumanQuestionOutcome,
+) -> Option<bool> {
+    confirm_action(
+        title,
+        (
+            "k",
+            if restore {
+                "Keep suppression"
+            } else {
+                "Keep registration"
+            },
+        ),
+        (
+            "r",
+            if restore {
+                "Restore import"
+            } else {
+                "Remove registration"
+            },
+        ),
+        ask,
+    )
+}
+
+fn confirm_action(
+    title: &str,
+    reject: (&str, &str),
+    accept: (&str, &str),
+    ask: impl FnMut(&SurfaceInteraction) -> HumanQuestionOutcome,
+) -> Option<bool> {
+    menu(
+        title,
+        &[
+            (reject.0.into(), reject.1.into(), Some(Some(false))),
+            (accept.0.into(), accept.1.into(), Some(Some(true))),
         ],
         Some(false),
         None,
@@ -197,6 +317,74 @@ mod tests {
     use super::*;
     use crate::mcp_auth_state::classify;
     use crate::mcp_token::AuthState;
+    #[cfg(feature = "rich-tui")]
+    #[test]
+    fn mcp_suppressed_overlay_offers_restore_and_keeps_by_default() {
+        let text = "[[mcp_servers]]\nname='fixture'\nenabled=false\nsuppress_import=true";
+        let entry = newt_core::mcp::parse_newt_mcp_toml(text).remove(0);
+        let state = classify(&entry, None, None);
+        assert_eq!(state.label(), "suppressed import");
+        assert!(!state.can_login() && !state.needs_login());
+        let choice = server_action("fixture", false, false, None, true, |prompt| {
+            let view = newt_core::interaction_view::InteractionView::new(prompt);
+            assert!(view.fallback().contains("Restore import"));
+            assert!(!view.fallback().contains("Sign in"));
+            HumanQuestionOutcome::Answer("r".into())
+        });
+        assert_eq!(choice, ServerAction::Remove);
+        assert_eq!(
+            confirm_removal("Restore import?", true, |prompt| {
+                let view = newt_core::interaction_view::InteractionView::new(prompt);
+                assert!(view.fallback().contains("Keep suppression"));
+                HumanQuestionOutcome::Answer(view.answer_for_selection().unwrap())
+            }),
+            Some(false)
+        );
+    }
+
+    #[cfg(feature = "rich-tui")]
+    #[test]
+    fn pending_sign_in_can_reveal_the_existing_link() {
+        assert_eq!(
+            server_action("fixture", false, true, None, false, |prompt| {
+                let menu = newt_core::markup::plain::render(&prompt.definition);
+                assert!(menu.contains("Show sign-in link"));
+                assert!(!menu.contains("[l] Sign in"));
+                HumanQuestionOutcome::Answer("u".into())
+            }),
+            ServerAction::ShowLoginLink
+        );
+    }
+
+    #[cfg(feature = "rich-tui")]
+    #[test]
+    fn mcp_removal_keeps_by_default_and_on_closed_input() {
+        let title = "Remove docs from config.toml?\nSaved sign-in and other definitions are kept.\ndocs in mcp.toml will become visible.";
+        assert_eq!(
+            confirm_removal(title, false, |prompt| {
+                let view = newt_core::interaction_view::InteractionView::new(prompt);
+                assert!(view.fallback().contains("mcp.toml will become visible."));
+                assert!(view.fallback().contains("Saved sign-in"));
+                let default = view.answer_for_selection().unwrap();
+                assert_eq!(default, "k");
+                HumanQuestionOutcome::Answer(default)
+            }),
+            Some(false)
+        );
+        assert_eq!(
+            confirm_removal(title, false, |_| HumanQuestionOutcome::InputClosed),
+            Some(false)
+        );
+        assert_eq!(
+            confirm_removal(title, false, |_| HumanQuestionOutcome::Cancelled),
+            Some(false)
+        );
+        assert_eq!(
+            confirm_removal(title, false, |_| HumanQuestionOutcome::Answer("r".into())),
+            Some(true)
+        );
+    }
+
     #[test]
     fn resource_approval_requires_the_explicit_per_server_choice() {
         let title = "docs · 192.0.2.1 · advertised resource https://192.0.2.2/mcp";
@@ -258,7 +446,7 @@ mod tests {
                       [q] Close";
         for (input, expected) in [("2", Pick::Server(1)), ("a", Pick::All), ("q", Pick::Close)] {
             assert_eq!(
-                pick(&rows, &conflicts, |prompt| {
+                pick(&rows, &conflicts, true, |prompt| {
                     assert_eq!(newt_core::markup::plain::render(&prompt.definition), golden);
                     HumanQuestionOutcome::Answer(input.into())
                 }),
@@ -294,7 +482,7 @@ mod tests {
         let rows: Vec<_> = (1..=21)
             .map(|n| row(&format!("server-{n}"), TransportKind::Http))
             .collect();
-        let picked = pick(&rows, &[], |menu| {
+        let picked = pick(&rows, &[], false, |menu| {
             let mut rich = newt_core::interaction_view::InteractionView::new(menu);
             rich.move_selection(20);
             assert!(rich.fallback().contains("[21] server-21"));
@@ -318,9 +506,10 @@ mod tests {
         ] {
             let mut answers = [Answer(String::new()), outcome].into_iter();
             assert_eq!(
-                batch_answer("mail", false, |menu| {
-                    assert!(newt_core::markup::plain::render(&menu.definition)
-                        .contains("[y] Sign in and enable"));
+                batch_answer("mail", |menu| {
+                    assert!(
+                        newt_core::markup::plain::render(&menu.definition).contains("[y] Sign in")
+                    );
                     let rich = newt_core::interaction_view::InteractionView::new(menu);
                     assert_eq!(rich.answer_for_selection().as_deref(), Some("s"));
                     assert_eq!(menu.answer_or_default(""), "");
@@ -347,9 +536,15 @@ mod tests {
         ]
         .into_iter();
         assert_eq!(
-            pick(&rows, &conflicts, |_| answers.next().unwrap()),
+            pick(&rows, &conflicts, false, |_| answers.next().unwrap()),
             Pick::Close
         );
         assert!(answers.next().is_none());
+        assert_eq!(
+            pick(&rows, &conflicts, true, |_| HumanQuestionOutcome::Answer(
+                "1".into()
+            )),
+            Pick::Server(0)
+        );
     }
 }

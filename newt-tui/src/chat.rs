@@ -4436,6 +4436,8 @@ fn session_body(
                     runtime: &rt,
                     cancel: cancel.clone(),
                     terminal_owns_turn,
+                    #[cfg(feature = "rich-tui")]
+                    surface_is_rich,
                 },
             ) {
                 print_newt(&format!("MCP panel unavailable: {error}"), color, verbose);
@@ -5244,6 +5246,9 @@ fn session_body(
                                 }
                                 ("enable", n) | ("disable", n) if !n.is_empty() => {
                                     let on = verb == "enable";
+                                    if !on {
+                                        mcp.cancel_login(n);
+                                    }
                                     match newt_core::Config::set_mcp_server_enabled(n, on) {
                                         Ok(path) if on => print_newt(
                                             &format!(

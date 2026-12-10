@@ -10,7 +10,6 @@ use std::collections::VecDeque;
 pub(super) struct LoginBatch {
     report: Option<crate::auth_command::BatchReport>,
     targets: VecDeque<DiscoveredMcpServer>,
-    ask_each: bool,
     waiting_on: Option<String>,
 }
 
@@ -29,61 +28,67 @@ impl Drop for PendingLogin {
 }
 
 impl Mcp {
-    pub(crate) fn queue_auth_batch(
-        &mut self,
-        targets: Vec<DiscoveredMcpServer>,
-        ask_each: bool,
-    ) -> bool {
+    pub(crate) fn queue_auth_batch(&mut self, targets: Vec<DiscoveredMcpServer>) -> bool {
         if self.login_batch.report.is_some() {
             return false;
         }
         self.login_batch = LoginBatch {
             report: Some(crate::auth_command::BatchReport::new(targets.len())),
             targets: targets.into(),
-            ask_each,
             waiting_on: None,
         };
         true
     }
 
-    pub(crate) fn next_auth_target(&mut self) -> Option<(DiscoveredMcpServer, bool)> {
+    pub(crate) fn next_auth_target(&mut self) -> Option<DiscoveredMcpServer> {
         if self.login_batch.waiting_on.is_some() {
             return None;
         }
-        self.login_batch
-            .targets
-            .pop_front()
-            .map(|server| (server, self.login_batch.ask_each))
+        self.login_batch.targets.pop_front()
     }
 
     pub(crate) fn stop_auth_batch(&mut self) -> Option<String> {
-        if let Some(name) = self.login_batch.waiting_on.as_deref() {
-            self.cancel_login(name);
-        }
         let batch = std::mem::take(&mut self.login_batch);
-        batch.report.map(|report| report.summary())
+        let mut report = batch.report?;
+        if let Some(name) = batch.waiting_on {
+            self.cancel_login(&name);
+            report.record(
+                &name,
+                &crate::auth_command::BatchOutcome::Attempted(Err(
+                    "batch stopped during sign-in".into()
+                )),
+            );
+        }
+        for target in batch.targets {
+            report.record(
+                &target.entry.name,
+                &crate::auth_command::BatchOutcome::Stopped,
+            );
+        }
+        Some(report.table())
     }
 
     pub(crate) fn completed_batch_summary(&mut self) -> Option<String> {
         if self.login_batch.waiting_on.is_some() || !self.login_batch.targets.is_empty() {
             return None;
         }
-        self.login_batch
-            .report
-            .take()
-            .map(|report| report.summary())
+        self.login_batch.report.take().map(|report| report.table())
     }
 
-    pub(crate) fn record_batch_step(&mut self, outcome: &crate::auth_command::BatchOutcome) {
+    pub(crate) fn record_batch_step(
+        &mut self,
+        name: &str,
+        outcome: &crate::auth_command::BatchOutcome,
+    ) {
         if let Some(report) = &mut self.login_batch.report {
-            report.record(outcome);
+            report.record(name, outcome);
         }
     }
 
     pub(crate) fn record_batch_login_result(&mut self, name: &str, result: Result<(), String>) {
         if self.login_batch.waiting_on.as_deref() == Some(name) {
             self.login_batch.waiting_on = None;
-            self.record_batch_step(&crate::auth_command::BatchOutcome::Attempted(result));
+            self.record_batch_step(name, &crate::auth_command::BatchOutcome::Attempted(result));
         }
     }
 
@@ -104,6 +109,27 @@ impl Mcp {
         self.pending_logins
             .get(name)
             .map(|job| job.progress.pending_label(std::time::Instant::now()))
+    }
+
+    pub(super) fn same_login_registration(
+        previous: &DiscoveredMcpServer,
+        current: &DiscoveredMcpServer,
+    ) -> bool {
+        let mut entry = previous.entry.clone();
+        entry.enabled = current.entry.enabled;
+        previous.source == current.source && entry == current.entry
+    }
+
+    #[cfg(feature = "rich-tui")]
+    pub(crate) fn pending_authorization_link(&self, server: &DiscoveredMcpServer) -> Option<&str> {
+        let job = self.pending_logins.get(&server.entry.name)?;
+        if job.cancel.load(Ordering::Acquire)
+            || !job.result.is_empty()
+            || !Self::same_login_registration(&job.server, server)
+        {
+            return None;
+        }
+        job.progress.pending_authorization_link()
     }
 
     pub(crate) fn has_pending_login(&self, name: &str) -> bool {
@@ -214,7 +240,7 @@ mod tests {
                 &selected,
                 (newt_core::Caveats::top(), Vec::new()),
                 None,
-                Arc::new(AtomicBool::new(false)),
+                (Arc::new(AtomicBool::new(false)), false),
                 || Ok(()),
             )
             .await
@@ -241,13 +267,55 @@ mod tests {
         assert!(!mcp.has_pending_login("waiting"));
     }
 
+    #[cfg(feature = "rich-tui")]
+    #[tokio::test]
+    async fn forgetting_a_pending_registration_discards_its_late_result_and_resumes_the_batch() {
+        let mut mcp = Mcp::empty();
+        let winner = server("duplicate");
+        let name = winner.entry.name.as_str();
+        let next = server("next");
+        assert!(mcp.queue_auth_batch(vec![winner.clone(), next]));
+        assert_eq!(mcp.next_auth_target().unwrap().entry.name, name);
+        mcp.wait_for_batch_login(name);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (finish, callback) = oneshot::channel();
+        let wake = mcp.login_waker();
+        mcp.track_login(
+            winner.clone(),
+            Default::default(),
+            cancel.clone(),
+            || panic!("the removed registration cannot reconnect"),
+            async move {
+                callback.await?;
+                Ok(())
+            },
+        );
+        mcp.record_login(&winner, "browser sign-in pending".into(), false);
+
+        mcp.forget_registration(name);
+        assert!(cancel.load(Ordering::Acquire));
+        assert!(!mcp.has_pending_login(name));
+        assert_eq!(mcp.next_auth_target().unwrap().entry.name, "next");
+        finish.send(()).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while !wake.take() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(mcp.take_finished_logins().is_empty());
+        // A newly discovered row with the same name has its own login history.
+        mcp.statuses.push((name.to_owned(), McpStatus::Disabled));
+        assert!(mcp.status_json()[0]["last_login"].is_null());
+    }
+
     #[tokio::test]
     async fn a_batch_waits_for_its_own_login_and_preserves_other_jobs() {
         let mut mcp = Mcp::empty();
-        assert!(mcp.queue_auth_batch(vec![server("first"), server("second")], true));
-        assert!(!mcp.queue_auth_batch(vec![server("third")], false));
-        let (first, ask_each) = mcp.next_auth_target().unwrap();
-        assert!(ask_each);
+        assert!(mcp.queue_auth_batch(vec![server("first"), server("second")]));
+        assert!(!mcp.queue_auth_batch(vec![server("third")]));
+        let first = mcp.next_auth_target().unwrap();
         mcp.wait_for_batch_login(&first.entry.name);
         assert!(mcp.next_auth_target().is_none());
         let other = Arc::new(AtomicBool::new(false));
@@ -273,14 +341,49 @@ mod tests {
         result.unwrap();
         mcp.record_batch_login_result("first", Ok(()));
         assert!(mcp.login_work_ready());
-        let (second, _) = mcp.next_auth_target().unwrap();
+        let second = mcp.next_auth_target().unwrap();
         assert_eq!(second.entry.name, "second");
-        assert!(mcp
-            .stop_auth_batch()
-            .unwrap()
-            .contains("signed in to 1 of 2"));
+        mcp.record_batch_step(
+            &second.entry.name,
+            &crate::auth_command::BatchOutcome::Stopped,
+        );
+        let report = mcp.stop_auth_batch().unwrap();
+        assert_eq!(report,
+            "Server  Result\nfirst  signed in\nsecond  not attempted · batch stopped\nsigned in to 1 of 2 server(s); stopped, 1 not attempted");
+
         assert!(mcp.has_pending_login("unrelated"));
         assert!(!other.load(Ordering::Acquire));
+    }
+
+    #[tokio::test]
+    async fn stopping_an_active_batch_names_skipped_pending_and_untouched_servers() {
+        let mut mcp = Mcp::empty();
+        assert!(mcp.queue_auth_batch(vec![
+            server("remembered"),
+            server("pending"),
+            server("next")
+        ]));
+        let first = mcp.next_auth_target().unwrap();
+        mcp.record_batch_step(
+            &first.entry.name,
+            &crate::auth_command::BatchOutcome::Skipped(Some("authorization rejected".into())),
+        );
+        let pending = mcp.next_auth_target().unwrap();
+        mcp.wait_for_batch_login(&pending.entry.name);
+        let cancel = Arc::new(AtomicBool::new(false));
+        mcp.track_login(
+            pending,
+            Default::default(),
+            cancel.clone(),
+            || Ok(()),
+            std::future::pending(),
+        );
+        assert_eq!(
+            mcp.stop_auth_batch().unwrap(),
+            "Server  Result\nremembered  skipped · authorization rejected\npending  failed · batch stopped during sign-in\nnext  not attempted · batch stopped\nsigned in to 0 of 3 server(s); 1 failed; 1 skipped; stopped, 1 not attempted"
+        );
+        assert!(cancel.load(Ordering::Acquire));
+        assert!(mcp.completed_batch_summary().is_none());
     }
 
     #[tokio::test]

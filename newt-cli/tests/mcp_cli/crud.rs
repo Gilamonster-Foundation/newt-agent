@@ -381,3 +381,42 @@ fn list_reports_malformed_mcp_toml_without_echoing_its_contents() {
         .stderr(predicate::str::contains("invalid MCP TOML syntax"))
         .stderr(predicate::str::contains("SYNTHETIC_SECRET_MARKER").not());
 }
+
+/// Grounds the discovery and toggle guards with both borrowed files and the
+/// same user configuration that the CLI reads for list and remove.
+#[test]
+#[ignore = "real subprocess/filesystem acceptance; run serially"]
+fn overlay_suppression_lists_one_disabled_owner_until_removed() {
+    let sb = sandbox();
+    let label = "suppression-fixture";
+    let foreign = format!(r#"{{"mcpServers":{{"{label}":{{"command":"fixture"}}}}}}"#);
+    let user = sb.home.join(".claude.json");
+    let project = sb.cwd.join(".mcp.json");
+    for path in [&user, &project] {
+        std::fs::write(path, &foreign).unwrap();
+    }
+    let local = sb.config_dir.join("mcp.toml");
+    let marker = format!("# Borrowed entry hidden in Newt\n[[mcp_servers]]\nname = '{label}'\nenabled = false\nsuppress_import = true\n");
+    std::fs::write(&local, &marker).unwrap();
+    let assert_row = |enabled, source: &str| {
+        let result = newt(&sb).args(["mcp", "list"]).assert().success();
+        let text = std::str::from_utf8(&result.get_output().stdout).unwrap();
+        let mut rows = text.lines().filter(|line| line.contains(label));
+        let row = rows.next().expect("winning registration");
+        assert!(rows.next().is_none(), "{text}");
+        assert!(
+            row.split_whitespace().any(|field| field == enabled),
+            "{row}"
+        );
+        assert!(row.contains(source) && !row.contains("invalid"), "{row}");
+    };
+
+    assert_row("no", "newt mcp.toml");
+    let current = std::fs::read_to_string(&local).unwrap();
+    assert!(newt_core::Config::with_mcp_enabled(&current, label, true).is_err());
+    assert_eq!(current, marker);
+    newt(&sb).args(["mcp", "remove", label]).assert().success();
+    assert_row("yes", "claude-code (user)");
+    assert_eq!(std::fs::read_to_string(user).unwrap(), foreign);
+    assert_eq!(std::fs::read_to_string(project).unwrap(), foreign);
+}

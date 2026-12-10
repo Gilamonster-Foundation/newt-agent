@@ -485,12 +485,7 @@ pub(crate) fn mcp_write_target(
 /// drop-in would act on config the operator believes they have overridden —
 /// the same read-safety contract as [`read_config_text`].
 pub(crate) fn read_optional(path: &Path) -> anyhow::Result<Option<String>> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => Ok(Some(text)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(anyhow::Error::new(e))
-            .with_context(|| format!("cannot read drop-in {}", path.display())),
-    }
+    Config::read_optional_mcp_file(path)
 }
 
 pub(crate) fn read_config_text(path: &Path) -> anyhow::Result<String> {
@@ -710,6 +705,8 @@ fn build_entry(
     Ok(McpServerEntry {
         name,
         enabled: true,
+        model_access: false,
+        suppress_import: false,
         transport,
         command,
         args,

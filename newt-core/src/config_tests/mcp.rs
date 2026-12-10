@@ -136,6 +136,8 @@ fn with_mcp_server_merged_updates_imported_fields_and_keeps_local_fields() {
     let incoming = crate::mcp::McpServerEntry {
         name: "review".into(),
         enabled: true,
+        model_access: false,
+        suppress_import: false,
         transport: crate::mcp::TransportKind::Http,
         command: None,
         args: Vec::new(),
@@ -660,6 +662,28 @@ fn with_mcp_server_merged_refuses_to_carry_oauth_settings_to_a_moved_endpoint() 
         (supplied.oauth_scopes, supplied.oauth_callback_port),
         (None, None)
     );
+}
+
+#[test]
+fn mcp_import_cannot_transfer_a_saved_model_access_grant() {
+    for (original, replacement) in [
+        (
+            "type='http'\nurl='https://192.0.2.1/mcp'",
+            "type='http'\nurl='https://192.0.2.2/mcp'",
+        ),
+        ("command='old'", "command='new'"),
+    ] {
+        let owner = format!("[[mcp_servers]]\nname='fixture'\nmodel_access=true\n{original}\n");
+        let entry = |source| toml::from_str(&format!("name='fixture'\n{source}")).unwrap();
+        assert_eq!(
+            Config::with_mcp_server_merged(&owner, &entry(original), &Default::default()).unwrap(),
+            owner
+        );
+        let refused =
+            Config::with_mcp_server_merged(&owner, &entry(replacement), &Default::default())
+                .unwrap_err();
+        assert!(refused.to_string().contains("saved model access grant"));
+    }
 }
 
 #[test]
@@ -1504,6 +1528,8 @@ command = \"modulex-mcp\"
     let entry = crate::mcp::McpServerEntry {
         name: "scrybe".into(),
         enabled: true,
+        model_access: false,
+        suppress_import: false,
         transport: crate::mcp::TransportKind::Stdio,
         command: Some("scrybe-mcp-server".into()),
         args: vec!["stdio".into()],
@@ -1555,6 +1581,8 @@ fn with_mcp_server_added_creates_section_in_empty_text() {
     let entry = crate::mcp::McpServerEntry {
         name: "fs".into(),
         enabled: true,
+        model_access: false,
+        suppress_import: false,
         transport: crate::mcp::TransportKind::Stdio,
         command: Some("mcp-fs".into()),
         args: vec![],
@@ -1583,6 +1611,8 @@ fn with_mcp_server_added_writes_sse_transport_and_url() {
     let entry = crate::mcp::McpServerEntry {
         name: "remote".into(),
         enabled: true,
+        model_access: false,
+        suppress_import: false,
         transport: crate::mcp::TransportKind::Sse,
         command: None,
         args: vec![],
@@ -1614,6 +1644,8 @@ fn with_mcp_server_added_rejects_duplicates_and_invalid_entries() {
     let dup = crate::mcp::McpServerEntry {
         name: "scrybe".into(),
         enabled: true,
+        model_access: false,
+        suppress_import: false,
         transport: crate::mcp::TransportKind::Stdio,
         command: Some("other".into()),
         args: vec![],
@@ -1758,6 +1790,8 @@ fn mcp_writer_error_branches_are_loud() {
     let entry = crate::mcp::McpServerEntry {
         name: "x".into(),
         enabled: true,
+        model_access: false,
+        suppress_import: false,
         transport: crate::mcp::TransportKind::Stdio,
         command: Some("x-mcp".into()),
         args: vec![],
@@ -1974,6 +2008,169 @@ fn mcp_auth_enable_checks_the_selected_entry_before_writing() {
     assert!(
         Config::with_mcp_enabled_if_unchanged(&replaced, "docs", true, Some(&selected)).is_err()
     );
+}
+
+/// Grounds suppression and idempotence against discovery, the TOML writer, and two real files.
+#[test]
+#[ignore = "real-resource: disposable overlay and owned configuration files"]
+#[serial_test::serial(real_fs)]
+fn mcp_overlay_suppression_and_restore_touch_only_the_native_override() {
+    use crate::mcp::{discover_report_with_namespace_mode, McpSource};
+    let _guard = crate::test_guard::GlobalSettingsGuard::acquire();
+    let dir = tempfile::tempdir().unwrap();
+    let _sandbox = HomeSandbox::enter(dir.path());
+    let overlay = dir.path().join(".mcp.json");
+    let native = Config::mcp_import_suppression_path().unwrap();
+    let foreign = r#"{"mcpServers":{"fixture":{"type":"http","url":"https://192.0.2.1/mcp","oauth":{"clientId":"foreign-client"},"headers":{"X-Fixture":"foreign-header"}}}}"#;
+    let original = "[[mcp_servers]]\nname='other'\ncommand='fixture' # keep exactly\n";
+    std::fs::write(&overlay, foreign).unwrap();
+    std::fs::write(&native, original).unwrap();
+    let winner = || {
+        discover_report_with_namespace_mode(&[], Some(&native), Some(dir.path()), dir.path(), true)
+            .servers
+            .into_iter()
+            .find(|server| server.entry.name == "fixture")
+            .unwrap()
+    };
+    let selected = winner();
+    assert_eq!(selected.source, McpSource::ClaudeProject);
+    let recheck = || {
+        let current = winner();
+        anyhow::ensure!(
+            current.source == selected.source && current.entry == selected.entry,
+            "source changed"
+        );
+        Ok(())
+    };
+
+    std::fs::write(&overlay, foreign.replace("192.0.2.1", "192.0.2.2")).unwrap();
+    assert!(Config::suppress_mcp_import(&native, &selected, Some(original), recheck).is_err());
+    std::fs::write(&overlay, foreign).unwrap();
+    assert!(
+        Config::suppress_mcp_import(&native, &selected, Some("older snapshot"), recheck).is_err()
+    );
+    assert_eq!(std::fs::read_to_string(&native).unwrap(), original);
+    Config::suppress_mcp_import(&native, &selected, Some(original), recheck).unwrap();
+    let marked = std::fs::read_to_string(&native).unwrap();
+    let marker = winner();
+    assert_eq!(marker.source, McpSource::UserMcpFile);
+    assert!(marker.entry.suppress_import && !marker.entry.enabled && marker.entry.is_valid());
+    assert!(crate::mcp::admit(&marker.entry).is_err());
+    let table = toml::from_str::<toml::Table>(&marked).unwrap();
+    assert_eq!(table["mcp_servers"][1].as_table().unwrap().len(), 3);
+    assert!(marked.starts_with(original) && marked.contains("Restore import"));
+    assert!(!marked.contains("foreign-client") && !marked.contains("foreign-header"));
+    Config::suppress_mcp_import(&native, &selected, Some(original), recheck).unwrap();
+    assert_eq!(std::fs::read_to_string(&native).unwrap(), marked);
+    assert_eq!(std::fs::read_to_string(&overlay).unwrap(), foreign);
+    Config::remove_mcp_registration(&native, &marker.entry, &marked).unwrap();
+    assert_eq!(std::fs::read_to_string(&native).unwrap(), original);
+    assert_eq!(winner().source, McpSource::ClaudeProject);
+    assert_eq!(std::fs::read_to_string(&overlay).unwrap(), foreign);
+
+    // First-write case and a source replacement inside the locked recheck window.
+    std::fs::remove_file(&native).unwrap();
+    let first = std::cell::Cell::new(true);
+    assert!(Config::suppress_mcp_import(&native, &selected, None, || {
+        if !first.replace(false) {
+            std::fs::write(&overlay, foreign.replace("192.0.2.1", "192.0.2.2"))?;
+        }
+        recheck()
+    })
+    .is_err());
+    assert!(!native.exists());
+    std::fs::write(&overlay, foreign).unwrap();
+    Config::suppress_mcp_import(&native, &selected, None, recheck).unwrap();
+    assert!(winner().entry.suppress_import);
+    assert_eq!(std::fs::read_to_string(&overlay).unwrap(), foreign);
+}
+
+#[test]
+#[ignore = "real-resource: disposable config files and the owned writer"]
+#[serial_test::serial(real_fs)]
+fn mcp_remove_registration_keeps_other_definitions_and_refuses_stale_input() {
+    let _guard = crate::test_guard::GlobalSettingsGuard::acquire();
+    let dir = tempfile::tempdir().unwrap();
+    let _sandbox = HomeSandbox::enter(dir.path());
+    let owner = dir.path().join("config.toml");
+    let shadow = dir.path().join("mcp.toml");
+    let winner = "[[mcp_servers]]\nname='docs'\ntype='http'\nurl='https://192.0.2.1/mcp'\n";
+    let duplicate = winner.replace("192.0.2.1", "192.0.2.2");
+    let other = "[[mcp_servers]]\nname='other'\ncommand='fixture' # keep this comment\n";
+    let original = format!("{winner}{other}");
+    let selected = mcp_entry(&original, "docs").unwrap().unwrap().1;
+
+    std::fs::write(&owner, &original).unwrap();
+    std::fs::write(&shadow, &duplicate).unwrap();
+    assert_eq!(
+        Config::mcp_server_owner_path("docs").unwrap(),
+        Some(owner.clone())
+    );
+    assert_eq!(
+        Config::mcp_server_shadow_path("docs").unwrap(),
+        Some(shadow.clone())
+    );
+    assert!(Config::remove_mcp_registration(&shadow, &selected, &duplicate).is_err());
+
+    let changed = format!("{original}# a concurrent edit\n");
+    std::fs::write(&owner, &changed).unwrap();
+    assert!(Config::remove_mcp_registration(&owner, &selected, &original).is_err());
+    assert_eq!(std::fs::read_to_string(&owner).unwrap(), changed);
+    assert_eq!(std::fs::read_to_string(&shadow).unwrap(), duplicate);
+
+    std::fs::write(&owner, &original).unwrap();
+    Config::remove_mcp_registration(&owner, &selected, &original).unwrap();
+    assert_eq!(std::fs::read_to_string(&owner).unwrap(), other);
+    assert_eq!(std::fs::read_to_string(&shadow).unwrap(), duplicate);
+    assert_eq!(
+        Config::mcp_server_owner_path("docs").unwrap(),
+        Some(shadow.clone())
+    );
+
+    let same_file = format!("{winner}{duplicate}{other}");
+    std::fs::write(&owner, &same_file).unwrap();
+    assert_eq!(
+        Config::mcp_server_shadow_path("docs").unwrap(),
+        Some(owner.clone())
+    );
+    Config::remove_mcp_registration(&owner, &selected, &same_file).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&owner).unwrap(),
+        format!("{duplicate}{other}")
+    );
+    assert_eq!(std::fs::read_to_string(&shadow).unwrap(), duplicate);
+}
+
+#[test]
+#[ignore = "real-resource: disposable config files and the owned writer"]
+#[serial_test::serial(real_fs)]
+fn mcp_model_access_always_persists_in_the_owning_file() {
+    let _guard = crate::test_guard::GlobalSettingsGuard::acquire();
+    let dir = tempfile::tempdir().unwrap();
+    let _sandbox = HomeSandbox::enter(dir.path());
+    let owner = dir.path().join("config.toml");
+    let shadow = dir.path().join("mcp.toml");
+    let original =
+        "[[mcp_servers]]\nname='docs'\ntype='http'\nurl='https://192.0.2.1/mcp'\nenabled=false\n";
+    let selected = mcp_entry(original, "docs").unwrap().unwrap().1;
+    std::fs::write(&owner, original).unwrap();
+    std::fs::write(&shadow, original).unwrap();
+    assert!(!selected.model_access);
+    assert!(Config::set_mcp_model_access(&shadow, &selected, true).is_err());
+    Config::set_mcp_model_access(&owner, &selected, true).unwrap();
+    let config = Config::resolve_unpublished(&mut |_| {}).unwrap();
+    let entry = config
+        .mcp_servers
+        .iter()
+        .find(|entry| entry.name == "docs")
+        .unwrap();
+    assert!(entry.model_access && entry.enabled);
+    assert_eq!(entry.url, selected.url);
+    assert_eq!(std::fs::read_to_string(shadow).unwrap(), original);
+    Config::set_mcp_model_access(&owner, entry, false).unwrap();
+    let edited = std::fs::read_to_string(&owner).unwrap();
+    let entry = mcp_entry(&edited, "docs").unwrap().unwrap().1;
+    assert!(!entry.model_access && entry.enabled);
 }
 
 #[test]

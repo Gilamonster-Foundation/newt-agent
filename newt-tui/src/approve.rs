@@ -534,6 +534,26 @@ pub(crate) struct PaneInfo {
     agent: bool,
 }
 
+/// One pane of a Herdr snapshot. Newt panes carry a top-level `agent`; Claude
+/// and Codex panes carry only `agent_session.agent` (measured on a live Herdr).
+fn pane_info(p: &Value) -> PaneInfo {
+    let text = |k: &str| p[k].as_str().unwrap_or_default().to_owned();
+    let agent = p["agent"].as_str().or(p["agent_session"]["agent"].as_str());
+    PaneInfo {
+        id: text("pane_id"),
+        tab: text("tab_id"),
+        terminal: text("terminal_id"),
+        name: [p["label"].as_str(), p["terminal_title_stripped"].as_str()]
+            .into_iter()
+            .flatten()
+            .next()
+            .unwrap_or("pane")
+            .to_owned(),
+        blocked: agent.is_some() && p["agent_status"] == "blocked",
+        agent: agent.is_some(),
+    }
+}
+
 /// The terminals the watcher reads and answers. Herdr in production, a fake in tests.
 pub(crate) trait Terminals: Send + 'static {
     fn panes(&self) -> Result<Vec<PaneInfo>>;
@@ -545,24 +565,11 @@ pub(crate) trait Terminals: Send + 'static {
 impl Terminals for Herdr {
     fn panes(&self) -> Result<Vec<PaneInfo>> {
         let reply = self.rpc("session.snapshot", json!({}))?;
-        let text = |p: &Value, k: &str| p[k].as_str().unwrap_or_default().to_owned();
         Ok(reply["snapshot"]["panes"]
             .as_array()
             .context("Herdr returned no panes")?
             .iter()
-            .map(|p| PaneInfo {
-                id: text(p, "pane_id"),
-                tab: text(p, "tab_id"),
-                terminal: text(p, "terminal_id"),
-                name: [p["label"].as_str(), p["terminal_title_stripped"].as_str()]
-                    .into_iter()
-                    .flatten()
-                    .next()
-                    .unwrap_or("pane")
-                    .to_owned(),
-                blocked: p["agent"].as_str().is_some() && p["agent_status"] == "blocked",
-                agent: p["agent"].as_str().is_some(),
-            })
+            .map(pane_info)
             .collect())
     }
 
@@ -596,6 +603,10 @@ impl Terminals for Herdr {
 fn tail(screen: &str) -> String {
     let lines: Vec<&str> = screen.lines().filter(|l| !l.trim().is_empty()).collect();
     lines[lines.len().saturating_sub(12)..].join("\n")
+}
+
+fn lock_any<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
@@ -678,8 +689,24 @@ fn tick(
                 "the pane changed under me",
                 &key,
             ));
-        } else {
+        } else if let Some(why) = {
+            // Decide again on what is true now: the screen the decision was made
+            // on, and the grant as the operator has it this instant.
             drop(s);
+            let same = t.read(&p.id).is_ok_and(|now| tail(&now) == key);
+            let now = lock(state).spec.grant.clone();
+            if !same {
+                Some("the screen changed before I answered")
+            } else if lock(state).closed() {
+                Some("the watcher was paused before I answered")
+            } else if !decide(&now, &prompt).approve {
+                Some("the grant changed before I answered")
+            } else {
+                None
+            }
+        } {
+            say(&lock(state).hold(&p.id, &p.name, d.class, &what, why, &key));
+        } else {
             t.send(&p.id, &prompt.keys.clone().unwrap_or_default())?;
             let cleared = (0..8).any(|_| {
                 std::thread::sleep(settle);
@@ -734,11 +761,14 @@ fn say(text: &str) {
 }
 
 /// Every decision is appended, redacted, to `approve-ledger.jsonl` in the
-/// user's newt config directory, readable by the operator only.
+/// user's newt config directory, as a line of the chained event journal
+/// (`event_journal::append_to`), so a deleted or reordered row is detectable.
+/// The file is created owner-only before the journal first writes to it.
 fn file_sink() -> Option<Sink> {
+    use newt_core::event_journal::{append_to, resume};
     let path = newt_core::Config::user_config_dir()?.join("approve-ledger.jsonl");
+    let journal = Mutex::new(resume(&path));
     Some(Box::new(move |line| {
-        use std::io::Write;
         let mut open = std::fs::OpenOptions::new();
         open.create(true).append(true);
         #[cfg(unix)]
@@ -746,8 +776,9 @@ fn file_sink() -> Option<Sink> {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        if let Ok(mut file) = open.open(&path) {
-            let _ = writeln!(file, "{line}");
+        let _ = open.open(&path);
+        if let Ok(record) = serde_json::from_str::<Value>(line) {
+            let _ = append_to(&mut lock_any(&journal), &path, record);
         }
     }))
 }

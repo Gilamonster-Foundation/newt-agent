@@ -25,6 +25,8 @@ async fn reconnect_preserves_the_sessions_operator_resource_protection() {
     let entry = McpServerEntry {
         name: "protected-reconnect".into(),
         enabled: true,
+        model_access: false,
+        suppress_import: false,
         transport: TransportKind::Stdio,
         command: Some(command.to_string_lossy().into_owned()),
         args: Vec::new(),

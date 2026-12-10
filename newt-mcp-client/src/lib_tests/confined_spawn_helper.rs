@@ -128,6 +128,8 @@ fn resolve_env_grants_includes_the_entry_env() {
     let entry = McpServerEntry {
         name: "probe".into(),
         enabled: true,
+        model_access: false,
+        suppress_import: false,
         transport: TransportKind::Stdio,
         command: Some("true".into()),
         args: vec![],

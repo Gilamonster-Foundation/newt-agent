@@ -1217,6 +1217,9 @@ pub enum Command {
         /// another; exits non-zero if any login fails.
         #[arg(long, conflicts_with = "server")]
         all: bool,
+        /// Show the full authorization URL for this one server.
+        #[arg(long, requires = "server")]
+        show_url: bool,
     },
     /// Inspect, export, import, and reset per-model context-window tuning data.
     ///
@@ -2212,7 +2215,11 @@ pub async fn dispatch(mut cli: Cli) -> anyhow::Result<()> {
             }
             None => newt_tui::run_setup(newt_tui::color_supported()),
         },
-        Command::Auth { server, all } => auth_cmd::run(server, all),
+        Command::Auth {
+            server,
+            all,
+            show_url,
+        } => auth_cmd::run(server, all, show_url),
         Command::New {
             ecosystem,
             name,

@@ -1963,6 +1963,7 @@ pub async fn run_oauth_flow(
     server_url: &str,
     configured: &ConfiguredOAuth,
     policy: &OAuthHopPolicy,
+    show_url: bool,
 ) -> anyhow::Result<()> {
     run_oauth_flow_cancellable(
         server_name,
@@ -1970,7 +1971,7 @@ pub async fn run_oauth_flow(
         configured,
         policy,
         None,
-        &LoginProgress::default(),
+        &LoginProgress::with_authorization_link(show_url),
     )
     .await
 }
@@ -2030,11 +2031,30 @@ pub(crate) struct LoginProgress(std::sync::Arc<LoginState>);
 struct LoginState {
     phase: std::sync::atomic::AtomicU8,
     callback_deadline: std::sync::OnceLock<std::time::Instant>,
+    authorization_link: std::sync::OnceLock<newt_core::agent_identity::Secret>,
+    show_url: bool,
 }
 
 const CALLBACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 
 impl LoginProgress {
+    pub(crate) fn with_authorization_link(show_url: bool) -> Self {
+        Self(std::sync::Arc::new(LoginState {
+            show_url,
+            ..LoginState::default()
+        }))
+    }
+
+    #[cfg_attr(not(feature = "rich-tui"), allow(dead_code))]
+    pub(crate) fn pending_authorization_link(&self) -> Option<&str> {
+        if self.phase() != LoginPhase::Callback
+            || *self.0.callback_deadline.get()? <= std::time::Instant::now()
+        {
+            return None;
+        }
+        Some(self.0.authorization_link.get()?.expose())
+    }
+
     pub(crate) fn pending_label(&self, now: std::time::Instant) -> String {
         if self.phase() == LoginPhase::Callback {
             if let Some(deadline) = self.0.callback_deadline.get() {
@@ -2380,10 +2400,15 @@ async fn prepare_login(
             approved_resource_notice(approved, &issuer, server_url)
         );
     }
-    println!("Opening your browser to complete the login…\n");
-    println!("  {auth_url}\n");
-    println!("(If the browser did not open, paste the URL above manually.)");
-    if let Some(note) = callback_path_note(server_name, configured, &client) {
+    println!(
+        "{}",
+        authorization_link_notice(&issuer, &auth_url, progress.0.show_url)
+    );
+    static CALLBACK_HINT_SHOWN: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    if let Some(note) =
+        callback_path_note_once(server_name, configured, &client, &CALLBACK_HINT_SHOWN)
+    {
         println!("{note}");
     }
 
@@ -2393,6 +2418,12 @@ async fn prepare_login(
         .callback_deadline
         .get_or_init(|| std::time::Instant::now() + CALLBACK_TIMEOUT);
     let _ = open_browser(&auth_url);
+    if !foreground_output {
+        let _ = progress
+            .0
+            .authorization_link
+            .set(newt_core::agent_identity::Secret::new(auth_url));
+    }
 
     // ── 6. Wait for callback ──────────────────────────────────────────────
     println!("\nWaiting for authorization callback on port {actual_port}…");
@@ -2499,6 +2530,32 @@ async fn active_callback_code(
     let code = callback.await??;
     check_login_cancel(cancel)?;
     Ok(code)
+}
+
+fn authorization_link_notice(issuer: &str, auth_url: &str, show_url: bool) -> String {
+    let host = reqwest::Url::parse(issuer)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .unwrap_or_else(|| "unknown issuer".into());
+    if show_url {
+        format!("Opening your browser for {host}…\n{auth_url}")
+    } else {
+        format!(
+            "Opening your browser for {host}…\nUse Show sign-in link in the picker or `newt auth --show-url <server>` to display the link."
+        )
+    }
+}
+
+fn callback_path_note_once(
+    server_name: &str,
+    configured: &ConfiguredOAuth,
+    client: &ClientFile,
+    shown: &std::sync::atomic::AtomicBool,
+) -> Option<String> {
+    callback_path_note(server_name, configured, client).filter(|_| {
+        configured.callback_path.is_some()
+            || !shown.swap(true, std::sync::atomic::Ordering::Relaxed)
+    })
 }
 
 /// What a login says about the callback path. A rejected `redirect_uri` is a

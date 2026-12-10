@@ -279,7 +279,7 @@ impl<'a> AdmittedServer<'a> {
 /// requires. Both the TUI and the headless connection planners route through
 /// here, so admission is decided in ONE place rather than two divergent loops.
 pub fn admit(entry: &McpServerEntry) -> std::result::Result<AdmittedServer<'_>, AdmissionDenied> {
-    if !entry.enabled {
+    if !entry.enabled || entry.suppress_import {
         return Err(AdmissionDenied::Disabled);
     }
     match entry.trust {
@@ -380,6 +380,14 @@ pub struct McpServerEntry {
     /// `/mcp` as disabled, and costs nothing at startup.
     #[serde(default = "default_true")]
     pub enabled: bool,
+
+    /// Explicit persistent authorization to expose this server's tools in the TUI.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub model_access: bool,
+
+    /// Native disabled marker hiding a borrowed registration without adopting its transport.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub suppress_import: bool,
 
     /// Transport. Defaults to [`TransportKind::Stdio`] when absent.
     #[serde(default, rename = "type")]
@@ -515,6 +523,14 @@ impl McpServerEntry {
     /// entry (e.g. a stdio server with no `command`) is dropped during discovery
     /// rather than silently producing a server that can never connect.
     pub fn is_valid(&self) -> bool {
+        if self.suppress_import {
+            return self.trust == McpTrust::Trusted
+                && !self.enabled
+                && !self.model_access
+                && self.command.is_none()
+                && self.url.is_none()
+                && self.oauth_client_id.is_none();
+        }
         match self.transport {
             TransportKind::Stdio => self.command.is_some(),
             TransportKind::Sse | TransportKind::Http => self.url.is_some(),
@@ -559,6 +575,12 @@ pub fn entry_to_toml_table(
     }
     if !entry.enabled {
         table["enabled"] = toml_edit::value(false);
+    }
+    if entry.suppress_import {
+        table["suppress_import"] = toml_edit::value(true);
+    }
+    if entry.model_access {
+        table["model_access"] = toml_edit::value(true);
     }
     if entry.transport != TransportKind::Stdio {
         table["type"] = toml_edit::value(entry.transport.as_str());
@@ -742,6 +764,8 @@ impl ClaudeOAuth {
         // survive. Each approves something for newt's own configuration only.
         entry.oauth_resource = None;
         entry.oauth_callback_path = None;
+        entry.model_access = false;
+        entry.suppress_import = false;
     }
 }
 
@@ -1353,6 +1377,8 @@ pub fn parse_codex_mcp_toml(text: &str) -> Vec<McpServerEntry> {
                     Some(McpServerEntry {
                         name: name.clone(),
                         enabled: enabled.unwrap_or(true),
+                        model_access: false,
+                        suppress_import: false,
                         transport: TransportKind::Http,
                         command: None,
                         args: Vec::new(),
@@ -1410,6 +1436,8 @@ pub fn parse_codex_mcp_toml(text: &str) -> Vec<McpServerEntry> {
                     Some(McpServerEntry {
                         name: name.clone(),
                         enabled: enabled.unwrap_or(true),
+                        model_access: false,
+                        suppress_import: false,
                         transport: TransportKind::Stdio,
                         command: Some(command),
                         args: args.unwrap_or_default(),
@@ -1732,11 +1760,22 @@ pub fn missing_auth_warnings(
 /// sanitized collision cannot become a first-match dispatch ambiguity.
 #[must_use]
 pub fn runtime_server_prefix(name: &str, sanitize: bool) -> String {
-    if sanitize {
-        name.replace('-', "_")
-    } else {
-        name.to_owned()
+    use std::fmt::Write as _;
+
+    if !sanitize {
+        return name.to_owned();
     }
+    let mut prefix = String::with_capacity(name.len());
+    for ch in name.chars() {
+        match ch {
+            '-' => prefix.push('_'),
+            'a'..='z' | 'A'..='Z' | '0'..='9' | '_' => prefix.push(ch),
+            // Use only letters and digits in an escape so adjacent characters
+            // cannot manufacture the reserved double-underscore separator.
+            _ => write!(prefix, "x{:x}x", u32::from(ch)).expect("writing to a String cannot fail"),
+        }
+    }
+    prefix
 }
 
 /// Whether a server name can be losslessly separated from its remote tool
@@ -1982,3 +2021,5 @@ pub fn serde_field_names<T: serde::de::DeserializeOwned>() -> &'static [&'static
 mod tests;
 
 // Model: GPT-5 | Harness: Codex | Operator: Shawn Hartsock | Time: 15:16 EDT | Date: 2026-08-12
+
+// Model: gpt-6.2-astra | Harness: Codex | Operator: S Hartsock | Time: 01:28 EST | Date: 2026-12-10

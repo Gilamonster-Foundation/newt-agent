@@ -18,6 +18,8 @@ use std::sync::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ActionKind {
     Login,
+    #[cfg_attr(not(feature = "rich-tui"), allow(dead_code))]
+    ShowLoginLink,
     Reconnect,
     #[cfg(feature = "rich-tui")]
     Test,
@@ -29,6 +31,8 @@ pub(crate) struct Context<'a> {
     pub runtime: &'a tokio::runtime::Handle,
     pub cancel: Arc<AtomicBool>,
     pub terminal_owns_turn: bool,
+    #[cfg(feature = "rich-tui")]
+    pub surface_is_rich: bool,
 }
 
 pub(crate) fn discovery(
@@ -155,6 +159,27 @@ pub(crate) fn failure_message(error: &anyhow::Error) -> String {
 
 const CANCELLED: &str = "Cancelled";
 
+fn no_callback_received(error: &anyhow::Error) -> bool {
+    use crate::mcp_token::LoginPhase;
+    error.downcast_ref::<LoginPhase>() == Some(&LoginPhase::Callback)
+        && error
+            .chain()
+            .any(|cause| cause.to_string() == "timed out waiting for OAuth callback")
+}
+
+fn skip_after_login_failure(error: &anyhow::Error) -> bool {
+    use crate::mcp_token::{
+        AuthorizationRejected, ResourceMismatch, StaticClientNeedsIssuerParameter,
+        TokenExchangeRefused,
+    };
+    error.is::<AuthorizationRejected>()
+        || error.is::<ResourceMismatch>()
+        || error.is::<StaticClientNeedsIssuerParameter>()
+        || error.is::<TokenExchangeRefused>()
+        || error.is::<newt_mcp_client::HttpNetGrantRequired>()
+        || no_callback_received(error)
+}
+
 /// The safe, specific reason for a failure, when one is known.
 fn failure_reason(error: &anyhow::Error) -> Option<String> {
     // No arbitrary transport body, credential-bearing URL, or child stderr is
@@ -229,6 +254,9 @@ fn failure_reason(error: &anyhow::Error) -> Option<String> {
             .find_map(|cause| cause.downcast_ref::<std::io::Error>()),
     ) {
         return Some(format!("I/O error: {}", io.kind()));
+    }
+    if no_callback_received(error) {
+        return Some("no callback received. The browser may have shown a provider error such as redirect not allowed.".into());
     }
     let reason = format!("{error:#}");
     let known = if reason.contains("cancelled") {
@@ -444,44 +472,40 @@ where
     let result = crate::with_interrupt_watch(!context.terminal_owns_turn, &context.cancel, || {
         tokio::task::block_in_place(|| {
             context.runtime.block_on(async {
-                if kind == ActionKind::Login && entry.transport == TransportKind::Http {
+                if matches!(kind, ActionKind::Login | ActionKind::ShowLoginLink)
+                    && entry.transport == TransportKind::Http
+                {
                     let selected = crate::mcp_auth::current_report(context.workspace)?
                         .servers
                         .into_iter()
                         .find(|s| s.entry.name == entry.name)
                         .ok_or_else(|| anyhow::anyhow!("MCP configuration changed"))?;
-                    let mut expected = selected.clone();
-                    expected.entry.enabled = entry.enabled;
-                    anyhow::ensure!(expected.entry == *entry, "MCP configuration changed");
+                    let mut login_entry = selected.clone();
+                    login_entry.entry.enabled = entry.enabled;
+                    anyhow::ensure!(login_entry.entry == *entry, "MCP configuration changed");
                     let workspace = context.workspace.to_owned();
-                    let login_entry = expected.clone();
                     let outcome = mcp
                         .login_http(
                             &login_entry,
                             (caveats, hosts),
                             Some(&mut grant_net),
-                            context.cancel.clone(),
+                            (context.cancel.clone(), kind == ActionKind::ShowLoginLink),
                             move || {
                                 crate::mcp_auth::still_selected(
                                     &crate::mcp_auth::current_report(&workspace)?,
                                     &selected,
                                 )?;
-                                after_login()?;
-                                crate::mcp_auth::still_selected(
-                                    &crate::mcp_auth::current_report(&workspace)?,
-                                    &expected,
-                                )
+                                after_login()
                             },
                         )
                         .await;
-                    // What the model is shown about this server afterwards is
-                    // what the operator was shown (#3449).
                     mcp.record_login(
                         &login_entry,
                         match &outcome {
                             Ok(_) => "browser sign-in pending".to_string(),
                             Err(error) => failure_message(error),
                         },
+                        outcome.as_ref().err().is_some_and(skip_after_login_failure),
                     );
                     outcome.map(|()| None)
                 } else {
@@ -523,6 +547,7 @@ where
     for (server, result) in mcp.take_finished_logins() {
         let entry = &server.entry;
         context.cancel.store(false, Ordering::Relaxed);
+        let skip = result.as_ref().err().is_some_and(skip_after_login_failure);
         let outcome = match result {
             Err(error) => Err(failure_message(&error)),
             Ok(()) => match perform(
@@ -554,7 +579,7 @@ where
             outcome.as_ref().map(|_| ()).map_err(Clone::clone),
         );
         let message = outcome.unwrap_or_else(|error| error);
-        mcp.record_login(&server, message.clone());
+        mcp.record_login(&server, message.clone(), skip);
         crate::print_newt(
             &format!("{} · {message}", entry.name.escape_debug()),
             gate.color,
@@ -593,7 +618,7 @@ where
     let count = selected.len();
     let message = if count == 0 {
         "No MCP servers need sign-in.".into()
-    } else if mcp.queue_auth_batch(selected, false) {
+    } else if mcp.queue_auth_batch(selected) {
         format!("Queued {count} servers for sign-in. Use `/mcp cancel-batch` to stop the batch.")
     } else {
         "An MCP sign-in batch is already running.".into()
@@ -605,6 +630,20 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mcp_callback_deadline_explains_a_possible_unseen_browser_error() {
+        let error = anyhow::anyhow!("timed out waiting for OAuth callback")
+            .context(crate::mcp_token::LoginPhase::Callback);
+        assert_eq!(
+            failure_message(&error),
+            "browser authorization: no callback received. The browser may have shown a provider error such as redirect not allowed."
+        );
+        assert!(skip_after_login_failure(&error));
+        let cancelled =
+            anyhow::anyhow!("MCP login cancelled").context(crate::mcp_token::LoginPhase::Callback);
+        assert!(!skip_after_login_failure(&cancelled));
+    }
 
     #[tokio::test]
     async fn management_ready_operation_cannot_report_success_after_cancel() {

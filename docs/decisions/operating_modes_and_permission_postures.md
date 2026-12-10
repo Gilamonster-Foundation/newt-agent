@@ -187,9 +187,16 @@ The Pi workflow follows the visible-helper pattern in
 
 DevOps can also help with an incident without typing anything. `devops_read_pane`
 reads the shared screen and takes no arguments, so it cannot type. The
-`runbook` tool lists, reads and saves Markdown runbooks in the workspace
-`runbooks/` directory. It is rewritten onto `list_dir`, `read_file` and
-`write_file`, so file authority is unchanged.
+`runbook` tool lists, reads and saves Markdown runbooks under
+`.newt/runbooks/` in the workspace. The tool uses the same filesystem
+permissions and prompts as `list_dir`, `read_file` and `write_file`.
+
+To use another directory, set `dir` under `[runbook]` in your user
+configuration. Relative paths start at the workspace root. You can also
+use an absolute path or a path starting with `~/`. A configured directory
+inside a Git worktree requires `allow_git_worktree = true` in that same
+section. To keep using the old workspace `runbooks/` directory, configure
+it explicitly. Existing files can also be moved to `.newt/runbooks/`.
 
 The operator chooses which MCP tools join the session, in their own config:
 

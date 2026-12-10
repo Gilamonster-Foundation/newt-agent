@@ -65,6 +65,44 @@ fn worker_refuses_to_start_when_key_unavailable() {
         .stderr(predicate::str::contains("--allow-no-key"));
 }
 
+/// Grounds ACP compatibility at the process boundary with a disposable registration.
+#[test]
+fn acp_startup_ignores_the_tui_model_access_grant() {
+    let home = common::isolated_root();
+    let dir = home.path().join(".newt");
+    std::fs::create_dir_all(&dir).unwrap();
+    let marker = home.path().join("mcp-started");
+    for grant in ["", "model_access = true"] {
+        std::fs::write(
+            dir.join("config.toml"),
+            format!(
+                "[[mcp_servers]]\nname = 'fixture'\ncommand = 'touch'\nargs = ['{}']\n{grant}\n",
+                marker.display()
+            ),
+        )
+        .unwrap();
+        let session = serde_json::json!({"jsonrpc":"2.0","id":2,"method":"new_session",
+            "params":{"workspace_path":home.path()}});
+        let result = worker(&home)
+            .write_stdin(format!("{INIT_LINE}{session}\n"))
+            .assert()
+            .success();
+        let replies: Vec<serde_json::Value> = std::str::from_utf8(&result.get_output().stdout)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(
+            replies[0]["result"]["capabilities"],
+            serde_json::json!({
+                "diff_capture":true,"prompting":true
+            })
+        );
+        assert!(replies[1]["result"]["session_id"].is_string());
+        assert!(!marker.exists(), "ACP started a TUI registration");
+    }
+}
+
 #[test]
 fn worker_generates_key_and_answers_initialize() {
     let home = common::isolated_root();

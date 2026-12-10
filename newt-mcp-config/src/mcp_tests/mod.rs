@@ -4,6 +4,8 @@ fn stdio(name: &str, command: &str) -> McpServerEntry {
     McpServerEntry {
         name: name.into(),
         enabled: true,
+        model_access: false,
+        suppress_import: false,
         transport: TransportKind::Stdio,
         command: Some(command.into()),
         args: vec![],

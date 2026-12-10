@@ -27,7 +27,7 @@ impl RowState {
 
     pub(crate) fn label(&self) -> String {
         if self.disabled && self.can_login() {
-            format!("{} · disabled (sign in to enable)", self.label)
+            format!("{} · disabled at startup", self.label)
         } else {
             self.label.clone()
         }
@@ -49,6 +49,7 @@ pub(crate) fn classify(
 ) -> RowState {
     use Login::{Needed, Optional, Unavailable};
     let (label, login) = match (entry.transport, live, saved) {
+        _ if entry.suppress_import => ("suppressed import".into(), Unavailable),
         _ if entry.trust != McpTrust::Trusted => {
             ("untrusted · import required".into(), Unavailable)
         }
@@ -242,7 +243,9 @@ mod tests {
         let mut entry = test_http_entry("one");
         entry.enabled = false;
         let row = classify(&entry, None, None);
-        assert!(row.can_login() && row.needs_login() && row.label().contains("sign in to enable"));
+        assert!(
+            row.can_login() && row.needs_login() && row.label().contains("disabled at startup")
+        );
         entry.trust = McpTrust::Untrusted;
         let row = classify(&entry, Some(&AuthState::NeedsFlow), None);
         assert!(!row.can_login() && !row.needs_login() && row.label().contains("untrusted"));

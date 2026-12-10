@@ -21,7 +21,7 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   `newt_core::approve` decides, and pane text cannot change the grant. The
   watcher lives and dies with the session; `/approve off` prints the ledger.
   The RichTUI shows a dock under the prompt (a summary row and one pulsing row
-  per watched pane), and every decision is appended, redacted, to
+  per watched pane), and every decision is appended, redacted, as a chained journal line to
   `approve-ledger.jsonl` in the newt config directory (mode 0600).
 - Use `/mcp auth` or `/auth` to pick an MCP server for browser sign-in.
   Choose all to work through servers one at a time. Successful connections
@@ -29,8 +29,10 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 
 - **DevOps runbook engine, part 1** (#3547). In DevOps mode the model gets
   `devops_read_pane` (no arguments, cannot type) and `runbook` (list, read and
-  save runbooks under `runbooks/`, through the governed file tools). A new
-  `[runbook.tools]` table names the MCP tools the model may use for triage and
+  save runbooks under `.newt/runbooks/`, through the governed file tools).
+  An operator-configured `[runbook] dir` inside a Git worktree requires
+  `allow_git_worktree = true`. A new `[runbook.tools]` table names the MCP
+  tools the model may use for triage and
   gives each a level: `read` runs unprompted, `ask` prompts on every call and is
   never remembered or skipped by full access. A tool not listed is not shown and
   is refused. The table is control-plane: a project config cannot set it.

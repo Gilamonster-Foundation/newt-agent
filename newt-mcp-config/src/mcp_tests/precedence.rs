@@ -5,6 +5,8 @@ fn invalid_entries_are_dropped() {
     // stdio with no command, and sse with no url — both invalid.
     let stdio_no_cmd = McpServerEntry {
         enabled: true,
+        model_access: false,
+        suppress_import: false,
         name: "a".into(),
         transport: TransportKind::Stdio,
         command: None,
@@ -44,6 +46,8 @@ fn newt_entry_wins_on_name_clash_and_dedups() {
     let newt = vec![
         McpServerEntry {
             enabled: true,
+            model_access: false,
+            suppress_import: false,
             name: "dup".into(),
             transport: TransportKind::Stdio,
             command: Some("newt-one".into()),
@@ -63,6 +67,8 @@ fn newt_entry_wins_on_name_clash_and_dedups() {
         },
         McpServerEntry {
             enabled: true,
+            model_access: false,
+            suppress_import: false,
             name: "dup".into(),
             transport: TransportKind::Stdio,
             command: Some("newt-two".into()),
@@ -125,6 +131,18 @@ fn runtime_namespace_dedup_is_mode_aware_and_precedence_ordered() {
     );
 }
 #[test]
+fn provider_safe_aliases_share_the_existing_collision_check() {
+    let sources = vec![
+        stdio("docs/proxy", "first"),
+        stdio("docsx2fxproxy", "second"),
+    ];
+    let safe = dedup_valid_first_wins(sources.clone(), true);
+    assert_eq!(safe.len(), 1);
+    assert_eq!(safe[0].name, "docs/proxy");
+    assert_eq!(dedup_valid_first_wins(sources, false).len(), 2);
+}
+
+#[test]
 fn runtime_namespace_drops_names_that_contain_the_wire_separator() {
     let sources = vec![
         stdio("plain", "plain-server"),
@@ -149,3 +167,5 @@ fn runtime_namespace_drops_names_that_contain_the_wire_separator() {
         ["plain", "sanitized--ambiguous"]
     );
 }
+
+// Model: gpt-6.2-astra | Harness: Codex | Operator: S Hartsock | Time: 01:28 EST | Date: 2026-12-10

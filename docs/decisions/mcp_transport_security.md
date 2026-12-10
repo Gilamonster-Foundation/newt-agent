@@ -63,9 +63,18 @@ or stop, and the summary counts each outcome.
 
 The picker returns the terminal before starting the existing browser PKCE
 flow. It checks that the selected server still matches its configuration
-before reconnecting. Disabled servers that need login also appear in the batch.
-Their confirmation reads “Sign in and enable”. Newt writes the enable to the
-owning configuration after successful sign-in. Skipping leaves the entry disabled.
+before reconnecting. Sign-in saves credentials for the selected endpoint.
+It leaves startup and model access settings alone.
+
+Newt reuses saved credentials at startup. Choose a registration in the rich
+picker to manage model access. Off keeps its tools hidden, Session exposes
+them until Newt exits, and Always records the grant in the registration's
+owning config. Removing a registration keeps its saved sign-in and any
+lower-priority definitions. Removing a borrowed JSON registration writes a
+disabled suppression in the user's Newt MCP file. Its row offers Restore
+import, which removes only that suppression. Existing enabled entries without a saved grant start
+Off in interactive sessions after upgrade. The CLI headless driver and ACP
+worker keep their existing tool sets.
 
 Reconnect uses the session's existing admission, network approvals, mute
 state, and tool exposure rules. A saved login can survive a failed reconnect.
