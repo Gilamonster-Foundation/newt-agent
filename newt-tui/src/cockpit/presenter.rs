@@ -2273,6 +2273,11 @@ impl Presenter {
             // #3569: a durable sub-agent takes the prompt; `main` runs on.
             ListAction::SwitchIn(id) => {
                 let rows = self.switch.switch_in(&roster, id);
+                if rows.is_empty() {
+                    // The list is a frame old: a member that ended since is
+                    // viewed rather than switched into.
+                    self.pending_agent_view = Some(id);
+                }
                 self.show_rows(rows)?;
             }
             ListAction::None | ListAction::Leave => {}
@@ -4015,7 +4020,8 @@ pub(crate) use terminal_acceptance::{
     cockpit_acceptance_case, cockpit_agent_list_case, cockpit_bang_case,
     cockpit_buffered_input_case, cockpit_clarification_input_case, cockpit_panel_gap_case,
     cockpit_panel_loop_case, cockpit_panel_reopen_case, cockpit_resize_anchor_case,
-    flock_exit_case, flock_wq_case, panel_live_resize_case, panel_resize_case,
+    flock_enter_ended_case, flock_exit_case, flock_wq_case, panel_live_resize_case,
+    panel_resize_case,
 };
 
 #[cfg(feature = "live-spill")]

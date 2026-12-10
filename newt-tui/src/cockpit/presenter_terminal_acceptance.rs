@@ -15,6 +15,49 @@ fn flock_exit_ends_the_session_at_the_prompt_and_mid_turn() {
     }
 }
 
+/// #3607: entering a durable member whose row the agent list still
+/// shows live — the roster copy the list drew is a frame old — must open the
+/// member's read-only log instead of switching in. `switch_in` reads the live
+/// roster, finds the member ended, and declines, so Enter must fall back to
+/// the same view path any not-switched-in member takes.
+#[test]
+#[ignore = "real-PTY acceptance tier; weekly, release, and scoped PTY CI only"]
+fn flock_enter_on_a_member_that_just_ended_opens_its_log() {
+    crate::interaction_view_pty_test::drive_cockpit_case("flock_enter_ended");
+}
+
+pub(crate) fn flock_enter_ended_case() {
+    let tty = TestTty::install();
+    let surface = crate::rich_input::RichSurface::new(None).unwrap();
+    let mut cockpit = Presenter::open(surface).unwrap();
+    let (roster, flock, fake) = crate::flock_view::tests::setup();
+    let id = {
+        let _name = flock
+            .start(Some("a"), &crate::commands::flock::test_authority())
+            .unwrap();
+        flock.id_of("a").unwrap()
+    };
+    cockpit
+        .handle_request(SurfaceRequest::SetAgents(roster.clone()))
+        .unwrap();
+    cockpit
+        .handle_request(SurfaceRequest::SetFlock(Arc::new(flock)))
+        .unwrap();
+    // The member ends after the list's frame: its row still reads live, but
+    // the live roster the presenter consults for `SwitchIn` says ended.
+    let (member, _rx) = fake.held.lock().unwrap().pop().unwrap();
+    member.finish(newt_core::agentic::roster::MemberState::Done, "done");
+    cockpit
+        .agent_action(crate::agent_list::ListAction::SwitchIn(id))
+        .unwrap();
+    let view = cockpit.pending_agent_view;
+    let switched = cockpit.switch.name().map(str::to_string);
+    drop(cockpit);
+    drop(tty);
+    assert_eq!(view, Some(id), "Enter must open the ended member's log");
+    assert_eq!(switched, None, "an ended member must not be switched into");
+}
+
 /// Grounds the `:wq text` flock routing fix in the real cockpit: while
 /// switched into a member the quit fires at the idle prompt instead of arming
 /// and waiting for main's next request.
