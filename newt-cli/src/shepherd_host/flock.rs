@@ -189,12 +189,12 @@ async fn read_from(path: &Path, offset: u64) -> Option<Vec<u8>> {
 
 /// Hand each message to the child, one at a time: the next is not written
 /// until the last was answered, because the child reads one file.
-async fn deliver(
+async fn deliver<W: tokio::io::AsyncWrite + Unpin>(
     mut inbox: UnboundedReceiver<String>,
     mut answered: UnboundedReceiver<()>,
-    mut stdin: tokio::process::ChildStdin,
+    mut lifeline: W,
     mut close: tokio::sync::watch::Receiver<bool>,
-    mut message: std::fs::File,
+    mut write: impl FnMut(&str) -> std::io::Result<()>,
     log: MemberLog,
 ) {
     loop {
@@ -202,10 +202,10 @@ async fn deliver(
             text = inbox.recv() => match text { Some(text) => text, None => break },
             _ = close.wait_for(|closed| *closed) => break,
         };
-        if write_message(&mut message, &text).is_err() || stdin.write_all(b"\n").await.is_err() {
+        if write(&text).is_err() || lifeline.write_all(b"\n").await.is_err() {
             break;
         }
-        let _ = stdin.flush().await;
+        let _ = lifeline.flush().await;
         log.activity("working on a message");
         tokio::select! {
             _ = answered.recv() => {}
@@ -213,7 +213,7 @@ async fn deliver(
         }
         log.activity("waiting for a message");
     }
-    // Dropping stdin is the end of the lifeline.
+    // Dropping the lifeline is the end of the child's.
 }
 
 fn show_answer(log: &MemberLog, answer: &MemberEnd) {
@@ -231,12 +231,17 @@ async fn read_answers(trace: PathBuf, log: MemberLog, answered: UnboundedSender<
         let Some(tail) = read_from(&trace, offset).await else {
             continue;
         };
-        let (fresh, consumed) = new_answers(&tail);
-        offset += consumed as u64;
-        for answer in fresh {
-            show_answer(&log, &answer);
-            let _ = answered.send(());
-        }
+        absorb(&tail, &mut offset, &log, &answered);
+    }
+}
+
+/// Show the complete answers in `tail` and advance `offset` past them (see `new_answers`).
+fn absorb(tail: &[u8], offset: &mut u64, log: &MemberLog, answered: &UnboundedSender<()>) {
+    let (fresh, consumed) = new_answers(tail);
+    *offset += consumed as u64;
+    for answer in fresh {
+        show_answer(log, &answer);
+        let _ = answered.send(());
     }
 }
 
@@ -304,12 +309,13 @@ impl FlockLauncher for FlockHost {
             close,
         };
         self.runtime.spawn(async move {
+            let mut message = files.message;
             let delivery = tokio::spawn(deliver(
                 inbox,
                 answered,
                 stdin,
                 closed,
-                files.message,
+                move |text| write_message(&mut message, text),
                 log.clone(),
             ));
             let answers = tokio::spawn(read_answers(
@@ -389,6 +395,22 @@ mod tests {
         }
         .trace_line()
         .to_string()
+    }
+
+    /// A test-only sink standing in for the message file: every message is
+    /// appended to the shared list, readable through the returned handle.
+    type MessageSink = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+
+    fn message_sink() -> (MessageSink, impl FnMut(&str) -> std::io::Result<()>) {
+        let sink = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let write = {
+            let sink = sink.clone();
+            move |text: &str| -> std::io::Result<()> {
+                sink.lock().unwrap().push(text.to_string());
+                Ok(())
+            }
+        };
+        (sink, write)
     }
 
     #[test]
@@ -582,5 +604,170 @@ mod tests {
         assert!(!argv
             .iter()
             .any(|a| a.contains("unsafe") || a.contains("yolo")));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn delivery_writes_the_message_then_one_lifeline_byte_and_waits_for_the_answer() {
+        use tokio::io::AsyncReadExt;
+        let roster =
+            newt_core::agentic::roster::Roster::new(std::sync::Arc::new(|| Duration::ZERO));
+        let member = roster.start("flock:a", None, "working");
+        let log = member.log_handle();
+        let (inbox_tx, inbox) = unbounded_channel();
+        let (answered_tx, answered) = unbounded_channel();
+        let (close, closed) = tokio::sync::watch::channel(false);
+        let (lifeline, mut reader) = tokio::io::duplex(64);
+        let (sink, write) = message_sink();
+        let task = tokio::spawn(deliver(inbox, answered, lifeline, closed, write, log));
+
+        inbox_tx.send("m1".into()).unwrap();
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert_eq!(sink.lock().unwrap().clone(), ["m1".to_string()]);
+        let mut byte = [0u8; 1];
+        assert_eq!(reader.read(&mut byte).await.unwrap(), 1);
+        assert_eq!(&byte, b"\n");
+        assert_eq!(roster.rows()[0].activity, "working on a message");
+
+        answered_tx.send(()).unwrap();
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert_eq!(roster.rows()[0].activity, "waiting for a message");
+
+        close.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .expect("delivery stops when the lifeline closes")
+            .unwrap();
+        let mut rest = Vec::new();
+        reader.read_to_end(&mut rest).await.unwrap();
+        assert!(rest.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_mid_wait_closes_the_lifeline() {
+        use tokio::io::AsyncReadExt;
+        let roster =
+            newt_core::agentic::roster::Roster::new(std::sync::Arc::new(|| Duration::ZERO));
+        let member = roster.start("flock:a", None, "working");
+        let log = member.log_handle();
+        let (inbox_tx, inbox) = unbounded_channel();
+        let (_answered_tx, answered) = unbounded_channel::<()>();
+        let (close, closed) = tokio::sync::watch::channel(false);
+        let (lifeline, mut reader) = tokio::io::duplex(64);
+        let (sink, write) = message_sink();
+        let task = tokio::spawn(deliver(inbox, answered, lifeline, closed, write, log));
+
+        inbox_tx.send("m1".into()).unwrap();
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        // No answer is coming, so delivery still reports it is working on
+        // the message and has written it exactly once.
+        assert_eq!(roster.rows()[0].activity, "working on a message");
+        assert_eq!(sink.lock().unwrap().clone(), ["m1".to_string()]);
+
+        close.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .expect("a stop mid-wait ends delivery")
+            .unwrap();
+        // Dropping the lifeline is how the child learns to end: one byte
+        // handed it, then EOF.
+        let mut rest = Vec::new();
+        reader.read_to_end(&mut rest).await.unwrap();
+        assert_eq!(rest, b"\n");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn two_messages_are_delivered_one_at_a_time_and_answered_in_order() {
+        use tokio::io::AsyncReadExt;
+        let roster =
+            newt_core::agentic::roster::Roster::new(std::sync::Arc::new(|| Duration::ZERO));
+        let member = roster.start("flock:a", None, "working");
+        let log = member.log_handle();
+        let (inbox_tx, inbox) = unbounded_channel();
+        let (answered_tx, answered) = unbounded_channel();
+        let (close, closed) = tokio::sync::watch::channel(false);
+        let (lifeline, mut reader) = tokio::io::duplex(64);
+        let (sink, write) = message_sink();
+        let task = tokio::spawn(deliver(
+            inbox,
+            answered,
+            lifeline,
+            closed,
+            write,
+            log.clone(),
+        ));
+
+        inbox_tx.send("m1".into()).unwrap();
+        inbox_tx.send("m2".into()).unwrap();
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert_eq!(sink.lock().unwrap().clone(), ["m1".to_string()]);
+        let mut byte = [0u8; 1];
+        assert_eq!(reader.read(&mut byte).await.unwrap(), 1);
+
+        let mut offset = 0u64;
+        let one = format!("{}\n", record("one"));
+        absorb(one.as_bytes(), &mut offset, &log, &answered_tx);
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert_eq!(sink.lock().unwrap().clone(), ["m1", "m2"]);
+        assert_eq!(reader.read(&mut byte).await.unwrap(), 1);
+
+        let two = format!("{}\n", record("two"));
+        absorb(two.as_bytes(), &mut offset, &log, &answered_tx);
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        let answers: Vec<_> = roster
+            .log(member.id())
+            .into_iter()
+            .filter(|line| line != "── member said ──")
+            .collect();
+        assert_eq!(answers, ["one", "two"]);
+
+        close.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .expect("delivery stops when the lifeline closes")
+            .unwrap();
+    }
+
+    #[test]
+    fn absorb_advances_past_complete_lines_and_holds_at_an_unterminated_tail() {
+        let roster =
+            newt_core::agentic::roster::Roster::new(std::sync::Arc::new(|| Duration::ZERO));
+        let member = roster.start("flock:a", None, "working");
+        let log = member.log_handle();
+        let (answered_tx, mut answered) = unbounded_channel();
+        let mut offset = 0u64;
+        // Each poll re-reads an unterminated tail from `offset` until its
+        // newline arrives, so a tail with no newline is held, not consumed.
+        let one = record("one");
+        let mut tail = "{\"kind\":\"solve_result\"}\n".to_string();
+        tail.push_str(&one);
+        tail.push('\n');
+        absorb(tail.as_bytes(), &mut offset, &log, &answered_tx);
+        assert_eq!(offset as usize, tail.len());
+        assert_eq!(answered.try_recv(), Ok(()));
+
+        // A half-written tail leaves the offset where it was.
+        absorb(record("two").as_bytes(), &mut offset, &log, &answered_tx);
+        assert_eq!(offset as usize, tail.len());
+        assert_eq!(
+            answered.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        );
+
+        // The unterminated tail is read again whole once its newline lands:
+        // exactly one answer, shown once.
+        let mut rest = record("two");
+        rest.push('\n');
+        absorb(rest.as_bytes(), &mut offset, &log, &answered_tx);
+        let answers: Vec<_> = roster
+            .log(member.id())
+            .into_iter()
+            .filter(|line| line != "── member said ──")
+            .collect();
+        assert_eq!(answers, ["one", "two"]);
+        assert_eq!(answered.try_recv(), Ok(()));
+        assert_eq!(
+            answered.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        );
     }
 }
