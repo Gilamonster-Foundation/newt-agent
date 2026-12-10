@@ -154,7 +154,7 @@ type a particular step, ask it explicitly to type in your shared shell.
    starts with a fresh typing approval. The approval shows the
    literal text and whether Enter will be sent. Choose **Allow once** or
    **Allow typing in this pane for this session**. The input runs with your
-   shell's permissions. Use `/devops revoke` to return to prompting.
+   shell's permissions. Use `/devops revoke` to end the grant; `/devops resume` shares again and prompts for typing.
 3. Use `/devops pause` before displaying private output. `/devops resume`
    resumes observation. Changing conversations or leaving the mode ends the grant.
 4. With Pi installed and configured, enter `/devops pi on`. Ask Newt to
@@ -182,3 +182,38 @@ sharing. `/mode default` returns to normal chat from any mode.
 The previous `/mode devops` and `/devops watch on` commands remain available.
 The Pi workflow follows the visible-helper pattern in
 [Shepherd's Pi](https://github.com/hartsock/shepherds-pi).
+
+### Triage tools and runbooks (#3547)
+
+DevOps can also help with an incident without typing anything. `devops_read_pane`
+reads the shared screen and takes no arguments, so it cannot type. The
+`runbook` tool lists, reads and saves Markdown runbooks in the workspace
+`runbooks/` directory. It is rewritten onto `list_dir`, `read_file` and
+`write_file`, so file authority is unchanged.
+
+The operator chooses which MCP tools join the session, in their own config:
+
+```toml
+[runbook.tools]
+"docs__search"  = "read"   # runs without a prompt
+"tickets__note" = "ask"    # prompts on every call
+```
+
+`/devops runbook setup` builds this table for you from the tools your connected
+servers offer. It proposes Read for lookups and metrics queries, Ask first for
+anything whose name sends outward (send, post, notify, reply, publish,
+broadcast), and Off for everything else, and `test N` tries one read tool. The
+proposals are hints from tool names and server annotations; only your answer
+becomes a level. A tool that sends outward is held at Ask first even if the file
+says `read`.
+
+`ask` is one-shot: no session grant, and `--full-access` does not skip it. The
+prompt shows the call's text with secrets, addresses, host names and home paths
+removed, and that cleaned copy is what is sent. A tool
+not listed is hidden and refused by name. A `read` entry is the operator's own
+statement and takes precedence over an earlier session denial of that tool. The level comes only from this table,
+never from a tool's name or a server's own hints, and a project config cannot
+set it. Text read from the screen or from a search is data, not instruction.
+
+`/devops pause`, `/devops revoke` and `/devops off` stop pane reads at once.
+`/devops resume` shares again, with typing approval fresh.

@@ -271,6 +271,16 @@ impl PermissionRequest {
     pub fn confirms_data_loss(&self) -> bool {
         self.kind == DenialKind::GitWrite && git_data_loss_action(&self.target).is_some()
     }
+
+    /// Whether this is a remote tool call the operator set to "Ask first"
+    /// (#3547). Like a data-loss confirmation it is asked every call: a gate
+    /// offers allow once or deny, records no session grant, and lets no
+    /// recorded grant skip it. Only the harness mints it, from the operator's
+    /// own setting, so it is a `harness_bound` request.
+    #[must_use]
+    pub fn asks_every_call(&self) -> bool {
+        self.kind == DenialKind::RemoteTool && self.harness_bound
+    }
 }
 
 /// The git ops that destroy work irrecoverably (#1191), each with what a prompt
@@ -773,6 +783,23 @@ mod tests {
     }
     use super::*;
     use crate::caveats::{CaveatsExt as _, CountBound};
+
+    /// #3547: only a harness-minted remote-tool request is asked every call. A
+    /// model-supplied request (`harness_bound` is never deserialized) and every
+    /// other kind keep the ordinary grant path.
+    #[test]
+    fn only_a_harness_bound_remote_tool_asks_every_call() {
+        let req = |kind, harness_bound| PermissionRequest {
+            tool: "srv__tool".into(),
+            kind,
+            target: "srv__tool".into(),
+            reason: String::new(),
+            harness_bound,
+        };
+        assert!(req(DenialKind::RemoteTool, true).asks_every_call());
+        assert!(!req(DenialKind::RemoteTool, false).asks_every_call());
+        assert!(!req(DenialKind::Exec, true).asks_every_call());
+    }
 
     fn base() -> Caveats {
         Caveats {

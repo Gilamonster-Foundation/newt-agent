@@ -1062,6 +1062,16 @@ pub(super) const EXTENDED_TOOL_REGISTRY: &[ToolSpec] = &[
         gate: Gate::Herdr,
     },
     ToolSpec {
+        name: "devops_read_pane",
+        definition: super::super::operating_mode::devops_read_pane_definition,
+        gate: Gate::DevOps,
+    },
+    ToolSpec {
+        name: "runbook",
+        definition: super::super::runbook::definition,
+        gate: Gate::DevOps,
+    },
+    ToolSpec {
         name: "select_operating_mode",
         definition: super::super::operating_mode::select_operating_mode_tool_definition,
         gate: Gate::OperatingMode,

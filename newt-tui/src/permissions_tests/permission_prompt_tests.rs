@@ -1656,6 +1656,80 @@ fn a_data_loss_confirmation_is_asked_every_time() {
     );
 }
 
+/// #3547: a runbook tool the operator set to "Ask first" is asked every call.
+/// The form offers allow once or deny, no recorded grant skips the prompt, and
+/// full access does not pre-approve it. A plain remote-tool request is not
+/// affected: its session grant still silences the next call.
+#[test]
+fn an_ask_first_runbook_tool_is_asked_every_call() {
+    let danger = danger::DangerTable::builtin();
+    let call = |harness_bound| PermissionRequest {
+        tool: "jira__comment".into(),
+        kind: DenialKind::RemoteTool,
+        target: "jira__comment".into(),
+        reason: String::new(),
+        harness_bound,
+    };
+    let form = permission_definition(&call(true), &danger, Audience::Terminal);
+    assert!(offers(&form, PromptChoice::AllowOnce));
+    assert!(
+        !offers(&form, PromptChoice::AllowSession),
+        "{}",
+        form.markdown
+    );
+    let ordinary = permission_definition(&call(false), &danger, Audience::Terminal);
+    assert!(
+        offers(&ordinary, PromptChoice::AllowSession),
+        "{}",
+        ordinary.markdown
+    );
+
+    // A grant already on record does not skip the prompt.
+    let mut state = PermissionPromptState::default();
+    state
+        .session_grants
+        .insert((DenialKind::RemoteTool, "jira__comment".to_string()));
+    let prompts = Rc::new(Cell::new(0));
+    let mut gate = scripted_gate(
+        &mut state,
+        base_caveats("/ws"),
+        None,
+        None,
+        vec![PromptChoice::Deny],
+        prompts.clone(),
+    );
+    assert!(matches!(
+        gate.ask(&[call(true)]),
+        newt_policy::PermissionDecision::Deny
+    ));
+    drop(gate);
+    assert_eq!(
+        prompts.get(),
+        1,
+        "a recorded grant must not skip the prompt"
+    );
+
+    // Full access skips the prompt for an ordinary request, never for this one.
+    for (harness_bound, want_prompts) in [(false, 0), (true, 1)] {
+        let mut state = PermissionPromptState::default();
+        let prompts = Rc::new(Cell::new(0));
+        let mut gate = scripted_gate(
+            &mut state,
+            base_caveats("/ws"),
+            None,
+            None,
+            vec![PromptChoice::AllowOnce],
+            prompts.clone(),
+        );
+        assert!(matches!(
+            gate.ask_full_access(&[call(harness_bound)]),
+            newt_policy::PermissionDecision::Allow(_)
+        ));
+        drop(gate);
+        assert_eq!(prompts.get(), want_prompts, "harness_bound={harness_bound}");
+    }
+}
+
 #[test]
 fn question_policy_and_markdown_cover_each_axis_and_danger_tier() {
     let danger = danger::DangerTable::builtin();

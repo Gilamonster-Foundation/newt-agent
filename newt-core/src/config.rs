@@ -54,6 +54,7 @@ pub use profile::{
     KNOWN_TECHNIQUES,
 };
 pub use prompt::{ComponentDeltas, PromptConfig, SystemPromptOverride, SYSTEM_PROMPT_FILE_ENV};
+pub use runbook::{name_words, sends_outward, RunbookConfig, ToolLevel};
 pub use semantic::{OnEmbedFailure, SemanticConfig};
 pub use skills::SkillsConfig;
 pub(crate) use smart_harness::validate_stable_anchor;
@@ -85,6 +86,7 @@ pub use shepherd::{
     seat_model, shepherd_setting, AtApproval, SeatModel, ShepherdSeat, ShepherdSetting,
     SHEPHERDING_HINT, SHEPHERD_ENV,
 };
+mod runbook;
 mod skills;
 mod smart_harness;
 mod summarizer;
@@ -260,6 +262,12 @@ pub struct Config {
     /// authorized catalog). See [`ToolExposureConfig`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_exposure: Option<ToolExposureConfig>,
+
+    /// `[runbook]` — the tools the DevOps runbook engine may offer the model
+    /// (#3547). `None` → no tools beyond pane reads. Control-plane: stripped
+    /// from an untrusted project overlay. See [`RunbookConfig`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runbook: Option<RunbookConfig>,
 
     /// `[prompt]` — `file` replaces the assembled system prompt entirely
     /// (#2938). `None` → newt assembles its own.
@@ -1523,6 +1531,7 @@ impl Default for Config {
             tools: None,
             initiative: None,
             tool_exposure: None,
+            runbook: None,
             prompt: None,
             pricing: None,
             memory: None,
@@ -1967,6 +1976,11 @@ impl Config {
             .unwrap_or_else(default_max_output_tokens)
     }
 
+    /// The resolved `[runbook]` policy: no tools when the section is absent.
+    pub fn runbook(&self) -> RunbookConfig {
+        self.runbook.clone().unwrap_or_default()
+    }
+
     /// The resolved `[tool_exposure]` policy, or the identity (`Full`) default
     /// when the section is absent. See [`ToolExposureConfig`].
     pub fn tool_exposure(&self) -> ToolExposureConfig {
@@ -2371,6 +2385,37 @@ impl Config {
         )
     }
 
+    /// Replace `[runbook.tools]` (#3547) with `levels`, preserving the rest of
+    /// the document. PURE: the caller owns the filesystem write.
+    pub fn with_runbook_tools(
+        text: &str,
+        levels: &std::collections::BTreeMap<String, ToolLevel>,
+    ) -> Result<String> {
+        let mut doc = text
+            .parse::<toml_edit::DocumentMut>()
+            .map_err(|e| NewtError::Config(format!("config is not valid TOML: {e}")))?;
+        let runbook = doc
+            .as_table_mut()
+            .entry("runbook")
+            .or_insert_with(|| {
+                let mut table = toml_edit::Table::new();
+                table.set_implicit(true);
+                toml_edit::Item::Table(table)
+            })
+            .as_table_mut()
+            .ok_or_else(|| NewtError::Config("`runbook` is not a table".to_string()))?;
+        let mut tools = toml_edit::Table::new();
+        for (name, level) in levels {
+            let word = match level {
+                ToolLevel::Read => "read",
+                ToolLevel::Ask => "ask",
+            };
+            tools.insert(name, toml_edit::value(word));
+        }
+        runbook.insert("tools", toml_edit::Item::Table(tools));
+        Ok(doc.to_string())
+    }
+
     /// Set `[tool_exposure] read_only` (#2932), preserving the rest of the
     /// document. PURE: the caller owns the filesystem write.
     pub fn with_tool_exposure_read_only(text: &str, read_only: bool) -> Result<String> {
@@ -2502,8 +2547,22 @@ impl Config {
     /// (no I/O) like [`with_net_host`](Self::with_net_host); the caller does
     /// the read/write. Errors when the server name isn't present.
     pub fn with_mcp_enabled(text: &str, name: &str, enabled: bool) -> Result<String> {
+        Self::with_mcp_enabled_if_unchanged(text, name, enabled, None)
+    }
+
+    fn with_mcp_enabled_if_unchanged(
+        text: &str,
+        name: &str,
+        enabled: bool,
+        expected: Option<&crate::mcp::McpServerEntry>,
+    ) -> Result<String> {
         let (index, entry) = mcp_entry(text, name)?
             .ok_or_else(|| NewtError::Config(format!("no [[mcp_servers]] entry named `{name}`")))?;
+        if expected.is_some_and(|selected| *selected != entry) {
+            return Err(NewtError::Config(
+                "MCP entry changed during login; reopen authentication".into(),
+            ));
+        }
         // Decided from the typed entry, so a section the writers cannot edit
         // (an inline array) refuses only a real change.
         if entry.enabled == enabled {
@@ -2905,7 +2964,16 @@ impl Config {
         name: &str,
         enabled: bool,
     ) -> anyhow::Result<()> {
-        Self::set_mcp_server_enabled_in_file_with(path, name, enabled, || {})
+        Self::set_mcp_server_enabled_in_file_with(path, name, enabled, None, || {})
+    }
+
+    /// Enable the entry the operator selected before leaving for browser login.
+    /// The existing owner and content checks run under the config writer's lock.
+    pub fn enable_mcp_server_after_login(
+        path: &Path,
+        expected: &crate::mcp::McpServerEntry,
+    ) -> anyhow::Result<()> {
+        Self::set_mcp_server_enabled_in_file_with(path, &expected.name, true, Some(expected), || {})
     }
 
     /// [`Self::set_mcp_server_enabled_in_file`], running `before_recheck`
@@ -2914,6 +2982,7 @@ impl Config {
         path: &Path,
         name: &str,
         enabled: bool,
+        expected: Option<&crate::mcp::McpServerEntry>,
         before_recheck: impl FnOnce(),
     ) -> anyhow::Result<()> {
         let destination = crate::atomic_fs::ResolvedPath::resolve(path).map_err(|error| {
@@ -2931,7 +3000,7 @@ impl Config {
         }
         let original = std::fs::read_to_string(destination.as_path())
             .map_err(|error| anyhow::anyhow!("reading MCP config {}: {error}", path.display()))?;
-        let updated = Self::with_mcp_enabled(&original, name, enabled)
+        let updated = Self::with_mcp_enabled_if_unchanged(&original, name, enabled, expected)
             .map_err(|error| anyhow::anyhow!("updating MCP config {}: {error}", path.display()))?;
         if updated == original {
             return Ok(());
@@ -3521,3 +3590,5 @@ mod retired_soul_tests {
         );
     }
 }
+
+// Model: GPT-6 | Harness: Codex | Operator: S Hartsock | Time: 18:28 EST | Date: 2026-12-08

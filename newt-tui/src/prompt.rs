@@ -109,12 +109,16 @@ pub(crate) fn footer_rich_enabled(mode: newt_core::FooterMode, is_tty: bool) -> 
 /// palette (and every other rich-surface behavior) actually lives behind.
 /// [`footer_rich_enabled`] ALONE does not protect a piped run:
 /// `FooterMode::On` forces the rich PROMPT STRING even off a TTY (it lands in
-/// logfiles by design). The rich SURFACE additionally requires stdout to be a
-/// real terminal — this conjunction, used by `run_chat`'s surface selection,
+/// logfiles by design). The rich SURFACE additionally requires terminal input
+/// and output — this conjunction, used by `run_chat`'s surface selection,
 /// is what keeps piped / headless runs on the lean surface. Pure for testing.
 #[cfg(feature = "rich-tui")]
-pub(crate) fn rich_surface_selected(mode: newt_core::FooterMode, stdout_is_tty: bool) -> bool {
-    footer_rich_enabled(mode, stdout_is_tty) && stdout_is_tty
+pub(crate) fn rich_surface_selected(
+    mode: newt_core::FooterMode,
+    stdin_is_tty: bool,
+    stdout_is_tty: bool,
+) -> bool {
+    stdin_is_tty && stdout_is_tty && footer_rich_enabled(mode, stdout_is_tty)
 }
 
 /// The built-in rich prompt template (used when `[tui] prompt` is unset and the
@@ -505,3 +509,5 @@ mod reads_do_not_publish {
         assert_eq!(published_patient_rounds(), Some(91), "preview");
     }
 }
+
+// Model: GPT-6 | Harness: Codex | Operator: S Hartsock | Time: 18:28 EST | Date: 2026-12-08

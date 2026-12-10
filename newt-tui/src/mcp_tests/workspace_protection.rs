@@ -51,7 +51,7 @@ async fn reconnect_preserves_the_sessions_operator_resource_protection() {
     );
     assert!(mcp.is_empty());
     assert!(
-        matches!(mcp.statuses.as_slice(), [(name, McpStatus::Skipped(_))] if name == "protected-reconnect")
+        matches!(mcp.statuses.as_slice(), [(name, McpStatus::Skipped { .. })] if name == "protected-reconnect")
     );
     assert_eq!(
         std::fs::read(command).unwrap(),

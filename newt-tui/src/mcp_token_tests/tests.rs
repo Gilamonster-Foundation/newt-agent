@@ -1268,7 +1268,7 @@ async fn token_endpoint_invalid_grant_reaches_the_status_message_3028() {
     .err()
     .expect("a refused refresh cannot reconnect");
     let status = crate::mcp::McpStatus::from_error(&failed);
-    let crate::mcp::McpStatus::Rejected(reason) = status else {
+    let crate::mcp::McpStatus::Rejected { reason, .. } = status else {
         panic!("a refused grant is a rejected credential: {status:?}");
     };
     assert!(reason.contains("invalid_grant"), "{reason}");
@@ -1468,4 +1468,13 @@ async fn token_host_outside_the_grant_asks_for_approval_not_login_2914() {
         "a host denial is not a refused login"
     );
     assert_eq!(state_of(temp.path(), name, &resource), AuthState::Valid);
+}
+
+#[test]
+fn mcp_auth_errors_redact_an_unknown_oauth_code() {
+    assert!(safe_oauth_error_code_of(br#"{"error":"opaqueCredential123"}"#).is_none());
+    assert_eq!(
+        safe_oauth_error_code_of(br#"{"error":"invalid_grant"}"#).as_deref(),
+        Some("invalid_grant")
+    );
 }

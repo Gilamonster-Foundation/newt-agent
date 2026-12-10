@@ -188,12 +188,17 @@ mod transcript_pager;
 mod type_ahead;
 // OSC 8 terminal hyperlinks — clickable URLs in modern terminals (issue #771).
 mod mcp;
-#[cfg(feature = "rich-tui")]
+mod mcp_auth;
+mod mcp_auth_panel;
+mod mcp_auth_state;
 mod mcp_manager;
 #[cfg(feature = "rich-tui")]
 mod mcp_panel;
 mod mcp_token;
 pub mod probe;
+#[cfg(feature = "rich-tui")]
+mod runbook_panel;
+mod runbook_setup;
 pub mod terminal_hyperlink;
 mod window_discovery;
 mod workspace_state;
