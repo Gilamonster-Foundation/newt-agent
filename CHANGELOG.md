@@ -21,7 +21,7 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   `newt_core::approve` decides, and pane text cannot change the grant. The
   watcher lives and dies with the session; `/approve off` prints the ledger.
   The RichTUI shows a dock under the prompt (a summary row and one pulsing row
-  per watched pane), and every decision is appended, redacted, to
+  per watched pane), and every decision is appended, redacted, as a chained journal line to
   `approve-ledger.jsonl` in the newt config directory (mode 0600).
 - Use `/mcp auth` or `/auth` to pick an MCP server for browser sign-in.
   Choose all to work through servers one at a time. Successful connections
