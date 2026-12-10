@@ -529,6 +529,10 @@ Up/Down navigates, Esc returns one level. Login reconnects after successful
 authentication; Reconnect refreshes the child/catalog; Test lists tools only.
 Tool effect hints are metadata, never permission grants.
 
+In the RichTUI a server starts with model access Off. Grant it from /mcp auth
+(Session or Always), with /mcp on <name>, or with model_access = true in the
+file that holds the server.
+
 on/off is session-scoped (like /settings nudge) — use it while testing schema budget.
 enable/disable rewrites ~/.newt/config.toml."
         }

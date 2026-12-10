@@ -24,8 +24,9 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   per watched pane), and every decision is appended, redacted, as a chained journal line to
   `approve-ledger.jsonl` in the newt config directory (mode 0600).
 - Use `/mcp auth` or `/auth` to pick an MCP server for browser sign-in.
-  Choose all to work through servers one at a time. Successful connections
-  make their tools available in the current session under its exposure policy.
+  Choose all to work through servers one at a time. Signing in connects a
+  server; in the RichTUI its tools stay hidden from the model until you grant
+  it model access (see Changed).
 
 - **DevOps runbook engine, part 1** (#3547). In DevOps mode the model gets
   `devops_read_pane` (no arguments, cannot type) and `runbook` (list, read and
@@ -236,6 +237,14 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 
 ### Changed
 
+- **MCP servers start with model access Off in the RichTUI** (#3589). A
+  registration without a saved grant connects, but its tools stay hidden from
+  the model until you grant access: choose Session or Always in `/mcp auth`,
+  run `/mcp on <name>` for this session, or set `model_access = true` in the
+  file that holds the server. Servers configured before this change have no
+  saved grant, so each starts Off until you grant it. Signing in no longer
+  enables a disabled registration. Lean, piped, headless and ACP sessions
+  still expose every enabled server.
 - **The model writes the clarification** (#3534). When a request leaves a
   decision open, the side call that reads it now words the question and
   offers two to four answers; the dialog lists them to pick from (↑↓ and

@@ -1297,11 +1297,20 @@ impl Mcp {
         self.servers.is_empty()
     }
 
-    /// `(server_name, tool_count)` for each connected server — for the ready line.
-    pub(crate) fn summary(&self) -> Vec<(String, usize)> {
+    /// One ready-line entry per connected server: `name (tools)`, and a server
+    /// the model cannot use yet says so, by the same `is_muted` the `/mcp` table
+    /// reads, so the two cannot disagree about which servers are Off.
+    pub(crate) fn summary(&self) -> Vec<String> {
         self.servers
             .iter()
-            .map(|s| (s.live.name.clone(), s.live.tools.len()))
+            .map(|server| {
+                let (name, tools) = (&server.live.name, server.live.tools.len());
+                if self.is_muted(name) {
+                    format!("{name} ({tools}, model access off)")
+                } else {
+                    format!("{name} ({tools})")
+                }
+            })
             .collect()
     }
 
@@ -1582,7 +1591,17 @@ mod tests {
             1,
             "reconnect replaces, never duplicates a server"
         );
+        // The ready line and the `/mcp` table say the same thing about it.
+        assert_eq!(mcp.summary(), ["MaaS (1, model access off)"]);
+        let table = |mcp: &Mcp| mcp.status_lines(|_| None).join("\n");
+        assert!(
+            table(&mcp).contains("muted this session"),
+            "{}",
+            table(&mcp)
+        );
         mcp.unmute(&entry.name);
+        assert_eq!(mcp.summary(), ["MaaS (1)"]);
+        assert!(table(&mcp).contains("✓ connected"), "{}", table(&mcp));
         let catalog = mcp.tool_defs();
         assert_eq!(catalog.len(), 1);
         assert_eq!(

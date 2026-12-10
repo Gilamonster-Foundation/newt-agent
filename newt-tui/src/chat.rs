@@ -3362,13 +3362,11 @@ fn session_body(
         permission_state.web_store = conversation_store.clone();
     }
     if !mcp.is_empty() {
-        let summary = mcp
-            .summary()
-            .into_iter()
-            .map(|(name, n)| format!("{name} ({n})"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        print_newt(&format!("MCP: {summary}"), color, verbose);
+        print_newt(
+            &format!("MCP: {}", mcp.summary().join(", ")),
+            color,
+            verbose,
+        );
     }
     println!();
 

@@ -423,6 +423,7 @@ where
                         rows[i].1.can_login(),
                         mcp.pending_authorization_link(selected).is_some(),
                         model_access(mcp, &selected.entry),
+                        !selected.entry.enabled,
                         selected.entry.suppress_import,
                         |menu| surface.present_interaction(menu),
                     ) {

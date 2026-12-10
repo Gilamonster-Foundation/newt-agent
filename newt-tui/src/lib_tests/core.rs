@@ -1458,6 +1458,12 @@ fn command_help_covers_every_listed_command_and_folds_aliases() {
         cognition_page.contains("/psyche cognition"),
         "{cognition_page}"
     );
+    let mcp_help = command_help_page("mcp").expect("mcp help page");
+    assert!(
+        mcp_help.contains("starts with model access Off")
+            && mcp_help.contains("model_access = true"),
+        "{mcp_help}"
+    );
     let spill_help = command_help_page("spill").expect("spill help page");
     assert!(spill_help.contains("Space or Enter"));
     assert!(spill_help.contains("⧉"));
