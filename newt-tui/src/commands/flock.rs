@@ -42,7 +42,7 @@ pub(crate) fn run(line: &str, flock: Option<&Flock>) -> Reply {
     let mut words = body.split_whitespace().skip(1);
     let sub = words.next();
     if sub == Some("shepherd") {
-        return vec![super::settings::shepherding_command(line)].into();
+        return vec![super::settings::shepherding_command(&format!("/{body}"))].into();
     }
     let Some(flock) = flock else {
         return vec![
@@ -188,6 +188,19 @@ mod tests {
             crate::slash_registry::fallthrough_message("shepherding"),
             "/shepherding is retired — use /flock shepherd"
         );
+    }
+
+    #[test]
+    fn shepherd_accepts_the_body_passed_by_the_chat_loop() {
+        let _guard = newt_core::test_guard::GlobalSettingsGuard::acquire();
+        for state in ["off", "on"] {
+            run(&format!("flock shepherd {state}"), None);
+            let said = run("flock shepherd", None).lines;
+            assert!(
+                said[0].starts_with(&format!("shepherding is {state}")),
+                "{said:?}"
+            );
+        }
     }
 
     #[test]
