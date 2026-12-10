@@ -5198,7 +5198,11 @@ fn session_body(
                                 ("on", "") => {
                                     let unmuted = mcp.unmute_all();
                                     if unmuted.is_empty() {
-                                        print_newt("no muted MCP servers", color, verbose);
+                                        print_newt(
+                                            "no servers were muted by /mcp off — /mcp on <name> gives one model access",
+                                            color,
+                                            verbose,
+                                        );
                                     } else {
                                         print_newt(
                                             &format!(

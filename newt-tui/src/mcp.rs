@@ -248,6 +248,11 @@ pub(crate) struct Mcp {
     /// config `enabled = false` / [`Self::drop_server`] (`/mcp disable`),
     /// which is durable and tears the connection down.
     session_muted: std::collections::BTreeSet<String>,
+    /// The part of `session_muted` that `/mcp off` put there while the server
+    /// was advertising. Bare `/mcp on` restores these and only these: a server
+    /// that started Off for want of a grant is in `session_muted` too, and
+    /// clearing it would grant it (#3589). Never read when deciding exposure.
+    operator_muted: std::collections::BTreeSet<String>,
     /// What the latest login to each server came to (#3449), in the words the
     /// panel uses. Kept beside the connection status, never in place of it: a
     /// failed login leaves the earlier connection error standing, and without
@@ -851,6 +856,7 @@ impl Mcp {
         self.cancel_login(name);
         self.servers.retain(|s| s.live.name != name);
         self.session_muted.remove(name);
+        self.operator_muted.remove(name);
         self.status_entries.remove(name);
     }
 
@@ -1017,6 +1023,7 @@ impl Mcp {
     }
 
     fn set_session_access(&mut self, name: &str, on: bool) {
+        self.operator_muted.remove(name);
         if on {
             self.session_muted.remove(name);
         } else {
@@ -1056,19 +1063,25 @@ impl Mcp {
         !self.session_muted.contains(&server.live.name)
     }
 
+    /// Whether `name` has a live connection or a connected status row.
+    fn is_connected(&self, name: &str) -> bool {
+        self.servers.iter().any(|s| s.live.name == name)
+            || self
+                .statuses
+                .iter()
+                .any(|(n, st)| n == name && matches!(st, McpStatus::Connected { .. }))
+    }
+
     /// Session-mute a connected server (`/mcp off <name>`). Keeps the
     /// connection alive so `/mcp on` is instant. Returns `false` when no
     /// connected server matches `name`.
     pub(crate) fn mute(&mut self, name: &str) -> bool {
-        let connected = self.servers.iter().any(|s| s.live.name == name)
-            || self
-                .statuses
-                .iter()
-                .any(|(n, st)| n == name && matches!(st, McpStatus::Connected { .. }));
-        if !connected {
+        if !self.is_connected(name) {
             return false;
         }
-        self.set_session_access(name, false);
+        if self.session_muted.insert(name.to_owned()) {
+            self.operator_muted.insert(name.to_owned());
+        }
         true
     }
 
@@ -1076,12 +1089,7 @@ impl Mcp {
     /// connected server matches `name` (config-disabled / skipped servers
     /// cannot be unmuted — use `/mcp enable` + relaunch, or #1148).
     pub(crate) fn unmute(&mut self, name: &str) -> bool {
-        let connected = self.servers.iter().any(|s| s.live.name == name)
-            || self
-                .statuses
-                .iter()
-                .any(|(n, st)| n == name && matches!(st, McpStatus::Connected { .. }));
-        if !connected {
+        if !self.is_connected(name) {
             return false;
         }
         self.set_session_access(name, true);
@@ -1100,16 +1108,26 @@ impl Mcp {
         }
         let names: Vec<String> = names.into_iter().collect();
         for n in &names {
-            self.session_muted.insert(n.clone());
+            if self.session_muted.insert(n.clone()) {
+                self.operator_muted.insert(n.clone());
+            }
         }
         names
     }
 
-    /// Unmute every session-muted server (`/mcp on`). Returns the names that
-    /// were unmuted.
+    /// Restore the connected servers `/mcp off` muted (bare `/mcp on`). Returns
+    /// the names that came back. A server that started Off for want of a grant
+    /// stays Off, connected or not: only `/mcp on <name>` or the picker grants it.
     pub(crate) fn unmute_all(&mut self) -> Vec<String> {
-        let names: Vec<String> = self.session_muted.iter().cloned().collect();
-        self.session_muted.clear();
+        let names: Vec<String> = self
+            .operator_muted
+            .iter()
+            .filter(|name| self.is_connected(name))
+            .cloned()
+            .collect();
+        for name in &names {
+            self.set_session_access(name, true);
+        }
         names
     }
 
@@ -1123,6 +1141,7 @@ impl Mcp {
             servers: Vec::new(),
             protection: None,
             session_muted: std::collections::BTreeSet::new(),
+            operator_muted: std::collections::BTreeSet::new(),
             last_login: std::collections::BTreeMap::new(),
             pending_logins: Default::default(),
             login_wake: Default::default(),
@@ -1215,6 +1234,7 @@ impl Mcp {
             servers,
             protection,
             session_muted: std::collections::BTreeSet::new(),
+            operator_muted: std::collections::BTreeSet::new(),
             last_login: std::collections::BTreeMap::new(),
             pending_logins: Default::default(),
             login_wake: Default::default(),
@@ -1904,6 +1924,60 @@ mod tests {
         assert_eq!(unmuted, vec!["a".to_string(), "b".to_string()]);
         assert!(!mcp.is_muted("a"));
         assert!(!mcp.is_muted("b"));
+    }
+
+    /// Servers that start Off for want of a grant share `session_muted` with
+    /// `/mcp off`, and bare `/mcp on` cleared the whole set. That granted every
+    /// one of them, and a registration that was not connected yet (disabled, or
+    /// waiting for sign-in) connected later with its tools exposed. Bare
+    /// `/mcp on` restores only what `/mcp off` muted (#3589 review).
+    #[test]
+    fn bare_unmute_restores_only_what_the_operator_muted() {
+        let server = |name: &str, granted: bool| McpServerEntry {
+            name: name.into(),
+            model_access: granted,
+            ..http_entry("https://docs.example.test/mcp")
+        };
+        let connected = || McpStatus::Connected {
+            tools: 1,
+            confinement: Confinement::Remote,
+            net: NetGate::Advisory,
+        };
+        // a: granted, connected. b: never granted, connected. c: never granted,
+        // not connected (disabled, or waiting for sign-in).
+        let mut mcp = Mcp::empty();
+        for (name, granted) in [("a", true), ("b", false), ("c", false)] {
+            mcp.track_entry(server(name, granted));
+        }
+        mcp.statuses = vec![
+            ("a".into(), connected()),
+            ("b".into(), connected()),
+            ("c".into(), McpStatus::Disabled),
+        ];
+        assert_eq!(
+            [mcp.is_muted("a"), mcp.is_muted("b"), mcp.is_muted("c")],
+            [false, true, true]
+        );
+
+        // Nothing was muted by `/mcp off`, so bare `/mcp on` restores nothing.
+        assert!(mcp.unmute_all().is_empty());
+        assert!(mcp.is_muted("b") && mcp.is_muted("c"));
+
+        // `/mcp off` then `/mcp on` is a round trip: only `a` comes back, and
+        // the message can name only `a`.
+        mcp.mute_all();
+        assert_eq!(mcp.unmute_all(), vec!["a".to_string()]);
+        assert!(!mcp.is_muted("a") && mcp.is_muted("b") && mcp.is_muted("c"));
+        // So is `/mcp off a`.
+        assert!(mcp.mute("a"));
+        assert_eq!(mcp.unmute_all(), vec!["a".to_string()]);
+
+        // `c` connects later (enabled, or signed in): the same registration is
+        // tracked again and stays Off until it is granted by name.
+        mcp.track_entry(server("c", false));
+        mcp.statuses[2].1 = connected();
+        assert!(mcp.is_muted("c"));
+        assert!(mcp.unmute("c") && !mcp.is_muted("c"));
     }
 
     #[test]

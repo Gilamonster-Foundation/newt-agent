@@ -516,7 +516,7 @@ Use /help for the in-session command list."
   /mcp                         server manager (text status without a rich TTY)
   /mcp off [name]              mute this session (tools leave the catalog now;
                                connection stays — /mcp on restores instantly)
-  /mcp on [name]               unmute this session (bare = unmute all)
+  /mcp on [name]               unmute this session (bare = restore what /mcp off muted)
   /mcp disable <name>          durable: write enabled=false to config + drop now
   /mcp enable <name>           durable: write enabled=true; choose Reconnect in MCP
   /mcp auth  (or /auth)        choose a server to sign in, or press a for all
