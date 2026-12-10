@@ -65,8 +65,9 @@ pub(crate) fn run(
                         "confined to the lane’s write roots and these session limits:\n{}",
                         crate::workspace_settings::access_summary(&authority.caveats)
                     );
+                    let route = authority.route_label();
                     Reply {
-                        lines: vec![format!("{name} started, {access}\nNarrowing this session later does not narrow a running member. {SWITCH_HINT}")],
+                        lines: vec![format!("{name} started on {route}, {access}\nNarrowing this session later does not narrow a running member. {SWITCH_HINT}")],
                         started: Some((name, access)),
                         ..Reply::default()
                     }
@@ -109,6 +110,12 @@ pub(crate) fn test_authority() -> MemberAuthority {
         }
         .to_caveats("/w"),
         tools: vec!["read_file".to_owned()],
+        route: newt_core::config::BackendOverride {
+            name: Some("session".into()),
+            model: Some("served".into()),
+            ..Default::default()
+        },
+        destination: "fixture".into(),
     }
 }
 
@@ -152,9 +159,8 @@ mod tests {
     fn new_list_and_stop_walk_through_one_members_life() {
         let flock = flock();
         assert!(run("/flock", Some(&flock)).lines[0].starts_with("no durable"));
-        assert!(
-            run("/flock new scout", Some(&flock)).lines[0].starts_with("scout started, confined")
-        );
+        assert!(run("/flock new scout", Some(&flock)).lines[0]
+            .starts_with("scout started on session/served, confined"));
         assert!(run("/flock new", Some(&flock)).lines[0].starts_with("flock-1 started"));
         let listed = run("/flock", Some(&flock)).lines;
         assert!(

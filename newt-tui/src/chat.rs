@@ -6904,6 +6904,8 @@ fn session_body(
                     // `/shepherding` was).
                     if slash_body == "flock" || slash_body.starts_with("flock ") {
                         let capture = || {
+                            let route = crate::shepherd_run::follow_route(&cfg, &choice)?;
+                            let destination = crate::shepherd_run::destination_id(&cfg, &route)?;
                             let recalled = permission_state
                                 .recalled_caveats(
                                     cap.caveats(),
@@ -6939,7 +6941,12 @@ fn session_body(
                                 .filter_map(|tool| tool["function"]["name"].as_str())
                                 .map(str::to_owned)
                                 .collect();
-                            Ok(newt_core::agentic::flock::MemberAuthority { caveats, tools })
+                            Ok(newt_core::agentic::flock::MemberAuthority {
+                                caveats,
+                                tools,
+                                route,
+                                destination,
+                            })
                         };
                         let reply =
                             crate::commands::flock::run(slash_body, flock.as_deref(), capture);

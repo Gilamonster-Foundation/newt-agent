@@ -149,41 +149,15 @@ impl WorktreeHost {
             member.set_model(model);
         }
         let mut command = tokio::process::Command::new(&self.newt);
-        command
-            .args(member_argv(
-                Path::new(seat.workspace),
-                &files,
-                route,
-                seat.profile.tools.as_deref(),
-                seat.build_grant.is_some(),
-                offers_verdict(seat.role),
-            ))
-            // The lifeline: held open and never written (`MemberProcess::release`).
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        // Its own process group, so a kill reaches what it started in that
-        // group, and a terminal's interrupt goes to the host, which stops its
-        // members in order, and not to both at once.
-        #[cfg(unix)]
-        command.process_group(0);
-        // The flags decide. The variables are kept in step with them so no
-        // reader inside the member sees the session's model beside another
-        // seat's backend.
-        if let Some(backend) = &route.name {
-            command.env("NEWT_PROVIDER", backend);
-        }
-        let destination_env = newt_core::agentic::shepherd::MEMBER_DESTINATION_ENV;
-        if let Some(destination) = seat.destination {
-            command.env(destination_env, destination);
-        } else {
-            command.env_remove(destination_env);
-        }
-        match &route.model {
-            Some(model) => command.env("NEWT_DGX_MODEL", model),
-            None => command.env_remove("NEWT_DGX_MODEL"),
-        };
+        configure_member(&mut command, route, seat.destination);
+        command.args(member_argv(
+            Path::new(seat.workspace),
+            &files,
+            route,
+            seat.profile.tools.as_deref(),
+            seat.build_grant.is_some(),
+            offers_verdict(seat.role),
+        ));
         // #3409 2a: the member's loop repairs a failing check itself, before
         // the harness's next attempt. Set either way, so an operator's own
         // setting never reaches a red step, whose check is meant to fail.
@@ -548,13 +522,45 @@ fn member_authority_args(argv: &mut Vec<OsString>, caveats: &Path, tools: Option
     }
 }
 
-fn member_argv(
-    workspace: &Path,
-    files: &MemberFiles,
+/// Keep the lifeline, process group and resolved route identical for both member lifetimes.
+fn configure_member(
+    command: &mut tokio::process::Command,
     route: &BackendOverride,
-    tools: Option<&[String]>,
-    build_grant: bool,
-    reviewer: bool,
+    destination: Option<&str>,
+) {
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    // Its own process group, so a kill reaches what it started in that
+    // group, and a terminal's interrupt goes to the host, which stops its
+    // members in order, and not to both at once.
+    #[cfg(unix)]
+    command.process_group(0);
+    // The flags decide. The variables are kept in step with them so no
+    // reader inside the member sees the session's model beside another
+    // seat's backend.
+    for (key, value) in [
+        ("NEWT_PROVIDER", route.name.as_deref()),
+        ("NEWT_DGX_MODEL", route.model.as_deref()),
+        (
+            newt_core::agentic::shepherd::MEMBER_DESTINATION_ENV,
+            destination,
+        ),
+    ] {
+        match value {
+            Some(value) => command.env(key, value),
+            None => command.env_remove(key),
+        };
+    }
+}
+
+fn confined_member_argv(
+    workspace: &Path,
+    brief: &Path,
+    trace: &Path,
+    route: &BackendOverride,
 ) -> Vec<OsString> {
     // An unknown name is a hard error in the member: it never falls back.
     let mut argv: Vec<OsString> = crate::BackendArgs::route_argv(route)
@@ -568,10 +574,22 @@ fn member_argv(
         "--cwd".into(),
         workspace.into(),
         "--instruction-file".into(),
-        (&files.brief).into(),
+        brief.into(),
         "--events".into(),
-        (&files.trace).into(),
+        trace.into(),
     ]);
+    argv
+}
+
+fn member_argv(
+    workspace: &Path,
+    files: &MemberFiles,
+    route: &BackendOverride,
+    tools: Option<&[String]>,
+    build_grant: bool,
+    reviewer: bool,
+) -> Vec<OsString> {
+    let mut argv = confined_member_argv(workspace, &files.brief, &files.trace, route);
     // The role's tool list (#3384), when its file has one.
     if build_grant {
         argv.extend(["--member-build-grant".into(), (&files.build_grant).into()]);

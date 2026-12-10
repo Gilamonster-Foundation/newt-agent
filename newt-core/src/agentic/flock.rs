@@ -32,6 +32,26 @@ const NAME_MAX: usize = 32;
 pub struct MemberAuthority {
     pub caveats: crate::Caveats,
     pub tools: Vec<String>,
+    /// The session backend and model as the child can resolve them.
+    pub route: crate::config::BackendOverride,
+    /// The expected destination of that route after child-side resolution.
+    pub destination: String,
+}
+
+impl MemberAuthority {
+    /// The backend and model to show beside the member.
+    #[must_use]
+    pub fn route_label(&self) -> String {
+        let name = self
+            .route
+            .name
+            .as_deref()
+            .unwrap_or(crate::config::BackendOverride::DEFAULT_NAME);
+        match &self.route.model {
+            Some(model) => format!("{name}/{model}"),
+            None => name.to_owned(),
+        }
+    }
 }
 
 /// Starts the process behind a durable member. Implemented where processes

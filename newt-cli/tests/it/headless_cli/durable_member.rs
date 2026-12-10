@@ -44,13 +44,30 @@ fn answers(events: &std::path::Path) -> Vec<String> {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_durable_member_answers_each_message_in_one_context_until_stdin_ends() {
-    use std::io::Write as _;
+    durable_conversation(false).await;
+}
+
+/// Grounds the durable argv checks against the real child and records which
+/// server and model answered when the session overrides the configured default.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_durable_member_answers_from_the_session_route_over_the_config_default() {
+    durable_conversation(true).await;
+}
+
+#[cfg(unix)]
+async fn durable_conversation(override_default: bool) {
+    use newt_core::agentic::flock::MemberAuthority;
+    use tokio::io::AsyncWriteExt as _;
     let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/v1/chat/completions"))
-        .respond_with(CountUserTurns)
-        .mount(&server)
-        .await;
+    let session = MockServer::start().await;
+    for peer in [&server, &session] {
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(CountUserTurns)
+            .mount(peer)
+            .await;
+    }
     let root = common::isolated_root();
     let workspace = root.path().join("workspace");
     std::fs::create_dir(&workspace).unwrap();
@@ -63,41 +80,62 @@ async fn a_durable_member_answers_each_message_in_one_context_until_stdin_ends()
         ),
     )
     .unwrap();
-    let message = workspace.join("message.md");
-    let events = root.path().join("events.jsonl");
+    let (name, endpoint, model) = if override_default {
+        ("cli", session.uri(), "live-model")
+    } else {
+        ("fixture", server.uri(), "fixture")
+    };
+    let authority = MemberAuthority {
+        caveats: newt_core::Caveats::top(),
+        tools: vec![],
+        destination: newt_core::agentic::shepherd::member_destination_id(
+            name,
+            &endpoint,
+            Some(model),
+        ),
+        route: newt_core::config::BackendOverride {
+            name: Some(name.into()),
+            endpoint: override_default.then_some(endpoint),
+            model: Some(model.into()),
+            kind: Some(newt_core::BackendKind::Openai),
+            ..Default::default()
+        },
+    };
+    let message = root.path().join("message");
+    let events = root.path().join("trace");
+    std::fs::write(
+        root.path().join("caveats.json"),
+        serde_json::to_vec(&authority.caveats).unwrap(),
+    )
+    .unwrap();
     std::fs::write(&message, "").unwrap();
     let program = assert_cmd::cargo::cargo_bin("newt");
-    let mut command = std::process::Command::new(program);
-    common::isolate(&mut command, root.path());
-    command
-        .arg("--config")
-        .arg(&config)
-        .args([
-            "headless",
-            "--confined",
-            "--member",
-            "--member-durable",
-            "--cwd",
-        ])
-        .arg(&workspace)
-        .arg("--instruction-file")
-        .arg(&message)
-        .arg("--events")
-        .arg(&events);
+    let mut command = tokio::process::Command::new(program);
+    common::isolate(command.as_std_mut(), root.path());
+    command.arg("--config").arg(&config);
+    newt_cli::shepherd_host::FlockHost::configure_child(
+        &mut command,
+        &workspace,
+        root.path(),
+        &authority,
+    );
     let mut child = command
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::inherit())
         .spawn()
         .unwrap();
     let mut stdin = child.stdin.take().unwrap();
     for (n, text) in ["first", "second"].into_iter().enumerate() {
         std::fs::write(&message, text).unwrap();
-        stdin.write_all(b"\n").unwrap();
-        stdin.flush().unwrap();
+        stdin.write_all(b"\n").await.unwrap();
+        stdin.flush().await.unwrap();
         // A hang guard, not a measurement: the answer is what is waited for.
         let mut waited = 0;
         while answers(&events).len() <= n {
+            assert_eq!(
+                child.try_wait().unwrap(),
+                None,
+                "member exited before answering"
+            );
             assert!(waited < 1200, "no answer to message {n}");
             waited += 1;
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -111,7 +149,23 @@ async fn a_durable_member_answers_each_message_in_one_context_until_stdin_ends()
         .collect();
     assert_eq!(seen[1], seen[0] + 1);
     drop(stdin);
-    assert!(child.wait().is_ok());
+    // EOF asks the shepherded child to stop after its last answer.
+    assert!(child.wait().await.unwrap().code().is_some());
+    if override_default {
+        let requests = session.received_requests().await.unwrap();
+        assert_eq!(
+            requests.len(),
+            2,
+            "both turns must reach the session endpoint"
+        );
+        for request in requests {
+            assert_eq!(
+                request.body_json::<serde_json::Value>().unwrap()["model"],
+                "live-model"
+            );
+        }
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
 }
 
 /// First asks to write `target`, then, once it has the tool's result, says so.

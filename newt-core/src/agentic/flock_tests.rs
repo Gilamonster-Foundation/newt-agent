@@ -32,6 +32,8 @@ fn authority() -> MemberAuthority {
     MemberAuthority {
         caveats: crate::Caveats::top(),
         tools: vec![],
+        route: Default::default(),
+        destination: "fixture".into(),
     }
 }
 

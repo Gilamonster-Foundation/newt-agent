@@ -8,7 +8,6 @@
 //! still there a grace later is killed with its process group.
 
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::time::Duration;
 
 use newt_core::agentic::flock::{FlockLauncher, MemberAuthority};
@@ -120,18 +119,13 @@ fn storage_trust_message(hints: &[TrustHint]) -> String {
 
 /// The argv of a durable member. `--confined` is not optional.
 fn argv(workspace: &Path, dir: &Path, authority: &MemberAuthority) -> Vec<std::ffi::OsString> {
-    let mut args = vec![
-        "headless".into(),
-        "--confined".into(),
-        "--member".into(),
-        "--member-durable".into(),
-        "--cwd".into(),
-        workspace.into(),
-        "--instruction-file".into(),
-        dir.join("message").into(),
-        "--events".into(),
-        dir.join("trace").into(),
-    ];
+    let mut args = super::confined_member_argv(
+        workspace,
+        &dir.join("message"),
+        &dir.join("trace"),
+        &authority.route,
+    );
+    args.push("--member-durable".into());
     super::member_authority_args(&mut args, &dir.join("caveats.json"), Some(&authority.tools));
     args
 }
@@ -254,6 +248,17 @@ pub struct FlockHost {
 }
 
 impl FlockHost {
+    /// Configure a durable child with the captured session authority and its private files.
+    pub fn configure_child(
+        command: &mut tokio::process::Command,
+        workspace: &Path,
+        dir: &Path,
+        authority: &MemberAuthority,
+    ) {
+        super::configure_member(command, &authority.route, Some(&authority.destination));
+        command.args(argv(workspace, dir, authority));
+    }
+
     /// # Errors
     /// No kernel fence to confine a member with, or the running binary's
     /// path cannot be resolved.
@@ -280,14 +285,8 @@ impl FlockLauncher for FlockHost {
     ) -> Result<UnboundedSender<String>, String> {
         let files = Files::create(&self.dir, &authority.caveats).map_err(|e| e.to_string())?;
         let mut command = tokio::process::Command::new(&self.newt);
-        command
-            .args(argv(&self.dir, files.dir.path(), authority))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        #[cfg(unix)]
-        command.process_group(0);
+        Self::configure_child(&mut command, &self.dir, files.dir.path(), authority);
+        member.set_model(&authority.route_label());
         let _enter = self.runtime.enter();
         let mut child = command.spawn().map_err(|e| e.to_string())?;
         let stderr = BufReader::new(child.stderr.take().expect("stderr is piped"));
@@ -468,11 +467,74 @@ mod tests {
         assert!(Files::create_file(&slot).is_err());
     }
 
+    fn route_flags(route: newt_core::config::BackendOverride) -> Vec<std::ffi::OsString> {
+        let authority = MemberAuthority {
+            caveats: newt_core::Caveats::top(),
+            tools: vec![],
+            route,
+            destination: "fixture".into(),
+        };
+        argv(Path::new("/w"), Path::new("operator"), &authority)
+            .into_iter()
+            .take_while(|arg| arg != "headless")
+            .collect()
+    }
+
+    #[test]
+    fn durable_argv_carries_the_cli_override() {
+        let route = newt_core::config::BackendOverride {
+            endpoint: Some("http://session.test".into()),
+            model: Some("chosen".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            route_flags(route),
+            [
+                "--backend-endpoint",
+                "http://session.test",
+                "--backend-model",
+                "chosen"
+            ]
+        );
+    }
+
+    #[test]
+    fn durable_argv_carries_the_model_adopted_from_the_server() {
+        let cfg = newt_core::ResolvedConfig::unrequested(newt_core::Config {
+            backends: vec![newt_core::config::BackendConfig {
+                name: "session".into(),
+                endpoint: "http://session.test".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let backend = cfg.backends().next().unwrap();
+        assert!(backend.backend.model.is_none());
+        let mut route = cfg.member_route(&backend, Some("served".into())).unwrap();
+        route.kind = Some(newt_core::BackendKind::Openai);
+        route.api = Some(newt_core::OpenAiApi::ChatCompletions);
+        assert_eq!(
+            route_flags(route),
+            [
+                "--backend-name",
+                "session",
+                "--backend-model",
+                "served",
+                "--backend-kind",
+                "openai",
+                "--backend-api",
+                "chat_completions"
+            ]
+        );
+    }
+
     #[test]
     fn empty_tool_snapshot_is_an_explicit_empty_member_tools_argument() {
         let authority = MemberAuthority {
             caveats: newt_core::Caveats::top(),
             tools: vec![],
+            route: Default::default(),
+            destination: "fixture".into(),
         };
         let args = argv(Path::new("/w"), Path::new("operator"), &authority);
         assert!(args
@@ -489,6 +551,8 @@ mod tests {
             }
             .to_caveats("/w"),
             tools: vec!["read_file".into(), "list_files".into()],
+            route: Default::default(),
+            destination: "fixture".into(),
         };
         let dir = Path::new("operator");
         let argv = argv(Path::new("/w"), dir, &authority);
