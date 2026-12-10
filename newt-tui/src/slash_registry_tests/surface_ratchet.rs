@@ -180,7 +180,7 @@ fn the_registered_surface_only_shrinks() {
         slash_commands().count()
     );
     assert!(
-        slash_tokens().len() <= 61, // /auth opens the existing MCP command at its sign-in picker; /approve is #3548.
+        slash_tokens().len() <= 61, // /auth took the surface to 60; /approve is the 61st.
         "the slash surface GREW to {} tokens",
         slash_tokens().len()
     );
