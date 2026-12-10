@@ -110,6 +110,7 @@ pub(crate) enum SurfaceRequest {
         gauge: Option<(u32, Option<u32>)>,
         session: String,
     },
+    SetWaker(crate::flock_intake::Wake),
     SetBackgroundJobs(Vec<BackgroundJob>),
     /// #3334: the roster the sub-agent list under the prompt reads. Sent
     /// once; the surface snapshots it each frame and never writes to it,
@@ -476,6 +477,10 @@ impl crate::chat::InputSurface for RemoteSurface {
         });
     }
 
+    fn set_waker(&mut self, wake: crate::flock_intake::Wake) {
+        self.notify(SurfaceRequest::SetWaker(wake));
+    }
+
     fn set_background_jobs(&mut self, jobs: Vec<BackgroundJob>) {
         self.notify(SurfaceRequest::SetBackgroundJobs(jobs));
     }
@@ -618,6 +623,7 @@ pub(crate) fn pump_surface(
                 gauge,
                 session,
             } => surface.set_runtime_context(&model, &endpoint, gauge, &session),
+            SurfaceRequest::SetWaker(wake) => surface.set_waker(wake),
             SurfaceRequest::SetBackgroundJobs(jobs) => surface.set_background_jobs(jobs),
             SurfaceRequest::SetAgents(roster) => surface.set_agents(roster),
             SurfaceRequest::SetToolPolicy(label) => surface.set_tool_policy(label),
@@ -717,6 +723,19 @@ mod tests {
             }
             other => Some(other),
         }
+    }
+
+    #[test]
+    fn remote_surface_delivers_the_session_waker_to_the_terminal() {
+        let (to_ui, requests) = std::sync::mpsc::sync_channel(1);
+        let mut remote = RemoteSurface::new(to_ui);
+        let wake = crate::flock_intake::Wake::default();
+        remote.set_waker(wake.clone());
+        let SurfaceRequest::SetWaker(received) = requests.try_recv().unwrap() else {
+            panic!("expected the session wake handle");
+        };
+        wake.fire();
+        assert!(received.take());
     }
 
     #[test]
@@ -1711,3 +1730,5 @@ mod panel_window_remeasure_tests {
         presenter.join().unwrap();
     }
 }
+
+// Model: gpt-6.2-astra | Harness: Codex | Operator: S Hartsock | Time: 20:15 EST | Date: 2026-12-09

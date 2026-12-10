@@ -1,0 +1,306 @@
+use super::Mcp;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use tokio::sync::oneshot;
+
+use newt_core::mcp::DiscoveredMcpServer;
+use std::collections::VecDeque;
+
+#[derive(Default)]
+pub(super) struct LoginBatch {
+    report: Option<crate::auth_command::BatchReport>,
+    targets: VecDeque<DiscoveredMcpServer>,
+    ask_each: bool,
+    waiting_on: Option<String>,
+}
+
+pub(super) struct PendingLogin {
+    server: DiscoveredMcpServer,
+    result: oneshot::Receiver<anyhow::Result<()>>,
+    progress: crate::mcp_token::LoginProgress,
+    cancel: Arc<AtomicBool>,
+    after_login: Option<Box<dyn FnOnce() -> anyhow::Result<()> + Send>>,
+}
+
+impl Drop for PendingLogin {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Release);
+    }
+}
+
+impl Mcp {
+    pub(crate) fn queue_auth_batch(
+        &mut self,
+        targets: Vec<DiscoveredMcpServer>,
+        ask_each: bool,
+    ) -> bool {
+        if self.login_batch.report.is_some() {
+            return false;
+        }
+        self.login_batch = LoginBatch {
+            report: Some(crate::auth_command::BatchReport::new(targets.len())),
+            targets: targets.into(),
+            ask_each,
+            waiting_on: None,
+        };
+        true
+    }
+
+    pub(crate) fn next_auth_target(&mut self) -> Option<(DiscoveredMcpServer, bool)> {
+        if self.login_batch.waiting_on.is_some() {
+            return None;
+        }
+        self.login_batch
+            .targets
+            .pop_front()
+            .map(|server| (server, self.login_batch.ask_each))
+    }
+
+    pub(crate) fn stop_auth_batch(&mut self) -> Option<String> {
+        if let Some(name) = self.login_batch.waiting_on.as_deref() {
+            self.cancel_login(name);
+        }
+        let batch = std::mem::take(&mut self.login_batch);
+        batch.report.map(|report| report.summary())
+    }
+
+    pub(crate) fn completed_batch_summary(&mut self) -> Option<String> {
+        if self.login_batch.waiting_on.is_some() || !self.login_batch.targets.is_empty() {
+            return None;
+        }
+        self.login_batch
+            .report
+            .take()
+            .map(|report| report.summary())
+    }
+
+    pub(crate) fn record_batch_step(&mut self, outcome: &crate::auth_command::BatchOutcome) {
+        if let Some(report) = &mut self.login_batch.report {
+            report.record(outcome);
+        }
+    }
+
+    pub(crate) fn record_batch_login_result(&mut self, name: &str, result: Result<(), String>) {
+        if self.login_batch.waiting_on.as_deref() == Some(name) {
+            self.login_batch.waiting_on = None;
+            self.record_batch_step(&crate::auth_command::BatchOutcome::Attempted(result));
+        }
+    }
+
+    pub(crate) fn wait_for_batch_login(&mut self, name: &str) {
+        self.login_batch.waiting_on = Some(name.to_owned());
+    }
+
+    pub(crate) fn login_work_ready(&self) -> bool {
+        self.has_finished_logins()
+            || (self.login_batch.waiting_on.is_none() && self.login_batch.report.is_some())
+    }
+
+    pub(crate) fn login_waker(&self) -> crate::flock_intake::Wake {
+        self.login_wake.clone()
+    }
+
+    pub(crate) fn pending_login_label(&self, name: &str) -> Option<String> {
+        self.pending_logins
+            .get(name)
+            .map(|job| job.progress.pending_label(std::time::Instant::now()))
+    }
+
+    pub(crate) fn has_pending_login(&self, name: &str) -> bool {
+        self.pending_logins.contains_key(name)
+    }
+
+    pub(crate) fn has_finished_logins(&self) -> bool {
+        self.pending_logins
+            .values()
+            .any(|job| !job.result.is_empty())
+    }
+
+    pub(crate) fn cancel_login(&self, name: &str) -> bool {
+        if let Some(job) = self.pending_logins.get(name) {
+            job.cancel.store(true, Ordering::Release);
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn track_login(
+        &mut self,
+        server: DiscoveredMcpServer,
+        progress: crate::mcp_token::LoginProgress,
+        cancel: Arc<AtomicBool>,
+        after_login: impl FnOnce() -> anyhow::Result<()> + Send + 'static,
+        completion: impl std::future::Future<Output = anyhow::Result<()>> + Send + 'static,
+    ) {
+        let (send, result) = oneshot::channel();
+        let wake = self.login_waker();
+        let task = tokio::spawn(completion);
+        tokio::spawn(async move {
+            let result = task
+                .await
+                .map_err(anyhow::Error::from)
+                .and_then(|result| result);
+            let _ = send.send(result);
+            wake.fire();
+        });
+        self.pending_logins.insert(
+            server.entry.name.clone(),
+            PendingLogin {
+                server,
+                progress,
+                result,
+                cancel,
+                after_login: Some(Box::new(after_login)),
+            },
+        );
+    }
+
+    pub(crate) fn take_finished_logins(
+        &mut self,
+    ) -> Vec<(DiscoveredMcpServer, anyhow::Result<()>)> {
+        let mut completed = Vec::new();
+        self.pending_logins.retain(|_, job| {
+            let outcome = match job.result.try_recv() {
+                Ok(result) => result,
+                Err(oneshot::error::TryRecvError::Empty) => return true,
+                Err(oneshot::error::TryRecvError::Closed) => {
+                    Err(anyhow::anyhow!("MCP login stopped"))
+                }
+            };
+            let outcome = outcome.and_then(|()| {
+                anyhow::ensure!(!job.cancel.load(Ordering::Acquire), "MCP login cancelled");
+                job.after_login
+                    .take()
+                    .expect("a pending login completes once")()
+            });
+            completed.push((job.server.clone(), outcome));
+            false
+        });
+        completed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mcp::McpStatus;
+
+    fn server(name: &str) -> DiscoveredMcpServer {
+        DiscoveredMcpServer {
+            entry: crate::auth_command::test_http_entry(name),
+            source: newt_core::mcp::McpSource::UserMcpFile,
+        }
+    }
+
+    #[tokio::test]
+    async fn pending_browser_login_leaves_other_status_available_and_cancels_only_its_server() {
+        let mut mcp = Mcp::empty();
+        let selected = server("waiting");
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (finish, callback) = tokio::sync::oneshot::channel::<()>();
+        mcp.track_login(
+            selected.clone(),
+            Default::default(),
+            cancel.clone(),
+            || panic!("a cancelled login cannot enable a server"),
+            async move {
+                callback.await?;
+                Ok(())
+            },
+        );
+
+        let duplicate = mcp
+            .login_http(
+                &selected,
+                (newt_core::Caveats::top(), Vec::new()),
+                None,
+                Arc::new(AtomicBool::new(false)),
+                || Ok(()),
+            )
+            .await
+            .unwrap_err();
+        assert!(duplicate.to_string().contains("already pending"));
+        mcp.statuses.push(("other".into(), McpStatus::Disabled));
+        assert!(mcp.has_pending_login("waiting"));
+        assert!(!mcp.has_finished_logins());
+        assert!(!mcp.cancel_login("other"));
+        assert_eq!(mcp.status_json()[0]["name"], "other");
+        assert!(mcp.cancel_login("waiting"));
+        assert!(cancel.load(std::sync::atomic::Ordering::Acquire));
+        finish.send(()).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while !mcp.has_finished_logins() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let [(entry, result)] = mcp.take_finished_logins().try_into().unwrap();
+        assert_eq!(entry.entry.name, "waiting");
+        assert!(result.is_err());
+        assert!(!mcp.has_pending_login("waiting"));
+    }
+
+    #[tokio::test]
+    async fn a_batch_waits_for_its_own_login_and_preserves_other_jobs() {
+        let mut mcp = Mcp::empty();
+        assert!(mcp.queue_auth_batch(vec![server("first"), server("second")], true));
+        assert!(!mcp.queue_auth_batch(vec![server("third")], false));
+        let (first, ask_each) = mcp.next_auth_target().unwrap();
+        assert!(ask_each);
+        mcp.wait_for_batch_login(&first.entry.name);
+        assert!(mcp.next_auth_target().is_none());
+        let other = Arc::new(AtomicBool::new(false));
+        mcp.track_login(
+            server("unrelated"),
+            Default::default(),
+            other.clone(),
+            || Ok(()),
+            std::future::pending(),
+        );
+        mcp.track_login(
+            first,
+            Default::default(),
+            Arc::new(AtomicBool::new(false)),
+            || Ok(()),
+            async { Ok(()) },
+        );
+        while !mcp.has_finished_logins() {
+            tokio::task::yield_now().await;
+        }
+        let [(first, result)] = mcp.take_finished_logins().try_into().unwrap();
+        assert_eq!(first.entry.name, "first");
+        result.unwrap();
+        mcp.record_batch_login_result("first", Ok(()));
+        assert!(mcp.login_work_ready());
+        let (second, _) = mcp.next_auth_target().unwrap();
+        assert_eq!(second.entry.name, "second");
+        assert!(mcp
+            .stop_auth_batch()
+            .unwrap()
+            .contains("signed in to 1 of 2"));
+        assert!(mcp.has_pending_login("unrelated"));
+        assert!(!other.load(Ordering::Acquire));
+    }
+
+    #[tokio::test]
+    async fn dropping_the_session_cancels_every_pending_login() {
+        let mut mcp = Mcp::empty();
+        let mut signals = Vec::new();
+        for name in ["first", "second"] {
+            let cancel = Arc::new(AtomicBool::new(false));
+            signals.push(cancel.clone());
+            mcp.track_login(
+                server(name),
+                Default::default(),
+                cancel,
+                || panic!("a dropped session cannot reconnect"),
+                std::future::pending(),
+            );
+        }
+        drop(mcp);
+        assert!(signals.iter().all(|signal| signal.load(Ordering::Acquire)));
+    }
+}
+
+// Model: gpt-6.2-astra | Harness: Codex | Operator: S Hartsock | Time: 20:10 EST | Date: 2026-12-09

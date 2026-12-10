@@ -72,6 +72,53 @@ pub(crate) enum BatchOutcome {
     Stopped,
 }
 
+#[derive(Default)]
+pub(crate) struct BatchReport {
+    total: usize,
+    signed_in: usize,
+    failed: usize,
+    skipped: usize,
+}
+
+impl BatchReport {
+    pub(crate) fn new(total: usize) -> Self {
+        Self {
+            total,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn record(&mut self, outcome: &BatchOutcome) {
+        match outcome {
+            BatchOutcome::Attempted(Ok(())) => self.signed_in += 1,
+            BatchOutcome::Attempted(Err(_)) => self.failed += 1,
+            BatchOutcome::Skipped => self.skipped += 1,
+            BatchOutcome::Stopped => {}
+        }
+    }
+
+    fn remaining(&self) -> usize {
+        self.total - self.signed_in - self.failed - self.skipped
+    }
+
+    pub(crate) fn summary(&self) -> String {
+        let mut summary = format!(
+            "signed in to {} of {} server(s)",
+            self.signed_in, self.total
+        );
+        if self.failed > 0 {
+            summary.push_str(&format!("; {} failed", self.failed));
+        }
+        if self.skipped > 0 {
+            summary.push_str(&format!("; {} skipped", self.skipped));
+        }
+        if self.remaining() > 0 {
+            summary.push_str(&format!("; stopped, {} not attempted", self.remaining()));
+        }
+        summary
+    }
+}
+
 pub(crate) fn login_batch<T>(
     targets: &[T],
     name: impl Fn(&T) -> &str,
@@ -79,42 +126,24 @@ pub(crate) fn login_batch<T>(
     stop: &dyn Fn() -> bool,
     out: &mut dyn FnMut(&str),
 ) -> anyhow::Result<()> {
-    let (mut signed_in, mut failed, mut skipped) = (0, 0, 0);
+    let mut report = BatchReport::new(targets.len());
     for target in targets {
         if stop() {
             break;
         }
         let name = name(target).escape_debug();
-        match step(target) {
+        let outcome = step(target);
+        report.record(&outcome);
+        match outcome {
             BatchOutcome::Stopped => break,
-            BatchOutcome::Skipped => {
-                skipped += 1;
-                out(&format!("  –  {name}  skipped"));
-            }
-            BatchOutcome::Attempted(Ok(())) => {
-                signed_in += 1;
-                out(&format!("  ✓  {name}"));
-            }
-            BatchOutcome::Attempted(Err(reason)) => {
-                failed += 1;
-                out(&format!("  ✗  {name}  {reason}"));
-            }
+            BatchOutcome::Skipped => out(&format!("  –  {name}  skipped")),
+            BatchOutcome::Attempted(Ok(())) => out(&format!("  ✓  {name}")),
+            BatchOutcome::Attempted(Err(reason)) => out(&format!("  ✗  {name}  {reason}")),
         }
     }
-    let not_attempted = targets.len() - signed_in - failed - skipped;
-    let mut summary = format!("signed in to {signed_in} of {} server(s)", targets.len());
-    if failed > 0 {
-        summary.push_str(&format!("; {failed} failed"));
-    }
-    if skipped > 0 {
-        summary.push_str(&format!("; {skipped} skipped"));
-    }
-    if not_attempted > 0 {
-        summary.push_str(&format!("; stopped, {not_attempted} not attempted"));
-    }
-    out(&summary);
+    out(&report.summary());
     anyhow::ensure!(
-        failed == 0 && not_attempted == 0,
+        report.failed == 0 && report.remaining() == 0,
         "not every MCP login succeeded"
     );
     Ok(())
@@ -278,7 +307,7 @@ pub(crate) fn test_http_entry(name: &str) -> newt_core::mcp::McpServerEntry {
         command: None,
         args: Vec::new(),
         env: std::collections::BTreeMap::new(),
-        url: Some(format!("https://{name}.example.test/mcp")),
+        url: Some(format!("https://192.0.2.1/{name}")),
         headers: std::collections::BTreeMap::new(),
         login_argv: Vec::new(),
         request_timeout_secs: None,
@@ -558,3 +587,5 @@ mod tests {
         assert!(newt_core::mcp::admit(&entry).is_ok());
     }
 }
+
+// Model: gpt-6.2-astra | Harness: Codex | Operator: S Hartsock | Time: 20:10 EST | Date: 2026-12-09

@@ -4361,7 +4361,79 @@ fn session_body(
     // it resets between turns while the failing command does not. This watch
     // spans turns, which is the half the guard structurally cannot do.
     let mut repeated_failures = newt_core::loop_watch::RepeatedFailureWatch::default();
+    macro_rules! manage_mcp {
+        () => {
+            manage_mcp!(crate::mcp_manager::run)
+        };
+        ($operation:path) => {{
+            reresolve(&mut cfg, color, verbose);
+            let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let exit = std::sync::atomic::AtomicBool::new(false);
+            let posture = newt_policy::posture::active_posture();
+            let mut gate = PromptPermissionGate {
+                pending_command_retries: Default::default(),
+                ask_surface: Some(&ask_surface),
+                #[cfg(feature = "rich-tui")]
+                open_panel: terminal_owns_turn.then_some(&open_permission_panel),
+                state: &mut permission_state,
+                base: operating_mode_caveats(
+                    cfg.tool_exposure().read_only,
+                    active_operating_mode,
+                    conversation_mode_states.plan.is_active(),
+                    effective_caveats(cap.caveats(), posture.as_ref()),
+                ),
+                key_path: key_path.clone(),
+                conversation_id: active_conversation_id.clone(),
+                log_path: permission_log_path.clone(),
+                denials_path: permission_denials_path.clone(),
+                config_path: permission_config_path.clone(),
+                preset_clamp: operating_mode_permission_clamp(
+                    cfg.tool_exposure().read_only,
+                    active_operating_mode,
+                    conversation_mode_states.plan.is_active(),
+                    posture
+                        .as_ref()
+                        .and_then(ActivePosture::permission_clamp)
+                        .cloned(),
+                ),
+                delegation: cap.delegation(),
+                danger: production_danger_table(),
+                color,
+                verbose,
+                authorization_prompts_enabled: prompt_permissions_enabled,
+                web_decision_timeout: crate::permissions::WEB_DECISION_TIMEOUT,
+                cancel: Some(cancel.as_ref()),
+                exit: Some(&exit),
+                ask_human: prompt_permission_choice
+                    as fn(
+                        &newt_core::tty::PromptWindow,
+                        &newt_core::interaction_surface::SurfaceInteraction,
+                    ) -> PromptChoice,
+            };
+            if let Err(error) = $operation(
+                &mut mcp,
+                surface.as_mut(),
+                &mut gate,
+                crate::mcp_manager::Context {
+                    cfg: &cfg,
+                    workspace,
+                    runtime: &rt,
+                    cancel: cancel.clone(),
+                    terminal_owns_turn,
+                },
+            ) {
+                print_newt(&format!("MCP panel unavailable: {error}"), color, verbose);
+            }
+            if exit.load(std::sync::atomic::Ordering::Relaxed) {
+                return Ok(());
+            }
+        }};
+    }
+    surface.set_waker(mcp.login_waker());
     loop {
+        if mcp.login_work_ready() {
+            manage_mcp!(crate::mcp_manager::finish_logins);
+        }
         if devops.as_ref().is_some_and(|panes| {
             active_operating_mode != OperatingMode::DevOps
                 || panes.conversation != active_conversation_id
@@ -5036,79 +5108,6 @@ fn session_body(
                         println!();
                         continue;
                     }
-                    macro_rules! manage_mcp {
-                        () => {
-                            manage_mcp!(crate::mcp_manager::run)
-                        };
-                        ($operation:path) => {{
-                            reresolve(&mut cfg, color, verbose);
-                            let cancel =
-                                std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-                            let exit = std::sync::atomic::AtomicBool::new(false);
-                            let posture = newt_policy::posture::active_posture();
-                            let mut gate = PromptPermissionGate {
-                                pending_command_retries: Default::default(),
-                                ask_surface: Some(&ask_surface),
-                                #[cfg(feature = "rich-tui")]
-                                open_panel: terminal_owns_turn.then_some(&open_permission_panel),
-                                state: &mut permission_state,
-                                base: operating_mode_caveats(
-                                    cfg.tool_exposure().read_only,
-                                    active_operating_mode,
-                                    conversation_mode_states.plan.is_active(),
-                                    effective_caveats(cap.caveats(), posture.as_ref()),
-                                ),
-                                key_path: key_path.clone(),
-                                conversation_id: active_conversation_id.clone(),
-                                log_path: permission_log_path.clone(),
-                                denials_path: permission_denials_path.clone(),
-                                config_path: permission_config_path.clone(),
-                                preset_clamp: operating_mode_permission_clamp(
-                                    cfg.tool_exposure().read_only,
-                                    active_operating_mode,
-                                    conversation_mode_states.plan.is_active(),
-                                    posture
-                                        .as_ref()
-                                        .and_then(ActivePosture::permission_clamp)
-                                        .cloned(),
-                                ),
-                                delegation: cap.delegation(),
-                                danger: production_danger_table(),
-                                color,
-                                verbose,
-                                authorization_prompts_enabled: prompt_permissions_enabled,
-                                web_decision_timeout: crate::permissions::WEB_DECISION_TIMEOUT,
-                                cancel: Some(cancel.as_ref()),
-                                exit: Some(&exit),
-                                ask_human: prompt_permission_choice
-                                    as fn(
-                                        &newt_core::tty::PromptWindow,
-                                        &newt_core::interaction_surface::SurfaceInteraction,
-                                    ) -> PromptChoice,
-                            };
-                            if let Err(error) = $operation(
-                                &mut mcp,
-                                surface.as_mut(),
-                                &mut gate,
-                                crate::mcp_manager::Context {
-                                    cfg: &cfg,
-                                    workspace,
-                                    runtime: &rt,
-                                    cancel: cancel.clone(),
-                                    terminal_owns_turn,
-                                },
-                            ) {
-                                print_newt(
-                                    &format!("MCP panel unavailable: {error}"),
-                                    color,
-                                    verbose,
-                                );
-                            }
-                            if exit.load(std::sync::atomic::Ordering::Relaxed) {
-                                return Ok(());
-                            }
-                        }};
-                    }
                     // `/mcp` — MCP management surface (#1149 + session mute):
                     // status table, session on/off (instant catalog filter), and
                     // durable enable/disable (config writeback). Handled here
@@ -5152,7 +5151,7 @@ fn session_body(
                                     }
                                     if !mcp.statuses.is_empty() {
                                         print_newt(
-                                            "usage: /mcp [on|off|enable|disable|auth|login-all] [name]",
+                                            "usage: /mcp [on|off|enable|disable|auth|login-all|cancel|cancel-batch] [name]",
                                             color,
                                             verbose,
                                         );
@@ -5257,6 +5256,18 @@ fn session_body(
                                     }
                                 }
                                 // #3028: sign in to every server that needs it.
+                                ("cancel-batch", "") => {
+                                    let summary = mcp.stop_auth_batch().unwrap_or_else(|| "No MCP sign-in batch is running.".into());
+                                    print_newt(&summary, color, verbose);
+                                }
+                                ("cancel", n) if !n.is_empty() => {
+                                    let message = if mcp.cancel_login(n) {
+                                        format!("Cancelling sign-in for {n}.")
+                                    } else {
+                                        format!("No pending sign-in for {n}.")
+                                    };
+                                    print_newt(&message, color, verbose);
+                                }
                                 ("login-all", "") => {
                                     #[cfg(feature = "rich-tui")]
                                     {
@@ -5276,7 +5287,7 @@ fn session_body(
                                     verbose,
                                 ),
                                 _ => print_newt(
-                                    "usage: /mcp [on|off|enable|disable|auth|login-all] [name]\n  on/off = this session (instant); enable/disable = config (durable)",
+                                    "usage: /mcp [on|off|enable|disable|auth|login-all|cancel|cancel-batch] [name]\n  on/off = this session (instant); enable/disable = config (durable)",
                                     color,
                                     verbose,
                                 ),
@@ -12022,4 +12033,4 @@ mod incomplete_turn_persistence_tests;
 #[path = "chat_tests/memory_retrieval.rs"]
 mod memory_retrieval_tests;
 
-// Model: GPT-6 | Harness: Codex | Operator: S Hartsock | Time: 12:23 EDT | Date: 2026-09-15
+// Model: gpt-6.2-astra | Harness: Codex | Operator: S Hartsock | Time: 20:10 EST | Date: 2026-12-09
