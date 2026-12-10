@@ -1836,7 +1836,7 @@ async fn callback_error_reaches_the_picker_only_after_validation_and_allow_listi
             mcp.picker_outcome(&server),
         );
         let mut picker = String::new();
-        crate::mcp_auth_panel::pick(&[row], |prompt| {
+        crate::mcp_auth_panel::pick(&[row], &[], |prompt| {
             picker = newt_core::markup::plain::render(&prompt.definition);
             newt_policy::HumanQuestionOutcome::Cancelled
         });

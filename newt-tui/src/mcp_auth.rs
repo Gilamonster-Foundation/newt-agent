@@ -208,7 +208,7 @@ where
         if !report.diagnostics.is_empty() {
             print("An MCP configuration file could not be loaded. Its servers are missing from this list.");
         }
-        let mut rows: Vec<_> = report
+        let rows: Vec<_> = report
             .servers
             .iter()
             .map(|server| {
@@ -226,13 +226,9 @@ where
                 )
             })
             .collect();
-        rows.extend(
-            report
-                .conflicts
-                .iter()
-                .map(|conflict| (conflict.name.clone(), RowState::shadowed(), None)),
-        );
-        let pick = pick(&rows, |menu| surface.present_interaction(menu));
+        let pick = pick(&rows, &report.conflicts, |menu| {
+            surface.present_interaction(menu)
+        });
         context.cancel.store(false, Ordering::Relaxed);
         match pick {
             Pick::Server(i) => {
