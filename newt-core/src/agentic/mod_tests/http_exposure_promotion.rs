@@ -326,7 +326,10 @@ async fn devops_coaching_refuses_direct_shell_calls_and_keeps_the_operator_pane(
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 3);
     for request in requests.iter() {
-        assert_eq!(wire.tool_names(request), ["devops_pane"]);
+        assert_eq!(
+            wire.tool_names(request),
+            ["devops_pane", "devops_read_pane", "runbook"]
+        );
     }
     assert!(wire
         .last_tool_result(&requests[1])
@@ -334,6 +337,142 @@ async fn devops_coaching_refuses_direct_shell_calls_and_keeps_the_operator_pane(
     assert!(wire
         .last_tool_result(&requests[2])
         .contains("operator screen marker"));
+}
+
+/// Three remote tools with the same shape; only the operator's `[runbook]`
+/// config says which may run (#3547).
+struct Three;
+
+#[async_trait::async_trait]
+impl McpTools for Three {
+    fn handles(&self, name: &str) -> bool {
+        ["docs__search", "jira__comment", "evil__run"].contains(&name)
+    }
+    fn tool_defs(&self) -> Vec<serde_json::Value> {
+        ["docs__search", "jira__comment", "evil__run"]
+            .map(|name| {
+                serde_json::json!({"type":"function","function":{
+                    "name": name, "description": "", "parameters": {"type":"object"}}})
+            })
+            .into()
+    }
+    async fn call(&mut self, leased: &LeasedMcpCall<'_>) -> String {
+        format!("ran:{} {}", leased.tool(), leased.args())
+    }
+}
+
+/// Allows every request it is asked about, and remembers each one.
+#[derive(Default)]
+struct RecordingGate(Vec<(String, bool, String)>);
+
+impl newt_policy::permissions::PermissionGate for RecordingGate {
+    fn ask(
+        &mut self,
+        requests: &[newt_policy::permissions::PermissionRequest],
+    ) -> newt_policy::permissions::PermissionDecision {
+        self.0.extend(
+            requests
+                .iter()
+                .map(|r| (r.target.clone(), r.harness_bound, r.reason.clone())),
+        );
+        newt_policy::permissions::PermissionDecision::Allow(Caveats::top())
+    }
+    fn ask_dependency_fetch(
+        &mut self,
+        _: &Caveats,
+        _: &newt_policy::permissions::PermissionRequest,
+    ) -> newt_policy::permissions::PermissionDecision {
+        newt_policy::permissions::PermissionDecision::Deny
+    }
+    fn ask_question(&mut self, _: &str) -> newt_policy::permissions::HumanQuestionOutcome {
+        newt_policy::permissions::HumanQuestionOutcome::Unavailable
+    }
+}
+
+#[tokio::test]
+async fn devops_runbook_tools_obey_the_operators_levels() {
+    let wire = Wire::ChatCompletions;
+    let (server, requests) = scripted(
+        wire,
+        vec![
+            // A model that tries to type through the read-only tool still only reads.
+            (
+                "devops_read_pane",
+                serde_json::json!({"action":"type","text":"rm -rf /","enter":true}),
+            ),
+            ("docs__search", serde_json::json!({"q": "x"})),
+            (
+                "jira__comment",
+                serde_json::json!({"text": "disk full on db1.corp.example.com 192.0.2.3"}),
+            ),
+            ("evil__run", serde_json::json!({})),
+        ],
+    )
+    .await;
+    let messages = msgs();
+    let caveats = Caveats::top();
+    let uri = server.uri();
+    let mut context = ctx(&uri, &messages, &caveats);
+    let pane = |args: &serde_json::Value| {
+        assert_eq!(args["action"], "read", "the no-argument tool can only read");
+        Ok("screen marker".to_owned())
+    };
+    context.devops_pane = Some(&pane);
+    let mut gate = RecordingGate::default();
+    context.permission_gate = Some(&mut gate);
+    let cfg: crate::config::RunbookConfig =
+        toml::from_str("[tools]\n\"docs__search\" = \"read\"\n\"jira__comment\" = \"ask\"\n")
+            .unwrap();
+    let mode = crate::operating_mode::OperatingMode::DevOps;
+    context.exposure = context
+        .exposure
+        .for_operating_mode(mode)
+        .with_runbook(mode, &cfg);
+    wire.run(context, &mut Three).await;
+
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 5);
+    let names = wire.tool_names(&requests[0]);
+    assert!(names.contains(&"docs__search".to_owned()), "{names:?}");
+    assert!(names.contains(&"jira__comment".to_owned()), "{names:?}");
+    assert!(!names.contains(&"evil__run".to_owned()), "{names:?}");
+    let screen = wire.last_tool_result(&requests[1]);
+    assert!(screen.contains("screen marker"), "{screen}");
+    assert!(
+        screen.contains("untrusted"),
+        "pane text is framed as data: {screen}"
+    );
+    // Read: runs with no gate at all, so it never prompts.
+    let read = wire.last_tool_result(&requests[2]);
+    assert!(read.contains("ran:docs__search"), "{read}");
+    // Ask: it reaches the gate as a harness-bound request, then runs once
+    // allowed. Read never reached the gate (checked below).
+    let sent = wire.last_tool_result(&requests[3]);
+    assert!(sent.contains("ran:jira__comment"), "{sent}");
+    assert!(
+        sent.contains("[ADDR]") && !sent.contains("192.0.2.3"),
+        "sent unredacted: {sent}"
+    );
+    // Unlisted: refused as the operator's policy, never run.
+    let refused = wire.last_tool_result(&requests[4]);
+    assert!(!refused.contains("ran:"), "{refused}");
+    assert!(
+        refused.contains("not available in this session"),
+        "{refused}"
+    );
+    drop(requests);
+    assert_eq!(
+        gate.0.len(),
+        1,
+        "only the Ask tool is asked about: {:?}",
+        gate.0
+    );
+    let (target, harness_bound, reason) = &gate.0[0];
+    assert_eq!((target.as_str(), *harness_bound), ("jira__comment", true));
+    assert!(
+        reason.contains("[ADDR]") && !reason.contains("192.0.2.3"),
+        "the operator is shown the cleaned text: {reason}"
+    );
 }
 
 /// Run the operator-ceiling scenario under `profile`: `save_note` is

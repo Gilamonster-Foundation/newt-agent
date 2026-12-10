@@ -7,6 +7,7 @@
 //!
 //! Model: GPT-5 | Harness: Codex | Operator: Shawn Hartsock | Time: 16:53 EDT | Date: 2026-08-12
 
+mod approve;
 mod auth_command;
 mod brand;
 mod chat;
@@ -195,6 +196,9 @@ mod mcp_manager;
 mod mcp_panel;
 mod mcp_token;
 pub mod probe;
+#[cfg(feature = "rich-tui")]
+mod runbook_panel;
+mod runbook_setup;
 pub mod terminal_hyperlink;
 mod window_discovery;
 mod workspace_state;

@@ -2032,12 +2032,25 @@ fn persist_incomplete_turn(
     }
 }
 
+/// The rows a job asks the surface to draw. Only a name in `{:?}`.
+#[derive(Clone)]
+pub(crate) struct DockSource(
+    std::sync::Arc<dyn Fn() -> Vec<crate::agent_list::ListLine> + Send + Sync>,
+);
+
+impl std::fmt::Debug for DockSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DockSource")
+    }
+}
+
 /// Cloneable liveness state for work owned by the harness but rendered by an
 /// [`InputSurface`]. Workers only flip the state; the active surface remains
 /// the sole terminal writer.
 #[cfg_attr(not(feature = "rich-tui"), allow(dead_code))]
 #[derive(Clone, Debug)]
 pub(crate) struct BackgroundJob {
+    dock: Option<DockSource>,
     last_poll: Option<std::sync::Arc<std::sync::Mutex<std::time::Instant>>>,
     label: std::sync::Arc<str>,
     running: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -2047,10 +2060,28 @@ pub(crate) struct BackgroundJob {
 impl BackgroundJob {
     pub(crate) fn start(label: impl Into<String>) -> Self {
         Self {
+            dock: None,
             last_poll: None,
             label: std::sync::Arc::from(label.into()),
             running: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
         }
+    }
+
+    /// Rows the RichTUI draws under the prompt while the job runs, read fresh
+    /// each frame so a pulse is a fact about now and not about the last event.
+    pub(crate) fn with_dock(
+        mut self,
+        rows: impl Fn() -> Vec<crate::agent_list::ListLine> + Send + Sync + 'static,
+    ) -> Self {
+        self.dock = Some(DockSource(std::sync::Arc::new(rows)));
+        self
+    }
+
+    pub(crate) fn dock_lines(&self) -> Vec<crate::agent_list::ListLine> {
+        self.dock
+            .as_ref()
+            .filter(|_| self.is_running())
+            .map_or_else(Vec::new, |rows| (rows.0)())
     }
 
     pub(crate) fn polling(label: String) -> Self {
@@ -3048,6 +3079,7 @@ fn session_body(
     // Session working style. This never grants authority; plan/diagnose only
     // narrow the existing prompt-disposition and caveat boundaries.
     let mut devops: Option<crate::devops::DevOps> = None;
+    let mut approve = crate::approve::Approve::default();
     let mut active_operating_mode = OperatingMode::Chat;
     // Model-selected working style while the human leaves `/mode auto`
     // active. Bound to the requesting conversation and never authority.
@@ -4744,6 +4776,7 @@ fn session_body(
                     .map(|warmup| warmup.job.clone())
                     .into_iter()
                     .chain(devops.as_ref().and_then(|panes| panes.watch_job()))
+                    .chain(approve.watch_job())
                     .collect(),
             );
             // #1669 PR-B: project the live tabs for the bar, once per loop head
@@ -5742,8 +5775,130 @@ fn session_body(
                         println!();
                         continue;
                     }
+                    if slash_command == "approve" || slash_command.starts_with("approve ") {
+                        let arg = slash_command.strip_prefix("approve").unwrap_or("").trim();
+                        let result = (|| -> anyhow::Result<String> {
+                            use crate::approve::{Command, Drafted};
+                            let mut cmd = Command::parse(arg);
+                            if let Command::Words(words) = &cmd {
+                                anyhow::ensure!(
+                                    choice.kind != newt_core::BackendKind::Embedded,
+                                    "Describing a grant in words needs a selected HTTP inference backend. Use the short form, for example /approve reads. /help approve lists it."
+                                );
+                                match crate::approve::draft(words, &choice, &inf_model, &rt)? {
+                                    Drafted::Spec(spec) => cmd = Command::Stage(spec),
+                                    Drafted::Ask(question) => {
+                                        return Ok(format!("{question}\nAnswer with /approve and your clarified request."))
+                                    }
+                                }
+                            }
+                            let operation = cmd.operation();
+                            let said = approve.apply(cmd)?;
+                            if let Some(action) = operation {
+                                crate::event_receipt::approve_control(
+                                    &active_conversation_id,
+                                    action,
+                                );
+                            }
+                            Ok(said)
+                        })();
+                        print_newt(&result.unwrap_or_else(|e| format!("{e:#}")), color, verbose);
+                        surface.save_history();
+                        continue;
+                    }
                     // Operating modes guide how the harness works; they do not
                     // alter the authority posture above.
+                    // #3547: choose the tools the runbook engine may use.
+                    if slash_command == "devops runbook setup" {
+                        let defs = mcp.tool_defs();
+                        let configured = cfg.runbook().tools;
+                        // The operator typed `test N` or pressed `t`: one call, no arguments.
+                        let mut test_tool = |tool: &str| -> String {
+                            let args = serde_json::json!({});
+                            match newt_core::agentic::leash_mcp_call(
+                                tool,
+                                &args,
+                                Some(newt_core::agentic::McpGrant::HumanApproved),
+                            ) {
+                                Ok(leased) => tokio::task::block_in_place(|| {
+                                    rt.block_on(newt_core::agentic::McpTools::call(
+                                        &mut mcp, &leased,
+                                    ))
+                                }),
+                                Err(e) => e.reason,
+                            }
+                        };
+                        let save =
+                            |chosen: &std::collections::BTreeMap<String, newt_core::ToolLevel>| {
+                                crate::settings_form::persist_config(|text| {
+                                    newt_core::Config::with_runbook_tools(text, chosen)
+                                })
+                            };
+                        #[cfg(feature = "rich-tui")]
+                        let grid = interactive && !defs.is_empty();
+                        #[cfg(not(feature = "rich-tui"))]
+                        let grid = false;
+                        if grid {
+                            #[cfg(feature = "rich-tui")]
+                            {
+                                let mut panel = crate::runbook_panel::RunbookPanel::new(
+                                    newt_core::runbook_setup::candidates(&defs, &configured),
+                                );
+                                loop {
+                                    let window = surface
+                                        .open_panel(crate::session_worker::PanelMode::Inline(24));
+                                    let _ = crate::panel::drive(&mut panel, 24, window.as_ref());
+                                    drop(window);
+                                    if let Some(n) = panel.take_test() {
+                                        let item = &panel.list[n];
+                                        panel.note =
+                                            if item.level == Some(newt_core::ToolLevel::Read) {
+                                                let name = item.name.clone();
+                                                format!(
+                                                    "{name}: {}",
+                                                    newt_core::runbook_setup::test_outcome(
+                                                        &test_tool(&name)
+                                                    )
+                                                )
+                                            } else {
+                                                "Only a tool set to read can be tested.".into()
+                                            };
+                                        continue;
+                                    }
+                                    let text = if panel.saved {
+                                        let chosen = newt_core::runbook_setup::levels(&panel.list);
+                                        match save(&chosen) {
+                                            Ok(()) => format!(
+                                                "Saved {} runbook tool(s). They apply to the next turn.",
+                                                chosen.len()
+                                            ),
+                                            Err(e) => format!("Not saved: {e}"),
+                                        }
+                                    } else {
+                                        "Setup cancelled; nothing saved.".to_string()
+                                    };
+                                    print_newt(&text, color, verbose);
+                                    break;
+                                }
+                            }
+                        } else {
+                            crate::runbook_setup::run(
+                                &defs,
+                                &configured,
+                                |prompt| match surface.read_line(prompt) {
+                                    Ok(ReadOutcome::Line(line)) => Some(line),
+                                    _ => None,
+                                },
+                                &mut test_tool,
+                                |text| print_newt(text, color, verbose),
+                                save,
+                            );
+                        }
+                        reresolve(&mut cfg, color, verbose);
+                        surface.save_history();
+                        println!();
+                        continue;
+                    }
                     if slash_command == "devops" || slash_command.starts_with("devops ") {
                         let arg = slash_command.strip_prefix("devops").unwrap_or("").trim();
                         let result = crate::devops::Command::parse(arg).and_then(|cmd| {
@@ -6720,6 +6875,9 @@ fn session_body(
                                     if let Some(panes) = &devops {
                                         panes.append_drive_guidance(&mut controls, pane_intent);
                                     }
+                                    if let Some(held) = approve.attention() {
+                                        controls.push_str(&held);
+                                    }
                                     let communication_style = tabs
                                         .active()
                                         .sidecar
@@ -6747,7 +6905,8 @@ fn session_body(
                                     // presence flag read from the same session state that
                                     // fills the turn's `ChatCtx`.
                                     let exposure =
-                                        newt_core::ExposureSettings::from(cfg.tool_exposure()).for_operating_mode(active_operating_mode);
+                                        newt_core::ExposureSettings::from(cfg.tool_exposure()).for_operating_mode(active_operating_mode)
+                                            .with_runbook(active_operating_mode, &cfg.runbook());
                                     let features = context_features(
                                         &cfg,
                                         context_manager(&cfg, context_manager_override),
@@ -9943,6 +10102,9 @@ fn session_body(
                     if let Some(panes) = &devops {
                         panes.append_drive_guidance(&mut session_controls, pane_intent);
                     }
+                    if let Some(held) = approve.attention() {
+                        session_controls.push_str(&held);
+                    }
                     // Resolve the turn's authority before automatic Git metadata,
                     // not only before tool dispatch. The same value is the gate
                     // base and the ChatCtx authority later in this turn.
@@ -10754,6 +10916,7 @@ fn session_body(
                                             // checked its tools are hidden).
                                             omit_card: !turn_components.is_on_id("card"),
                                             ..newt_core::ExposureSettings::from(cfg.tool_exposure()).for_operating_mode(active_operating_mode)
+                                            .with_runbook(active_operating_mode, &cfg.runbook())
                                         },
                                         // Step 26.6a (#585): the experiential store
                                         // for record/recall — Some only when on.

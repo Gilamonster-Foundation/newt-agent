@@ -11,10 +11,39 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 
 ### Added
 
+- **`/approve`** (#3548). Answer other agents' approval prompts in your Herdr
+  panes within a grant you confirm: `/approve reads local-writes all for 2h`,
+  or describe it in words and confirm the grant the model drafts. A background
+  watcher answers only prompts the grant covers; unrecognised prompts, remote
+  writes you did not grant, and destructive, credential and privilege actions
+  always wait for you (`/approve held`, `/approve yes N` answers one once).
+  The model never approves a live prompt: a deterministic classifier in
+  `newt_core::approve` decides, and pane text cannot change the grant. The
+  watcher lives and dies with the session; `/approve off` prints the ledger.
+  The RichTUI shows a dock under the prompt (a summary row and one pulsing row
+  per watched pane), and every decision is appended, redacted, to
+  `approve-ledger.jsonl` in the newt config directory (mode 0600).
 - Use `/mcp auth` or `/auth` to pick an MCP server for browser sign-in.
   Choose all to work through servers one at a time. Successful connections
   make their tools available in the current session under its exposure policy.
 
+- **DevOps runbook engine, part 1** (#3547). In DevOps mode the model gets
+  `devops_read_pane` (no arguments, cannot type) and `runbook` (list, read and
+  save runbooks under `runbooks/`, through the governed file tools). A new
+  `[runbook.tools]` table names the MCP tools the model may use for triage and
+  gives each a level: `read` runs unprompted, `ask` prompts on every call and is
+  never remembered or skipped by full access. A tool not listed is not shown and
+  is refused. The table is control-plane: a project config cannot set it.
+- **DevOps runbook setup, metrics and notify** (#3547). `/devops runbook setup`
+  lists the tools your connected MCP servers offer as a numbered list, proposes a
+  default for each (lookups and metrics queries Read, anything that sends
+  outward Ask first, everything else Off), lets you change them with `N=read`,
+  `N=ask` or `N=off`, tries one with `test N` (a server that needs sign-in says
+  so), and saves `[runbook.tools]`. A tool whose name sends outward (send, post,
+  notify, reply, publish, broadcast) is never above Ask first, even if the file
+  says `read`. An Ask first call shows you exactly what would leave the machine,
+  with secrets, network addresses, host names and home paths already removed,
+  and sends that cleaned copy.
 - **Shepherd mode** (#3370). `/shepherding on|off` (default `off`,
   `[tui] shepherd`) decides who implements an approved plan. Under `on` the
   planner keeps its read-only clamp and the harness hands each open plan step to a fresh **coder** in its

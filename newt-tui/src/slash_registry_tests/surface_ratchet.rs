@@ -160,19 +160,30 @@ use super::*;
 /// type it and approve the same plan again; a settings field could not be
 /// typed at that moment. It is the plan's growth, so the bound rises by one.
 ///
-/// # 48/60 → 47/59: `/dgx` retires to the `newt dgx` shell command (#3571)
+/// # 48/60 → 49/61: `/approve` (#3548)
+///
+/// It is not a field of `/settings`: it performs. Confirming starts a
+/// background watcher, `yes N` sends one answer into another pane, and
+/// `off` ends the session's authority to answer anything. A settings value
+/// cannot start a watcher or answer a prompt. It is not a subcommand of
+/// `/devops` either, because DevOps shares one pane the operator chose with
+/// the model, while `/approve` answers prompts that OTHER agents raise in
+/// panes the model never reads from. Different subject, different grant, and
+/// a grant the operator must be able to type while a DevOps session is off.
+///
+/// # 49/61 → 48/60: `/dgx` retires to the `newt dgx` shell command (#3571)
 ///
 /// The shell command already offers the same eight operations, so nothing was
 /// built under `/backends`. The row stays as a permanent pointer.
 ///
-/// # 47/59 → 45/57: `/end` and `/start` fold into `/new` (#3571)
+/// # 48/60 → 46/58: `/end` and `/start` fold into `/new` (#3571)
 ///
 /// `/end` differed from `/new` only in the `end_reason` it recorded, so it is
 /// a pointer to `/new`. `/start` switched without finalizing, so it became the
 /// argument `/new --keep [title]`. Both rows stay as pointers and keep their
 /// `Receipt::Missing` debt, so the receipt-debt count does not move.
 ///
-/// # 45/57 → 44/56: `/models` retires to `/status models` (#3571)
+/// # 46/58 → 45/57: `/models` retires to `/status models` (#3571)
 ///
 /// #2009 PR3 tried this and the pointer looped, because `/status models`
 /// rewrites onto the `/models` arm. The typed spelling is now caught before
@@ -180,7 +191,7 @@ use super::*;
 /// `/models capabilities` answer with their new home while the topic runs the
 /// one implementation. A read owes no receipt, so the debt count is unchanged.
 ///
-/// # 44/56 → 42/54: `/allow` and `/undo-lock` become `/settings permissions` doors (#3571)
+/// # 45/57 → 43/55: `/allow` and `/undo-lock` become `/settings permissions` doors (#3571)
 ///
 /// `/allow` was only ever an alias of `/permissions`, and `/undo-lock` reopens
 /// a decision the harness made. Both are now retired pointers; their doors are
@@ -189,7 +200,7 @@ use super::*;
 /// to `event_receipt::decision_reopened`, and the allow door carries the
 /// `Receipt::Missing` `/allow` carried, so the debt count does not move.
 ///
-/// # 42/54 → 36/45: six value-setting shims retire to `/settings` fields (#3571)
+/// # 43/55 → 37/46: six value-setting shims retire to `/settings` fields (#3571)
 ///
 /// `/edit-mode` (with `/vi` `/emacs` `/nano`), `/detail`, `/markdown`, `/nudge`,
 /// `/posture` and `/prompt` become pointers; the field of each already existed
@@ -199,7 +210,7 @@ use super::*;
 /// `config` derivations are not yet values of the field) and `/summarizer`
 /// (no `/settings` field exists for it).
 ///
-/// # 36/45 → 34/41: `/rounds` and `/summarizer` become `/settings` line doors (#3571)
+/// # 37/46 → 35/42: `/rounds` and `/summarizer` become `/settings` line doors (#3571)
 ///
 /// `/rounds` (with `/tool-rounds`, `/max-rounds`) and `/summarizer` become
 /// pointers. `/settings rounds <value>` and `/settings summarizer [args]`
@@ -210,14 +221,14 @@ use super::*;
 #[test]
 fn the_registered_surface_only_shrinks() {
     assert!(
-        slash_commands().count() <= 34,
+        slash_commands().count() <= 35,
         "the slash surface GREW to {} commands. #1981 is a reduction: a \
          new command needs an argument for why it is not a field of \
          /settings or a subcommand of an existing verb",
         slash_commands().count()
     );
     assert!(
-        slash_tokens().len() <= 41, // /auth opens the existing MCP command at its sign-in picker.
+        slash_tokens().len() <= 42, // /auth took the surface to 60, /approve to 61; this cut takes it to 42.
         "the slash surface GREW to {} tokens",
         slash_tokens().len()
     );
