@@ -3082,6 +3082,7 @@ fn session_body(
     // #3570: grants for other Herdr panes. In memory only; shepherding off drops them.
     let mut herdr_panes: Option<crate::herdr_panes::Panes> = None;
     let mut approve = crate::approve::Approve::default();
+    let in_herdr = crate::herdr::in_session();
     let mut active_operating_mode = OperatingMode::Chat;
     // Model-selected working style while the human leaves `/mode auto`
     // active. Bound to the requesting conversation and never authority.
@@ -5011,6 +5012,11 @@ fn session_body(
                     // every command answers `--help`/`-h`/`help` (and `/help
                     // <cmd>`) uniformly — even the ones handled inline below.
                     // A bare `/help` falls through to the full command list.
+                    let typed = slash_parts(&task);
+                    if let Some(message) = crate::approve::unavailable(typed.0, in_herdr) {
+                        print_newt(&message, color, verbose);
+                        continue;
+                    }
                     if let Some(topic) = help_request(&task) {
                         print_command_help(&topic, color, verbose, markdown_enabled(&cfg, color));
                         println!();
@@ -5793,35 +5799,25 @@ fn session_body(
                         println!();
                         continue;
                     }
-                    if slash_command == "approve" || slash_command.starts_with("approve ") {
-                        let arg = slash_command.strip_prefix("approve").unwrap_or("").trim();
-                        let result = (|| -> anyhow::Result<String> {
-                            use crate::approve::{Command, Drafted};
-                            let mut cmd = Command::parse(arg);
-                            if let Command::Words(words) = &cmd {
+                    if let ("herdr", action, arg) = typed {
+                        let result = approve.command(
+                            action,
+                            arg,
+                            |words| {
                                 anyhow::ensure!(
                                     choice.kind != newt_core::BackendKind::Embedded,
-                                    "Describing a grant in words needs a selected HTTP inference backend. Use the short form, for example /approve reads. /help approve lists it."
+                                    "Describing a grant in words needs a selected HTTP inference backend. Try /herdr approve reads or see /help herdr."
                                 );
-                                match crate::approve::draft(words, &choice, &inf_model, &rt)? {
-                                    Drafted::Spec(spec) => cmd = Command::Stage(spec),
-                                    Drafted::Ask(question) => {
-                                        return Ok(format!("{question}\nAnswer with /approve and your clarified request."))
-                                    }
-                                }
-                            }
-                            let operation = cmd.operation();
-                            let said = approve.apply(cmd)?;
-                            if let Some(action) = operation {
-                                crate::event_receipt::approve_control(
-                                    &active_conversation_id,
-                                    action,
-                                );
-                            }
-                            Ok(said)
-                        })();
+                                crate::approve::draft(words, &choice, &inf_model, &rt)
+                            },
+                            |operation| {
+                                crate::event_receipt::approve_control(&active_conversation_id, operation);
+                            },
+                        );
                         print_newt(&result.unwrap_or_else(|e| format!("{e:#}")), color, verbose);
-                        surface.save_history();
+                        if action == "approve" {
+                            surface.save_history();
+                        }
                         continue;
                     }
                     // Operating modes guide how the harness works; they do not

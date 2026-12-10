@@ -586,8 +586,16 @@ pub(crate) const COMMANDS: &[SlashCommand] = &[
         Disposition::Keep,
         Receipt::Event,
     ),
-    cmd(
+    cmd_on(
         "approve",
+        &[],
+        Family::Session,
+        Disposition::Keep,
+        Receipt::None_,
+        Surface::Retired("/herdr approve"),
+    ),
+    cmd(
+        "herdr",
         &[],
         Family::Session,
         Disposition::Keep,

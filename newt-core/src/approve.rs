@@ -1,4 +1,4 @@
-//! **`/approve` engine: read an agent's approval prompt, classify the action,
+//! **`/herdr approve` engine: read an agent's approval prompt, classify the action,
 //! and decide against an operator-set grant. No model is in this loop.**
 //!
 //! The text being judged (a command, a path, a page) is untrusted and can say

@@ -906,7 +906,7 @@ fn draw(
     let modal_rows = modal_height(status.modal, area.width);
     // #3334: the sub-agent list is directly under the prompt, above a modal.
     // The prompt keeps its place; the list grows downward like the modal does.
-    // Rows a background job asks to be drawn (`/approve`'s dock) share the
+    // Rows a background job asks to be drawn (`/herdr approve`'s dock) share the
     // list's slot, so the prompt moves for one reason and in one place. A short
     // terminal keeps only each job's first row, its summary.
     let dock: Vec<crate::agent_list::ListLine> = status

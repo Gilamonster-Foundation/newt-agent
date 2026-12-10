@@ -688,12 +688,18 @@ mod golden {
         let workdir = tempfile::tempdir().expect("workdir");
 
         let mut out = String::new();
-        for topic in [None, Some("exit")] {
+        for (topic, in_herdr) in [(None, false), (Some("exit"), false), (None, true)] {
             let mut cmd = Command::new(worker);
             cmd.arg("help");
             if let Some(t) = topic {
                 cmd.arg(t);
             }
+            // Startup-free help only resolves the advertised session context.
+            // Give the child a fixture pane or explicitly take it out of Herdr.
+            cmd.env("HERDR_ENV", if in_herdr { "1" } else { "0" })
+                .env("HERDR_PANE_ID", "fixture-pane")
+                .env("HERDR_SOCKET_PATH", "fixture.sock")
+                .env_remove("HERDR_BIN_PATH");
             cmd.current_dir(workdir.path())
                 .env("HOME", home.path())
                 .env("TERM", "dumb")
@@ -713,7 +719,16 @@ mod golden {
             .await
             .expect("newt help timed out")
             .expect("collect output");
-            out.push_str(&format!("=== newt help {} ===\n", topic.unwrap_or("(top)")));
+            assert!(
+                output.status.success(),
+                "newt help exited {}",
+                output.status
+            );
+            let context = if in_herdr { " in Herdr" } else { "" };
+            out.push_str(&format!(
+                "=== newt help {}{context} ===\n",
+                topic.unwrap_or("(top)")
+            ));
             out.push_str(&String::from_utf8_lossy(&output.stdout));
         }
         normalize(&out, &[])
