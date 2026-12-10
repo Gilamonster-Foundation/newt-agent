@@ -120,7 +120,12 @@ fn connection(server: &ServerView) -> String {
         Some(McpStatus::Rejected { .. }) => {
             format!("login required · {}", crate::mcp::LOGIN_REMEDIATION)
         }
-        Some(McpStatus::Skipped { .. }) => "disconnected · reconnect to diagnose".into(),
+        Some(McpStatus::Skipped {
+            operator_stdio_detail,
+            ..
+        }) => operator_stdio_detail
+            .clone()
+            .unwrap_or_else(|| "disconnected · reconnect to diagnose".into()),
         None => "not connected".into(),
     }
 }
@@ -524,6 +529,24 @@ mod tests {
         panel.key(Key::Esc);
         assert_eq!(panel.key(Key::Esc), Flow::Close(false));
         assert!(panel.take_action().is_none());
+    }
+
+    #[test]
+    fn management_panel_shows_the_stdio_exit_and_last_diagnostic() {
+        let mut fixture = server("fixture");
+        fixture.entry.transport = newt_core::mcp::TransportKind::Stdio;
+        fixture.entry.url = None;
+        fixture.status = Some(McpStatus::Skipped {
+            reason: "server closed during initialize".into(),
+            operator_stdio_detail: Some("exit status 2 · stderr: configuration missing".into()),
+            http_status: None,
+        });
+        let panel = McpPanel::new(vec![fixture], false);
+        let text = render(&panel, 100, 27);
+        assert!(
+            text.contains("fixture")
+                && text.contains("exit status 2 · stderr: configuration missing")
+        );
     }
 
     #[test]

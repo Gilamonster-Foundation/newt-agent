@@ -29,6 +29,9 @@ pub use newt_core::sandbox_seam::SandboxKind;
 
 mod net_policy;
 pub use net_policy::{HttpNetGrantRequired, HttpNetworkPolicy};
+mod stdio_diagnostics;
+pub use stdio_diagnostics::stdio_close_diagnostic;
+use stdio_diagnostics::StderrDrain;
 
 /// The network-egress posture a connected MCP server actually achieved (#1243
 /// Leg 4). Honest — never over-claimed: `Gated(n)` means outbound traffic is
@@ -515,7 +518,12 @@ impl<T: Transport> McpConnection<T> {
             let line = tokio::time::timeout(self.timeout, self.transport.recv())
                 .await
                 .with_context(|| format!("timed out awaiting `{method}` response"))??
-                .ok_or_else(|| anyhow!("server closed the connection during `{method}`"))?;
+                .ok_or_else(|| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::UnexpectedEof,
+                        format!("server closed the connection during `{method}`"),
+                    )
+                })?;
             let line = line.trim();
             if line.is_empty() {
                 continue;
@@ -887,14 +895,13 @@ fn prepare_stdio_caveats(
 /// The stdio a stdio MCP child is spawned with, declared BY NAME (#3033): a
 /// raw `std::process::Stdio` converts in as `ConfinedStdio::Other`, which is
 /// unaudited, so Seatbelt resolves `net:none` to `Unknown` and admission
-/// refuses every such spawn on macOS. Piped stdin/stdout carry JSON-RPC; stderr
-/// is discarded so server logging cannot corrupt the stream.
+/// refuses every such spawn on macOS. Stderr has its own pipe, separate from JSON-RPC.
 #[cfg(all(unix, feature = "confine"))]
 fn mcp_child_stdio() -> [agent_bridle::ConfinedStdio; 3] {
     [
         agent_bridle::ConfinedStdio::Piped,
         agent_bridle::ConfinedStdio::Piped,
-        agent_bridle::ConfinedStdio::Null,
+        agent_bridle::ConfinedStdio::Piped,
     ]
 }
 
@@ -940,7 +947,8 @@ fn log_confinement(name: &str, kind: SandboxKind) {
 pub struct StdioTransport {
     /// Kept alive so the child is killed and reaped when this transport drops
     /// (`ConfinedTokioChild`'s kill-on-drop).
-    _child: ConfinedTokioChild,
+    child: ConfinedTokioChild,
+    stderr: StderrDrain,
     stdin: pipe::Sender,
     stdout: tokio::io::Lines<BufReader<pipe::Receiver>>,
     /// The OS sandbox actually applied to the child (honest posture for `/mcp`).
@@ -957,7 +965,8 @@ pub struct StdioTransport {
 pub struct StdioTransport {
     /// Kept alive so the child is not reaped while we hold its pipes
     /// (`kill_on_drop` tears it down when this transport drops).
-    _child: Child,
+    child: Child,
+    stderr: StderrDrain,
     stdin: ChildStdin,
     stdout: tokio::io::Lines<BufReader<ChildStdout>>,
     /// Always `None` here — no OS sandbox confined the spawn.
@@ -984,7 +993,7 @@ impl StdioTransport {
     pub fn egress_proxied(&self) -> bool {
         #[cfg(all(unix, feature = "confine"))]
         {
-            self._child.egress_proxied()
+            self.child.egress_proxied()
         }
         #[cfg(not(all(unix, feature = "confine")))]
         {
@@ -998,7 +1007,7 @@ impl StdioTransport {
     pub fn refused_hosts(&self) -> Vec<String> {
         #[cfg(all(unix, feature = "confine"))]
         {
-            self._child.refused_hosts()
+            self.child.refused_hosts()
         }
         #[cfg(not(all(unix, feature = "confine")))]
         {
@@ -1016,8 +1025,7 @@ impl StdioTransport {
     /// ([`assemble_env_grants`]) — never newt's full inherited environment
     /// (#1155) — and `agent_bridle::ConfinedCommand::spawn_tokio` applies the
     /// exec admission-check, the OS sandbox, and fails closed if a restricted fs
-    /// axis cannot be kernel-enforced. `stderr` is discarded so server logging
-    /// cannot corrupt the JSON-RPC stream.
+    /// axis cannot be kernel-enforced. Stderr drains separately from JSON-RPC.
     pub fn spawn(
         admitted: &newt_mcp_config::mcp::AdmittedServer<'_>,
         caveats: &Caveats,
@@ -1094,8 +1102,12 @@ impl StdioTransport {
         let stdout = child
             .take_stdout()
             .ok_or_else(|| anyhow!("MCP server `{}`: no stdout pipe", entry.name))?;
+        let stderr = child
+            .take_stderr()
+            .ok_or_else(|| anyhow!("MCP server `{}`: no stderr pipe", entry.name))?;
         Ok(Self {
-            _child: child,
+            child,
+            stderr: StderrDrain::spawn(stderr, entry, grants),
             stdin,
             stdout: BufReader::new(stdout).lines(),
             sandbox_kind,
@@ -1135,10 +1147,10 @@ impl StdioTransport {
         let mut cmd = Command::new(command);
         cmd.args(&entry.args)
             .env_clear()
-            .envs(grants)
+            .envs(grants.iter().map(|(key, value)| (key, value)))
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
         // A descriptor the parent left open with close-on-exec cleared would reach the
         // child: an ambient capability. The confined spawn closes them (agent-bridle#319);
@@ -1161,8 +1173,13 @@ impl StdioTransport {
             .stdout
             .take()
             .ok_or_else(|| anyhow!("MCP server `{}`: no stdout pipe", entry.name))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| anyhow!("MCP server `{}`: no stderr pipe", entry.name))?;
         Ok(Self {
-            _child: child,
+            child,
+            stderr: StderrDrain::spawn(stderr, entry, grants),
             stdin,
             stdout: BufReader::new(stdout).lines(),
             sandbox_kind: SandboxKind::None,
@@ -2243,13 +2260,39 @@ async fn finish_connect(
 ) -> Result<ConnectedServer> {
     let timeout = resolve_timeout(entry);
     let mut conn = McpConnection::new_with_timeout(transport, timeout);
-    let init = tokio::time::timeout(timeout, conn.initialize())
-        .await
-        .with_context(|| format!("initializing MCP server `{}`", entry.name))??;
-    let tools = conn
-        .list_tools()
-        .await
-        .with_context(|| format!("listing tools for MCP server `{}`", entry.name))?;
+    let mut phase = "initialize";
+    let mut deadline = tokio::time::Instant::now() + timeout;
+    let startup = async {
+        let init = tokio::time::timeout_at(deadline, conn.initialize())
+            .await
+            .with_context(|| format!("initializing MCP server `{}`", entry.name))??;
+        phase = "tools/list";
+        deadline = tokio::time::Instant::now() + timeout;
+        let tools = conn
+            .list_tools()
+            .await
+            .with_context(|| format!("listing tools for MCP server `{}`", entry.name))?;
+        Ok((init, tools))
+    }
+    .await;
+    let (init, tools) = match startup {
+        Err(error) => {
+            return Err(match &mut conn.transport {
+                AnyTransport::Stdio(t) => {
+                    let transport = t.as_mut();
+                    transport
+                        .stderr
+                        .startup_error(error, phase, deadline, || transport.child.try_wait())
+                        .await
+                }
+                _ => error,
+            });
+        }
+        Ok(result) => result,
+    };
+    if let AnyTransport::Stdio(t) = &mut conn.transport {
+        t.stderr.finish_startup();
+    }
     Ok(ConnectedServer {
         name: entry.name.clone(),
         conn,

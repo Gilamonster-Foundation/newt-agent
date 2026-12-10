@@ -25,14 +25,6 @@ impl RowState {
         }
     }
 
-    pub(crate) fn shadowed() -> Self {
-        Self {
-            label: "shadowed configuration".into(),
-            login: Login::Unavailable,
-            disabled: false,
-        }
-    }
-
     pub(crate) fn label(&self) -> String {
         if self.disabled && self.can_login() {
             format!("{} · disabled (sign in to enable)", self.label)
@@ -60,6 +52,14 @@ pub(crate) fn classify(
         _ if entry.trust != McpTrust::Trusted => {
             ("untrusted · import required".into(), Unavailable)
         }
+        (
+            TransportKind::Stdio,
+            Some(McpStatus::Skipped {
+                operator_stdio_detail: Some(detail),
+                ..
+            }),
+            _,
+        ) => (detail.clone(), Unavailable),
         (TransportKind::Stdio, Some(McpStatus::Skipped { reason, .. }), _)
             if crate::mcp::closed_during_initialize(reason) =>
         {
@@ -207,6 +207,20 @@ mod tests {
             (
                 &stdio,
                 None,
+                Some(McpStatus::Skipped {
+                    reason: "generic connection failure".into(),
+                    operator_stdio_detail: Some(
+                        "exit status 2 · stderr: configuration missing".into(),
+                    ),
+                    http_status: None,
+                }),
+                "exit status 2 · stderr: configuration missing",
+                false,
+                false,
+            ),
+            (
+                &stdio,
+                None,
                 Some(McpStatus::skipped(
                     "sensitive: server closed the connection during `initialize`".into(),
                 )),
@@ -225,15 +239,13 @@ mod tests {
 
     #[test]
     fn batch_includes_disabled_servers_needing_login_and_excludes_ineligible_rows() {
-        let shadowed = RowState::shadowed();
-        assert!(!shadowed.can_login() && !shadowed.needs_login());
         let mut entry = test_http_entry("one");
         entry.enabled = false;
         let row = classify(&entry, None, None);
         assert!(row.can_login() && row.needs_login() && row.label().contains("sign in to enable"));
         entry.trust = McpTrust::Untrusted;
-        let row = classify(&entry, None, None);
-        assert!(!row.can_login() && !row.needs_login());
+        let row = classify(&entry, Some(&AuthState::NeedsFlow), None);
+        assert!(!row.can_login() && !row.needs_login() && row.label().contains("untrusted"));
         entry.trust = McpTrust::Trusted;
         entry.enabled = true;
         entry.headers.insert(

@@ -99,7 +99,8 @@ use backend::{first_emission_this_process, reset_emitted_warnings_for_test};
 use context::default_input_ceiling_pct;
 use layering::{array_merge_strategy, base_is_ambient_newt_toml, mark_project_mcp_untrusted};
 use presentation::{default_spill_lines, default_time_marker_secs, default_tool_output_lines};
-use redact::{redact_arg_secrets, redact_url_secrets};
+pub use redact::redact_arg_secrets;
+use redact::redact_url_secrets;
 
 /// Whether `url` carries a credential: userinfo, or a query value under a
 /// key that names one. What [`Config::to_redacted_toml`] would hide.

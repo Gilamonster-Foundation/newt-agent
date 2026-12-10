@@ -37,7 +37,7 @@ mod management;
 use management::connect_entry;
 
 /// Per-server launch outcome for the `/mcp` surface (#1149).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) enum McpStatus {
     /// Connected, with this many tools registered and the confinement (#1243
     /// Leg 3) + network-egress (Leg 4) postures achieved.
@@ -49,6 +49,7 @@ pub(crate) enum McpStatus {
     /// Skipped at launch (timeout, spawn error, legacy SSE…).
     Skipped {
         reason: String,
+        operator_stdio_detail: Option<String>,
         http_status: Option<u16>,
     },
     /// The server refused the credential: a typed HTTP 401 in the connection
@@ -56,6 +57,42 @@ pub(crate) enum McpStatus {
     Rejected { reason: String, invalid_grant: bool },
     /// `enabled = false` in config — not attempted.
     Disabled,
+}
+
+// Keep child-authored stderr on the explicit operator display paths.
+impl std::fmt::Debug for McpStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Connected {
+                tools,
+                confinement,
+                net,
+            } => f
+                .debug_struct("Connected")
+                .field("tools", tools)
+                .field("confinement", confinement)
+                .field("net", net)
+                .finish(),
+            Self::Skipped {
+                reason,
+                http_status,
+                ..
+            } => f
+                .debug_struct("Skipped")
+                .field("reason", reason)
+                .field("http_status", http_status)
+                .finish_non_exhaustive(),
+            Self::Rejected {
+                reason,
+                invalid_grant,
+            } => f
+                .debug_struct("Rejected")
+                .field("reason", reason)
+                .field("invalid_grant", invalid_grant)
+                .finish(),
+            Self::Disabled => f.write_str("Disabled"),
+        }
+    }
 }
 
 pub(crate) fn closed_during_initialize(reason: &str) -> bool {
@@ -67,6 +104,7 @@ impl McpStatus {
     pub(crate) fn skipped(reason: String) -> Self {
         Self::Skipped {
             reason,
+            operator_stdio_detail: None,
             http_status: None,
         }
     }
@@ -93,6 +131,7 @@ impl McpStatus {
         } else {
             Self::Skipped {
                 reason,
+                operator_stdio_detail: newt_mcp_client::stdio_close_diagnostic(error),
                 http_status,
             }
         }
@@ -863,7 +902,11 @@ impl Mcp {
                         )
                     }
                 }
-                McpStatus::Skipped { reason: r, .. } => format!("  {n}  ✗ skipped: {r}"),
+                McpStatus::Skipped {
+                    reason,
+                    operator_stdio_detail,
+                    ..
+                } => format!("  {n}  ✗ skipped: {}", operator_stdio_detail.as_ref().unwrap_or(reason)),
                 McpStatus::Rejected { reason: r, .. } => format!(
                     "  {n}  ✗ skipped: {r} — {LOGIN_REMEDIATION} (shell: `newt auth {n}`)"
                 ),
@@ -2330,6 +2373,30 @@ mod tests {
         // No text content → raw JSON fallback (still informative).
         let weird = json!({ "structured": 1 });
         assert!(format_result(&weird).contains("structured"));
+    }
+
+    #[test]
+    fn stdio_diagnostics_are_visible_to_the_operator_only() {
+        let mut mcp = Mcp::empty();
+        let reason = "stdio closed during initialize";
+        let detail =
+            "stdio closed during initialize (exit status 2); stderr: configuration missing";
+        mcp.statuses.push((
+            "fixture".into(),
+            McpStatus::Skipped {
+                reason: reason.into(),
+                operator_stdio_detail: Some(detail.into()),
+                http_status: None,
+            },
+        ));
+        let lines = mcp.status_lines(|_| None);
+        assert!(lines
+            .iter()
+            .any(|line| line.contains("fixture") && line.contains(detail)));
+        assert!(!format!("{:?}", mcp.statuses).contains("configuration missing"));
+        let model = mcp.status_json();
+        assert_eq!(model[0]["last_error"], reason);
+        assert!(!model.to_string().contains("configuration missing"));
     }
 
     /// **Every status arm renders, checked without a connection.**
