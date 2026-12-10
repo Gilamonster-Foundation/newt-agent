@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use newt_core::agentic::flock::{FlockLauncher, MemberAuthority};
 use newt_core::agentic::roster::{Member, MemberLog, MemberState};
-use newt_core::agentic::shepherd::{MemberEnd, MEMBER_END_KIND};
+use newt_core::agentic::shepherd::{redact_seat_diagnostic, MemberEnd, MEMBER_END_KIND};
 use newt_core::git_staging::{Refusal, TrustHint};
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
@@ -317,17 +317,28 @@ impl FlockLauncher for FlockHost {
                 log,
                 answered_tx,
             ));
-            let (ended_early, _) = supervise(stderr, &mut process, &mut member, NO_DEADLINE).await;
+            let (ended_early, heard) =
+                supervise(stderr, &mut process, &mut member, NO_DEADLINE).await;
             delivery.abort();
             answers.abort();
-            match ended_early {
-                Some(_) => member.finish(MemberState::Stopped, "stopped"),
-                None => member.finish(MemberState::Failed, "the process exited"),
-            }
+            finish(member, ended_early, &heard);
             drop(files.dir);
         });
         Ok(inbox_tx)
     }
+}
+
+pub(super) fn finish(member: Member, ended_early: Option<&str>, heard: &super::Heard) {
+    if ended_early.is_some() {
+        member.finish(MemberState::Stopped, "stopped");
+        return;
+    }
+    let last = heard
+        .tail
+        .iter()
+        .rfind(|line| !line.trim().is_empty())
+        .map_or("the process exited", String::as_str);
+    member.finish(MemberState::Failed, &redact_seat_diagnostic(last));
 }
 
 #[cfg(test)]

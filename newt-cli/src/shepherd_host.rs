@@ -1296,6 +1296,8 @@ mod tests {
         assert_eq!(heard.calls, 1);
         assert_eq!(roster.rows()[0].activity, "read_file src/lib.rs (call 1)");
         assert!(!process.released && !process.killed);
+        flock::finish(member, why, &heard);
+        assert_eq!(roster.rows()[0].outcome, "error: backend refused");
         drop(held_open);
     }
 
