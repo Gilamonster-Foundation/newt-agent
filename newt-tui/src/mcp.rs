@@ -231,6 +231,11 @@ pub(crate) struct McpLaunchAuthority<'a> {
     /// The session these connects belong to (#3037). Startup connects before
     /// the lifecycle session is installed, so it is passed explicitly.
     pub(crate) session: Option<&'a str>,
+    /// Whether a registration needs a saved `model_access = true` grant before
+    /// its tools reach the model (#3589). True only for the RichTUI session,
+    /// the one surface with a picker to grant it; every other surface exposes
+    /// each enabled registration, as it did before.
+    pub(crate) grant_required: bool,
 }
 
 pub(crate) struct Mcp {
@@ -253,6 +258,9 @@ pub(crate) struct Mcp {
     /// that started Off for want of a grant is in `session_muted` too, and
     /// clearing it would grant it (#3589). Never read when deciding exposure.
     operator_muted: std::collections::BTreeSet<String>,
+    /// See [`McpLaunchAuthority::grant_required`]. When `false`, tracking a
+    /// registration never changes a mute: only `/mcp off` and `/mcp on` do.
+    grant_required: bool,
     /// What the latest login to each server came to (#3449), in the words the
     /// panel uses. Kept beside the connection status, never in place of it: a
     /// failed login leaves the earlier connection error standing, and without
@@ -997,7 +1005,10 @@ impl Mcp {
         )
     }
 
-    /// Seed model access independently of transport authentication.
+    /// Seed model access independently of transport authentication. Only a
+    /// session that [requires a grant](McpLaunchAuthority::grant_required)
+    /// does: elsewhere this records the registration and leaves every mute to
+    /// `/mcp off` and `/mcp on`.
     pub(super) fn track_entry(&mut self, entry: McpServerEntry) {
         let name = entry.name.clone();
         let always = entry.model_access && entry.trust == newt_core::mcp::McpTrust::Trusted;
@@ -1007,7 +1018,7 @@ impl Mcp {
             previous.model_access == current.model_access
                 && Self::same_registration(previous, current)
         });
-        if !same {
+        if self.grant_required && !same {
             self.set_session_access(&name, always);
         }
     }
@@ -1135,19 +1146,7 @@ impl Mcp {
     /// always builds via [`Self::connect`]).
     #[cfg(test)]
     pub(crate) fn empty() -> Self {
-        Self {
-            statuses: Vec::new(),
-            status_entries: Default::default(),
-            servers: Vec::new(),
-            protection: None,
-            session_muted: std::collections::BTreeSet::new(),
-            operator_muted: std::collections::BTreeSet::new(),
-            last_login: std::collections::BTreeMap::new(),
-            pending_logins: Default::default(),
-            login_wake: Default::default(),
-            login_batch: Default::default(),
-            sanitize_server_names: true,
-        }
+        Self::from_launch(Vec::new(), Vec::new(), None, true, true, Vec::new())
     }
 
     /// Discover (newt config + Claude Code config) and connect to every **stdio**
@@ -1166,6 +1165,7 @@ impl Mcp {
             caveats,
             protection,
             session,
+            grant_required,
         } = authority;
         let (mut grant_net, startup_cancel) = match grant_net {
             Some((prompt, cancel)) => (Some(prompt), Some(cancel)),
@@ -1228,6 +1228,27 @@ impl Mcp {
             }
         }
         synchronize_http_reconnect_policy(&mut servers, &http_startup);
+        Self::from_launch(
+            statuses,
+            servers,
+            protection,
+            sanitize_server_names,
+            grant_required,
+            entries,
+        )
+    }
+
+    /// The state `connect` ends in: what startup connected, with model access
+    /// seeded for every discovered registration (#3589). Split out so the
+    /// seeding runs without a transport.
+    fn from_launch(
+        statuses: Vec<(String, McpStatus)>,
+        servers: Vec<ReconnectableServer>,
+        protection: Option<std::sync::Arc<newt_core::workspace_protection::WorkspaceProtection>>,
+        sanitize_server_names: bool,
+        grant_required: bool,
+        entries: Vec<McpServerEntry>,
+    ) -> Self {
         let mut mcp = Self {
             statuses,
             status_entries: Default::default(),
@@ -1235,6 +1256,7 @@ impl Mcp {
             protection,
             session_muted: std::collections::BTreeSet::new(),
             operator_muted: std::collections::BTreeSet::new(),
+            grant_required,
             last_login: std::collections::BTreeMap::new(),
             pending_logins: Default::default(),
             login_wake: Default::default(),
@@ -1978,6 +2000,46 @@ mod tests {
         mcp.statuses[2].1 = connected();
         assert!(mcp.is_muted("c"));
         assert!(mcp.unmute("c") && !mcp.is_muted("c"));
+    }
+
+    /// #3589 seeded every registration without a saved grant as Off inside
+    /// `Mcp::connect`, which every surface runs, though only the RichTUI session
+    /// has the picker that grants one. A lean, piped or `--no-default-features`
+    /// session hid its configured servers with only `/mcp on <name>` to bring
+    /// them back. A launch that does not require grants exposes every enabled
+    /// registration, as before #3589, and tracking an edited registration there
+    /// leaves an operator's `/mcp off` alone.
+    #[test]
+    fn only_a_grant_requiring_launch_seeds_registrations_off() {
+        use newt_core::mcp::McpTrust::{Trusted, Untrusted};
+        let entry = |name: &str, granted: bool, trust| McpServerEntry {
+            name: name.into(),
+            model_access: granted,
+            trust,
+            ..http_entry("https://docs.example.test/mcp")
+        };
+        let launch = |grant_required| {
+            let entries = vec![
+                entry("ungranted", false, Trusted),
+                entry("granted", true, Trusted),
+                entry("borrowed", true, Untrusted),
+            ];
+            Mcp::from_launch(Vec::new(), Vec::new(), None, true, grant_required, entries)
+        };
+        let muted = |mcp: &Mcp| ["ungranted", "granted", "borrowed"].map(|name| mcp.is_muted(name));
+
+        // RichTUI: Off until a Trusted registration carries a saved grant.
+        assert_eq!(muted(&launch(true)), [true, false, true]);
+        // Any other surface: nothing is hidden at launch.
+        let mut lean = launch(false);
+        assert_eq!(muted(&lean), [false, false, false]);
+
+        // An operator's `/mcp off` outlives a reconnect of an edited registration.
+        lean.set_session_access("granted", false);
+        let mut edited = entry("granted", true, Trusted);
+        edited.url = Some("https://docs.example.test/edited".into());
+        lean.track_entry(edited);
+        assert!(lean.is_muted("granted"));
     }
 
     #[test]

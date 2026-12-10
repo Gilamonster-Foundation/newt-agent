@@ -3345,6 +3345,8 @@ fn session_body(
                 caveats: &connect_caveats,
                 protection: workspace_settings.protection.clone(),
                 session: Some(lifecycle_session.as_str()),
+                // Only the RichTUI has the picker that grants model access.
+                grant_required: surface_is_rich,
             },
             &explicit_net_hosts,
             Some((&mut grant_net, &startup_cancel)),
