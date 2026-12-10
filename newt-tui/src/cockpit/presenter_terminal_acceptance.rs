@@ -105,6 +105,58 @@ pub(crate) fn flock_exit_case(busy: bool) {
     );
 }
 
+/// Grounds #3611: a line sent to a sub-agent returns from `submit` without
+/// answering main's pending read or queueing a line for it. The source-order
+/// check this replaces proved the same claim only by where the `return` sat in
+/// the text; a live seat drives the behaviour itself, asserting the session's
+/// read is still pending, nothing was queued for main, and the member's roster
+/// log recorded `you: hi`.
+#[test]
+#[ignore = "real-PTY acceptance tier; weekly, release, and scoped PTY CI only"]
+fn flock_sent_line_leaves_mains_read_pending() {
+    crate::interaction_view_pty_test::drive_cockpit_case("flock_sent_line");
+}
+
+/// A line routed to a sub-agent never answers main's pending read: `submit`
+/// returns through `Routed::Sent` before it takes the reply or queues the
+/// line. The member's roster log is read straight off the shared roster, the
+/// same way `flock_wq_case` asserts its text arrived.
+pub(crate) fn flock_sent_line_case() {
+    let tty = TestTty::install();
+    let surface = crate::rich_input::RichSurface::new(None).unwrap();
+    let mut cockpit = Presenter::open(surface).unwrap();
+    let roster = newt_core::agentic::roster::Roster::monotonic();
+    let flock =
+        newt_core::agentic::flock::Flock::new(Arc::clone(&roster), Arc::new(KeepAlive::default()));
+    let name = flock
+        .start(Some("a"), &crate::commands::flock::test_authority())
+        .unwrap();
+    let id = flock.id_of(&name).unwrap();
+    cockpit.switch.switch_in(&roster, id);
+    cockpit
+        .handle_request(SurfaceRequest::SetFlock(Arc::new(flock)))
+        .unwrap();
+    let (reply, read) = std::sync::mpsc::sync_channel(1);
+    let request = SurfaceRequest::ReadLine {
+        prompt: String::new(),
+        reply,
+    };
+    cockpit.handle_request(request).unwrap();
+    cockpit.submit("hi".into());
+    assert!(
+        matches!(read.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)),
+        "main's read must stay pending while a member takes the line"
+    );
+    assert!(cockpit.queued.is_empty(), "nothing is queued for main");
+    assert!(
+        roster.log(id).iter().any(|line| line == "you: hi"),
+        "the member's log: {:?}",
+        roster.log(id)
+    );
+    drop(cockpit);
+    drop(tty);
+}
+
 /// A durable-member launcher for the acceptance tier: it keeps each member's
 /// handle and inbox alive the way a host process's task would, so `Flock::send`
 /// finds the member live and records the operator's line on its roster log.

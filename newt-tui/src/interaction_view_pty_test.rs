@@ -190,6 +190,9 @@ fn interaction_view_child() {
         "flock_exit_idle" | "flock_exit_busy" => {
             crate::cockpit::presenter::flock_exit_case(mode == "flock_exit_busy");
         }
+        "flock_sent_line" => {
+            crate::cockpit::presenter::flock_sent_line_case();
+        }
         "flock_enter_ended" => {
             crate::cockpit::presenter::flock_enter_ended_case();
         }

@@ -2537,27 +2537,6 @@ pub(crate) fn supported() -> bool {
 #[cfg_attr(test, serial_test::serial(tty_arbiter))]
 #[cfg(test)]
 mod tests {
-    /// #3569: a line routed to a sub-agent returns before `submit` touches the
-    /// session's read or its queue (the turn is only touched through `close`, which
-    /// only an exit line reaches). A `Presenter` needs a real pty
-    /// (`Presenter::open` leases the terminal's rows), so this is the
-    /// source-order form of that claim, as the raw-mode guard below is.
-    #[test]
-    fn a_line_for_a_sub_agent_returns_before_it_reaches_the_sessions_read_or_queue() {
-        let src = crate::production_source(include_str!("presenter.rs"));
-        let submit = &src[src.find("    fn submit(&mut self, body: String)").unwrap()..];
-        let submit = &submit[..submit.find("    fn close(&mut self)").unwrap()];
-        let route = submit.find("self.switch.route(").expect("submit routes");
-        let sent = submit.find("Routed::Sent => return").expect("Sent returns");
-        for touch in ["pending_read.take()", "queued.push_back"] {
-            let at = submit.find(touch).expect(touch);
-            assert!(
-                route < sent && sent < at,
-                "`{touch}` comes before the route returns"
-            );
-        }
-    }
-
     /// **The presenter USES the guard** (#1925), which the PTY tests cannot
     /// show. They prove `RawModeGuard` restores; a guard that is correct and
     /// unused is exactly the state these files were in before #1897.
@@ -4020,8 +3999,8 @@ pub(crate) use terminal_acceptance::{
     cockpit_acceptance_case, cockpit_agent_list_case, cockpit_bang_case,
     cockpit_buffered_input_case, cockpit_clarification_input_case, cockpit_panel_gap_case,
     cockpit_panel_loop_case, cockpit_panel_reopen_case, cockpit_resize_anchor_case,
-    flock_enter_ended_case, flock_exit_case, flock_wq_case, panel_live_resize_case,
-    panel_resize_case,
+    flock_enter_ended_case, flock_exit_case, flock_sent_line_case, flock_wq_case,
+    panel_live_resize_case, panel_resize_case,
 };
 
 #[cfg(feature = "live-spill")]
