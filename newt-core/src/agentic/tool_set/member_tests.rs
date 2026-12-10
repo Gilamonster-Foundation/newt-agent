@@ -23,6 +23,7 @@ fn derive_with(exposure: &ExposureSettings) -> (Value, HiddenTools) {
             experiential: true,
             scheduled: true,
             devops: true,
+            herdr: true,
             operating_mode: true,
             plan_mode: true,
             plan_mode_active: false,
@@ -232,4 +233,18 @@ fn print_member_catalog_sizes() {
     for (seat, profile, review) in seats() {
         line(seat, &member(&profile, review).0);
     }
+}
+
+/// #3570: no pane tool is offered unless the host supplied the Herdr driver.
+#[test]
+fn herdr_panes_is_offered_only_when_the_host_has_it() {
+    let off = Advertise::default();
+    let on = Advertise {
+        herdr: true,
+        ..Default::default()
+    };
+    let exposure = ExposureSettings::default();
+    let has = |a| names(&derive_for(a, &exposure).0).contains(&"herdr_panes".to_owned());
+    assert!(!has(off), "offered outside Herdr or with shepherding off");
+    assert!(has(on));
 }

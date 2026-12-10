@@ -905,6 +905,8 @@ pub struct ChatCtx<'a> {
     pub operating_mode_control: Option<&'a dyn OperatingModeControl>,
     /// Available only on operator-authored turns in a shared Herdr session.
     pub devops_pane: Option<&'a DevOpsPane<'a>>,
+    /// Shepherding inside Herdr (#3570): labelled panes the operator granted.
+    pub herdr_panes: Option<&'a DevOpsPane<'a>>,
     /// Session-local state behind `enter_plan_mode` / `exit_plan_mode`.
     ///
     /// The dispatcher checks this collaborator before every tool call, so
@@ -1169,6 +1171,7 @@ pub async fn chat_complete_with_prompt_and_artifacts(
         git_tool,
         crew_runner,
         devops_pane,
+        herdr_panes,
         operating_mode_control,
         plan_mode_control,
         plan_draft_sink,
@@ -1371,6 +1374,7 @@ pub async fn chat_complete_with_prompt_and_artifacts(
             experiential: advertise_experiential,
             scheduled: advertise_scheduled,
             devops: devops_pane.is_some(),
+            herdr: herdr_panes.is_some(),
             operating_mode: advertise_operating_mode,
             plan_mode: advertise_plan_mode,
             plan_mode_active: advertise_plan_mode_active,
@@ -3393,6 +3397,7 @@ pub async fn chat_complete_with_prompt_and_artifacts(
                         experience_store,
                         step_ledger,
                         devops_pane,
+                        herdr_panes,
                         operating_mode_control,
                         plan_mode_control,
                         plan_draft_sink,
@@ -3970,6 +3975,10 @@ impl RepeatCallGuard {
         execution: Option<crate::ExecOutcome>,
     ) -> Option<RepeatMemo> {
         if !ok {
+            // The operator's no is a decision to report, not an error to correct.
+            if name == "herdr_panes" && result.contains(OPERATOR_DENIED) {
+                return None;
+            }
             let lower = result.to_ascii_lowercase();
             return Some(RepeatMemo::Failure {
                 first_line: first_line(result),
@@ -4866,7 +4875,15 @@ const CONFINEMENT_DENIAL_NEEDLES: [&str; 3] = [
 /// an exec-denial claim; they do not prescribe how the agent should recover.
 const OS_PERMISSION_DENIAL_NEEDLES: [&str; 2] = ["permission denied", "permission-denied"];
 
+/// How a `herdr_panes` result begins when the operator said no to a grant or an
+/// execute (#3570). One phrase, shared with the TUI that writes it, so the
+/// denial guard and the retry guard recognise it as a fact, not an error.
+pub const OPERATOR_DENIED: &str = "The operator denied this.";
+
 fn run_command_result_is_denial(tool_name: &str, ok: bool, result: &str) -> bool {
+    if tool_name == "herdr_panes" {
+        return !ok && result.contains(OPERATOR_DENIED);
+    }
     if tool_name != "run_command" || ok {
         return false;
     }
@@ -6236,6 +6253,7 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
         git_tool,
         crew_runner,
         devops_pane,
+        herdr_panes,
         operating_mode_control,
         plan_mode_control,
         plan_draft_sink,
@@ -6447,6 +6465,7 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
             experiential: advertise_experiential,
             scheduled: advertise_scheduled,
             devops: devops_pane.is_some(),
+            herdr: herdr_panes.is_some(),
             operating_mode: advertise_operating_mode,
             plan_mode: advertise_plan_mode,
             plan_mode_active: advertise_plan_mode_active,
@@ -8388,6 +8407,7 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                         experience_store,
                         step_ledger,
                         devops_pane,
+                        herdr_panes,
                         operating_mode_control,
                         plan_mode_control,
                         plan_draft_sink,
@@ -9186,6 +9206,7 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
         git_tool,
         crew_runner,
         devops_pane,
+        herdr_panes,
         operating_mode_control,
         plan_mode_control,
         plan_draft_sink,
@@ -9430,6 +9451,7 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
             experiential: advertise_experiential,
             scheduled: advertise_scheduled,
             devops: devops_pane.is_some(),
+            herdr: herdr_panes.is_some(),
             operating_mode: advertise_operating_mode,
             plan_mode: advertise_plan_mode,
             plan_mode_active: advertise_plan_mode_active,
@@ -11283,6 +11305,7 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                         experience_store,
                         step_ledger,
                         devops_pane,
+                        herdr_panes,
                         operating_mode_control,
                         plan_mode_control,
                         plan_draft_sink,
@@ -11962,6 +11985,7 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
         git_tool,
         crew_runner,
         devops_pane,
+        herdr_panes,
         operating_mode_control,
         plan_mode_control,
         plan_draft_sink,
@@ -12139,6 +12163,7 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
             experiential: advertise_experiential,
             scheduled: advertise_scheduled,
             devops: devops_pane.is_some(),
+            herdr: herdr_panes.is_some(),
             operating_mode: advertise_operating_mode,
             plan_mode: advertise_plan_mode,
             plan_mode_active: advertise_plan_mode_active,
@@ -13357,6 +13382,7 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
                         experience_store,
                         step_ledger,
                         devops_pane,
+                        herdr_panes,
                         operating_mode_control,
                         plan_mode_control,
                         plan_draft_sink,

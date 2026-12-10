@@ -3079,6 +3079,8 @@ fn session_body(
     // Session working style. This never grants authority; plan/diagnose only
     // narrow the existing prompt-disposition and caveat boundaries.
     let mut devops: Option<crate::devops::DevOps> = None;
+    // #3570: grants for other Herdr panes. In memory only; shepherding off drops them.
+    let mut herdr_panes: Option<crate::herdr_panes::Panes> = None;
     let mut approve = crate::approve::Approve::default();
     let mut active_operating_mode = OperatingMode::Chat;
     // Model-selected working style while the human leaves `/mode auto`
@@ -7017,6 +7019,7 @@ fn session_body(
                                                 experiential: features.experiential,
                                                 scheduled: features.scheduled,
                                                 devops: devops.as_ref().is_some_and(|p|p.enabled()),
+                                                herdr: herdr_panes.is_some(),
                                                 operating_mode: active_operating_mode
                                                     == OperatingMode::Auto,
                                                 plan_mode: true,
@@ -10181,11 +10184,21 @@ fn session_body(
                     let tool_offload_on = turn_features.tool_offload;
                     let scratchpad_on = turn_features.scratchpad;
                     let semantic_on = turn_features.semantic;
+                    if crate::settings_form::shepherding() != newt_core::config::ShepherdSetting::On
+                    {
+                        herdr_panes = None;
+                    } else if herdr_panes.is_none() {
+                        herdr_panes =
+                            crate::herdr_panes::Panes::open(|k| std::env::var(k).ok(), true);
+                    }
                     let mut session_controls = session_control_prompt(
                         active_operating_mode,
                         turn_operating_mode,
                         turn_posture.as_ref(),
                     );
+                    if let Some(panes) = &herdr_panes {
+                        session_controls.push_str(&panes.note());
+                    }
                     if let Some(panes) = &devops {
                         panes.append_drive_guidance(&mut session_controls, pane_intent);
                     }
@@ -10870,6 +10883,24 @@ fn session_body(
                     };
                     let devops_pane =
                         pane_active.then_some(&drive_pane as &newt_core::agentic::DevOpsPane<'_>);
+                    let herdr_state = std::sync::Mutex::new(
+                        herdr_panes
+                            .as_mut()
+                            .filter(|_| model_input_origin.is_operator()),
+                    );
+                    let herdr_call = |args: &serde_json::Value| {
+                        let mut guard = herdr_state
+                            .lock()
+                            .map_err(|_| "Herdr panes unavailable".to_owned())?;
+                        let panes = guard.as_deref_mut().ok_or("No Herdr panes")?;
+                        panes
+                            .call(args, cfg.tool_exposure().read_only, &ask_surface)
+                            .map_err(|e| format!("{e:#}"))
+                    };
+                    let herdr_panes_tool = herdr_state
+                        .lock()
+                        .is_ok_and(|g| g.is_some())
+                        .then_some(&herdr_call as &newt_core::agentic::DevOpsPane<'_>);
                     let operating_mode_control = (active_operating_mode == OperatingMode::Auto)
                         .then_some(
                             &turn_auto_mode_control
@@ -11165,6 +11196,7 @@ fn session_body(
                                         // the `/team` tools when present.
                                         crew_runner,
                                         devops_pane,
+                                        herdr_panes: herdr_panes_tool,
                                         operating_mode_control,
                                         plan_mode_control: Some(
                                             &conversation_mode_states.plan

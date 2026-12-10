@@ -20,6 +20,7 @@ mod flock_intake;
 #[cfg(feature = "flock")]
 mod flock_ui;
 mod help;
+mod herdr_panes;
 #[cfg(feature = "rich-tui")]
 mod inference_panel;
 mod migration_notices;

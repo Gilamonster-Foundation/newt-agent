@@ -24,10 +24,10 @@ pub(crate) const HELP: &str = "\
 /mode default                                 Return to normal chat from any mode";
 
 #[derive(Clone, Deserialize)]
-struct Pane {
-    pane_id: String,
-    terminal_id: String,
-    tab_id: String,
+pub(crate) struct Pane {
+    pub(crate) pane_id: String,
+    pub(crate) terminal_id: String,
+    pub(crate) tab_id: String,
 }
 
 impl Pane {
@@ -41,7 +41,7 @@ impl Pane {
 
 #[derive(Clone)]
 pub(crate) struct Herdr {
-    socket: PathBuf,
+    pub(crate) socket: PathBuf,
     pub(crate) parent: String,
 }
 
@@ -423,7 +423,7 @@ impl DevOps {
     }
 }
 
-fn literal(args: &Value) -> Result<&str> {
+pub(crate) fn literal(args: &Value) -> Result<&str> {
     let text = args["text"].as_str().context("text is required")?;
     ensure!(
         !text.is_empty() && text.len() <= 4096 && !text.chars().any(char::is_control),

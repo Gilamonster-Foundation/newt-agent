@@ -2481,3 +2481,36 @@ fn deferred_exec_grant_releases_only_the_authorized_retry() {
     );
     assert!(guard.repeat_steer("run_command", &other).is_some());
 }
+
+/// #3570 live run: the retry guard answered an operator's denial with "it
+/// failed ... correct its cause before retrying". A denial is the operator's
+/// decision, not an error to correct, so it leaves no failure memo; any other
+/// herdr_panes failure still does.
+#[test]
+fn an_operator_denial_is_not_steered_as_an_error_to_correct() {
+    let (_dir, workspace, caveats) = read_memo_fixture("unused.txt", "");
+    let scope = || ReadScope {
+        workspace: &workspace,
+        caveats: &caveats,
+    };
+    let mut g = RepeatCallGuard::default();
+    let args = serde_json::json!({"action":"execute","pane":"build","text":"ls"});
+    g.record(
+        "herdr_panes",
+        &args,
+        false,
+        &format!("error: {OPERATOR_DENIED} Tell them it was denied."),
+        None,
+        scope(),
+    );
+    assert!(g.repeat_steer("herdr_panes", &args).is_none());
+    g.record(
+        "herdr_panes",
+        &args,
+        false,
+        "error: No pane labelled build.",
+        None,
+        scope(),
+    );
+    assert!(g.repeat_steer("herdr_panes", &args).is_some());
+}

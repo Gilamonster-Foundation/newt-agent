@@ -494,7 +494,7 @@ fn run_with(exposure: &super::tools::ExposureSettings) -> &'static str {
     }
 }
 
-/// The `run_command` command strings the model issued this turn, read straight
+/// The `run_command` command strings (and `herdr_panes` execute texts) the model issued this turn, read straight
 /// from the requested calls in `messages` (the raw args, before the trace
 /// digests them) — so the loop needs no separate accumulator. Pure over the JSON.
 ///
@@ -514,16 +514,25 @@ pub fn commands_from_messages(messages: &[serde_json::Value]) -> Vec<String> {
         chat.chain(responses)
     });
     calls
-        .filter(|f| f["name"].as_str() == Some("run_command"))
         .filter_map(|f| {
             let args = &f["arguments"];
-            match args.as_str() {
-                Some(s) => serde_json::from_str::<serde_json::Value>(s)
-                    .ok()?
-                    .get("command")?
-                    .as_str()
-                    .map(String::from),
-                None => args.get("command")?.as_str().map(String::from),
+            let parsed;
+            let args = match args.as_str() {
+                Some(s) => {
+                    parsed = serde_json::from_str::<serde_json::Value>(s).ok()?;
+                    &parsed
+                }
+                None => args,
+            };
+            // An execute sent to another Herdr pane (#3570) is the same attempt
+            // as a run_command: the gate asks "did you try?", and a denial by
+            // the operator still counts, as a denied run_command does.
+            match f["name"].as_str()? {
+                "run_command" => args.get("command")?.as_str().map(String::from),
+                "herdr_panes" if args["action"] == "execute" => {
+                    args.get("text")?.as_str().map(String::from)
+                }
+                _ => None,
             }
         })
         .collect()
