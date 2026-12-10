@@ -2556,6 +2556,18 @@ impl Config {
         enabled: bool,
         expected: Option<&crate::mcp::McpServerEntry>,
     ) -> Result<String> {
+        Self::with_mcp_field_if_unchanged(text, name, expected, "enabled", |entry| {
+            (entry.enabled != enabled).then(|| toml_edit::value(enabled))
+        })
+    }
+
+    fn with_mcp_field_if_unchanged(
+        text: &str,
+        name: &str,
+        expected: Option<&crate::mcp::McpServerEntry>,
+        field: &str,
+        value: impl FnOnce(&crate::mcp::McpServerEntry) -> Option<toml_edit::Item>,
+    ) -> Result<String> {
         let (index, entry) = mcp_entry(text, name)?
             .ok_or_else(|| NewtError::Config(format!("no [[mcp_servers]] entry named `{name}`")))?;
         if expected.is_some_and(|selected| *selected != entry) {
@@ -2563,14 +2575,11 @@ impl Config {
                 "MCP entry changed during login; reopen authentication".into(),
             ));
         }
-        // Decided from the typed entry, so a section the writers cannot edit
-        // (an inline array) refuses only a real change.
-        if entry.enabled == enabled {
+        let Some(value) = value(&entry) else {
             return Ok(text.to_owned());
-        }
+        };
         edit_mcp_toml(text, |doc| {
-            let entry = mcp_entry_table(doc, index)?;
-            replace_in_place(entry, "enabled", toml_edit::value(enabled));
+            replace_in_place(mcp_entry_table(doc, index)?, field, value);
             Ok(())
         })
     }
@@ -2976,6 +2985,37 @@ impl Config {
         Self::set_mcp_server_enabled_in_file_with(path, &expected.name, true, Some(expected), || {})
     }
 
+    /// Save the resource identifier the operator confirmed for this exact entry.
+    pub fn approve_mcp_oauth_resource(
+        path: &Path,
+        expected: &crate::mcp::McpServerEntry,
+        resource: &str,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            expected.trust == crate::mcp::McpTrust::Trusted
+                && expected.transport == crate::mcp::TransportKind::Http
+                && crate::mcp::valid_oauth_resource(resource),
+            "MCP resource approval requires a trusted HTTP entry and a valid resource identifier"
+        );
+        Self::edit_owned_mcp_server(
+            path,
+            &expected.name,
+            |text| {
+                Self::with_mcp_field_if_unchanged(
+                    text,
+                    &expected.name,
+                    Some(expected),
+                    "oauth_resource",
+                    |entry| {
+                        (entry.oauth_resource.as_deref() != Some(resource))
+                            .then(|| toml_edit::value(resource))
+                    },
+                )
+            },
+            || {},
+        )
+    }
+
     /// [`Self::set_mcp_server_enabled_in_file`], running `before_recheck`
     /// between the read and the re-check: the window a concurrent edit lands in.
     fn set_mcp_server_enabled_in_file_with(
@@ -2983,6 +3023,20 @@ impl Config {
         name: &str,
         enabled: bool,
         expected: Option<&crate::mcp::McpServerEntry>,
+        before_recheck: impl FnOnce(),
+    ) -> anyhow::Result<()> {
+        Self::edit_owned_mcp_server(
+            path,
+            name,
+            |text| Self::with_mcp_enabled_if_unchanged(text, name, enabled, expected),
+            before_recheck,
+        )
+    }
+
+    fn edit_owned_mcp_server(
+        path: &Path,
+        name: &str,
+        edit: impl FnOnce(&str) -> Result<String>,
         before_recheck: impl FnOnce(),
     ) -> anyhow::Result<()> {
         let destination = crate::atomic_fs::ResolvedPath::resolve(path).map_err(|error| {
@@ -3000,7 +3054,7 @@ impl Config {
         }
         let original = std::fs::read_to_string(destination.as_path())
             .map_err(|error| anyhow::anyhow!("reading MCP config {}: {error}", path.display()))?;
-        let updated = Self::with_mcp_enabled_if_unchanged(&original, name, enabled, expected)
+        let updated = edit(&original)
             .map_err(|error| anyhow::anyhow!("updating MCP config {}: {error}", path.display()))?;
         if updated == original {
             return Ok(());
