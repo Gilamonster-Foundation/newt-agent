@@ -1242,10 +1242,8 @@ impl Mcp {
     /// OpenAI-style function tool definitions for every remote tool, with names
     /// namespaced `server__tool` so two servers cannot collide.
     ///
-    /// Server names are sanitized (hyphens → underscores) before advertising
-    /// because some API proxies (e.g. NVIDIA inference → Anthropic backend)
-    /// normalise hyphens in tool names to underscores.  Advertising the
-    /// sanitized form ensures the model's tool calls round-trip back unchanged.
+    /// Advertising and dispatch use the same server prefix. The registration
+    /// name remains available for operator controls and credentials.
     pub(crate) fn tool_defs(&self) -> Vec<Value> {
         let mut out = Vec::new();
         for server in &self.servers {
@@ -1265,7 +1263,7 @@ impl Mcp {
 
     /// Whether `name` is a namespaced tool belonging to a connected server.
     ///
-    /// Matches the sanitized form (hyphens → underscores in the server prefix)
+    /// Matches the same server prefix used to advertise the tool
     /// so that a tool advertised as `acme_server__X` routes to the server
     /// stored as `acme-server`. Session-muted servers do not handle calls.
     pub(crate) fn handles(&self, name: &str) -> bool {
@@ -2794,3 +2792,5 @@ mod tests {
 mod workspace_protection_tests;
 
 // Model: gpt-6.2-astra | Harness: Codex | Operator: S Hartsock | Time: 20:10 EST | Date: 2026-12-09
+
+// Model: gpt-6.2-astra | Harness: Codex | Operator: S Hartsock | Time: 01:28 EST | Date: 2026-12-10

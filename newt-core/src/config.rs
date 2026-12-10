@@ -824,13 +824,10 @@ pub struct TuiConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mid_loop_trim_tokens: Option<usize>,
 
-    /// Normalise hyphens to underscores in MCP server names when advertising
-    /// tool definitions and routing tool calls.  Some API proxies (e.g. those
-    /// that wrap the Anthropic backend) replace hyphens with underscores in
-    /// tool names; advertising the sanitised form ensures the model's tool
-    /// calls round-trip back unchanged and routes correctly.  Default: `true`.
-    /// Set to `false` only when every connected MCP server is behind a proxy
-    /// that preserves hyphens verbatim.
+    /// Use provider-compatible characters in MCP server prefixes when advertising
+    /// tools and routing calls. Hyphens become underscores for proxy compatibility.
+    /// Other punctuation and non-ASCII characters use hexadecimal escapes.
+    /// Defaults to true. Set to false to send server names verbatim.
     #[serde(default = "default_sanitize_mcp_server_names")]
     pub sanitize_mcp_server_names: bool,
 
@@ -3840,3 +3837,5 @@ mod retired_soul_tests {
 }
 
 // Model: GPT-6 | Harness: Codex | Operator: S Hartsock | Time: 18:28 EST | Date: 2026-12-08
+
+// Model: gpt-6.2-astra | Harness: Codex | Operator: S Hartsock | Time: 01:28 EST | Date: 2026-12-10

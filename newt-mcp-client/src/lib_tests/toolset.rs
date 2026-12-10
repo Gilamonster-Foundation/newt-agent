@@ -122,6 +122,20 @@ fn server_prefix_sanitizes_hyphens_when_enabled() {
 }
 
 #[test]
+fn server_prefix_encodes_provider_invalid_characters_without_creating_a_separator() {
+    for (name, expected) in [
+        ("docs/proxy", "docsx2fxproxy"),
+        ("a/._é", "ax2fxx2ex_xe9x"),
+        ("/", "x2fx"),
+    ] {
+        assert_eq!(server_prefix(name, true), expected);
+        assert_eq!(server_prefix(name, false), name);
+        let qualified = namespaced(expected, "read");
+        assert_eq!(split_namespaced(&qualified), Some((expected, "read")));
+    }
+}
+
+#[test]
 fn handles_matches_sanitized_prefix_only() {
     let toolset = McpToolset {
         servers: vec![ToolsetServer {
@@ -185,7 +199,7 @@ async fn call_wraps_a_successful_result_as_untrusted_data() {
     let mut toolset = McpToolset {
         servers: vec![ToolsetServer {
             live: ConnectedServer {
-                name: "modulex".to_string(),
+                name: "docs/proxy".to_string(),
                 conn: McpConnection::new(AnyTransport::Mock(MockTransport::new([
                     r#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"3 dirty trees"}]}}"#,
                 ]))),
@@ -200,9 +214,9 @@ async fn call_wraps_a_successful_result_as_untrusted_data() {
         sanitize_server_names: true,
     };
     let out = toolset
-        .call("modulex__routine_run", &json!({"routine": "morning"}))
+        .call("docsx2fxproxy__routine_run", &json!({"routine": "morning"}))
         .await;
-    assert!(out.starts_with("<untrusted-data source=\"modulex__routine_run\">"));
+    assert!(out.starts_with("<untrusted-data source=\"docsx2fxproxy__routine_run\">"));
     assert!(out.contains("3 dirty trees"));
 }
 
@@ -448,3 +462,5 @@ async fn headless_warns_about_missing_auth_before_the_first_dial_3038() {
         "{events:?}"
     );
 }
+
+// Model: gpt-6.2-astra | Harness: Codex | Operator: S Hartsock | Time: 01:28 EST | Date: 2026-12-10
