@@ -822,11 +822,12 @@ test, and replacing the existing OCAP or modal framework.
 manager, OAuth login selection, and startup cancellation.
 **Implements:** show per-server connection progress and a complete count of
 connected, login-required, unavailable, disabled, and unattempted servers.
-Before the chat prompt appears, offer a one-run checklist of HTTP MCP servers
-without a usable saved login; authenticate only the selected servers through
-the existing OAuth and OCAP permission path. `/mcp login [server]` and
-`/mcp login-all` open the MCP manager, where an operator can inspect servers,
-login, enable or disable, reconnect, and see a safe last-login diagnosis.
+Before the chat prompt appears, offer a one-run checklist of the HTTP MCP
+servers that need a sign-in; queue only the selected servers on the existing
+sign-in batch, which runs through the same OAuth and OCAP permission path once
+the prompt is up. `/mcp login [server]` opens the MCP manager, where an
+operator can inspect servers, login, enable or disable, reconnect, and see a
+safe last-login diagnosis. `/mcp login-all` and `/mcp auth` are unchanged.
 Refreshable saved OAuth credentials are not prompted for again.
 **Tests:** startup progress counts and cancellation, selected checklist and
 skip behavior, login target readiness, manager focus and enable/disable actions,

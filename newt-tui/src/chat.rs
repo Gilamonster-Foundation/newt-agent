@@ -5344,7 +5344,7 @@ fn session_body(
                                     manage_mcp!(crate::mcp_manager::run, Some(n.to_string()));
                                     #[cfg(not(feature = "rich-tui"))]
                                     print_newt(
-                                        "MCP login manager requires the rich terminal feature; use `newt auth <server>` in a shell",
+                                        &format!("run `newt auth {n}` in a shell to (re)authenticate, then relaunch"),
                                         color,
                                         verbose,
                                     );

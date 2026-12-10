@@ -520,7 +520,8 @@ Use /help for the in-session command list."
   /mcp disable <name>          durable: write enabled=false to config + drop now
   /mcp enable <name>           durable: write enabled=true; choose Reconnect in MCP
   /mcp auth  (or /auth)        choose a server to sign in, or press a for all
-  /mcp auth <name>             how to (re)authenticate (`newt auth <name>`)
+  /mcp login [name]            open the manager, on <name> when given
+                               (/mcp auth <name> does the same)
   /mcp login-all               sign in to every server that needs a login, in
                                turn (`newt auth --all`); Ctrl-C stops the run
 
