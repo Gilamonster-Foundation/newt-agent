@@ -2579,6 +2579,11 @@ impl Config {
         let Some(value) = value(&entry) else {
             return Ok(text.to_owned());
         };
+        if entry.suppress_import {
+            return Err(NewtError::Config(
+                "Choose Restore import to remove this suppression.".into(),
+            ));
+        }
         edit_mcp_toml(text, |doc| {
             replace_in_place(mcp_entry_table(doc, index)?, field, value);
             Ok(())
@@ -2595,6 +2600,14 @@ impl Config {
     /// server never lands in the file.
     pub fn with_mcp_server_added(text: &str, entry: &crate::mcp::McpServerEntry) -> Result<String> {
         crate::mcp::validate_entry_for_write(entry)?;
+        Self::append_mcp_table(
+            text,
+            &entry.name,
+            crate::mcp::entry_to_toml_table(entry, None)?,
+        )
+    }
+
+    fn append_mcp_table(text: &str, name: &str, table: toml_edit::Table) -> Result<String> {
         edit_mcp_toml(text, |doc| {
             let servers =
                 doc.as_table_mut()
@@ -2607,15 +2620,14 @@ impl Config {
             })?;
             if arr
                 .iter()
-                .any(|t| t.get("name").and_then(|v| v.as_str()) == Some(entry.name.as_str()))
+                .any(|t| t.get("name").and_then(|v| v.as_str()) == Some(name))
             {
                 return Err(NewtError::Config(format!(
-                    "an [[mcp_servers]] entry named `{}` already exists (remove it first, \
-                     or toggle it with `/mcp enable|disable`)",
-                    entry.name
+                    "an [[mcp_servers]] entry named `{name}` already exists (remove it first, \
+                     or toggle it with `/mcp enable|disable`)"
                 )));
             }
-            arr.push(crate::mcp::entry_to_toml_table(entry, None)?);
+            arr.push(table);
             Ok(())
         })
     }
@@ -2638,6 +2650,11 @@ impl Config {
             return Self::with_mcp_server_added(text, entry);
         };
         let previous = &entries[index];
+        if previous.suppress_import {
+            return Err(NewtError::Config(
+                "Choose Restore import before replacing a suppressed registration.".into(),
+            ));
+        }
         let fresh = crate::mcp::entry_to_toml_table(entry, None)?;
         let sourced = |key: &str| fresh.contains_key(key) || provided.contains(key);
         // Local settings the source leaves alone would follow a moved
@@ -2720,6 +2737,12 @@ impl Config {
         if entry.oauth_client_id.is_some() && previous.oauth_callback_path.is_some() {
             return Err(NewtError::Config(format!(
                 "MCP server `{}` pins `oauth_callback_path`, which applies only to dynamic registration, and the source supplies a static `oauth_client_id`. Remove `oauth_callback_path` from the existing entry, then re-run the import",
+                entry.name
+            )));
+        }
+        if previous.model_access && (moved || previous.transport != entry.transport) {
+            return Err(NewtError::Config(format!(
+                "MCP server `{}` has a saved model access grant. Turn access Off before replacing its {destination}.",
                 entry.name
             )));
         }
@@ -2809,6 +2832,10 @@ impl Config {
     /// comments and formatting (`newt mcp remove`). PURE (no I/O); the caller
     /// does the read/write. Errors when the server name isn't present.
     pub fn with_mcp_server_removed(text: &str, name: &str) -> Result<String> {
+        Self::without_mcp_entry(text, name, None)
+    }
+
+    fn without_mcp_entry(text: &str, name: &str, selected: Option<usize>) -> Result<String> {
         edit_mcp_toml(text, |doc| {
             // Distinguish "no section" (→ the entry is absent) from "a section
             // this writer cannot edit" (e.g. the inline-array form, which the
@@ -2821,7 +2848,11 @@ impl Config {
                 NewtError::Config("[[mcp_servers]] is not an array of tables".to_string())
             })?;
             let before = arr.len();
-            arr.retain(|t| t.get("name").and_then(|v| v.as_str()) != Some(name));
+            if let Some(index) = selected {
+                arr.remove(index);
+            } else {
+                arr.retain(|t| t.get("name").and_then(|v| v.as_str()) != Some(name));
+            }
             if arr.len() == before {
                 return Err(NewtError::Config(format!(
                     "no [[mcp_servers]] entry named `{name}`"
@@ -2838,6 +2869,31 @@ impl Config {
     /// drops an invalid entry, so one owns the name only when no file has a
     /// valid one; `newt mcp remove` can then still delete it.
     pub fn mcp_server_owner_path(name: &str) -> anyhow::Result<Option<PathBuf>> {
+        let files = Self::mcp_owner_files()?;
+        for valid_only in [true, false] {
+            for path in &files {
+                if Self::mcp_file_entry_count(path, name, valid_only)? != 0 {
+                    return Ok(Some(path.clone()));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// The next valid native definition after the current winner.
+    pub fn mcp_server_shadow_path(name: &str) -> anyhow::Result<Option<PathBuf>> {
+        let mut skip = 1;
+        for path in Self::mcp_owner_files()? {
+            let count = Self::mcp_file_entry_count(&path, name, true)?;
+            if count > skip {
+                return Ok(Some(path));
+            }
+            skip -= count;
+        }
+        Ok(None)
+    }
+
+    fn mcp_owner_files() -> anyhow::Result<Vec<PathBuf>> {
         let base = Self::base_config_path();
         let project = Self::project_layer_path(base.as_deref());
 
@@ -2866,15 +2922,7 @@ impl Config {
         let mcp_toml = Self::user_config_dir()
             .map(|dir| dir.join("mcp.toml"))
             .filter(|path| path.is_file());
-        let files: Vec<PathBuf> = layers.into_iter().flatten().chain(mcp_toml).collect();
-        for valid_only in [true, false] {
-            for path in &files {
-                if Self::mcp_file_contains(path, name, valid_only)? {
-                    return Ok(Some(path.clone()));
-                }
-            }
-        }
-        Ok(None)
+        Ok(layers.into_iter().flatten().chain(mcp_toml).collect())
     }
 
     /// The walked-up project config when it is a layer of its own. One that
@@ -2977,13 +3025,70 @@ impl Config {
         Self::set_mcp_server_enabled_in_file_with(path, name, enabled, None, || {})
     }
 
-    /// Enable the entry the operator selected before leaving for browser login.
-    /// The existing owner and content checks run under the config writer's lock.
-    pub fn enable_mcp_server_after_login(
+    /// Persist an explicit model-access grant on exactly the selected registration.
+    pub fn set_mcp_model_access(
         path: &Path,
         expected: &crate::mcp::McpServerEntry,
+        always: bool,
     ) -> anyhow::Result<()> {
-        Self::set_mcp_server_enabled_in_file_with(path, &expected.name, true, Some(expected), || {})
+        anyhow::ensure!(
+            expected.trust == crate::mcp::McpTrust::Trusted,
+            "Model access requires a trusted registration"
+        );
+        Self::edit_owned_mcp_server(
+            path,
+            &expected.name,
+            |text| {
+                let edited = Self::with_mcp_field_if_unchanged(
+                    text,
+                    &expected.name,
+                    Some(expected),
+                    "model_access",
+                    |entry| (entry.model_access != always).then(|| toml_edit::value(always)),
+                )?;
+                if always && !expected.enabled {
+                    Self::with_mcp_enabled(&edited, &expected.name, true)
+                } else {
+                    Ok(edited)
+                }
+            },
+            || {},
+        )
+    }
+
+    /// Remove exactly the winning registration from the file the operator confirmed.
+    /// Credentials and other definitions stay in place.
+    pub fn remove_mcp_registration(
+        path: &Path,
+        selected: &crate::mcp::McpServerEntry,
+        confirmed_text: &str,
+    ) -> anyhow::Result<()> {
+        Self::edit_owned_mcp_server(
+            path,
+            &selected.name,
+            |text| {
+                if text != confirmed_text {
+                    return Err(NewtError::Config(
+                        "MCP registration file changed after confirmation".into(),
+                    ));
+                }
+                if std::fs::metadata(path)
+                    .map_err(|error| NewtError::Config(error.to_string()))?
+                    .permissions()
+                    .readonly()
+                {
+                    return Err(NewtError::Config(
+                        "MCP registration file is read-only".into(),
+                    ));
+                }
+                let index = mcp_entry(text, &selected.name)?
+                    .filter(|(_, entry)| entry == selected)
+                    .map(|(index, _)| index)
+                    .ok_or_else(|| NewtError::Config("MCP registration changed".into()))?;
+                Self::without_mcp_entry(text, &selected.name, Some(index))
+            },
+            || {},
+        )
     }
 
     /// Save the resource identifier the operator confirmed for this exact entry.
@@ -3040,39 +3145,126 @@ impl Config {
         edit: impl FnOnce(&str) -> Result<String>,
         before_recheck: impl FnOnce(),
     ) -> anyhow::Result<()> {
-        let destination = crate::atomic_fs::ResolvedPath::resolve(path).map_err(|error| {
-            anyhow::anyhow!("resolving MCP config {}: {error:#}", path.display())
-        })?;
-        let _guard = crate::atomic_fs::acquire_lock(&destination.lock_path())
-            .map_err(|error| anyhow::anyhow!("locking MCP config {}: {error:#}", path.display()))?;
-        let current_owner = Self::mcp_server_owner_path(name)?
-            .map(|owner| crate::atomic_fs::ResolvedPath::resolve(&owner))
-            .transpose()?;
-        if current_owner.as_ref() != Some(&destination) {
-            anyhow::bail!(
-                "MCP config ownership changed for `{name}`; no file was modified, retry the command"
-            );
+        Self::edit_mcp_file(
+            path,
+            |destination, original| {
+                let current_owner = Self::mcp_server_owner_path(name)?
+                    .map(|owner| crate::atomic_fs::ResolvedPath::resolve(&owner))
+                    .transpose()?;
+                anyhow::ensure!(current_owner.as_ref() == Some(destination),
+                "MCP config ownership changed for `{name}`; no file was modified, retry the command");
+                let original =
+                    original.ok_or_else(|| anyhow::anyhow!("MCP registration file disappeared"))?;
+                edit(original).map_err(|error| {
+                    anyhow::anyhow!("updating MCP config {}: {error}", path.display())
+                })
+            },
+            || {
+                before_recheck();
+                Ok(())
+            },
+        )
+    }
+
+    /// The dedicated user file precedes both borrowed JSON overlays.
+    pub fn mcp_import_suppression_path() -> anyhow::Result<PathBuf> {
+        Self::user_config_dir()
+            .map(|dir| dir.join("mcp.toml"))
+            .ok_or_else(|| anyhow::anyhow!("Could not locate the Newt user MCP file."))
+    }
+
+    /// Suppress a borrowed winner after rechecking its identity and the operator's target snapshot.
+    pub fn suppress_mcp_import(
+        path: &Path,
+        selected: &crate::mcp::DiscoveredMcpServer,
+        confirmed: Option<&str>,
+        recheck: impl Fn() -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        use crate::mcp::{McpSource, McpTrust};
+        anyhow::ensure!(
+            path == Self::mcp_import_suppression_path()?
+                && selected.entry.trust == McpTrust::Untrusted
+                && matches!(
+                    selected.source,
+                    McpSource::ClaudeUser | McpSource::ClaudeProject
+                ),
+            "Only a borrowed registration can be suppressed in the Newt user MCP file."
+        );
+        let name = &selected.entry.name;
+        Self::edit_mcp_file(
+            path,
+            |destination, original| {
+                anyhow::ensure!(
+                    crate::atomic_fs::ResolvedPath::resolve_entry(path)? == *destination,
+                    "The Newt suppression file must not be a symbolic link."
+                );
+                let text = original.unwrap_or_default();
+                if let Some((_, existing)) = mcp_entry(text, name)? {
+                    anyhow::ensure!(
+                        existing.suppress_import && existing.is_valid(),
+                        "A native registration already exists. Reopen the picker."
+                    );
+                    return Ok(text.to_owned());
+                }
+                anyhow::ensure!(
+                    original == confirmed,
+                    "The Newt suppression file changed. Reopen the picker."
+                );
+                if original.is_some() {
+                    anyhow::ensure!(
+                        !std::fs::metadata(destination.as_path())?
+                            .permissions()
+                            .readonly(),
+                        "The Newt suppression file is read-only."
+                    );
+                }
+                recheck()?;
+                let mut marker = toml_edit::Table::new();
+                marker["name"] = toml_edit::value(name);
+                marker["enabled"] = toml_edit::value(false);
+                let mut suppressed = toml_edit::Value::from(true);
+                suppressed
+                    .decor_mut()
+                    .set_suffix(" # Choose Restore import or remove this table to undo.");
+                marker["suppress_import"] = toml_edit::Item::Value(suppressed);
+                Ok(Self::append_mcp_table(text, name, marker)?)
+            },
+            &recheck,
+        )
+    }
+
+    /// A missing file permits creating an override. Other read failures must abort the edit.
+    pub fn read_optional_mcp_file(path: &Path) -> anyhow::Result<Option<String>> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => Ok(Some(text)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(anyhow::anyhow!(
+                "cannot read drop-in {}: {error}",
+                path.display()
+            )),
         }
-        let original = std::fs::read_to_string(destination.as_path())
-            .map_err(|error| anyhow::anyhow!("reading MCP config {}: {error}", path.display()))?;
-        let updated = edit(&original)
-            .map_err(|error| anyhow::anyhow!("updating MCP config {}: {error}", path.display()))?;
-        if updated == original {
+    }
+
+    fn edit_mcp_file(
+        path: &Path,
+        edit: impl FnOnce(&crate::atomic_fs::ResolvedPath, Option<&str>) -> anyhow::Result<String>,
+        before_recheck: impl FnOnce() -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        let destination = crate::atomic_fs::ResolvedPath::resolve(path)?;
+        let _guard = crate::atomic_fs::acquire_lock(&destination.lock_path())?;
+        let original = Self::read_optional_mcp_file(destination.as_path())?;
+        let updated = edit(&destination, original.as_deref())?;
+        if original.as_deref() == Some(&updated) {
             return Ok(());
         }
-        before_recheck();
-        let current = std::fs::read_to_string(destination.as_path()).map_err(|error| {
-            anyhow::anyhow!("rechecking MCP config {}: {error}", path.display())
-        })?;
-        if current != original {
-            anyhow::bail!(
-                "concurrent edit detected in MCP config {}; the newer contents were preserved",
-                path.display()
-            );
-        }
-        destination
-            .atomic_write(updated.as_bytes())
-            .map_err(|error| anyhow::anyhow!("writing MCP config {}: {error:#}", path.display()))
+        before_recheck()?;
+        anyhow::ensure!(
+            crate::atomic_fs::ResolvedPath::resolve(path)? == destination
+                && Self::read_optional_mcp_file(destination.as_path())? == original,
+            "concurrent edit detected in MCP config {}; the newer contents were preserved",
+            path.display()
+        );
+        destination.atomic_write(updated.as_bytes())
     }
 
     fn read_mcp_source_value(path: &Path) -> anyhow::Result<toml::Value> {
@@ -3088,14 +3280,15 @@ impl Config {
         })
     }
 
-    fn mcp_file_contains(path: &Path, name: &str, valid_only: bool) -> anyhow::Result<bool> {
+    fn mcp_file_entry_count(path: &Path, name: &str, valid_only: bool) -> anyhow::Result<usize> {
         let text = std::fs::read_to_string(path)
             .map_err(|error| anyhow::anyhow!("reading MCP config {}: {error}", path.display()))?;
         let entries = crate::mcp::parse_newt_mcp_toml_checked(&text)
             .map_err(|error| anyhow::anyhow!("{}: {error}", path.display()))?;
         Ok(entries
             .iter()
-            .any(|entry| entry.name == name && (entry.is_valid() || !valid_only)))
+            .filter(|entry| entry.name == name && (entry.is_valid() || !valid_only))
+            .count())
     }
 
     /// The base config file the resolver reads: the first candidate that

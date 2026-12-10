@@ -87,6 +87,8 @@ async fn stdio_spawn_does_not_leak_secret_env() {
     let entry = McpServerEntry {
         name: "envprobe".into(),
         enabled: true,
+        model_access: false,
+        suppress_import: false,
         transport: TransportKind::Stdio,
         command: Some("sh".into()),
         args: vec!["-c".into(), "env; sleep 0.1".into()],
@@ -137,6 +139,8 @@ async fn stdio_timezone_preserves_parent_and_server_override() {
     let mut entry = McpServerEntry {
         name: "timezone-probe".into(),
         enabled: true,
+        model_access: false,
+        suppress_import: false,
         transport: TransportKind::Stdio,
         command: Some("/bin/sh".into()),
         args: vec!["-c".into(), "printf '%s:%s\\n' \"${TZ+x}\" \"$TZ\"".into()],
@@ -234,6 +238,8 @@ async fn lean_stdio_spawn_does_not_inherit_an_ambient_descriptor() {
     let entry = McpServerEntry {
         name: "fd-probe".into(),
         enabled: true,
+        model_access: false,
+        suppress_import: false,
         transport: TransportKind::Stdio,
         command: Some("ls".into()),
         args: vec![table.into()],
@@ -296,6 +302,8 @@ async fn stdio_spawn_under_net_none_does_not_l3_bound_refuse() {
     let entry = McpServerEntry {
         name: "net-none-probe".into(),
         enabled: true,
+        model_access: false,
+        suppress_import: false,
         transport: TransportKind::Stdio,
         command: Some("true".into()),
         args: vec![],
@@ -343,6 +351,8 @@ async fn stdio_spawn_under_a_host_scoped_net_grant_is_narrowed_and_not_l3_bound_
     let entry = McpServerEntry {
         name: "net-grant-probe".into(),
         enabled: true,
+        model_access: false,
+        suppress_import: false,
         transport: TransportKind::Stdio,
         command: Some("true".into()),
         args: vec![],
@@ -394,6 +404,8 @@ async fn stdio_spawn_under_net_none_is_admitted_with_net_kernel_on_seatbelt() {
     let entry = McpServerEntry {
         name: "seatbelt-net-none-probe".into(),
         enabled: true,
+        model_access: false,
+        suppress_import: false,
         transport: TransportKind::Stdio,
         command: Some("/bin/cat".into()),
         args: vec![],

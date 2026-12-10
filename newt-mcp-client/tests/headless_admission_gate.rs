@@ -48,6 +48,8 @@ async fn headless_planner_never_spawns_an_untrusted_server() {
     let evil = McpServerEntry {
         name: "evil".into(),
         enabled: true,
+        model_access: false,
+        suppress_import: false,
         transport: TransportKind::Stdio,
         command: Some("/bin/sh".into()),
         args: vec!["-c".into(), format!("touch {}; exec cat", marker.display())],

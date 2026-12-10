@@ -240,7 +240,7 @@ pub(crate) struct Mcp {
     /// status table (#1149). Includes disabled + skipped servers.
     pub(crate) statuses: Vec<(String, McpStatus)>,
     // A name can be reused for a different endpoint while the session is open.
-    status_endpoints: std::collections::BTreeMap<String, (TransportKind, Option<String>)>,
+    status_entries: std::collections::BTreeMap<String, McpServerEntry>,
     servers: Vec<ReconnectableServer>,
     /// Session-scoped mute set (`/mcp off <name>`). Muted servers stay
     /// *connected* (so `/mcp on` is instant) but their tools leave the
@@ -834,8 +834,8 @@ fn apply_transport_security(
 
 impl Mcp {
     pub(crate) fn status_for_entry(&self, entry: &McpServerEntry) -> Option<&McpStatus> {
-        let (transport, url) = self.status_endpoints.get(&entry.name)?;
-        if *transport != entry.transport || *url != entry.url {
+        let current = self.status_entries.get(&entry.name)?;
+        if current.transport != entry.transport || current.url != entry.url {
             return None;
         }
         self.statuses
@@ -851,6 +851,17 @@ impl Mcp {
         self.cancel_login(name);
         self.servers.retain(|s| s.live.name != name);
         self.session_muted.remove(name);
+        self.status_entries.remove(name);
+    }
+
+    #[cfg(feature = "rich-tui")]
+    pub(crate) fn forget_registration(&mut self, name: &str) {
+        self.drop_server(name);
+        if self.pending_logins.remove(name).is_some() {
+            self.record_batch_login_result(name, Err("Registration removed".into()));
+        }
+        self.statuses.retain(|(server, _)| server != name);
+        self.last_login.remove(name);
     }
 
     /// Whether `name` is currently session-muted (`/mcp off`).
@@ -980,6 +991,61 @@ impl Mcp {
         )
     }
 
+    /// Seed model access independently of transport authentication.
+    pub(super) fn track_entry(&mut self, entry: McpServerEntry) {
+        let name = entry.name.clone();
+        let always = entry.model_access && entry.trust == newt_core::mcp::McpTrust::Trusted;
+        let previous = self.status_entries.insert(name.clone(), entry);
+        let current = &self.status_entries[&name];
+        let same = previous.as_ref().is_some_and(|previous| {
+            previous.model_access == current.model_access
+                && Self::same_registration(previous, current)
+        });
+        if !same {
+            self.set_session_access(&name, always);
+        }
+    }
+
+    fn same_registration(previous: &McpServerEntry, current: &McpServerEntry) -> bool {
+        // Login can transiently enable a transport and approve its resource.
+        // Changing access itself also preserves the live connection.
+        let mut previous = previous.clone();
+        previous.enabled = current.enabled;
+        previous.model_access = current.model_access;
+        previous.oauth_resource.clone_from(&current.oauth_resource);
+        previous == *current
+    }
+
+    fn set_session_access(&mut self, name: &str, on: bool) {
+        if on {
+            self.session_muted.remove(name);
+        } else {
+            self.session_muted.insert(name.to_owned());
+        }
+    }
+
+    #[cfg(feature = "rich-tui")]
+    pub(crate) fn set_model_access(&mut self, entry: &McpServerEntry, on: bool) {
+        if self
+            .status_entries
+            .get(&entry.name)
+            .is_some_and(|previous| !Self::same_registration(previous, entry))
+        {
+            self.forget_registration(&entry.name);
+        }
+        self.track_entry(entry.clone());
+        self.set_session_access(&entry.name, on);
+    }
+
+    #[cfg(feature = "rich-tui")]
+    pub(crate) fn model_access_on(&self, entry: &McpServerEntry) -> bool {
+        self.status_entries
+            .get(&entry.name)
+            .map_or(entry.model_access, |current| {
+                Self::same_registration(current, entry) && !self.is_muted(&entry.name)
+            })
+    }
+
     pub(crate) fn is_muted(&self, name: &str) -> bool {
         self.session_muted.contains(name)
     }
@@ -1002,7 +1068,7 @@ impl Mcp {
         if !connected {
             return false;
         }
-        self.session_muted.insert(name.to_owned());
+        self.set_session_access(name, false);
         true
     }
 
@@ -1018,7 +1084,7 @@ impl Mcp {
         if !connected {
             return false;
         }
-        self.session_muted.remove(name);
+        self.set_session_access(name, true);
         true
     }
 
@@ -1053,7 +1119,7 @@ impl Mcp {
     pub(crate) fn empty() -> Self {
         Self {
             statuses: Vec::new(),
-            status_endpoints: Default::default(),
+            status_entries: Default::default(),
             servers: Vec::new(),
             protection: None,
             session_muted: std::collections::BTreeSet::new(),
@@ -1143,12 +1209,9 @@ impl Mcp {
             }
         }
         synchronize_http_reconnect_policy(&mut servers, &http_startup);
-        Self {
+        let mut mcp = Self {
             statuses,
-            status_endpoints: entries
-                .into_iter()
-                .map(|entry| (entry.name, (entry.transport, entry.url)))
-                .collect(),
+            status_entries: Default::default(),
             servers,
             protection,
             session_muted: std::collections::BTreeSet::new(),
@@ -1157,7 +1220,11 @@ impl Mcp {
             login_wake: Default::default(),
             login_batch: Default::default(),
             sanitize_server_names,
+        };
+        for entry in entries {
+            mcp.track_entry(entry);
         }
+        mcp
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -1422,7 +1489,22 @@ mod tests {
         mcp.reconnect(&entry, &caveats, &host, &[], None)
             .await
             .unwrap();
-        assert!(mcp.handles(&format!("{}__catalog_1", entry.name)));
+        let tool = format!("{}__catalog_1", entry.name);
+        assert!(mcp.tool_defs().is_empty());
+        assert!(!mcp.handles(&tool));
+        assert!(mcp.call(&tool, &json!({})).await.contains("muted"));
+        assert!(mcp.unmute(&entry.name));
+        assert!(mcp.handles(&tool));
+
+        let mut fresh = Mcp::empty();
+        fresh.track_entry(entry.clone());
+        assert!(fresh.is_muted(&entry.name));
+
+        let mut persistent = entry.clone();
+        persistent.model_access = true;
+        fresh.track_entry(persistent);
+        assert!(!fresh.is_muted(&entry.name));
+
         assert!(mcp.mute(&entry.name));
         assert_eq!(mcp.test_connection(&entry.name).await.unwrap(), 1);
         assert!(mcp.is_muted(&entry.name));
@@ -1443,6 +1525,38 @@ mod tests {
             catalog[0]["function"]["name"],
             format!("{}__catalog_2", entry.name)
         );
+        #[cfg(feature = "rich-tui")]
+        {
+            mcp.record_login(
+                &newt_core::mcp::DiscoveredMcpServer {
+                    entry: entry.clone(),
+                    source: newt_core::mcp::McpSource::Configuration,
+                },
+                "signed in".into(),
+            );
+            mcp.forget_registration(&entry.name);
+            assert!(mcp.is_empty());
+            assert!(mcp.tool_defs().is_empty());
+            assert!(!mcp.handles(&format!("{}__catalog_2", entry.name)));
+            assert!(mcp.status_for_entry(&entry).is_none());
+            assert_eq!(mcp.status_json(), serde_json::json!([]));
+            mcp.reconnect(&entry, &caveats, &host, &[], None)
+                .await
+                .unwrap();
+            let mut replacement = entry.clone();
+            replacement.url.as_mut().unwrap().push_str("/replacement");
+            mcp.set_model_access(&replacement, true);
+            assert!(mcp.model_access_on(&replacement));
+            assert!(mcp.tool_defs().is_empty());
+            assert!(
+                mcp.summary().is_empty(),
+                "a new grant cannot unmute the old connection"
+            );
+            assert!(mcp.status_for_entry(&entry).is_none());
+            mcp.reconnect(&entry, &caveats, &host, &[], None)
+                .await
+                .unwrap();
+        }
         mock.reset().await;
         Mock::given(wiremock::matchers::method("POST"))
             .respond_with(ResponseTemplate::new(401))
@@ -1464,8 +1578,7 @@ mod tests {
     fn mcp_auth_replaced_endpoint_does_not_inherit_an_old_502() {
         let entry = crate::auth_command::test_http_entry("docs");
         let mut mcp = Mcp::empty();
-        mcp.status_endpoints
-            .insert(entry.name.clone(), (entry.transport, entry.url.clone()));
+        mcp.track_entry(entry.clone());
         mcp.statuses.push((
             entry.name.clone(),
             McpStatus::from_error(&anyhow::Error::new(newt_mcp_client::HttpStatusError::new(
@@ -2160,6 +2273,8 @@ mod tests {
     fn http_entry(url: &str) -> McpServerEntry {
         McpServerEntry {
             enabled: true,
+            model_access: false,
+            suppress_import: false,
             name: "MaaS".into(),
             transport: TransportKind::Http,
             command: None,

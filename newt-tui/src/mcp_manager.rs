@@ -29,6 +29,8 @@ pub(crate) struct Context<'a> {
     pub runtime: &'a tokio::runtime::Handle,
     pub cancel: Arc<AtomicBool>,
     pub terminal_owns_turn: bool,
+    #[cfg(feature = "rich-tui")]
+    pub surface_is_rich: bool,
 }
 
 pub(crate) fn discovery(
@@ -450,11 +452,10 @@ where
                         .into_iter()
                         .find(|s| s.entry.name == entry.name)
                         .ok_or_else(|| anyhow::anyhow!("MCP configuration changed"))?;
-                    let mut expected = selected.clone();
-                    expected.entry.enabled = entry.enabled;
-                    anyhow::ensure!(expected.entry == *entry, "MCP configuration changed");
+                    let mut login_entry = selected.clone();
+                    login_entry.entry.enabled = entry.enabled;
+                    anyhow::ensure!(login_entry.entry == *entry, "MCP configuration changed");
                     let workspace = context.workspace.to_owned();
-                    let login_entry = expected.clone();
                     let outcome = mcp
                         .login_http(
                             &login_entry,
@@ -466,11 +467,7 @@ where
                                     &crate::mcp_auth::current_report(&workspace)?,
                                     &selected,
                                 )?;
-                                after_login()?;
-                                crate::mcp_auth::still_selected(
-                                    &crate::mcp_auth::current_report(&workspace)?,
-                                    &expected,
-                                )
+                                after_login()
                             },
                         )
                         .await;

@@ -114,8 +114,7 @@ impl Mcp {
             "server namespace conflict"
         );
         self.servers.retain(|server| server.live.name != entry.name);
-        self.status_endpoints
-            .insert(entry.name.clone(), (entry.transport, entry.url.clone()));
+        self.track_entry(entry.clone());
         let mut policy = (caveats.clone(), explicit_hosts.to_vec());
         let result = connect_entry(
             entry,

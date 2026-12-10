@@ -241,6 +241,49 @@ mod tests {
         assert!(!mcp.has_pending_login("waiting"));
     }
 
+    #[cfg(feature = "rich-tui")]
+    #[tokio::test]
+    async fn forgetting_a_pending_registration_discards_its_late_result_and_resumes_the_batch() {
+        let mut mcp = Mcp::empty();
+        let winner = server("duplicate");
+        let name = winner.entry.name.as_str();
+        let next = server("next");
+        assert!(mcp.queue_auth_batch(vec![winner.clone(), next], true));
+        assert_eq!(mcp.next_auth_target().unwrap().0.entry.name, name);
+        mcp.wait_for_batch_login(name);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (finish, callback) = oneshot::channel();
+        let wake = mcp.login_waker();
+        mcp.track_login(
+            winner.clone(),
+            Default::default(),
+            cancel.clone(),
+            || panic!("the removed registration cannot reconnect"),
+            async move {
+                callback.await?;
+                Ok(())
+            },
+        );
+        mcp.record_login(&winner, "browser sign-in pending".into());
+
+        mcp.forget_registration(name);
+        assert!(cancel.load(Ordering::Acquire));
+        assert!(!mcp.has_pending_login(name));
+        assert_eq!(mcp.next_auth_target().unwrap().0.entry.name, "next");
+        finish.send(()).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while !wake.take() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(mcp.take_finished_logins().is_empty());
+        // A newly discovered row with the same name has its own login history.
+        mcp.statuses.push((name.to_owned(), McpStatus::Disabled));
+        assert!(mcp.status_json()[0]["last_login"].is_null());
+    }
+
     #[tokio::test]
     async fn a_batch_waits_for_its_own_login_and_preserves_other_jobs() {
         let mut mcp = Mcp::empty();
