@@ -2388,17 +2388,8 @@ impl Presenter {
     /// queued for the next `ReadLine`. It was already echoed into scrollback
     /// by the editor, so a queued line reads back exactly like a sent one.
     fn submit(&mut self, body: String) {
-        if ends_session(&body) {
-            self.close();
-            // The session is busy and will not read this line: its next read
-            // is answered with the exit instead (`SurfaceRequest::ReadLine`).
-            if self.pending_read.is_none() {
-                return;
-            }
-        }
-        // #3569: while switched into a sub-agent the line is its, whether or
-        // not `main` is mid-turn; `main` never sees it.
         match self.switch.route(self.surface.flock().map(|f| &**f), &body) {
+            crate::flock_view::Routed::Exit => return self.close(),
             crate::flock_view::Routed::Main => {}
             crate::flock_view::Routed::Sent => return,
             crate::flock_view::Routed::Gone(note) => {
@@ -2429,6 +2420,9 @@ impl Presenter {
     /// exit typed mid-turn used to wait in the queue as one more chat line.
     fn close(&mut self) {
         self.closing = Some(Instant::now());
+        if let Some(reply) = self.pending_read.take() {
+            let _ = reply.send(Ok(ReadOutcome::Eof));
+        }
         self.queued.clear();
         self.screen.queued = 0;
         if let Some(turn) = &self.turn {
@@ -2519,15 +2513,6 @@ impl Presenter {
     }
 }
 
-/// A line the session ends on: the words it takes bare at the prompt, and the
-/// slash command with its alias.
-fn ends_session(line: &str) -> bool {
-    matches!(
-        crate::chat::operator_task(line).as_str(),
-        "exit" | "quit" | "/exit" | "/quit"
-    )
-}
-
 /// Is the cockpit usable here? Rich surface already chosen by the caller;
 /// this adds the pty preconditions: both stdio halves are terminals (the
 /// same predicate `LineCaps` uses) and no protocol channel on fd 1.
@@ -2544,18 +2529,6 @@ pub(crate) fn supported() -> bool {
 #[cfg_attr(test, serial_test::serial(tty_arbiter))]
 #[cfg(test)]
 mod tests {
-    /// Only a line that is the exit, whole, ends the session: prose that
-    /// opens with the word is still a chat line.
-    #[test]
-    fn only_a_whole_exit_line_ends_the_session() {
-        for line in ["/exit", "/quit", "exit", "quit", "  /exit  "] {
-            assert!(super::ends_session(line), "{line:?}");
-        }
-        for line in ["/exit --help", "quit doing that", "exit code 2?", ""] {
-            assert!(!super::ends_session(line), "{line:?}");
-        }
-    }
-
     /// #3569: a line routed to a sub-agent returns before `submit` touches the
     /// session's read or its queue (the turn is only touched through `close`, which
     /// only an exit line reaches). A `Presenter` needs a real pty
@@ -4039,7 +4012,7 @@ pub(crate) use terminal_acceptance::{
     cockpit_acceptance_case, cockpit_agent_list_case, cockpit_bang_case,
     cockpit_buffered_input_case, cockpit_clarification_input_case, cockpit_panel_gap_case,
     cockpit_panel_loop_case, cockpit_panel_reopen_case, cockpit_resize_anchor_case,
-    panel_live_resize_case, panel_resize_case,
+    flock_exit_case, panel_live_resize_case, panel_resize_case,
 };
 
 #[cfg(feature = "live-spill")]

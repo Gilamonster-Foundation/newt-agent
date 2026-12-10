@@ -12,6 +12,8 @@ use newt_core::agentic::roster::Roster;
 /// Where a submitted line goes.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Routed {
+    /// End the session from either prompt.
+    Exit,
     /// To `main`: the operator has not switched in.
     Main,
     /// Sent to the sub-agent they are in.
@@ -79,16 +81,20 @@ impl Switch {
             .map(|seat| format!("── back to main; {} keeps running ──", seat.name))
     }
 
-    /// Where `line` goes. A line typed while switched in is the sub-agent's
-    /// and is never `main`'s.
+    /// An exit leaves the session from either seat. Commands stay with the
+    /// session, and other lines go to the selected member.
     pub(crate) fn route(&mut self, flock: Option<&Flock>, line: &str) -> Routed {
+        let task = crate::chat::operator_task(line);
+        if matches!(task.as_str(), "exit" | "quit" | "/exit" | "/quit") {
+            return Routed::Exit;
+        }
         let Some(seat) = &self.0 else {
             return Routed::Main;
         };
         // A line the session reads as a command stays the session's: it is
         // how the operator stops this member or leaves it, and it is never
         // text for the member (the same test `hand_over` applies).
-        if crate::chat::operator_task(line).starts_with('/') {
+        if task.starts_with('/') {
             return Routed::Main;
         }
         match flock.map(|flock| flock.send(seat.id, line)) {
@@ -125,7 +131,7 @@ impl Switch {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use newt_core::agentic::flock::FlockLauncher;
     use newt_core::agentic::roster::{Member, MemberState};
@@ -148,6 +154,30 @@ mod tests {
         let roster = Roster::new(Arc::new(|| std::time::Duration::ZERO));
         let fake = Arc::new(Fake::default());
         (roster.clone(), Flock::new(roster, fake.clone()), fake)
+    }
+
+    pub(crate) fn seat_member(switch: &mut Switch) -> Flock {
+        let (roster, flock, _) = setup();
+        flock.start(Some("a")).unwrap();
+        switch.switch_in(&roster, flock.id_of("a").unwrap());
+        assert_eq!(switch.name(), Some("a"));
+        flock
+    }
+
+    #[test]
+    fn only_a_whole_exit_line_leaves_the_session_from_either_seat() {
+        let mut switch = Switch::default();
+        for line in ["exit", "quit", "/quit", "  /exit  "] {
+            assert_eq!(switch.route(None, line), Routed::Exit);
+        }
+        let flock = seat_member(&mut switch);
+        for line in ["exit", "quit", "/quit", "  /exit  "] {
+            assert_eq!(switch.route(Some(&flock), line), Routed::Exit);
+        }
+        assert_eq!(switch.route(Some(&flock), "/exit --help"), Routed::Main);
+        for line in ["quit doing that", "exit code 2?"] {
+            assert_eq!(switch.route(Some(&flock), line), Routed::Sent);
+        }
     }
 
     #[test]

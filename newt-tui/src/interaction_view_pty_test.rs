@@ -187,6 +187,9 @@ fn interaction_view_child() {
         "cockpit_agent_list" => {
             crate::cockpit::presenter::cockpit_agent_list_case();
         }
+        "flock_exit_idle" | "flock_exit_busy" => {
+            crate::cockpit::presenter::flock_exit_case(mode == "flock_exit_busy");
+        }
         "cockpit_clarification_input" => {
             crate::cockpit::presenter::cockpit_clarification_input_case();
         }
@@ -1387,7 +1390,7 @@ pub(crate) fn drive_cockpit_bang() {
     );
 }
 
-fn drive_cockpit_case(mode: &str) {
+pub(crate) fn drive_cockpit_case(mode: &str) {
     let pty = Pty::open();
     let mut child = spawn_child(&pty, mode);
     let status = wait_for_child(&mut child, EXIT_TIMEOUT);
