@@ -75,6 +75,17 @@ fn a_launch_that_fails_is_reported_and_leaves_no_live_member() {
 }
 
 #[test]
+fn starting_a_flock_member_after_stop_all_clears_the_halt() {
+    let (flock, fake, roster) = flock(Fake::default());
+    roster.stop_all();
+    assert!(roster.halted());
+    let name = flock.start(Some("next"), &authority()).unwrap();
+    assert!(!roster.halted());
+    assert_eq!(flock.list()[0].0, name);
+    assert!(!fake.inboxes.lock().unwrap()[0].2.stop_requested());
+}
+
+#[test]
 fn stop_reaches_the_named_member_only() {
     let (flock, _fake, roster) = flock(Fake::default());
     flock.start(Some("a"), &authority()).unwrap();

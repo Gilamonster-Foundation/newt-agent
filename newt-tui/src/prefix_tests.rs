@@ -10,6 +10,7 @@ fn the_shipped_table_parses_and_binds_every_operation() {
         MetaAction::Help,
         MetaAction::Agents,
         MetaAction::StopAgents,
+        MetaAction::Main,
     ] {
         assert!(
             bound.contains(&action),
@@ -21,6 +22,7 @@ fn the_shipped_table_parses_and_binds_every_operation() {
     assert_eq!(BINDINGS.action('?'), Some(MetaAction::Help));
     assert_eq!(BINDINGS.action('a'), Some(MetaAction::Agents));
     assert_eq!(BINDINGS.action('k'), Some(MetaAction::StopAgents));
+    assert_eq!(BINDINGS.action('m'), Some(MetaAction::Main));
     assert_eq!(
         BINDINGS.action('/'),
         Some(MetaAction::Help),
