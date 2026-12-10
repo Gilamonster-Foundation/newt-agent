@@ -30,18 +30,17 @@ fn oauth_policy_from_config(
 /// usable saved OAuth login.
 pub(crate) fn login_all_targets(
     entries: &[newt_core::mcp::McpServerEntry],
-    env_lookup: &dyn Fn(&str) -> Option<String>,
-    saved_oauth_valid: &dyn Fn(&newt_core::mcp::McpServerEntry) -> bool,
+    saved_oauth_usable: &dyn Fn(&newt_core::mcp::McpServerEntry) -> bool,
 ) -> Vec<newt_core::mcp::McpServerEntry> {
     entries
         .iter()
         .filter(|entry| {
             entry.transport == newt_core::mcp::TransportKind::Http
                 && entry.url.is_some()
+                && newt_core::mcp::admit(entry).is_ok()
                 && !mcp::has_configured_authorization_header(entry)
                 && !mcp::has_credential_reference_header(entry)
-                && classify_readiness(entry, env_lookup, saved_oauth_valid)
-                    == McpReadiness::Configured
+                && !saved_oauth_usable(entry)
         })
         .cloned()
         .collect()
@@ -245,11 +244,7 @@ pub fn run_auth(server_name: Option<&str>, all: bool, show_url: bool) -> anyhow:
         .collect();
 
     if all {
-        let targets = login_all_targets(
-            &http_servers,
-            &|v| std::env::var(v).ok(),
-            &crate::mcp::saved_oauth_valid,
-        );
+        let targets = login_all_targets(&http_servers, &crate::mcp::saved_oauth_usable);
         // Ctrl-C ends the process (newt auth installs no SIGINT handler);
         // each finished login is already saved.
         return login_all(
@@ -404,9 +399,9 @@ mod tests {
     use super::test_http_entry as http;
 
     /// #3028: only admitted HTTP servers with no configured header/env
-    /// credential and no valid saved login are signed in, in discovery order.
+    /// credential and no usable saved login are signed in, in discovery order.
     #[test]
-    fn login_all_targets_only_the_servers_that_need_a_login_3028() {
+    fn login_all_targets_skip_usable_saved_credentials_3028() {
         let mut env_header = http("env-header");
         env_header.headers.insert(
             "Authorization".into(),
@@ -420,16 +415,15 @@ mod tests {
         let entries = vec![
             http("needs-a"),
             http("signed-in"),
+            http("refreshable"),
             env_header,
             disabled,
             stdio,
             http("needs-b"),
         ];
-        let targets = login_all_targets(
-            &entries,
-            &|var| (var == "TOKEN").then(|| "secret".to_string()),
-            &|entry| entry.name == "signed-in",
-        );
+        let targets = login_all_targets(&entries, &|entry| {
+            matches!(entry.name.as_str(), "signed-in" | "refreshable")
+        });
         let names: Vec<&str> = targets.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["needs-a", "needs-b"]);
     }
@@ -576,11 +570,7 @@ mod tests {
                 SecretValue::Literal("application/json".into()),
             ),
         ];
-        let targets = login_all_targets(
-            &entries,
-            &|var| (var == "MCP_REVIEW_KEY").then(|| "k".to_string()),
-            &|_| false,
-        );
+        let targets = login_all_targets(&entries, &|_| false);
         let names: Vec<&str> = targets.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["protocol-header"]);
         // The shared classifier agrees: an env credential header is a
@@ -617,3 +607,4 @@ mod tests {
 }
 
 // Model: gpt-6.2-astra | Harness: Codex | Operator: S Hartsock | Time: 20:10 EST | Date: 2026-12-09
+// Model: not exposed by harness | Harness: Codex | Operator: S Hartsock | Time: 10:38 EST | Date: 2026-12-07

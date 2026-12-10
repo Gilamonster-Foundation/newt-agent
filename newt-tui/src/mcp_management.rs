@@ -230,7 +230,7 @@ impl Mcp {
                     Some(job_cancel.clone()),
                     &progress,
                 );
-                match crate::mcp_manager::until_cancelled(&cancel, prepared).await {
+                match crate::mcp::until_cancelled(&cancel, prepared).await {
                     Ok(completion) => return Ok(completion),
                     Err(error) => {
                         let Some(required) =
@@ -486,3 +486,4 @@ mod tests {
 }
 
 // Model: gpt-6.2-astra | Harness: Codex | Operator: S Hartsock | Time: 20:10 EST | Date: 2026-12-09
+// Model: not exposed by harness | Harness: Codex | Operator: S Hartsock | Time: 10:38 EST | Date: 2026-12-07

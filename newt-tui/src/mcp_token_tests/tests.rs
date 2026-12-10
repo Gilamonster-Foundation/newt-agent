@@ -1179,8 +1179,8 @@ async fn rejected_bearer_is_selected_by_a_fresh_cli_reader_3028() {
     ))
     .unwrap();
     entry.trust = newt_core::mcp::McpTrust::Trusted;
-    let targets = crate::auth_command::login_all_targets(&[entry], &|_| None, &|entry| {
-        state_of(temp.path(), &entry.name, entry.url.as_deref().unwrap()) == AuthState::Valid
+    let targets = crate::auth_command::login_all_targets(&[entry], &|entry| {
+        state_of(temp.path(), &entry.name, entry.url.as_deref().unwrap()).usable_without_login()
     });
     assert_eq!(
         targets.len(),
@@ -1317,8 +1317,8 @@ async fn a_refreshed_bearer_refused_again_is_selected_by_a_fresh_reader_3028() {
     ))
     .unwrap();
     entry.trust = newt_core::mcp::McpTrust::Trusted;
-    let targets = crate::auth_command::login_all_targets(&[entry], &|_| None, &|entry| {
-        state_of(temp.path(), &entry.name, entry.url.as_deref().unwrap()) == AuthState::Valid
+    let targets = crate::auth_command::login_all_targets(&[entry], &|entry| {
+        state_of(temp.path(), &entry.name, entry.url.as_deref().unwrap()).usable_without_login()
     });
     assert_eq!(targets.len(), 1);
 
@@ -1478,3 +1478,4 @@ fn mcp_auth_errors_redact_an_unknown_oauth_code() {
         Some("invalid_grant")
     );
 }
+// Model: not exposed by harness | Harness: Codex | Operator: S Hartsock | Time: 10:38 EST | Date: 2026-12-07

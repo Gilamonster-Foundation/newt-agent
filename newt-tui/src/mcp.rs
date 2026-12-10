@@ -95,6 +95,70 @@ impl std::fmt::Debug for McpStatus {
     }
 }
 
+/// Safe, operator-facing progress for the serial MCP startup pass.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum McpStartupProgress {
+    Connecting {
+        position: usize,
+        total: usize,
+        name: String,
+    },
+    Connected {
+        name: String,
+        tools: usize,
+    },
+    LoginRequired {
+        name: String,
+    },
+    Unavailable {
+        name: String,
+    },
+    Disabled {
+        name: String,
+    },
+    ConnectionPassComplete {
+        connected: usize,
+        login_required: usize,
+        unavailable: usize,
+        disabled: usize,
+        not_attempted: usize,
+    },
+}
+
+impl McpStartupProgress {
+    pub(crate) fn line(&self) -> String {
+        match self {
+            Self::Connecting {
+                position,
+                total,
+                name,
+            } => {
+                format!("MCP {position}/{total}: connecting {name}…")
+            }
+            Self::Connected { name, tools } => {
+                format!("MCP ready: {name} ({tools} tools)")
+            }
+            Self::LoginRequired { name } => {
+                format!("MCP login required: {name}")
+            }
+            Self::Unavailable { name } => {
+                format!("MCP unavailable: {name} (see /mcp)")
+            }
+            Self::Disabled { name } => format!("MCP disabled: {name}"),
+            Self::ConnectionPassComplete {
+                connected,
+                login_required,
+                unavailable,
+                disabled,
+                not_attempted,
+            } => format!(
+                "MCP connections complete: {connected} connected, {login_required} need login, \
+                 {unavailable} unavailable, {disabled} disabled, {not_attempted} not attempted"
+            ),
+        }
+    }
+}
+
 pub(crate) fn closed_during_initialize(reason: &str) -> bool {
     reason.contains("closed the connection during `initialize`")
         || reason.contains("closed the connection during initialize")
@@ -727,6 +791,27 @@ fn startup_mcp_entries<'a>(
     })
 }
 
+/// Cancel an MCP connection operation when the terminal owner signals Ctrl-C.
+pub(crate) async fn until_cancelled<T>(
+    cancel: &std::sync::atomic::AtomicBool,
+    operation: impl std::future::Future<Output = anyhow::Result<T>>,
+) -> anyhow::Result<T> {
+    let result = tokio::select! {
+        biased;
+        () = async {
+            while !cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        } => anyhow::bail!("MCP operation cancelled"),
+        result = operation => result,
+    };
+    anyhow::ensure!(
+        !cancel.load(std::sync::atomic::Ordering::Relaxed),
+        "MCP operation cancelled"
+    );
+    result
+}
+
 fn synchronize_http_reconnect_policy<Live>(
     servers: &mut [ReconnectableServer<Live>],
     startup: &(newt_core::Caveats, Vec<String>),
@@ -1158,6 +1243,9 @@ impl Mcp {
     /// Discover (newt config + Claude Code config) and connect to every **stdio**
     /// MCP server. A server that fails to spawn/initialize is logged and skipped
     /// — one bad server never blocks the session or the others.
+    // The final argument is a progress sink; keeping it separate avoids storing
+    // startup UI state in the connection authority/configuration bundle.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn connect(
         workspace: &str,
         cfg_servers: &[McpServerEntry],
@@ -1166,6 +1254,7 @@ impl Mcp {
         authority: McpLaunchAuthority<'_>,
         explicit_net_hosts: &[String],
         grant_net: Option<(&mut McpNetGrantPrompt<'_>, &std::sync::atomic::AtomicBool)>,
+        mut progress: impl FnMut(McpStartupProgress),
     ) -> Self {
         let McpLaunchAuthority {
             caveats,
@@ -1192,12 +1281,21 @@ impl Mcp {
         let mut connected_prefixes = std::collections::BTreeSet::new();
         let mut statuses: Vec<(String, McpStatus)> = Vec::new();
         let mut http_startup = (caveats.clone(), explicit_net_hosts.to_vec());
-        for entry in startup_mcp_entries(&entries, startup_cancel) {
+        let total = entries.len();
+        for (index, entry) in startup_mcp_entries(&entries, startup_cancel).enumerate() {
             if !entry.enabled {
+                progress(McpStartupProgress::Disabled {
+                    name: entry.name.clone(),
+                });
                 statuses.push((entry.name.clone(), McpStatus::Disabled));
                 continue;
             }
-            let result = connect_entry(
+            progress(McpStartupProgress::Connecting {
+                position: index + 1,
+                total,
+                name: entry.name.clone(),
+            });
+            let connect = connect_entry(
                 entry,
                 caveats,
                 &mut http_startup,
@@ -1205,14 +1303,21 @@ impl Mcp {
                 &mut grant_net,
                 protection.as_deref(),
                 session,
-            )
-            .await;
+            );
+            let result = if let Some(cancel) = startup_cancel {
+                until_cancelled(cancel, connect).await
+            } else {
+                connect.await
+            };
             match result {
                 Ok(connected) => {
                     let prefix = server_prefix(&connected.live.name, sanitize_server_names);
                     if !connected_prefixes.insert(prefix.clone()) {
                         let reason = format!("emitted namespace `{prefix}` is already connected");
                         tracing::warn!("MCP server `{}` skipped: {reason}", connected.live.name);
+                        progress(McpStartupProgress::Unavailable {
+                            name: entry.name.clone(),
+                        });
                         statuses.push((entry.name.clone(), McpStatus::skipped(reason)));
                         continue;
                     }
@@ -1224,15 +1329,45 @@ impl Mcp {
                             net: NetGate::from_posture(connected.live.net_posture),
                         },
                     ));
+                    progress(McpStartupProgress::Connected {
+                        name: entry.name.clone(),
+                        tools: connected.live.tools.len(),
+                    });
                     servers.push(connected);
                 }
                 Err(e) => {
                     tracing::warn!("MCP server `{}` skipped: {e:#}", entry.name);
-                    statuses.push((entry.name.clone(), McpStatus::from_error(&e)));
+                    let status = McpStatus::from_error(&e);
+                    progress(match &status {
+                        McpStatus::Rejected { .. } => McpStartupProgress::LoginRequired {
+                            name: entry.name.clone(),
+                        },
+                        _ => McpStartupProgress::Unavailable {
+                            name: entry.name.clone(),
+                        },
+                    });
+                    statuses.push((entry.name.clone(), status));
                 }
             }
         }
         synchronize_http_reconnect_policy(&mut servers, &http_startup);
+        let (mut connected, mut login_required, mut unavailable, mut disabled) = (0, 0, 0, 0);
+        for (_, status) in &statuses {
+            match status {
+                McpStatus::Connected { .. } => connected += 1,
+                McpStatus::Rejected { .. } => login_required += 1,
+                McpStatus::Skipped { .. } => unavailable += 1,
+                McpStatus::Disabled => disabled += 1,
+            }
+        }
+        let not_attempted = total.saturating_sub(statuses.len());
+        progress(McpStartupProgress::ConnectionPassComplete {
+            connected,
+            login_required,
+            unavailable,
+            disabled,
+            not_attempted,
+        });
         let mut mcp = Self {
             statuses,
             status_entries: Default::default(),
@@ -2838,9 +2973,47 @@ mod tests {
         );
         assert!(lines[0].contains("[[mcp_servers]]"), "{:?}", lines[0]);
     }
+
+    #[test]
+    fn startup_progress_names_each_phase_without_exposing_connection_errors() {
+        assert_eq!(
+            McpStartupProgress::Connecting {
+                position: 2,
+                total: 5,
+                name: "calendar".into(),
+            }
+            .line(),
+            "MCP 2/5: connecting calendar…"
+        );
+        assert_eq!(
+            McpStartupProgress::LoginRequired {
+                name: "calendar".into(),
+            }
+            .line(),
+            "MCP login required: calendar"
+        );
+        assert_eq!(
+            McpStartupProgress::Unavailable {
+                name: "search".into(),
+            }
+            .line(),
+            "MCP unavailable: search (see /mcp)"
+        );
+        assert_eq!(
+            McpStartupProgress::ConnectionPassComplete {
+                connected: 2,
+                login_required: 1,
+                unavailable: 1,
+                disabled: 1,
+                not_attempted: 0,
+            }
+            .line(),
+            "MCP connections complete: 2 connected, 1 need login, 1 unavailable, 1 disabled, 0 not attempted"
+        );
+    }
 }
 
-// Model: GPT-6 | Harness: Codex | Operator: S Hartsock | Time: 12:27 EDT | Date: 2026-09-15
+// Model: not exposed by harness | Harness: Codex | Operator: S Hartsock | Time: 10:38 EST | Date: 2026-12-07
 
 #[cfg(test)]
 #[path = "mcp_tests/workspace_protection.rs"]

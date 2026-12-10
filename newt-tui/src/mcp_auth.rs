@@ -52,7 +52,7 @@ pub(crate) fn still_selected(
     }
 }
 
-fn row_state(mcp: &Mcp, entry: &McpServerEntry) -> RowState {
+pub(crate) fn row_state(mcp: &Mcp, entry: &McpServerEntry) -> RowState {
     if let Some(label) = mcp.pending_login_label(&entry.name) {
         return RowState::pending(label);
     }

@@ -463,21 +463,20 @@ pub struct McpServerEntry {
 
     /// Fixed loopback callback port for a static client (Claude's
     /// `oauth.callbackPort`), matching a pre-registered redirect URI of the
-    /// form `http://localhost:PORT/callback`.
+    /// form `http://localhost:PORT/callback` unless a path is pinned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth_callback_port: Option<u16>,
 
-    /// Fixed path of the loopback callback newt registers for this server, for
-    /// an authorization server that checks `redirect_uri` against fixed paths
-    /// at its authorize endpoint (`/callback`). Unset, newt registers a path of
-    /// its own per issuer. That path is what tells one server's response from
-    /// another's (RFC 9700 §4.4) when the server does not advertise `iss`
-    /// support (RFC 9207), and setting this gives that separation up for such a
-    /// server. Dynamic registration only: a static `oauth_client_id` uses its
-    /// callback port and `/callback`. Only newt's own configuration can set it,
-    /// as for `oauth_resource`: a borrowed Claude or Codex config cannot, and an
-    /// entry from a project file (an ambient `./newt.toml` or a project
-    /// `.newt/config.toml`) is never admitted for login at all.
+    /// Loopback redirect path for this server. A static client uses the path
+    /// already registered with its issuer, defaulting to `/callback`. Without
+    /// RFC 9207 issuer identification it must explicitly pin Newt's unique
+    /// callback path for that issuer (RFC 9700 §4.4.2.2).
+    ///
+    /// Dynamic registration defaults to Newt's issuer-specific path. Pinning a
+    /// shared path gives up that separation. The `/callback/newt-<32 hex>`
+    /// namespace is reserved for issuer-specific paths under either method.
+    /// Only trusted Newt configuration may supply this setting, as for
+    /// `oauth_resource`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth_callback_path: Option<String>,
 
@@ -2023,3 +2022,4 @@ mod tests;
 // Model: GPT-5 | Harness: Codex | Operator: Shawn Hartsock | Time: 15:16 EDT | Date: 2026-08-12
 
 // Model: gpt-6.2-astra | Harness: Codex | Operator: S Hartsock | Time: 01:28 EST | Date: 2026-12-10
+// Model: gpt-6.2-astra | Harness: Codex | Operator: S Hartsock | Time: 18:29 EST | Date: 2026-12-07

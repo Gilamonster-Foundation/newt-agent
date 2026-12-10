@@ -655,23 +655,24 @@ fn challenge_parser_uses_exact_names_and_quoted_escapes() {
 
 #[test]
 fn redirect_policy_rejects_remote_plaintext_and_selects_loopback() {
+    let issuer = "https://auth.example";
     let unsafe_client = ClientFile {
         client_id: "client".into(),
         redirect_uris: vec!["http://evil.example/callback".into()],
-        issuer: Some("https://auth.example".into()),
+        issuer: Some(issuer.into()),
         extra: BTreeMap::new(),
     };
-    assert!(callback_target(&unsafe_client, None).is_err());
+    assert!(callback_target(&unsafe_client, issuer, true, None).is_err());
     let missing_redirects = ClientFile {
         redirect_uris: Vec::new(),
         ..unsafe_client.clone()
     };
-    assert!(callback_target(&missing_redirects, None).is_err());
+    assert!(callback_target(&missing_redirects, issuer, true, None).is_err());
     let omitted_port = ClientFile {
         redirect_uris: vec!["http://127.0.0.1/callback".into()],
         ..unsafe_client.clone()
     };
-    assert!(callback_target(&omitted_port, None).is_err());
+    assert!(callback_target(&omitted_port, issuer, true, None).is_err());
 
     let client = ClientFile {
         client_id: "client".into(),
@@ -679,10 +680,10 @@ fn redirect_policy_rejects_remote_plaintext_and_selects_loopback() {
             "https://app.example/callback".into(),
             "http://127.0.0.1:0/oauth/callback".into(),
         ],
-        issuer: Some("https://auth.example".into()),
+        issuer: Some(issuer.into()),
         extra: BTreeMap::new(),
     };
-    let target = callback_target(&client, None).unwrap();
+    let target = callback_target(&client, issuer, true, None).unwrap();
     assert!(target.bind_addr.ip().is_loopback());
     assert_eq!(target.path, "/oauth/callback");
 }
@@ -691,22 +692,25 @@ fn redirect_policy_rejects_remote_plaintext_and_selects_loopback() {
 /// pinned path is served, not whichever usable one comes first.
 #[test]
 fn callback_target_serves_the_redirect_on_the_pinned_path() {
-    let per_issuer = "http://127.0.0.1:0/callback/newt-0123456789abcdef0123456789abcdef";
+    let issuer = "https://auth.example";
+    let per_issuer = format!("http://127.0.0.1:0{}", issuer_callback_path(issuer));
     let client = ClientFile {
         client_id: "client".into(),
-        redirect_uris: vec![per_issuer.into(), "http://127.0.0.1:0/callback".into()],
-        issuer: Some("https://auth.example".into()),
+        redirect_uris: vec![per_issuer.clone(), "http://127.0.0.1:0/callback".into()],
+        issuer: Some(issuer.into()),
         extra: BTreeMap::new(),
     };
     assert_eq!(
-        callback_target(&client, None).unwrap().redirect_uri,
+        callback_target(&client, issuer, true, None)
+            .unwrap()
+            .redirect_uri,
         per_issuer,
         "unpinned, the first usable redirect"
     );
-    let pinned = callback_target(&client, Some("/callback")).unwrap();
+    let pinned = callback_target(&client, issuer, true, Some("/callback")).unwrap();
     assert_eq!(pinned.redirect_uri, "http://127.0.0.1:0/callback");
     assert_eq!(pinned.path, "/callback");
-    let Err(refused) = callback_target(&client, Some("/other")) else {
+    let Err(refused) = callback_target(&client, issuer, true, Some("/other")) else {
         panic!("a pin that no redirect is on must be refused");
     };
     assert!(
@@ -1994,10 +1998,12 @@ async fn legacy_client_is_safely_re_registered_with_refresh_and_scope_contract()
     .unwrap();
     assert!(migrated);
     assert_eq!(registered.client_id, "new-public-client");
-    assert!(client_has_redirect_path(
-        &registered,
-        &issuer_callback_path(&issuer)
-    ));
+    assert_eq!(
+        callback_target(&registered, &issuer, false, None)
+            .unwrap()
+            .path,
+        issuer_callback_path(&issuer)
+    );
     server.verify().await;
 }
 
@@ -2057,7 +2063,7 @@ async fn issuer_bound_localhost_redirect_is_re_registered_before_use() {
 
     assert!(migrated);
     assert_eq!(registered.client_id, "replacement-public-client");
-    assert!(callback_target(&registered, None).is_ok());
+    assert!(callback_target(&registered, &issuer, false, None).is_ok());
     server.verify().await;
 }
 
@@ -2376,7 +2382,13 @@ async fn fresh_static_client_without_dcr_reaches_authorization_url() {
     .unwrap();
     assert!(discovered.registration_endpoint.is_none());
     assert!(discovered.authorization_endpoint.ends_with("/authorize"));
-    let callback = callback_target(&client, None).unwrap();
+    let callback = callback_target(
+        &client,
+        &discovered.issuer,
+        discovered.authorization_response_iss_parameter_supported,
+        None,
+    )
+    .unwrap();
     // The loopback fixture is plain HTTP; the URL builder (rightly) demands
     // HTTPS, so build against an HTTPS endpoint of the same shape.
     let url = build_authorization_url(
@@ -2419,7 +2431,7 @@ async fn pinned_scopes_replace_discovered_scopes() {
 #[tokio::test]
 async fn static_client_uses_registered_localhost_callback() {
     let (_resource_server, _authorization_server, resource) = static_client_fixture(true).await;
-    let (_, client, _) = select_oauth_client(
+    let (discovered, client, _) = select_oauth_client(
         &resource,
         true,
         None,
@@ -2430,7 +2442,13 @@ async fn static_client_uses_registered_localhost_callback() {
     )
     .await
     .unwrap();
-    let callback = callback_target(&client, None).unwrap();
+    let callback = callback_target(
+        &client,
+        &discovered.issuer,
+        discovered.authorization_response_iss_parameter_supported,
+        None,
+    )
+    .unwrap();
     assert_eq!(callback.redirect_uri, "http://localhost:8080/callback");
     assert_eq!(callback.path, "/callback");
     assert_eq!(
@@ -2456,6 +2474,224 @@ async fn static_client_requires_issuer_response_parameter() {
     .await
     .unwrap_err();
     assert!(format!("{error:#}").contains("RFC 9207"), "{error:#}");
+}
+
+/// A public client can register the issuer-derived path before discovery, with
+/// or without RFC 9207. An advertised response parameter remains mandatory,
+/// and a returned parameter must match even when it was optional.
+#[tokio::test]
+async fn static_issuer_bound_callback_accepts_only_its_authorization_response() {
+    for advertises_iss in [false, true] {
+        let (_resource_server, authorization_server, resource) =
+            static_client_fixture(advertises_iss).await;
+        let issuer = authorization_server.uri();
+        let path = issuer_callback_path(&issuer);
+        let configured = ConfiguredOAuth {
+            callback_path: Some(path.clone()),
+            ..static_config(Some("files:read"), Some(8080))
+        };
+        let (discovered, client, scope) = select_oauth_client(
+            &resource,
+            true,
+            None,
+            None,
+            None,
+            &configured,
+            &test_oauth_policy(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(client.client_id, "public-client-abc123");
+        assert_eq!(discovered.issuer, issuer);
+        assert_eq!(scope.as_deref(), Some("files:read"));
+        let callback =
+            callback_target(&client, &discovered.issuer, advertises_iss, Some(&path)).unwrap();
+        assert_eq!(
+            callback.redirect_uri,
+            format!("http://localhost:8080{path}")
+        );
+        assert_eq!(callback.path, path);
+        assert_eq!(
+            discovered.authorization_response_iss_parameter_supported,
+            advertises_iss
+        );
+        for (returned_issuer, accepted) in [
+            (None, !advertises_iss),
+            (Some(issuer.as_str()), true),
+            (Some("https://other.example.test"), false),
+        ] {
+            let mut target = format!("{path}?state=s&code=fixture-code");
+            if let Some(value) = returned_issuer {
+                target.push_str("&iss=");
+                target.push_str(&urlencoding_encode(value));
+            }
+            let result = validate_authorization_response(
+                &parse_callback(&target),
+                "s",
+                &discovered.issuer,
+                discovered.authorization_response_iss_parameter_supported,
+            );
+            assert_eq!(result.as_deref().ok(), accepted.then_some("fixture-code"));
+        }
+    }
+}
+
+/// The reserved path belongs to exactly one issuer, even if an earlier
+/// candidate advertises RFC 9207. That issuer cannot claim this client.
+#[tokio::test]
+async fn static_issuer_bound_callback_skips_another_authorization_server() {
+    let (_other_resource, other, _) = static_client_fixture(true).await;
+    let (_pinned_resource, pinned, _) = static_client_fixture(false).await;
+    let configured = ConfiguredOAuth {
+        callback_path: Some(issuer_callback_path(&pinned.uri())),
+        ..static_config(None, None)
+    };
+    let (_resource_server, resource) = resource_advertising(&[other.uri(), pinned.uri()]).await;
+    let (discovered, client, _) = select_oauth_client(
+        &resource,
+        true,
+        None,
+        None,
+        None,
+        &configured,
+        &test_oauth_policy(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(discovered.issuer, pinned.uri());
+    assert_eq!(client.issuer.as_deref(), Some(discovered.issuer.as_str()));
+    let (_wrong_resource, wrong) = resource_advertising(&[other.uri()]).await;
+    assert!(select_oauth_client(
+        &wrong,
+        true,
+        None,
+        None,
+        None,
+        &configured,
+        &test_oauth_policy(),
+    )
+    .await
+    .is_err());
+}
+
+#[tokio::test]
+async fn static_shared_callback_pin_requires_advertised_issuer_support() {
+    for advertises_iss in [true, false] {
+        let (_resource_server, _issuer, resource) = static_client_fixture(advertises_iss).await;
+        let configured = ConfiguredOAuth {
+            callback_path: Some("/callback".into()),
+            ..static_config(None, Some(8080))
+        };
+        let result = select_oauth_client(
+            &resource,
+            true,
+            None,
+            None,
+            None,
+            &configured,
+            &test_oauth_policy(),
+        )
+        .await;
+        if advertises_iss {
+            let (_, client, _) = result.unwrap();
+            assert_eq!(client.redirect_uris, ["http://localhost:8080/callback"]);
+        } else {
+            let error = result.unwrap_err();
+            assert!(format!("{error:#}").contains("RFC 9207"), "{error:#}");
+        }
+    }
+}
+
+/// A saved public client can survive removal of its configured client ID.
+/// Reuse must still enforce the same issuer binding as a fresh static client.
+#[tokio::test]
+async fn saved_static_client_retains_issuer_binding_after_configuration_changes() {
+    let issuer = "https://auth.example.test";
+    let own = issuer_callback_path(issuer);
+    let other = issuer_callback_path("https://other.example.test");
+    for (path, pin, iss_supported, eligible) in [
+        (own.as_str(), Some(own.as_str()), false, true),
+        (own.as_str(), None, false, false),
+        ("/callback", Some("/callback"), false, false),
+        ("/callback", Some("/callback"), true, true),
+        (other.as_str(), Some(other.as_str()), true, false),
+    ] {
+        let saved = ClientFile {
+            client_id: "registered-client".into(),
+            redirect_uris: vec![format!("http://localhost:8080{path}")],
+            issuer: Some(issuer.into()),
+            extra: BTreeMap::from([
+                ("registration_method".into(), serde_json::json!("static")),
+                (
+                    "token_endpoint_auth_method".into(),
+                    serde_json::json!("none"),
+                ),
+            ]),
+        };
+        let result = resolve_client_registration(
+            Some(saved),
+            &discovered_for_reuse(issuer, iss_supported),
+            None,
+            pin,
+            false,
+            &test_oauth_policy(),
+        )
+        .await;
+        assert_eq!(
+            result.is_ok(),
+            eligible,
+            "{path}, pin {pin:?}, iss {iss_supported}: {result:?}"
+        );
+    }
+}
+
+/// Reusing a saved registration must bind the listener to the same redirect
+/// that passed issuer separation, even with several registered URIs.
+#[test]
+fn cached_callback_selects_an_issuer_eligible_redirect() {
+    let issuer = "https://issuer.example.test";
+    let own = issuer_callback_path(issuer);
+    let peer = issuer_callback_path("https://peer.example.test");
+    let shared = "/callback";
+    for (method, advertised, paths, expected) in [
+        (
+            "dcr",
+            false,
+            vec![peer.as_str(), shared, own.as_str()],
+            Some(own.as_str()),
+        ),
+        ("dcr", false, vec![peer.as_str(), shared], None),
+        ("dcr", true, vec![peer.as_str(), shared], Some(shared)),
+        ("static", true, vec![peer.as_str()], None),
+        ("static", true, vec![peer.as_str(), shared], Some(shared)),
+        ("cimd", true, vec![peer.as_str()], None),
+        ("cimd", true, vec![peer.as_str(), shared], Some(shared)),
+        ("cimd", false, vec![own.as_str()], None),
+    ] {
+        let saved = ClientFile {
+            client_id: "https://client.example.test/metadata".into(),
+            redirect_uris: paths
+                .iter()
+                .map(|path| format!("http://127.0.0.1:0{path}"))
+                .collect(),
+            issuer: Some(issuer.into()),
+            extra: BTreeMap::from([
+                ("registration_method".into(), serde_json::json!(method)),
+                (
+                    "token_endpoint_auth_method".into(),
+                    serde_json::json!("none"),
+                ),
+            ]),
+        };
+        let actual = callback_target(&saved, issuer, advertised, None)
+            .ok()
+            .map(|target| target.path);
+        assert_eq!(
+            actual.as_deref(),
+            expected,
+            "{method}, advertised {advertised}, {paths:?}"
+        );
+    }
 }
 
 /// Configuration the flow cannot honour is refused before any network I/O.
@@ -3201,7 +3437,9 @@ async fn a_pinned_callback_path_is_registered_reused_and_dropped_with_the_pin() 
     let client = select_client(&resource, None, &pinned).await;
     assert_eq!(client.redirect_uris, ["http://127.0.0.1:0/callback"]);
     assert_eq!(
-        callback_target(&client, Some("/callback")).unwrap().path,
+        callback_target(&client, &issuer, false, Some("/callback"))
+            .unwrap()
+            .path,
         "/callback"
     );
 
@@ -3462,7 +3700,7 @@ async fn discovery_reads_the_pin_when_it_judges_a_saved_client() {
 }
 
 #[test]
-fn configured_callback_path_must_be_a_plain_path_and_dynamic_only() {
+fn configured_callback_path_must_be_a_plain_path() {
     // The bound is 128 bytes, slash included.
     let longest = format!("/{}", "a".repeat(127));
     for good in [
@@ -3513,29 +3751,18 @@ fn configured_callback_path_must_be_a_plain_path_and_dynamic_only() {
     ] {
         assert!(error.contains(part), "{part} missing from {error}");
     }
-    // A static client's callback is `oauth_callback_port` plus `/callback`.
-    let with_static_client = ConfiguredOAuth {
-        callback_path: Some("/callback".into()),
-        ..static_config(None, None)
+    let malformed_static = ConfiguredOAuth {
+        callback_path: Some("callback".into()),
+        ..static_config(None, Some(8080))
     };
-    let error = validate_configured_oauth(&with_static_client)
-        .unwrap_err()
-        .to_string();
-    for part in [
-        "`oauth_callback_path`",
-        "dynamic registration",
-        "`oauth_client_id`",
-        "remove one of the two",
-    ] {
-        assert!(error.contains(part), "{part} missing from {error}");
-    }
+    assert!(validate_configured_oauth(&malformed_static).is_err());
 }
 
 /// What a login says about the callback path. With none pinned, a rejected
 /// `redirect_uri` is a page in the browser that newt never sees, so it says what
 /// to try and what that costs; the trigger is no pin and a client that is not a
 /// static one. With one pinned it says so, because the pin turns per-issuer
-/// separation off. A static client gets nothing: a pin does not apply to it.
+/// separation off. A static client with its default path gets no DCR hint.
 #[test]
 fn oauth_link_is_opt_in_and_callback_hint_is_once_per_run() {
     let issuer = "https://192.0.2.1/issuer";
@@ -3653,20 +3880,7 @@ oauth_callback_path = "/callback"
         Some("https://resource.example.test/mcp")
     );
     assert_eq!(configured.callback_path.as_deref(), Some("/callback"));
-    // What an operator writes validates. The static client and the pin are
-    // exactly the pair the validator refuses together, so each half is checked.
-    let static_half = ConfiguredOAuth {
-        callback_path: None,
-        ..configured.clone()
-    };
-    validate_configured_oauth(&static_half).unwrap();
-    let dynamic_half = ConfiguredOAuth {
-        client_id: None,
-        callback_port: None,
-        ..configured.clone()
-    };
-    validate_configured_oauth(&dynamic_half).unwrap();
-    assert!(validate_configured_oauth(&configured).is_err());
+    validate_configured_oauth(&configured).unwrap();
 }
 
 /// The authorization server's unrecognised metadata keys are saved with the
@@ -3697,3 +3911,4 @@ async fn authorization_server_metadata_cannot_set_saved_login_fields() {
 }
 
 // Model: gpt-6.2-astra | Harness: Codex | Operator: S Hartsock | Time: 20:10 EST | Date: 2026-12-09
+// Model: gpt-6.2-astra | Harness: Codex | Operator: S Hartsock | Time: 18:29 EST | Date: 2026-12-07
