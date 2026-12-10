@@ -76,6 +76,7 @@ pub(crate) struct ToolCollaborators<'a, 'gate> {
     pub(crate) experience_store: Option<&'a dyn agentic::experiential::ExperienceStore>,
     pub(crate) step_ledger: Option<&'a dyn agentic::scheduled::StepLedger>,
     pub(crate) devops_pane: Option<&'a agentic::DevOpsPane<'a>>,
+    pub(crate) herdr_panes: Option<&'a agentic::DevOpsPane<'a>>,
     pub(crate) operating_mode_control: Option<&'a dyn agentic::OperatingModeControl>,
     pub(crate) plan_mode_control: Option<&'a dyn agentic::PlanModeControl>,
     /// #2424: where `render_report` stores its draft instead of printing it

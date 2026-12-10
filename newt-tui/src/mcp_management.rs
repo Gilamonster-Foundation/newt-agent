@@ -188,13 +188,17 @@ impl Mcp {
     /// can cross several distinct discovery/token hosts, each approved separately.
     pub(crate) async fn login_http(
         &mut self,
-        entry: &McpServerEntry,
+        server: &DiscoveredMcpServer,
         mut policy: (newt_core::Caveats, Vec<String>),
-        allow_insecure_hosts: &[String],
         mut grant_net: Option<&mut McpNetGrantPrompt<'_>>,
         cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
-        after_login: impl FnOnce() -> anyhow::Result<()>,
-    ) -> anyhow::Result<usize> {
+        after_login: impl FnOnce() -> anyhow::Result<()> + Send + 'static,
+    ) -> anyhow::Result<()> {
+        let entry = &server.entry;
+        anyhow::ensure!(
+            !self.has_pending_login(&entry.name),
+            "a browser sign-in is already pending for this server"
+        );
         anyhow::ensure!(entry.enabled, "server is disabled in configuration");
         newt_core::mcp::admit(entry).map_err(|denied| anyhow::anyhow!("{denied}"))?;
         anyhow::ensure!(
@@ -209,27 +213,27 @@ impl Mcp {
             .url
             .as_deref()
             .ok_or_else(|| anyhow::anyhow!("missing server endpoint"))?;
-        let mut reconnect_policy = policy.clone();
         let mut approved = std::collections::BTreeSet::new();
         // Where the flow stands, so a failure can say which part failed (#3448).
         let progress = crate::mcp_token::LoginProgress::default();
         // An OAuth failure is an auth outcome the recorder sees (#3037); a
         // successful login is recorded by the reconnect below.
-        let flow: anyhow::Result<()> = async {
+        let job_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flow = async {
             loop {
                 let hop_policy =
                     crate::mcp_token::OAuthHopPolicy::with_explicit_hosts(&policy.0.net, &policy.1);
-                match crate::mcp_token::run_oauth_flow_cancellable(
+                let configured = crate::mcp_token::ConfiguredOAuth::from_entry(entry);
+                let prepared = crate::mcp_token::prepare_oauth_flow(
                     &entry.name,
                     url,
-                    &crate::mcp_token::ConfiguredOAuth::from_entry(entry),
+                    &configured,
                     &hop_policy,
-                    Some(cancel.clone()),
+                    Some(job_cancel.clone()),
                     &progress,
-                )
-                .await
-                {
-                    Ok(()) => break,
+                );
+                match crate::mcp_manager::until_cancelled(&cancel, prepared).await {
+                    Ok(completion) => return Ok(completion),
                     Err(error) => {
                         let Some(required) =
                             error.downcast_ref::<newt_mcp_client::HttpNetGrantRequired>()
@@ -243,7 +247,7 @@ impl Mcp {
                         {
                             return Err(error);
                         }
-                        let Some((granted, hosts, remembered)) =
+                        let Some((granted, hosts, _)) =
                             request_net_grant(&error, &entry.name, &mut grant_net, "mcp login",
                                 "Allow once covers this OAuth login only. The new server connection may ask separately; session/permanent can cover both.")
                         else {
@@ -251,15 +255,13 @@ impl Mcp {
                         };
                         apply_login_net_grant(
                             &mut policy,
-                            &mut reconnect_policy,
                             &mut approved,
                             host,
-                            (granted, hosts, remembered),
+                            (granted, hosts),
                         );
                     }
                 }
             }
-            Ok(())
         }
         .await;
         if let Err(error) = &flow {
@@ -269,31 +271,30 @@ impl Mcp {
                 None,
             );
         }
-        flow.map_err(|error| error.context(progress.phase()))?;
+        let completion = flow.map_err(|error| error.context(progress.phase()))?;
         anyhow::ensure!(
-            !cancel.load(std::sync::atomic::Ordering::Relaxed),
+            !cancel.load(std::sync::atomic::Ordering::Acquire),
             "MCP login cancelled"
         );
-        after_login()?;
-        // Reconnect still re-admits and validates the original resource. It may
-        // need its own grant when discovery reached a different origin.
-        let result = crate::mcp_manager::until_cancelled(
-            &cancel,
-            self.reconnect(
-                entry,
-                &reconnect_policy.0,
-                &reconnect_policy.1,
-                allow_insecure_hosts,
-                grant_net,
-            ),
-        )
-        .await;
-        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-            self.cancel_connection(&entry.name);
-            return Err(anyhow::anyhow!("MCP operation cancelled"));
-        }
-        // The login itself is saved by now: what failed is using it.
-        result.map_err(|error| error.context(crate::mcp_token::LoginPhase::Reconnect))
+        let name = entry.name.clone();
+        let transport = entry.transport;
+        self.track_login(
+            server.clone(),
+            progress.clone(),
+            job_cancel,
+            after_login,
+            async move {
+                completion.await.map_err(|error| {
+                    newt_core::flight_recorder::log_mcp_connect(
+                        &name,
+                        connect_record(transport, Some(&error)),
+                        None,
+                    );
+                    error.context(progress.phase())
+                })
+            },
+        );
+        Ok(())
     }
 
     pub(crate) fn cancel_connection(&mut self, name: &str) {
@@ -323,17 +324,10 @@ impl Mcp {
 
 fn apply_login_net_grant(
     operation: &mut (newt_core::Caveats, Vec<String>),
-    reconnect: &mut (newt_core::Caveats, Vec<String>),
     approved: &mut std::collections::BTreeSet<String>,
     host: String,
-    (granted, hosts, remembered): (newt_core::Caveats, Vec<String>, bool),
+    (granted, hosts): (newt_core::Caveats, Vec<String>),
 ) {
-    if remembered {
-        reconnect.0 = granted.clone();
-        reconnect.1.extend(hosts.iter().cloned());
-        reconnect.1.sort();
-        reconnect.1.dedup();
-    }
     approved.insert(host);
     // Every temporary member crossed the live gate; other axes remain clamped.
     let once = approved
@@ -446,60 +440,51 @@ mod tests {
     }
 
     #[test]
-    fn management_oauth_once_then_session_does_not_promote_earlier_once_grant() {
+    fn management_oauth_login_carries_exact_grants_across_hops_and_respects_other_limits() {
         let mut base = newt_core::Caveats::top();
         base.net = Scope::none();
         let mut operation = (base.clone(), Vec::new());
-        let mut reconnect = operation.clone();
         let mut approved = std::collections::BTreeSet::new();
         let mut once = base.clone();
         once.net = Scope::only(["once.example.test".into()]);
         apply_login_net_grant(
             &mut operation,
-            &mut reconnect,
             &mut approved,
             "once.example.test".into(),
-            (once, vec!["once.example.test".into()], false),
+            (once, vec!["once.example.test".into()]),
         );
-        assert_eq!(reconnect.0, base);
-        assert!(reconnect.1.is_empty());
         let mut session = base;
         session.net = Scope::only(["session.example.test".into()]);
         session.fs_write = Scope::none();
         apply_login_net_grant(
             &mut operation,
-            &mut reconnect,
             &mut approved,
             "session.example.test".into(),
-            (session.clone(), vec!["session.example.test".into()], true),
+            (session, vec!["session.example.test".into()]),
         );
         assert_eq!(
             operation.0.net,
             Scope::only(["once.example.test".into(), "session.example.test".into()])
         );
         assert_eq!(operation.0.fs_write, Scope::none());
-        assert_eq!(reconnect.0, session);
-        assert_eq!(reconnect.1, ["session.example.test"]);
         assert_eq!(operation.1, ["once.example.test", "session.example.test"]);
     }
 
     #[test]
-    fn management_oauth_full_access_keeps_exact_once_names_out_of_reconnect() {
+    fn management_oauth_full_access_still_records_exact_private_hosts_for_this_login() {
         let mut operation = (newt_core::Caveats::top(), vec![]);
-        let mut reconnect = operation.clone();
         let mut approved = std::collections::BTreeSet::new();
         apply_login_net_grant(
             &mut operation,
-            &mut reconnect,
             &mut approved,
             "private.example.test".into(),
             (
                 newt_core::Caveats::top(),
                 vec!["private.example.test".into()],
-                false,
             ),
         );
         assert_eq!(operation.1, ["private.example.test"]);
-        assert!(reconnect.1.is_empty());
     }
 }
+
+// Model: gpt-6.2-astra | Harness: Codex | Operator: S Hartsock | Time: 20:10 EST | Date: 2026-12-09

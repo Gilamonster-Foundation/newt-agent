@@ -54,6 +54,7 @@ pub use profile::{
     KNOWN_TECHNIQUES,
 };
 pub use prompt::{ComponentDeltas, PromptConfig, SystemPromptOverride, SYSTEM_PROMPT_FILE_ENV};
+pub use runbook::{name_words, sends_outward, RunbookConfig, ToolLevel};
 pub use semantic::{OnEmbedFailure, SemanticConfig};
 pub use skills::SkillsConfig;
 pub(crate) use smart_harness::validate_stable_anchor;
@@ -85,6 +86,7 @@ pub use shepherd::{
     seat_model, shepherd_setting, AtApproval, SeatModel, ShepherdSeat, ShepherdSetting,
     SHEPHERDING_HINT, SHEPHERD_ENV,
 };
+mod runbook;
 mod skills;
 mod smart_harness;
 mod summarizer;
@@ -97,7 +99,8 @@ use backend::{first_emission_this_process, reset_emitted_warnings_for_test};
 use context::default_input_ceiling_pct;
 use layering::{array_merge_strategy, base_is_ambient_newt_toml, mark_project_mcp_untrusted};
 use presentation::{default_spill_lines, default_time_marker_secs, default_tool_output_lines};
-use redact::{redact_arg_secrets, redact_url_secrets};
+pub use redact::redact_arg_secrets;
+use redact::redact_url_secrets;
 
 /// Whether `url` carries a credential: userinfo, or a query value under a
 /// key that names one. What [`Config::to_redacted_toml`] would hide.
@@ -260,6 +263,12 @@ pub struct Config {
     /// authorized catalog). See [`ToolExposureConfig`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_exposure: Option<ToolExposureConfig>,
+
+    /// `[runbook]` — the tools the DevOps runbook engine may offer the model
+    /// (#3547). `None` → no tools beyond pane reads. Control-plane: stripped
+    /// from an untrusted project overlay. See [`RunbookConfig`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runbook: Option<RunbookConfig>,
 
     /// `[prompt]` — `file` replaces the assembled system prompt entirely
     /// (#2938). `None` → newt assembles its own.
@@ -1523,6 +1532,7 @@ impl Default for Config {
             tools: None,
             initiative: None,
             tool_exposure: None,
+            runbook: None,
             prompt: None,
             pricing: None,
             memory: None,
@@ -1967,6 +1977,11 @@ impl Config {
             .unwrap_or_else(default_max_output_tokens)
     }
 
+    /// The resolved `[runbook]` policy: no tools when the section is absent.
+    pub fn runbook(&self) -> RunbookConfig {
+        self.runbook.clone().unwrap_or_default()
+    }
+
     /// The resolved `[tool_exposure]` policy, or the identity (`Full`) default
     /// when the section is absent. See [`ToolExposureConfig`].
     pub fn tool_exposure(&self) -> ToolExposureConfig {
@@ -2371,6 +2386,37 @@ impl Config {
         )
     }
 
+    /// Replace `[runbook.tools]` (#3547) with `levels`, preserving the rest of
+    /// the document. PURE: the caller owns the filesystem write.
+    pub fn with_runbook_tools(
+        text: &str,
+        levels: &std::collections::BTreeMap<String, ToolLevel>,
+    ) -> Result<String> {
+        let mut doc = text
+            .parse::<toml_edit::DocumentMut>()
+            .map_err(|e| NewtError::Config(format!("config is not valid TOML: {e}")))?;
+        let runbook = doc
+            .as_table_mut()
+            .entry("runbook")
+            .or_insert_with(|| {
+                let mut table = toml_edit::Table::new();
+                table.set_implicit(true);
+                toml_edit::Item::Table(table)
+            })
+            .as_table_mut()
+            .ok_or_else(|| NewtError::Config("`runbook` is not a table".to_string()))?;
+        let mut tools = toml_edit::Table::new();
+        for (name, level) in levels {
+            let word = match level {
+                ToolLevel::Read => "read",
+                ToolLevel::Ask => "ask",
+            };
+            tools.insert(name, toml_edit::value(word));
+        }
+        runbook.insert("tools", toml_edit::Item::Table(tools));
+        Ok(doc.to_string())
+    }
+
     /// Set `[tool_exposure] read_only` (#2932), preserving the rest of the
     /// document. PURE: the caller owns the filesystem write.
     pub fn with_tool_exposure_read_only(text: &str, read_only: bool) -> Result<String> {
@@ -2511,6 +2557,18 @@ impl Config {
         enabled: bool,
         expected: Option<&crate::mcp::McpServerEntry>,
     ) -> Result<String> {
+        Self::with_mcp_field_if_unchanged(text, name, expected, "enabled", |entry| {
+            (entry.enabled != enabled).then(|| toml_edit::value(enabled))
+        })
+    }
+
+    fn with_mcp_field_if_unchanged(
+        text: &str,
+        name: &str,
+        expected: Option<&crate::mcp::McpServerEntry>,
+        field: &str,
+        value: impl FnOnce(&crate::mcp::McpServerEntry) -> Option<toml_edit::Item>,
+    ) -> Result<String> {
         let (index, entry) = mcp_entry(text, name)?
             .ok_or_else(|| NewtError::Config(format!("no [[mcp_servers]] entry named `{name}`")))?;
         if expected.is_some_and(|selected| *selected != entry) {
@@ -2518,14 +2576,11 @@ impl Config {
                 "MCP entry changed during login; reopen authentication".into(),
             ));
         }
-        // Decided from the typed entry, so a section the writers cannot edit
-        // (an inline array) refuses only a real change.
-        if entry.enabled == enabled {
+        let Some(value) = value(&entry) else {
             return Ok(text.to_owned());
-        }
+        };
         edit_mcp_toml(text, |doc| {
-            let entry = mcp_entry_table(doc, index)?;
-            replace_in_place(entry, "enabled", toml_edit::value(enabled));
+            replace_in_place(mcp_entry_table(doc, index)?, field, value);
             Ok(())
         })
     }
@@ -2931,6 +2986,37 @@ impl Config {
         Self::set_mcp_server_enabled_in_file_with(path, &expected.name, true, Some(expected), || {})
     }
 
+    /// Save the resource identifier the operator confirmed for this exact entry.
+    pub fn approve_mcp_oauth_resource(
+        path: &Path,
+        expected: &crate::mcp::McpServerEntry,
+        resource: &str,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            expected.trust == crate::mcp::McpTrust::Trusted
+                && expected.transport == crate::mcp::TransportKind::Http
+                && crate::mcp::valid_oauth_resource(resource),
+            "MCP resource approval requires a trusted HTTP entry and a valid resource identifier"
+        );
+        Self::edit_owned_mcp_server(
+            path,
+            &expected.name,
+            |text| {
+                Self::with_mcp_field_if_unchanged(
+                    text,
+                    &expected.name,
+                    Some(expected),
+                    "oauth_resource",
+                    |entry| {
+                        (entry.oauth_resource.as_deref() != Some(resource))
+                            .then(|| toml_edit::value(resource))
+                    },
+                )
+            },
+            || {},
+        )
+    }
+
     /// [`Self::set_mcp_server_enabled_in_file`], running `before_recheck`
     /// between the read and the re-check: the window a concurrent edit lands in.
     fn set_mcp_server_enabled_in_file_with(
@@ -2938,6 +3024,20 @@ impl Config {
         name: &str,
         enabled: bool,
         expected: Option<&crate::mcp::McpServerEntry>,
+        before_recheck: impl FnOnce(),
+    ) -> anyhow::Result<()> {
+        Self::edit_owned_mcp_server(
+            path,
+            name,
+            |text| Self::with_mcp_enabled_if_unchanged(text, name, enabled, expected),
+            before_recheck,
+        )
+    }
+
+    fn edit_owned_mcp_server(
+        path: &Path,
+        name: &str,
+        edit: impl FnOnce(&str) -> Result<String>,
         before_recheck: impl FnOnce(),
     ) -> anyhow::Result<()> {
         let destination = crate::atomic_fs::ResolvedPath::resolve(path).map_err(|error| {
@@ -2955,7 +3055,7 @@ impl Config {
         }
         let original = std::fs::read_to_string(destination.as_path())
             .map_err(|error| anyhow::anyhow!("reading MCP config {}: {error}", path.display()))?;
-        let updated = Self::with_mcp_enabled_if_unchanged(&original, name, enabled, expected)
+        let updated = edit(&original)
             .map_err(|error| anyhow::anyhow!("updating MCP config {}: {error}", path.display()))?;
         if updated == original {
             return Ok(());

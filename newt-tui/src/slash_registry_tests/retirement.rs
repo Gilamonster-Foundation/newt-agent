@@ -14,6 +14,10 @@ fn a_retired_row_still_resolves_to_its_replacement() {
         let Surface::Retired(dest) = command.surface else {
             continue;
         };
+        // A pointer at a SHELL command (`newt dgx`) names no slash row.
+        if dest.starts_with("newt ") {
+            continue;
+        }
         // The no-dangling guard (§6 F6): a pointer to nowhere is worse
         // than no pointer, because it is confident.
         assert!(
@@ -53,4 +57,16 @@ fn something_is_actually_retired() {
             .any(|c| matches!(c.surface, Surface::Retired(_))),
         "no row is retired, so the retired-pointer guard proves nothing"
     );
+}
+
+/// **`/dgx` retired to the `newt dgx` shell command (#3571).** The shell
+/// command already offers the same eight operations; nothing was built under
+/// `/backends`. Every spelling still answers with a pointer, never "unknown".
+#[test]
+fn dgx_retires_to_the_shell_command() {
+    let row = lookup("dgx").expect("/dgx stays registered as a pointer");
+    assert!(matches!(row.surface, Surface::Retired(d) if d.contains("newt dgx")));
+    let msg = fallthrough_message("dgx");
+    assert!(msg.contains("newt dgx"), "{msg}");
+    assert!(!msg.contains("unknown command"), "{msg}");
 }

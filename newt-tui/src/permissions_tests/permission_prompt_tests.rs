@@ -1656,6 +1656,80 @@ fn a_data_loss_confirmation_is_asked_every_time() {
     );
 }
 
+/// #3547: a runbook tool the operator set to "Ask first" is asked every call.
+/// The form offers allow once or deny, no recorded grant skips the prompt, and
+/// full access does not pre-approve it. A plain remote-tool request is not
+/// affected: its session grant still silences the next call.
+#[test]
+fn an_ask_first_runbook_tool_is_asked_every_call() {
+    let danger = danger::DangerTable::builtin();
+    let call = |harness_bound| PermissionRequest {
+        tool: "jira__comment".into(),
+        kind: DenialKind::RemoteTool,
+        target: "jira__comment".into(),
+        reason: String::new(),
+        harness_bound,
+    };
+    let form = permission_definition(&call(true), &danger, Audience::Terminal);
+    assert!(offers(&form, PromptChoice::AllowOnce));
+    assert!(
+        !offers(&form, PromptChoice::AllowSession),
+        "{}",
+        form.markdown
+    );
+    let ordinary = permission_definition(&call(false), &danger, Audience::Terminal);
+    assert!(
+        offers(&ordinary, PromptChoice::AllowSession),
+        "{}",
+        ordinary.markdown
+    );
+
+    // A grant already on record does not skip the prompt.
+    let mut state = PermissionPromptState::default();
+    state
+        .session_grants
+        .insert((DenialKind::RemoteTool, "jira__comment".to_string()));
+    let prompts = Rc::new(Cell::new(0));
+    let mut gate = scripted_gate(
+        &mut state,
+        base_caveats("/ws"),
+        None,
+        None,
+        vec![PromptChoice::Deny],
+        prompts.clone(),
+    );
+    assert!(matches!(
+        gate.ask(&[call(true)]),
+        newt_policy::PermissionDecision::Deny
+    ));
+    drop(gate);
+    assert_eq!(
+        prompts.get(),
+        1,
+        "a recorded grant must not skip the prompt"
+    );
+
+    // Full access skips the prompt for an ordinary request, never for this one.
+    for (harness_bound, want_prompts) in [(false, 0), (true, 1)] {
+        let mut state = PermissionPromptState::default();
+        let prompts = Rc::new(Cell::new(0));
+        let mut gate = scripted_gate(
+            &mut state,
+            base_caveats("/ws"),
+            None,
+            None,
+            vec![PromptChoice::AllowOnce],
+            prompts.clone(),
+        );
+        assert!(matches!(
+            gate.ask_full_access(&[call(harness_bound)]),
+            newt_policy::PermissionDecision::Allow(_)
+        ));
+        drop(gate);
+        assert_eq!(prompts.get(), want_prompts, "harness_bound={harness_bound}");
+    }
+}
+
 #[test]
 fn question_policy_and_markdown_cover_each_axis_and_danger_tier() {
     let danger = danger::DangerTable::builtin();
@@ -4288,42 +4362,27 @@ fn help_lists_the_permissions_command() {
 #[test]
 fn help_lists_the_mode_and_posture_commands() {
     assert!(help_lines().iter().any(|l| l.contains("/mode")));
-    assert!(help_lines().iter().any(|l| l.contains("/posture")));
+    assert!(help_lines().iter().any(|l| l.contains("/settings posture")));
 }
 
 #[test]
-fn help_lists_the_start_and_rename_commands() {
+fn help_lists_the_keep_and_rename_commands() {
     // #1030 lifecycle verbs must be discoverable in /help.
-    assert!(help_lines().iter().any(|l| l.contains("/start")));
+    assert!(help_lines().iter().any(|l| l.contains("/new --keep")));
     assert!(help_lines().iter().any(|l| l.contains("/rename")));
 }
 
 #[test]
 fn close_out_message_reflects_the_rotation_kind() {
-    // Persisted outgoing: /new is bare; /start says stays-open; the finalizers
-    // point at /resume (no more "won't resume next launch").
+    // Persisted outgoing: /new is bare; --keep says stays-open; /restart
+    // points at /resume (no more "won't resume next launch").
     assert_eq!(close_out_message("new", "NEW", true), "NEW");
-    assert!(close_out_message("start", "NEW", true).contains("stays open"));
-    assert!(close_out_message("start", "NEW", true).contains("/resume"));
-    // #1165: /end LEADS with the ending, never "Started a new conversation".
-    let end = close_out_message("end", "NEW", true);
-    assert!(end.starts_with("Conversation ended"), "{end}");
-    assert!(end.contains("/resume to reopen"), "{end}");
-    assert!(
-        !end.starts_with("NEW"),
-        "end must not headline the new conversation: {end}"
-    );
+    assert!(close_out_message("keep", "NEW", true).contains("stays open"));
+    assert!(close_out_message("keep", "NEW", true).contains("/resume"));
     assert!(close_out_message("restart", "NEW", true).contains("/resume to reopen"));
     // Nothing persisted (empty conversation or ephemeral session): no
-    // resume promise — the plain new-conversation line for start/new/
-    // restart, but /end STILL leads with the ending (#1170 UAT gap).
-    assert_eq!(close_out_message("start", "NEW", false), "NEW");
-    let end_empty = close_out_message("end", "NEW", false);
-    assert!(end_empty.starts_with("Conversation ended"), "{end_empty}");
-    assert!(
-        !end_empty.contains("/resume"),
-        "nothing to reopen: {end_empty}"
-    );
+    // resume promise — the plain new-conversation line.
+    assert_eq!(close_out_message("keep", "NEW", false), "NEW");
 }
 
 /// **C4b (#1944): the terminal is a responder, not just an abort key.**

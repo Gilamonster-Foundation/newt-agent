@@ -18,7 +18,6 @@ use std::sync::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ActionKind {
     Login,
-    #[cfg(feature = "rich-tui")]
     Reconnect,
     #[cfg(feature = "rich-tui")]
     Test,
@@ -90,7 +89,9 @@ fn views(mcp: &Mcp, report: &newt_core::mcp::McpDiscoveryReport) -> Vec<ServerVi
                 .iter()
                 .find(|(name, _)| name == &server.entry.name)
                 .map(|(_, status)| status.clone()),
-            auth: authentication(&server.entry),
+            auth: mcp
+                .pending_login_label(&server.entry.name)
+                .unwrap_or_else(|| authentication(&server.entry)),
             tools: mcp.server_tools(&server.entry.name),
             muted: mcp.is_muted(&server.entry.name),
             conflict: None,
@@ -129,6 +130,12 @@ fn views(mcp: &Mcp, report: &newt_core::mcp::McpDiscoveryReport) -> Vec<ServerVi
 /// to read as one sentence, and an operator could not tell a missing network
 /// approval from a refused code from a server that would not reconnect.
 pub(crate) fn failure_message(error: &anyhow::Error) -> String {
+    if error
+        .downcast_ref::<crate::mcp_token::ResourceMismatch>()
+        .is_some()
+    {
+        return "protected resource mismatch".into();
+    }
     if let Some(changed) = error.downcast_ref::<crate::mcp_auth::ConfigFailure>() {
         return changed.to_string();
     }
@@ -159,6 +166,9 @@ fn failure_reason(error: &anyhow::Error) -> Option<String> {
     }
     if let Some(bind) = error.downcast_ref::<crate::mcp_token::CallbackBindFailed>() {
         return Some(bind.to_string());
+    }
+    if let Some(refused) = error.downcast_ref::<crate::mcp_token::AuthorizationRejected>() {
+        return Some(refused.to_string());
     }
     if let Some(required) = error.downcast_ref::<newt_mcp_client::HttpNetGrantRequired>() {
         return Some(format!(
@@ -223,6 +233,13 @@ fn failure_reason(error: &anyhow::Error) -> Option<String> {
     let reason = format!("{error:#}");
     let known = if reason.contains("cancelled") {
         CANCELLED
+    } else if error
+        .chain()
+        .any(|cause| cause.to_string() == "timed out waiting for OAuth callback")
+    {
+        "No browser callback arrived before the sign-in deadline. Newt cannot see a redirect rejection displayed only in your browser."
+    } else if reason.contains("already pending") {
+        "A browser sign-in is already pending for this server."
     } else if crate::mcp::closed_during_initialize(&reason) {
         "Server exited during initialization; check its runtime and filesystem grants."
     } else if reason.contains("disabled") {
@@ -351,7 +368,11 @@ where
         }
         let result = perform(mcp, surface, gate, &context, entry, action.kind, || Ok(()))?;
         let message = match result {
-            Ok(count) => format!("Success · {count} tools available"),
+            Ok(Some(count)) => format!("Success · {count} tools available"),
+            Ok(None) => {
+                commit(&pending_message(&entry.name));
+                return Ok(());
+            }
             Err(error) => failure_message(&error),
         };
         outcome(&mut panel, message, &mut commit);
@@ -394,8 +415,8 @@ pub(crate) fn perform<F>(
     context: &Context<'_>,
     entry: &McpServerEntry,
     kind: ActionKind,
-    after_login: impl FnOnce() -> anyhow::Result<()>,
-) -> anyhow::Result<anyhow::Result<usize>>
+    after_login: impl FnOnce() -> anyhow::Result<()> + Send + 'static,
+) -> anyhow::Result<anyhow::Result<Option<usize>>>
 where
     F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice,
 {
@@ -424,26 +445,45 @@ where
         tokio::task::block_in_place(|| {
             context.runtime.block_on(async {
                 if kind == ActionKind::Login && entry.transport == TransportKind::Http {
+                    let selected = crate::mcp_auth::current_report(context.workspace)?
+                        .servers
+                        .into_iter()
+                        .find(|s| s.entry.name == entry.name)
+                        .ok_or_else(|| anyhow::anyhow!("MCP configuration changed"))?;
+                    let mut expected = selected.clone();
+                    expected.entry.enabled = entry.enabled;
+                    anyhow::ensure!(expected.entry == *entry, "MCP configuration changed");
+                    let workspace = context.workspace.to_owned();
+                    let login_entry = expected.clone();
                     let outcome = mcp
                         .login_http(
-                            entry,
+                            &login_entry,
                             (caveats, hosts),
-                            insecure,
                             Some(&mut grant_net),
                             context.cancel.clone(),
-                            after_login,
+                            move || {
+                                crate::mcp_auth::still_selected(
+                                    &crate::mcp_auth::current_report(&workspace)?,
+                                    &selected,
+                                )?;
+                                after_login()?;
+                                crate::mcp_auth::still_selected(
+                                    &crate::mcp_auth::current_report(&workspace)?,
+                                    &expected,
+                                )
+                            },
                         )
                         .await;
                     // What the model is shown about this server afterwards is
                     // what the operator was shown (#3449).
                     mcp.record_login(
-                        &entry.name,
+                        &login_entry,
                         match &outcome {
-                            Ok(_) => "signed in".to_string(),
+                            Ok(_) => "browser sign-in pending".to_string(),
                             Err(error) => failure_message(error),
                         },
                     );
-                    outcome
+                    outcome.map(|()| None)
                 } else {
                     let result = until_cancelled(&context.cancel, async {
                         #[cfg(feature = "rich-tui")]
@@ -458,7 +498,7 @@ where
                         mcp.cancel_connection(&entry.name);
                         return Err(anyhow::anyhow!("MCP operation cancelled"));
                     }
-                    result
+                    result.map(Some)
                 }
             })
         })
@@ -467,11 +507,11 @@ where
     Ok(result)
 }
 
-/// `/mcp login-all` (#3028): sign in to every admitted HTTP server that needs
-/// it, one after another, through the panel's own Login path. Ctrl-C stops the
-/// run; logins that already finished stay saved.
-#[cfg(feature = "rich-tui")]
-pub(crate) fn login_all<F>(
+pub(crate) fn pending_message(name: &str) -> String {
+    format!("Waiting for {name} to sign in. Chat is ready. Newt cannot see errors displayed only in the browser. Use `/mcp cancel {name}` to cancel this sign-in.")
+}
+
+pub(crate) fn finish_logins<F>(
     mcp: &mut Mcp,
     surface: &mut dyn InputSurface,
     gate: &mut PromptPermissionGate<'_, F>,
@@ -480,38 +520,85 @@ pub(crate) fn login_all<F>(
 where
     F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice,
 {
-    let entries: Vec<McpServerEntry> = discovery(context.cfg, context.workspace)
+    for (server, result) in mcp.take_finished_logins() {
+        let entry = &server.entry;
+        context.cancel.store(false, Ordering::Relaxed);
+        let outcome = match result {
+            Err(error) => Err(failure_message(&error)),
+            Ok(()) => match perform(
+                mcp,
+                surface,
+                gate,
+                &context,
+                entry,
+                ActionKind::Reconnect,
+                || Ok(()),
+            ) {
+                Ok(Ok(Some(count))) => {
+                    let muted = if mcp.is_muted(&entry.name) {
+                        " · muted this session"
+                    } else {
+                        ""
+                    };
+                    Ok(format!("Signed in · {count} tools connected{muted}"))
+                }
+                Ok(Ok(None)) => unreachable!("reconnect has no browser phase"),
+                Ok(Err(error)) | Err(error) => Err(format!(
+                    "Signed in · reconnect: {}",
+                    failure_message(&error)
+                )),
+            },
+        };
+        mcp.record_batch_login_result(
+            &entry.name,
+            outcome.as_ref().map(|_| ()).map_err(Clone::clone),
+        );
+        let message = outcome.unwrap_or_else(|error| error);
+        mcp.record_login(&server, message.clone());
+        crate::print_newt(
+            &format!("{} · {message}", entry.name.escape_debug()),
+            gate.color,
+            gate.verbose,
+        );
+    }
+    crate::mcp_auth::advance_auth_batch(mcp, surface, gate, &context)
+}
+
+#[cfg(feature = "rich-tui")]
+pub(crate) fn login_all<F>(
+    mcp: &mut Mcp,
+    _surface: &mut dyn InputSurface,
+    gate: &mut PromptPermissionGate<'_, F>,
+    context: Context<'_>,
+) -> anyhow::Result<()>
+where
+    F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice,
+{
+    let report = crate::mcp_auth::current_report(context.workspace)?;
+    let entries: Vec<_> = report
         .servers
-        .into_iter()
-        .map(|server| server.entry)
+        .iter()
+        .map(|server| server.entry.clone())
         .collect();
     let targets = crate::auth_command::login_all_targets(
         &entries,
         &|var| std::env::var(var).ok(),
         &crate::mcp::saved_oauth_valid,
     );
-    let (color, verbose) = (gate.color, gate.verbose);
-    context.cancel.store(false, Ordering::Relaxed);
-    let cancel = context.cancel.clone();
-    // The summary is already printed; a failed run is not a panel error.
-    let _ = crate::auth_command::login_all(
-        &targets,
-        |entry| match perform(
-            mcp,
-            surface,
-            gate,
-            &context,
-            entry,
-            ActionKind::Login,
-            || Ok(()),
-        ) {
-            Ok(Ok(_)) => Ok(()),
-            Ok(Err(error)) => Err(failure_message(&error)),
-            Err(error) => Err(error.to_string()),
-        },
-        &|| cancel.load(Ordering::Relaxed),
-        &mut |line| crate::print_newt(line, color, verbose),
-    );
+    let selected: Vec<_> = report
+        .servers
+        .into_iter()
+        .filter(|s| targets.contains(&s.entry))
+        .collect();
+    let count = selected.len();
+    let message = if count == 0 {
+        "No MCP servers need sign-in.".into()
+    } else if mcp.queue_auth_batch(selected, false) {
+        format!("Queued {count} servers for sign-in. Use `/mcp cancel-batch` to stop the batch.")
+    } else {
+        "An MCP sign-in batch is already running.".into()
+    };
+    crate::print_newt(&message, gate.color, gate.verbose);
     Ok(())
 }
 
@@ -784,3 +871,5 @@ mod tests {
         );
     }
 }
+
+// Model: gpt-6.2-astra | Harness: Codex | Operator: S Hartsock | Time: 20:10 EST | Date: 2026-12-09

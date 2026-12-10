@@ -66,12 +66,21 @@ pub enum ExposureClass {
 /// place a tool's class is declared — [`tests::every_known_tool_is_classified`]
 /// asserts it covers exactly the known catalog so a new tool cannot ship
 /// unclassified.
+/// The built-in tools a DevOps session keeps (#3547): the pane tool, its
+/// argument-free read-only twin, and the runbook file tool.
+const DEVOPS_TOOLS: [&str; 3] = ["devops_pane", "devops_read_pane", "runbook"];
+
 const EXPOSURE_CLASSES: &[(&str, ExposureClass)] = &[
     // Kernel: discovery must always be present so a budget-clipped model can
     // still find what was hidden.
     ("tool_search", ExposureClass::Kernel),
     // The defining tool of an explicitly shared terminal session.
     ("devops_pane", ExposureClass::Kernel),
+    // Offered only inside Herdr under shepherding, and the operator's grants
+    // are its whole point; a budget clip must not hide it.
+    ("herdr_panes", ExposureClass::Kernel),
+    ("devops_read_pane", ExposureClass::Kernel),
+    ("runbook", ExposureClass::Kernel),
     // Any tool result can spill, before intent or recent use can promote its
     // reader. Keep recovery callable whenever its source and authority allow it.
     ("memory_fetch", ExposureClass::Kernel),
@@ -174,6 +183,10 @@ pub struct ExposureSettings {
     pub omit_card: bool,
     pub pane_pi_enabled: bool,
     pub pane_intent: crate::operating_mode::PaneIntent,
+    /// DevOps runbook tools (#3547): the operator's own level for each MCP
+    /// tool put in the model's reach. Empty outside DevOps mode, so a tool's
+    /// level never leaks into an ordinary session.
+    pub tool_levels: std::collections::BTreeMap<String, crate::config::ToolLevel>,
 }
 
 impl Default for ExposureSettings {
@@ -188,6 +201,7 @@ impl Default for ExposureSettings {
             omit_card: false,
             pane_pi_enabled: false,
             pane_intent: Default::default(),
+            tool_levels: Default::default(),
         }
     }
 }
@@ -204,6 +218,7 @@ impl From<crate::config::ToolExposureConfig> for ExposureSettings {
             omit_card: false,
             pane_pi_enabled: false,
             pane_intent: Default::default(),
+            tool_levels: Default::default(),
         }
     }
 }
@@ -234,9 +249,33 @@ impl ExposureSettings {
     #[must_use]
     pub fn for_operating_mode(mut self, mode: crate::operating_mode::OperatingMode) -> Self {
         if mode == crate::operating_mode::OperatingMode::DevOps {
-            self.restrict_to(&["devops_pane".to_owned()]);
+            self.restrict_to(&DEVOPS_TOOLS.map(str::to_owned));
         }
         self
+    }
+
+    /// Put the operator's `[runbook]` tools in DevOps reach (#3547). Only the
+    /// operator's own config names tools here; nothing a server or the model
+    /// says does. Outside DevOps mode this is the identity.
+    #[must_use]
+    pub fn with_runbook(
+        mut self,
+        mode: crate::operating_mode::OperatingMode,
+        cfg: &crate::config::RunbookConfig,
+    ) -> Self {
+        if mode == crate::operating_mode::OperatingMode::DevOps {
+            if let Some(list) = self.allow_list.as_mut() {
+                list.extend(cfg.tools.keys().cloned());
+            }
+            self.tool_levels = cfg.effective_levels();
+        }
+        self
+    }
+
+    /// The operator's level for an MCP tool, if DevOps put it in reach.
+    #[must_use]
+    pub fn tool_level(&self, name: &str) -> Option<crate::config::ToolLevel> {
+        self.tool_levels.get(name).copied()
     }
 
     /// The session's exposure as a shepherd member sees it (#3384): narrowed to
@@ -402,6 +441,11 @@ impl HiddenTools {
             .defs
             .iter()
             .any(|def| entry_name(def) == Some(name))
+    }
+
+    /// The operator's DevOps level for an MCP tool this turn (#3547).
+    pub(crate) fn tool_level(&self, name: &str) -> Option<crate::config::ToolLevel> {
+        self.state().policy.tool_level(name)
     }
 
     /// Whether the operator's tool policy excludes `name` this turn (#2932).

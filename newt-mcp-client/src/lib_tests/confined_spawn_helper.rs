@@ -214,7 +214,7 @@ fn trusted_env_literal_without_token_resolves_verbatim() {
 /// `env_isolation_tests::stdio_spawn_under_net_none_is_admitted_with_net_kernel_on_seatbelt`.
 #[cfg(feature = "confine")]
 #[test]
-fn mcp_spawn_declares_audited_piped_piped_null_stdio() {
+fn mcp_spawn_declares_three_audited_stdio_pipes() {
     use agent_bridle::ConfinedStdio;
     let stdio = mcp_child_stdio();
     assert!(
@@ -223,10 +223,10 @@ fn mcp_spawn_declares_audited_piped_piped_null_stdio() {
             [
                 ConfinedStdio::Piped,
                 ConfinedStdio::Piped,
-                ConfinedStdio::Null
+                ConfinedStdio::Piped
             ]
         ),
-        "MCP stdio must be ConfinedStdio::Piped/Piped/Null by name, got {stdio:?}"
+        "MCP stdio must use three named ConfinedStdio::Piped descriptors, got {stdio:?}"
     );
 }
 

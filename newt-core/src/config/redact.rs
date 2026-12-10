@@ -205,7 +205,8 @@ fn is_sensitive_arg_flag(flag: &str) -> bool {
 /// Redact the values of sensitive flags in an args vector, handling both
 /// `--flag=VALUE` (redact the tail) and `--flag VALUE` (redact the next arg).
 /// Over-redaction is safe for an audit dump; under-redaction is not.
-pub(super) fn redact_arg_secrets(args: &[String]) -> Vec<String> {
+#[must_use]
+pub fn redact_arg_secrets(args: &[String]) -> Vec<String> {
     let mut out = Vec::with_capacity(args.len());
     let mut redact_next = false;
     let mut redact_header_next = false;

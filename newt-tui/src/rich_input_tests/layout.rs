@@ -321,24 +321,15 @@ fn slash_palette_renders_above_the_input_row() {
     // Directly under the header: the highlighted first prefix match, with
     // its corpus description beside it.
     //
-    // This assertion used to read `/model`, justified by "#2009 PR3 retired
-    // `/models` into `/status models`, so the corpus no longer offers it."
-    // That retirement was itself the defect: `/models` dispatches and always
-    // did, and its retirement destination was the rewrite BACK to `/models`,
-    // so the row pointed at itself while the corpus pruning removed the only
-    // listing verb from `/help` and from this palette. The test had pinned
-    // the regression as the specification.
-    //
-    // With the corpus restored, `/models` is the first prefix match — listing
-    // before switching, which is the order an operator needs: see the names,
-    // then pick one.
+    // `/models` is retired to `/status models` (#3571) and no longer in the
+    // palette's corpus, so `/model` is the first prefix match again.
     assert!(
-        row(1).starts_with("❯ /models "),
+        row(1).starts_with("❯ /model "),
         "highlight on the first match: {:?}",
         row(1)
     );
     assert!(
-        row(1).contains("list the models"),
+        row(1).contains("pick a model"),
         "description rides beside the command: {:?}",
         row(1)
     );
@@ -920,5 +911,103 @@ fn only_an_open_ex_line_shows_the_colon() {
     assert!(
         back.starts_with('❯') && !back.contains(":w"),
         "Esc closes the command line, back to the input row: {back:?}"
+    );
+}
+
+/// #3548: a background job's dock rows are painted in the sub-agent list's
+/// slot, and a short terminal keeps only the job's summary row.
+#[test]
+fn a_jobs_dock_rows_are_painted_under_the_prompt() {
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    let editor = vi_editor();
+    let textarea = TextArea::default();
+    let row = |text: &str| crate::agent_list::ListLine {
+        text: text.into(),
+        pulse: None,
+    };
+    let job = BackgroundJob::polling("approve".into()).with_dock(move || {
+        vec![
+            row("❯ approve · local-read · this tab"),
+            row("  ● builder · watching"),
+        ]
+    });
+    let rows_of = |height: u16, cap: usize| -> Vec<String> {
+        let mut term = Terminal::new(TestBackend::new(60, height)).unwrap();
+        term.draw(|f| {
+            draw(
+                f,
+                &textarea,
+                &editor,
+                Some(1),
+                RichStatus {
+                    model: "m",
+                    endpoint: "http://e:1",
+                    dock_cap: cap,
+                    background_jobs: std::slice::from_ref(&job),
+                    ..RichStatus::default()
+                },
+            );
+        })
+        .unwrap();
+        let buf = term.backend().buffer();
+        (0..height)
+            .map(|y| {
+                (0..60)
+                    .map(|x| buf.cell((x, y)).unwrap().symbol().to_string())
+                    .collect::<String>()
+            })
+            .collect()
+    };
+    let tall = rows_of(20, 7).join("\n");
+    assert!(
+        tall.contains("❯ approve · local-read") && tall.contains("● builder · watching"),
+        "{tall}"
+    );
+    let short = rows_of(10, 1).join("\n");
+    assert!(
+        short.contains("❯ approve · local-read") && !short.contains("builder"),
+        "{short}"
+    );
+}
+
+/// #3548: the inline region reserves exactly the dock rows `draw` paints, and
+/// fewer on a short terminal. Without this the dock was counted only at paint
+/// time and the viewport squeezed it down to its summary row.
+#[test]
+fn the_viewport_reserves_the_rows_a_jobs_dock_will_paint() {
+    let row = |text: &str| crate::agent_list::ListLine {
+        text: text.into(),
+        pulse: None,
+    };
+    let none = BackgroundJob::polling("x".into());
+    let dock = BackgroundJob::polling("approve".into())
+        .with_dock(move || (0..4).map(|n| row(&format!("row {n}"))).collect());
+    let height = |jobs: &[BackgroundJob], term_h: u16| {
+        let chrome = Chrome {
+            headline: "",
+            modal: None,
+            model: "",
+            endpoint: "",
+            gauge: None,
+            session: "",
+            background_jobs: jobs,
+            tabs: &[],
+            tools: "",
+        };
+        MountedEditor::new(Edit::Emacs, None, Vec::new(), "").wanted_rows(80, term_h, &chrome)
+    };
+    let base = height(std::slice::from_ref(&none), 40);
+    assert_eq!(height(std::slice::from_ref(&dock), 40), base + 4);
+    assert_eq!(
+        height(std::slice::from_ref(&dock), 12),
+        height(std::slice::from_ref(&none), 12) + 1
+    );
+    dock.finish();
+    assert_eq!(
+        height(std::slice::from_ref(&dock), 40),
+        base,
+        "a finished job reserves nothing"
     );
 }

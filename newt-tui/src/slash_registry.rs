@@ -237,12 +237,14 @@ const fn cmd_on(
 
 /// Every top-level slash command, walked from the dispatch (#1981).
 pub(crate) const COMMANDS: &[SlashCommand] = &[
-    cmd(
+    cmd_on(
+        // #3571: retired to its `/settings` field; the receipt row stays Journal.
         "edit-mode",
         &["vi", "emacs", "nano"],
         Family::Editor,
         Disposition::Absorb,
         Receipt::Journal,
+        Surface::Retired("/settings edit-mode"),
     ),
     cmd_on(
         "memory",
@@ -364,7 +366,16 @@ pub(crate) const COMMANDS: &[SlashCommand] = &[
         Disposition::Panel,
         Receipt::Missing,
     ),
-    cmd("dgx", &[], Family::Model, Disposition::Keep, Receipt::None_),
+    cmd_on(
+        // #3571: the `newt dgx` shell command offers the same eight
+        // operations; nothing was built under `/backends`.
+        "dgx",
+        &[],
+        Family::Model,
+        Disposition::Keep,
+        Receipt::None_,
+        Surface::Retired("newt dgx"),
+    ),
     cmd(
         "model",
         &[],
@@ -372,20 +383,17 @@ pub(crate) const COMMANDS: &[SlashCommand] = &[
         Disposition::Absorb,
         Receipt::Missing,
     ),
-    // NOT retired. #2009 PR3 retired this row to `/status models`, but that
-    // destination is `status_topics`' rewrite BACK to `/models`, which is the
-    // live implementation and always has been (`lib.rs`'s dispatch match names
-    // `"models"` explicitly, so the row never reached `fallthrough_message`).
-    // The retirement therefore pointed a command at itself, and — because the
-    // help corpus was pruned to match — took the only listing verb out of
-    // `/help` and the palette. An operator could switch models but not see
-    // them. Reads print (`status_topics`' own rule); this one is not retired.
-    cmd(
+    // #3571: retired to `/status models`. #2009 PR3 first tried this and the
+    // pointer looped, because `/status models` rewrites onto the `/models`
+    // arm. The typed spelling is now caught before that rewrite
+    // (`status_topics::retired_typed_read`), so the pointer is real.
+    cmd_on(
         "models",
         &[],
         Family::Model,
         Disposition::Keep,
         Receipt::None_,
+        Surface::Retired("/status models"),
     ),
     cmd(
         "probe",
@@ -419,12 +427,18 @@ pub(crate) const COMMANDS: &[SlashCommand] = &[
         Receipt::Missing,
         Surface::SectionAction,
     ),
-    cmd(
+    cmd_on(
+        // #3571: retired to `/settings summarizer`, a line door onto the same
+        // arm (`status_topics::settings_door`). The receipt column stays
+        // `Missing` — the debt moves with the mutation, it does not grow.
         "summarizer",
         &[],
         Family::Model,
-        Disposition::Absorb,
+        // `Keep`, not `Absorb`: `/settings summarizer` is a line door, not a
+        // `settings_form` field, so there is no field for an absorb claim.
+        Disposition::Keep,
         Receipt::Missing,
+        Surface::Retired("/settings summarizer"),
     ),
     cmd(
         // #2009 PR11: thirteen navigator verbs plus `/retrieval` retire into
@@ -541,12 +555,26 @@ pub(crate) const COMMANDS: &[SlashCommand] = &[
         Receipt::None_,
         Surface::Retired("/nav uses"),
     ),
-    cmd(
+    cmd_on(
+        // #3571: only ever an alias of `/permissions`; retired to the door the
+        // record assigned. The debt moved with the door, below.
         "allow",
         &[],
         Family::Session,
         Disposition::Keep,
+        Receipt::None_,
+        Surface::Retired("/settings permissions allow"),
+    ),
+    cmd_on(
+        // `/settings permissions allow [tail]` — a line door onto the
+        // `/permissions` arm (`status_topics::settings_door`). It owes the
+        // receipt `/allow` owed, which was none (#1965).
+        "settings permissions allow",
+        &[],
+        Family::Session,
+        Disposition::Keep,
         Receipt::Missing,
+        Surface::SectionAction,
     ),
     cmd(
         // #2085 PR-E2. Both spellings journal, and as two different events:
@@ -554,6 +582,13 @@ pub(crate) const COMMANDS: &[SlashCommand] = &[
         // effect reached two ways and the record says which.
         "compress",
         &["compact"],
+        Family::Session,
+        Disposition::Keep,
+        Receipt::Event,
+    ),
+    cmd(
+        "approve",
+        &[],
         Family::Session,
         Disposition::Keep,
         Receipt::Event,
@@ -744,15 +779,28 @@ pub(crate) const COMMANDS: &[SlashCommand] = &[
         Receipt::None_,
         Surface::Retired("/roadmap tree"),
     ),
-    cmd(
-        // #2085 PR-E2: reopening a decision the harness adjudicated on its own
-        // (#1749). §7 Q7's other named reason for the journal — a reversal
-        // nobody witnessed is the one an audit most needs to see.
+    cmd_on(
+        // #3571: retired to the door the record assigned. The receipt moved
+        // with the mutation, to the row below.
         "undo-lock",
         &[],
         Family::Session,
         Disposition::Keep,
+        Receipt::None_,
+        Surface::Retired("/settings permissions decisions reopen"),
+    ),
+    cmd_on(
+        // #2085 PR-E2: reopening a decision the harness adjudicated on its own
+        // (#1749). §7 Q7's other named reason for the journal — a reversal
+        // nobody witnessed is the one an audit most needs to see. A LINE door
+        // (`status_topics::settings_door`), so it works mid-flow where a modal
+        // cannot, and it journals exactly as `/undo-lock` did.
+        "settings permissions decisions reopen",
+        &[],
+        Family::Session,
+        Disposition::Keep,
         Receipt::Event,
+        Surface::SectionAction,
     ),
     // ------------------------------------------------------------------
     // **The ghosts** (#2009 PR2). Five shipped, advertised, state-mutating
@@ -773,16 +821,15 @@ pub(crate) const COMMANDS: &[SlashCommand] = &[
         Disposition::Keep,
         Receipt::Missing,
     ),
-    cmd(
-        // **NOT an alias of `/new`, though the help said so for two years.**
-        // `end_reason` is a persisted column (`store.rs:2017`), and these
-        // write different values into it. Two rows, because the difference
-        // outlives the session that made it.
+    cmd_on(
+        // #3571: differed from `/new` only in the `end_reason` it recorded, so
+        // it is a pointer. The row stays so `/end` never answers "unknown".
         "end",
         &[],
         Family::Session,
         Disposition::Keep,
         Receipt::Missing,
+        Surface::Retired("/new"),
     ),
     cmd(
         "restart",
@@ -803,15 +850,15 @@ pub(crate) const COMMANDS: &[SlashCommand] = &[
         Disposition::Keep,
         Receipt::None_,
     ),
-    cmd(
-        // The one that is obviously distinct: `/start` SWITCHES without
-        // finalizing — it skips close-time note extraction, leaves the
-        // outgoing conversation OPEN and resumable, and takes a title.
+    cmd_on(
+        // #3571: `/start` SWITCHED without finalizing, so it is not an alias
+        // of `/new`; it became the argument `/new --keep [title]`.
         "start",
         &[],
         Family::Session,
         Disposition::Keep,
         Receipt::Missing,
+        Surface::Retired("/new --keep"),
     ),
     cmd(
         // The one human navigation command (#1096). Moves `session_cwd`,
@@ -881,17 +928,19 @@ pub(crate) const COMMANDS: &[SlashCommand] = &[
         Receipt::Journal,
         Surface::Native,
     ),
-    cmd(
+    cmd_on(
         // Absorbed as `/settings detail` (#2009 PR7b) and still a
         // typed verb: `/detail` toggles, the field sets a count.
         // Journal, because the write goes through `apply_and_record`
         // like every other field — which is what the relocation of
         // the override out of `run_chat` bought.
+        // #3571: retired to its `/settings` field; the receipt row stays Journal.
         "detail",
         &[],
         Family::Tuning,
         Disposition::Absorb,
         Receipt::Journal,
+        Surface::Retired("/settings detail"),
     ),
     cmd_on(
         "loadout",
@@ -901,16 +950,18 @@ pub(crate) const COMMANDS: &[SlashCommand] = &[
         Receipt::None_,
         Surface::Retired("/status loadout"),
     ),
-    cmd(
+    cmd_on(
         // Absorbed as a `/settings` field in #2009 PR4 — and still a typed
         // verb, exactly like `/edit-mode`: absorbing moves the STATE, the
         // window close (PR14a) moves the row. Journal, because the field
         // writes a receipt through `apply_and_record` like every other.
+        // #3571: retired to its `/settings` field; the receipt row stays Journal.
         "markdown",
         &[],
         Family::Tuning,
         Disposition::Absorb,
         Receipt::Journal,
+        Surface::Retired("/settings markdown"),
     ),
     cmd(
         // Absorbed as a `/settings` field in #2009 PR4b, and still a
@@ -922,12 +973,14 @@ pub(crate) const COMMANDS: &[SlashCommand] = &[
         Disposition::Absorb,
         Receipt::Journal,
     ),
-    cmd(
+    cmd_on(
+        // #3571: retired to its `/settings` field; the receipt row stays Journal.
         "nudge",
         &[],
         Family::Tuning,
         Disposition::Absorb,
         Receipt::Journal,
+        Surface::Retired("/settings nudge"),
     ),
     cmd(
         "persona",
@@ -944,15 +997,17 @@ pub(crate) const COMMANDS: &[SlashCommand] = &[
         Receipt::None_,
         Surface::Retired("/roadmap"),
     ),
-    cmd(
+    cmd_on(
         // #2009 PR10c: absorbed as `/settings posture` once the
         // posture moved to core — the relocation is what lets
         // `apply_and_record` read a real from→to.
+        // #3571: retired to its `/settings` field; the receipt row stays Journal.
         "posture",
         &[],
         Family::Tuning,
         Disposition::Absorb,
         Receipt::Journal,
+        Surface::Retired("/settings posture"),
     ),
     cmd_on(
         // #2938: the operator's system prompt file, a `/settings` field that
@@ -1002,14 +1057,16 @@ pub(crate) const COMMANDS: &[SlashCommand] = &[
         Receipt::Journal,
         Surface::Native,
     ),
-    cmd(
+    cmd_on(
         // Absorbed as the form's first `Text` field in #2009 PR5, and
         // still a typed verb until the window closes.
+        // #3571: retired to its `/settings` field; the receipt row stays Journal.
         "prompt",
         &[],
         Family::Tuning,
         Disposition::Absorb,
         Receipt::Journal,
+        Surface::Retired("/settings prompt"),
     ),
     cmd_on(
         "retrieval",
@@ -1019,12 +1076,16 @@ pub(crate) const COMMANDS: &[SlashCommand] = &[
         Receipt::None_,
         Surface::Retired("/nav retrieval"),
     ),
-    cmd(
+    cmd_on(
+        // #3571: retired to `/settings rounds <n|double|unlimited|config>`, a
+        // line door onto the same arm. It still journals through
+        // `settings_form::apply_and_record`, which reads this row's receipt.
         "rounds",
         &["tool-rounds", "max-rounds"],
         Family::Tuning,
         Disposition::Absorb,
         Receipt::Journal,
+        Surface::Retired("/settings rounds"),
     ),
     cmd_on(
         "tenacity",
@@ -1108,6 +1169,12 @@ pub(crate) fn fallthrough_message(token: &str) -> String {
         // **A retired row is authoritative about where it went**, whatever its
         // disposition — the destination is data on the row, so this cannot
         // drift from the table the way a per-arm string would.
+        Some(SlashCommand {
+            surface: Surface::Retired(dest),
+            ..
+        }) if dest.starts_with("newt ") => {
+            format!("/{token} is retired — run `{dest}` in a shell")
+        }
         Some(SlashCommand {
             surface: Surface::Retired(dest),
             ..

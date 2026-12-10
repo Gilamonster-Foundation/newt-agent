@@ -76,6 +76,18 @@ pub(crate) fn devops_control(conversation_id: &str, action: &'static str) -> Opt
     )
 }
 
+/// A local change to the conversation's `/approve` watcher. The action comes
+/// from the parsed command, never from pane contents, a pane ID or a prompt.
+pub(crate) fn approve_control(conversation_id: &str, action: &'static str) -> Option<JournalEvent> {
+    record(
+        EventKind::ConversationOp,
+        "approve",
+        conversation_id,
+        action,
+        "/approve",
+    )
+}
+
 /// `/remember <fact>` — a fact appended to the note store.
 ///
 /// **`bytes`, not the fact.** The note's text is the operator's, and the whole
@@ -115,7 +127,7 @@ pub(crate) fn compressed(
     )
 }
 
-/// `/undo-lock <n>` — an assumption the harness adjudicated on its own,
+/// `/settings permissions decisions reopen <n>` — an assumption the harness adjudicated on its own,
 /// reopened for the operator (#1749).
 ///
 /// The ordinal is the assumption's number in the `Assuming:` block, which is
@@ -123,10 +135,10 @@ pub(crate) fn compressed(
 pub(crate) fn decision_reopened(conversation_id: &str, ordinal: usize) -> Option<JournalEvent> {
     record(
         EventKind::Reopen,
-        "undo-lock",
+        "settings permissions decisions reopen",
         conversation_id,
         &format!("assumption {ordinal}"),
-        "/undo-lock",
+        "/settings permissions decisions reopen",
     )
 }
 
@@ -297,11 +309,11 @@ mod tests {
     #[test]
     fn a_reopened_decision_records_the_assumption_it_reopened() {
         let _g = guard();
-        let event = decision_reopened("conv-7", 2).expect("/undo-lock is an Event row");
+        let event = decision_reopened("conv-7", 2).expect("the reopen door is an Event row");
         assert_eq!(event.kind, EventKind::Reopen);
         assert_eq!(event.subject, "conv-7");
         assert_eq!(event.detail, "assumption 2");
-        assert_eq!(event.via, "/undo-lock");
+        assert_eq!(event.via, "/settings permissions decisions reopen");
     }
 
     /// **The kill and the ungating are different kinds.** An audit that

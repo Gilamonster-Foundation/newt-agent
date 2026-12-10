@@ -103,7 +103,7 @@ fn help_subcommand_renders_without_a_backend() {
         .assert()
         .success()
         .stdout(predicate::str::contains("Available commands:"))
-        .stdout(predicate::str::contains("/dgx status"));
+        .stdout(predicate::str::contains("/status <topic>"));
 
     common::newt()
         .env("OLLAMA_HOST", "http://127.0.0.1:1")

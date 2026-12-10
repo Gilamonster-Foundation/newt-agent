@@ -561,6 +561,39 @@ fn the_typed_rounds_verb_survives_the_parse() {
     assert_eq!(tool_round_limit_command("/round 10"), None);
 }
 
+/// **#3571: the `/settings rounds` door lands on the arm the old word reached.**
+///
+/// The door rewrites the line to `/rounds <value>`, and that line must parse to
+/// exactly what typing the old word did — including the relative `double`,
+/// `unlimited` and `config` values the settings form cannot express.
+#[test]
+fn the_settings_rounds_door_parses_like_the_old_word() {
+    for (typed, old) in [
+        ("/settings rounds 50", "/rounds 50"),
+        ("/settings rounds double", "/rounds double"),
+        ("/settings rounds unlimited", "/rounds unlimited"),
+        ("/settings rounds config", "/rounds config"),
+        ("/settings rounds reset", "/rounds reset"),
+        ("/settings rounds show", "/rounds show"),
+    ] {
+        let door = crate::status_topics::settings_door(typed).expect(typed);
+        assert_eq!(door, old, "{typed}");
+        assert_eq!(
+            parse_tool_round_limit_command(&door).unwrap(),
+            parse_tool_round_limit_command(old).unwrap(),
+            "{typed}"
+        );
+    }
+    // The old words change nothing: they are caught as pointers before any
+    // arm sees them.
+    for old in ["/rounds 50", "/tool-rounds double", "/max-rounds unlimited"] {
+        assert!(
+            crate::status_topics::retired_typed_read(old).is_some(),
+            "{old}"
+        );
+    }
+}
+
 #[test]
 fn tool_round_limit_override_resolves_and_reports() {
     use newt_core::Tenacity;
@@ -896,9 +929,10 @@ fn search_commands_parse_expected_forms() {
 /// collapsing** — the control moves the wrong way on its first use, which is
 /// the worst possible first impression for a toggle.
 ///
-/// Seeding removes the second variable, so the phase cannot exist.
+/// Seeding removes the second variable, so the phase cannot exist. (`/detail`,
+/// the toggle, retired to `/settings detail` in #3571; the seed stays.)
 #[test]
-fn trace_seeds_the_detail_knob_so_the_first_toggle_collapses() {
+fn trace_seeds_the_detail_knob_unbounded() {
     const CONFIGURED: usize = 3;
 
     // Without --trace the knob simply follows config.
@@ -912,39 +946,6 @@ fn trace_seeds_the_detail_knob_so_the_first_toggle_collapses() {
     let seeded = initial_spill_override(true);
     assert_eq!(seeded, Some(0), "--trace means show me everything");
     assert_eq!(effective_spill_lines(CONFIGURED, seeded), 0);
-
-    // … and the first toggle press must COLLAPSE, not expand again.
-    let after_first_press = toggle_spill_detail(seeded, CONFIGURED);
-    assert_eq!(
-        effective_spill_lines(CONFIGURED, after_first_press),
-        CONFIGURED,
-        "the first toggle after --trace went the wrong way — this is pi's phase \
-         bug, and seeding exists precisely to make it unrepresentable"
-    );
-
-    // And it flips back.
-    let after_second_press = toggle_spill_detail(after_first_press, CONFIGURED);
-    assert_eq!(effective_spill_lines(CONFIGURED, after_second_press), 0);
-}
-
-/// #1434: the toggle is defined over the same `Option<usize>` `/spill` mutates,
-/// so a `/spill N` mid-session and a toggle cannot disagree.
-#[test]
-fn detail_toggle_shares_state_with_the_spill_command() {
-    // Operator sets an explicit height, then toggles.
-    let explicit = Some(7);
-    let expanded = toggle_spill_detail(explicit, 3);
-    assert_eq!(effective_spill_lines(3, expanded), 0, "toggle expands");
-
-    // Toggling back returns to the CONFIGURED height, not the explicit 7 —
-    // the toggle is a two-state control, and `/spill 7` is how you get 7 back.
-    let collapsed = toggle_spill_detail(expanded, 3);
-    assert_eq!(effective_spill_lines(3, collapsed), 3);
-
-    // A configured height of 0 must not make the toggle a no-op that reads as
-    // a broken control.
-    let from_zero_config = toggle_spill_detail(Some(0), 0);
-    assert!(effective_spill_lines(0, from_zero_config) > 0);
 }
 
 #[test]
@@ -1299,14 +1300,15 @@ fn help_request_recognizes_every_form() {
 }
 
 #[test]
-fn help_request_treats_start_and_rename_titles_as_titles_not_help() {
-    // #1030: /start and /rename take a free-text title, so a help token INSIDE
+fn help_request_treats_keep_and_rename_titles_as_titles_not_help() {
+    // #1030: /new --keep and /rename take a free-text title, so a help token INSIDE
     // the title must not be swallowed by the help interceptor.
-    assert_eq!(help_request("/start help me debug"), None);
+    assert_eq!(help_request("/new --keep help me debug"), None);
     assert_eq!(help_request("/rename fix the -h flag"), None);
-    assert_eq!(help_request("/start My Title"), None);
+    assert_eq!(help_request("/new --keep My Title"), None);
     // A SOLE help token still asks for help, folded to the documenting page.
-    assert_eq!(help_request("/start --help").as_deref(), Some("new"));
+    assert_eq!(help_request("/new --keep --help").as_deref(), Some("new"));
+    assert_eq!(help_request("/new --help").as_deref(), Some("new"));
     assert_eq!(help_request("/rename -h").as_deref(), Some("conversation"));
 
     // **`/name` is `/rename`'s alias and was NOT carved out** — the list named
@@ -1486,8 +1488,8 @@ fn render_help_is_byte_identical_to_the_plain_help_corpus() {
         );
 
         // Per-command detail pages: a representative command, an alias that
-        // folds to a shared page, and the #548 `/dgx` target.
-        for cmd in ["dgx", "help", "exit", "quit", "emacs"] {
+        // folds to a shared page.
+        for cmd in ["help", "exit", "quit", "emacs"] {
             let page = command_help_page(cmd).expect("help page exists");
             let mut want = newt_line(
                 &format!("/{} help", canonical_help_topic(cmd)),
@@ -1832,9 +1834,84 @@ fn retired_dials_through_the_real_router_mutate_nothing() {
     assert_eq!(cli_tenacity(), Some(Tenacity::Relentless));
 }
 
+/// #3571: six value-setting shims retire to pointers at their `/settings`
+/// fields. Each token answers with its new home, the field it names really
+/// exists, the receipt still lands in the settings journal where it did before,
+/// and the retired spelling through the real router changes nothing.
 #[test]
-fn slash_dgx_no_subcmd_returns_true() {
-    assert!(dispatch_slash("/dgx", "/ws", false, false, false).unwrap());
+fn retired_value_shims_point_at_a_real_field_and_mutate_nothing() {
+    let _g = newt_core::test_guard::GlobalSettingsGuard::acquire();
+    let edit_before = std::env::var("NEWT_EDIT_MODE").ok();
+    let markdown_before = std::env::var("NEWT_MARKDOWN").ok();
+    for (token, field) in [
+        ("edit-mode", "edit-mode"),
+        ("vi", "edit-mode"),
+        ("emacs", "edit-mode"),
+        ("nano", "edit-mode"),
+        ("detail", "detail"),
+        ("markdown", "markdown"),
+        ("nudge", "nudge"),
+        ("posture", "posture"),
+        ("prompt", "prompt"),
+    ] {
+        let msg = slash_registry::fallthrough_message(token);
+        assert!(
+            msg.contains("retired") && msg.contains(&format!("/settings {field}")),
+            "/{token}: {msg}"
+        );
+        assert!(
+            settings_form::Field::from_token(field).is_some(),
+            "/settings {field} must exist for /{token} to point at it"
+        );
+        let row = slash_registry::lookup(token).expect("still registered");
+        assert!(matches!(row.surface, slash_registry::Surface::Retired(_)));
+        assert_eq!(
+            slash_registry::receipt_for(field),
+            slash_registry::Receipt::Journal,
+            "/settings {field} records where /{token} did"
+        );
+        assert!(dispatch_slash(&format!("/{token} on"), "/ws", false, false, false).unwrap());
+    }
+    assert_eq!(std::env::var("NEWT_EDIT_MODE").ok(), edit_before);
+    assert_eq!(std::env::var("NEWT_MARKDOWN").ok(), markdown_before);
+    assert!(!settings_form::nudges_off());
+}
+
+/// #3571: `/new --keep [title]` is what `/start` was — it leaves the outgoing
+/// conversation open and skips finalization — and bare `/new` is unchanged.
+#[test]
+fn new_keep_leaves_the_conversation_open_and_plain_new_finalizes() {
+    let keep = rotation("new", "--keep My Title").expect("a rotation");
+    assert_eq!((keep.reason, keep.title), ("keep", "My Title"));
+    assert!(!keep.finalizes(), "--keep must skip finalization");
+    assert_eq!(rotation("clear", "--keep").unwrap().title, "");
+    assert!(!rotation("clear", "--keep").unwrap().finalizes());
+    // `--keepers` is a word, not the flag; bare `/new` still finalizes.
+    for arg in ["", "--keepers", "keep", "some title"] {
+        let plain = rotation("new", arg).expect("a rotation");
+        assert_eq!((plain.reason, plain.title), ("new", ""), "{arg:?}");
+        assert!(plain.finalizes());
+    }
+    assert!(rotation("restart", "").unwrap().finalizes());
+    // The retired spellings are no longer rotations.
+    assert!(rotation("end", "").is_none());
+    assert!(rotation("start", "t").is_none());
+}
+
+/// #3571: `/end` and `/start` answer with their new home, never "unknown".
+#[test]
+fn end_and_start_are_pointers_that_keep_the_session() {
+    for (token, home) in [("end", "/new"), ("start", "/new --keep")] {
+        assert!(dispatch_slash(&format!("/{token} x"), "/ws", false, false, false).unwrap());
+        let msg = slash_registry::fallthrough_message(token);
+        assert!(msg.contains("retired") && msg.contains(home), "{msg}");
+    }
+}
+
+#[test]
+fn slash_dgx_is_retired_to_a_pointer_and_keeps_the_session() {
+    assert!(dispatch_slash("/dgx status", "/ws", false, false, false).unwrap());
+    assert!(slash_registry::fallthrough_message("dgx").contains("newt dgx"));
 }
 
 // Model: GPT-5 | Harness: Codex | Operator: Shawn Hartsock | Time: 13:18 EDT | Date: 2026-08-12

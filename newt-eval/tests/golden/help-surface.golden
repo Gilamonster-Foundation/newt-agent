@@ -1,8 +1,8 @@
 === newt help (top) ===
 >  Available commands:
   /settings [field value]  - main settings index: Session · Permissions · Audit · Backends · Themes; text setters also work
-  /models                  - list the models the active backend serves, marking the active one
-  /models capabilities     - the same list as a matrix: tool use, thinking, context window, tuning
+  /status models           - list the models the active backend serves, marking the active one
+  /status models capabilities - the same list as a matrix: tool use, thinking, context window, tuning
   /model [name]            - pick a model, or switch by name (sticks across runs)
   /backends [name]         - backend panel on a rich TTY (choose · edit · add · remove); text: list, or switch by name
   /backend                 - alias of /backends
@@ -10,8 +10,8 @@
   /probe window [model]    - empirical input-boundary search (records max input at High confidence)
   /probe reset             - wipe all learned probe values (conformance, windows, calibration)
   /compress [focus]        - compress context now, optionally focused on a topic (alias: /compact)
-  /summarizer              - show or change the summarizer backend and knobs
-  /rounds [n|double|reset|config|unlimited] - set this session's initial tool-call round allowance
+  /settings summarizer     - show or change the summarizer backend and knobs
+  /settings rounds <n|double|reset|config|unlimited> - set this session's initial tool-call round allowance
   /context                 - show the active context manager + features
   /context manager [preset] - show or set the strategy preset (standard; progressive/distributed pending #546)
   /context feature <name> [on|off] - toggle a composable context feature (all pending #582-#586)
@@ -22,9 +22,8 @@
   /remember <fact>         - add a fact to persistent NOTES.md
   /discuss [text]          - leave a pending decision open and talk it through in chat instead (alias: /chat); says so if nothing is pending
   /new                     - finalize this conversation and start a fresh one (stays in the session; alias: /clear)
-  /end                     - the same, recorded as ended by /end rather than /new (it no longer exits — use /exit)
   /restart                 - the same, recorded as a restart
-  /start [title]           - begin a new conversation, leaving the current one open to /resume
+  /new --keep [title]      - begin a new conversation, leaving the current one open to /resume
   /resume [name|search|n|id] - find & reopen a past conversation: bare lists recent, then match by name/title, id, or full-text search
   /resume find [query]     - search conversations WITHOUT reopening one (bare: browse)
   /resume list             - list saved conversations
@@ -43,17 +42,10 @@
   /persona clear           - start fresh with no persona
   /crew edit [name]        - edit a crew's settings (roles, control loop, test, budgets)
   /setup [host]            - configure an inference backend (wizard, or probe a host); pasted keys are stored encrypted
-  /dgx status              - DGX endpoint health + running models
-  /dgx models              - list models installed on the DGX
-  /dgx ps                  - models currently loaded in VRAM
-  /dgx warm [model]        - pre-load a model into VRAM
-  /dgx pull <model>        - pull an Ollama/HuggingFace GGUF model onto the node
-  /dgx rm <model>          - delete a model from the DGX
-  /dgx route <task>        - recommend a formation for a task
-  /dgx doctor              - probe every configured endpoint
   /mode [name]             - show/set operating style: chat, dev, devops, admin, plan, diagnose, auto, full-auto; /mode default returns to chat
+  /approve [grant]         - auto-answer other agents' approval prompts in your Herdr panes within a grant you confirm; /approve off stops it
   /devops [action]         - share a Herdr shell: on for coaching, watch for progress, drive for hands-on help, off to leave
-  /posture [name]          - show/set configured posture; permission floor is optional
+  /settings posture [name] - show/set configured posture; permission floor is optional
   /permissions             - prompted decisions + active permission posture
   /ocap propose            - show this session's grant candidates from its flight-recorder capture
   /ocap propose save       - also write them, unsigned, to approve.toml (existing entries kept)
@@ -64,17 +56,17 @@
   /status                  - session and environment summary (the default view)
   /status <topic>          - config · version · workspace · loadout · byline · memory · models · info
   /dock [status|disable|enable] - remote-HTMX docking kill-switch (req 7): disable forcibly undocks THIS box from every hub; status lists approved peers
-  /allow                   - alias for /permissions
-  /nudge <on|off|status>   - action-pressure nudges (narration rescue etc.); off = answer-in-peace mode
+  /settings permissions allow - same as /permissions (/allow is retired)
+  /settings permissions decisions reopen <n> - reopen a decision the harness made on its own (was /undo-lock)
+  /settings nudge <on|off> - action-pressure nudges (narration rescue etc.); off = answer-in-peace mode
   /psyche                  - effort dial panel: cognition, tenacity, initiative, persona (Esc exits; /psyche obsessive = max)
   /flock                   - list sub-agents that stay until you stop them; `new [name]`, `stop <name>`
   /flock shepherd [on|off] - a flock of sub-agents carries out an approved plan of several steps (default off)
   /mcp [on|off|enable|disable|auth|login-all] [name] - MCP manager; session mute (on/off), durable config (enable/disable), or choose servers to sign in (auth)
   /auth                     - choose MCP servers to sign in
   /spill [status|N|reset|summary|excerpt|last|open [ID]] - tool output
-  /prompt                  - list prompt tokens ($MODEL, $DATE, …) + current prompt
-  /prompt set "<template>"  - set the prompt for this session; /prompt reset to revert
-  /vi  /emacs  /nano       - switch line-editor key bindings for this session
+  /settings prompt "<template>" - set the prompt for this session; reset to revert
+  /settings edit-mode <vi|emacs|nano> - switch line-editor key bindings for this session
   ! <command>              - run a host command interactively (e.g. ! pa login) — you, not the agent
   /cd [dir]                - change the session working dir (shown in prompt), confined below the start dir; bare /cd returns to the root — use ! for pwd/ls/rm/…
   Esc                      - while the agent is working: interrupt the turn, back to your prompt
@@ -100,18 +92,10 @@
   /exit  /quit  exit  quit - leave the session
 
   Add --help (or -h) to any command — or /help <command> — for its detail page.
-=== newt help dgx ===
->  /dgx help
-/dgx <sub> — NVIDIA DGX endpoint operations
+=== newt help exit ===
+>  /exit help
+/exit · /quit (or bare exit/quit, Ctrl-D) — leave the session
 
-  /dgx status       endpoint health + currently-loaded models
-  /dgx models       models installed on the DGX
-  /dgx ps           models currently loaded in VRAM
-  /dgx warm [model] pre-load a model into VRAM (cuts first-token latency)
-  /dgx pull <model> pull an Ollama or HuggingFace GGUF model onto the node
-  /dgx rm <model>   delete a model from the DGX
-  /dgx route <task> recommend a formation for a task
-  /dgx doctor       probe every configured endpoint
-
-  Note: flags like --dry-run/--force/--name are CLI-only; use
-  `newt dgx pull ...` from a shell for the full pull workflow.
+Ends the session. Conversations do NOT auto-resume on next launch (#1030): each
+launch starts fresh — use /resume to reopen a past conversation. (Opt into
+auto-resuming the folder's latest with [conversations] resume = true.)

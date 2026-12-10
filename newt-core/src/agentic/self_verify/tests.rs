@@ -501,3 +501,43 @@ fn a_handed_check_is_satisfied_by_running_it() {
         .is_some());
     assert!(check.invocation("cargo fmt --check").is_none());
 }
+
+/// #3570 live run: the task said "run `ls -la` in scratch-shell"; the operator
+/// denied the execute in that pane, and the gate still demanded the command in
+/// the model's own workspace. An execute sent to another pane is an attempt at
+/// the check, exactly like a requested run_command, so the gate stands down
+/// whether the operator allowed it or denied it. Other herdr_panes calls (a
+/// write that does not run, a read) are not attempts.
+#[test]
+fn a_herdr_panes_execute_of_the_check_satisfies_the_gate_like_a_run_command() {
+    let checks = detect_checks(&[], "run `ls -la` in scratch-shell");
+    assert_eq!(checks.len(), 1, "the instruction names one check");
+    let call = |args: serde_json::Value| {
+        vec![serde_json::json!({
+            "role": "assistant",
+            "tool_calls": [{"function": {"name": "herdr_panes", "arguments": args.to_string()}}]
+        })]
+    };
+    let execute =
+        call(serde_json::json!({"action":"execute","pane":"scratch-shell","text":"ls -la"}));
+    assert_eq!(
+        verify_gate_nudge(
+            &checks,
+            &commands_from_messages(&execute),
+            &Default::default()
+        ),
+        None
+    );
+    for not_a_run in [
+        serde_json::json!({"action":"write","pane":"scratch-shell","text":"ls -la"}),
+        serde_json::json!({"action":"read","pane":"scratch-shell"}),
+    ] {
+        let messages = call(not_a_run);
+        assert!(verify_gate_nudge(
+            &checks,
+            &commands_from_messages(&messages),
+            &Default::default()
+        )
+        .is_some());
+    }
+}

@@ -25,6 +25,7 @@ pub struct Advertise<'a> {
     pub experiential: bool,
     pub scheduled: bool,
     pub devops: bool,
+    pub herdr: bool,
     pub operating_mode: bool,
     pub plan_mode: bool,
     pub plan_mode_active: bool,
@@ -63,6 +64,7 @@ pub(crate) fn derive_tool_set(i: &ToolSetInputs<'_>) -> (Value, HiddenTools) {
         super::operating_mode::ModeTools {
             auto: a.operating_mode,
             devops: a.devops,
+            herdr: a.herdr,
         },
         a.plan_mode,
         a.plan_mode_active,
@@ -120,6 +122,7 @@ mod tests {
             experiential: true,
             scheduled: true,
             devops: true,
+            herdr: true,
             operating_mode: true,
             plan_mode: true,
             plan_mode_active,

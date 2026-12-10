@@ -88,9 +88,9 @@ Endgame surfaces: **VERB** (exception) · **Native** (a settings field, no slash
 | cmd | endgame | receipt | slice |
 |---|---|---|---|
 | `/backends` (`/backend`) | Section `/settings backends` — **Q2 fold #1** (§3.5); LINK-mode fallback if the locals precondition slips | Journal on the resolved choice via `apply_and_record`; Missing −1 | PR9 |
-| `/dgx` | **VERB** (OPERATOR-CALL Q2) | reads None_; route changes → Journal as a backend field; warm/pull/rm parked Missing → event journal | survives |
+| `/dgx` | **Retired → `newt dgx` shell command** (Q2 reversed, #3571); nothing built under `/backends` | None_ | #3571 |
 | `/model` | Native (runtime-seeded Choice built at ask time) | Journal; Missing −1 | PR9 |
-| `/models` | Retired → `/status models` **and** visible in the Backends section (headless read vocabulary stays uniform) | None_ | PR3 |
+| `/models` | Retired → `/status models` **and** visible in the Backends section (headless read vocabulary stays uniform) | None_ | PR3; the typed verb answers with a pointer since #3571 (`/models capabilities` goes with it) |
 | `/probe` | SectionAction `/settings backends probe`; `probe reset` is a real state wipe | reads None_; **`probe reset` is a truthing raise in PR1** — an unrecorded mutator registered as Missing, destination = event journal | PR1, PR9 |
 | `/summarizer` | Native field(s) | Journal; Missing −1 | PR9 |
 
@@ -100,7 +100,7 @@ Endgame surfaces: **VERB** (exception) · **Native** (a settings field, no slash
 ### Session
 | cmd | endgame | receipt | slice |
 |---|---|---|---|
-| `/allow` | SectionAction `/settings permissions allow …` (resolves the fake-alias registration) | grants are events, not value transitions → **parked Missing row retained**, destination = event journal | PR10 |
+| `/allow` | SectionAction `/settings permissions allow …` (resolves the fake-alias registration) | grants are events, not value transitions → **parked Missing row retained**, destination = event journal | PR10; landed #3571 as a line door onto the `/permissions` arm (`/allow` was only ever its alias) |
 | `/compress` (`/compact`) | **VERB** (action half); trigger/policy knobs → Context fields | run derivation, deliberately out of the settings journal; **parked Missing, not reclassified** | PR7 splits |
 | `/context` | Section Context (strategy, features, trigger as fields; stats as view) | Journal per field; Missing −1 | PR7 |
 | `/conversation` | Retired → `/resume` (list/show/restore/rename/delete as chooser actions) | parked Missing → event journal | PR6 |
@@ -115,7 +115,7 @@ Endgame surfaces: **VERB** (exception) · **Native** (a settings field, no slash
 | `/tab` | **VERB** (OPERATOR-CALL Q3) | parked Missing (view state) | survives |
 | `/transcript` | **VERB** | None_ | — |
 | `/tree` | Retired → `/roadmap tree` | None_ | PR12 |
-| `/undo-lock` | SectionAction `/settings permissions decisions reopen` — deep link is line-based so it works mid-flow where the modal cannot | **row retained as parked Missing** (#1749 reversals stay counted until the event journal lands) | PR10 |
+| `/undo-lock` | SectionAction `/settings permissions decisions reopen` — deep link is line-based so it works mid-flow where the modal cannot | **row retained as parked Missing** (#1749 reversals stay counted until the event journal lands) | PR10; landed #3571: the `/settings permissions decisions reopen` row carries `Receipt::Event` and journals as `/undo-lock` did |
 
 ### Tuning
 | cmd | endgame | receipt | slice |
@@ -135,11 +135,13 @@ Endgame surfaces: **VERB** (exception) · **Native** (a settings field, no slash
 | `/tenacity` | Native (landed; retired redirect stands) | Journal (landed) | done |
 | `/thinking` | Native (landed) | Journal (landed) | done |
 
+**#3571:** `/edit-mode` (`/vi` `/emacs` `/nano`), `/detail`, `/markdown`, `/nudge`, `/posture` and `/prompt` are now pointers at their `/settings` fields. `/rounds` (`/tool-rounds` `/max-rounds`) and `/summarizer` are pointers too, reached through line doors: `/settings rounds <n|double|unlimited|config|reset|show>` rewrites onto the existing `/rounds` arm and `/settings summarizer [args]` onto the existing `/summarizer` arm (`status_topics::settings_door`), so the configured round baseline and the summarizer config still come from where they always did. A bare `/settings rounds` still opens the form. Both rows keep their receipt column. `/models` is visible through `/status models`; a model list inside the Backends section is not built, because that section is a link row to the `/backends` panel (see Out of scope in the PR) and hosts no read of its own.
+
 ### Ghost annex (unregistered today — outside every ratchet)
 | token | endgame | note |
 |---|---|---|
 | `/cd` | **VERB**, registered; `strip_prefix` shape rewritten into the counted interception form | PR2 |
-| `/new` `/clear` `/end` `/restart` `/start` | registered **after a semantics read** — chat.rs:4487–4504 shows `/start` switches *without* finalizing while `/new` finalizes with note extraction. Only tokens proven identical become aliases; distinct behaviors keep distinct rows or become `/new` arguments | PR2 |
+| `/new` `/clear` `/end` `/restart` `/start` | registered **after a semantics read** — chat.rs:4487–4504 shows `/start` switches *without* finalizing while `/new` finalizes with note extraction. Only tokens proven identical become aliases; distinct behaviors keep distinct rows or become `/new` arguments | PR2; `/end` → pointer to `/new` and `/start` → `/new --keep [title]` (#3571) |
 | nav alias `inspect` | registered alias of `/nav type` | PR11 |
 | `!` bang escape | untouched — not a slash command | — |
 
@@ -546,7 +548,7 @@ to claim a section is the one outcome this ledger exists to prevent.
 | # | question | recommendation |
 |---|---|---|
 | **Q1** | `/nav`: fold the 13 navigator verbs + `/search` + `/retrieval` under one prefix, keep all 13 as verbs, or delete the family and let the model's tools serve the journey? | **Fold**, with one help line per subverb so discovery is not spent to buy the count. Rejecting it returns 13 rows → endgame ≈29 commands. Deleting is defensible only if you judge the deterministic zero-inference query journey dead. |
-| **Q2** | `/dgx` — keep the verb, or fold fleet ops into the Backends section? | **Keep.** It removes an entire unbuilt work item (modal progress rendering) and it is incident-speed on your daily-driver box. |
+| **Q2** | `/dgx` — keep the verb, or fold fleet ops into the Backends section? | ~~**Keep.** It removes an entire unbuilt work item (modal progress rendering) and it is incident-speed on your daily-driver box.~~ **REVERSED by the operator (#3571): retire.** `/dgx` is a pointer to the `newt dgx` shell command, which already offers the same eight operations (`status`, `models`, `ps`, `warm`, `pull`, `rm`, `route`, `doctor`). Nothing is built under `/backends`. |
 | **Q3** | `/tab` — keep the verb, or retire it to chords + palette? | **Keep** until a macOS-safe chord exists. `/detail` exists precisely because Option is a compose key; retiring `/tab` to a chord repeats the mistake that verb was created to fix. |
 | **Q4** | `/spill` — keep the verb, or fold its views into `/transcript`? | **Keep.** Folding is new pager machinery for the same view, and it retrains a reflex used exactly while watching a run go wrong. |
 | **Q5** | `/rename` → `/settings title`: is a conversation title a setting? | **ANSWERED (PR5): conversation metadata — `/rename` survives as a verb**, the alternative this row already named. Three reasons, in order of weight. (1) *Its state is a per-conversation DB row*, reached through `conversation_store` + `active_conversation_id` — two of the `run_chat` locals #1999 names, so absorbing it needs the full store relocation, not a slice-sized one. (2) *A title is not a session preference*: `~/.newt/receipts.jsonl` records what the operator set for the session, and every retitle of every conversation landing there conflates document metadata with settings. (3) §4.4 already routes conversation operations to the **event journal**, and a rename is one of them — absorbing it would put one conversation op in the settings journal while `list`/`restore`/`delete` wait for the other. The free-text carve-out was ported regardless, because `Text` fields need it. |

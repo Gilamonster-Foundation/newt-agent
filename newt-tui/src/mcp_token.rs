@@ -17,7 +17,7 @@
 //! Model: GPT-5 | Harness: Codex | Operator: Shawn Hartsock | Time: 15:53 EDT | Date: 2026-08-12
 
 use std::collections::BTreeMap;
-use std::io::{Read, Write as _};
+use std::io::Write as _;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -2080,12 +2080,12 @@ impl std::error::Error for CallbackBindFailed {}
 mod oauth_flow;
 
 // `lib.rs` calls this as `mcp_token::run_oauth_flow`; the path is preserved.
-pub(crate) use oauth_flow::run_oauth_flow_cancellable;
+pub(crate) use oauth_flow::prepare_oauth_flow;
 pub(crate) use oauth_flow::{run_oauth_flow, ConfiguredOAuth};
 // The management panel reads these to say which part of a login failed.
 pub(crate) use oauth_flow::{
-    CredentialInBrowserUrl, LoginPhase, LoginProgress, StaticClientNeedsIssuerParameter,
-    TokenExchangeRefused,
+    AuthorizationRejected, CredentialInBrowserUrl, LoginPhase, LoginProgress, ResourceMismatch,
+    StaticClientNeedsIssuerParameter, TokenExchangeRefused,
 };
 // Reached by the sections above, which stayed behind.
 use oauth_flow::{
@@ -2109,6 +2109,4 @@ fn test_oauth_policy() -> OAuthHopPolicy {
 #[path = "mcp_token_tests/tests.rs"]
 mod tests;
 
-// Model: GPT-6 | Harness: Codex | Operator: S Hartsock | Time: 12:24 EDT | Date: 2026-09-15
-
-// Model: GPT-6 | Harness: Codex | Operator: S Hartsock | Time: 18:28 EST | Date: 2026-12-08
+// Model: gpt-6.2-astra | Harness: Codex | Operator: S Hartsock | Time: 20:10 EST | Date: 2026-12-09

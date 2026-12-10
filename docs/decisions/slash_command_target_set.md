@@ -167,7 +167,7 @@ UPDATE_DOCS=1 cargo test -p newt-tui the_target_set_doc_is_generated_from_this_r
 <!-- BEGIN GENERATED: slash_registry::COMMANDS -->
 | command | also typed as | reached by | family | disposition | receipt |
 |---|---|---|---|---|---|
-| `/edit-mode` | `/vi` `/emacs` `/nano` | `/` command | Editor | absorb → `/settings edit-mode` | `~/.newt/receipts.jsonl` |
+| `/edit-mode` | `/vi` `/emacs` `/nano` | retired → `/settings edit-mode` | Editor | absorb → `/settings edit-mode` | `~/.newt/receipts.jsonl` |
 | `/memory` | — | retired → `/status memory` | Memory | keep — it performs | — read-only |
 | `/recall` | — | retired → `/resume find` | Memory | keep — it performs | — read-only |
 | `/remember` | — | `/` command | Memory | keep — it performs | `~/.newt/events.jsonl` (chained) |
@@ -184,12 +184,12 @@ UPDATE_DOCS=1 cargo test -p newt-tui the_target_set_doc_is_generated_from_this_r
 | `/version` | — | retired → `/status version` | Meta | keep — it performs | — read-only |
 | `/workspace` | — | `/` command | Meta | panel — a chooser, needs a region (#1979) | `ocap/session-grants.age` beside operator config (signed, encrypted, chained) |
 | `/backends` | `/backend` | `/` command | Model | panel — a chooser, needs a region (#1979) | **none — #1965** |
-| `/dgx` | — | `/` command | Model | keep — it performs | — read-only |
+| `/dgx` | — | retired → `newt dgx` | Model | keep — it performs | — read-only |
 | `/model` | — | `/` command | Model | absorb → `/settings model` | **none — #1965** |
-| `/models` | — | `/` command | Model | keep — it performs | — read-only |
+| `/models` | — | retired → `/status models` | Model | keep — it performs | — read-only |
 | `/probe` | — | `/` command | Model | keep — it performs | — read-only |
 | `/probe reset` | — | action inside a section | Model | keep — it performs | **none — #1965** |
-| `/summarizer` | — | `/` command | Model | absorb → `/settings summarizer` | **none — #1965** |
+| `/summarizer` | — | retired → `/settings summarizer` | Model | keep — it performs | **none — #1965** |
 | `/callees` | — | retired → `/nav callees` | Navigator | keep — it performs | — read-only |
 | `/callers` | — | retired → `/nav callers` | Navigator | keep — it performs | — read-only |
 | `/compare` | — | retired → `/nav compare` | Navigator | keep — it performs | — read-only |
@@ -204,7 +204,8 @@ UPDATE_DOCS=1 cargo test -p newt-tui the_target_set_doc_is_generated_from_this_r
 | `/text` | `/grep` | retired → `/nav text` | Navigator | keep — it performs | — read-only |
 | `/type` | `/inspect` | retired → `/nav type` | Navigator | keep — it performs | — read-only |
 | `/uses` | `/refs` | retired → `/nav uses` | Navigator | keep — it performs | — read-only |
-| `/allow` | — | `/` command | Session | keep — it performs | **none — #1965** |
+| `/allow` | — | retired → `/settings permissions allow` | Session | keep — it performs | — read-only |
+| `/approve` | — | `/` command | Session | keep — it performs | `~/.newt/events.jsonl` (chained) |
 | `/cd` | — | `/` command | Session | keep — it performs | **none — #1965** |
 | `/settings compaction` | — | field of `/settings` | Session | absorb → `/settings compaction` | `~/.newt/receipts.jsonl` |
 | `/compress` | `/compact` | `/` command | Session | keep — it performs | `~/.newt/events.jsonl` (chained) |
@@ -214,7 +215,7 @@ UPDATE_DOCS=1 cargo test -p newt-tui the_target_set_doc_is_generated_from_this_r
 | `/devops` | — | `/` command | Session | keep — it performs | `~/.newt/events.jsonl` (chained) |
 | `/discuss` | `/chat` | `/` command | Session | keep — it performs | — read-only |
 | `/dock` | — | `/` command | Session | keep — it performs | `~/.newt/events.jsonl` (chained) |
-| `/end` | — | `/` command | Session | keep — it performs | **none — #1965** |
+| `/end` | — | retired → `/new` | Session | keep — it performs | **none — #1965** |
 | `/flock` | — | `/` command | Session | keep — it performs | `~/.newt/events.jsonl` (chained) |
 | `/settings index` | — | field of `/settings` | Session | absorb → `/settings index` | `~/.newt/receipts.jsonl` |
 | `/mcp` | `/auth` | `/` command | Session | panel — a chooser, needs a region (#1979) | **none — #1965** |
@@ -225,40 +226,44 @@ UPDATE_DOCS=1 cargo test -p newt-tui the_target_set_doc_is_generated_from_this_r
 | `/restart` | — | `/` command | Session | keep — it performs | **none — #1965** |
 | `/resume` | — | `/` command | Session | keep — it performs | `~/.newt/events.jsonl` (chained) |
 | `/roadmap` | — | `/` command | Session | keep — it performs | — read-only |
+| `/settings permissions allow` | — | action inside a section | Session | keep — it performs | **none — #1965** |
+| `/settings permissions decisions reopen` | — | action inside a section | Session | keep — it performs | `~/.newt/events.jsonl` (chained) |
 | `/settings shepherd-coder` | — | field of `/settings` | Session | absorb → `/settings shepherd-coder` | `~/.newt/receipts.jsonl` |
 | `/settings shepherd-reviewer` | — | field of `/settings` | Session | absorb → `/settings shepherd-reviewer` | `~/.newt/receipts.jsonl` |
 | `/shepherding` | — | retired → `/flock shepherd` | Session | keep — it performs | `~/.newt/receipts.jsonl` |
 | `/spill` | — | `/` command | Session | keep — it performs | — read-only |
-| `/start` | — | `/` command | Session | keep — it performs | **none — #1965** |
+| `/start` | — | retired → `/new --keep` | Session | keep — it performs | **none — #1965** |
 | `/tab` | — | `/` command | Session | keep — it performs | **none — #1965** |
 | `/transcript` | — | `/` command | Session | keep — it performs | — read-only |
 | `/tree` | — | retired → `/roadmap tree` | Session | keep — it performs | — read-only |
-| `/undo-lock` | — | `/` command | Session | keep — it performs | `~/.newt/events.jsonl` (chained) |
+| `/undo-lock` | — | retired → `/settings permissions decisions reopen` | Session | keep — it performs | — read-only |
 | `/cognition` | — | retired → `/settings cognition` | Tuning | absorb → `/settings cognition` | `~/.newt/receipts.jsonl` |
-| `/detail` | — | `/` command | Tuning | absorb → `/settings detail` | `~/.newt/receipts.jsonl` |
+| `/detail` | — | retired → `/settings detail` | Tuning | absorb → `/settings detail` | `~/.newt/receipts.jsonl` |
 | `/settings git-author` | — | field of `/settings` | Tuning | absorb → `/settings git-author` | `~/.newt/receipts.jsonl` |
 | `/settings git-config` | — | field of `/settings` | Tuning | absorb → `/settings git-config` | `~/.newt/receipts.jsonl` |
 | `/settings git-signing` | — | field of `/settings` | Tuning | absorb → `/settings git-signing` | `~/.newt/receipts.jsonl` |
 | `/settings initiative` | — | field of `/settings` | Tuning | absorb → `/settings initiative` | `~/.newt/receipts.jsonl` |
 | `/loadout` | — | retired → `/status loadout` | Tuning | keep — it performs | — read-only |
-| `/markdown` | — | `/` command | Tuning | absorb → `/settings markdown` | `~/.newt/receipts.jsonl` |
+| `/markdown` | — | retired → `/settings markdown` | Tuning | absorb → `/settings markdown` | `~/.newt/receipts.jsonl` |
 | `/mode` | — | `/` command | Tuning | absorb → `/settings mode` | `~/.newt/receipts.jsonl` |
-| `/nudge` | — | `/` command | Tuning | absorb → `/settings nudge` | `~/.newt/receipts.jsonl` |
+| `/nudge` | — | retired → `/settings nudge` | Tuning | absorb → `/settings nudge` | `~/.newt/receipts.jsonl` |
 | `/persona` | — | `/` command | Tuning | absorb → `/settings persona` | **none — #1965** |
 | `/plan` | — | retired → `/roadmap` | Tuning | keep — it performs | — read-only |
-| `/posture` | — | `/` command | Tuning | absorb → `/settings posture` | `~/.newt/receipts.jsonl` |
+| `/posture` | — | retired → `/settings posture` | Tuning | absorb → `/settings posture` | `~/.newt/receipts.jsonl` |
 | `/settings prefix` | — | field of `/settings` | Tuning | absorb → `/settings prefix` | `~/.newt/receipts.jsonl` |
-| `/prompt` | — | `/` command | Tuning | absorb → `/settings prompt` | `~/.newt/receipts.jsonl` |
+| `/prompt` | — | retired → `/settings prompt` | Tuning | absorb → `/settings prompt` | `~/.newt/receipts.jsonl` |
 | `/psyche` | — | `/` command | Tuning | keep — it performs | `~/.newt/receipts.jsonl` |
 | `/settings read-only` | — | field of `/settings` | Tuning | absorb → `/settings read-only` | `~/.newt/receipts.jsonl` |
 | `/retrieval` | — | retired → `/nav retrieval` | Tuning | keep — it performs | — read-only |
-| `/rounds` | `/tool-rounds` `/max-rounds` | `/` command | Tuning | absorb → `/settings rounds` | `~/.newt/receipts.jsonl` |
+| `/rounds` | `/tool-rounds` `/max-rounds` | retired → `/settings rounds` | Tuning | absorb → `/settings rounds` | `~/.newt/receipts.jsonl` |
 | `/settings skills` | — | field of `/settings` | Tuning | absorb → `/settings skills` | `~/.newt/receipts.jsonl` |
 | `/settings system-prompt` | — | field of `/settings` | Tuning | absorb → `/settings system-prompt` | `~/.newt/receipts.jsonl` |
 | `/tenacity` | — | retired → `/settings tenacity` | Tuning | absorb → `/settings tenacity` | `~/.newt/receipts.jsonl` |
 | `/thinking` | — | retired → `/settings thinking` | Tuning | absorb → `/settings thinking` | `~/.newt/receipts.jsonl` |
 | `/settings tools` | — | field of `/settings` | Tuning | absorb → `/settings tools` | `~/.newt/receipts.jsonl` |
 
-**91 registered, 48 of them typed as `/` commands (60 tokens).** Absorb 27 · keep 60 · panel 4. Receipts: settings 27 · events 8 · workspace policies 1 · read-only 36 · **missing 19**.
+**94 registered, 35 of them typed as `/` commands (42 tokens).** Absorb 26 · keep 64 · panel 4. Receipts: settings 27 · events 9 · workspace policies 1 · read-only 38 · **missing 19**.
 
 <!-- END GENERATED -->
+
+Model: GPT-6 | Harness: Codex | Operator: S Hartsock | Time: 18:17 EST | Date: 2026-12-08

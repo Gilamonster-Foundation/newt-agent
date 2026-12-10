@@ -168,21 +168,10 @@ pub(crate) fn strip_one_quote_pair(s: &str) -> &str {
     }
 }
 
-/// Render [`PROMPT_TOKENS`] as aligned help lines (for `/prompt`).
-pub(crate) fn prompt_token_help() -> Vec<String> {
-    PROMPT_TOKENS
-        .iter()
-        .map(|(name, slash, desc)| format!("  {name:<11} {slash:<3}  {desc}"))
-        .collect()
-}
-
 /// The active prompt TEMPLATE: `NEWT_PROMPT` > `[tui] prompt` > the built-in
 /// default.
 ///
-/// Split out of `current_prompt_and_preview` for `/settings prompt` (#2009
-/// PR5), which needs the template a field reports and not the expansion a
-/// preview line shows. One resolver, two callers — the preview still asks this
-/// rather than re-deriving the precedence beside it.
+/// The template `/settings prompt` reports (#2009 PR5).
 pub(crate) fn active_prompt_template() -> String {
     std::env::var("NEWT_PROMPT")
         .ok()
@@ -193,24 +182,6 @@ pub(crate) fn active_prompt_template() -> String {
                 .and_then(|t| t.prompt)
         })
         .unwrap_or_else(|| DEFAULT_RICH_PROMPT.to_string())
-}
-
-/// The active prompt template and its live expansion, for `/prompt`'s preview
-/// line. Resolving the
-/// model + edit mode here lets the preview show the *expanded* result so a
-/// backslash/TOML escaping mistake is visible at a glance.
-pub(crate) fn current_prompt_and_preview(workspace: &str) -> (String, String) {
-    let template = active_prompt_template();
-    let model = crate::migration_notices::read(|report| {
-        newt_core::Config::resolve_runtime_unpublished(report)
-    })
-    .ok()
-    .and_then(|c| super::resolve_backend_choice(&c).ok())
-    .map(|choice| choice.display_model().to_string())
-    .unwrap_or_default();
-    let is_vi = resolve_edit_mode() == newt_core::EditMode::Vi;
-    let preview = expand_prompt_tokens(&template, workspace, &model, is_vi);
-    (template, preview)
 }
 
 /// Build the input-surface prompt string for this turn — PS1 tokens expanded, a
@@ -409,19 +380,6 @@ mod footer_tests {
     }
 
     #[test]
-    fn prompt_help_renders_every_documented_token() {
-        let help = prompt_token_help();
-        assert_eq!(help.len(), PROMPT_TOKENS.len());
-        for ((name, slash, desc), line) in PROMPT_TOKENS.iter().zip(help.iter()) {
-            assert!(line.contains(name), "{line}");
-            assert!(line.contains(desc), "{line}");
-            if !slash.is_empty() {
-                assert!(line.contains(slash), "{line}");
-            }
-        }
-    }
-
-    #[test]
     fn workspace_basename_falls_back_to_full_path_when_absent() {
         let p = expand_prompt_tokens("$WS|\\w", "/", "m", true);
         assert_eq!(p, "/|/");
@@ -505,8 +463,6 @@ mod reads_do_not_publish {
         assert_eq!(published_patient_rounds(), Some(91), "prompt template");
         let _ = prompt_str("/w", true, "m", true);
         assert_eq!(published_patient_rounds(), Some(91), "prompt_str");
-        let _ = current_prompt_and_preview("/w");
-        assert_eq!(published_patient_rounds(), Some(91), "preview");
     }
 }
 

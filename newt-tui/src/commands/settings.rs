@@ -1,6 +1,7 @@
-//! `/prompt` · `/vi` · `/emacs` · `/nano` · `/edit-mode` · `/thinking` · `/nudge` ·
-//! `/psyche` — the session-setting commands. The editor-family ones set an
-//! `NEWT_*` env var a later step in `run_chat` picks up; `/psyche` owns every
+//! `/thinking` · `/psyche` · `/shepherding` — the session-setting commands.
+//! (`/prompt`, `/vi` · `/emacs` · `/nano` · `/edit-mode` and `/nudge` retired
+//! to their `/settings` fields in #3571; the registry answers them with a
+//! pointer.) `/psyche` owns every
 //! effort dial (#1665): bare `/psyche` opens the panel (intercepted in
 //! `chat.rs` on a rich TTY; here it renders the text status view for the
 //! piped/lean path), and `/psyche cognition|tenacity|initiative <level>` are the text
@@ -11,7 +12,6 @@
 use newt_core::agentic::print_newt;
 
 use crate::settings_form::{self, Field};
-use crate::{current_prompt_and_preview, prompt_token_help, strip_one_quote_pair};
 
 /// Perform one setting change through the single mutation path (#1981) and
 /// return the line it produced.
@@ -30,167 +30,15 @@ fn apply_setting(field: Field, value: &str, via: &str) -> String {
 /// of these end the session).
 pub(crate) fn dispatch(
     cmd: &str,
-    arg1: &str,
+    // #3571: no remaining arm reads these two; the signature stays so the
+    // `/shepherding` lane's call sites do not move under it.
+    _arg1: &str,
     input: &str,
-    workspace: &str,
+    _workspace: &str,
     color: bool,
     verbose: bool,
 ) -> anyhow::Result<bool> {
     match cmd {
-        "prompt" if arg1 == "set" => {
-            // Everything after "prompt set " is the literal template — taken
-            // from the RAW input so internal/trailing spaces survive, with one
-            // layer of surrounding quotes stripped. Applies for the session
-            // (via NEWT_PROMPT, which the per-turn prompt build reads first);
-            // put it in `[tui] prompt` to persist.
-            let template = input
-                .trim_start_matches('/')
-                .strip_prefix("prompt")
-                .and_then(|s| s.trim_start().strip_prefix("set"))
-                .map(|s| s.strip_prefix(' ').unwrap_or(s))
-                .map(strip_one_quote_pair)
-                .unwrap_or("");
-            if template.is_empty() {
-                print_newt(
-                    "usage: /prompt set \"<template>\"  (try /prompt for the token list)",
-                    color,
-                    verbose,
-                );
-            } else {
-                // #2009 PR5: ABSORBED into `/settings prompt`. The verb keeps
-                // its prose — a rendered preview says more than a template
-                // echoed back — but no longer owns a write. This arm used to
-                // call `set_var` itself, which is exactly the "one mutation
-                // path is aspirational rather than true" the `/vi` arm below
-                // warns about, and it is why the setting had no receipt.
-                apply_setting(Field::Prompt, template, "/prompt set");
-                let (_t, preview) = current_prompt_and_preview(workspace);
-                print_newt(
-                    &format!("prompt set for this session — preview: {preview}"),
-                    color,
-                    verbose,
-                );
-                print_newt(
-                    "(add to [tui] prompt to persist — use $NAME macros there to avoid TOML escaping)",
-                    color,
-                    verbose,
-                );
-            }
-        }
-
-        "prompt" if matches!(arg1, "reset" | "default" | "clear") => {
-            // Through the same writer, so the release is recorded too. `reset`
-            // is a VALUE of the field, not a second act.
-            apply_setting(Field::Prompt, "reset", "/prompt reset");
-            print_newt(
-                "prompt reset to your [tui] prompt / the built-in default.",
-                color,
-                verbose,
-            );
-        }
-
-        "prompt" => {
-            print_newt(
-                "Prompt tokens — `/prompt set \"<template>\"` to change, or `[tui] prompt` to persist:",
-                color,
-                verbose,
-            );
-            for line in prompt_token_help() {
-                println!("{line}");
-            }
-            print_newt(
-                "In config.toml prefer the $NAME macros — the \\x forms are eaten by TOML \
-                 (use a 'literal string' or doubled \\\\).",
-                color,
-                verbose,
-            );
-            let (tmpl, preview) = current_prompt_and_preview(workspace);
-            print_newt(&format!("current: {tmpl:?}"), color, verbose);
-            print_newt(&format!("preview: {preview}"), color, verbose);
-        }
-
-        "vi" | "emacs" | "nano" | "edit-mode" => {
-            // Switch the line-editor key bindings for the rest of the session.
-            // Sets NEWT_EDIT_MODE; the editor rebuild + the is_vi/caret recompute
-            // back in `run_chat` (after every slash command) pick it up.
-            let want = match cmd {
-                "vi" => Some("vi"),
-                "emacs" => Some("emacs"),
-                "nano" => Some("nano"),
-                _ => match arg1.to_lowercase().as_str() {
-                    "vi" | "vim" => Some("vi"),
-                    "emacs" => Some("emacs"),
-                    "nano" => Some("nano"),
-                    _ => None,
-                },
-            };
-            // #1981: ABSORBED into `/settings edit-mode`. These verbs still
-            // work — operators have muscle memory, and a removed command that
-            // says "unknown" is worse than the four verbs were — but they no
-            // longer own a mutation of their own. Everything routes through
-            // `settings_form::apply`, which is the single site a provenance
-            // receipt can attach to (#1965). Leaving the old `set_var` here
-            // would make "one mutation path" aspirational rather than true.
-            match want {
-                Some(m) => {
-                    print_newt(
-                        &apply_setting(Field::EditMode, m, &format!("/{cmd}")),
-                        color,
-                        verbose,
-                    );
-                    print_newt(
-                        &settings_form::moved_notice(cmd, Field::EditMode),
-                        color,
-                        verbose,
-                    );
-                }
-                None => print_newt(
-                    "usage: /settings edit-mode <vi|emacs|nano>  (or just /vi, /emacs, /nano)",
-                    color,
-                    verbose,
-                ),
-            }
-        }
-
-        // #1981: ABSORBED into `/settings nudge`. The verb keeps its prose —
-        // "nudges OFF for this session" says more than "action-pressure
-        // nudges: off" — but no longer owns a write: `settings_form::apply`
-        // performs every one.
-        "nudge" => match arg1 {
-            "off" => {
-                apply_setting(Field::Nudge, "off", "/nudge");
-                print_newt(
-                    "action-pressure nudges OFF for this session (narration rescue, \
-                     workflow repair steering, plan pushes) — factual corrections stay on",
-                    color,
-                    verbose,
-                );
-            }
-            "on" => {
-                apply_setting(Field::Nudge, "on", "/nudge");
-                print_newt("action-pressure nudges ON (default)", color, verbose);
-            }
-            "" | "status" => {
-                print_newt(
-                    &format!(
-                        "action-pressure nudges: {}  (/settings nudge <on|off>)",
-                        if settings_form::nudges_off() {
-                            "OFF"
-                        } else {
-                            "on"
-                        }
-                    ),
-                    color,
-                    verbose,
-                );
-            }
-            _ => print_newt(
-                "usage: /settings nudge <on|off>  (/nudge status shows it)",
-                color,
-                verbose,
-            ),
-        },
-
         // #1665: retired top-levels. Redirect WITHOUT mutating — a habitual
         // `/tenacity relentless` must not half-work through a deprecation shim,
         // or the shim never gets to die.

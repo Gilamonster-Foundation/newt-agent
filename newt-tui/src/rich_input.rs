@@ -846,6 +846,9 @@ struct RichStatus<'a> {
     /// #3334: the sub-agent list's lines, already fitted to this width. Empty
     /// → no rows at all, so a session without sub-agents is byte-identical.
     agents: &'a [crate::agent_list::ListLine],
+    /// Most rows each background job's dock may take, as laid out by
+    /// `wanted_rows` for this terminal size. 0 draws none.
+    dock_cap: usize,
     /// A blocking modal owns the keyboard while the mounted chat editor stays
     /// visible underneath it. Only the marker recedes; the draft remains.
     chat_inactive: bool,
@@ -903,7 +906,20 @@ fn draw(
     let modal_rows = modal_height(status.modal, area.width);
     // #3334: the sub-agent list is directly under the prompt, above a modal.
     // The prompt keeps its place; the list grows downward like the modal does.
-    let agent_rows = status.agents.len() as u16;
+    // Rows a background job asks to be drawn (`/approve`'s dock) share the
+    // list's slot, so the prompt moves for one reason and in one place. A short
+    // terminal keeps only each job's first row, its summary.
+    let dock: Vec<crate::agent_list::ListLine> = status
+        .background_jobs
+        .iter()
+        .flat_map(|job| {
+            let mut rows = job.dock_lines();
+            rows.truncate(status.dock_cap);
+            rows
+        })
+        .collect();
+    let listed: Vec<&crate::agent_list::ListLine> = status.agents.iter().chain(&dock).collect();
+    let agent_rows = listed.len() as u16;
     let rows = [
         Constraint::Length(u16::from(activity.is_some())),
         Constraint::Length(header_rows),
@@ -916,8 +932,7 @@ fn draw(
     let [activity_area, header_area, body_area, agent_area, modal_area, footer_area, tab_area] =
         Layout::vertical(rows).areas(area);
     if agent_rows > 0 {
-        let lines: Vec<Line<'static>> = status
-            .agents
+        let lines: Vec<Line<'static>> = listed
             .iter()
             .map(|line| {
                 let style = crate::theme::style(if line.text.starts_with('❯') {
@@ -1422,6 +1437,10 @@ impl Drop for RawPasteGuard {
 }
 
 impl RichSurface {
+    pub(crate) fn take_idle_wake(&self, editor: &MountedEditor) -> bool {
+        editor.is_blank() && self.waker.take()
+    }
+
     pub(crate) fn new(history_path: Option<PathBuf>) -> anyhow::Result<Self> {
         // Say once, at startup, what was wrong with `NEWT_THEME`. A theme that
         // silently half-applies looks like a rendering bug everywhere except
@@ -1612,7 +1631,7 @@ impl RichSurface {
             if !event::poll(Duration::from_millis(250))? {
                 // Ring only wakes an EMPTY prompt: never discard what the
                 // operator is typing. A ring that finds text stays rung.
-                if me.is_blank() && self.waker.take() {
+                if self.take_idle_wake(&me) {
                     break ReadOutcome::Wake;
                 }
                 continue;
@@ -1874,3 +1893,5 @@ mod history_tests;
 #[cfg(test)]
 #[path = "rich_input_tests/mounted_state.rs"]
 mod mounted_state_tests;
+
+// Model: gpt-6.2-astra | Harness: Codex | Operator: S Hartsock | Time: 20:15 EST | Date: 2026-12-09

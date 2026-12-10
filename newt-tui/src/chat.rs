@@ -282,7 +282,7 @@ fn failed_turn_footer(
 }
 
 fn round_cap_pause_footer() -> &'static str {
-    "⏸ If work remains, reply `continue` to resume this objective, or use `/rounds <n>` first to change the per-turn limit."
+    "⏸ If work remains, reply `continue` to resume this objective, or use `/settings rounds <n>` first to change the per-turn limit."
 }
 
 /// Whether a turn paused its objective at the round cap: a `RoundCap` exit, or
@@ -2032,12 +2032,25 @@ fn persist_incomplete_turn(
     }
 }
 
+/// The rows a job asks the surface to draw. Only a name in `{:?}`.
+#[derive(Clone)]
+pub(crate) struct DockSource(
+    std::sync::Arc<dyn Fn() -> Vec<crate::agent_list::ListLine> + Send + Sync>,
+);
+
+impl std::fmt::Debug for DockSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DockSource")
+    }
+}
+
 /// Cloneable liveness state for work owned by the harness but rendered by an
 /// [`InputSurface`]. Workers only flip the state; the active surface remains
 /// the sole terminal writer.
 #[cfg_attr(not(feature = "rich-tui"), allow(dead_code))]
 #[derive(Clone, Debug)]
 pub(crate) struct BackgroundJob {
+    dock: Option<DockSource>,
     last_poll: Option<std::sync::Arc<std::sync::Mutex<std::time::Instant>>>,
     label: std::sync::Arc<str>,
     running: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -2047,10 +2060,28 @@ pub(crate) struct BackgroundJob {
 impl BackgroundJob {
     pub(crate) fn start(label: impl Into<String>) -> Self {
         Self {
+            dock: None,
             last_poll: None,
             label: std::sync::Arc::from(label.into()),
             running: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
         }
+    }
+
+    /// Rows the RichTUI draws under the prompt while the job runs, read fresh
+    /// each frame so a pulse is a fact about now and not about the last event.
+    pub(crate) fn with_dock(
+        mut self,
+        rows: impl Fn() -> Vec<crate::agent_list::ListLine> + Send + Sync + 'static,
+    ) -> Self {
+        self.dock = Some(DockSource(std::sync::Arc::new(rows)));
+        self
+    }
+
+    pub(crate) fn dock_lines(&self) -> Vec<crate::agent_list::ListLine> {
+        self.dock
+            .as_ref()
+            .filter(|_| self.is_running())
+            .map_or_else(Vec::new, |rows| (rows.0)())
     }
 
     pub(crate) fn polling(label: String) -> Self {
@@ -3051,6 +3082,9 @@ fn session_body(
     // Session working style. This never grants authority; plan/diagnose only
     // narrow the existing prompt-disposition and caveat boundaries.
     let mut devops: Option<crate::devops::DevOps> = None;
+    // #3570: grants for other Herdr panes. In memory only; shepherding off drops them.
+    let mut herdr_panes: Option<crate::herdr_panes::Panes> = None;
+    let mut approve = crate::approve::Approve::default();
     let mut active_operating_mode = OperatingMode::Chat;
     // Model-selected working style while the human leaves `/mode auto`
     // active. Bound to the requesting conversation and never authority.
@@ -3777,7 +3811,7 @@ fn session_body(
     let mut interrupted_objective: Option<newt_core::TurnPromptContext> = None;
     let mut pending_clarification: Option<PendingClarification> = None;
     // The last turn whose decisions were settled by model adjudication, kept
-    // so `/undo-lock` can reopen one. An auto-authorized assumption is only
+    // so `/settings permissions decisions reopen` can reopen one. An auto-authorized assumption is only
     // legitimate because it is cheaply reversible (#1749).
     let mut last_adjudicated: Option<PendingClarification> = None;
 
@@ -4343,7 +4377,79 @@ fn session_body(
     // it resets between turns while the failing command does not. This watch
     // spans turns, which is the half the guard structurally cannot do.
     let mut repeated_failures = newt_core::loop_watch::RepeatedFailureWatch::default();
+    macro_rules! manage_mcp {
+        () => {
+            manage_mcp!(crate::mcp_manager::run)
+        };
+        ($operation:path) => {{
+            reresolve(&mut cfg, color, verbose);
+            let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let exit = std::sync::atomic::AtomicBool::new(false);
+            let posture = newt_policy::posture::active_posture();
+            let mut gate = PromptPermissionGate {
+                pending_command_retries: Default::default(),
+                ask_surface: Some(&ask_surface),
+                #[cfg(feature = "rich-tui")]
+                open_panel: terminal_owns_turn.then_some(&open_permission_panel),
+                state: &mut permission_state,
+                base: operating_mode_caveats(
+                    cfg.tool_exposure().read_only,
+                    active_operating_mode,
+                    conversation_mode_states.plan.is_active(),
+                    effective_caveats(cap.caveats(), posture.as_ref()),
+                ),
+                key_path: key_path.clone(),
+                conversation_id: active_conversation_id.clone(),
+                log_path: permission_log_path.clone(),
+                denials_path: permission_denials_path.clone(),
+                config_path: permission_config_path.clone(),
+                preset_clamp: operating_mode_permission_clamp(
+                    cfg.tool_exposure().read_only,
+                    active_operating_mode,
+                    conversation_mode_states.plan.is_active(),
+                    posture
+                        .as_ref()
+                        .and_then(ActivePosture::permission_clamp)
+                        .cloned(),
+                ),
+                delegation: cap.delegation(),
+                danger: production_danger_table(),
+                color,
+                verbose,
+                authorization_prompts_enabled: prompt_permissions_enabled,
+                web_decision_timeout: crate::permissions::WEB_DECISION_TIMEOUT,
+                cancel: Some(cancel.as_ref()),
+                exit: Some(&exit),
+                ask_human: prompt_permission_choice
+                    as fn(
+                        &newt_core::tty::PromptWindow,
+                        &newt_core::interaction_surface::SurfaceInteraction,
+                    ) -> PromptChoice,
+            };
+            if let Err(error) = $operation(
+                &mut mcp,
+                surface.as_mut(),
+                &mut gate,
+                crate::mcp_manager::Context {
+                    cfg: &cfg,
+                    workspace,
+                    runtime: &rt,
+                    cancel: cancel.clone(),
+                    terminal_owns_turn,
+                },
+            ) {
+                print_newt(&format!("MCP panel unavailable: {error}"), color, verbose);
+            }
+            if exit.load(std::sync::atomic::Ordering::Relaxed) {
+                return Ok(());
+            }
+        }};
+    }
+    surface.set_waker(mcp.login_waker());
     loop {
+        if mcp.login_work_ready() {
+            manage_mcp!(crate::mcp_manager::finish_logins);
+        }
         if devops.as_ref().is_some_and(|panes| {
             active_operating_mode != OperatingMode::DevOps
                 || panes.conversation != active_conversation_id
@@ -4760,6 +4866,7 @@ fn session_body(
                     .map(|warmup| warmup.job.clone())
                     .into_iter()
                     .chain(devops.as_ref().and_then(|panes| panes.watch_job()))
+                    .chain(approve.watch_job())
                     .collect(),
             );
             // #1669 PR-B: project the live tabs for the bar, once per loop head
@@ -4976,7 +5083,18 @@ fn session_body(
                     // they ARE the same line by the time anything matches on
                     // it. A second renderer per topic is the sprawl this cut
                     // exists to remove.
-                    let task = match crate::status_topics::route(&task) {
+                    if let Some(pointer) = crate::status_topics::retired_typed_read(&task) {
+                        print_newt(&pointer, color, verbose);
+                        println!();
+                        continue;
+                    }
+                    // #3571: `/settings permissions allow` and `… decisions
+                    // reopen` are line doors onto the `/allow` and `/undo-lock`
+                    // arms below, rewritten here for the same reason.
+                    let routed = crate::status_topics::settings_door(&task)
+                        .map(crate::status_topics::Route::Topic)
+                        .unwrap_or_else(|| crate::status_topics::route(&task));
+                    let task = match routed {
                         crate::status_topics::Route::Topic(rewritten) => {
                             std::borrow::Cow::Owned(rewritten)
                         }
@@ -5005,79 +5123,6 @@ fn session_body(
                         run_cd(arg, &mut session_cwd, workspace, color, verbose);
                         println!();
                         continue;
-                    }
-                    macro_rules! manage_mcp {
-                        () => {
-                            manage_mcp!(crate::mcp_manager::run)
-                        };
-                        ($operation:path) => {{
-                            reresolve(&mut cfg, color, verbose);
-                            let cancel =
-                                std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-                            let exit = std::sync::atomic::AtomicBool::new(false);
-                            let posture = newt_policy::posture::active_posture();
-                            let mut gate = PromptPermissionGate {
-                                pending_command_retries: Default::default(),
-                                ask_surface: Some(&ask_surface),
-                                #[cfg(feature = "rich-tui")]
-                                open_panel: terminal_owns_turn.then_some(&open_permission_panel),
-                                state: &mut permission_state,
-                                base: operating_mode_caveats(
-                                    cfg.tool_exposure().read_only,
-                                    active_operating_mode,
-                                    conversation_mode_states.plan.is_active(),
-                                    effective_caveats(cap.caveats(), posture.as_ref()),
-                                ),
-                                key_path: key_path.clone(),
-                                conversation_id: active_conversation_id.clone(),
-                                log_path: permission_log_path.clone(),
-                                denials_path: permission_denials_path.clone(),
-                                config_path: permission_config_path.clone(),
-                                preset_clamp: operating_mode_permission_clamp(
-                                    cfg.tool_exposure().read_only,
-                                    active_operating_mode,
-                                    conversation_mode_states.plan.is_active(),
-                                    posture
-                                        .as_ref()
-                                        .and_then(ActivePosture::permission_clamp)
-                                        .cloned(),
-                                ),
-                                delegation: cap.delegation(),
-                                danger: production_danger_table(),
-                                color,
-                                verbose,
-                                authorization_prompts_enabled: prompt_permissions_enabled,
-                                web_decision_timeout: crate::permissions::WEB_DECISION_TIMEOUT,
-                                cancel: Some(cancel.as_ref()),
-                                exit: Some(&exit),
-                                ask_human: prompt_permission_choice
-                                    as fn(
-                                        &newt_core::tty::PromptWindow,
-                                        &newt_core::interaction_surface::SurfaceInteraction,
-                                    ) -> PromptChoice,
-                            };
-                            if let Err(error) = $operation(
-                                &mut mcp,
-                                surface.as_mut(),
-                                &mut gate,
-                                crate::mcp_manager::Context {
-                                    cfg: &cfg,
-                                    workspace,
-                                    runtime: &rt,
-                                    cancel: cancel.clone(),
-                                    terminal_owns_turn,
-                                },
-                            ) {
-                                print_newt(
-                                    &format!("MCP panel unavailable: {error}"),
-                                    color,
-                                    verbose,
-                                );
-                            }
-                            if exit.load(std::sync::atomic::Ordering::Relaxed) {
-                                return Ok(());
-                            }
-                        }};
                     }
                     // `/mcp` — MCP management surface (#1149 + session mute):
                     // status table, session on/off (instant catalog filter), and
@@ -5122,7 +5167,7 @@ fn session_body(
                                     }
                                     if !mcp.statuses.is_empty() {
                                         print_newt(
-                                            "usage: /mcp [on|off|enable|disable|auth|login-all] [name]",
+                                            "usage: /mcp [on|off|enable|disable|auth|login-all|cancel|cancel-batch] [name]",
                                             color,
                                             verbose,
                                         );
@@ -5227,6 +5272,18 @@ fn session_body(
                                     }
                                 }
                                 // #3028: sign in to every server that needs it.
+                                ("cancel-batch", "") => {
+                                    let summary = mcp.stop_auth_batch().unwrap_or_else(|| "No MCP sign-in batch is running.".into());
+                                    print_newt(&summary, color, verbose);
+                                }
+                                ("cancel", n) if !n.is_empty() => {
+                                    let message = if mcp.cancel_login(n) {
+                                        format!("Cancelling sign-in for {n}.")
+                                    } else {
+                                        format!("No pending sign-in for {n}.")
+                                    };
+                                    print_newt(&message, color, verbose);
+                                }
                                 ("login-all", "") => {
                                     #[cfg(feature = "rich-tui")]
                                     {
@@ -5246,7 +5303,7 @@ fn session_body(
                                     verbose,
                                 ),
                                 _ => print_newt(
-                                    "usage: /mcp [on|off|enable|disable|auth|login-all] [name]\n  on/off = this session (instant); enable/disable = config (durable)",
+                                    "usage: /mcp [on|off|enable|disable|auth|login-all|cancel|cancel-batch] [name]\n  on/off = this session (instant); enable/disable = config (durable)",
                                     color,
                                     verbose,
                                 ),
@@ -5705,9 +5762,6 @@ fn session_body(
                         println!();
                         continue;
                     }
-                    // #307: `/posture <name>` — atomically preload a skill body,
-                    // apply a named permission preset (an authority floor), and
-                    // carry its guidance into each live turn. All three or none.
                     let slash_command = task.trim_start_matches('/');
                     // #1749: reopen a decision the harness authorized on its
                     // own. This reverses ONLY model adjudication — an operator
@@ -5753,7 +5807,7 @@ fn session_body(
                             (None, previous) => {
                                 last_adjudicated = previous;
                                 print_newt(
-                                    "usage: /undo-lock <n>, where <n> is the ordinal from an `Assuming:` line",
+                                    "usage: /settings permissions decisions reopen <n>, where <n> is the ordinal from an `Assuming:` line",
                                     color,
                                     verbose,
                                 );
@@ -5766,15 +5820,130 @@ fn session_body(
                         println!();
                         continue;
                     }
-                    if slash_command == "posture" || slash_command.starts_with("posture ") {
-                        let arg = slash_command.strip_prefix("posture").unwrap_or("").trim();
-                        handle_posture_command(arg, &cfg, color, verbose);
+                    if slash_command == "approve" || slash_command.starts_with("approve ") {
+                        let arg = slash_command.strip_prefix("approve").unwrap_or("").trim();
+                        let result = (|| -> anyhow::Result<String> {
+                            use crate::approve::{Command, Drafted};
+                            let mut cmd = Command::parse(arg);
+                            if let Command::Words(words) = &cmd {
+                                anyhow::ensure!(
+                                    choice.kind != newt_core::BackendKind::Embedded,
+                                    "Describing a grant in words needs a selected HTTP inference backend. Use the short form, for example /approve reads. /help approve lists it."
+                                );
+                                match crate::approve::draft(words, &choice, &inf_model, &rt)? {
+                                    Drafted::Spec(spec) => cmd = Command::Stage(spec),
+                                    Drafted::Ask(question) => {
+                                        return Ok(format!("{question}\nAnswer with /approve and your clarified request."))
+                                    }
+                                }
+                            }
+                            let operation = cmd.operation();
+                            let said = approve.apply(cmd)?;
+                            if let Some(action) = operation {
+                                crate::event_receipt::approve_control(
+                                    &active_conversation_id,
+                                    action,
+                                );
+                            }
+                            Ok(said)
+                        })();
+                        print_newt(&result.unwrap_or_else(|e| format!("{e:#}")), color, verbose);
                         surface.save_history();
-                        println!();
                         continue;
                     }
                     // Operating modes guide how the harness works; they do not
                     // alter the authority posture above.
+                    // #3547: choose the tools the runbook engine may use.
+                    if slash_command == "devops runbook setup" {
+                        let defs = mcp.tool_defs();
+                        let configured = cfg.runbook().tools;
+                        // The operator typed `test N` or pressed `t`: one call, no arguments.
+                        let mut test_tool = |tool: &str| -> String {
+                            let args = serde_json::json!({});
+                            match newt_core::agentic::leash_mcp_call(
+                                tool,
+                                &args,
+                                Some(newt_core::agentic::McpGrant::HumanApproved),
+                            ) {
+                                Ok(leased) => tokio::task::block_in_place(|| {
+                                    rt.block_on(newt_core::agentic::McpTools::call(
+                                        &mut mcp, &leased,
+                                    ))
+                                }),
+                                Err(e) => e.reason,
+                            }
+                        };
+                        let save =
+                            |chosen: &std::collections::BTreeMap<String, newt_core::ToolLevel>| {
+                                crate::settings_form::persist_config(|text| {
+                                    newt_core::Config::with_runbook_tools(text, chosen)
+                                })
+                            };
+                        #[cfg(feature = "rich-tui")]
+                        let grid = interactive && !defs.is_empty();
+                        #[cfg(not(feature = "rich-tui"))]
+                        let grid = false;
+                        if grid {
+                            #[cfg(feature = "rich-tui")]
+                            {
+                                let mut panel = crate::runbook_panel::RunbookPanel::new(
+                                    newt_core::runbook_setup::candidates(&defs, &configured),
+                                );
+                                loop {
+                                    let window = surface
+                                        .open_panel(crate::session_worker::PanelMode::Inline(24));
+                                    let _ = crate::panel::drive(&mut panel, 24, window.as_ref());
+                                    drop(window);
+                                    if let Some(n) = panel.take_test() {
+                                        let item = &panel.list[n];
+                                        panel.note =
+                                            if item.level == Some(newt_core::ToolLevel::Read) {
+                                                let name = item.name.clone();
+                                                format!(
+                                                    "{name}: {}",
+                                                    newt_core::runbook_setup::test_outcome(
+                                                        &test_tool(&name)
+                                                    )
+                                                )
+                                            } else {
+                                                "Only a tool set to read can be tested.".into()
+                                            };
+                                        continue;
+                                    }
+                                    let text = if panel.saved {
+                                        let chosen = newt_core::runbook_setup::levels(&panel.list);
+                                        match save(&chosen) {
+                                            Ok(()) => format!(
+                                                "Saved {} runbook tool(s). They apply to the next turn.",
+                                                chosen.len()
+                                            ),
+                                            Err(e) => format!("Not saved: {e}"),
+                                        }
+                                    } else {
+                                        "Setup cancelled; nothing saved.".to_string()
+                                    };
+                                    print_newt(&text, color, verbose);
+                                    break;
+                                }
+                            }
+                        } else {
+                            crate::runbook_setup::run(
+                                &defs,
+                                &configured,
+                                |prompt| match surface.read_line(prompt) {
+                                    Ok(ReadOutcome::Line(line)) => Some(line),
+                                    _ => None,
+                                },
+                                &mut test_tool,
+                                |text| print_newt(text, color, verbose),
+                                save,
+                            );
+                        }
+                        reresolve(&mut cfg, color, verbose);
+                        surface.save_history();
+                        println!();
+                        continue;
+                    }
                     if slash_command == "devops" || slash_command.starts_with("devops ") {
                         let arg = slash_command.strip_prefix("devops").unwrap_or("").trim();
                         let result = crate::devops::Command::parse(arg).and_then(|cmd| {
@@ -6062,92 +6231,8 @@ fn session_body(
                         println!();
                         continue;
                     }
-                    // Step 25.4 (#568): `/markdown [on|off|auto]` — session override
-                    // of `[tui].markdown`. No arg reports the effective state.
+                    // `/markdown` and `/detail` retired to `/settings` fields (#3571).
                     let slash_md = task.trim_start_matches('/');
-                    if slash_md == "markdown" || slash_md.starts_with("markdown ") {
-                        let arg = slash_md.strip_prefix("markdown").unwrap_or("").trim();
-                        if arg.is_empty() {
-                            let on = markdown_enabled(&cfg, color);
-                            let src = if newt_core::config::markdown_is_session_pinned() {
-                                "session"
-                            } else {
-                                "config"
-                            };
-                            print_newt(
-                                &format!(
-                                    "markdown is {} ({src}) — use /markdown on|off|auto",
-                                    if on { "on" } else { "off" }
-                                ),
-                                color,
-                                verbose,
-                            );
-                        } else if let Some(mode) = newt_core::MarkdownMode::from_keyword(arg) {
-                            // Through the SAME writer `/settings markdown`
-                            // uses, so the verb and the field cannot set
-                            // different things.
-                            newt_core::process_env::set_var("NEWT_MARKDOWN", mode.keyword());
-                            let on = markdown_enabled(&cfg, color);
-                            print_newt(
-                                &format!(
-                                    "markdown → {} (now {})",
-                                    mode.keyword(),
-                                    if on { "on" } else { "off" }
-                                ),
-                                color,
-                                verbose,
-                            );
-                        } else {
-                            print_newt(
-                                &format!("unknown /markdown arg '{arg}' — use on|off|auto"),
-                                color,
-                                verbose,
-                            );
-                        }
-                        surface.save_history();
-                        println!();
-                        continue;
-                    }
-                    // #1434: `/detail` flips the session detail level between the
-                    // configured height and unbounded. It shares
-                    // the session spill override with `/spill`, so the two controls
-                    // cannot disagree — there is no second detail state.
-                    //
-                    // A slash command, not only a chord, because the chord path
-                    // is terminal-dependent: on macOS Option is a compose key by
-                    // default, so `Alt+t` needs a per-terminal setting. This
-                    // always works. (The chord itself waits on #294's action
-                    // table — binding it inline here is exactly the sprawl that
-                    // issue exists to prevent.)
-                    if slash_md == "detail" {
-                        let configured = spill_lines(&cfg);
-                        // Still ONE pure transition; the caller reads and
-                        // writes the shared value instead of owning it.
-                        newt_core::config::set_session_spill_lines(crate::toggle_spill_detail(
-                            newt_core::config::session_spill_lines(),
-                            configured,
-                        ));
-                        print_newt(
-                            &spill_status(
-                                configured,
-                                newt_core::config::session_spill_lines(),
-                                crate::effective_spill_summary(
-                                    crate::summary_recovery_available(
-                                        surface_is_rich,
-                                        terminal_owns_turn,
-                                    ),
-                                    spill_summary_override,
-                                ),
-                                surface_is_rich,
-                                live_spill_eligibility(terminal_owns_turn),
-                            ),
-                            color,
-                            verbose,
-                        );
-                        surface.save_history();
-                        println!();
-                        continue;
-                    }
                     if slash_md == "spill" || slash_md.starts_with("spill ") {
                         let configured = spill_lines(&cfg);
                         match parse_spill_command(task) {
@@ -6835,6 +6920,9 @@ fn session_body(
                                     if let Some(panes) = &devops {
                                         panes.append_drive_guidance(&mut controls, pane_intent);
                                     }
+                                    if let Some(held) = approve.attention() {
+                                        controls.push_str(&held);
+                                    }
                                     let communication_style = tabs
                                         .active()
                                         .sidecar
@@ -6862,7 +6950,8 @@ fn session_body(
                                     // presence flag read from the same session state that
                                     // fills the turn's `ChatCtx`.
                                     let exposure =
-                                        newt_core::ExposureSettings::from(cfg.tool_exposure()).for_operating_mode(active_operating_mode);
+                                        newt_core::ExposureSettings::from(cfg.tool_exposure()).for_operating_mode(active_operating_mode)
+                                            .with_runbook(active_operating_mode, &cfg.runbook());
                                     let features = context_features(
                                         &cfg,
                                         context_manager(&cfg, context_manager_override),
@@ -6890,6 +6979,7 @@ fn session_body(
                                                 experiential: features.experiential,
                                                 scheduled: features.scheduled,
                                                 devops: devops.as_ref().is_some_and(|p|p.enabled()),
+                                                herdr: herdr_panes.is_some(),
                                                 operating_mode: active_operating_mode
                                                     == OperatingMode::Auto,
                                                 plan_mode: true,
@@ -7052,26 +7142,22 @@ fn session_body(
                         println!();
                         continue;
                     }
-                    // `/new` · `/end` · `/restart` finalize the current
-                    // conversation and drop into a fresh one; `/start [title]`
-                    // SWITCHES to a fresh one but leaves the outgoing OPEN and
-                    // resumable (#1030). All stay in the session — `/exit` ·
-                    // `/quit` · vi `:wq` leave. The `end_reason`, the message,
-                    // and (for /start) an optional pre-title are what differ.
+                    // `/new` · `/restart` finalize the current conversation and
+                    // drop into a fresh one; `/new --keep [title]` SWITCHES to a
+                    // fresh one but leaves the outgoing OPEN and resumable
+                    // (#1030, #3571; it was `/start`). All stay in the session —
+                    // `/exit` · `/quit` · vi `:wq` leave. `/end` is a retired
+                    // pointer. The `end_reason`, the message, and (for --keep)
+                    // an optional pre-title are what differ.
                     let slash_verb = task.trim_start_matches('/');
                     let (verb, verb_arg) = slash_verb
                         .split_once(char::is_whitespace)
                         .map_or((slash_verb, ""), |(v, a)| (v, a.trim()));
-                    let close_word = match verb {
-                        // `/clear` is the Claude-Code-parity alias for `/new`.
-                        "new" | "clear" => Some("new"),
-                        "end" => Some("end"),
-                        "restart" => Some("restart"),
-                        "start" => Some("start"),
-                        _ => None,
-                    };
-                    if let Some(reason) = close_word {
-                        // #1030: /start SWITCHES (leaves the outgoing conversation
+                    let rotation = crate::rotation(verb, verb_arg);
+                    if let Some(rotation) = rotation {
+                        let reason = rotation.reason;
+                        let verb_arg = rotation.title;
+                        // #1030: `/new --keep` SWITCHES (leaves the outgoing conversation
                         // OPEN), so it does NOT finalize — skip close-time note
                         // extraction, which is a finalization action (running it on
                         // a still-open conversation also double-extracts when it is
@@ -7079,7 +7165,7 @@ fn session_body(
                         // /restart) extract as before; 19.4: extraction runs BEFORE
                         // the reset below wipes the history it reads, and failure
                         // never blocks the reset.
-                        if reason != "start" && smart_config.is_none() {
+                        if rotation.finalizes() && smart_config.is_none() {
                             let close_complete = build_session_summarizer(
                                 &sum_cfg,
                                 &cfg,
@@ -7120,7 +7206,7 @@ fn session_body(
                             // when durable content exists — a truly untouched
                             // conversation has no row to resolve, while a
                             // prompt-only conversation does.
-                            if reason != "start" && outgoing_durable {
+                            if rotation.finalizes() && outgoing_durable {
                                 if let Err(e) = store.end_conversation(&outgoing_id, reason) {
                                     print_newt(
                                         &format!("warning: could not mark conversation ended: {e}"),
@@ -7186,7 +7272,7 @@ fn session_body(
                         // new conversation for THIS process (a brand-new id — the
                         // claim is always granted).
                         if let Some(store) = conversation_store.as_ref() {
-                            if reason == "start" && !verb_arg.is_empty() {
+                            if reason == "keep" && !verb_arg.is_empty() {
                                 let _ = store.create_with_id(
                                     &active_conversation_id,
                                     verb_arg,
@@ -10054,13 +10140,26 @@ fn session_body(
                     let tool_offload_on = turn_features.tool_offload;
                     let scratchpad_on = turn_features.scratchpad;
                     let semantic_on = turn_features.semantic;
+                    if crate::settings_form::shepherding() != newt_core::config::ShepherdSetting::On
+                    {
+                        herdr_panes = None;
+                    } else if herdr_panes.is_none() {
+                        herdr_panes =
+                            crate::herdr_panes::Panes::open(|k| std::env::var(k).ok(), true);
+                    }
                     let mut session_controls = session_control_prompt(
                         active_operating_mode,
                         turn_operating_mode,
                         turn_posture.as_ref(),
                     );
+                    if let Some(panes) = &herdr_panes {
+                        session_controls.push_str(&panes.note());
+                    }
                     if let Some(panes) = &devops {
                         panes.append_drive_guidance(&mut session_controls, pane_intent);
+                    }
+                    if let Some(held) = approve.attention() {
+                        session_controls.push_str(&held);
                     }
                     // Resolve the turn's authority before automatic Git metadata,
                     // not only before tool dispatch. The same value is the gate
@@ -10740,6 +10839,24 @@ fn session_body(
                     };
                     let devops_pane =
                         pane_active.then_some(&drive_pane as &newt_core::agentic::DevOpsPane<'_>);
+                    let herdr_state = std::sync::Mutex::new(
+                        herdr_panes
+                            .as_mut()
+                            .filter(|_| model_input_origin.is_operator()),
+                    );
+                    let herdr_call = |args: &serde_json::Value| {
+                        let mut guard = herdr_state
+                            .lock()
+                            .map_err(|_| "Herdr panes unavailable".to_owned())?;
+                        let panes = guard.as_deref_mut().ok_or("No Herdr panes")?;
+                        panes
+                            .call(args, cfg.tool_exposure().read_only, &ask_surface)
+                            .map_err(|e| format!("{e:#}"))
+                    };
+                    let herdr_panes_tool = herdr_state
+                        .lock()
+                        .is_ok_and(|g| g.is_some())
+                        .then_some(&herdr_call as &newt_core::agentic::DevOpsPane<'_>);
                     let operating_mode_control = (active_operating_mode == OperatingMode::Auto)
                         .then_some(
                             &turn_auto_mode_control
@@ -10873,6 +10990,7 @@ fn session_body(
                                             // checked its tools are hidden).
                                             omit_card: !turn_components.is_on_id("card"),
                                             ..newt_core::ExposureSettings::from(cfg.tool_exposure()).for_operating_mode(active_operating_mode)
+                                            .with_runbook(active_operating_mode, &cfg.runbook())
                                         },
                                         // Step 26.6a (#585): the experiential store
                                         // for record/recall — Some only when on.
@@ -11034,6 +11152,7 @@ fn session_body(
                                         // the `/team` tools when present.
                                         crew_runner,
                                         devops_pane,
+                                        herdr_panes: herdr_panes_tool,
                                         operating_mode_control,
                                         plan_mode_control: Some(
                                             &conversation_mode_states.plan
@@ -11946,4 +12065,4 @@ mod incomplete_turn_persistence_tests;
 #[path = "chat_tests/memory_retrieval.rs"]
 mod memory_retrieval_tests;
 
-// Model: GPT-6 | Harness: Codex | Operator: S Hartsock | Time: 12:23 EDT | Date: 2026-09-15
+// Model: gpt-6.2-astra | Harness: Codex | Operator: S Hartsock | Time: 20:10 EST | Date: 2026-12-09

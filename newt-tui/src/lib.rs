@@ -7,6 +7,7 @@
 //!
 //! Model: GPT-5 | Harness: Codex | Operator: Shawn Hartsock | Time: 16:53 EDT | Date: 2026-08-12
 
+mod approve;
 mod auth_command;
 mod brand;
 mod chat;
@@ -19,6 +20,7 @@ mod flock_intake;
 #[cfg(feature = "flock")]
 mod flock_ui;
 mod help;
+mod herdr_panes;
 #[cfg(feature = "rich-tui")]
 mod inference_panel;
 mod migration_notices;
@@ -195,6 +197,9 @@ mod mcp_manager;
 mod mcp_panel;
 mod mcp_token;
 pub mod probe;
+#[cfg(feature = "rich-tui")]
+mod runbook_panel;
+mod runbook_setup;
 pub mod terminal_hyperlink;
 mod window_discovery;
 mod workspace_state;
@@ -356,8 +361,8 @@ use prompt::resolve_gutter_setting;
 #[cfg(feature = "rich-tui")]
 use prompt::rich_surface_selected;
 use prompt::{
-    current_prompt_and_preview, debug_mode, footer_mode, footer_rich_enabled, prompt_str,
-    prompt_token_help, resolve_edit_mode, strip_one_quote_pair, trace_mode, verbose_mode,
+    debug_mode, footer_mode, footer_rich_enabled, prompt_str, resolve_edit_mode, trace_mode,
+    verbose_mode,
 };
 pub use prompt::{DEFAULT_LEAN_PROMPT, DEFAULT_RICH_PROMPT, PROMPT_TOKENS};
 use workspace_state::workspace_state_block;
@@ -2058,7 +2063,9 @@ fn operating_mode_prompt(configured: OperatingMode, effective: OperatingMode) ->
 // section's write half, and a pure `settings_form::apply` cannot read a
 // `run_chat` local. These aliases keep every reference in this crate reading
 // as it did.
-pub(crate) use newt_policy::posture::{build_posture, ActivePosture};
+#[cfg(test)]
+pub(crate) use newt_policy::posture::build_posture;
+pub(crate) use newt_policy::posture::ActivePosture;
 
 /// Compose posture guidance from current session state on every turn. It is
 /// deliberately not appended to the frozen base prompt: switching or clearing
@@ -4693,12 +4700,12 @@ fn finish_adoption_with_picker(
                 lines.push(match adoption.model.as_deref() {
                     Some(m) => format!(
                         "requested model isn't on {} — falling back to {}; was it a typo, \
-                         or removed from the endpoint? /models to list",
+                         or removed from the endpoint? /status models to list",
                         choice.url, m
                     ),
                     None => format!(
                         "requested model isn't on {} — falling back (was it a typo, or \
-                         removed from the endpoint?); /models to list",
+                         removed from the endpoint?); /status models to list",
                         choice.url
                     ),
                 });
@@ -4783,7 +4790,7 @@ fn finish_adoption_with_picker(
                             }
                             None => lines.push(format!(
                                 "{} has {} models loaded ({}) and none is configured — \
-                                 pick one with /model <name>; /models to list",
+                                 pick one with /model <name>; /status models to list",
                                 choice.url,
                                 adoption.ambiguous_warm.len(),
                                 adoption.ambiguous_warm.join(", ")
@@ -6599,113 +6606,6 @@ fn handle_operating_mode_command(
     }
 }
 
-fn posture_status_lines(
-    cfg: &newt_core::Config,
-    active_posture: Option<&ActivePosture>,
-    include_available: bool,
-) -> Vec<String> {
-    let active = match active_posture {
-        Some(posture) if posture.permission_clamp().is_none() => {
-            format!(
-                "active permission posture: {} (no permission clamp)",
-                posture.name
-            )
-        }
-        Some(posture) => format!(
-            "active permission posture: {} — preset '{}' floor: {}",
-            posture.name, posture.preset_name, posture.clamp_summary
-        ),
-        None => "no active permission posture".to_string(),
-    };
-    let mut lines = vec![active];
-    if include_available {
-        let names: Vec<&str> = cfg.modes.keys().map(String::as_str).collect();
-        lines.push(if names.is_empty() {
-            "available permission postures: (none configured — define [modes.<name>] in your newt config)"
-                .to_string()
-        } else {
-            format!("available permission postures: {}", names.join(", "))
-        });
-    }
-    lines
-}
-
-/// #307: handle `/posture <name>`. Atomically preloads any named skill body,
-/// applies an optional named permission preset as an authority floor, and
-/// carries framing into the live per-turn prompt. Installs the shared binding only
-/// after every configured component resolves successfully.
-fn handle_posture_command(arg: &str, cfg: &newt_core::Config, color: bool, verbose: bool) {
-    // Bare `/posture` and `/posture list` are discovery surfaces. `show` and
-    // `status` keep the concise active-only form.
-    if matches!(arg, "" | "list" | "show" | "status") {
-        let include_available = matches!(arg, "" | "list");
-        let mut lines = posture_status_lines(
-            cfg,
-            newt_policy::posture::active_posture().as_ref(),
-            include_available,
-        )
-        .into_iter();
-        if let Some(first) = lines.next() {
-            print_newt(&first, color, verbose);
-        }
-        for line in lines {
-            println!("{line}");
-        }
-        return;
-    }
-
-    // Drop the clamp and its prompt guidance for the rest of the session.
-    if matches!(arg, "off" | "clear" | "reset") {
-        let was_active = newt_policy::posture::active_posture().is_some();
-        newt_policy::posture::set_active_posture(None);
-        if was_active {
-            print_newt(
-                "permission posture cleared — authority returns to the session base",
-                color,
-                verbose,
-            );
-        } else {
-            print_newt("no active permission posture to clear", color, verbose);
-        }
-        return;
-    }
-
-    // Resolve + validate WITHOUT mutating. The skill loader reuses the SAME
-    // `use_skill` path (`load_body_from` over the configured search dirs) —
-    // skill dirs are config-rooted, exactly as the `use_skill` tool resolves.
-    let posture = build_posture(arg, &cfg.modes, &cfg.permission_presets, |skill_name| {
-        cfg.load_skill_body(skill_name)
-    });
-    let posture = match posture {
-        Ok(posture) => posture,
-        Err(e) => {
-            print_newt(&format!("error: {e}"), color, verbose);
-            return;
-        }
-    };
-
-    if let Some(body) = &posture.skill_body {
-        print_newt(
-            &format!("loaded skill for permission posture '{arg}':\n{body}"),
-            color,
-            verbose,
-        );
-    }
-    let report = if posture.permission_clamp().is_none() {
-        format!(
-            "permission posture '{}' active (no permission clamp)",
-            posture.name
-        )
-    } else {
-        format!(
-            "permission posture '{}' active — preset '{}' clamps authority (floor): {}",
-            posture.name, posture.preset_name, posture.clamp_summary
-        )
-    };
-    newt_policy::posture::set_active_posture(Some(posture));
-    print_newt(&report, color, verbose);
-}
-
 fn persona_status(active: Option<&Persona>) -> String {
     let Some(persona) = active else {
         return "No active persona.".to_string();
@@ -6818,38 +6718,67 @@ fn new_conversation_message(active_persona: Option<&Persona>) -> String {
     }
 }
 
-/// The line printed after a `/new` · `/end` · `/restart` · `/start` rotation
+/// How a conversation-boundary verb rotates the session (#1030, #3571).
+///
+/// `/new` (alias `/clear`) and `/restart` FINALIZE the outgoing conversation.
+/// `/new --keep [title]` SWITCHES without finalizing: it leaves the outgoing
+/// conversation OPEN and resumable and skips close-time note extraction. That
+/// was `/start`, which #3571 folded into `/new` as an argument. `/end` is a
+/// retired pointer and is not a rotation at all.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Rotation<'a> {
+    /// The `end_reason` / [`close_out_message`] word: `new`, `restart`, `keep`.
+    pub reason: &'static str,
+    /// The pre-title for a `--keep` conversation (empty otherwise).
+    pub title: &'a str,
+}
+
+impl Rotation<'_> {
+    /// Whether the outgoing conversation is closed out: note extraction and
+    /// `end_conversation`. `--keep` does neither.
+    pub(crate) fn finalizes(&self) -> bool {
+        self.reason != "keep"
+    }
+}
+
+/// The rotation a typed verb asks for, or `None` if it is not one.
+pub(crate) fn rotation<'a>(verb: &str, arg: &'a str) -> Option<Rotation<'a>> {
+    match verb {
+        "new" | "clear" => Some(match arg.strip_prefix("--keep") {
+            Some(rest) if rest.is_empty() || rest.starts_with(char::is_whitespace) => Rotation {
+                reason: "keep",
+                title: rest.trim(),
+            },
+            _ => Rotation {
+                reason: "new",
+                title: "",
+            },
+        }),
+        "restart" => Some(Rotation {
+            reason: "restart",
+            title: "",
+        }),
+        _ => None,
+    }
+}
+
+/// The line printed after a `/new` · `/new --keep` · `/restart` rotation
 /// (#1030). `started` is [`new_conversation_message`]. `/new` keeps its bare
-/// historical message; the finalizers (`/end`, `/restart`) note the old
-/// conversation is saved and `/resume`-able; `/start` notes it stays OPEN. The
+/// historical message; `/restart` notes the old conversation is saved and
+/// `/resume`-able; `--keep` notes it stays OPEN. The
 /// old "won't resume next launch" wording is retired — with fresh-on-launch
 /// nothing auto-resumes, so `/resume` is how you get back either way.
 ///
 /// `outgoing_durable` is true when a durable conversation row exists: an
 /// accepted prompt receipt, a completed turn, or an explicitly titled
-/// `/start`. A prompt-only failed/cancelled turn is therefore resumable. It is
+/// `/new --keep`. A prompt-only failed/cancelled turn is therefore resumable. It is
 /// false only when nothing was recorded or the session is ephemeral.
 pub(crate) fn close_out_message(reason: &str, started: &str, outgoing_durable: bool) -> String {
-    // #1165/#1170: `/end` must LEAD with the ending regardless of whether the
-    // outgoing conversation was durable — the operator typed "end" and
-    // expects ending language, not "Started a new conversation." A truly
-    // untouched conversation had nothing to save, so drop the "/resume to
-    // reopen" that it cannot honor; prompt-only durable content keeps it.
-    if reason == "end" {
-        return if outgoing_durable {
-            "Conversation ended and saved — /resume to reopen it, /exit to leave newt. \
-             (A fresh conversation is now open.)"
-                .to_string()
-        } else {
-            "Conversation ended — /exit to leave newt. (A fresh conversation is now open.)"
-                .to_string()
-        };
-    }
     if !outgoing_durable {
         return started.to_string();
     }
     match reason {
-        "start" => {
+        "keep" => {
             format!("{started} The previous conversation stays open — /resume to return to it.")
         }
         "new" => started.to_string(),
@@ -8658,23 +8587,6 @@ fn initial_spill_override(trace: bool) -> Option<usize> {
     trace.then_some(0)
 }
 
-/// #1434: flip the session detail level between unbounded and the configured
-/// height. The single action behind `/detail` (and, once #294's action table
-/// exists, behind a chord).
-///
-/// Returns the new override. Deliberately expressed over the SAME
-/// `Option<usize>` the `/spill` command already mutates, so there is no second
-/// piece of detail state to drift — see `initial_spill_override`.
-fn toggle_spill_detail(current: Option<usize>, configured: usize) -> Option<usize> {
-    if effective_spill_lines(configured, current) == 0 {
-        // Unbounded → back to the configured height. `max(1)` so a configured
-        // 0 cannot make the toggle a no-op that looks broken.
-        Some(configured.max(1))
-    } else {
-        Some(0)
-    }
-}
-
 /// Why the live spill viewport is, or is not, available right now (#1412).
 ///
 /// The predicate used to be a bare `bool`, so `/spill` could say only
@@ -10212,28 +10124,24 @@ fn help_request(task: &str) -> Option<String> {
         return rest.first().map(|c| c.to_string());
     }
     let is_help_token = |a: &&str| matches!(*a, "--help" | "-h" | "help");
-    // #1030: `/start`, `/rename` and its `/name` alias take a free-text TITLE,
+    // #1030: `/new --keep`, `/rename` and its `/name` alias take a free-text TITLE,
     // so a `help`/`-h`/`--help` token INSIDE a title must NOT be read as a help
     // request — only an invocation whose SOLE argument is the help token asks
-    // for help (folded to the page documenting each: /start under /new,
+    // for help (folded to the page documenting each: /new --keep under /new,
     // /rename under /conversation).
     //
     // **`/name` was missing from this list** until #2009 PR5, so `/name help me
     // debug` opened a help page instead of retitling the conversation. A list
     // of verb names is exactly the shape that goes stale when an alias is
     // added, which is why the settings arm below asks the FIELD instead.
-    if matches!(cmd, "start" | "rename" | "name") {
+    if matches!(cmd, "rename" | "name") {
         if rest.len() == 1 && is_help_token(&rest[0]) {
-            return Some(
-                if cmd == "start" {
-                    "new"
-                } else {
-                    "conversation"
-                }
-                .to_string(),
-            );
+            return Some("conversation".to_string());
         }
         return None;
+    }
+    if matches!(cmd, "new" | "clear") && rest.first() == Some(&"--keep") {
+        return (rest.len() == 2 && is_help_token(&rest[1])).then(|| "new".to_string());
     }
     // The same rule for a free-text SETTING, arriving through a different
     // door: `/settings prompt "help me"` is a template. Asked of the field, so
@@ -10316,8 +10224,7 @@ fn dispatch_slash_with_ask(
         "exit" | "quit" | "help" | "version" | "workspace" | "config" => {
             commands::meta::dispatch(cmd, arg1, workspace, color, verbose, markdown)
         }
-        "prompt" | "vi" | "emacs" | "nano" | "edit-mode" | "thinking" | "nudge" | "tenacity"
-        | "cognition" | "psyche" => {
+        "thinking" | "tenacity" | "cognition" | "psyche" => {
             commands::settings::dispatch(cmd, arg1, input, workspace, color, verbose)
         }
         // #3569: the chat loop answers `/flock` with the session's durable
@@ -10328,7 +10235,7 @@ fn dispatch_slash_with_ask(
             }
             Ok(true)
         }
-        "models" | "probe" | "model" | "backend" | "backends" | "summarizer" | "dgx" => {
+        "models" | "probe" | "model" | "backend" | "backends" | "summarizer" => {
             commands::model::dispatch(cmd, arg1, arg2, color, verbose)
         }
         // #1981: the typed settings form. Absorbs the knob verbs; every route

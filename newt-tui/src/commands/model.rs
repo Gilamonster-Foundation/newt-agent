@@ -1,5 +1,5 @@
 //! `/models` · `/probe` · `/model` · `/backend` · `/backends` · `/summarizer` ·
-//! `/dgx` — the model / backend / inference command family. Moved verbatim from
+//! the model / backend / inference command family. Moved verbatim from
 //! the `dispatch_slash` match in `lib.rs`; the arm bodies are unchanged.
 
 use std::io::{self, IsTerminal};
@@ -370,22 +370,6 @@ pub(crate) fn dispatch(
                 args.push(arg2);
             }
             run_newt_subcmd(&args, color, verbose)?;
-        }
-
-        "dgx" => {
-            if arg1.is_empty() {
-                print_newt(
-                    "usage: /dgx <status|models|ps|warm [model]|pull <model>|rm <model>|route <task>|doctor>",
-                    color,
-                    verbose,
-                );
-            } else {
-                let mut dgx_args = vec!["dgx", arg1];
-                if !arg2.is_empty() {
-                    dgx_args.push(arg2);
-                }
-                run_newt_subcmd(&dgx_args, color, verbose)?;
-            }
         }
 
         other => unreachable!("commands::model::dispatch routed a non-model command: {other:?}"),

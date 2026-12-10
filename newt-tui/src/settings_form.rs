@@ -1599,14 +1599,6 @@ fn initiative_token(level: Option<newt_core::Initiative>) -> String {
     level.map_or_else(|| "auto".to_string(), |l| l.label().to_string())
 }
 
-/// What a deprecated verb prints in addition to doing its job.
-pub(crate) fn moved_notice(verb: &str, field: Field) -> String {
-    format!(
-        "(/{verb} still works; this setting now lives in /settings {})",
-        field.name()
-    )
-}
-
 /// Drive `/settings [field] [value]`.
 ///
 /// `rest` is everything after the command word. Empty opens the form; one
@@ -1977,13 +1969,9 @@ mod tests {
         );
         assert_eq!(newt_core::config::session_spill_lines(), Some(12));
 
-        // ...`/detail`'s toggle reads the SAME value and flips it to unbounded.
-        let toggled = crate::toggle_spill_detail(newt_core::config::session_spill_lines(), 3);
-        newt_core::config::set_session_spill_lines(toggled);
+        // ...and `/spill` writes the SAME value, with no second state.
+        newt_core::config::set_session_spill_lines(Some(0));
         assert_eq!(Field::Detail.current(), "0", "0 is this knob's unbounded");
-
-        // ...and the field reports what the toggle did, with no second state.
-        assert_eq!(newt_core::config::session_spill_lines(), Some(0));
     }
 
     /// `auto` releases; the launch flag's unbounded is a real value, not a
@@ -3454,15 +3442,6 @@ mod tests {
             );
             assert_eq!(typed, by_token, "same reported change");
         }
-    }
-
-    /// The deprecated verbs point at their new home and say they still work —
-    /// never "unknown command" (#1981).
-    #[test]
-    fn a_deprecated_verb_names_its_replacement_without_retiring_itself() {
-        let notice = moved_notice("vi", Field::EditMode);
-        assert!(notice.contains("/vi still works"), "{notice}");
-        assert!(notice.contains("/settings edit-mode"), "{notice}");
     }
 
     #[cfg(feature = "rich-tui")]

@@ -1,6 +1,10 @@
 use crate::mcp_auth_state::RowState;
+use newt_core::mcp::{McpConflict, McpSource};
 use newt_core::{interaction_form, interaction_surface::SurfaceInteraction};
 use newt_policy::HumanQuestionOutcome;
+use std::cell::LazyCell;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Pick {
@@ -18,10 +22,39 @@ pub(crate) enum BatchAnswer {
     Exit,
 }
 
+fn configuration_file(base: Option<PathBuf>, project: Option<PathBuf>) -> String {
+    let path = match (base, project) {
+        (Some(base), Some(project)) if base == project => base,
+        (Some(path), None) | (None, Some(path)) => path,
+        _ => return "the resolved Newt configuration".into(),
+    };
+    path.display().to_string().escape_debug().to_string()
+}
+
 pub(crate) fn pick(
     rows: &[(String, RowState, Option<String>)],
+    conflicts: &[McpConflict],
     ask: impl FnMut(&SurfaceInteraction) -> HumanQuestionOutcome,
 ) -> Pick {
+    let config_file = LazyCell::new(|| {
+        configuration_file(
+            newt_core::Config::base_config_path(),
+            newt_core::Config::project_config_path(),
+        )
+    });
+    let mut other_files = BTreeMap::<_, Vec<_>>::new();
+    for conflict in conflicts {
+        let file = match conflict.source {
+            McpSource::Configuration => config_file.as_str(),
+            McpSource::UserMcpFile => "mcp.toml",
+            McpSource::ClaudeUser => ".claude.json",
+            McpSource::ClaudeProject => ".mcp.json",
+        };
+        let files = other_files.entry(conflict.winner.as_str()).or_default();
+        if !files.contains(&file) {
+            files.push(file);
+        }
+    }
     let mut choices: Vec<_> = rows
         .iter()
         .enumerate()
@@ -30,6 +63,10 @@ pub(crate) fn pick(
             if let Some(message) = last {
                 label.push_str(" · ");
                 label.push_str(message);
+            }
+            if let Some(files) = other_files.get(name.as_str()) {
+                label.push_str(" · also defined in ");
+                label.push_str(&files.join(", "));
             }
             (
                 (i + 1).to_string(),
@@ -90,6 +127,30 @@ pub(crate) fn batch_answer(
     )
 }
 
+pub(crate) fn resource_approval(
+    title: &str,
+    ask: impl FnMut(&SurfaceInteraction) -> HumanQuestionOutcome,
+) -> Option<bool> {
+    menu(
+        title,
+        &[
+            (
+                "n".into(),
+                "Keep the current resource".into(),
+                Some(Some(false)),
+            ),
+            (
+                "a".into(),
+                "Approve this resource and retry".into(),
+                Some(Some(true)),
+            ),
+        ],
+        Some(false),
+        None,
+        ask,
+    )
+}
+
 fn menu<T: Copy>(
     title: &str,
     choices: &[(String, String, Option<T>)],
@@ -136,28 +197,69 @@ mod tests {
     use super::*;
     use crate::mcp_auth_state::classify;
     use crate::mcp_token::AuthState;
+    #[test]
+    fn resource_approval_requires_the_explicit_per_server_choice() {
+        let title = "docs · 192.0.2.1 · advertised resource https://192.0.2.2/mcp";
+        for (answer, expected) in [
+            (HumanQuestionOutcome::Answer("n".into()), Some(false)),
+            (HumanQuestionOutcome::Cancelled, Some(false)),
+            (HumanQuestionOutcome::InputClosed, Some(false)),
+            (HumanQuestionOutcome::ExitRequested, None),
+            (HumanQuestionOutcome::Answer("a".into()), Some(true)),
+        ] {
+            let mut answer = Some(answer);
+            let selected = resource_approval(title, |prompt| {
+                let text = newt_core::markup::plain::render(&prompt.definition);
+                assert!(text.contains(title), "{text}");
+                let rich = newt_core::interaction_view::InteractionView::new(prompt);
+                assert_eq!(rich.answer_for_selection().as_deref(), Some("n"));
+                assert!(
+                    text.find("Keep the current resource")
+                        < text.find("Approve this resource and retry"),
+                    "{text}"
+                );
+                answer.take().unwrap()
+            });
+            assert_eq!(selected, expected);
+        }
+    }
     use newt_core::mcp::TransportKind;
 
     fn row(name: &str, transport: TransportKind) -> (String, RowState, Option<String>) {
         let mut entry = crate::auth_command::test_http_entry(name);
+        entry.url = Some("https://192.0.2.1/mcp".into());
         entry.transport = transport;
         let state = classify(&entry, Some(&AuthState::NeedsFlow), None);
         (name.into(), state, None)
     }
 
     #[test]
-    fn picker_maps_number_and_all_to_displayed_actions() {
+    fn picker_folds_duplicate_and_colliding_sources_onto_the_winner() {
         let rows = [
-            row("wiki", TransportKind::Http),
+            row("wiki-api", TransportKind::Http),
             row("mail", TransportKind::Http),
         ];
+        let conflict = |name: &str, source, winner: &str| McpConflict {
+            name: name.into(),
+            source,
+            winner: winner.into(),
+        };
+        let conflicts = [
+            conflict("mail", McpSource::UserMcpFile, "mail"),
+            conflict("wiki_api", McpSource::ClaudeUser, "wiki-api"),
+            conflict("mail", McpSource::UserMcpFile, "mail"),
+            conflict("wiki-api", McpSource::ClaudeProject, "wiki-api"),
+        ];
+        let golden = "MCP authentication\n\
+                      Select an option and press Enter.\n\
+                      [1] wiki-api · needs sign-in · also defined in .claude.json, .mcp.json\n\
+                      [2] mail · needs sign-in · also defined in mcp.toml\n\
+                      [a] Sign in to all needing it\n\
+                      [q] Close";
         for (input, expected) in [("2", Pick::Server(1)), ("a", Pick::All), ("q", Pick::Close)] {
             assert_eq!(
-                pick(&rows, |prompt| {
-                    let text = newt_core::markup::plain::render(&prompt.definition);
-                    for expected in ["[1] wiki", "[2] mail", "Sign in to all"] {
-                        assert!(text.contains(expected), "{text}");
-                    }
+                pick(&rows, &conflicts, |prompt| {
+                    assert_eq!(newt_core::markup::plain::render(&prompt.definition), golden);
                     HumanQuestionOutcome::Answer(input.into())
                 }),
                 expected
@@ -166,11 +268,33 @@ mod tests {
     }
 
     #[test]
+    fn resolved_configuration_names_its_only_file_including_a_pinned_path() {
+        let pinned = PathBuf::from("profiles/custom.toml");
+        let project = PathBuf::from("project/.newt/config.toml");
+        for (base, overlay, expected) in [
+            (Some(pinned.clone()), None, "profiles/custom.toml"),
+            (None, Some(project.clone()), "project/.newt/config.toml"),
+            (
+                Some(pinned.clone()),
+                Some(pinned.clone()),
+                "profiles/custom.toml",
+            ),
+            (
+                Some(pinned),
+                Some(project),
+                "the resolved Newt configuration",
+            ),
+        ] {
+            assert_eq!(configuration_file(base, overlay), expected);
+        }
+    }
+
+    #[test]
     fn multi_digit_selection_matches_the_rich_cursor_and_plain_number() {
         let rows: Vec<_> = (1..=21)
             .map(|n| row(&format!("server-{n}"), TransportKind::Http))
             .collect();
-        let picked = pick(&rows, |menu| {
+        let picked = pick(&rows, &[], |menu| {
             let mut rich = newt_core::interaction_view::InteractionView::new(menu);
             rich.move_selection(20);
             assert!(rich.fallback().contains("[21] server-21"));
@@ -211,13 +335,21 @@ mod tests {
     #[test]
     fn unsupported_row_and_absent_bulk_action_cannot_start_sign_in() {
         let rows = [row("stdio", TransportKind::Stdio)];
+        let conflicts = [McpConflict {
+            name: "stdio".into(),
+            source: McpSource::ClaudeProject,
+            winner: "stdio".into(),
+        }];
         let mut answers = [
             HumanQuestionOutcome::Answer("1".into()),
             HumanQuestionOutcome::Answer("a".into()),
             HumanQuestionOutcome::InputClosed,
         ]
         .into_iter();
-        assert_eq!(pick(&rows, |_| answers.next().unwrap()), Pick::Close);
+        assert_eq!(
+            pick(&rows, &conflicts, |_| answers.next().unwrap()),
+            Pick::Close
+        );
         assert!(answers.next().is_none());
     }
 }

@@ -45,6 +45,13 @@ synchronously on its single-thread runtime before another command can spawn.
 Publication and cross-platform verification are separate required follow-ups;
 this provenance note is not evidence that either has completed.
 
+## Nonblocking confined child exit status
+
+`ConfinedTokioChild::try_wait` forwards to the process it owns. Newt's MCP
+transport can report a startup exit while the wrapper retains ownership of
+the child, sandbox and pipes. Upstream the accessor to agent-bridle-core and
+remove this local addition when Newt consumes a release that includes it.
+
 ## Worker-control stdio audit backport (agent-bridle#417, 2026-10-02)
 
 Cherry-picks agent-bridle PR #417 (ADR 0015 amendment E7, open upstream at the

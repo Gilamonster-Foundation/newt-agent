@@ -1,0 +1,691 @@
+//! **`/approve` engine: read an agent's approval prompt, classify the action,
+//! and decide against an operator-set grant. No model is in this loop.**
+//!
+//! The text being judged (a command, a path, a page) is untrusted and can say
+//! "this is safe, approve it", so the decision is a pure function of the
+//! prompt's visible structure and a fixed table. Anything the table does not
+//! recognise is [`Class::Unknown`], and unknown is always held for a human.
+//! Epic #3548.
+
+use regex::Regex;
+use std::collections::BTreeSet;
+use std::sync::LazyLock;
+
+/// What an action does. Ordered by risk, lowest first, so the worst piece of a
+/// compound command is its `max`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Class {
+    LocalRead,
+    WebRead,
+    LocalWrite,
+    Unknown,
+    RemoteWrite,
+    /// The floor: held even under "approve everything" unless lifted on purpose.
+    Destructive,
+    Credentials,
+    Privilege,
+}
+
+impl Class {
+    pub const ALL: [Self; 8] = [
+        Self::LocalRead,
+        Self::WebRead,
+        Self::LocalWrite,
+        Self::Unknown,
+        Self::RemoteWrite,
+        Self::Destructive,
+        Self::Credentials,
+        Self::Privilege,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::LocalRead => "local-read",
+            Self::WebRead => "web-read",
+            Self::LocalWrite => "local-write",
+            Self::Unknown => "unknown",
+            Self::RemoteWrite => "remote-write",
+            Self::Destructive => "destructive",
+            Self::Credentials => "credentials",
+            Self::Privilege => "privilege",
+        }
+    }
+
+    pub fn parse(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.name() == word)
+    }
+
+    pub fn floor(self) -> bool {
+        self >= Self::Destructive
+    }
+}
+
+/// What the operator has allowed. `Unknown` can never be granted.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Grant {
+    allow: BTreeSet<Class>,
+    lift_floor: bool,
+}
+
+impl Grant {
+    pub fn new(classes: impl IntoIterator<Item = Class>, lift_floor: bool) -> Self {
+        let allow = classes
+            .into_iter()
+            .filter(|c| *c != Class::Unknown)
+            .collect();
+        Self { allow, lift_floor }
+    }
+
+    pub fn classes(&self) -> impl Iterator<Item = Class> + '_ {
+        self.allow.iter().copied()
+    }
+
+    pub fn lifts_floor(&self) -> bool {
+        self.lift_floor
+    }
+
+    /// True when `other` allows nothing this grant does not: tightening needs
+    /// no confirmation, loosening does.
+    pub fn covers(&self, other: &Self) -> bool {
+        other.allow.is_subset(&self.allow) && (self.lift_floor || !other.lift_floor)
+    }
+
+    pub fn describe(&self) -> String {
+        let list = self
+            .classes()
+            .map(Class::name)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let list = if list.is_empty() {
+            "nothing".into()
+        } else {
+            list
+        };
+        let floor = if self.lift_floor {
+            "the safety floor is LIFTED"
+        } else {
+            "destructive, credential and privilege actions always wait for you"
+        };
+        format!("approve {list}; {floor}; anything unrecognised waits for you")
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Menu,
+    YesNo,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Prompt {
+    pub kind: Kind,
+    pub question: String,
+    pub command: Option<String>,
+    pub fetch_url: Option<String>,
+    pub edit_path: Option<String>,
+    /// Keys that give a one-shot yes, or `None` with the reason in `why_no_keys`.
+    pub keys: Option<Vec<&'static str>>,
+    pub why_no_keys: String,
+}
+
+impl Prompt {
+    /// One line for the ledger. Never longer than the screen row it came from.
+    pub fn summary(&self) -> String {
+        let text = self
+            .command
+            .as_deref()
+            .or(self.fetch_url.as_deref())
+            .or(self.edit_path.as_deref())
+            .unwrap_or(&self.question);
+        text.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(160)
+            .collect()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Decision {
+    pub approve: bool,
+    pub class: Class,
+    pub reason: String,
+}
+
+const BOX: &[char] = &['│', '┃', '║', '|', '╭', '╮', '╰', '╯'];
+
+macro_rules! re {
+    ($name:ident, $pat:expr) => {
+        static $name: LazyLock<Regex> = LazyLock::new(|| Regex::new($pat).expect("static regex"));
+    };
+}
+re!(RULE, r"^[\s─━═\-_╭╮╰╯]{10,}$");
+re!(DASH, r"^[\s╌┄┈]{10,}$");
+re!(
+    MENU,
+    r"^(?P<cur>[❯›>▶►➜→●▸])?\s*(?P<num>\d{1,2})[.)]\s+(?P<label>\S.*)$"
+);
+re!(ONE_SHOT_YES, r"(?i)^yes\b(?:[^,]*$)");
+re!(
+    PERSISTENT,
+    r"(?i)don['’]?t ask|ask again|always|\ball\b|session|remember|auto|for this|until|every|switch"
+);
+re!(
+    YES_NO,
+    r"(?i)^(?P<q>.*?)\s*(?P<tok>\[Y/n\]|\(Y/n\)|\[y/N\]|\(y/N\)|\[y/n\]|\(y/n\)|\[Y/N\])\s*[:?]?\s*$"
+);
+re!(TOOL_HEADER, r"(?i)^(bash|shell)( command)?(\s+·.*)?$");
+re!(CALL, r"^(?:Bash|Shell)\((?P<cmd>.+)\)$");
+re!(FETCH_HEADER, r"^(Fetch|WebFetch)\b");
+re!(URL_LINE, r"^url:\s*(?P<url>\S+)$");
+re!(
+    EDIT_Q,
+    r"(?i)(make this edit to|create|write to|overwrite)\s+(?P<path>\S+?)\??$"
+);
+
+fn clean(line: &str) -> &str {
+    line.trim().trim_matches(BOX).trim()
+}
+
+fn question_above(text: &[&str], idx: usize) -> (String, usize) {
+    let mut seen = 0;
+    for j in (0..idx).rev() {
+        if text[j].is_empty() {
+            continue;
+        }
+        if text[j].contains('?') {
+            return (text[j].to_owned(), j);
+        }
+        seen += 1;
+        if seen >= 4 {
+            break;
+        }
+    }
+    (String::new(), idx)
+}
+
+fn context_above<'a>(text: &[&'a str], idx: usize, limit: usize) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    for j in (idx.saturating_sub(limit)..idx).rev() {
+        if RULE.is_match(text[j]) {
+            break;
+        }
+        out.push(text[j]);
+    }
+    while out.first().is_some_and(|l| l.is_empty()) {
+        out.remove(0);
+    }
+    out.reverse();
+    out
+}
+
+fn extract_command(ctx: &[&str], dollar: bool) -> Option<String> {
+    let dashes: Vec<_> = (0..ctx.len()).filter(|&i| DASH.is_match(ctx[i])).collect();
+    if dashes.len() >= 2 && ctx[..dashes[0]].iter().any(|l| TOOL_HEADER.is_match(l)) {
+        let body: Vec<_> = ctx[dashes[0] + 1..dashes[1]]
+            .iter()
+            .filter(|l| !l.is_empty())
+            .copied()
+            .collect();
+        if !body.is_empty() {
+            return Some(body.join("\n"));
+        }
+    }
+    for (i, line) in ctx.iter().enumerate() {
+        if let Some(m) = CALL.captures(line) {
+            return Some(m["cmd"].trim().to_owned());
+        }
+        if dollar && line.starts_with("$ ") {
+            return Some(line[2..].trim().to_owned());
+        }
+        if TOOL_HEADER.is_match(line) {
+            return ctx[i + 1..]
+                .iter()
+                .find(|l| !l.is_empty())
+                .map(|l| l.trim().to_owned());
+        }
+    }
+    None
+}
+
+fn finish(mut p: Prompt, ctx: &[&str]) -> Prompt {
+    if ctx.iter().any(|l| FETCH_HEADER.is_match(l)) {
+        p.fetch_url = ctx
+            .iter()
+            .find_map(|l| URL_LINE.captures(l).map(|m| m["url"].to_owned()));
+        if p.fetch_url.is_some() {
+            return p;
+        }
+    }
+    p.command = extract_command(ctx, p.kind == Kind::Menu);
+    if p.command.is_none() {
+        p.edit_path = EDIT_Q.captures(&p.question).map(|m| m["path"].to_owned());
+    }
+    p
+}
+
+/// Find an approval prompt that is live at the bottom of a plain-text screen.
+/// A numbered menu must end within four non-blank lines of the bottom; a
+/// `[Y/n]` prompt must be on the last non-blank line.
+pub fn detect(screen: &str) -> Option<Prompt> {
+    let raw: Vec<&str> = screen.lines().collect();
+    let text: Vec<&str> = raw.iter().map(|l| clean(l)).collect();
+    let nonblank: Vec<usize> = (0..text.len()).filter(|&i| !text[i].is_empty()).collect();
+    let last_row = *nonblank.last()?;
+    let bottom = &nonblank[nonblank.len().saturating_sub(4)..];
+
+    if let Some(&last) = bottom.iter().rev().find(|&&i| MENU.is_match(text[i])) {
+        let mut opts = Vec::new();
+        let mut j = last as isize;
+        while j >= 0 {
+            let line = text[j as usize];
+            if !line.is_empty() {
+                match MENU.captures(line) {
+                    Some(m) => opts.push((j as usize, m)),
+                    // A long option wraps onto lines indented past the option
+                    // column; they belong to the option above them.
+                    None if raw[j as usize].starts_with("     ") => {}
+                    None => break,
+                }
+            }
+            j -= 1;
+        }
+        opts.reverse();
+        let nums: Vec<usize> = opts
+            .iter()
+            .filter_map(|(_, m)| m["num"].parse().ok())
+            .collect();
+        if opts.len() >= 2 && nums == (1..=nums.len()).collect::<Vec<_>>() {
+            let first = opts[0].0;
+            let (question, qidx) = question_above(&text, first);
+            let labels: Vec<&str> = opts
+                .iter()
+                .map(|(_, m)| m.name("label").map_or("", |l| l.as_str().trim()))
+                .collect();
+            let selected = opts.iter().position(|(_, m)| m.name("cur").is_some());
+            let yes = labels
+                .iter()
+                .position(|l| ONE_SHOT_YES.is_match(l) && !PERSISTENT.is_match(l));
+            let (keys, why) = match (yes, selected) {
+                (None, _) => (None, "no one-shot Yes option"),
+                (Some(_), None) => (None, "cannot tell which option is highlighted"),
+                (Some(y), Some(s)) if y != s => {
+                    (None, "the highlighted option is not the one-shot Yes")
+                }
+                _ => (Some(vec!["enter"]), ""),
+            };
+            let between: Vec<&str> = if question.is_empty() {
+                vec![]
+            } else {
+                text[qidx + 1..first]
+                    .iter()
+                    .filter(|l| !l.is_empty())
+                    .copied()
+                    .collect()
+            };
+            let mut ctx = context_above(&text, qidx, 15);
+            ctx.extend(between);
+            let p = Prompt {
+                kind: Kind::Menu,
+                question,
+                command: None,
+                fetch_url: None,
+                edit_path: None,
+                keys,
+                why_no_keys: why.into(),
+            };
+            return Some(finish(p, &ctx));
+        }
+    }
+
+    let line = text[last_row];
+    let m = YES_NO.captures(line)?;
+    let (mut q, mut qidx) = (m["q"].trim().to_owned(), last_row);
+    if q.is_empty() {
+        (q, qidx) = question_above(&text, last_row);
+    }
+    let tok = m["tok"].to_ascii_lowercase();
+    let keys = if tok.contains("y/n") && m["tok"].contains('Y') && !m["tok"].contains('N') {
+        vec!["enter"]
+    } else {
+        vec!["y", "enter"]
+    };
+    let p = Prompt {
+        kind: Kind::YesNo,
+        question: format!("{q} {}", &m["tok"]).trim().into(),
+        command: None,
+        fetch_url: None,
+        edit_path: None,
+        keys: Some(keys),
+        why_no_keys: String::new(),
+    };
+    Some(finish(p, &context_above(&text, qidx, 8)))
+}
+
+/// Split a shell command into simple commands, or say why it cannot be judged.
+pub fn split_command(cmd: &str) -> Result<Vec<Vec<String>>, &'static str> {
+    if cmd.contains(['`', '\n'])
+        || cmd.contains("$(")
+        || cmd.contains("<(")
+        || cmd.contains(">(")
+        || cmd.contains("<<")
+    {
+        return Err("command substitution, heredoc or multi-line command");
+    }
+    let (mut pieces, mut cur, mut word, mut quote) = (
+        Vec::new(),
+        Vec::<String>::new(),
+        String::new(),
+        None::<char>,
+    );
+    let mut in_word = false;
+    let chars: Vec<char> = cmd.chars().collect();
+    let mut i = 0;
+    let flush = |cur: &mut Vec<String>, word: &mut String, in_word: &mut bool| {
+        if *in_word {
+            cur.push(std::mem::take(word));
+            *in_word = false;
+        }
+    };
+    while i < chars.len() {
+        let c = chars[i];
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), c) => word.push(c),
+            (None, '\'' | '"') => (quote, in_word) = (Some(c), true),
+            (None, c) if c.is_whitespace() => flush(&mut cur, &mut word, &mut in_word),
+            (None, ';' | '&' | '|' | '<' | '>') => {
+                flush(&mut cur, &mut word, &mut in_word);
+                let mut op = String::from(c);
+                while i + 1 < chars.len() && matches!(chars[i + 1], ';' | '&' | '|' | '<' | '>') {
+                    i += 1;
+                    op.push(chars[i]);
+                }
+                if matches!(op.as_str(), ";" | "&&" | "||" | "|") {
+                    if cur.is_empty() {
+                        return Err("empty command before an operator");
+                    }
+                    pieces.push(std::mem::take(&mut cur));
+                } else {
+                    // Only `>/dev/null`, `2>&1` and `2>/dev/null` are tolerated.
+                    let rest: String = chars[i + 1..].iter().collect();
+                    let rest = rest.trim_start();
+                    if matches!(op.as_str(), ">" | ">>" | "&>") && rest.starts_with("/dev/null") {
+                        i = chars.len() - rest.len() + "/dev/null".len() - 1;
+                        if cur.last().is_some_and(|w| w == "1" || w == "2") {
+                            cur.pop();
+                        }
+                    } else if op == ">&" && rest.starts_with(['1', '2']) {
+                        i = chars.len() - rest.len();
+                        if cur.last().is_some_and(|w| w == "1" || w == "2") {
+                            cur.pop();
+                        }
+                    } else {
+                        return Err("a redirect or background operator");
+                    }
+                }
+            }
+            (None, c) => (word.push(c), in_word = true).1,
+        }
+        i += 1;
+    }
+    if quote.is_some() {
+        return Err("unbalanced quoting");
+    }
+    flush(&mut cur, &mut word, &mut in_word);
+    if cur.is_empty() {
+        return Err("trailing operator");
+    }
+    pieces.push(cur);
+    Ok(pieces)
+}
+
+re!(
+    CREDENTIALS,
+    r"(?i)\.env\b|\bsecrets?\b|\btokens?\b|passw(or)?d|credential|\.ssh/|id_(rsa|ed25519|ecdsa)|\.aws/|\.netrc|keychain|\bgpg\b|api[_-]?key|private[ _-]key|\.pem\b"
+);
+re!(
+    PRIVILEGE,
+    r"^(sudo|doas|su|chmod|chown|chgrp|setcap|visudo|csrutil|systemctl|launchctl)$"
+);
+re!(
+    DESTRUCTIVE_CMD,
+    r"^(rm|rmdir|shred|mkfs|dd|truncate|unlink|kill|killall|pkill)$"
+);
+re!(
+    READ_CMD,
+    r"^(ls|pwd|wc|head|tail|cat|rg|grep|which|file|stat|du|tree|date|echo|true|false|test|basename|dirname|realpath|uname|whoami|id|hostname|ps|df|diff|sort|uniq|cut|jq)$"
+);
+re!(
+    LOCAL_WRITE_CMD,
+    r"^(mkdir|touch|cp|mv|tee|rustfmt|prettier|eslint|shfmt|shellcheck|black|isort|ruff|pytest|mypy|pyright|gofmt)$"
+);
+
+fn flag(words: &[String], pred: impl Fn(&str) -> bool) -> bool {
+    words.iter().any(|w| pred(w))
+}
+
+/// `git`'s subcommand, or the tool's first argument.
+fn sub(w: &[String]) -> &str {
+    w.get(1).map_or("", String::as_str)
+}
+
+fn destructive(w: &[String]) -> bool {
+    let (head, sub) = (w[0].as_str(), sub(w));
+    DESTRUCTIVE_CMD.is_match(head)
+        || flag(w, |a| {
+            a == "--force" || a == "--hard" || (head == "git" && a == "-f")
+        })
+        || (head == "git" && matches!(sub, "reset" | "clean" | "restore" | "rebase" | "stash"))
+        || (head == "git" && matches!(sub, "checkout" | "switch") && flag(w, |a| a == "--"))
+        || (head == "git" && sub == "branch" && flag(w, |a| matches!(a, "-D" | "-d" | "--delete")))
+}
+
+fn remote_write(w: &[String]) -> bool {
+    let (head, sub) = (w[0].as_str(), sub(w));
+    let action = w.get(2).map_or("", String::as_str);
+    let tool = matches!(
+        head,
+        "ssh"
+            | "scp"
+            | "rsync"
+            | "ftp"
+            | "nc"
+            | "ncat"
+            | "helm"
+            | "terraform"
+            | "ansible-playbook"
+            | "twine"
+            | "jira"
+    ) || (head == "docker" && !matches!(sub, "ps" | "images" | "logs" | "inspect"))
+        || (head == "kubectl" && !matches!(sub, "get" | "describe" | "logs"));
+    let gh = head == "gh"
+        && (sub == "api"
+            || matches!(
+                sub,
+                "pr" | "issue" | "release" | "repo" | "workflow" | "run"
+            ) && !matches!(action, "view" | "list" | "status" | "checks" | "diff"));
+    let post = matches!(head, "curl" | "wget")
+        && flag(w, |a| {
+            matches!(
+                a,
+                "-X" | "-d"
+                    | "-F"
+                    | "-T"
+                    | "--json"
+                    | "--upload-file"
+                    | "--post-data"
+                    | "--post-file"
+                    | "--form"
+            ) || a.starts_with("--data")
+                || a.starts_with("-X")
+        });
+    tool || gh
+        || post
+        || (head == "git" && matches!(sub, "push" | "remote"))
+        || (matches!(head, "npm" | "cargo" | "pnpm" | "yarn") && sub == "publish")
+}
+
+fn web_read(w: &[String]) -> bool {
+    let head = w[0].as_str();
+    let saves = flag(w, |a| {
+        matches!(
+            a,
+            "-o" | "-O"
+                | "-P"
+                | "-K"
+                | "--output"
+                | "--remote-name"
+                | "--config"
+                | "--directory-prefix"
+        ) || a.starts_with("--output")
+    });
+    (matches!(head, "curl" | "wget") && !saves)
+        || (head == "gh" && matches!(sub(w), "pr" | "issue" | "run" | "repo"))
+}
+
+fn local_read(w: &[String]) -> bool {
+    let (head, sub) = (w[0].as_str(), sub(w));
+    let writes = |w: &[String]| {
+        flag(w, |a| {
+            a.starts_with("--output")
+                || a == "-o"
+                || a.starts_with("--ext-diff")
+                || a == "--pre"
+                || a.starts_with("--pre=")
+        })
+    };
+    (READ_CMD.is_match(head) && !writes(w))
+        || (head == "git"
+            && matches!(
+                sub,
+                "status" | "diff" | "log" | "show" | "blame" | "rev-parse" | "ls-files"
+            )
+            && !writes(w))
+        || (head == "git" && sub == "branch" && w[2..].iter().all(|a| a.starts_with('-')))
+        || (head == "rg" && !writes(w))
+        || (head == "find"
+            && !flag(w, |a| {
+                matches!(a, "-exec" | "-execdir" | "-delete" | "-ok")
+                    || a.starts_with("-fprint")
+                    || a.starts_with("-fls")
+            }))
+}
+
+fn local_write(w: &[String]) -> bool {
+    let (head, sub) = (w[0].as_str(), sub(w));
+    let script = w.get(2).map_or("", String::as_str);
+    (head == "git" && matches!(sub, "add" | "commit" | "switch" | "checkout" | "merge"))
+        || (head == "cargo"
+            && matches!(
+                sub,
+                "test" | "nextest" | "check" | "clippy" | "fmt" | "build" | "doc"
+            ))
+        || (matches!(head, "just" | "make")
+            && matches!(
+                sub,
+                "check" | "test" | "tests" | "fmt" | "format" | "lint" | "build"
+            ))
+        || (matches!(head, "npm" | "pnpm" | "yarn" | "bun")
+            && (sub == "test"
+                || sub == "run"
+                    && matches!(
+                        script,
+                        "test" | "lint" | "format" | "fmt" | "typecheck" | "check"
+                    )))
+        || (head == "go" && matches!(sub, "test" | "vet" | "fmt" | "build"))
+        || LOCAL_WRITE_CMD.is_match(head)
+}
+
+fn classify_piece(w: &[String]) -> (Class, String) {
+    let joined = w.join(" ");
+    let class = if PRIVILEGE.is_match(&w[0]) {
+        Class::Privilege
+    } else if CREDENTIALS.is_match(&joined) {
+        Class::Credentials
+    } else if destructive(w) {
+        Class::Destructive
+    } else if remote_write(w) {
+        Class::RemoteWrite
+    } else if web_read(w) {
+        Class::WebRead
+    } else if local_read(w) {
+        Class::LocalRead
+    } else if local_write(w) {
+        Class::LocalWrite
+    } else {
+        Class::Unknown
+    };
+    (class, joined)
+}
+
+/// Classify a prompt by the riskiest thing in it. Returns the class and a
+/// short reason naming what decided it.
+pub fn classify(p: &Prompt) -> (Class, String) {
+    if let Some(url) = &p.fetch_url {
+        return if CREDENTIALS.is_match(url) {
+            (Class::Credentials, "fetch URL names a credential".into())
+        } else {
+            (Class::WebRead, "web fetch".into())
+        };
+    }
+    if let Some(path) = &p.edit_path {
+        return if CREDENTIALS.is_match(path) {
+            (Class::Credentials, format!("edit of {path}"))
+        } else {
+            (Class::LocalWrite, "file edit".into())
+        };
+    }
+    let Some(cmd) = &p.command else {
+        return (
+            Class::Unknown,
+            "no command, path or URL could be read from the prompt".into(),
+        );
+    };
+    if CREDENTIALS.is_match(cmd) {
+        return (Class::Credentials, "command touches credentials".into());
+    }
+    let pieces = match split_command(cmd) {
+        Ok(p) => p,
+        Err(why) => return (Class::Unknown, why.into()),
+    };
+    pieces
+        .iter()
+        .filter(|w| w[0] != "cd")
+        .map(|w| classify_piece(w))
+        .max_by_key(|(c, _)| *c)
+        .map_or((Class::LocalRead, "only cd".into()), |(c, piece)| {
+            (c, format!("{}: {piece}", c.name()))
+        })
+}
+
+pub fn decide(grant: &Grant, p: &Prompt) -> Decision {
+    let (class, why) = classify(p);
+    let hold = |reason: String| Decision {
+        approve: false,
+        class,
+        reason,
+    };
+    if p.keys.is_none() {
+        return hold(p.why_no_keys.clone());
+    }
+    if class == Class::Unknown {
+        return hold(format!("not recognised ({why})"));
+    }
+    if class.floor() && !grant.lift_floor {
+        return hold(format!("safety floor: {} ({why})", class.name()));
+    }
+    if !grant.allow.contains(&class) {
+        return hold(format!("{} is not in your grant ({why})", class.name()));
+    }
+    Decision {
+        approve: true,
+        class,
+        reason: why,
+    }
+}
+
+#[cfg(test)]
+#[path = "approve_tests.rs"]
+mod tests;

@@ -37,7 +37,8 @@ fn a_registered_token_is_not_called_unknown() {
 /// (`store.rs:2017`). A difference that outlives the session that made it
 /// is not an alias.
 ///
-/// `/start` is further out still — it skips close-time note extraction
+/// (`/end` and `/start` are retired pointers since #3571; `/start` became
+/// `/new --keep`.) `/start` was further out still — it skips close-time note extraction
 /// entirely, leaves the outgoing conversation OPEN and resumable, and
 /// takes a title.
 ///
@@ -67,9 +68,15 @@ fn the_lifecycle_verbs_that_differ_are_separate_rows() {
 /// advertised — the three things being unregistered let them skip.
 #[test]
 fn the_registered_ghosts_are_typed_mutators_that_owe_a_receipt() {
+    // `/end` and `/start` retired to pointers (#3571) but keep the debt row.
     for token in ["new", "clear", "end", "restart", "start", "cd"] {
         let row = lookup(token).unwrap_or_else(|| panic!("/{token} is registered"));
-        assert_eq!(row.surface, Surface::Slash, "/{token} is typed today");
+        let retired = matches!(token, "end" | "start");
+        assert_eq!(
+            row.surface == Surface::Slash,
+            !retired,
+            "/{token} is typed today unless retired"
+        );
         assert_eq!(
             row.receipt,
             Receipt::Missing,
@@ -146,15 +153,11 @@ fn every_registry_command_is_advertised_or_ratcheted() {
         "callees",
         "callers",
         "cognition",
-        "detail",
-        "edit-mode",
         "hierarchy",
         "implementations",
-        "markdown",
         "rename",
         "tab",
         "tenacity",
-        "undo-lock",
     ];
 
     // **Matched by NAME, not by word count.** This took the first
