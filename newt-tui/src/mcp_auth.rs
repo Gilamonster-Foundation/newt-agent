@@ -103,12 +103,13 @@ fn login<F>(
     surface: &mut dyn InputSurface,
     gate: &mut PromptPermissionGate<'_, F>,
     context: &Context<'_>,
+    kind: ActionKind,
 ) -> anyhow::Result<Option<usize>>
 where
     F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice,
 {
-    let error = match login_once(selected, mcp, surface, gate, context) {
-        Ok(outcome) => return Ok(outcome),
+    let error = match login_once(selected, mcp, surface, gate, context, kind) {
+        Ok(count) => return Ok(count),
         Err(error) => error,
     };
     let Some(resource) = error
@@ -148,7 +149,7 @@ where
         ConfigFailure("Could not save approval for the selected entry. Reopen authentication.")
     })?;
     selected.entry.oauth_resource = Some(resource.to_owned());
-    login_once(selected, mcp, surface, gate, context)
+    login_once(selected, mcp, surface, gate, context, kind)
 }
 
 fn login_once<F>(
@@ -157,6 +158,7 @@ fn login_once<F>(
     surface: &mut dyn InputSurface,
     gate: &mut PromptPermissionGate<'_, F>,
     context: &Context<'_>,
+    kind: ActionKind,
 ) -> anyhow::Result<Option<usize>>
 where
     F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice,
@@ -166,15 +168,9 @@ where
     entry.enabled = true;
     let selected = selected.clone();
     let workspace = context.workspace.to_owned();
-    perform(
-        mcp,
-        surface,
-        gate,
-        context,
-        &entry,
-        ActionKind::Login,
-        move || still_selected(&current_report(&workspace)?, &selected),
-    )?
+    perform(mcp, surface, gate, context, &entry, kind, move || {
+        still_selected(&current_report(&workspace)?, &selected)
+    })?
 }
 
 #[cfg(feature = "rich-tui")]
@@ -416,17 +412,33 @@ where
         context.cancel.store(false, Ordering::Relaxed);
         match pick {
             Pick::Server(i) => {
+                let kind = ActionKind::Login;
+                #[cfg(feature = "rich-tui")]
+                let mut kind = kind;
                 #[cfg(feature = "rich-tui")]
                 if manage {
                     let selected = &report.servers[i];
                     match server_action(
                         &selected.entry.name,
                         rows[i].1.can_login(),
+                        mcp.pending_authorization_link(selected).is_some(),
                         model_access(mcp, &selected.entry),
                         selected.entry.suppress_import,
                         |menu| surface.present_interaction(menu),
                     ) {
                         ServerAction::SignIn => {}
+                        ServerAction::ShowLoginLink
+                            if mcp.has_pending_login(&selected.entry.name) =>
+                        {
+                            still_selected(&current_report(context.workspace)?, selected)?;
+                            if let Some(link) = mcp.pending_authorization_link(selected) {
+                                println!("{link}");
+                            } else {
+                                print("The sign-in link is no longer available.");
+                            }
+                            continue;
+                        }
+                        ServerAction::ShowLoginLink => kind = ActionKind::ShowLoginLink,
                         ServerAction::Back => continue,
                         ServerAction::Exit => {
                             if let Some(exit) = exit {
@@ -476,7 +488,7 @@ where
                     }
                 }
                 let mut server = report.servers[i].clone();
-                let message = match login(&mut server, mcp, surface, gate, &context) {
+                let message = match login(&mut server, mcp, surface, gate, &context, kind) {
                     Ok(None) => {
                         print(&crate::mcp_manager::pending_message(&server.entry.name));
                         return Ok(());
@@ -498,7 +510,7 @@ where
                     .filter(|(_, (_, state, _))| state.needs_login())
                     .map(|(server, _)| server)
                     .collect();
-                if !mcp.queue_auth_batch(targets, true) {
+                if !mcp.queue_auth_batch(targets) {
                     print("An MCP sign-in batch is already running.");
                 }
                 return Ok(());
@@ -526,41 +538,46 @@ pub(crate) fn advance_auth_batch<F>(
 where
     F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice,
 {
-    while let Some((mut server, ask_each)) = mcp.next_auth_target() {
+    while let Some(mut server) = mcp.next_auth_target() {
         let name = &server.entry.name;
-        if ask_each {
-            match batch_answer(name, |menu| surface.present_interaction(menu)) {
-                BatchAnswer::Skip => {
-                    mcp.record_batch_step(&crate::auth_command::BatchOutcome::Skipped);
-                    crate::print_newt(
-                        &format!("{} · skipped", name.escape_debug()),
-                        gate.color,
-                        gate.verbose,
-                    );
-                    continue;
-                }
-                BatchAnswer::Stop => {
-                    mcp.record_batch_step(&crate::auth_command::BatchOutcome::Stopped);
-                    if let Some(summary) = mcp.stop_auth_batch() {
-                        crate::print_newt(&summary, gate.color, gate.verbose);
-                    }
-                    break;
-                }
-                BatchAnswer::Exit => {
-                    mcp.record_batch_step(&crate::auth_command::BatchOutcome::Stopped);
-                    if let Some(summary) = mcp.stop_auth_batch() {
-                        crate::print_newt(&summary, gate.color, gate.verbose);
-                    }
-                    if let Some(exit) = gate.exit {
-                        exit.store(true, Ordering::Relaxed);
-                    }
-                    break;
-                }
-                BatchAnswer::Login => {}
+        if let Some(reason) = mcp.batch_skip_reason(&server).map(str::to_owned) {
+            mcp.record_batch_step(
+                name,
+                &crate::auth_command::BatchOutcome::Skipped(Some(reason)),
+            );
+            continue;
+        }
+        match batch_answer(name, |menu| surface.present_interaction(menu)) {
+            BatchAnswer::Skip => {
+                mcp.record_batch_step(name, &crate::auth_command::BatchOutcome::Skipped(None));
+                crate::print_newt(
+                    &format!("{} · skipped", name.escape_debug()),
+                    gate.color,
+                    gate.verbose,
+                );
+                continue;
             }
+            BatchAnswer::Stop => {
+                mcp.record_batch_step(name, &crate::auth_command::BatchOutcome::Stopped);
+                if let Some(summary) = mcp.stop_auth_batch() {
+                    crate::print_newt(&summary, gate.color, gate.verbose);
+                }
+                break;
+            }
+            BatchAnswer::Exit => {
+                mcp.record_batch_step(name, &crate::auth_command::BatchOutcome::Stopped);
+                if let Some(summary) = mcp.stop_auth_batch() {
+                    crate::print_newt(&summary, gate.color, gate.verbose);
+                }
+                if let Some(exit) = gate.exit {
+                    exit.store(true, Ordering::Relaxed);
+                }
+                break;
+            }
+            BatchAnswer::Login => {}
         }
         context.cancel.store(false, Ordering::Relaxed);
-        let result = login(&mut server, mcp, surface, gate, context);
+        let result = login(&mut server, mcp, surface, gate, context, ActionKind::Login);
         let name = &server.entry.name;
         match result {
             Ok(None) => {
@@ -573,7 +590,7 @@ where
                 break;
             }
             Ok(Some(count)) => {
-                mcp.record_batch_step(&crate::auth_command::BatchOutcome::Attempted(Ok(())));
+                mcp.record_batch_step(name, &crate::auth_command::BatchOutcome::Attempted(Ok(())));
                 crate::print_newt(
                     &format!("{} · {count} tools connected", name.escape_debug()),
                     gate.color,
@@ -582,9 +599,10 @@ where
             }
             Err(error) => {
                 let reason = login_failure(&server.entry, &error);
-                mcp.record_batch_step(&crate::auth_command::BatchOutcome::Attempted(Err(
-                    reason.clone()
-                )));
+                mcp.record_batch_step(
+                    name,
+                    &crate::auth_command::BatchOutcome::Attempted(Err(reason.clone())),
+                );
                 crate::print_newt(
                     &format!("{} · {reason}", name.escape_debug()),
                     gate.color,
@@ -593,7 +611,6 @@ where
                 if context.cancel.load(Ordering::Relaxed)
                     || gate.exit.is_some_and(|exit| exit.load(Ordering::Relaxed))
                 {
-                    mcp.record_batch_step(&crate::auth_command::BatchOutcome::Stopped);
                     if let Some(summary) = mcp.stop_auth_batch() {
                         crate::print_newt(&summary, gate.color, gate.verbose);
                     }

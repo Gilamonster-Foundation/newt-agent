@@ -131,6 +131,18 @@ fn runtime_namespace_dedup_is_mode_aware_and_precedence_ordered() {
     );
 }
 #[test]
+fn provider_safe_aliases_share_the_existing_collision_check() {
+    let sources = vec![
+        stdio("docs/proxy", "first"),
+        stdio("docsx2fxproxy", "second"),
+    ];
+    let safe = dedup_valid_first_wins(sources.clone(), true);
+    assert_eq!(safe.len(), 1);
+    assert_eq!(safe[0].name, "docs/proxy");
+    assert_eq!(dedup_valid_first_wins(sources, false).len(), 2);
+}
+
+#[test]
 fn runtime_namespace_drops_names_that_contain_the_wire_separator() {
     let sources = vec![
         stdio("plain", "plain-server"),
@@ -155,3 +167,5 @@ fn runtime_namespace_drops_names_that_contain_the_wire_separator() {
         ["plain", "sanitized--ambiguous"]
     );
 }
+
+// Model: gpt-6.2-astra | Harness: Codex | Operator: S Hartsock | Time: 01:28 EST | Date: 2026-12-10

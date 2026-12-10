@@ -68,7 +68,7 @@ pub(crate) fn login_all(
 
 pub(crate) enum BatchOutcome {
     Attempted(Result<(), String>),
-    Skipped,
+    Skipped(Option<String>),
     Stopped,
 }
 
@@ -78,6 +78,7 @@ pub(crate) struct BatchReport {
     signed_in: usize,
     failed: usize,
     skipped: usize,
+    rows: Vec<String>,
 }
 
 impl BatchReport {
@@ -88,13 +89,34 @@ impl BatchReport {
         }
     }
 
-    pub(crate) fn record(&mut self, outcome: &BatchOutcome) {
-        match outcome {
-            BatchOutcome::Attempted(Ok(())) => self.signed_in += 1,
-            BatchOutcome::Attempted(Err(_)) => self.failed += 1,
-            BatchOutcome::Skipped => self.skipped += 1,
-            BatchOutcome::Stopped => {}
-        }
+    pub(crate) fn record(&mut self, name: &str, outcome: &BatchOutcome) {
+        let result = match outcome {
+            BatchOutcome::Attempted(Ok(())) => {
+                self.signed_in += 1;
+                "signed in".to_owned()
+            }
+            BatchOutcome::Attempted(Err(reason)) => {
+                self.failed += 1;
+                format!("failed · {reason}")
+            }
+            BatchOutcome::Skipped(reason) => {
+                self.skipped += 1;
+                match reason {
+                    Some(reason) => format!("skipped · {reason}"),
+                    None => "skipped by operator".into(),
+                }
+            }
+            BatchOutcome::Stopped => "not attempted · batch stopped".into(),
+        };
+        self.rows.push(format!("{}  {result}", name.escape_debug()));
+    }
+
+    pub(crate) fn table(&self) -> String {
+        format!(
+            "Server  Result\n{}\n{}",
+            self.rows.join("\n"),
+            self.summary()
+        )
     }
 
     fn remaining(&self) -> usize {
@@ -131,12 +153,14 @@ pub(crate) fn login_batch<T>(
         if stop() {
             break;
         }
-        let name = name(target).escape_debug();
+        let name = name(target);
         let outcome = step(target);
-        report.record(&outcome);
+        report.record(name, &outcome);
+        let name = name.escape_debug();
         match outcome {
             BatchOutcome::Stopped => break,
-            BatchOutcome::Skipped => out(&format!("  –  {name}  skipped")),
+            BatchOutcome::Skipped(Some(reason)) => out(&format!("  –  {name}  skipped · {reason}")),
+            BatchOutcome::Skipped(None) => out(&format!("  –  {name}  skipped")),
             BatchOutcome::Attempted(Ok(())) => out(&format!("  ✓  {name}")),
             BatchOutcome::Attempted(Err(reason)) => out(&format!("  ✗  {name}  {reason}")),
         }
@@ -153,6 +177,7 @@ pub(crate) fn login_batch<T>(
 fn login_one(
     entry: &newt_core::mcp::McpServerEntry,
     oauth_policy: &mcp_token::OAuthHopPolicy,
+    show_url: bool,
 ) -> anyhow::Result<()> {
     let name = entry.name.as_str();
     newt_core::mcp::admit(entry).map_err(|denied| {
@@ -183,6 +208,7 @@ fn login_one(
             &url,
             &configured_oauth,
             oauth_policy,
+            show_url,
         ))
     })
 }
@@ -193,7 +219,7 @@ fn login_one(
 /// `server_name = None` → print a status table and exit.
 /// `server_name = Some(name)` → run the full browser-based flow for `name`.
 /// `all` → run that flow for every server [`login_all_targets`] selects.
-pub fn run_auth(server_name: Option<&str>, all: bool) -> anyhow::Result<()> {
+pub fn run_auth(server_name: Option<&str>, all: bool, show_url: bool) -> anyhow::Result<()> {
     // Discover the HTTP MCP servers from ~/.claude.json and ~/.newt/config.toml.
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
@@ -228,7 +254,7 @@ pub fn run_auth(server_name: Option<&str>, all: bool) -> anyhow::Result<()> {
         // each finished login is already saved.
         return login_all(
             &targets,
-            |entry| login_one(entry, &oauth_policy).map_err(|error| format!("{error:#}")),
+            |entry| login_one(entry, &oauth_policy, false).map_err(|error| format!("{error:#}")),
             &|| false,
             &mut |line| println!("{line}"),
         );
@@ -292,7 +318,7 @@ pub fn run_auth(server_name: Option<&str>, all: bool) -> anyhow::Result<()> {
                          Run `newt auth` (no argument) to list available servers."
                     )
                 })?;
-            login_one(url, &oauth_policy)
+            login_one(url, &oauth_policy, show_url)
         }
     }
 }
@@ -484,7 +510,7 @@ mod tests {
             |name| {
                 visited.push(*name);
                 match *name {
-                    "one" => BatchOutcome::Skipped,
+                    "one" => BatchOutcome::Skipped(None),
                     "two" => BatchOutcome::Attempted(Ok(())),
                     "three" => BatchOutcome::Attempted(Err("HTTP 403".into())),
                     "four" => BatchOutcome::Stopped,
@@ -578,7 +604,7 @@ mod tests {
         entry.oauth_callback_path = Some("/callback".into());
         let policy =
             oauth_policy_from_config(&newt_core::Config::default(), std::path::Path::new("."));
-        let error = login_one(&entry, &policy).unwrap_err().to_string();
+        let error = login_one(&entry, &policy, false).unwrap_err().to_string();
         assert!(
             error.contains("Server `project` is not admitted for authentication"),
             "{error}"

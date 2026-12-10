@@ -190,7 +190,7 @@ impl Mcp {
         server: &DiscoveredMcpServer,
         mut policy: (newt_core::Caveats, Vec<String>),
         mut grant_net: Option<&mut McpNetGrantPrompt<'_>>,
-        cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        (cancel, show_url): (std::sync::Arc<std::sync::atomic::AtomicBool>, bool),
         after_login: impl FnOnce() -> anyhow::Result<()> + Send + 'static,
     ) -> anyhow::Result<()> {
         let entry = &server.entry;
@@ -213,10 +213,9 @@ impl Mcp {
             .as_deref()
             .ok_or_else(|| anyhow::anyhow!("missing server endpoint"))?;
         let mut approved = std::collections::BTreeSet::new();
-        // Where the flow stands, so a failure can say which part failed (#3448).
-        let progress = crate::mcp_token::LoginProgress::default();
         // An OAuth failure is an auth outcome the recorder sees (#3037); a
         // successful login is recorded by the reconnect below.
+        let progress = crate::mcp_token::LoginProgress::with_authorization_link(show_url);
         let job_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flow = async {
             loop {
