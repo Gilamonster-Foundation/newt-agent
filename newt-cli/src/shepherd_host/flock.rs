@@ -25,52 +25,89 @@ const NO_DEADLINE: Duration = Duration::from_secs(365 * 24 * 3600);
 /// How often the member's trace is read for a new answer.
 const ANSWER_POLL: Duration = Duration::from_millis(200);
 
-/// The files one durable member runs on, removed when it ends.
+/// An exclusive directory in operator storage and the original message handle.
 struct Files {
-    message: PathBuf,
-    trace: PathBuf,
+    dir: tempfile::TempDir,
+    message: std::fs::File,
 }
 
 impl Files {
-    fn create(repo: &Path, name: &str) -> std::io::Result<Self> {
-        let dir = newt_core::scratch::ensure_scratch(repo)?.join("flock");
-        std::fs::create_dir_all(&dir)?;
-        let stem = format!("{}-{name}", crate::crew::worktree_id());
-        let files = Self {
-            message: dir.join(format!("{stem}.message.md")),
-            trace: dir.join(format!("{stem}.trace.jsonl")),
-        };
-        // The child reads this file at start; it holds no message yet.
-        std::fs::write(&files.message, "")?;
-        Ok(files)
+    fn create(workspace: &Path) -> anyhow::Result<Self> {
+        let parent = newt_core::Config::user_config_dir()
+            .ok_or_else(|| anyhow::anyhow!("no operator storage for durable members"))?;
+        let writes = crate::headless::flock_storage_writes(workspace);
+        Self::create_in(&parent, &writes)
     }
-}
 
-impl Drop for Files {
-    fn drop(&mut self) {
-        for path in [&self.message, &self.trace] {
-            let _ = std::fs::remove_file(path);
+    fn create_in(parent: &Path, writes: &newt_core::Scope<String>) -> anyhow::Result<Self> {
+        use newt_core::git_staging::{trust_check, TrustContext};
+        anyhow::ensure!(
+            matches!(writes, newt_core::Scope::Only(_)),
+            "no private directory under unrestricted writes"
+        );
+        let trust = TrustContext::bind(writes).map_err(|e| anyhow::anyhow!("{e}"))?;
+        // Check before creating anything. The config directory may be absent
+        // on first use, but its owner directory must already exist.
+        let ancestor = if parent.try_exists()? {
+            parent
+        } else {
+            parent
+                .parent()
+                .ok_or_else(|| anyhow::anyhow!("no parent for operator storage"))?
+        };
+        trust_check(ancestor, &trust).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        match builder.create(parent) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.into()),
         }
+        trust_check(parent, &trust).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut private = tempfile::Builder::new();
+        private.prefix("flock-");
+        #[cfg(unix)]
+        private.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+        let dir = private.tempdir_in(parent)?;
+        trust_check(dir.path(), &trust).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let message = Self::create_file(&dir.path().join("message"))?;
+        Ok(Self { dir, message })
+    }
+
+    fn create_file(path: &Path) -> std::io::Result<std::fs::File> {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
+        options.open(path)
     }
 }
 
 /// The argv of a durable member. `--confined` is not optional.
-fn argv(workspace: &Path, files: &Files) -> Vec<std::ffi::OsString> {
-    [
-        "headless".as_ref(),
-        "--confined".as_ref(),
-        "--member".as_ref(),
-        "--member-durable".as_ref(),
-        "--cwd".as_ref(),
-        workspace.as_os_str(),
-        "--instruction-file".as_ref(),
-        files.message.as_os_str(),
-        "--events".as_ref(),
-        files.trace.as_os_str(),
+fn argv(workspace: &Path, dir: &Path) -> Vec<std::ffi::OsString> {
+    vec![
+        "headless".into(),
+        "--confined".into(),
+        "--member".into(),
+        "--member-durable".into(),
+        "--cwd".into(),
+        workspace.into(),
+        "--instruction-file".into(),
+        dir.join("message").into(),
+        "--events".into(),
+        dir.join("trace").into(),
     ]
-    .into_iter()
-    .map(Into::into)
-    .collect()
+}
+
+fn write_message(file: &mut std::fs::File, text: &str) -> std::io::Result<()> {
+    use std::io::{Seek, Write};
+    file.rewind()?;
+    file.set_len(0)?;
+    file.write_all(text.as_bytes())
 }
 
 /// A durable member's process: a step member's, plus a way to close the
@@ -130,7 +167,7 @@ async fn deliver(
     mut answered: UnboundedReceiver<()>,
     mut stdin: tokio::process::ChildStdin,
     mut close: tokio::sync::watch::Receiver<bool>,
-    message: PathBuf,
+    mut message: std::fs::File,
     log: MemberLog,
 ) {
     loop {
@@ -138,7 +175,7 @@ async fn deliver(
             text = inbox.recv() => match text { Some(text) => text, None => break },
             _ = close.wait_for(|closed| *closed) => break,
         };
-        if std::fs::write(&message, &text).is_err() || stdin.write_all(b"\n").await.is_err() {
+        if write_message(&mut message, &text).is_err() || stdin.write_all(b"\n").await.is_err() {
             break;
         }
         let _ = stdin.flush().await;
@@ -198,11 +235,11 @@ impl FlockHost {
 }
 
 impl FlockLauncher for FlockHost {
-    fn launch(&self, name: &str, mut member: Member) -> Result<UnboundedSender<String>, String> {
-        let files = Files::create(&self.dir, name).map_err(|e| e.to_string())?;
+    fn launch(&self, _name: &str, mut member: Member) -> Result<UnboundedSender<String>, String> {
+        let files = Files::create(&self.dir).map_err(|e| e.to_string())?;
         let mut command = tokio::process::Command::new(&self.newt);
         command
-            .args(argv(&self.dir, &files))
+            .args(argv(&self.dir, files.dir.path()))
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -231,10 +268,14 @@ impl FlockLauncher for FlockHost {
                 answered,
                 stdin,
                 closed,
-                files.message.clone(),
+                files.message,
                 log.clone(),
             ));
-            let answers = tokio::spawn(read_answers(files.trace.clone(), log, answered_tx));
+            let answers = tokio::spawn(read_answers(
+                files.dir.path().join("trace"),
+                log,
+                answered_tx,
+            ));
             let (ended_early, _) = supervise(stderr, &mut process, &mut member, NO_DEADLINE).await;
             delivery.abort();
             answers.abort();
@@ -242,7 +283,7 @@ impl FlockLauncher for FlockHost {
                 Some(_) => member.finish(MemberState::Stopped, "stopped"),
                 None => member.finish(MemberState::Failed, "the process exited"),
             }
-            drop(files);
+            drop(files.dir);
         });
         Ok(inbox_tx)
     }
@@ -305,13 +346,39 @@ mod tests {
         assert_eq!(used, bytes.len());
     }
 
+    /// Grounds the durable argv test's assumption that the message is
+    /// private and delivery always writes the file the host created.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "real filesystem; weekly and release, single-threaded"]
+    fn flock_message_slot_is_outside_the_workspace() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let root = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let repo = root.path().join("workspace");
+        std::fs::create_dir(&repo).unwrap();
+        let writes = newt_core::Scope::only([repo.to_str().unwrap().to_owned()]);
+        assert!(Files::create_in(&repo, &writes).is_err());
+        let mut files = Files::create_in(&root.path().join("operator"), &writes).unwrap();
+        let dir = files.dir.path();
+        assert!(!dir.starts_with(&repo));
+        assert_eq!(dir.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+        let slot = dir.join("message");
+        let original = dir.join("original");
+        std::fs::rename(&slot, &original).unwrap();
+        // A self-link has no target. Reopening the name would fail with ELOOP.
+        symlink("message", &slot).unwrap();
+        write_message(&mut files.message, "first answer").unwrap();
+        write_message(&mut files.message, "next").unwrap();
+        assert_eq!(std::fs::read_to_string(original).unwrap(), "next");
+        assert!(Files::create_file(&slot).is_err());
+    }
+
     #[test]
     fn a_durable_member_is_always_the_confined_lane_and_never_the_unconfined() {
-        let files = Files {
-            message: "m".into(),
-            trace: "t".into(),
-        };
-        let argv = argv(Path::new("/w"), &files);
+        let argv = argv(Path::new("/w"), Path::new("/operator"));
         let argv: Vec<_> = argv
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
@@ -321,7 +388,5 @@ mod tests {
         assert!(!argv
             .iter()
             .any(|a| a.contains("unsafe") || a.contains("yolo")));
-        // A `Files` that was never created must not delete anything on drop.
-        std::mem::forget(files);
     }
 }

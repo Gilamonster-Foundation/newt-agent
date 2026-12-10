@@ -1488,6 +1488,18 @@ fn confined_bench_caveats(workspace: &str, scratch: &[String]) -> Caveats {
     confined_bench_caveats_with_grants(workspace, scratch, &extra)
 }
 
+/// Conservative write roots for choosing host-owned flock storage. Cover
+/// both confined lane variants, including configured scratch and signed grants.
+pub(crate) fn flock_storage_writes(workspace: &std::path::Path) -> Scope<String> {
+    let mut scratch = resolve_fence_scratch(workspace);
+    scratch.push(std::env::temp_dir().to_string_lossy().into_owned());
+    let workspace = workspace.to_string_lossy();
+    let mut ceiling = confined_bench_caveats(&workspace, &scratch);
+    newt_core::git_hardening::apply_cli_fs_grants(&mut ceiling, &workspace);
+    fold_ocap_grants(&mut ceiling, &resolve_ocap_store().0);
+    ceiling.fs_write
+}
+
 /// Smart isolation narrows the startup fence; calibration cannot grant a new
 /// scratch or toolchain path. The ordinary lane keeps its baseline and names
 /// already-covered Build roots explicitly because Build admission uses the
