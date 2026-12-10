@@ -538,6 +538,7 @@ on/off is session-scoped (like /nudge) — use it while testing schema budget.
 enable/disable rewrites ~/.newt/config.toml."
         }
         "devops" => crate::devops::HELP,
+        "approve" => crate::approve::HELP,
         "mode" => {
             "\
 /mode [name] — show or choose the session's operating mode
@@ -879,6 +880,7 @@ pub(crate) fn help_lines() -> &'static [&'static str] {
         "  /dgx route <task>        - recommend a formation for a task",
         "  /dgx doctor              - probe every configured endpoint",
         "  /mode [name]             - show/set operating style: chat, dev, devops, admin, plan, diagnose, auto, full-auto; /mode default returns to chat",
+        "  /approve [grant]         - auto-answer other agents' approval prompts in your Herdr panes within a grant you confirm; /approve off stops it",
         "  /devops [action]         - share a Herdr shell: on for coaching, watch for progress, drive for hands-on help, off to leave",
         "  /posture [name]          - show/set configured posture; permission floor is optional",
         "  /permissions             - prompted decisions + active permission posture",

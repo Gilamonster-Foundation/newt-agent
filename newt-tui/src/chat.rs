@@ -2032,12 +2032,25 @@ fn persist_incomplete_turn(
     }
 }
 
+/// The rows a job asks the surface to draw. Only a name in `{:?}`.
+#[derive(Clone)]
+pub(crate) struct DockSource(
+    std::sync::Arc<dyn Fn() -> Vec<crate::agent_list::ListLine> + Send + Sync>,
+);
+
+impl std::fmt::Debug for DockSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DockSource")
+    }
+}
+
 /// Cloneable liveness state for work owned by the harness but rendered by an
 /// [`InputSurface`]. Workers only flip the state; the active surface remains
 /// the sole terminal writer.
 #[cfg_attr(not(feature = "rich-tui"), allow(dead_code))]
 #[derive(Clone, Debug)]
 pub(crate) struct BackgroundJob {
+    dock: Option<DockSource>,
     last_poll: Option<std::sync::Arc<std::sync::Mutex<std::time::Instant>>>,
     label: std::sync::Arc<str>,
     running: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -2047,10 +2060,28 @@ pub(crate) struct BackgroundJob {
 impl BackgroundJob {
     pub(crate) fn start(label: impl Into<String>) -> Self {
         Self {
+            dock: None,
             last_poll: None,
             label: std::sync::Arc::from(label.into()),
             running: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
         }
+    }
+
+    /// Rows the RichTUI draws under the prompt while the job runs, read fresh
+    /// each frame so a pulse is a fact about now and not about the last event.
+    pub(crate) fn with_dock(
+        mut self,
+        rows: impl Fn() -> Vec<crate::agent_list::ListLine> + Send + Sync + 'static,
+    ) -> Self {
+        self.dock = Some(DockSource(std::sync::Arc::new(rows)));
+        self
+    }
+
+    pub(crate) fn dock_lines(&self) -> Vec<crate::agent_list::ListLine> {
+        self.dock
+            .as_ref()
+            .filter(|_| self.is_running())
+            .map_or_else(Vec::new, |rows| (rows.0)())
     }
 
     pub(crate) fn polling(label: String) -> Self {
@@ -3050,6 +3081,7 @@ fn session_body(
     let mut devops: Option<crate::devops::DevOps> = None;
     // #3570: grants for other Herdr panes. In memory only; shepherding off drops them.
     let mut herdr_panes: Option<crate::herdr_panes::Panes> = None;
+    let mut approve = crate::approve::Approve::default();
     let mut active_operating_mode = OperatingMode::Chat;
     // Model-selected working style while the human leaves `/mode auto`
     // active. Bound to the requesting conversation and never authority.
@@ -4746,6 +4778,7 @@ fn session_body(
                     .map(|warmup| warmup.job.clone())
                     .into_iter()
                     .chain(devops.as_ref().and_then(|panes| panes.watch_job()))
+                    .chain(approve.watch_job())
                     .collect(),
             );
             // #1669 PR-B: project the live tabs for the bar, once per loop head
@@ -5741,6 +5774,37 @@ fn session_body(
                         handle_posture_command(arg, &cfg, color, verbose);
                         surface.save_history();
                         println!();
+                        continue;
+                    }
+                    if slash_command == "approve" || slash_command.starts_with("approve ") {
+                        let arg = slash_command.strip_prefix("approve").unwrap_or("").trim();
+                        let result = (|| -> anyhow::Result<String> {
+                            use crate::approve::{Command, Drafted};
+                            let mut cmd = Command::parse(arg);
+                            if let Command::Words(words) = &cmd {
+                                anyhow::ensure!(
+                                    choice.kind != newt_core::BackendKind::Embedded,
+                                    "Describing a grant in words needs a selected HTTP inference backend. Use the short form, for example /approve reads. /help approve lists it."
+                                );
+                                match crate::approve::draft(words, &choice, &inf_model, &rt)? {
+                                    Drafted::Spec(spec) => cmd = Command::Stage(spec),
+                                    Drafted::Ask(question) => {
+                                        return Ok(format!("{question}\nAnswer with /approve and your clarified request."))
+                                    }
+                                }
+                            }
+                            let operation = cmd.operation();
+                            let said = approve.apply(cmd)?;
+                            if let Some(action) = operation {
+                                crate::event_receipt::approve_control(
+                                    &active_conversation_id,
+                                    action,
+                                );
+                            }
+                            Ok(said)
+                        })();
+                        print_newt(&result.unwrap_or_else(|e| format!("{e:#}")), color, verbose);
+                        surface.save_history();
                         continue;
                     }
                     // Operating modes guide how the harness works; they do not
@@ -6895,6 +6959,9 @@ fn session_body(
                                     );
                                     if let Some(panes) = &devops {
                                         panes.append_drive_guidance(&mut controls, pane_intent);
+                                    }
+                                    if let Some(held) = approve.attention() {
+                                        controls.push_str(&held);
                                     }
                                     let communication_style = tabs
                                         .active()
@@ -10134,6 +10201,9 @@ fn session_body(
                     }
                     if let Some(panes) = &devops {
                         panes.append_drive_guidance(&mut session_controls, pane_intent);
+                    }
+                    if let Some(held) = approve.attention() {
+                        session_controls.push_str(&held);
                     }
                     // Resolve the turn's authority before automatic Git metadata,
                     // not only before tool dispatch. The same value is the gate

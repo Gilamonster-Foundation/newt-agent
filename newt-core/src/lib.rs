@@ -101,6 +101,7 @@ pub mod markup;
 pub use newt_mcp_config::mcp;
 pub use newt_mcp_config::mcp_catalog;
 pub use newt_mcp_config::mcp_probe;
+pub mod approve;
 pub mod memory;
 pub mod meter;
 pub mod metrics;
