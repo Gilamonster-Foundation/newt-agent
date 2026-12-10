@@ -347,6 +347,14 @@ fn confirm_login(
     surface.present_interaction(&SurfaceInteraction::blocking(definition))
 }
 
+/// The servers as configured now. The manager writes `enabled`, so the
+/// configuration the session started with goes stale while the panel is open.
+#[cfg(feature = "rich-tui")]
+fn current(context: &Context<'_>) -> newt_core::mcp::McpDiscoveryReport {
+    crate::mcp_auth::current_report(context.workspace)
+        .unwrap_or_else(|_| discovery(context.cfg, context.workspace))
+}
+
 /// The single exit for an operation outcome (#3013): the panel footer shows it
 /// until the next page change, and `emit` commits it to scrollback so a
 /// finished operation is distinguishable from a hung one once the panel closes.
@@ -389,7 +397,7 @@ where
         let Some(action) = panel.take_action() else {
             return Ok(());
         };
-        let report = discovery(context.cfg, context.workspace);
+        let report = current(&context);
         let Some(server) = report
             .servers
             .iter()
@@ -408,6 +416,7 @@ where
             let enabled = action.kind == ActionKind::Enable;
             match newt_core::Config::set_mcp_server_enabled(&entry.name, enabled) {
                 Ok(_) if !enabled => {
+                    mcp.cancel_login(&entry.name);
                     mcp.drop_server(&entry.name);
                     if let Some((_, status)) = mcp
                         .statuses
@@ -456,14 +465,7 @@ where
                     );
                 }
             }
-            let mut refreshed = discovery(context.cfg, context.workspace);
-            if let Some(server) = refreshed
-                .servers
-                .iter_mut()
-                .find(|server| server.entry.name == entry.name)
-            {
-                server.entry.enabled = enabled;
-            }
+            let refreshed = current(&context);
             panel.refresh(views(mcp, &refreshed));
             panel.notices = refreshed.diagnostics;
             continue;
@@ -521,7 +523,7 @@ where
             Err(error) => failure_message(&error),
         };
         outcome(&mut panel, message, &mut commit);
-        let report = discovery(context.cfg, context.workspace);
+        let report = current(&context);
         panel.refresh(views(mcp, &report));
         panel.notices = report.diagnostics;
         if gate.exit.is_some_and(|exit| exit.load(Ordering::Relaxed)) {

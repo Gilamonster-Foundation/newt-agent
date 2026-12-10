@@ -169,7 +169,16 @@ impl McpPanel {
         true
     }
 
+    /// Rows on a server's page: Tools, then the actions its state allows.
+    fn action_count(&self) -> usize {
+        match self.servers.get(self.server.at()) {
+            Some(server) if server.entry.enabled => 5,
+            _ => 2,
+        }
+    }
+
     pub(crate) fn refresh(&mut self, servers: Vec<ServerView>) {
+        let actions = self.action_count();
         let selected = self
             .servers
             .get(self.server.at())
@@ -201,6 +210,10 @@ impl McpPanel {
                 )
             })
             .collect();
+        // Enable and Disable swap the action list under the cursor.
+        if self.action_count() != actions {
+            self.actions = ListCursor::new(self.action_count(), 16, 0);
+        }
     }
 
     fn request(&mut self, kind: ActionKind) -> Flow {
@@ -424,12 +437,7 @@ impl Screen for McpPanel {
             self.page = match self.page {
                 Page::Servers => {
                     self.message.clear();
-                    let count = if self.servers[self.server.at()].entry.enabled {
-                        5
-                    } else {
-                        2
-                    };
-                    self.actions = ListCursor::new(count, 16, 0);
+                    self.actions = ListCursor::new(self.action_count(), 16, 0);
                     Page::Server
                 }
                 Page::Server => {
@@ -465,15 +473,7 @@ impl Screen for McpPanel {
         };
         match self.page {
             Page::Servers => self.server.step(delta),
-            Page::Server => {
-                let count = if self.servers[self.server.at()].entry.enabled {
-                    5
-                } else {
-                    2
-                };
-                self.actions = ListCursor::new(count, 16, self.actions.at());
-                self.actions.step(delta);
-            }
+            Page::Server => self.actions.step(delta),
             Page::Tools => self.tools[self.server.at()].step(delta),
             Page::Tool => {
                 self.scroll = ListCursor::new(self.tool_lines().len(), 16, self.scroll.at());
@@ -760,6 +760,25 @@ mod tests {
         assert_eq!(disabled.key(Key::Down), Flow::Stay);
         assert_eq!(disabled.key(Key::Enter), Flow::Close(true));
         assert_eq!(disabled.take_action().unwrap().kind, ActionKind::Enable);
+    }
+
+    /// After Disable the cursor stayed on row 4 of a two-row list: nothing
+    /// was highlighted and Enter did nothing (review of #3595).
+    #[test]
+    fn a_toggle_puts_the_cursor_back_on_a_row_that_exists() {
+        let mut panel = McpPanel::new(vec![server("calendar")], true);
+        panel.key(Key::Enter);
+        for _ in 0..4 {
+            panel.key(Key::Down);
+        }
+        assert_eq!(panel.key(Key::Enter), Flow::Close(true));
+        let mut disabled = server("calendar");
+        disabled.entry.enabled = false;
+        panel.refresh(vec![disabled]);
+        assert_eq!(panel.actions.at(), 0);
+        panel.key(Key::Down);
+        assert_eq!(panel.key(Key::Enter), Flow::Close(true));
+        assert_eq!(panel.take_action().unwrap().kind, ActionKind::Enable);
     }
 
     #[test]
