@@ -3,6 +3,7 @@
 //! partition map retains each full RawContentId. No durable identity is minted.
 
 use crate::workspace_key::outside_git;
+#[cfg(any(test, feature = "confine"))]
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
