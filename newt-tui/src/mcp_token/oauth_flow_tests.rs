@@ -1829,7 +1829,11 @@ async fn callback_error_reaches_the_picker_only_after_validation_and_allow_listi
         }
         let [(finished, result)] = mcp.take_finished_logins().try_into().unwrap();
         let error = result.unwrap_err();
-        mcp.record_login(&finished, crate::mcp_manager::failure_message(&error));
+        mcp.record_login(
+            &finished,
+            crate::mcp_manager::failure_message(&error),
+            false,
+        );
         let row = (
             entry.name.clone(),
             crate::mcp_auth_state::classify(&entry, None, None),
@@ -3532,6 +3536,55 @@ fn configured_callback_path_must_be_a_plain_path_and_dynamic_only() {
 /// to try and what that costs; the trigger is no pin and a client that is not a
 /// static one. With one pinned it says so, because the pin turns per-issuer
 /// separation off. A static client gets nothing: a pin does not apply to it.
+#[test]
+fn oauth_link_is_opt_in_and_callback_hint_is_once_per_run() {
+    let issuer = "https://192.0.2.1/issuer";
+    let auth = "https://192.0.2.1/authorize?state=fixture-state&client_id=fixture-client";
+    let default = authorization_link_notice(issuer, auth, false);
+    assert!(default.contains("192.0.2.1"), "{default}");
+    assert!(default.contains("Show sign-in link"), "{default}");
+    assert!(!default.contains(issuer), "{default}");
+    assert!(!default.contains(auth), "{default}");
+    assert!(!default.contains("fixture-state") && !default.contains("fixture-client"));
+    assert!(authorization_link_notice(issuer, auth, true).contains(auth));
+
+    let progress = LoginProgress::default();
+    progress
+        .0
+        .authorization_link
+        .set(newt_core::agent_identity::Secret::new(auth))
+        .unwrap();
+    progress
+        .0
+        .callback_deadline
+        .set(std::time::Instant::now() + CALLBACK_TIMEOUT)
+        .unwrap();
+    assert_eq!(progress.pending_authorization_link(), None);
+    progress.enter(LoginPhase::Callback);
+    assert_eq!(progress.pending_authorization_link(), Some(auth));
+    for view in [
+        format!("{progress:?}"),
+        progress.pending_label(std::time::Instant::now()),
+    ] {
+        assert!(!view.contains("fixture-state") && !view.contains("fixture-client"));
+    }
+    progress.enter(LoginPhase::TokenExchange);
+    assert_eq!(progress.pending_authorization_link(), None);
+
+    let shown = std::sync::atomic::AtomicBool::new(false);
+    let client = ClientFile {
+        client_id: "fixture-client".into(),
+        redirect_uris: registration_redirect_uris(issuer, None),
+        issuer: Some(issuer.into()),
+        extra: BTreeMap::from([("registration_method".into(), serde_json::json!("dcr"))]),
+    };
+    let cfg = ConfiguredOAuth::default();
+    assert!(callback_path_note_once("first", &cfg, &client, &shown)
+        .unwrap()
+        .contains("oauth_callback_path"));
+    assert!(callback_path_note_once("second", &cfg, &client, &shown).is_none());
+}
+
 #[test]
 fn the_callback_path_note_says_what_to_try_or_what_is_pinned() {
     let client = |method: &str| ClientFile {

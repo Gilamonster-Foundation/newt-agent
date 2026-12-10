@@ -233,6 +233,12 @@ pub(crate) struct McpLaunchAuthority<'a> {
     pub(crate) session: Option<&'a str>,
 }
 
+struct LastLogin {
+    server: DiscoveredMcpServer,
+    message: String,
+    skip_in_batch: bool,
+}
+
 pub(crate) struct Mcp {
     /// Startup protection also applies when replacing or reconnecting servers.
     protection: Option<std::sync::Arc<newt_core::workspace_protection::WorkspaceProtection>>,
@@ -252,7 +258,7 @@ pub(crate) struct Mcp {
     /// panel uses. Kept beside the connection status, never in place of it: a
     /// failed login leaves the earlier connection error standing, and without
     /// this the model saw only that error and guessed at the recovery.
-    last_login: std::collections::BTreeMap<String, (DiscoveredMcpServer, String)>,
+    last_login: std::collections::BTreeMap<String, LastLogin>,
     pending_logins: std::collections::BTreeMap<String, login_jobs::PendingLogin>,
     login_wake: crate::flock_intake::Wake,
     login_batch: login_jobs::LoginBatch,
@@ -945,19 +951,37 @@ impl Mcp {
     }
 
     /// Keep the outcome of this registration’s latest login, for [`Self::status_json`].
-    pub(crate) fn record_login(&mut self, server: &DiscoveredMcpServer, outcome: String) {
-        self.last_login
-            .insert(server.entry.name.clone(), (server.clone(), outcome));
+    pub(crate) fn record_login(
+        &mut self,
+        server: &DiscoveredMcpServer,
+        message: String,
+        skip_in_batch: bool,
+    ) {
+        self.last_login.insert(
+            server.entry.name.clone(),
+            LastLogin {
+                server: server.clone(),
+                message,
+                skip_in_batch,
+            },
+        );
+    }
+
+    fn matching_login(&self, server: &DiscoveredMcpServer) -> Option<&LastLogin> {
+        let last = self.last_login.get(&server.entry.name)?;
+        (Self::same_login_registration(&last.server, server)
+            && !self.has_pending_login(&server.entry.name))
+        .then_some(last)
     }
 
     pub(crate) fn picker_outcome(&self, server: &DiscoveredMcpServer) -> Option<String> {
-        let (previous, message) = self.last_login.get(&server.entry.name)?;
-        let mut entry = previous.entry.clone();
-        entry.enabled = server.entry.enabled;
-        (previous.source == server.source
-            && entry == server.entry
-            && !self.has_pending_login(&entry.name))
-        .then(|| message.clone())
+        self.matching_login(server).map(|last| last.message.clone())
+    }
+
+    pub(crate) fn batch_skip_reason(&self, server: &DiscoveredMcpServer) -> Option<&str> {
+        self.matching_login(server)
+            .filter(|last| last.skip_in_batch)
+            .map(|last| last.message.as_str())
     }
 
     /// The same statuses as [`Self::status_lines`], as data for the model's
@@ -984,7 +1008,7 @@ impl Mcp {
                         "state": state,
                         "last_error": last_error,
                         "tool_count": tool_count,
-                        "last_login": self.last_login.get(name).map(|(_, message)| message),
+                        "last_login": self.last_login.get(name).map(|last| &last.message),
                     })
                 })
                 .collect(),
@@ -1533,6 +1557,7 @@ mod tests {
                     source: newt_core::mcp::McpSource::Configuration,
                 },
                 "signed in".into(),
+                false,
             );
             mcp.forget_registration(&entry.name);
             assert!(mcp.is_empty());
@@ -1846,6 +1871,34 @@ mod tests {
         assert!(mcp.is_empty());
         assert!(!mcp.handles("git__status"));
         assert!(mcp.tool_defs().is_empty());
+    }
+
+    #[test]
+    fn mcp_batch_skip_is_scoped_to_the_session_owner_and_registration() {
+        let server = DiscoveredMcpServer {
+            entry: crate::auth_command::test_http_entry("docs"),
+            source: newt_core::mcp::McpSource::UserMcpFile,
+        };
+        let mut mcp = Mcp::empty();
+        let reason = "protected resource mismatch";
+        mcp.record_login(&server, reason.into(), true);
+        assert_eq!(mcp.batch_skip_reason(&server), Some(reason));
+        assert_eq!(mcp.picker_outcome(&server).as_deref(), Some(reason));
+        assert_eq!(Mcp::empty().batch_skip_reason(&server), None);
+
+        let mut replacement = server.clone();
+        replacement.source = newt_core::mcp::McpSource::Configuration;
+        assert_eq!(mcp.batch_skip_reason(&replacement), None);
+        replacement = server.clone();
+        replacement.entry.oauth_callback_path = Some("/callback".into());
+        assert_eq!(mcp.batch_skip_reason(&replacement), None);
+        replacement = server.clone();
+        replacement.entry.url = Some("https://192.0.2.2/mcp".into());
+        assert_eq!(mcp.batch_skip_reason(&replacement), None);
+
+        mcp.record_login(&server, "signed in".into(), false);
+        assert_eq!(mcp.batch_skip_reason(&server), None);
+        assert_eq!(mcp.picker_outcome(&server).as_deref(), Some("signed in"));
     }
 
     #[test]
@@ -2628,10 +2681,12 @@ mod tests {
         mcp.record_login(
             &server("mail"),
             "discovery and client registration: not classified".to_string(),
+            false,
         );
-        mcp.record_login(&server("drive"), "signed in".to_string());
+        let drive = server("drive");
+        mcp.record_login(&drive, "signed in".into(), false);
         // A later attempt replaces the earlier outcome for that server only.
-        mcp.record_login(&server("drive"), "Cancelled".to_string());
+        mcp.record_login(&drive, "Cancelled".into(), false);
 
         let status = mcp.status_json();
         let row = |name: &str| {
