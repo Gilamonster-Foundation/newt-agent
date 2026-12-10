@@ -205,7 +205,7 @@ UPDATE_DOCS=1 cargo test -p newt-tui the_target_set_doc_is_generated_from_this_r
 | `/type` | `/inspect` | retired → `/nav type` | Navigator | keep — it performs | — read-only |
 | `/uses` | `/refs` | retired → `/nav uses` | Navigator | keep — it performs | — read-only |
 | `/allow` | — | retired → `/settings permissions allow` | Session | keep — it performs | — read-only |
-| `/approve` | — | `/` command | Session | keep — it performs | `~/.newt/events.jsonl` (chained) |
+| `/approve` | — | retired → `/herdr approve` | Session | keep — it performs | — read-only |
 | `/cd` | — | `/` command | Session | keep — it performs | **none — #1965** |
 | `/settings compaction` | — | field of `/settings` | Session | absorb → `/settings compaction` | `~/.newt/receipts.jsonl` |
 | `/compress` | `/compact` | `/` command | Session | keep — it performs | `~/.newt/events.jsonl` (chained) |
@@ -217,6 +217,7 @@ UPDATE_DOCS=1 cargo test -p newt-tui the_target_set_doc_is_generated_from_this_r
 | `/dock` | — | `/` command | Session | keep — it performs | `~/.newt/events.jsonl` (chained) |
 | `/end` | — | retired → `/new` | Session | keep — it performs | **none — #1965** |
 | `/flock` | — | `/` command | Session | keep — it performs | `~/.newt/events.jsonl` (chained) |
+| `/herdr` | — | `/` command | Session | keep — it performs | `~/.newt/events.jsonl` (chained) |
 | `/settings index` | — | field of `/settings` | Session | absorb → `/settings index` | `~/.newt/receipts.jsonl` |
 | `/mcp` | `/auth` | `/` command | Session | panel — a chooser, needs a region (#1979) | **none — #1965** |
 | `/new` | `/clear` | `/` command | Session | keep — it performs | **none — #1965** |
@@ -262,7 +263,7 @@ UPDATE_DOCS=1 cargo test -p newt-tui the_target_set_doc_is_generated_from_this_r
 | `/thinking` | — | retired → `/settings thinking` | Tuning | absorb → `/settings thinking` | `~/.newt/receipts.jsonl` |
 | `/settings tools` | — | field of `/settings` | Tuning | absorb → `/settings tools` | `~/.newt/receipts.jsonl` |
 
-**94 registered, 35 of them typed as `/` commands (42 tokens).** Absorb 26 · keep 64 · panel 4. Receipts: settings 27 · events 9 · workspace policies 1 · read-only 38 · **missing 19**.
+**95 registered, 35 of them typed as `/` commands (42 tokens).** Absorb 26 · keep 65 · panel 4. Receipts: settings 27 · events 9 · workspace policies 1 · read-only 39 · **missing 19**.
 
 <!-- END GENERATED -->
 

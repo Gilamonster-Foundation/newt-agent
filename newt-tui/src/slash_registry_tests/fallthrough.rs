@@ -1,5 +1,37 @@
 use super::*;
 
+#[test]
+fn approve_is_a_permanent_pointer_to_herdr_approve() {
+    for line in [
+        "/approve",
+        "/approve confirm",
+        "/approve yes 2",
+        "/approve --help",
+    ] {
+        let (verb, _, _) = crate::slash_parts(line);
+        for in_herdr in [false, true] {
+            assert_eq!(
+                crate::approve::unavailable(verb, in_herdr).as_deref(),
+                Some("/approve is retired — use /herdr approve")
+            );
+        }
+        assert_eq!(receipt_for(verb), Receipt::None_);
+    }
+    for line in [
+        "/herdr",
+        "/herdr approve confirm",
+        "/herdr audit",
+        "/herdr -h",
+    ] {
+        let (verb, _, _) = crate::slash_parts(line);
+        assert_eq!(
+            crate::approve::unavailable(verb, false).as_deref(),
+            Some("/herdr needs a Herdr session.")
+        );
+        assert!(crate::approve::unavailable(verb, true).is_none());
+    }
+}
+
 /// A genuine typo still gets the plain answer and the pointer to `/help`.
 #[test]
 fn an_unregistered_token_is_reported_as_unknown() {
@@ -168,7 +200,7 @@ fn every_registry_command_is_advertised_or_ratcheted() {
     // the check to read the name it is looking for.
     let is_advertised = |name: &str| -> bool {
         let needle = format!("/{name}");
-        crate::help_lines().iter().any(|line| {
+        crate::help::help_lines_for(true).iter().any(|line| {
             line.trim_start().strip_prefix(&needle).is_some_and(|rest| {
                 // A real boundary, so `/model` is not advertised by
                 // `/models` and `/probe` is not advertised by

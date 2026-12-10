@@ -533,7 +533,7 @@ on/off is session-scoped (like /settings nudge) — use it while testing schema 
 enable/disable rewrites ~/.newt/config.toml."
         }
         "devops" => crate::devops::HELP,
-        "approve" => crate::approve::HELP,
+        "herdr" if crate::herdr::in_session() => crate::approve::HELP,
         "mode" => {
             "\
 /mode [name] — show or choose the session's operating mode
@@ -819,7 +819,11 @@ pub fn render_help(topic: Option<&str>, color: bool, verbose: bool) -> String {
 }
 
 pub(crate) fn help_lines() -> &'static [&'static str] {
-    &[
+    help_lines_for(crate::herdr::in_session())
+}
+
+pub(crate) fn help_lines_for(in_herdr: bool) -> &'static [&'static str] {
+    const ALL: &[&str] = &[
         "  /settings [field value]  - main settings index: Session · Permissions · Audit · Backends · Themes; text setters also work",
         "  /status models           - list the models the active backend serves, marking the active one",
         "  /status models capabilities - the same list as a matrix: tool use, thinking, context window, tuning",
@@ -865,7 +869,8 @@ pub(crate) fn help_lines() -> &'static [&'static str] {
         "  /setup [host]            - configure an inference backend (wizard, or probe a host); \
          pasted keys are stored encrypted",
         "  /mode [name]             - show/set operating style: chat, dev, devops, admin, plan, diagnose, auto, full-auto; /mode default returns to chat",
-        "  /approve [grant]         - auto-answer other agents' approval prompts in your Herdr panes within a grant you confirm; /approve off stops it",
+        "  /herdr approve [grant]   - answer other panes' prompts within a grant you confirm",
+        "  /herdr audit [status|held|summary] - show the grant, waiting prompts and recent decisions by pane",
         "  /devops [action]         - share a Herdr shell: on for coaching, watch for progress, drive for hands-on help, off to leave",
         "  /settings posture [name] - show/set configured posture; permission floor is optional",
         "  /permissions             - prompted decisions + active permission posture",
@@ -914,5 +919,16 @@ pub(crate) fn help_lines() -> &'static [&'static str] {
         "  /exit  /quit  exit  quit - leave the session",
         "",
         "  Add --help (or -h) to any command — or /help <command> — for its detail page.",
-    ]
+    ];
+    static OUTSIDE: std::sync::LazyLock<Vec<&str>> = std::sync::LazyLock::new(|| {
+        ALL.iter()
+            .copied()
+            .filter(|line| !line.trim_start().starts_with("/herdr "))
+            .collect()
+    });
+    if in_herdr {
+        ALL
+    } else {
+        &OUTSIDE
+    }
 }

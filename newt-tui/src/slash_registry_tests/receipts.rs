@@ -246,7 +246,7 @@ fn every_event_journalled_mutator_reaches_the_journal() {
         ("remember", "event_receipt::note_appended("),
         ("compress", "event_receipt::compressed("),
         ("devops", "event_receipt::devops_control("),
-        ("approve", "event_receipt::approve_control("),
+        ("herdr", "event_receipt::approve_control("),
         (
             "settings permissions decisions reopen",
             "event_receipt::decision_reopened(",

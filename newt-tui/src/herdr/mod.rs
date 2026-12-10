@@ -156,6 +156,11 @@ impl HerdrEnv {
     }
 }
 
+/// Whether this process has the pane and transport advertised by Herdr.
+pub fn in_session() -> bool {
+    HerdrEnv::from_process_env().is_some()
+}
+
 /// Delivers nothing; used only when no transport exists (unreachable via
 /// `from_parts`, kept so `sink()` is total). Always reports failure.
 struct NullSink;

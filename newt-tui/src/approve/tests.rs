@@ -276,7 +276,7 @@ fn the_summary_counts_by_class() {
     );
     let st = state(&[Class::LocalRead], false);
     run(&t, &st, &mut HashMap::new());
-    let text = lock(&st).summary();
+    let text = lock(&st).summary(false);
     assert!(
         text.contains("local-read")
             && text.contains("remote-write")
@@ -325,8 +325,15 @@ fn anything_else_is_handed_to_the_model_to_draft() {
             "{words}"
         );
     }
-    assert_eq!(Command::parse("yes 3"), Command::Yes(Some(3)));
-    assert_eq!(Command::parse(""), Command::Status);
+    for (arg, cmd) in [
+        ("yes", Command::Yes(None)),
+        ("yes 3", Command::Yes(Some(3))),
+        ("pause", Command::Pause),
+        ("resume", Command::Resume),
+        ("off", Command::Off),
+    ] {
+        assert_eq!(Command::parse(arg), cmd);
+    }
 }
 
 #[test]
@@ -367,18 +374,118 @@ fn a_draft_is_validated_against_a_closed_vocabulary() {
     assert!(lifted("approve reads and lift the safety floor"));
 }
 
+fn local_command(a: &mut Approve, line: &str) -> Result<String> {
+    let ("herdr", action, arg) = crate::slash_parts(line) else {
+        panic!("{line}")
+    };
+    a.command(
+        action,
+        arg,
+        |_| panic!("unexpected model call: {line}"),
+        |_| panic!("unexpected receipt: {line}"),
+    )
+}
+
 #[test]
 fn staging_needs_a_confirm_and_cancel_discards_it() {
     let mut a = Approve::default();
-    let said = a.apply(Command::Stage(spec("reads"))).unwrap();
+    let said = local_command(&mut a, "/herdr approve reads").unwrap();
     assert!(
-        said.contains("/approve confirm") && said.contains("local-read, web-read"),
+        said.contains("/herdr approve confirm") && said.contains("local-read, web-read"),
         "{said}"
     );
-    assert_eq!(a.apply(Command::Cancel).unwrap(), "Cancelled.");
-    assert!(a.apply(Command::Confirm).is_err(), "nothing staged");
-    assert!(a.apply(Command::Status).unwrap().contains("approve is off"));
+    assert_eq!(
+        local_command(&mut a, "/herdr approve cancel").unwrap(),
+        "Cancelled."
+    );
+    assert!(
+        local_command(&mut a, "/herdr approve confirm").is_err(),
+        "nothing staged"
+    );
+    assert!(local_command(&mut a, "/herdr audit status")
+        .unwrap()
+        .contains("approve is off"));
     assert!(a.attention().is_none());
+}
+
+#[test]
+fn herdr_approve_drafts_the_operators_words_before_confirmation() {
+    let mut a = Approve::default();
+    let ("herdr", action, arg) = crate::slash_parts("/herdr approve watch my reads") else {
+        unreachable!()
+    };
+    let answer = a
+        .command(
+            action,
+            arg,
+            |words| {
+                assert_eq!(words, "watch my reads");
+                Ok(Drafted::Spec(spec("reads")))
+            },
+            |_| panic!("a draft cannot start the watcher"),
+        )
+        .unwrap();
+    assert!(answer.contains("/herdr approve confirm"));
+    assert_eq!(a.pending, Some(spec("reads")));
+    assert!(a.run.is_none());
+}
+
+#[test]
+fn herdr_audit_reads_the_ledger_and_leaves_held_prompts_for_the_operator() {
+    let state = Arc::new(state(&[Class::LocalRead], false));
+    let panes = [("w:a", "t1", true), ("w:b", "t1", true)];
+    let t = Fake::new(&panes, &[("w:a", menu("ls")), ("w:b", menu("git push"))]);
+    run(&t, &state, &mut HashMap::new());
+    lock(&state).sink = Some(Box::new(|_| panic!("audit wrote a decision")));
+    let mut a = Approve {
+        pending: Some(spec("web-reads")),
+        run: Some(Running {
+            state: state.clone(),
+            stop: Arc::default(),
+            job: crate::chat::BackgroundJob::polling("approve".into()),
+            thread: None,
+            host: Herdr {
+                socket: "unused".into(),
+                parent: "w:me".into(),
+            },
+        }),
+    };
+    let report = local_command(&mut a, "/herdr audit").unwrap();
+    for (view, fact) in [
+        ("status", "1 approved · 1 waiting"),
+        ("held", "#1 [name-w:b] git push (remote-write)"),
+        ("summary", "[name-w:a] ls"),
+    ] {
+        let section = local_command(&mut a, &format!("/herdr audit {view}")).unwrap();
+        assert!(section.contains(fact) && report.contains(fact), "{section}");
+    }
+    assert!(
+        report.contains("remote-write is not in your grant"),
+        "{report}"
+    );
+    for arg in ["yes 1", "confirm", "off", "cancel", "reads"] {
+        assert!(local_command(&mut a, &format!("/herdr audit {arg}")).is_err());
+    }
+    assert_eq!(a.pending, Some(spec("web-reads")));
+    let s = lock(&state);
+    assert_eq!(s.ledger.len(), 2);
+    assert_eq!(s.held.len(), 1);
+    assert!(!s.held[0].told);
+    drop(s);
+    for action in ["pause", "resume", "off"] {
+        let mut recorded = None;
+        a.command(
+            "approve",
+            action,
+            |_| panic!("unexpected model call"),
+            |op| recorded = Some(op),
+        )
+        .unwrap();
+        assert_eq!(recorded, Some(action));
+        assert_eq!(lock(&state).paused, action != "resume");
+    }
+    assert!(a.run.is_none());
+    assert!(a.pending.is_none());
 }
 
 #[test]
