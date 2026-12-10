@@ -46,60 +46,6 @@ fn triage_config(skills_dir: &std::path::Path) -> newt_core::Config {
 }
 
 #[test]
-fn posture_status_lists_active_and_available_names() {
-    let mut cfg = newt_core::Config::default();
-    cfg.modes.insert(
-        "triage".to_string(),
-        newt_policy::posture::ModeConfig {
-            skill: None,
-            preset: Some("readonly-triage".to_string()),
-            framing: None,
-        },
-    );
-    cfg.modes.insert(
-        "coach".to_string(),
-        newt_policy::posture::ModeConfig {
-            skill: None,
-            preset: None,
-            framing: Some("Ask before acting.".to_string()),
-        },
-    );
-    let active = ActivePosture {
-        name: "triage".to_string(),
-        preset_name: "readonly-triage".to_string(),
-        clamp: newt_core::Caveats::top(),
-        clamp_summary: "read-only".to_string(),
-        skill: None,
-        skill_body: None,
-        framing: None,
-    };
-
-    assert_eq!(
-        posture_status_lines(&cfg, Some(&active), true),
-        vec![
-            "active permission posture: triage — preset 'readonly-triage' floor: read-only",
-            "available permission postures: coach, triage",
-        ]
-    );
-    assert_eq!(
-        posture_status_lines(&cfg, Some(&active), false),
-        vec!["active permission posture: triage — preset 'readonly-triage' floor: read-only"]
-    );
-}
-
-#[test]
-fn posture_status_reports_an_empty_configuration() {
-    let cfg = newt_core::Config::default();
-    assert_eq!(
-            posture_status_lines(&cfg, None, true),
-            vec![
-                "no active permission posture",
-                "available permission postures: (none configured — define [modes.<name>] in your newt config)",
-            ]
-        );
-}
-
-#[test]
 fn posture_without_preset_carries_guidance_without_changing_authority() {
     let mut cfg = newt_core::Config::default();
     cfg.modes.insert(
@@ -290,7 +236,7 @@ fn read_only_tool_policy_is_a_permission_gate_ceiling() {
 }
 
 #[test]
-fn posture_command_and_settings_share_the_enforced_binding() {
+fn the_settings_posture_binding_is_the_enforced_one() {
     let _guard = newt_core::test_guard::GlobalSettingsGuard::acquire();
     let saved = newt_policy::posture::active_posture();
     let mut cfg = newt_core::Config::default();
@@ -310,7 +256,15 @@ fn posture_command_and_settings_share_the_enforced_binding() {
         },
     );
     newt_policy::posture::set_active_posture(None);
-    handle_posture_command("review", &cfg, false, false);
+    // #3571: `/posture` retired; `/settings posture` installs the binding.
+    let posture = newt_policy::posture::build_posture(
+        "review",
+        &cfg.modes,
+        &cfg.permission_presets,
+        |skill| cfg.load_skill_body(skill),
+    )
+    .expect("the posture resolves");
+    newt_policy::posture::set_active_posture(Some(posture));
     let displayed = crate::settings_form::Field::Posture.current();
     let installed = newt_policy::posture::active_posture();
     // Restore before asserting, including on the unfixed baseline whose
@@ -327,7 +281,7 @@ fn posture_command_and_settings_share_the_enforced_binding() {
 }
 
 #[test]
-fn posture_command_off_releases_a_settings_installed_binding() {
+fn settings_posture_off_releases_an_installed_binding() {
     let _guard = newt_core::test_guard::GlobalSettingsGuard::acquire();
     let saved = newt_policy::posture::active_posture();
     newt_policy::posture::set_active_posture(Some(ActivePosture {
@@ -339,7 +293,12 @@ fn posture_command_off_releases_a_settings_installed_binding() {
         skill_body: None,
         framing: None,
     }));
-    handle_posture_command("off", &newt_core::Config::default(), false, false);
+    crate::settings_form::apply_and_record(
+        crate::settings_form::Field::Posture,
+        "off",
+        "/settings posture",
+    )
+    .expect("off is always accepted");
     let installed = newt_policy::posture::active_posture();
     newt_policy::posture::set_active_posture(saved);
     assert!(

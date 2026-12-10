@@ -247,7 +247,10 @@ fn every_event_journalled_mutator_reaches_the_journal() {
         ("compress", "event_receipt::compressed("),
         ("devops", "event_receipt::devops_control("),
         ("approve", "event_receipt::approve_control("),
-        ("undo-lock", "event_receipt::decision_reopened("),
+        (
+            "settings permissions decisions reopen",
+            "event_receipt::decision_reopened(",
+        ),
         ("dock", "event_receipt::dock_switched("),
         ("resume", "event_receipt::conversation_op("),
         ("rename", "event_receipt::conversation_titled("),

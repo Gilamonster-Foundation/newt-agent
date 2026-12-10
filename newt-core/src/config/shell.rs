@@ -137,7 +137,7 @@ pub struct IntakeConfig {
     ///
     /// Unset resolves to [`IntakeConfig::adjudicate_decisions_enabled`]: on for
     /// an interactive terminal, off headless. An auto-authorized assumption is
-    /// only safe because the operator SEES it and can `/undo-lock` it; where
+    /// only safe because the operator SEES it and can reopen it; where
     /// nobody is reading, the harness asks instead of assuming.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adjudicate_decisions: Option<bool>,

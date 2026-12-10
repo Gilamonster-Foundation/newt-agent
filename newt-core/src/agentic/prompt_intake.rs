@@ -1102,7 +1102,7 @@ impl PromptIntake {
     }
 
     /// Absolute indices of model-authorized locks, in order. Position `n` here
-    /// is the ordinal `n + 1` the operator types to `/undo-lock`. It is its own
+    /// is the ordinal `n + 1` the operator types to `/settings permissions decisions reopen`. It is its own
     /// numbering — deliberately NOT shared with the clarification ordinals,
     /// which the resolver reads (#1689 item 4).
     fn assumption_indices(&self) -> Vec<usize> {
@@ -1126,15 +1126,15 @@ impl PromptIntake {
             .filter_map(|(ordinal, index)| {
                 let assumption = self.manifest.decisions[index].assumption.as_deref()?;
                 Some(format!(
-                    "Assuming: {assumption} — `/undo-lock {}` to reopen",
+                    "Assuming: {assumption} — `/settings permissions decisions reopen {}` to reopen",
                     ordinal + 1
                 ))
             })
             .collect()
     }
 
-    /// Reopen a model-authorized assumption by its `/undo-lock` ordinal.
-    /// Operator answers are NOT reversible this way: `/undo-lock` exists to
+    /// Reopen a model-authorized assumption by its reopen ordinal.
+    /// Operator answers are NOT reversible this way: reopening exists to
     /// undo the harness's own inference, not to discard what the operator said.
     pub fn undo_lock(&self, ordinal: usize) -> Option<Self> {
         let index = *self.assumption_indices().get(ordinal.checked_sub(1)?)?;

@@ -9,7 +9,7 @@ use newt_core::role_profile::Cognition;
 pub(super) fn canonical_help_topic(cmd: &str) -> &str {
     match cmd {
         "quit" => "exit",
-        "end" | "restart" | "clear" => "new",
+        "end" | "start" | "restart" | "clear" => "new",
         "allow" => "permissions",
         "auth" => "mcp",
         "plan" => "roadmap",
@@ -62,7 +62,7 @@ static TENACITY_PAGE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| 
   /psyche tenacity list      list every level
 
 Tenacity is how long the agent pursues the task. `relentless` lifts the
-initial tool-round allowance; an explicit `/rounds` overrides that initial value.
+initial tool-round allowance; an explicit `/settings rounds` overrides that initial value.
 Fresh progress can renew either allowance; `workflow_grace_rounds = 0` makes
 it a hard cap. Tenacity is set only explicitly (flag, /psyche, a conversation's pin, obsessive), never by a
 persona or config. How soon the agent acts is initiative: /help initiative.",
@@ -134,11 +134,12 @@ The text form works everywhere; bare /settings uses it outside a rich terminal:
         }
         "models" => {
             "\
-/models · /models capabilities — inspect the active endpoint's models
+/status models · /status models capabilities — inspect the active endpoint's models
+(/models is retired, #3571: it answers with a pointer here.)
 
-  /models                arrow-key model picker on a rich terminal; text list otherwise
-  /models capabilities   the matrix: Tool Use, Think (reasoning), Ctx Win,
-                         Safe Ctx, tuning Conf, and tested date
+  /status models                arrow-key model picker on a rich terminal; text list otherwise
+  /status models capabilities   the matrix: Tool Use, Think (reasoning), Ctx Win,
+                                Safe Ctx, tuning Conf, and tested date
 
 Untested rows show '—'; classify one with /probe <model>. Per-model overrides
 live in [model_tuning] (see /config)."
@@ -150,13 +151,13 @@ live in [model_tuning] (see /config)."
 Changes the model newt talks to. The choice sticks across runs (saved to
 ~/.newt/settings.toml) but does not edit config; switching backends clears it.
 On a rich terminal, /model opens the live model list: arrows move, Enter
-selects, Esc cancels. /models opens the same picker. Resident models show a
+selects, Esc cancels. /status models opens the same picker. Resident models show a
 [loaded] badge after the name; the active model and badge use theme colors.
 On a llama.cpp router: l loads the highlighted model, u unloads it, x unloads
 other resident models then loads the highlighted one. Unloading requires
 confirmation. These controls change memory residency, not files; Enter picks
 the model for chat. r refreshes server state.
-In a lean or piped session, /models prints the list and /model <name> switches.
+In a lean or piped session, /status models prints the list and /model <name> switches.
   /model qwen3:30b"
         }
         "backend" => {
@@ -250,7 +251,7 @@ include the crew this session."
             "\
 /probe [model|all] · /probe window <model> · /probe reset
 
-Classify models empirically; results feed /models capabilities.
+Classify models empirically; results feed /status models capabilities.
   /probe <model>        warm up, then test: tool conformance, context window,
                         thinking quirk, token calibration
   /probe                probe the active model
@@ -278,37 +279,39 @@ toward a topic. Runs automatically when the window fills; this forces it early.
         }
         "summarizer" => {
             "\
-/summarizer [subcommand] — inspect or manage the mid-loop summarizer
+/settings summarizer [subcommand] — inspect or manage the mid-loop summarizer
+(/summarizer is retired, #3571: it answers with a pointer here.)
 
-  /summarizer                  show the effective backend + knobs
-  /summarizer setup [alias]    provision the default/named embedded mini-model
-  /summarizer embedded [alias] pin an explicit embedded summarizer override
-  /summarizer fallback <m>     set fallback_model (use 'none' to clear)
-  /summarizer timeout <secs>   set timeout_secs
-  /summarizer retries <n>      set retries
-  /summarizer keep-alive <v>   set keep_alive (use 'none' to clear)
-  /summarizer clear            remove summarizer.toml, return to built-in default
+  /settings summarizer                  show the effective backend + knobs
+  /settings summarizer setup [alias]    provision the default/named embedded mini-model
+  /settings summarizer embedded [alias] pin an explicit embedded summarizer override
+  /settings summarizer fallback <m>     set fallback_model (use 'none' to clear)
+  /settings summarizer timeout <secs>   set timeout_secs
+  /settings summarizer retries <n>      set retries
+  /settings summarizer keep-alive <v>   set keep_alive (use 'none' to clear)
+  /settings summarizer clear            remove summarizer.toml, return to built-in default
 
 This is the interactive wrapper around `newt summarizer ...`."
         }
         "rounds" => {
             "\
-/rounds [show|<n>|double|reset|config|unlimited] — initial tool-call round allowance
+/settings rounds <n|double|reset|config|unlimited> — initial tool-call round allowance
+(/rounds · /tool-rounds · /max-rounds are retired, #3571: they answer with a pointer here.)
 
 Human-only override for the initial allowance in each turn. Fresh evidence,
 workspace changes, and new verification can renew it automatically without
 operator nudges. Set `workflow_grace_rounds = 0` for a hard round cap.
 Explicit inference budgets, cancellation, and the no-progress brake still apply.
 This command does not edit config and lasts only for this session.
-  /rounds             show the initial allowance
-  /rounds 50          start with 50 tool-call rounds per turn
-  /rounds double      double the current initial allowance
-  /rounds reset       clear the override; derive from tenacity + config/model
+  /settings rounds show        show the initial allowance
+  /settings rounds 50          start with 50 tool-call rounds per turn
+  /settings rounds double      double the current initial allowance
+  /settings rounds reset       clear the override; derive from tenacity + config/model
                       (`default` and `auto` are aliases)
-  /rounds config      use config/model tuning even under relentless tenacity
-  /rounds unlimited   raise to at least 10000 rounds (effectively run-until-finished)
+  /settings rounds config      use config/model tuning even under relentless tenacity
+  /settings rounds unlimited   raise to at least 10000 rounds (effectively run-until-finished)
 
-Aliases: /tool-rounds, /max-rounds."
+A bare `/settings rounds` opens the settings form."
         }
         "remember" => {
             "\
@@ -320,13 +323,14 @@ NOTES). Survives /new. View usage with /memory.
         }
         "new" => {
             "\
-/new · /end · /restart · /start — begin a new conversation
+/new · /restart — begin a new conversation
 
-/new, /end, and /restart FINALIZE the current conversation (its summary is
-extracted to memory) and start a fresh one, staying in the session. /start
+/new and /restart FINALIZE the current conversation (its summary is extracted
+to memory) and start a fresh one, staying in the session. /new --keep [title]
 switches to a fresh one too but leaves the previous conversation OPEN so you can
-/resume it. /start <title> and /rename <title> name a conversation so it is easy
-to find in /resume. Nothing auto-resumes on next launch (#1030) — use /resume to
+/resume it. /new --keep <title> and /rename <title> name a conversation so it is
+easy to find in /resume. /end and /start are retired: use /new and
+/new --keep. Nothing auto-resumes on next launch (#1030) — use /resume to
 reopen a past conversation. /exit · /quit · vi :wq leave the session."
         }
         "conversation" => {
@@ -412,19 +416,8 @@ changes). Define personas in config."
         }
         "dgx" => {
             "\
-/dgx <sub> — NVIDIA DGX endpoint operations
-
-  /dgx status       endpoint health + currently-loaded models
-  /dgx models       models installed on the DGX
-  /dgx ps           models currently loaded in VRAM
-  /dgx warm [model] pre-load a model into VRAM (cuts first-token latency)
-  /dgx pull <model> pull an Ollama or HuggingFace GGUF model onto the node
-  /dgx rm <model>   delete a model from the DGX
-  /dgx route <task> recommend a formation for a task
-  /dgx doctor       probe every configured endpoint
-
-  Note: flags like --dry-run/--force/--name are CLI-only; use
-  `newt dgx pull ...` from a shell for the full pull workflow."
+/dgx — retired (#3571): run `newt dgx <status|models|ps|warm|pull|rm|route|doctor>`
+in a shell. Same eight operations; flags like --dry-run/--force/--name work there."
         }
         "permissions" => {
             "\
@@ -454,12 +447,14 @@ This startup choice does not change a running session's authority.
 Usage:
   /permissions                overview of this session's prompt flow
   /permissions audit [N]      newest N audit rows from the persisted permission log
-  /allow                      alias for /permissions
+  /settings permissions allow   same as /permissions (/allow is retired)
+  /settings permissions decisions reopen <n>
+                              reopen an `Assuming:` decision the harness made (was /undo-lock)
 
 Examples:
   /permissions                # show current session decisions
   /permissions audit 25       # show newest 25 rows from permission-log.jsonl
-  /allow                      # alias for /permissions"
+  /settings permissions allow # same as /permissions"
         }
         "status" => {
             "\
@@ -534,7 +529,7 @@ Up/Down navigates, Esc returns one level. Login reconnects after successful
 authentication; Reconnect refreshes the child/catalog; Test lists tools only.
 Tool effect hints are metadata, never permission grants.
 
-on/off is session-scoped (like /nudge) — use it while testing schema budget.
+on/off is session-scoped (like /settings nudge) — use it while testing schema budget.
 enable/disable rewrites ~/.newt/config.toml."
         }
         "devops" => crate::devops::HELP,
@@ -558,15 +553,12 @@ grants authority or bypasses the active permission posture."
         }
         "posture" => {
             "\
-/posture [name] — show or choose a configured permission posture
+/settings posture [name] — show or choose a configured permission posture
+(/posture is retired, #3571: it answers with a pointer here.)
 
-  /posture              show the active posture and configured names
-  /posture list         same as bare /posture
-  /posture show         show only the active posture
-  /posture status       same as /posture show
-  /posture <name>       preload skill/framing and apply its optional preset floor
-  /posture off          clear the active posture
-  /posture clear
+  /settings posture            choose from the configured postures (and `off`)
+  /settings posture <name>     preload skill/framing and apply its optional preset floor
+  /settings posture off        clear the active posture
 
 Configured postures continue to use [modes.<name>] entries for compatibility.
 A configured preset can only NARROW authority, never widen it; a posture with
@@ -633,11 +625,12 @@ api_key_file/env values are redacted."
         }
         "prompt" => {
             "\
-/prompt · /prompt set \"<tmpl>\" · /prompt reset — customize the input prompt
+/settings prompt \"<template>\" · /settings prompt reset — customize the input prompt
+(/prompt is retired, #3571: it answers with a pointer here.)
 
-  /prompt                  list tokens ($MODEL/$DATE/…, \\m/\\t/\\M/…) + current
-  /prompt set \"<template>\"  set the prompt for this session
-  /prompt reset            revert to [tui] prompt / the built-in default
+  /settings prompt                  show the current template
+  /settings prompt \"<template>\"    set the prompt for this session
+  /settings prompt reset            revert to [tui] prompt / the built-in default
 
 Tokens: \\t time · \\m model · \\M edit mode · \\w workspace · \\u user · \\h host ·
 \\v version. Persist by putting a template in [tui] prompt (prefer the $NAME
@@ -645,11 +638,12 @@ macros there to dodge TOML escaping)."
         }
         "editor" => {
             "\
-/vi · /emacs · /nano — switch line-editor key bindings for this session
+/settings edit-mode <vi|emacs|nano> — switch line-editor key bindings for this session
+(/vi · /emacs · /nano · /edit-mode are retired, #3571: they answer with a pointer here.)
 
-  /vi      modal vi keys (Esc=NORMAL; i/a/o insert; :w send, :wq send+end+quit)
-  /emacs   emacs/readline keys (Enter sends; Ctrl-O newline; C-x C-c exit)
-  /nano    nano-style (Enter sends; ^X exit; ^G help)
+  vi      modal vi keys (Esc=NORMAL; i/a/o insert; :w send, :wq send+end+quit)
+  emacs   emacs/readline keys (Enter sends; Ctrl-O newline; C-x C-c exit)
+  nano    nano-style (Enter sends; ^X exit; ^G help)
 
 Persist with [tui] edit_mode. Press Ctrl-h/^G/:help in-editor for the cheatsheet."
         }
@@ -827,8 +821,8 @@ pub fn render_help(topic: Option<&str>, color: bool, verbose: bool) -> String {
 pub(crate) fn help_lines() -> &'static [&'static str] {
     &[
         "  /settings [field value]  - main settings index: Session · Permissions · Audit · Backends · Themes; text setters also work",
-        "  /models                  - list the models the active backend serves, marking the active one",
-        "  /models capabilities     - the same list as a matrix: tool use, thinking, context window, tuning",
+        "  /status models           - list the models the active backend serves, marking the active one",
+        "  /status models capabilities - the same list as a matrix: tool use, thinking, context window, tuning",
         "  /model [name]            - pick a model, or switch by name (sticks across runs)",
         "  /backends [name]         - backend panel on a rich TTY (choose · edit · add · remove); text: list, or switch by name",
         "  /backend                 - alias of /backends",
@@ -836,8 +830,8 @@ pub(crate) fn help_lines() -> &'static [&'static str] {
         "  /probe window [model]    - empirical input-boundary search (records max input at High confidence)",
         "  /probe reset             - wipe all learned probe values (conformance, windows, calibration)",
         "  /compress [focus]        - compress context now, optionally focused on a topic (alias: /compact)",
-        "  /summarizer              - show or change the summarizer backend and knobs",
-        "  /rounds [n|double|reset|config|unlimited] - set this session's initial tool-call round allowance",
+        "  /settings summarizer     - show or change the summarizer backend and knobs",
+        "  /settings rounds <n|double|reset|config|unlimited> - set this session's initial tool-call round allowance",
         "  /context                 - show the active context manager + features",
         "  /context manager [preset] - show or set the strategy preset (standard; progressive/distributed pending #546)",
         "  /context feature <name> [on|off] - toggle a composable context feature (all pending #582-#586)",
@@ -849,9 +843,8 @@ pub(crate) fn help_lines() -> &'static [&'static str] {
         "  /discuss [text]          - leave a pending decision open and talk it through in chat instead (alias: /chat); \
          says so if nothing is pending",
         "  /new                     - finalize this conversation and start a fresh one (stays in the session; alias: /clear)",
-        "  /end                     - the same, recorded as ended by /end rather than /new (it no longer exits — use /exit)",
         "  /restart                 - the same, recorded as a restart",
-        "  /start [title]           - begin a new conversation, leaving the current one open to /resume",
+        "  /new --keep [title]      - begin a new conversation, leaving the current one open to /resume",
         "  /resume [name|search|n|id] - find & reopen a past conversation: bare lists recent, then match by name/title, id, or full-text search",
         "  /resume find [query]     - search conversations WITHOUT reopening one (bare: browse)",
         "  /resume list             - list saved conversations",
@@ -871,18 +864,10 @@ pub(crate) fn help_lines() -> &'static [&'static str] {
         "  /crew edit [name]        - edit a crew's settings (roles, control loop, test, budgets)",
         "  /setup [host]            - configure an inference backend (wizard, or probe a host); \
          pasted keys are stored encrypted",
-        "  /dgx status              - DGX endpoint health + running models",
-        "  /dgx models              - list models installed on the DGX",
-        "  /dgx ps                  - models currently loaded in VRAM",
-        "  /dgx warm [model]        - pre-load a model into VRAM",
-        "  /dgx pull <model>        - pull an Ollama/HuggingFace GGUF model onto the node",
-        "  /dgx rm <model>          - delete a model from the DGX",
-        "  /dgx route <task>        - recommend a formation for a task",
-        "  /dgx doctor              - probe every configured endpoint",
         "  /mode [name]             - show/set operating style: chat, dev, devops, admin, plan, diagnose, auto, full-auto; /mode default returns to chat",
         "  /approve [grant]         - auto-answer other agents' approval prompts in your Herdr panes within a grant you confirm; /approve off stops it",
         "  /devops [action]         - share a Herdr shell: on for coaching, watch for progress, drive for hands-on help, off to leave",
-        "  /posture [name]          - show/set configured posture; permission floor is optional",
+        "  /settings posture [name] - show/set configured posture; permission floor is optional",
         "  /permissions             - prompted decisions + active permission posture",
         "  /ocap propose            - show this session's grant candidates from its flight-recorder capture",
         "  /ocap propose save       - also write them, unsigned, to approve.toml (existing entries kept)",
@@ -893,16 +878,16 @@ pub(crate) fn help_lines() -> &'static [&'static str] {
         "  /status                  - session and environment summary (the default view)",
         "  /status <topic>          - config · version · workspace · loadout · byline · memory · models · info",
         "  /dock [status|disable|enable] - remote-HTMX docking kill-switch (req 7): disable forcibly undocks THIS box from every hub; status lists approved peers",
-        "  /allow                   - alias for /permissions",
-        "  /nudge <on|off|status>   - action-pressure nudges (narration rescue etc.); off = answer-in-peace mode",
+        "  /settings permissions allow - same as /permissions (/allow is retired)",
+        "  /settings permissions decisions reopen <n> - reopen a decision the harness made on its own (was /undo-lock)",
+        "  /settings nudge <on|off> - action-pressure nudges (narration rescue etc.); off = answer-in-peace mode",
         "  /psyche                  - effort dial panel: cognition, tenacity, initiative, persona (Esc exits; /psyche obsessive = max)",
         "  /shepherding [on|off]    - a flock of sub-agents carries out an approved plan of several steps (default off)",
         "  /mcp [on|off|enable|disable|auth|login-all] [name] - MCP manager; session mute (on/off), durable config (enable/disable), or choose servers to sign in (auth)",
         "  /auth                     - choose MCP servers to sign in",
         "  /spill [status|N|reset|summary|excerpt|last|open [ID]] - tool output",
-        "  /prompt                  - list prompt tokens ($MODEL, $DATE, …) + current prompt",
-        "  /prompt set \"<template>\"  - set the prompt for this session; /prompt reset to revert",
-        "  /vi  /emacs  /nano       - switch line-editor key bindings for this session",
+        "  /settings prompt \"<template>\" - set the prompt for this session; reset to revert",
+        "  /settings edit-mode <vi|emacs|nano> - switch line-editor key bindings for this session",
         "  ! <command>              - run a host command interactively (e.g. ! pa login) — you, not the agent",
         "  /cd [dir]                - change the session working dir (shown in prompt), confined below the start dir; bare /cd returns to the root — use ! for pwd/ls/rm/…",
         "  Esc                      - while the agent is working: interrupt the turn, back to your prompt",

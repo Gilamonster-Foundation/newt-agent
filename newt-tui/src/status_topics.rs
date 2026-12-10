@@ -135,6 +135,88 @@ pub(crate) fn route(input: &str) -> Route {
     }
 }
 
+/// The pointer a TYPED `/models` gets (#3571), or `None` for any other line.
+///
+/// `/models` is retired to `/status models`, but `/status models` is this
+/// module's rewrite onto the existing `/models` arm, so by the time the arm
+/// runs the two lines are identical. The typed spelling is therefore caught
+/// BEFORE the rewrite, the way `/workspace` is caught by
+/// `workspace_settings::requested`: the retired verb answers with its new
+/// home, and the topic runs the one implementation.
+pub(crate) fn retired_typed_read(input: &str) -> Option<String> {
+    let verb = input.trim().strip_prefix('/')?.split_whitespace().next()?;
+    // `/allow` and `/undo-lock` (#3571) work the same way: their arms stay
+    // (reached through `settings_door`'s rewrite) and the typed word points.
+    matches!(
+        verb,
+        "models" | "allow" | "undo-lock" | "rounds" | "tool-rounds" | "max-rounds" | "summarizer"
+    )
+    .then(|| crate::slash_registry::fallthrough_message(verb))
+}
+
+/// The `/settings permissions` doors (#3571), rewritten onto the arms that
+/// run them. `Some(line)` is the equivalent of what the retired verb was:
+///
+/// - `/settings permissions allow [tail]` → `/allow [tail]` (an alias of
+///   `/permissions [tail]`, which never had a behaviour of its own);
+/// - `/settings permissions decisions reopen [n]` → `/undo-lock [n]`.
+///
+/// It stays a LINE rewrite rather than a `settings_form` field because the
+/// reopen needs the session loop's `last_adjudicated`, and a line the loop
+/// catches works mid-flow where a modal form cannot.
+pub(crate) fn settings_door(input: &str) -> Option<String> {
+    let rest = input
+        .trim()
+        .strip_prefix('/')?
+        .strip_prefix("settings")?
+        .strip_prefix(char::is_whitespace)?
+        .trim_start();
+    // `/settings rounds <value>` and `/settings summarizer [args]` (#3571)
+    // rewrite onto the `/rounds` and `/summarizer` arms, so the configured
+    // baseline and the summarizer config still come from where they do today.
+    // A bare `/settings rounds` is left to the settings form.
+    for (word, verb, needs_tail) in [
+        ("rounds", "rounds", true),
+        ("summarizer", "summarizer", false),
+    ] {
+        if let Some(tail) = whole_word(rest, word) {
+            if needs_tail && tail.is_empty() {
+                return None;
+            }
+            return Some(door_line(verb, tail));
+        }
+    }
+    let rest = whole_word_rest(rest, "permissions")?;
+    let (verb, tail) = if let Some(tail) = whole_word(rest, "allow") {
+        ("allow", tail)
+    } else {
+        let after = whole_word(rest, "decisions")?.trim_start();
+        ("undo-lock", whole_word(after, "reopen")?)
+    };
+    Some(door_line(verb, tail))
+}
+
+fn door_line(verb: &str, tail: &str) -> String {
+    if tail.is_empty() {
+        format!("/{verb}")
+    } else {
+        format!("/{verb} {tail}")
+    }
+}
+
+/// `word` as a whole word at the start of `s`; the remainder, left-trimmed.
+/// Unlike `whole_word` it requires something to follow.
+fn whole_word_rest<'a>(s: &'a str, word: &str) -> Option<&'a str> {
+    let rest = s.strip_prefix(word)?;
+    rest.strip_prefix(char::is_whitespace).map(str::trim_start)
+}
+
+/// `word` at the start of `s`, as a whole word; the trimmed remainder.
+fn whole_word<'a>(s: &'a str, word: &str) -> Option<&'a str> {
+    let rest = s.strip_prefix(word)?;
+    (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
+}
+
 /// The refusal for an unrecognized topic, naming every topic that exists.
 ///
 /// Built from `TOPICS` so it cannot list a topic the router does not accept —
@@ -205,6 +287,94 @@ mod tests {
         assert!(msg.contains("frobnicate"), "{msg}");
         for topic in TOPICS {
             assert!(msg.contains(topic.name), "{msg} omits {}", topic.name);
+        }
+    }
+
+    /// #3571: typed `/models` (bare or `capabilities`) answers with its new
+    /// home, while `/status models` still routes to the one implementation.
+    #[test]
+    fn typed_models_is_a_pointer_and_the_topic_still_routes() {
+        for line in ["/models", "/models capabilities", "  /models  "] {
+            let msg = retired_typed_read(line).expect(line);
+            assert!(msg.contains("/status models"), "{msg}");
+            assert!(!msg.contains("unknown command"), "{msg}");
+        }
+        for line in ["/status models", "/model", "/modelsx", "models", "/status"] {
+            assert_eq!(retired_typed_read(line), None, "{line}");
+        }
+        assert_eq!(
+            route("/status models capabilities"),
+            Route::Topic("/models capabilities".to_string())
+        );
+    }
+
+    /// #3571: `/allow` and `/undo-lock` answer with their new home when typed,
+    /// and the `/settings permissions` doors reach the same arms.
+    #[test]
+    fn allow_and_undo_lock_point_and_their_settings_doors_rewrite() {
+        for (line, home) in [
+            ("/allow", "/settings permissions allow"),
+            ("/allow audit 5", "/settings permissions allow"),
+            ("/undo-lock 2", "/settings permissions decisions reopen"),
+        ] {
+            let msg = retired_typed_read(line).expect(line);
+            assert!(msg.contains(home), "{msg}");
+        }
+        for (line, want) in [
+            ("/settings permissions allow", Some("/allow")),
+            (
+                "/settings permissions allow audit 5",
+                Some("/allow audit 5"),
+            ),
+            (
+                "/settings permissions decisions reopen 2",
+                Some("/undo-lock 2"),
+            ),
+            (
+                "/settings  permissions  decisions  reopen",
+                Some("/undo-lock"),
+            ),
+            ("/settings permissions", None),
+            ("/settings permissions allowed", None),
+            ("/settings permissions decisions", None),
+            ("/settings permissions decisions reopened 2", None),
+            ("/settings posture strict", None),
+            ("/permissions allow", None),
+        ] {
+            assert_eq!(settings_door(line).as_deref(), want, "{line}");
+        }
+    }
+
+    /// #3571: `/rounds` (and its aliases) and `/summarizer` point when typed;
+    /// their `/settings` doors rewrite onto the arms that do the work.
+    #[test]
+    fn rounds_and_summarizer_point_and_their_settings_doors_rewrite() {
+        for (line, home) in [
+            ("/rounds", "/settings rounds"),
+            ("/rounds 50", "/settings rounds"),
+            ("/tool-rounds double", "/settings rounds"),
+            ("/max-rounds unlimited", "/settings rounds"),
+            ("/summarizer", "/settings summarizer"),
+            ("/summarizer timeout 30", "/settings summarizer"),
+        ] {
+            let msg = retired_typed_read(line).expect(line);
+            assert!(msg.contains(home), "{line}: {msg}");
+        }
+        for (line, want) in [
+            ("/settings rounds 50", Some("/rounds 50")),
+            ("/settings rounds double", Some("/rounds double")),
+            ("/settings rounds unlimited", Some("/rounds unlimited")),
+            ("/settings rounds config", Some("/rounds config")),
+            ("/settings rounds", None),
+            ("/settings roundsx 5", None),
+            ("/settings summarizer", Some("/summarizer")),
+            (
+                "/settings summarizer timeout 30",
+                Some("/summarizer timeout 30"),
+            ),
+            ("/settings summarizerx", None),
+        ] {
+            assert_eq!(settings_door(line).as_deref(), want, "{line}");
         }
     }
 

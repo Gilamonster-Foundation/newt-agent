@@ -56,11 +56,14 @@ fn help_documents_compress_command() {
 
 /// #1736: `/name <title>` is the ergonomic alias for `/rename <title>` — same
 /// path, same semantics. Both verbs must be discoverable in /help, alongside
-/// the basic conversation grammar (`/start`, `/resume`).
+/// the basic conversation grammar (`/new --keep`, `/resume`).
 #[test]
 fn help_lists_name_alias_and_resume_grammar() {
     let lines = help_lines();
-    assert!(lines.iter().any(|l| l.contains("/start")), "missing /start");
+    assert!(
+        lines.iter().any(|l| l.contains("/new --keep")),
+        "missing /new --keep"
+    );
     assert!(
         lines.iter().any(|l| l.contains("/resume")),
         "missing /resume"

@@ -170,17 +170,65 @@ use super::*;
 /// the model, while `/approve` answers prompts that OTHER agents raise in
 /// panes the model never reads from. Different subject, different grant, and
 /// a grant the operator must be able to type while a DevOps session is off.
+///
+/// # 49/61 → 48/60: `/dgx` retires to the `newt dgx` shell command (#3571)
+///
+/// The shell command already offers the same eight operations, so nothing was
+/// built under `/backends`. The row stays as a permanent pointer.
+///
+/// # 48/60 → 46/58: `/end` and `/start` fold into `/new` (#3571)
+///
+/// `/end` differed from `/new` only in the `end_reason` it recorded, so it is
+/// a pointer to `/new`. `/start` switched without finalizing, so it became the
+/// argument `/new --keep [title]`. Both rows stay as pointers and keep their
+/// `Receipt::Missing` debt, so the receipt-debt count does not move.
+///
+/// # 46/58 → 45/57: `/models` retires to `/status models` (#3571)
+///
+/// #2009 PR3 tried this and the pointer looped, because `/status models`
+/// rewrites onto the `/models` arm. The typed spelling is now caught before
+/// that rewrite (`status_topics::retired_typed_read`), so `/models` and
+/// `/models capabilities` answer with their new home while the topic runs the
+/// one implementation. A read owes no receipt, so the debt count is unchanged.
+///
+/// # 45/57 → 43/55: `/allow` and `/undo-lock` become `/settings permissions` doors (#3571)
+///
+/// `/allow` was only ever an alias of `/permissions`, and `/undo-lock` reopens
+/// a decision the harness made. Both are now retired pointers; their doors are
+/// `SectionAction` rows, which the ratchet does not count. **The receipts moved
+/// with the mutations**: the reopen door carries `Receipt::Event` and is wired
+/// to `event_receipt::decision_reopened`, and the allow door carries the
+/// `Receipt::Missing` `/allow` carried, so the debt count does not move.
+///
+/// # 43/55 → 37/46: six value-setting shims retire to `/settings` fields (#3571)
+///
+/// `/edit-mode` (with `/vi` `/emacs` `/nano`), `/detail`, `/markdown`, `/nudge`,
+/// `/posture` and `/prompt` become pointers; the field of each already existed
+/// and already records through `settings_form::apply_and_record`, so each row
+/// keeps `Receipt::Journal` and the receipt-debt count does not move. Two of
+/// the eight the issue names stay: `/rounds` (its `double`, `unlimited` and
+/// `config` derivations are not yet values of the field) and `/summarizer`
+/// (no `/settings` field exists for it).
+///
+/// # 37/46 → 35/42: `/rounds` and `/summarizer` become `/settings` line doors (#3571)
+///
+/// `/rounds` (with `/tool-rounds`, `/max-rounds`) and `/summarizer` become
+/// pointers. `/settings rounds <value>` and `/settings summarizer [args]`
+/// rewrite onto the arms that already did the work (`status_topics::settings_door`),
+/// so `double`, `unlimited`, `config` and the configured baseline come from
+/// where they always did. Each row keeps its receipt column, so the debt
+/// count does not move.
 #[test]
 fn the_registered_surface_only_shrinks() {
     assert!(
-        slash_commands().count() <= 49,
+        slash_commands().count() <= 35,
         "the slash surface GREW to {} commands. #1981 is a reduction: a \
          new command needs an argument for why it is not a field of \
          /settings or a subcommand of an existing verb",
         slash_commands().count()
     );
     assert!(
-        slash_tokens().len() <= 61, // /auth took the surface to 60; /approve is the 61st.
+        slash_tokens().len() <= 42, // /auth took the surface to 60, /approve to 61; this cut takes it to 42.
         "the slash surface GREW to {} tokens",
         slash_tokens().len()
     );
@@ -259,7 +307,7 @@ fn the_number_of_slash_interception_sites_is_pinned() {
 #[test]
 fn every_typeable_command_is_listed_in_the_help_corpus() {
     /// Typeable today, absent from the corpus. This list may only SHRINK.
-    const KNOWN_UNDOCUMENTED: &[&str] = &["detail", "edit-mode", "markdown", "tab", "undo-lock"];
+    const KNOWN_UNDOCUMENTED: &[&str] = &["tab"];
 
     let corpus = crate::help::help_lines().join("\n");
     let mut undocumented: Vec<&str> = slash_commands()
@@ -313,7 +361,7 @@ fn the_help_corpus_guard_can_tell_listed_from_unlisted() {
         "the detector must report an absent command as absent"
     );
     assert!(
-        corpus.contains("/models"),
+        corpus.contains("/status models"),
         "the detector must report a listed command as listed — and /models \
          is the row whose loss this guard was written for"
     );

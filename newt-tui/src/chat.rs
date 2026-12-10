@@ -282,7 +282,7 @@ fn failed_turn_footer(
 }
 
 fn round_cap_pause_footer() -> &'static str {
-    "⏸ If work remains, reply `continue` to resume this objective, or use `/rounds <n>` first to change the per-turn limit."
+    "⏸ If work remains, reply `continue` to resume this objective, or use `/settings rounds <n>` first to change the per-turn limit."
 }
 
 /// Whether a turn paused its objective at the round cap: a `RoundCap` exit, or
@@ -3808,7 +3808,7 @@ fn session_body(
     let mut interrupted_objective: Option<newt_core::TurnPromptContext> = None;
     let mut pending_clarification: Option<PendingClarification> = None;
     // The last turn whose decisions were settled by model adjudication, kept
-    // so `/undo-lock` can reopen one. An auto-authorized assumption is only
+    // so `/settings permissions decisions reopen` can reopen one. An auto-authorized assumption is only
     // legitimate because it is cheaply reversible (#1749).
     let mut last_adjudicated: Option<PendingClarification> = None;
 
@@ -4995,7 +4995,18 @@ fn session_body(
                     // they ARE the same line by the time anything matches on
                     // it. A second renderer per topic is the sprawl this cut
                     // exists to remove.
-                    let task = match crate::status_topics::route(&task) {
+                    if let Some(pointer) = crate::status_topics::retired_typed_read(&task) {
+                        print_newt(&pointer, color, verbose);
+                        println!();
+                        continue;
+                    }
+                    // #3571: `/settings permissions allow` and `… decisions
+                    // reopen` are line doors onto the `/allow` and `/undo-lock`
+                    // arms below, rewritten here for the same reason.
+                    let routed = crate::status_topics::settings_door(&task)
+                        .map(crate::status_topics::Route::Topic)
+                        .unwrap_or_else(|| crate::status_topics::route(&task));
+                    let task = match routed {
                         crate::status_topics::Route::Topic(rewritten) => {
                             std::borrow::Cow::Owned(rewritten)
                         }
@@ -5708,9 +5719,6 @@ fn session_body(
                         println!();
                         continue;
                     }
-                    // #307: `/posture <name>` — atomically preload a skill body,
-                    // apply a named permission preset (an authority floor), and
-                    // carry its guidance into each live turn. All three or none.
                     let slash_command = task.trim_start_matches('/');
                     // #1749: reopen a decision the harness authorized on its
                     // own. This reverses ONLY model adjudication — an operator
@@ -5756,7 +5764,7 @@ fn session_body(
                             (None, previous) => {
                                 last_adjudicated = previous;
                                 print_newt(
-                                    "usage: /undo-lock <n>, where <n> is the ordinal from an `Assuming:` line",
+                                    "usage: /settings permissions decisions reopen <n>, where <n> is the ordinal from an `Assuming:` line",
                                     color,
                                     verbose,
                                 );
@@ -5765,13 +5773,6 @@ fn session_body(
                                 print_newt("no assumption is open to reopen", color, verbose);
                             }
                         }
-                        surface.save_history();
-                        println!();
-                        continue;
-                    }
-                    if slash_command == "posture" || slash_command.starts_with("posture ") {
-                        let arg = slash_command.strip_prefix("posture").unwrap_or("").trim();
-                        handle_posture_command(arg, &cfg, color, verbose);
                         surface.save_history();
                         println!();
                         continue;
@@ -6187,92 +6188,8 @@ fn session_body(
                         println!();
                         continue;
                     }
-                    // Step 25.4 (#568): `/markdown [on|off|auto]` — session override
-                    // of `[tui].markdown`. No arg reports the effective state.
+                    // `/markdown` and `/detail` retired to `/settings` fields (#3571).
                     let slash_md = task.trim_start_matches('/');
-                    if slash_md == "markdown" || slash_md.starts_with("markdown ") {
-                        let arg = slash_md.strip_prefix("markdown").unwrap_or("").trim();
-                        if arg.is_empty() {
-                            let on = markdown_enabled(&cfg, color);
-                            let src = if newt_core::config::markdown_is_session_pinned() {
-                                "session"
-                            } else {
-                                "config"
-                            };
-                            print_newt(
-                                &format!(
-                                    "markdown is {} ({src}) — use /markdown on|off|auto",
-                                    if on { "on" } else { "off" }
-                                ),
-                                color,
-                                verbose,
-                            );
-                        } else if let Some(mode) = newt_core::MarkdownMode::from_keyword(arg) {
-                            // Through the SAME writer `/settings markdown`
-                            // uses, so the verb and the field cannot set
-                            // different things.
-                            newt_core::process_env::set_var("NEWT_MARKDOWN", mode.keyword());
-                            let on = markdown_enabled(&cfg, color);
-                            print_newt(
-                                &format!(
-                                    "markdown → {} (now {})",
-                                    mode.keyword(),
-                                    if on { "on" } else { "off" }
-                                ),
-                                color,
-                                verbose,
-                            );
-                        } else {
-                            print_newt(
-                                &format!("unknown /markdown arg '{arg}' — use on|off|auto"),
-                                color,
-                                verbose,
-                            );
-                        }
-                        surface.save_history();
-                        println!();
-                        continue;
-                    }
-                    // #1434: `/detail` flips the session detail level between the
-                    // configured height and unbounded. It shares
-                    // the session spill override with `/spill`, so the two controls
-                    // cannot disagree — there is no second detail state.
-                    //
-                    // A slash command, not only a chord, because the chord path
-                    // is terminal-dependent: on macOS Option is a compose key by
-                    // default, so `Alt+t` needs a per-terminal setting. This
-                    // always works. (The chord itself waits on #294's action
-                    // table — binding it inline here is exactly the sprawl that
-                    // issue exists to prevent.)
-                    if slash_md == "detail" {
-                        let configured = spill_lines(&cfg);
-                        // Still ONE pure transition; the caller reads and
-                        // writes the shared value instead of owning it.
-                        newt_core::config::set_session_spill_lines(crate::toggle_spill_detail(
-                            newt_core::config::session_spill_lines(),
-                            configured,
-                        ));
-                        print_newt(
-                            &spill_status(
-                                configured,
-                                newt_core::config::session_spill_lines(),
-                                crate::effective_spill_summary(
-                                    crate::summary_recovery_available(
-                                        surface_is_rich,
-                                        terminal_owns_turn,
-                                    ),
-                                    spill_summary_override,
-                                ),
-                                surface_is_rich,
-                                live_spill_eligibility(terminal_owns_turn),
-                            ),
-                            color,
-                            verbose,
-                        );
-                        surface.save_history();
-                        println!();
-                        continue;
-                    }
                     if slash_md == "spill" || slash_md.starts_with("spill ") {
                         let configured = spill_lines(&cfg);
                         match parse_spill_command(task) {
@@ -7182,26 +7099,22 @@ fn session_body(
                         println!();
                         continue;
                     }
-                    // `/new` · `/end` · `/restart` finalize the current
-                    // conversation and drop into a fresh one; `/start [title]`
-                    // SWITCHES to a fresh one but leaves the outgoing OPEN and
-                    // resumable (#1030). All stay in the session — `/exit` ·
-                    // `/quit` · vi `:wq` leave. The `end_reason`, the message,
-                    // and (for /start) an optional pre-title are what differ.
+                    // `/new` · `/restart` finalize the current conversation and
+                    // drop into a fresh one; `/new --keep [title]` SWITCHES to a
+                    // fresh one but leaves the outgoing OPEN and resumable
+                    // (#1030, #3571; it was `/start`). All stay in the session —
+                    // `/exit` · `/quit` · vi `:wq` leave. `/end` is a retired
+                    // pointer. The `end_reason`, the message, and (for --keep)
+                    // an optional pre-title are what differ.
                     let slash_verb = task.trim_start_matches('/');
                     let (verb, verb_arg) = slash_verb
                         .split_once(char::is_whitespace)
                         .map_or((slash_verb, ""), |(v, a)| (v, a.trim()));
-                    let close_word = match verb {
-                        // `/clear` is the Claude-Code-parity alias for `/new`.
-                        "new" | "clear" => Some("new"),
-                        "end" => Some("end"),
-                        "restart" => Some("restart"),
-                        "start" => Some("start"),
-                        _ => None,
-                    };
-                    if let Some(reason) = close_word {
-                        // #1030: /start SWITCHES (leaves the outgoing conversation
+                    let rotation = crate::rotation(verb, verb_arg);
+                    if let Some(rotation) = rotation {
+                        let reason = rotation.reason;
+                        let verb_arg = rotation.title;
+                        // #1030: `/new --keep` SWITCHES (leaves the outgoing conversation
                         // OPEN), so it does NOT finalize — skip close-time note
                         // extraction, which is a finalization action (running it on
                         // a still-open conversation also double-extracts when it is
@@ -7209,7 +7122,7 @@ fn session_body(
                         // /restart) extract as before; 19.4: extraction runs BEFORE
                         // the reset below wipes the history it reads, and failure
                         // never blocks the reset.
-                        if reason != "start" && smart_config.is_none() {
+                        if rotation.finalizes() && smart_config.is_none() {
                             let close_complete = build_session_summarizer(
                                 &sum_cfg,
                                 &cfg,
@@ -7250,7 +7163,7 @@ fn session_body(
                             // when durable content exists — a truly untouched
                             // conversation has no row to resolve, while a
                             // prompt-only conversation does.
-                            if reason != "start" && outgoing_durable {
+                            if rotation.finalizes() && outgoing_durable {
                                 if let Err(e) = store.end_conversation(&outgoing_id, reason) {
                                     print_newt(
                                         &format!("warning: could not mark conversation ended: {e}"),
@@ -7316,7 +7229,7 @@ fn session_body(
                         // new conversation for THIS process (a brand-new id — the
                         // claim is always granted).
                         if let Some(store) = conversation_store.as_ref() {
-                            if reason == "start" && !verb_arg.is_empty() {
+                            if reason == "keep" && !verb_arg.is_empty() {
                                 let _ = store.create_with_id(
                                     &active_conversation_id,
                                     verb_arg,

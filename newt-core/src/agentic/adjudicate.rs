@@ -289,7 +289,8 @@ mod tests {
             .expect("batch is within bounds");
         assert_eq!(resolved.manifest().pending_decision_count(), 0);
         assert_eq!(resolved.authorized_assumption_count(), 1);
-        assert!(resolved.authorized_assumption_notices()[0].contains("/undo-lock 1"));
+        assert!(resolved.authorized_assumption_notices()[0]
+            .contains("/settings permissions decisions reopen 1"));
         assert!(resolved
             .decision_notes()
             .contains("assumed, and shown to the operator: The operator chose Postgres."));
@@ -451,7 +452,7 @@ mod tests {
         .await;
         assert_eq!(
             resolved.authorized_assumption_notices(),
-            vec!["Assuming: Use the smallest coherent fix. — `/undo-lock 1` to reopen".to_string()]
+            vec!["Assuming: Use the smallest coherent fix. — `/settings permissions decisions reopen 1` to reopen".to_string()]
         );
         let metadata = resolved.artifact_metadata();
         assert_eq!(
@@ -471,7 +472,7 @@ mod tests {
         );
     }
 
-    /// `/undo-lock` reverses the harness's own inference and returns the
+    /// reopening reverses the harness's own inference and returns the
     /// decision to the operator.
     #[tokio::test]
     async fn undo_lock_reopens_an_authorized_assumption() {
@@ -533,8 +534,14 @@ mod tests {
 
         // The two assumption ordinals are their own numbering, 1 and 2.
         let notices = resolved.authorized_assumption_notices();
-        assert!(notices[0].contains("/undo-lock 1"), "{notices:?}");
-        assert!(notices[1].contains("/undo-lock 2"), "{notices:?}");
+        assert!(
+            notices[0].contains("/settings permissions decisions reopen 1"),
+            "{notices:?}"
+        );
+        assert!(
+            notices[1].contains("/settings permissions decisions reopen 2"),
+            "{notices:?}"
+        );
 
         // The still-pending operator decision answers on ordinal 1.
         let answered = resolved.resolve_with_operator_answer("1: use Postgres");

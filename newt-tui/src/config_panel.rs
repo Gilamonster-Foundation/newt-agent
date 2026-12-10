@@ -586,7 +586,7 @@ impl PanelState {
 
     fn model_label(&self) -> String {
         let Some(opts) = &self.model_opts else {
-            return "(backend unreachable — /models when it's back)".to_string();
+            return "(backend unreachable — /status models when it's back)".to_string();
         };
         let m = &opts[self.model.value()];
         let tag = if m.tag.is_empty() {

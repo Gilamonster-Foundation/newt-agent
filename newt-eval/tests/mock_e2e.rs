@@ -675,8 +675,8 @@ mod golden {
     // see `golden_help_surface_boundary` below.
 
     /// Boundary 3 — the plain help surface via startup-free `newt help` /
-    /// `newt help dgx` (#1318): the exact bytes the interactive `/help` and
-    /// `/dgx help` print (both route through `newt_tui::render_help`; piped
+    /// `newt help exit` (#1318): the exact bytes the interactive `/help` and
+    /// `/exit help` print (both route through `newt_tui::render_help`; piped
     /// stdout ⇒ `color_supported()` is false ⇒ plain bytes). HOME- and
     /// cwd-isolated so no operator config/skills or `.newt` walk-up can leak
     /// into the master.
@@ -688,7 +688,7 @@ mod golden {
         let workdir = tempfile::tempdir().expect("workdir");
 
         let mut out = String::new();
-        for topic in [None, Some("dgx")] {
+        for topic in [None, Some("exit")] {
             let mut cmd = Command::new(worker);
             cmd.arg("help");
             if let Some(t) = topic {

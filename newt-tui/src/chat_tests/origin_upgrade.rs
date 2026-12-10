@@ -168,7 +168,7 @@ fn round_cap_footer_is_deterministic_and_only_decorates_capped_replies() {
     assert!(capped.starts_with(reply), "{capped}");
     assert!(capped.contains("If work remains"), "{capped}");
     assert!(capped.contains("`continue`"), "{capped}");
-    assert!(capped.contains("`/rounds <n>`"), "{capped}");
+    assert!(capped.contains("`/settings rounds <n>`"), "{capped}");
     assert_eq!(
         decorate_round_cap_reply(reply, None, false),
         reply,
