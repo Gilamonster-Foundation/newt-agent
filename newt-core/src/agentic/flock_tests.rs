@@ -157,3 +157,15 @@ fn none_survive_the_session_dropping_the_flock_asks_every_member_to_stop() {
     let members = fake.inboxes.lock().unwrap();
     assert!(members.iter().all(|(_, _, m)| m.stop_requested()));
 }
+
+#[test]
+fn a_shepherd_run_cancel_leaves_durable_members_running() {
+    let (flock, fake, roster) = flock(Fake::default());
+    flock.start(Some("scout"), &authority()).unwrap();
+    let step = roster.start("coder", None, "step");
+    roster.stop_run();
+    assert!(step.stop_requested());
+    assert!(!fake.inboxes.lock().unwrap()[0].2.stop_requested());
+    assert!(roster.halted());
+    assert_eq!(flock.list()[0].0, "scout");
+}

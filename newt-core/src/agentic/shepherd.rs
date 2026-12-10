@@ -2842,8 +2842,9 @@ pub const HELD_FOR_PLANNER: &str =
 
 /// Drive `plan` through `runner` to its end, writing one line per member
 /// start and end, and one per step outcome, through `say`. The operator's
-/// interrupt becomes a stop of every member, so the run ends through its own
-/// path and each stopped step keeps its worktree; the future is never dropped
+/// interrupt becomes a stop of every step member; durable `/flock` members
+/// are the operator's and keep running. The run ends through its own path
+/// and each stopped step keeps its worktree; the future is never dropped
 /// mid-member.
 ///
 /// The planner takes no turn while members run, so a question typed at the
@@ -2890,7 +2891,7 @@ pub async fn run_members(
             () = tokio::time::sleep(TICK) => {
                 if !relayed && cancel.load(std::sync::atomic::Ordering::SeqCst) {
                     relayed = true;
-                    roster.stop_all();
+                    roster.stop_run();
                 }
                 report(say);
             }
