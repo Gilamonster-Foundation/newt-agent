@@ -14,6 +14,7 @@ use std::time::Duration;
 use newt_core::agentic::flock::{FlockLauncher, MemberAuthority};
 use newt_core::agentic::roster::{Member, MemberLog, MemberState};
 use newt_core::agentic::shepherd::{MemberEnd, MEMBER_END_KIND};
+use newt_core::git_staging::{Refusal, TrustHint};
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
@@ -59,7 +60,7 @@ impl Files {
                 .parent()
                 .ok_or_else(|| anyhow::anyhow!("no parent for operator storage"))?
         };
-        trust_check(ancestor, &trust).map_err(|e| anyhow::anyhow!("{e}"))?;
+        trust_check(ancestor, &trust).map_err(storage_trust_error)?;
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
@@ -68,13 +69,13 @@ impl Files {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e.into()),
         }
-        trust_check(parent, &trust).map_err(|e| anyhow::anyhow!("{e}"))?;
+        trust_check(parent, &trust).map_err(storage_trust_error)?;
         let mut private = tempfile::Builder::new();
         private.prefix("flock-");
         #[cfg(unix)]
         private.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
         let dir = private.tempdir_in(parent)?;
-        trust_check(dir.path(), &trust).map_err(|e| anyhow::anyhow!("{e}"))?;
+        trust_check(dir.path(), &trust).map_err(storage_trust_error)?;
         let message = Self::create_file(&dir.path().join("message"))?;
         let policy = Self::create_file(&dir.path().join("caveats.json"))?;
         serde_json::to_writer(policy, handed)?;
@@ -91,6 +92,25 @@ impl Files {
         }
         options.open(path)
     }
+}
+
+fn storage_trust_error(refusal: Refusal) -> anyhow::Error {
+    if refusal.hints().is_empty() {
+        return anyhow::anyhow!("{refusal}");
+    }
+    anyhow::Error::msg(storage_trust_message(refusal.hints()))
+}
+
+fn storage_trust_message(hints: &[TrustHint]) -> String {
+    let paths = hints
+        .iter()
+        .map(|hint| newt_core::mcp::shell_quote_arg(&hint.path.to_string_lossy()))
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!(
+        "a durable sub-agent needs private storage. Remove group and other write permissions \
+         with `chmod go-w {paths}`, then try `/flock new` again."
+    )
 }
 
 /// The argv of a durable member. `--confined` is not optional.
@@ -309,6 +329,22 @@ impl FlockLauncher for FlockHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn writable_storage_names_each_directory_in_the_flock_repair() {
+        let hints = ["/config", "/config/operator files"].map(|path| TrustHint {
+            path: path.into(),
+            chmod_arg: "g-w",
+            mode: 0o775,
+        });
+        let message = storage_trust_message(&hints);
+        assert!(
+            message.contains("chmod go-w /config '/config/operator files'"),
+            "{message}"
+        );
+        assert!(message.contains("durable sub-agent") && message.contains("/flock new"));
+        assert!(!message.contains("governed push") && !message.contains("newt doctor"));
+    }
 
     #[test]
     fn flock_failed_turn_shows_the_partial_reply_and_error() {
