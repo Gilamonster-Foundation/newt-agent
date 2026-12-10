@@ -29,6 +29,8 @@ fn entry_from_env() -> Option<McpServerEntry> {
     Some(McpServerEntry {
         name,
         enabled: true,
+        model_access: false,
+        suppress_import: false,
         transport: TransportKind::Stdio,
         command: Some(command),
         args,

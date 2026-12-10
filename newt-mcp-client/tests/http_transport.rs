@@ -16,6 +16,8 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 fn http_entry(url: String, headers: BTreeMap<String, SecretValue>) -> McpServerEntry {
     McpServerEntry {
         enabled: true,
+        model_access: false,
+        suppress_import: false,
         name: "test-http".to_string(),
         transport: TransportKind::Http,
         command: None,

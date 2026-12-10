@@ -8,6 +8,8 @@ use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 fn http_test_entry(url: String) -> McpServerEntry {
     McpServerEntry {
         enabled: true,
+        model_access: false,
+        suppress_import: false,
         name: "headless-http".into(),
         transport: TransportKind::Http,
         command: None,

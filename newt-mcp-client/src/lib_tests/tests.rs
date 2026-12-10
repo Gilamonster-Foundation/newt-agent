@@ -349,6 +349,8 @@ fn exact_private_grant_is_canonical_but_never_url_shaped() {
 fn private_http_entry(url: String) -> McpServerEntry {
     McpServerEntry {
         enabled: true,
+        model_access: false,
+        suppress_import: false,
         name: "private-review".to_string(),
         transport: TransportKind::Http,
         command: None,

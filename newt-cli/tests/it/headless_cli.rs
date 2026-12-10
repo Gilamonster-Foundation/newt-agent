@@ -153,6 +153,60 @@ impl Respond for CaptureThenFinish {
     }
 }
 
+/// Grounds headless upgrade behavior against an actual model request and an MCP fixture.
+#[tokio::test(flavor = "multi_thread")]
+async fn headless_tools_ignore_the_tui_model_access_grant() {
+    let peer = MockServer::start().await;
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(CaptureThenFinish {
+            requests: requests.clone(),
+        })
+        .mount(&peer)
+        .await;
+    Mock::given(path("/mcp"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&peer)
+        .await;
+    let mut catalogs = Vec::new();
+    for grant in ["", "model_access = true"] {
+        let mut cmd = common::newt();
+        let config = cmd.config_dir().join("config.toml");
+        let instruction = cmd.home().join("task.md");
+        std::fs::write(&instruction, "Finish without calling a tool.").unwrap();
+        std::fs::write(&config, format!(
+            "default_backend = 'fixture'\n[[backends]]\nname='fixture'\nendpoint='{}'\nmodel='fixture'\nkind='openai'\napi='chat_completions'\n[[mcp_servers]]\nname='fixture'\ntype='http'\nurl='{}/mcp'\n{grant}\n",
+            peer.uri(), peer.uri()
+        )).unwrap();
+        cmd.arg("--config")
+            .arg(config)
+            .arg("headless")
+            .arg("--instruction-file")
+            .arg(instruction)
+            .args(["--max-rounds", "1"])
+            .assert()
+            .success();
+        let body = requests
+            .lock()
+            .unwrap()
+            .first()
+            .cloned()
+            .expect("headless model turn");
+        let names: std::collections::BTreeSet<_> = body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["function"]["name"].as_str().unwrap().to_owned())
+            .collect();
+        assert!(!names.is_empty());
+        catalogs.push(names);
+        requests.lock().unwrap().clear();
+    }
+    assert_eq!(catalogs[0], catalogs[1]);
+}
+
 fn contract_from(path: &std::path::Path) -> serde_json::Value {
     let records: Vec<serde_json::Value> = std::fs::read_to_string(path)
         .expect("read headless events")

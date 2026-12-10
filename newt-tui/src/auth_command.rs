@@ -302,6 +302,8 @@ pub fn run_auth(server_name: Option<&str>, all: bool) -> anyhow::Result<()> {
 pub(crate) fn test_http_entry(name: &str) -> newt_core::mcp::McpServerEntry {
     newt_core::mcp::McpServerEntry {
         enabled: true,
+        model_access: false,
+        suppress_import: false,
         name: name.into(),
         transport: newt_core::mcp::TransportKind::Http,
         command: None,
