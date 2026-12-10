@@ -390,6 +390,72 @@ impl newt_policy::permissions::PermissionGate for RecordingGate {
 }
 
 #[tokio::test]
+async fn devops_runbook_storage_uses_the_operator_policy() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    let workspace = root.join("workspace");
+    std::fs::create_dir_all(workspace.join(".git")).unwrap();
+    let external = root.join("external");
+    let mode = crate::operating_mode::OperatingMode::DevOps;
+    let wire = Wire::ChatCompletions;
+    let allowed = Caveats {
+        fs_write: crate::Scope::only([root.to_str().unwrap().to_owned()]),
+        ..Caveats::top()
+    };
+    let outside = toml::Value::String(external.to_str().unwrap().into());
+    for (name, config, destination) in [
+        ("refused", "dir = 'shared'".into(), None),
+        (
+            "default",
+            String::new(),
+            Some(workspace.join(".newt/runbooks")),
+        ),
+        (
+            "allowed",
+            "dir = 'shared'\nallow_git_worktree = true".into(),
+            Some(workspace.join("shared")),
+        ),
+        ("external", format!("dir = {outside}"), Some(external)),
+    ] {
+        let config: crate::config::RunbookConfig = toml::from_str(&config).unwrap();
+        let (server, requests) = scripted(
+            wire,
+            vec![(
+                "runbook",
+                serde_json::json!({"action": "write", "name": name, "content": "# Steps"}),
+            )],
+        )
+        .await;
+        let messages = msgs();
+        let uri = server.uri();
+        let mut context = ctx(&uri, &messages, &allowed);
+        context.workspace = workspace.to_str().unwrap();
+        let pane = |_: &serde_json::Value| Ok("screen".to_owned());
+        context.devops_pane = Some(&pane);
+        context.exposure = context
+            .exposure
+            .for_operating_mode(mode)
+            .with_runbook(mode, &config);
+        wire.run(context, &mut Three).await;
+
+        let requests = requests.lock().unwrap();
+        let output = wire.last_tool_result(&requests[1]);
+        assert!(!workspace.join("runbooks").exists(), "{name}: {output}");
+        if let Some(destination) = destination {
+            assert_eq!(
+                std::fs::read_to_string(destination.join(format!("{name}.md")))
+                    .unwrap_or_else(|error| panic!("{name}: {error}: {output}")),
+                "# Steps"
+            );
+        } else {
+            assert!(output.contains("inside a Git worktree"), "{output}");
+            assert!(output.contains("allow_git_worktree"), "{output}");
+            assert!(!workspace.join("shared").exists());
+        }
+    }
+}
+
+#[tokio::test]
 async fn devops_runbook_tools_obey_the_operators_levels() {
     let wire = Wire::ChatCompletions;
     let (server, requests) = scripted(

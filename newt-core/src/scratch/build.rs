@@ -2,6 +2,7 @@
 //! Random names and compact partition ordinals are ephemeral locators; the
 //! partition map retains each full RawContentId. No durable identity is minted.
 
+use crate::workspace_key::outside_git;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -11,12 +12,6 @@ use std::sync::{Arc, Condvar, Mutex, Weak};
 #[cfg(any(test, feature = "confine"))]
 fn refused(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, message)
-}
-
-fn outside_git(path: &Path) -> bool {
-    path.ancestors().all(|ancestor| {
-        matches!(std::fs::symlink_metadata(ancestor.join(".git")), Err(error) if error.kind() == io::ErrorKind::NotFound)
-    })
 }
 
 /// A stable proposed path, not an allocated directory. Permission denial has

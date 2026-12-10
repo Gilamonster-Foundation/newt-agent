@@ -4272,10 +4272,19 @@ async fn execute_authorized_tool(
         (None, "runbook") if devops_pane.is_none() => {
             return host_return("error: no operator-shared DevOps pane on this turn".into())
         }
-        (None, "runbook") => match super::runbook::route(args) {
-            Ok(route) => Some(route),
-            Err(error) => return host_return(error),
-        },
+        (None, "runbook") => {
+            let (directory, allow_git_worktree) =
+                hidden_tools.map_or_else(Default::default, HiddenTools::runbook_storage);
+            match super::runbook::route(
+                args,
+                std::path::Path::new(workspace),
+                directory.as_deref(),
+                allow_git_worktree,
+            ) {
+                Ok(route) => Some(route),
+                Err(error) => return host_return(error),
+            }
+        }
         (routed, _) => routed,
     };
     // #2551 round 2: record the decision dispatch is ABOUT to act on —

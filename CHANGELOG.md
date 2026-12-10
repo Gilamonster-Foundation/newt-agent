@@ -13,8 +13,10 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 
 - **DevOps runbook engine, part 1** (#3547). In DevOps mode the model gets
   `devops_read_pane` (no arguments, cannot type) and `runbook` (list, read and
-  save runbooks under `runbooks/`, through the governed file tools). A new
-  `[runbook.tools]` table names the MCP tools the model may use for triage and
+  save runbooks under `.newt/runbooks/`, through the governed file tools).
+  An operator-configured `[runbook] dir` inside a Git worktree requires
+  `allow_git_worktree = true`. A new `[runbook.tools]` table names the MCP
+  tools the model may use for triage and
   gives each a level: `read` runs unprompted, `ask` prompts on every call and is
   never remembered or skipped by full access. A tool not listed is not shown and
   is refused. The table is control-plane: a project config cannot set it.

@@ -1,15 +1,14 @@
 //! The DevOps `runbook` tool (#3547): list, read and write runbook files.
 //!
 //! It owns no file access. A call is rewritten onto the governed `list_dir`,
-//! `read_file` and `write_file` built-ins, aimed at [`DIR`], so every
-//! filesystem caveat and permission prompt applies exactly as it does for any
-//! other file tool. All this module decides is the path, and it only ever
-//! yields one under [`DIR`].
+//! `read_file` and `write_file` built-ins, so the usual filesystem caveats and
+//! permission prompts govern access. This module picks the destination.
 
 use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
 
-/// Where runbooks live, relative to the workspace root.
-pub(crate) const DIR: &str = "runbooks";
+/// The default location, relative to the workspace root.
+const DIR: &str = ".newt/runbooks";
 
 pub(crate) fn definition() -> Value {
     json!({"type":"function","function":{
@@ -33,10 +32,35 @@ fn valid_name(name: &str) -> bool {
 }
 
 /// The built-in call a `runbook` call becomes, or the reason it is refused.
-pub(crate) fn route(args: &Value) -> Result<(&'static str, Value), String> {
+pub(crate) fn route(
+    args: &Value,
+    workspace: &Path,
+    configured_dir: Option<&str>,
+    allow_git_worktree: bool,
+) -> Result<(&'static str, Value), String> {
+    let dir = match configured_dir {
+        Some(configured) => {
+            if configured.trim().is_empty() {
+                return Err("error: runbook: [runbook].dir must name a directory".into());
+            }
+            let path = super::tools::resolve_tool_path(workspace, configured)?;
+            let resolved = newt_policy::paths::resolve_uncreated_path(&path).map_err(|error| {
+                format!("error: runbook: could not resolve [runbook].dir: {error}")
+            })?;
+            if !allow_git_worktree && !crate::workspace_key::outside_git(&resolved) {
+                return Err(
+                    "error: runbook: [runbook].dir is inside a Git worktree or its Git status could not be verified. \
+                     Choose a directory outside Git or set [runbook] allow_git_worktree = true in your user config."
+                        .into(),
+                );
+            }
+            resolved
+        }
+        None => PathBuf::from(DIR),
+    };
     let action = args["action"].as_str().unwrap_or("");
     if action == "list" {
-        return Ok(("list_dir", json!({"path": DIR})));
+        return Ok(("list_dir", json!({"path": dir})));
     }
     let name = args["name"].as_str().unwrap_or("");
     if !valid_name(name) {
@@ -44,7 +68,7 @@ pub(crate) fn route(args: &Value) -> Result<(&'static str, Value), String> {
             "error: runbook: `name` must be lowercase letters, digits, - and _ (got `{name}`)"
         ));
     }
-    let path = format!("{DIR}/{name}.md");
+    let path = dir.join(format!("{name}.md"));
     match action {
         "read" => Ok(("read_file", json!({"path": path}))),
         "write" => match args["content"].as_str() {
@@ -59,18 +83,46 @@ pub(crate) fn route(args: &Value) -> Result<(&'static str, Value), String> {
 mod tests {
     use super::*;
 
+    fn route_default(args: &Value) -> Result<(&'static str, Value), String> {
+        route(args, Path::new("."), None, false)
+    }
+
     #[test]
     fn routes_onto_the_governed_file_tools_under_the_runbook_dir() {
-        let (tool, a) = route(&json!({"action":"read","name":"disk-full"})).unwrap();
+        let (tool, a) = route_default(&json!({"action":"read","name":"disk-full"})).unwrap();
+        assert_eq!(tool, "read_file");
         assert_eq!(
-            (tool, a["path"].as_str()),
-            ("read_file", Some("runbooks/disk-full.md"))
+            Path::new(a["path"].as_str().unwrap()),
+            Path::new(".newt/runbooks/disk-full.md")
         );
         let (tool, a) =
-            route(&json!({"action":"write","name":"disk-full","content":"# steps"})).unwrap();
+            route_default(&json!({"action":"write","name":"disk-full","content":"# steps"}))
+                .unwrap();
         assert_eq!(tool, "write_file");
         assert_eq!(a["content"], "# steps");
-        assert_eq!(route(&json!({"action":"list"})).unwrap().0, "list_dir");
+        let (tool, a) = route_default(&json!({"action":"list"})).unwrap();
+        assert_eq!(tool, "list_dir");
+        assert_eq!(a["path"], ".newt/runbooks");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn configured_directory_checks_a_linked_worktree_through_a_symlink() {
+        let root = tempfile::tempdir().unwrap();
+        let checkout = root.path().join("linked");
+        std::fs::create_dir(&checkout).unwrap();
+        std::fs::write(checkout.join(".git"), "gitdir: ../admin\n").unwrap();
+        std::os::unix::fs::symlink(&checkout, root.path().join("alias")).unwrap();
+
+        let args = json!({"action":"list"});
+        let error = route(&args, root.path(), Some("alias/new"), false).unwrap_err();
+        assert!(error.contains("inside a Git worktree"), "{error}");
+        let (_, allowed) = route(&args, root.path(), Some("alias/new"), true).unwrap();
+        assert_eq!(
+            Path::new(allowed["path"].as_str().unwrap()),
+            checkout.canonicalize().unwrap().join("new")
+        );
+        assert!(!checkout.join("new").exists());
     }
 
     #[test]
@@ -86,7 +138,7 @@ mod tests {
             "x\0y",
         ] {
             assert!(
-                route(&json!({"action":"write","name":bad,"content":"x"})).is_err(),
+                route_default(&json!({"action":"write","name":bad,"content":"x"})).is_err(),
                 "{bad:?}"
             );
         }
@@ -94,7 +146,7 @@ mod tests {
 
     #[test]
     fn write_without_content_and_unknown_actions_are_refused() {
-        assert!(route(&json!({"action":"write","name":"a"})).is_err());
-        assert!(route(&json!({"action":"delete","name":"a"})).is_err());
+        assert!(route_default(&json!({"action":"write","name":"a"})).is_err());
+        assert!(route_default(&json!({"action":"delete","name":"a"})).is_err());
     }
 }
