@@ -49,7 +49,7 @@ pub(super) fn persist_verified_setup(
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
     {
-        std::fs::create_dir_all(parent)?;
+        newt_core::atomic_fs::create_private_dir_all(parent)?;
     }
     let setup_lock = acquire_setup_lock(config_path)?;
     let old_config = read_setup_config(setup_lock.destination.as_path())?;
@@ -662,7 +662,7 @@ pub(crate) fn persist_panel_backend(
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
     {
-        std::fs::create_dir_all(parent)?;
+        newt_core::atomic_fs::create_private_dir_all(parent)?;
     }
     let setup_lock = acquire_setup_lock(config_path)?;
     let old_config = read_setup_config(setup_lock.destination.as_path())?;

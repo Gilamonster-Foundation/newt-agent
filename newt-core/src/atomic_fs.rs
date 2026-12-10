@@ -12,6 +12,25 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+/// Create a directory and all its parents with mode 0700 on Unix regardless of
+/// the umask; on other platforms falls back to plain `create_dir_all`.
+///
+/// Use this for the operator's config directory `~/.newt` to ensure it is not
+/// group-writable even when the umask allows it.
+#[cfg(unix)]
+pub fn create_private_dir_all(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)
+}
+
+#[cfg(not(unix))]
+pub fn create_private_dir_all(path: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(path)
+}
+
 const LOCK_RETRIES: u32 = 100;
 const LOCK_RETRY_DELAY: Duration = Duration::from_millis(20);
 const LEGACY_LOCK_STALE: Duration = Duration::from_secs(30);

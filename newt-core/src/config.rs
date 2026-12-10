@@ -2286,7 +2286,7 @@ impl Config {
     /// Serialize this config and write it to `path`, creating parent dirs if needed.
     pub fn save(&self, path: &Path) -> Result<()> {
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(NewtError::Io)?;
+            crate::atomic_fs::create_private_dir_all(parent).map_err(NewtError::Io)?;
         }
         let destination = crate::atomic_fs::ResolvedPath::resolve(path).map_err(|error| {
             NewtError::Config(format!(

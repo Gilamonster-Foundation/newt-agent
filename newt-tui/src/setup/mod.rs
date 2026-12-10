@@ -452,7 +452,7 @@ fn persist_interactive_backend_with(
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
     {
-        std::fs::create_dir_all(parent)?;
+        newt_core::atomic_fs::create_private_dir_all(parent)?;
     }
     let setup_lock = acquire_setup_lock(config_path)?;
 
