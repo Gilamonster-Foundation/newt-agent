@@ -90,6 +90,30 @@ pub(crate) fn batch_answer(
     )
 }
 
+pub(crate) fn resource_approval(
+    title: &str,
+    ask: impl FnMut(&SurfaceInteraction) -> HumanQuestionOutcome,
+) -> Option<bool> {
+    menu(
+        title,
+        &[
+            (
+                "n".into(),
+                "Keep the current resource".into(),
+                Some(Some(false)),
+            ),
+            (
+                "a".into(),
+                "Approve this resource and retry".into(),
+                Some(Some(true)),
+            ),
+        ],
+        Some(false),
+        None,
+        ask,
+    )
+}
+
 fn menu<T: Copy>(
     title: &str,
     choices: &[(String, String, Option<T>)],
@@ -136,6 +160,32 @@ mod tests {
     use super::*;
     use crate::mcp_auth_state::classify;
     use crate::mcp_token::AuthState;
+    #[test]
+    fn resource_approval_requires_the_explicit_per_server_choice() {
+        let title = "docs · 192.0.2.1 · advertised resource https://192.0.2.2/mcp";
+        for (answer, expected) in [
+            (HumanQuestionOutcome::Answer("n".into()), Some(false)),
+            (HumanQuestionOutcome::Cancelled, Some(false)),
+            (HumanQuestionOutcome::InputClosed, Some(false)),
+            (HumanQuestionOutcome::ExitRequested, None),
+            (HumanQuestionOutcome::Answer("a".into()), Some(true)),
+        ] {
+            let mut answer = Some(answer);
+            let selected = resource_approval(title, |prompt| {
+                let text = newt_core::markup::plain::render(&prompt.definition);
+                assert!(text.contains(title), "{text}");
+                let rich = newt_core::interaction_view::InteractionView::new(prompt);
+                assert_eq!(rich.answer_for_selection().as_deref(), Some("n"));
+                assert!(
+                    text.find("Keep the current resource")
+                        < text.find("Approve this resource and retry"),
+                    "{text}"
+                );
+                answer.take().unwrap()
+            });
+            assert_eq!(selected, expected);
+        }
+    }
     use newt_core::mcp::TransportKind;
 
     fn row(name: &str, transport: TransportKind) -> (String, RowState, Option<String>) {

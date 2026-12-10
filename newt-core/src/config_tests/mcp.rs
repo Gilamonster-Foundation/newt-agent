@@ -1975,3 +1975,34 @@ fn mcp_auth_enable_checks_the_selected_entry_before_writing() {
         Config::with_mcp_enabled_if_unchanged(&replaced, "docs", true, Some(&selected)).is_err()
     );
 }
+
+#[test]
+#[ignore = "real-resource: weekly/release tier; touches the filesystem"]
+#[serial_test::serial(real_fs)]
+fn mcp_resource_approval_writes_only_the_selected_owner() {
+    let _guard = crate::test_guard::GlobalSettingsGuard::acquire();
+    let dir = tempfile::tempdir().unwrap();
+    let _sandbox = HomeSandbox::enter(dir.path());
+    let owner = dir.path().join("config.toml");
+    let shadow = dir.path().join("mcp.toml");
+    let original = "[[mcp_servers]]\nname='docs'\ntype='http'\nurl='https://192.0.2.1/mcp' # keep\nenabled=false\n";
+    let resource = "https://192.0.2.2/mcp";
+    let selected = mcp_entry(original, "docs").unwrap().unwrap().1;
+    for file in [&owner, &shadow] {
+        std::fs::write(file, original).unwrap();
+    }
+    assert!(Config::approve_mcp_oauth_resource(&shadow, &selected, resource).is_err());
+    assert!(Config::approve_mcp_oauth_resource(&owner, &selected, "http://192.0.2.2/mcp").is_err());
+    let replaced = original.replace("192.0.2.1", "192.0.2.3");
+    std::fs::write(&owner, &replaced).unwrap();
+    assert!(Config::approve_mcp_oauth_resource(&owner, &selected, resource).is_err());
+    assert_eq!(std::fs::read_to_string(&owner).unwrap(), replaced);
+    std::fs::write(&owner, original).unwrap();
+    Config::approve_mcp_oauth_resource(&owner, &selected, resource).unwrap();
+    let text = std::fs::read_to_string(&owner).unwrap();
+    let mut expected = selected;
+    expected.oauth_resource = Some(resource.into());
+    assert_eq!(mcp_entry(&text, "docs").unwrap().unwrap().1, expected);
+    assert!(text.contains("url='https://192.0.2.1/mcp' # keep"));
+    assert_eq!(std::fs::read_to_string(shadow).unwrap(), original);
+}

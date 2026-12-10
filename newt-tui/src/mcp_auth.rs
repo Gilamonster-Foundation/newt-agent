@@ -3,9 +3,10 @@
 use crate::auth_command::{login_batch, BatchOutcome};
 use crate::chat::InputSurface;
 use crate::mcp::Mcp;
-use crate::mcp_auth_panel::{batch_answer, pick, BatchAnswer, Pick};
+use crate::mcp_auth_panel::{batch_answer, pick, resource_approval, BatchAnswer, Pick};
 use crate::mcp_auth_state::{classify, RowState};
 use crate::mcp_manager::{discovery, failure_message, perform, ActionKind, Context};
+use crate::mcp_token::ResourceMismatch;
 use crate::permissions::{PromptChoice, PromptPermissionGate};
 use newt_core::interaction_surface::SurfaceInteraction;
 use newt_core::mcp::{
@@ -27,7 +28,7 @@ impl std::fmt::Display for ConfigFailure {
 
 impl std::error::Error for ConfigFailure {}
 
-fn current_report(workspace: &str) -> anyhow::Result<McpDiscoveryReport> {
+pub(crate) fn current_report(workspace: &str) -> anyhow::Result<McpDiscoveryReport> {
     let cfg = crate::migration_notices::read(Config::resolve_runtime_unpublished)
         .map_err(|_| ConfigFailure("Could not read the effective MCP configuration."))?;
     Ok(discovery(&cfg, workspace))
@@ -66,7 +67,85 @@ fn row_state(mcp: &Mcp, entry: &McpServerEntry) -> RowState {
     )
 }
 
-fn login<F>(
+pub(crate) fn login_failure(entry: &McpServerEntry, error: &anyhow::Error) -> String {
+    if let Some(mismatch) = error.downcast_ref::<ResourceMismatch>() {
+        let host = entry
+            .url
+            .as_deref()
+            .and_then(|url| reqwest::Url::parse(url).ok())
+            .and_then(|url| url.host_str().map(str::to_owned))
+            .unwrap_or_else(|| "unknown host".into());
+        let reason = if mismatch.approvable_resource().is_none() {
+            "the advertised identifier cannot be approved"
+        } else if mismatch.encoded_slash {
+            "an encoded slash (%2F) and a path separator (/) are distinct"
+        } else {
+            "the advertised identifier differs from the expected resource"
+        };
+        format!(
+            "{host} · advertised resource {} · refused because {reason}",
+            mismatch.advertised
+        )
+    } else {
+        failure_message(error)
+    }
+}
+
+pub(crate) fn login<F>(
+    selected: &mut DiscoveredMcpServer,
+    mcp: &mut Mcp,
+    surface: &mut dyn InputSurface,
+    gate: &mut PromptPermissionGate<'_, F>,
+    context: &Context<'_>,
+) -> anyhow::Result<usize>
+where
+    F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice,
+{
+    let error = match login_once(selected, mcp, surface, gate, context) {
+        Ok(count) => return Ok(count),
+        Err(error) => error,
+    };
+    let Some(resource) = error
+        .downcast_ref::<ResourceMismatch>()
+        .and_then(ResourceMismatch::approvable_resource)
+    else {
+        return Err(error);
+    };
+    if context.cancel.load(Ordering::Relaxed) {
+        return Err(error);
+    }
+    still_selected(&current_report(context.workspace)?, selected)?;
+    let Ok(owner) = Config::mcp_server_edit_path(&selected.entry.name, false, |_| {
+        "approve this resource in its owning file".into()
+    }) else {
+        return Err(error);
+    };
+    let title = format!(
+        "{} · {}\nConfirm the server-supplied identifier with the gateway owner. \
+         Approval saves it on this entry and retries. The token goes only to the configured endpoint.",
+        selected.entry.name.escape_debug(),
+        login_failure(&selected.entry, &error)
+    );
+    match resource_approval(&title, |menu| surface.present_interaction(menu)) {
+        Some(true) if !context.cancel.load(Ordering::Relaxed) => {}
+        None => {
+            context.cancel.store(true, Ordering::Relaxed);
+            if let Some(exit) = gate.exit {
+                exit.store(true, Ordering::Relaxed);
+            }
+            return Err(error);
+        }
+        _ => return Err(error),
+    }
+    still_selected(&current_report(context.workspace)?, selected)?;
+    Config::approve_mcp_oauth_resource(&owner, &selected.entry, resource).map_err(|_| {
+        ConfigFailure("Could not save approval for the selected entry. Reopen authentication.")
+    })?;
+    selected.entry.oauth_resource = Some(resource.to_owned());
+    login_once(selected, mcp, surface, gate, context)
+}
+
+fn login_once<F>(
     selected: &DiscoveredMcpServer,
     mcp: &mut Mcp,
     surface: &mut dyn InputSurface,
@@ -148,8 +227,9 @@ where
         let pick = pick(&rows, |menu| surface.present_interaction(menu));
         context.cancel.store(false, Ordering::Relaxed);
         let mut attempt = |server: &DiscoveredMcpServer, surface: &mut dyn InputSurface| {
-            let result = login(server, mcp, surface, gate, &context)
-                .map_err(|error| failure_message(&error));
+            let mut selected = server.clone();
+            let result = login(&mut selected, mcp, surface, gate, &context)
+                .map_err(|error| login_failure(&selected.entry, &error));
             let message = match &result {
                 Ok(count) if mcp.is_muted(&server.entry.name) => {
                     format!("Signed in · {count} tools connected · muted this session")
@@ -157,7 +237,7 @@ where
                 Ok(count) => format!("Signed in · {count} tools connected"),
                 Err(reason) => reason.clone(),
             };
-            outcomes.insert(server.entry.name.clone(), (server.clone(), message.clone()));
+            outcomes.insert(selected.entry.name.clone(), (selected, message.clone()));
             result.map(|_| message)
         };
         match pick {

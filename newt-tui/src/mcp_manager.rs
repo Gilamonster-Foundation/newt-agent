@@ -129,6 +129,12 @@ fn views(mcp: &Mcp, report: &newt_core::mcp::McpDiscoveryReport) -> Vec<ServerVi
 /// to read as one sentence, and an operator could not tell a missing network
 /// approval from a refused code from a server that would not reconnect.
 pub(crate) fn failure_message(error: &anyhow::Error) -> String {
+    if error
+        .downcast_ref::<crate::mcp_token::ResourceMismatch>()
+        .is_some()
+    {
+        return "protected resource mismatch".into();
+    }
     if let Some(changed) = error.downcast_ref::<crate::mcp_auth::ConfigFailure>() {
         return changed.to_string();
     }
@@ -159,6 +165,9 @@ fn failure_reason(error: &anyhow::Error) -> Option<String> {
     }
     if let Some(bind) = error.downcast_ref::<crate::mcp_token::CallbackBindFailed>() {
         return Some(bind.to_string());
+    }
+    if let Some(refused) = error.downcast_ref::<crate::mcp_token::AuthorizationRejected>() {
+        return Some(refused.to_string());
     }
     if let Some(required) = error.downcast_ref::<newt_mcp_client::HttpNetGrantRequired>() {
         return Some(format!(
@@ -480,10 +489,11 @@ pub(crate) fn login_all<F>(
 where
     F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice,
 {
-    let entries: Vec<McpServerEntry> = discovery(context.cfg, context.workspace)
+    let report = crate::mcp_auth::current_report(context.workspace)?;
+    let entries: Vec<_> = report
         .servers
-        .into_iter()
-        .map(|server| server.entry)
+        .iter()
+        .map(|server| server.entry.clone())
         .collect();
     let targets = crate::auth_command::login_all_targets(
         &entries,
@@ -496,18 +506,16 @@ where
     // The summary is already printed; a failed run is not a panel error.
     let _ = crate::auth_command::login_all(
         &targets,
-        |entry| match perform(
-            mcp,
-            surface,
-            gate,
-            &context,
-            entry,
-            ActionKind::Login,
-            || Ok(()),
-        ) {
-            Ok(Ok(_)) => Ok(()),
-            Ok(Err(error)) => Err(failure_message(&error)),
-            Err(error) => Err(error.to_string()),
+        |entry| {
+            let mut selected = report
+                .servers
+                .iter()
+                .find(|server| server.entry.name == entry.name)
+                .cloned()
+                .expect("login targets came from this discovery report");
+            crate::mcp_auth::login(&mut selected, mcp, surface, gate, &context)
+                .map(|_| ())
+                .map_err(|error| crate::mcp_auth::login_failure(&selected.entry, &error))
         },
         &|| cancel.load(Ordering::Relaxed),
         &mut |line| crate::print_newt(line, color, verbose),
