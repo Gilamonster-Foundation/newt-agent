@@ -91,24 +91,6 @@ fn authentication(entry: &McpServerEntry) -> String {
 }
 
 #[cfg(feature = "rich-tui")]
-fn startup_login_reason(entry: &McpServerEntry) -> String {
-    let Some(url) = entry.url.as_ref() else {
-        return "no OAuth endpoint".into();
-    };
-    let statuses = crate::mcp_token::auth_status(&[(entry.name.clone(), url.clone())]);
-    match statuses.first().map(|status| &status.state) {
-        Some(crate::mcp_token::AuthState::NeedsMigration) => {
-            "saved login needs reauthentication".into()
-        }
-        Some(crate::mcp_token::AuthState::Unregistered) => "no saved OAuth login".into(),
-        Some(crate::mcp_token::AuthState::NeedsFlow) => "fresh OAuth login required".into(),
-        Some(crate::mcp_token::AuthState::Expired) => "saved login expired".into(),
-        Some(crate::mcp_token::AuthState::Valid) => "server rejected saved login".into(),
-        None => "OAuth status unavailable".into(),
-    }
-}
-
-#[cfg(feature = "rich-tui")]
 fn views(mcp: &Mcp, report: &newt_core::mcp::McpDiscoveryReport) -> Vec<ServerView> {
     let mut views = report
         .servers
@@ -715,23 +697,6 @@ where
     crate::mcp_auth::advance_auth_batch(mcp, surface, gate, &context)
 }
 
-/// The admitted HTTP servers with no usable saved login, as discovered now.
-#[cfg(feature = "rich-tui")]
-fn login_candidates(workspace: &str) -> anyhow::Result<Vec<newt_core::mcp::DiscoveredMcpServer>> {
-    let report = crate::mcp_auth::current_report(workspace)?;
-    let entries: Vec<_> = report
-        .servers
-        .iter()
-        .map(|server| server.entry.clone())
-        .collect();
-    let targets = crate::auth_command::login_all_targets(&entries, &crate::mcp::saved_oauth_usable);
-    Ok(report
-        .servers
-        .into_iter()
-        .filter(|s| targets.contains(&s.entry))
-        .collect())
-}
-
 #[cfg(feature = "rich-tui")]
 pub(crate) fn login_all<F>(
     mcp: &mut Mcp,
@@ -742,7 +707,18 @@ pub(crate) fn login_all<F>(
 where
     F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice,
 {
-    let selected = login_candidates(context.workspace)?;
+    let report = crate::mcp_auth::current_report(context.workspace)?;
+    let entries: Vec<_> = report
+        .servers
+        .iter()
+        .map(|server| server.entry.clone())
+        .collect();
+    let targets = crate::auth_command::login_all_targets(&entries, &crate::mcp::saved_oauth_usable);
+    let selected: Vec<_> = report
+        .servers
+        .into_iter()
+        .filter(|s| targets.contains(&s.entry))
+        .collect();
     let count = selected.len();
     let message = if count == 0 {
         "No MCP servers need sign-in.".into()
@@ -755,7 +731,15 @@ where
     Ok(())
 }
 
-/// Startup presents the existing login candidates as an explicit one-run
+/// Why startup offers this server a sign-in, or `None` when it does not: the
+/// `/mcp auth` picker's own verdict, for a server enabled in this session. A
+/// server that connected without a login is not offered one.
+#[cfg(feature = "rich-tui")]
+fn startup_offer(entry: &McpServerEntry, row: &crate::mcp_auth_state::RowState) -> Option<String> {
+    (entry.enabled && row.needs_login()).then(|| row.label())
+}
+
+/// Startup presents the servers that need a sign-in as an explicit one-run
 /// checklist. A dismissed checklist leaves every connection status intact.
 /// The chosen servers join the same sign-in batch as `/mcp login-all`, which
 /// the chat loop runs once the prompt is up.
@@ -769,7 +753,14 @@ pub(crate) fn startup_login_checklist<F>(
 where
     F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice,
 {
-    let targets = login_candidates(context.workspace)?;
+    let (targets, reasons): (Vec<_>, Vec<_>) = crate::mcp_auth::current_report(context.workspace)?
+        .servers
+        .into_iter()
+        .filter_map(|server| {
+            let row = crate::mcp_auth::row_state(mcp, &server.entry);
+            startup_offer(&server.entry, &row).map(|reason| (server, reason))
+        })
+        .unzip();
     if targets.is_empty() {
         return Ok(());
     }
@@ -777,7 +768,7 @@ where
     let (color, verbose) = (gate.color, gate.verbose);
     crate::print_newt(
         &format!(
-            "MCP login: choose from {} server(s) that need a saved login",
+            "MCP login: choose from {} server(s) that need a sign-in",
             targets.len()
         ),
         color,
@@ -785,7 +776,8 @@ where
     );
     let checklist_targets = targets
         .iter()
-        .map(|server| (server.entry.clone(), startup_login_reason(&server.entry)))
+        .map(|server| server.entry.clone())
+        .zip(reasons)
         .collect();
     let mut checklist = crate::mcp_panel::StartupLoginChecklist::new(checklist_targets);
     let window = surface.open_panel(crate::session_worker::PanelMode::Inline(24));
@@ -816,6 +808,38 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The startup checklist listed every HTTP server with no saved login,
+    /// so one that had just connected without a login was offered a sign-in
+    /// on every launch (review of #3595).
+    #[cfg(feature = "rich-tui")]
+    #[test]
+    fn startup_offers_a_sign_in_only_where_the_connection_needs_one() {
+        use crate::mcp_auth_state::classify;
+        let mut entry = crate::auth_command::test_http_entry("docs");
+        let connected = McpStatus::Connected {
+            tools: 3,
+            confinement: crate::mcp::Confinement::Advisory,
+            net: crate::mcp::NetGate::Advisory,
+        };
+        let rejected = McpStatus::Rejected {
+            reason: "HTTP 401".into(),
+            invalid_grant: false,
+        };
+        assert_eq!(
+            startup_offer(&entry, &classify(&entry, None, Some(&connected))),
+            None
+        );
+        assert_eq!(
+            startup_offer(&entry, &classify(&entry, None, Some(&rejected))).as_deref(),
+            Some("HTTP 401 · needs sign-in")
+        );
+        entry.enabled = false;
+        assert_eq!(
+            startup_offer(&entry, &classify(&entry, None, Some(&rejected))),
+            None
+        );
+    }
 
     #[test]
     fn mcp_callback_deadline_explains_a_possible_unseen_browser_error() {
