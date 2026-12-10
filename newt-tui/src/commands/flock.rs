@@ -6,9 +6,17 @@
 
 use newt_core::agentic::flock::{Flock, MemberAuthority};
 
-/// What every `/flock` answer says about getting in and out.
-const SWITCH_HINT: &str = "select it in the list (ctrl+space a, then enter) to talk to it; \
-                           ctrl+space m returns to main";
+/// What every `/flock` answer says about getting in and out, using the
+/// operator's configured prefix chord (`ctrl+space` by default).
+fn switch_hint() -> String {
+    #[cfg(feature = "rich-tui")]
+    let chord = crate::prefix::active_label();
+    #[cfg(not(feature = "rich-tui"))]
+    let chord = crate::settings_form::prefix_setting();
+    format!(
+        "select it in the list ({chord} a, then enter) to talk to it; {chord} m returns to main"
+    )
+}
 
 /// What a typed `/flock` line answered with, and the state change it made, so
 /// the caller can journal it where the event journal is reachable.
@@ -74,7 +82,7 @@ pub(crate) fn run(
                     );
                     let route = authority.route_label();
                     Reply {
-                        lines: vec![format!("{name} started on {route}, {access}\nNarrowing this session later does not narrow a running member. {SWITCH_HINT}")],
+                        lines: vec![format!("{name} started on {route}, {access}\nNarrowing this session later does not narrow a running member. {}", switch_hint())],
                         started: Some((name, access)),
                         ..Reply::default()
                     }
@@ -104,7 +112,7 @@ fn list(flock: &Flock) -> Vec<String> {
     members
         .iter()
         .map(|(name, row)| format!("{} {name}  {}", row.state.glyph(), row.activity))
-        .chain(std::iter::once(SWITCH_HINT.to_string()))
+        .chain(std::iter::once(switch_hint()))
         .collect()
 }
 
@@ -270,6 +278,39 @@ mod tests {
                 "{said:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_switch_hint_names_the_configured_prefix_chord() {
+        let _guard = newt_core::test_guard::GlobalSettingsGuard::acquire();
+        newt_core::process_env::set_var("NEWT_PREFIX_KEY", "ctrl+a");
+        #[cfg(feature = "rich-tui")]
+        crate::prefix::invalidate();
+        let flock = flock();
+        let new_lines = run("/flock new scout", Some(&flock)).lines;
+        assert!(new_lines[0].contains("ctrl+a a") && new_lines[0].contains("ctrl+a m"));
+        assert!(!new_lines[0].contains("ctrl+space"));
+        let list_lines = run("/flock", Some(&flock)).lines;
+        let hint = list_lines.last().unwrap();
+        assert!(hint.contains("ctrl+a a") && hint.contains("ctrl+a m"));
+        assert!(!hint.contains("ctrl+space"));
+        newt_core::process_env::remove_var("NEWT_PREFIX_KEY");
+        #[cfg(feature = "rich-tui")]
+        crate::prefix::invalidate();
+    }
+
+    #[cfg(feature = "rich-tui")]
+    #[test]
+    fn the_switch_hint_labels_the_prefix_chord_the_cockpit_binds() {
+        let _guard = newt_core::test_guard::GlobalSettingsGuard::acquire();
+        newt_core::process_env::set_var("NEWT_PREFIX_KEY", "C-a");
+        crate::prefix::invalidate();
+        let flock = flock();
+        let new_lines = run("/flock new scout", Some(&flock)).lines;
+        assert!(new_lines[0].contains("ctrl+space a") && new_lines[0].contains("ctrl+space m"));
+        assert!(!new_lines[0].contains("C-a"));
+        newt_core::process_env::remove_var("NEWT_PREFIX_KEY");
+        crate::prefix::invalidate();
     }
 
     #[test]
