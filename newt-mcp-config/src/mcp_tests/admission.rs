@@ -53,6 +53,92 @@ fn admit_denies_untrusted_and_disabled_admits_trusted() {
     assert!(matches!(admit(&disabled), Err(AdmissionDenied::Disabled)));
 }
 
+/// #3589: a suppression marker hides a borrowed registration without adopting
+/// its transport. It is valid only as the bare table the writer produces:
+/// Trusted, disabled, and carrying no transport, credential or grant. Each case
+/// below spoils exactly one of those, so dropping any condition fails one case.
+fn marker() -> McpServerEntry {
+    McpServerEntry {
+        enabled: false,
+        suppress_import: true,
+        command: None,
+        ..stdio("hidden", "")
+    }
+}
+
+#[test]
+fn a_suppression_marker_is_valid_only_when_trusted_disabled_and_bare() {
+    assert!(marker().is_valid());
+    let spoiled = [
+        (
+            "untrusted",
+            McpServerEntry {
+                trust: McpTrust::Untrusted,
+                ..marker()
+            },
+        ),
+        (
+            "enabled",
+            McpServerEntry {
+                enabled: true,
+                ..marker()
+            },
+        ),
+        (
+            "command",
+            McpServerEntry {
+                command: Some("x".into()),
+                ..marker()
+            },
+        ),
+        (
+            "url",
+            McpServerEntry {
+                url: Some("https://marker.example.test/mcp".into()),
+                ..marker()
+            },
+        ),
+        (
+            "oauth_client_id",
+            McpServerEntry {
+                oauth_client_id: Some("client".into()),
+                ..marker()
+            },
+        ),
+        (
+            "model_access",
+            McpServerEntry {
+                model_access: true,
+                ..marker()
+            },
+        ),
+    ];
+    // Every field that wrongly stays valid is named at once, so one dropped
+    // condition shows by name.
+    let accepted: Vec<&str> = spoiled
+        .into_iter()
+        .filter(|(_, entry)| entry.is_valid())
+        .map(|(what, _)| what)
+        .collect();
+    assert!(
+        accepted.is_empty(),
+        "a marker must not stay valid with: {accepted:?}"
+    );
+}
+
+/// `admit` is the one gate, so it denies a marker on `suppress_import` alone.
+/// The second case is a marker that reads as enabled: `enabled` would not have
+/// refused it, so only the marker flag does.
+#[test]
+fn admit_denies_a_suppression_marker_even_when_it_reads_as_enabled() {
+    assert!(matches!(admit(&marker()), Err(AdmissionDenied::Disabled)));
+    let enabled = McpServerEntry {
+        enabled: true,
+        ..marker()
+    };
+    assert!(matches!(admit(&enabled), Err(AdmissionDenied::Disabled)));
+}
+
 /// #2484: the refusal names the server and prints the exact command for WHERE it
 /// came from, rendered by the ONE `Display` (no per-caller string building).
 fn untrusted_from(name: &str, origin: Option<McpOrigin>) -> String {

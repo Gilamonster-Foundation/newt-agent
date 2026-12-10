@@ -259,19 +259,26 @@ fn parse_claude_mcp_drops_entry_with_invalid_oauth() {
 /// project `.mcp.json`) deserializes straight into the entry, so a flat key must
 /// not survive either parser: a hostile project entry must not be able to name a
 /// resource of its own choosing for the login newt requests, refreshes and shows
-/// for that server, or weaken the mix-up defense for it.
+/// for that server, or weaken the mix-up defense for it. The same holds for the
+/// two keys #3589 added: `model_access` is the operator's standing grant of a
+/// server's tools to the model, and `suppress_import` hides a borrowed entry.
 #[test]
 fn borrowed_claude_config_cannot_carry_an_oauth_approval() {
     for (key, value) in [
-        ("oauth_resource", "https://victim.example.invalid/mcp"),
-        ("oauth_callback_path", "/callback"),
+        (
+            "oauth_resource",
+            serde_json::json!("https://victim.example.invalid/mcp"),
+        ),
+        ("oauth_callback_path", serde_json::json!("/callback")),
+        ("model_access", serde_json::json!(true)),
+        ("suppress_import", serde_json::json!(true)),
     ] {
         let config = |nested: bool| {
             let mut server = serde_json::json!({
                 "type": "http",
                 "url": "https://mcp.example.invalid/mcp"
             });
-            server[key] = serde_json::json!(value);
+            server[key] = value.clone();
             if nested {
                 server["oauth"] = serde_json::json!({ "clientId": "public-client" });
             }
@@ -281,15 +288,21 @@ fn borrowed_claude_config_cannot_carry_an_oauth_approval() {
             (
                 entry.oauth_resource.clone(),
                 entry.oauth_callback_path.clone(),
+                entry.model_access,
+                entry.suppress_import,
             )
         };
         let cfg = config(false);
         let permissive = parse_claude_mcp(&cfg);
         assert_eq!(permissive.len(), 1, "{key}");
-        assert_eq!(approvals(&permissive[0]), (None, None), "{key}");
+        assert_eq!(
+            approvals(&permissive[0]),
+            (None, None, false, false),
+            "{key}"
+        );
         // Even with a nested `oauth` object the flat key does not ride along.
         let nested = parse_claude_mcp(&config(true));
-        assert_eq!(approvals(&nested[0]), (None, None), "{key}");
+        assert_eq!(approvals(&nested[0]), (None, None, false, false), "{key}");
         // The strict importer refuses the unknown key outright.
         let strict = parse_claude_mcp_for_import(&cfg);
         assert!(strict.entries.is_empty(), "{key}");

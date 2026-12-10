@@ -650,6 +650,22 @@ mod tests {
         }
     }
 
+    /// A grant for this session shows as Session, not Always, until it is
+    /// saved, and withdrawing it shows Off again.
+    #[cfg(feature = "rich-tui")]
+    #[test]
+    fn a_session_grant_shows_as_session_and_a_withdrawn_one_as_off() {
+        let text = "[[mcp_servers]]\nname='fixture'\ncommand='fixture'\n";
+        let entry = newt_core::mcp::parse_newt_mcp_toml(text).remove(0);
+        let mut mcp = Mcp::empty();
+        mcp.track_entry(entry.clone());
+        assert_eq!(model_access(&mcp, &entry), Some(ModelAccess::Off));
+        mcp.set_model_access(&entry, true);
+        assert_eq!(model_access(&mcp, &entry), Some(ModelAccess::Session));
+        mcp.set_model_access(&entry, false);
+        assert_eq!(model_access(&mcp, &entry), Some(ModelAccess::Off));
+    }
+
     #[test]
     fn changed_endpoint_or_owner_invalidates_the_selection() {
         let selected = DiscoveredMcpServer {

@@ -348,6 +348,34 @@ mod tests {
         );
     }
 
+    /// The three access items answer to `o`, `s` and `a`, each to the action it
+    /// names, and are offered only when the registration can take a grant.
+    #[cfg(feature = "rich-tui")]
+    #[test]
+    fn the_access_items_answer_to_their_letters() {
+        for (letter, access) in [
+            ("o", ModelAccess::Off),
+            ("s", ModelAccess::Session),
+            ("a", ModelAccess::Always),
+        ] {
+            let current = Some(ModelAccess::Off);
+            let action = server_action("docs", false, false, current, false, false, |_| {
+                HumanQuestionOutcome::Answer(letter.into())
+            });
+            assert_eq!(action, ServerAction::Access(access), "{letter}");
+        }
+        // With nothing to grant `a` is no choice: the menu asks again, and the
+        // cancel that answers the second time wins.
+        let mut answers = vec![
+            HumanQuestionOutcome::Cancelled,
+            HumanQuestionOutcome::Answer("a".into()),
+        ];
+        let action = server_action("docs", false, false, None, false, false, |_| {
+            answers.pop().unwrap()
+        });
+        assert_eq!(action, ServerAction::Back);
+    }
+
     /// Always on a disabled registration also writes `enabled = true`; the menu
     /// says so before the operator picks it, and says nothing when it does not.
     #[cfg(feature = "rich-tui")]

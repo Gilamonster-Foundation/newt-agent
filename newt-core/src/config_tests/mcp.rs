@@ -2203,3 +2203,199 @@ fn mcp_resource_approval_writes_only_the_selected_owner() {
     assert!(text.contains("url='https://192.0.2.1/mcp' # keep"));
     assert_eq!(std::fs::read_to_string(shadow).unwrap(), original);
 }
+
+// ---- #3589 review: the unit tier for the model-access and suppression writers ----
+//
+// The writers' real-file tests above are `#[ignore]`d (weekly lane), so these
+// pin each authority guard on the pure text functions and on guards that refuse
+// before any I/O. A guard-pinning case flips one condition from a passing
+// fixture, so removing that condition (or the guard) fails exactly one case.
+
+const GATEWAY: &str = "# docs gateway\n[[mcp_servers]]\nname = \"docs\"\ncommand = \"docs-mcp\"\n";
+
+fn gateway_entry(text: &str) -> crate::mcp::McpServerEntry {
+    mcp_entry(text, "docs").unwrap().unwrap().1
+}
+
+#[test]
+fn model_access_is_written_and_withdrawn_in_place() {
+    let on = Config::with_mcp_model_access(GATEWAY, &gateway_entry(GATEWAY), true).unwrap();
+    assert_eq!(on, format!("{GATEWAY}model_access = true\n"));
+    let off = Config::with_mcp_model_access(&on, &gateway_entry(&on), false).unwrap();
+    assert_eq!(off, format!("{GATEWAY}model_access = false\n"));
+    // Already as asked: the file comes back byte for byte.
+    let again = Config::with_mcp_model_access(&on, &gateway_entry(&on), true).unwrap();
+    assert_eq!(again, on);
+}
+
+#[test]
+fn always_enables_a_disabled_registration_and_off_never_does() {
+    let disabled = format!("{GATEWAY}enabled = false\n");
+    let always = Config::with_mcp_model_access(&disabled, &gateway_entry(&disabled), true);
+    let granted = gateway_entry(&always.unwrap());
+    assert!(granted.enabled && granted.model_access, "{granted:?}");
+    // Withdrawing a grant from a disabled registration leaves it disabled.
+    let held = format!("{disabled}model_access = true\n");
+    let off = Config::with_mcp_model_access(&held, &gateway_entry(&held), false);
+    let withdrawn = gateway_entry(&off.unwrap());
+    assert!(
+        !withdrawn.enabled && !withdrawn.model_access,
+        "{withdrawn:?}"
+    );
+}
+
+#[test]
+fn model_access_refuses_an_entry_that_changed_since_it_was_chosen() {
+    let chosen = gateway_entry(GATEWAY);
+    let changed = GATEWAY.replace("docs-mcp", "other-mcp");
+    let error = Config::with_mcp_model_access(&changed, &chosen, true).unwrap_err();
+    assert!(error.to_string().contains("changed"), "{error}");
+}
+
+#[test]
+fn model_access_is_never_written_for_a_borrowed_registration() {
+    let borrowed = crate::mcp::McpServerEntry {
+        trust: crate::mcp::McpTrust::Untrusted,
+        ..gateway_entry(GATEWAY)
+    };
+    // The refusal comes before the file is touched: this path cannot exist.
+    let path = Path::new("/dev/null/mcp.toml");
+    let error = Config::set_mcp_model_access(path, &borrowed, true).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Model access requires a trusted registration"
+    );
+}
+
+const MARKER: &str = "[[mcp_servers]]\nname = \"docs\"\nenabled = false\nsuppress_import = true\n";
+
+#[test]
+fn an_import_cannot_replace_a_suppression_marker() {
+    let fresh = gateway_entry(GATEWAY);
+    let merged = Config::with_mcp_server_merged(MARKER, &fresh, &Default::default());
+    assert!(merged.unwrap_err().to_string().contains("Restore import"));
+}
+
+#[test]
+fn a_one_field_edit_cannot_change_a_suppression_marker() {
+    let enabled = Config::with_mcp_enabled(MARKER, "docs", true);
+    assert!(enabled.unwrap_err().to_string().contains("Restore import"));
+}
+
+#[test]
+fn removing_one_of_two_same_named_tables_leaves_every_other_byte_alone() {
+    let text = "# head\n[[mcp_servers]]\nname = \"dup\" # first\ncommand = \"a\"\n\n# second\n[[mcp_servers]]\nname = \"dup\"\ncommand = \"b\"\n\n[[mcp_servers]]\nname = \"keep\"\ncommand = \"c\"\n# tail\n";
+    let removed = Config::without_mcp_entry(text, "dup", Some(1)).unwrap();
+    assert_eq!(
+        removed,
+        "# head\n[[mcp_servers]]\nname = \"dup\" # first\ncommand = \"a\"\n\n[[mcp_servers]]\nname = \"keep\"\ncommand = \"c\"\n# tail\n"
+    );
+    // Without an index the name selects both.
+    let both = Config::without_mcp_entry(text, "dup", None).unwrap();
+    assert!(!both.contains("dup") && both.contains("keep"), "{both}");
+}
+
+#[test]
+fn the_suppression_marker_is_appended_in_the_files_own_style() {
+    let text =
+        "# my servers\r\n[[mcp_servers]]\r\nname = \"docs\"\r\ncommand = \"docs-mcp\" # keep\r\n";
+    let marked =
+        Config::append_mcp_table(text, "hidden", mcp_suppression_marker("hidden")).unwrap();
+    assert_eq!(
+        marked,
+        format!(
+            "{text}\r\n[[mcp_servers]]\r\nname = \"hidden\"\r\nenabled = false\r\nsuppress_import = true # Choose Restore import or remove this table to undo.\r\n"
+        )
+    );
+    // It reads back as the valid marker the writers recognise.
+    let marker = mcp_entry(&marked, "hidden").unwrap().unwrap().1;
+    assert!(marker.suppress_import && marker.is_valid(), "{marker:?}");
+}
+
+#[test]
+fn only_a_borrowed_claude_winner_in_the_user_file_may_be_suppressed() {
+    use crate::mcp::{DiscoveredMcpServer, McpSource, McpTrust};
+    let user_file = Path::new("user/mcp.toml");
+    // (what is different, file written, trust, source, may be suppressed)
+    let cases = [
+        (
+            "claude user",
+            "user/mcp.toml",
+            McpTrust::Untrusted,
+            McpSource::ClaudeUser,
+            true,
+        ),
+        (
+            "claude project",
+            "user/mcp.toml",
+            McpTrust::Untrusted,
+            McpSource::ClaudeProject,
+            true,
+        ),
+        (
+            "another file",
+            "other/mcp.toml",
+            McpTrust::Untrusted,
+            McpSource::ClaudeUser,
+            false,
+        ),
+        (
+            "trusted",
+            "user/mcp.toml",
+            McpTrust::Trusted,
+            McpSource::ClaudeUser,
+            false,
+        ),
+        (
+            "config source",
+            "user/mcp.toml",
+            McpTrust::Untrusted,
+            McpSource::Configuration,
+            false,
+        ),
+        (
+            "user file source",
+            "user/mcp.toml",
+            McpTrust::Untrusted,
+            McpSource::UserMcpFile,
+            false,
+        ),
+    ];
+    // Every wrong answer is named at once, so one condition dropped shows by name.
+    let wrong: Vec<&str> = cases
+        .into_iter()
+        .filter(|&(_, file, trust, source, expected)| {
+            let selected = DiscoveredMcpServer {
+                entry: crate::mcp::McpServerEntry {
+                    trust,
+                    ..gateway_entry(GATEWAY)
+                },
+                source,
+            };
+            may_suppress_import(Path::new(file), user_file, &selected) != expected
+        })
+        .map(|(what, ..)| what)
+        .collect();
+    assert!(
+        wrong.is_empty(),
+        "suppression answered wrongly for: {wrong:?}"
+    );
+}
+
+#[test]
+fn suppressing_a_trusted_registration_is_refused_before_any_io() {
+    use crate::mcp::{DiscoveredMcpServer, McpSource};
+    let trusted = DiscoveredMcpServer {
+        entry: gateway_entry(GATEWAY),
+        source: McpSource::ClaudeUser,
+    };
+    // The refusal comes before the file is read, locked or written: this path
+    // cannot exist, and a recheck that is reached fails the test.
+    let reached = || anyhow::bail!("the writer got past its guard");
+    let path = Path::new("/dev/null/mcp.toml");
+    let error = Config::suppress_mcp_import(path, &trusted, None, reached).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Only a borrowed registration can be suppressed in the Newt user MCP file."
+    );
+}

@@ -3035,22 +3035,32 @@ impl Config {
         Self::edit_owned_mcp_server(
             path,
             &expected.name,
-            |text| {
-                let edited = Self::with_mcp_field_if_unchanged(
-                    text,
-                    &expected.name,
-                    Some(expected),
-                    "model_access",
-                    |entry| (entry.model_access != always).then(|| toml_edit::value(always)),
-                )?;
-                if always && !expected.enabled {
-                    Self::with_mcp_enabled(&edited, &expected.name, true)
-                } else {
-                    Ok(edited)
-                }
-            },
+            |text| Self::with_mcp_model_access(text, expected, always),
             || {},
         )
+    }
+
+    /// Grant or withdraw a registration's standing model access in `text`,
+    /// refusing when the entry is no longer the one the operator chose. A grant
+    /// on a disabled registration also enables it: a server that never starts
+    /// cannot be reached. PURE; [`Self::set_mcp_model_access`] owns the I/O.
+    fn with_mcp_model_access(
+        text: &str,
+        expected: &crate::mcp::McpServerEntry,
+        always: bool,
+    ) -> Result<String> {
+        let edited = Self::with_mcp_field_if_unchanged(
+            text,
+            &expected.name,
+            Some(expected),
+            "model_access",
+            |entry| (entry.model_access != always).then(|| toml_edit::value(always)),
+        )?;
+        if always && !expected.enabled {
+            Self::with_mcp_enabled(&edited, &expected.name, true)
+        } else {
+            Ok(edited)
+        }
     }
 
     /// Remove exactly the winning registration from the file the operator confirmed.
@@ -3177,14 +3187,8 @@ impl Config {
         confirmed: Option<&str>,
         recheck: impl Fn() -> anyhow::Result<()>,
     ) -> anyhow::Result<()> {
-        use crate::mcp::{McpSource, McpTrust};
         anyhow::ensure!(
-            path == Self::mcp_import_suppression_path()?
-                && selected.entry.trust == McpTrust::Untrusted
-                && matches!(
-                    selected.source,
-                    McpSource::ClaudeUser | McpSource::ClaudeProject
-                ),
+            may_suppress_import(path, &Self::mcp_import_suppression_path()?, selected),
             "Only a borrowed registration can be suppressed in the Newt user MCP file."
         );
         let name = &selected.entry.name;
@@ -3216,15 +3220,11 @@ impl Config {
                     );
                 }
                 recheck()?;
-                let mut marker = toml_edit::Table::new();
-                marker["name"] = toml_edit::value(name);
-                marker["enabled"] = toml_edit::value(false);
-                let mut suppressed = toml_edit::Value::from(true);
-                suppressed
-                    .decor_mut()
-                    .set_suffix(" # Choose Restore import or remove this table to undo.");
-                marker["suppress_import"] = toml_edit::Item::Value(suppressed);
-                Ok(Self::append_mcp_table(text, name, marker)?)
+                Ok(Self::append_mcp_table(
+                    text,
+                    name,
+                    mcp_suppression_marker(name),
+                )?)
             },
             &recheck,
         )
@@ -3314,6 +3314,38 @@ impl Config {
         paths.push(PathBuf::from(SYSTEM_CONFIG_PATH));
         paths
     }
+}
+
+/// Whether `selected` is a borrowed Claude registration and `path` is the Newt
+/// user MCP file (`user_file`): the one registration that file may hide, and the
+/// only file that may hide it.
+fn may_suppress_import(
+    path: &Path,
+    user_file: &Path,
+    selected: &crate::mcp::DiscoveredMcpServer,
+) -> bool {
+    use crate::mcp::{McpSource, McpTrust};
+    path == user_file
+        && selected.entry.trust == McpTrust::Untrusted
+        && matches!(
+            selected.source,
+            McpSource::ClaudeUser | McpSource::ClaudeProject
+        )
+}
+
+/// The table that hides a borrowed registration: disabled and bare, so it
+/// connects to nothing and holds no credential
+/// ([`crate::mcp::McpServerEntry::is_valid`]).
+fn mcp_suppression_marker(name: &str) -> toml_edit::Table {
+    let mut marker = toml_edit::Table::new();
+    marker["name"] = toml_edit::value(name);
+    marker["enabled"] = toml_edit::value(false);
+    let mut suppressed = toml_edit::Value::from(true);
+    suppressed
+        .decor_mut()
+        .set_suffix(" # Choose Restore import or remove this table to undo.");
+    marker["suppress_import"] = toml_edit::Item::Value(suppressed);
+    marker
 }
 
 /// The `[[mcp_servers]]` entry named `name` that the writers edit
