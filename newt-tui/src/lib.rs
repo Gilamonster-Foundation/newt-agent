@@ -10230,7 +10230,9 @@ fn dispatch_slash_with_ask(
         // #3569: the chat loop answers `/flock` with the session's durable
         // members; reached here there are none, and `shepherd` needs none.
         "flock" => {
-            for line in commands::flock::run(input, None, || Err("no live session".into())).lines {
+            for line in
+                commands::flock::run(input, None, false, || Err("no live session".into())).lines
+            {
                 print_newt(&line, color, verbose);
             }
             Ok(true)

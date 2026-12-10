@@ -6948,8 +6948,12 @@ fn session_body(
                                 destination,
                             })
                         };
-                        let reply =
-                            crate::commands::flock::run(slash_body, flock.as_deref(), capture);
+                        let reply = crate::commands::flock::run(
+                            slash_body,
+                            flock.as_deref(),
+                            terminal_owns_turn,
+                            capture,
+                        );
                         if let Some((name, access)) = &reply.started {
                             crate::event_receipt::flock_started(name, access);
                         }

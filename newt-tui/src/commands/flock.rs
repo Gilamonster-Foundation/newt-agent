@@ -35,6 +35,7 @@ impl From<Vec<String>> for Reply {
 pub(crate) fn run(
     line: &str,
     flock: Option<&Flock>,
+    can_switch: bool,
     capture: impl FnOnce() -> Result<MemberAuthority, String>,
 ) -> Reply {
     let body = line.trim_start().trim_start_matches('/');
@@ -55,6 +56,12 @@ pub(crate) fn run(
     match (sub, rest.as_slice()) {
         (None, []) => list(flock).into(),
         (Some("new"), [] | [_]) => {
+            if !can_switch {
+                return vec![
+                    "not started: use the rich cockpit to talk to a durable sub-agent".into(),
+                ]
+                .into();
+            }
             let authority = match capture() {
                 Ok(authority) => authority,
                 Err(why) => return vec![format!("not started: {why}")].into(),
@@ -152,7 +159,7 @@ mod tests {
     }
 
     fn run(line: &str, flock: Option<&Flock>) -> Reply {
-        super::run(line, flock, || Ok(test_authority()))
+        super::run(line, flock, true, || Ok(test_authority()))
     }
 
     #[test]
@@ -213,6 +220,19 @@ mod tests {
             run("/flock", Some(&flock)),
             Reply::from(run("/flock", Some(&flock)).lines)
         );
+    }
+
+    #[test]
+    fn a_surface_without_member_input_refuses_to_start_one() {
+        let flock = flock();
+        let reply = super::run("/flock new scout", Some(&flock), false, || {
+            Ok(test_authority())
+        });
+        assert_eq!(
+            reply.lines,
+            ["not started: use the rich cockpit to talk to a durable sub-agent"]
+        );
+        assert!(reply.started.is_none() && flock.list().is_empty());
     }
 
     #[test]
