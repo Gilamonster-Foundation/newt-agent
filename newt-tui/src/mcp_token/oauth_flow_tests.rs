@@ -152,6 +152,99 @@ fn management_cancelled_callback_releases_its_listener() {
     assert!(std::net::TcpListener::bind(address).is_ok());
 }
 
+/// Grounds the pending-job cancellation test at the real callback-to-exchange boundary.
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "real loopback callback socket; run single-threaded"]
+async fn cancelling_after_a_valid_callback_skips_exchange_and_releases_the_job_and_socket() {
+    use std::io::{Read, Write};
+    use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
+    use std::sync::{atomic::AtomicBool, Arc};
+    use std::time::{Duration, Instant};
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut browser = TcpStream::connect(address).unwrap();
+    let timeout = Duration::from_secs(5);
+    browser.set_read_timeout(Some(timeout)).unwrap();
+    browser
+        .write_all(
+            b"GET /callback?code=valid&state=expected&iss=https%3A%2F%2F192.0.2.1 HTTP/1.0\r\n\r\n",
+        )
+        .unwrap();
+    browser.shutdown(Shutdown::Write).unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let signal = Arc::clone(&cancel);
+    let callback = tokio::task::spawn_blocking(move || {
+        wait_for_oauth_callback_until(
+            listener,
+            "/callback".into(),
+            "expected".into(),
+            "https://192.0.2.1".into(),
+            true,
+            Some(signal),
+            Instant::now() + timeout,
+        )
+    });
+
+    let mut mcp = crate::mcp::Mcp::empty();
+    let signal = Arc::clone(&cancel);
+    let (exchange, mut started) = tokio::sync::oneshot::channel();
+    mcp.track_login(
+        newt_core::mcp::DiscoveredMcpServer {
+            entry: crate::auth_command::test_http_entry("fixture"),
+            source: newt_core::mcp::McpSource::Configuration,
+        },
+        LoginProgress::default(),
+        cancel,
+        || panic!("cancelled sign-in cannot reconnect"),
+        async move {
+            let code = active_callback_code(callback, Some(&signal)).await?;
+            exchange.send(code).unwrap();
+            Ok(())
+        },
+    );
+    // This synchronous read holds the single-thread job executor until the
+    // blocking listener acknowledges the validated code and closes the socket.
+    let mut response = String::new();
+    browser.read_to_string(&mut response).unwrap();
+    assert!(response.starts_with("HTTP/1.1 200 OK"));
+    assert!(mcp.cancel_login("fixture"));
+    tokio::time::timeout(timeout, async {
+        while !mcp.has_finished_logins() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let [(_, result)] = mcp.take_finished_logins().try_into().unwrap();
+    assert_eq!(result.unwrap_err().to_string(), "MCP login cancelled");
+    assert_eq!(
+        started.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+    );
+    assert!(!mcp.has_pending_login("fixture"));
+    assert!(TcpListener::bind(address).is_ok());
+}
+
+#[test]
+fn picker_shows_the_remaining_callback_time_and_then_the_exchange_phase() {
+    use std::time::{Duration, Instant};
+    let now = Instant::now();
+    let progress = LoginProgress::default();
+    progress.enter(LoginPhase::Callback);
+    progress
+        .0
+        .callback_deadline
+        .set(now + Duration::from_secs(90))
+        .unwrap();
+    assert!(progress.pending_label(now).contains("1:30 left"));
+    assert!(progress
+        .pending_label(now + Duration::from_secs(91))
+        .contains("0:00 left"));
+    progress.enter(LoginPhase::TokenExchange);
+    assert_eq!(progress.pending_label(now), "token exchange");
+}
+
 #[test]
 fn pkce_verifier_and_challenge_are_distinct() {
     let p = gen_pkce().unwrap();
@@ -1704,10 +1797,15 @@ fn duplicate_issuer_and_hostile_callback_error_are_rejected_safely() {
     assert_eq!(message, "OAuth authorization was rejected");
 }
 
-#[test]
-fn callback_error_reaches_the_picker_only_after_validation_and_allow_listing() {
+#[tokio::test]
+async fn callback_error_reaches_the_picker_only_after_validation_and_allow_listing() {
     let issuer = "https://192.0.2.1";
     let entry = crate::auth_command::test_http_entry("docs");
+    let server = newt_core::mcp::DiscoveredMcpServer {
+        entry: entry.clone(),
+        source: newt_core::mcp::McpSource::UserMcpFile,
+    };
+    let mut mcp = crate::mcp::Mcp::empty();
     for (code, state, expected_issuer, shown) in [
         ("server_error", "fixture-state", issuer, true),
         ("fixture-unknown", "fixture-state", issuer, false),
@@ -1719,7 +1817,32 @@ fn callback_error_reaches_the_picker_only_after_validation_and_allow_listing() {
             validate_authorization_response(&parse_callback(&target), state, expected_issuer, true)
                 .unwrap_err()
                 .context(LoginPhase::Callback);
-        let picker = crate::mcp_auth::login_failure(&entry, &error);
+        mcp.track_login(
+            server.clone(),
+            Default::default(),
+            Default::default(),
+            || panic!("a rejected callback must not reconnect"),
+            async { Err(error) },
+        );
+        while !mcp.has_finished_logins() {
+            tokio::task::yield_now().await;
+        }
+        let [(finished, result)] = mcp.take_finished_logins().try_into().unwrap();
+        let error = result.unwrap_err();
+        mcp.record_login(&finished, crate::mcp_manager::failure_message(&error));
+        let row = (
+            entry.name.clone(),
+            crate::mcp_auth_state::classify(&entry, None, None),
+            mcp.picker_outcome(&server),
+        );
+        let mut picker = String::new();
+        crate::mcp_auth_panel::pick(&[row], |prompt| {
+            picker = newt_core::markup::plain::render(&prompt.definition);
+            newt_policy::HumanQuestionOutcome::Cancelled
+        });
+        let mut replacement = server.clone();
+        replacement.source = newt_core::mcp::McpSource::Configuration;
+        assert!(mcp.picker_outcome(&replacement).is_none());
         assert_eq!(picker.contains("server_error"), shown, "{picker}");
         for text in [picker, error.to_string(), format!("{error:#?}")] {
             for forbidden in [
@@ -3519,3 +3642,5 @@ async fn authorization_server_metadata_cannot_set_saved_login_fields() {
     assert_eq!(reloaded.issuer, discovered.issuer);
     assert_eq!(reloaded.token_endpoint, discovered.token_endpoint);
 }
+
+// Model: gpt-6.2-astra | Harness: Codex | Operator: S Hartsock | Time: 20:10 EST | Date: 2026-12-09

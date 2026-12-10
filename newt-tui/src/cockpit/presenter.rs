@@ -1409,6 +1409,12 @@ impl Presenter {
             }
             self.drain_pty()?;
             self.poll_keys()?;
+            if let Some(reply) = self
+                .pending_read
+                .take_if(|_| self.surface.take_idle_wake(&self.editor))
+            {
+                let _ = reply.send(Ok(ReadOutcome::Wake));
+            }
             self.sync_modal_edge();
             if self.dirty || self.last_draw.elapsed() >= CLOCK_TICK {
                 self.draw()?;
@@ -1551,6 +1557,7 @@ impl Presenter {
                     .set_runtime_context(&model, &endpoint, gauge, &session);
                 self.dirty = true;
             }
+            SurfaceRequest::SetWaker(wake) => self.surface.set_waker(wake),
             SurfaceRequest::SetBackgroundJobs(jobs) => {
                 self.surface.set_background_jobs(jobs);
                 self.dirty = true;
@@ -3985,3 +3992,5 @@ mod migration_acceptance;
 pub(crate) use migration_acceptance::{
     cockpit_migration_case, persona_migration_case, startup_migration_case,
 };
+
+// Model: gpt-6.2-astra | Harness: Codex | Operator: S Hartsock | Time: 20:15 EST | Date: 2026-12-09

@@ -17,6 +17,14 @@ pub(crate) struct RowState {
 }
 
 impl RowState {
+    pub(crate) fn pending(label: String) -> Self {
+        Self {
+            label,
+            login: Login::Unavailable,
+            disabled: false,
+        }
+    }
+
     pub(crate) fn shadowed() -> Self {
         Self {
             label: "shadowed configuration".into(),
@@ -236,3 +244,5 @@ mod tests {
         assert!(!row.can_login() && !row.needs_login());
     }
 }
+
+// Model: gpt-6.2-astra | Harness: Codex | Operator: S Hartsock | Time: 20:10 EST | Date: 2026-12-09

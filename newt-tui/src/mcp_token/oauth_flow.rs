@@ -2023,18 +2023,42 @@ impl std::fmt::Display for LoginPhase {
 
 /// The phase a running login has reached, read by its caller when it fails.
 /// The flow's own errors keep their text; the phase rides beside them.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct LoginProgress(std::sync::Arc<LoginState>);
+
 #[derive(Debug, Default)]
-pub(crate) struct LoginProgress(std::sync::atomic::AtomicU8);
+struct LoginState {
+    phase: std::sync::atomic::AtomicU8,
+    callback_deadline: std::sync::OnceLock<std::time::Instant>,
+}
+
+const CALLBACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 
 impl LoginProgress {
+    pub(crate) fn pending_label(&self, now: std::time::Instant) -> String {
+        if self.phase() == LoginPhase::Callback {
+            if let Some(deadline) = self.0.callback_deadline.get() {
+                let left = deadline.saturating_duration_since(now);
+                let seconds = left.as_secs() + u64::from(left.subsec_nanos() > 0);
+                return format!(
+                    "browser sign-in pending · {}:{:02} left when opened",
+                    seconds / 60,
+                    seconds % 60
+                );
+            }
+        }
+        self.phase().to_string()
+    }
+
     fn enter(&self, phase: LoginPhase) {
         self.0
+            .phase
             .store(phase as u8, std::sync::atomic::Ordering::Relaxed);
     }
 
     #[cfg_attr(not(feature = "rich-tui"), allow(dead_code))]
     pub(crate) fn phase(&self) -> LoginPhase {
-        LoginPhase::ALL[usize::from(self.0.load(std::sync::atomic::Ordering::Relaxed))]
+        LoginPhase::ALL[usize::from(self.0.phase.load(std::sync::atomic::Ordering::Relaxed))]
     }
 }
 
@@ -2192,6 +2216,48 @@ pub(crate) async fn run_oauth_flow_cancellable(
     cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     progress: &LoginProgress,
 ) -> anyhow::Result<()> {
+    prepare_login(
+        server_name,
+        server_url,
+        configured,
+        policy,
+        cancel,
+        progress,
+        true,
+    )
+    .await?
+    .await
+}
+
+pub(crate) async fn prepare_oauth_flow(
+    server_name: &str,
+    server_url: &str,
+    configured: &ConfiguredOAuth,
+    policy: &OAuthHopPolicy,
+    cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    progress: &LoginProgress,
+) -> anyhow::Result<impl std::future::Future<Output = anyhow::Result<()>> + Send + 'static> {
+    prepare_login(
+        server_name,
+        server_url,
+        configured,
+        policy,
+        cancel,
+        progress,
+        false,
+    )
+    .await
+}
+
+async fn prepare_login(
+    server_name: &str,
+    server_url: &str,
+    configured: &ConfiguredOAuth,
+    policy: &OAuthHopPolicy,
+    cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    progress: &LoginProgress,
+    foreground_output: bool,
+) -> anyhow::Result<impl std::future::Future<Output = anyhow::Result<()>> + Send + 'static> {
     progress.enter(LoginPhase::Prepare);
     check_login_cancel(cancel.as_deref())?;
     validate_browser_resource(server_url)?;
@@ -2322,88 +2388,117 @@ pub(crate) async fn run_oauth_flow_cancellable(
     }
 
     // Best-effort browser open — failure is not fatal; the user can paste.
+    let deadline = *progress
+        .0
+        .callback_deadline
+        .get_or_init(|| std::time::Instant::now() + CALLBACK_TIMEOUT);
     let _ = open_browser(&auth_url);
 
     // ── 6. Wait for callback ──────────────────────────────────────────────
     println!("\nWaiting for authorization callback on port {actual_port}…");
 
-    // Hand the already-bound listener to the blocking callback waiter via a
-    // tokio blocking task so we don't freeze the async runtime.
-    let expected_callback_path = callback.path;
-    let expected_state = state.clone();
-    let expected_issuer = issuer.clone();
-    let issuer_parameter_advertised = discovered.authorization_response_iss_parameter_supported;
-    let callback_cancel = cancel.clone();
-    let code = tokio::task::spawn_blocking(move || {
-        wait_for_oauth_callback(
-            listener,
-            expected_callback_path,
-            expected_state,
-            expected_issuer,
-            issuer_parameter_advertised,
-            callback_cancel,
-        )
-    })
-    .await??;
-    check_login_cancel(cancel.as_deref())?;
+    let server_name = server_name.to_owned();
+    let policy = policy.clone();
+    let progress = progress.clone();
+    Ok(async move {
+        // Hand the already-bound listener to the blocking callback waiter via a
+        // tokio blocking task so we don't freeze the async runtime.
+        let expected_callback_path = callback.path;
+        let expected_state = state.clone();
+        let expected_issuer = issuer.clone();
+        let issuer_parameter_advertised = discovered.authorization_response_iss_parameter_supported;
+        let callback_cancel = cancel.clone();
+        let callback = tokio::task::spawn_blocking(move || {
+            wait_for_oauth_callback_until(
+                listener,
+                expected_callback_path,
+                expected_state,
+                expected_issuer,
+                issuer_parameter_advertised,
+                callback_cancel,
+                deadline,
+            )
+        });
+        let code = active_callback_code(callback, cancel.as_deref()).await?;
 
-    progress.enter(LoginPhase::TokenExchange);
-    // ── 7. Token exchange ─────────────────────────────────────────────────
-    println!("Authorization code received — exchanging for tokens…");
-
-    let token_url =
-        validate_discovery_hop_with_policy(&token_endpoint, "token endpoint", false, policy)?;
-    let token_http = fenced_client_for_url_with_policy(&token_url, false, policy)?;
-    let mut token_form = discovered.code_exchange_form(code, &redirect_uri, &pkce.verifier);
-    let token_request = apply_client_authentication(
-        token_http.post(token_url.clone())?,
-        &client,
-        &mut token_form,
-    )?;
-    let resp = token_request.form(&token_form).send().await?;
-
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = bounded_response_body(resp).await.unwrap_or_default();
-        return Err(TokenExchangeRefused {
-            status,
-            code: safe_oauth_error_code_of(&body),
+        progress.enter(LoginPhase::TokenExchange);
+        // ── 7. Token exchange ─────────────────────────────────────────────────
+        if foreground_output {
+            println!("Authorization code received — exchanging for tokens…");
         }
-        .into());
-    }
 
-    let body = bounded_response_body(resp).await?;
-    let tok = parse_token_response(&body)?;
+        let token_url =
+            validate_discovery_hop_with_policy(&token_endpoint, "token endpoint", false, &policy)?;
+        let token_http = fenced_client_for_url_with_policy(&token_url, false, &policy)?;
+        let mut token_form = discovered.code_exchange_form(code, &redirect_uri, &pkce.verifier);
+        let token_request = apply_client_authentication(
+            token_http.post(token_url.clone())?,
+            &client,
+            &mut token_form,
+        )?;
+        let exchange = token_request.form(&token_form);
+        check_login_cancel(cancel.as_deref())?;
+        let resp = exchange.send().await?;
 
-    check_login_cancel(cancel.as_deref())?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body = bounded_response_body(resp).await.unwrap_or_default();
+            return Err(TokenExchangeRefused {
+                status,
+                code: safe_oauth_error_code_of(&body),
+            }
+            .into());
+        }
 
-    progress.enter(LoginPhase::Save);
-    // ── 8. Persist ────────────────────────────────────────────────────────
-    let transaction = acquire_credential_lock(&dir, server_name)?;
-    ensure_credential_snapshot(&dir, server_name, &initial_snapshot)?;
-    let token = updated_token_file(
-        &tok.access_token,
-        tok.refresh_token.as_deref(),
-        tok.expires_in,
-        &tok.extra,
-        &discovered.resource,
-        &discovered.issuer,
-    );
-    publish_credential_generation(
-        &dir,
-        server_name,
-        &CredentialBundle {
-            token,
-            meta,
-            client,
-        },
-        initial_hermes_cursor,
-        &transaction,
-    )
-    .with_context(|| format!("persisting OAuth credential generation for `{server_name}`"))?;
+        let body = bounded_response_body(resp).await?;
+        let tok = parse_token_response(&body)?;
 
-    println!("✓ Authenticated `{server_name}`. Newt credential generation saved privately.");
-    Ok(())
+        check_login_cancel(cancel.as_deref())?;
+
+        progress.enter(LoginPhase::Save);
+        // ── 8. Persist ────────────────────────────────────────────────────────
+        let transaction = acquire_credential_lock(&dir, &server_name)?;
+        check_login_cancel(cancel.as_deref())?;
+        ensure_credential_snapshot(&dir, &server_name, &initial_snapshot)?;
+        let token = updated_token_file(
+            &tok.access_token,
+            tok.refresh_token.as_deref(),
+            tok.expires_in,
+            &tok.extra,
+            &discovered.resource,
+            &discovered.issuer,
+        );
+        check_login_cancel(cancel.as_deref())?;
+        publish_credential_generation(
+            &dir,
+            &server_name,
+            &CredentialBundle {
+                token,
+                meta,
+                client,
+            },
+            initial_hermes_cursor,
+            &transaction,
+        )
+        .with_context(|| format!("persisting OAuth credential generation for `{server_name}`"))?;
+
+        if foreground_output {
+            println!(
+                "✓ Authenticated `{server_name}`. Newt credential generation saved privately."
+            );
+        }
+        Ok(())
+    })
+}
+
+/// The listener may have accepted a code just before the operator cancelled the job.
+async fn active_callback_code(
+    callback: tokio::task::JoinHandle<anyhow::Result<String>>,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> anyhow::Result<String> {
+    let code = callback.await??;
+    check_login_cancel(cancel)?;
+    Ok(code)
 }
 
 /// What a login says about the callback path. A rejected `redirect_uri` is a
@@ -2441,6 +2536,11 @@ fn check_login_cancel(cancel: Option<&std::sync::atomic::AtomicBool>) -> anyhow:
     Ok(())
 }
 
+#[path = "callback_listener.rs"]
+mod callback_listener;
+use callback_listener::wait_for_oauth_callback_until;
+
+#[cfg(test)]
 fn wait_for_oauth_callback(
     listener: std::net::TcpListener,
     expected_callback_path: String,
@@ -2449,76 +2549,15 @@ fn wait_for_oauth_callback(
     issuer_parameter_advertised: bool,
     cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 ) -> anyhow::Result<String> {
-    listener.set_nonblocking(true)?;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
-    loop {
-        check_login_cancel(cancel.as_deref())?;
-        let (mut stream, _) = match listener.accept() {
-            Ok(connection) => connection,
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                if std::time::Instant::now() >= deadline {
-                    anyhow::bail!("timed out waiting for OAuth callback");
-                }
-                std::thread::sleep(std::time::Duration::from_millis(25));
-                continue;
-            }
-            Err(error) => return Err(error.into()),
-        };
-        stream.set_read_timeout(Some(std::time::Duration::from_secs(2)))?;
-        let mut buf = [0u8; 8192];
-        let n = match stream.read(&mut buf) {
-            Ok(n) => n,
-            Err(_) => {
-                write_callback_response(&mut stream, "408 Request Timeout", b"Invalid callback");
-                continue;
-            }
-        };
-        let request = match std::str::from_utf8(&buf[..n]) {
-            Ok(request) if request.contains("\r\n\r\n") => request,
-            _ => {
-                write_callback_response(&mut stream, "400 Bad Request", b"Invalid callback");
-                continue;
-            }
-        };
-        let target = match callback_request_target(request) {
-            Ok(target) => target,
-            Err(_) => {
-                write_callback_response(&mut stream, "400 Bad Request", b"Invalid callback");
-                continue;
-            }
-        };
-        let returned_path = target.split_once('?').map_or(target, |(path, _)| path);
-        if returned_path != expected_callback_path {
-            write_callback_response(&mut stream, "404 Not Found", b"Unknown callback path");
-            continue;
-        }
-        let callback = parse_callback(target);
-        match validate_authorization_response(
-            &callback,
-            &expected_state,
-            &expected_issuer,
-            issuer_parameter_advertised,
-        ) {
-            Ok(code) => {
-                write_callback_response(
-                        &mut stream,
-                        "200 OK",
-                        b"<html><body><h2>Authorization successful</h2><p>You can close this tab and return to newt.</p></body></html>",
-                    );
-                return Ok(code);
-            }
-            Err(error)
-                if callback.state.as_deref() == Some(expected_state.as_str())
-                    && callback.error.is_some() =>
-            {
-                write_callback_response(&mut stream, "400 Bad Request", b"Authorization rejected");
-                return Err(error);
-            }
-            Err(_) => {
-                write_callback_response(&mut stream, "400 Bad Request", b"Invalid callback");
-            }
-        }
-    }
+    wait_for_oauth_callback_until(
+        listener,
+        expected_callback_path,
+        expected_state,
+        expected_issuer,
+        issuer_parameter_advertised,
+        cancel,
+        std::time::Instant::now() + CALLBACK_TIMEOUT,
+    )
 }
 
 #[cfg(test)]
@@ -2541,3 +2580,5 @@ fn urlencoding_encode(s: &str) -> String {
 #[cfg(test)]
 #[path = "oauth_flow_tests.rs"]
 mod tests;
+
+// Model: gpt-6.2-astra | Harness: Codex | Operator: S Hartsock | Time: 20:10 EST | Date: 2026-12-09

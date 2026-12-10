@@ -1434,6 +1434,10 @@ impl Drop for RawPasteGuard {
 }
 
 impl RichSurface {
+    pub(crate) fn take_idle_wake(&self, editor: &MountedEditor) -> bool {
+        editor.is_blank() && self.waker.take()
+    }
+
     pub(crate) fn new(history_path: Option<PathBuf>) -> anyhow::Result<Self> {
         // Say once, at startup, what was wrong with `NEWT_THEME`. A theme that
         // silently half-applies looks like a rendering bug everywhere except
@@ -1617,7 +1621,7 @@ impl RichSurface {
             if !event::poll(Duration::from_millis(250))? {
                 // Ring only wakes an EMPTY prompt: never discard what the
                 // operator is typing. A ring that finds text stays rung.
-                if me.is_blank() && self.waker.take() {
+                if self.take_idle_wake(&me) {
                     break ReadOutcome::Wake;
                 }
                 continue;
@@ -1875,3 +1879,5 @@ mod history_tests;
 #[cfg(test)]
 #[path = "rich_input_tests/mounted_state.rs"]
 mod mounted_state_tests;
+
+// Model: gpt-6.2-astra | Harness: Codex | Operator: S Hartsock | Time: 20:15 EST | Date: 2026-12-09

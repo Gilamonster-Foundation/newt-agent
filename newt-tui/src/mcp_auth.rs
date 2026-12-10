@@ -1,6 +1,5 @@
 //! In-session browser login uses the live MCP manager and the operator's existing grants.
 
-use crate::auth_command::{login_batch, BatchOutcome};
 use crate::chat::InputSurface;
 use crate::mcp::Mcp;
 use crate::mcp_auth_panel::{batch_answer, pick, resource_approval, BatchAnswer, Pick};
@@ -34,7 +33,7 @@ pub(crate) fn current_report(workspace: &str) -> anyhow::Result<McpDiscoveryRepo
     Ok(discovery(&cfg, workspace))
 }
 
-fn still_selected(
+pub(crate) fn still_selected(
     report: &McpDiscoveryReport,
     selected: &DiscoveredMcpServer,
 ) -> anyhow::Result<()> {
@@ -50,6 +49,9 @@ fn still_selected(
 }
 
 fn row_state(mcp: &Mcp, entry: &McpServerEntry) -> RowState {
+    if let Some(label) = mcp.pending_login_label(&entry.name) {
+        return RowState::pending(label);
+    }
     let saved = entry
         .url
         .as_ref()
@@ -91,18 +93,18 @@ pub(crate) fn login_failure(entry: &McpServerEntry, error: &anyhow::Error) -> St
     }
 }
 
-pub(crate) fn login<F>(
+fn login<F>(
     selected: &mut DiscoveredMcpServer,
     mcp: &mut Mcp,
     surface: &mut dyn InputSurface,
     gate: &mut PromptPermissionGate<'_, F>,
     context: &Context<'_>,
-) -> anyhow::Result<usize>
+) -> anyhow::Result<Option<usize>>
 where
     F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice,
 {
     let error = match login_once(selected, mcp, surface, gate, context) {
-        Ok(count) => return Ok(count),
+        Ok(outcome) => return Ok(outcome),
         Err(error) => error,
     };
     let Some(resource) = error
@@ -151,7 +153,7 @@ fn login_once<F>(
     surface: &mut dyn InputSurface,
     gate: &mut PromptPermissionGate<'_, F>,
     context: &Context<'_>,
-) -> anyhow::Result<usize>
+) -> anyhow::Result<Option<usize>>
 where
     F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice,
 {
@@ -169,6 +171,8 @@ where
         entry.enabled = true;
         Some(path)
     };
+    let selected = selected.clone();
+    let workspace = context.workspace.to_owned();
     perform(
         mcp,
         surface,
@@ -176,8 +180,8 @@ where
         context,
         &entry,
         ActionKind::Login,
-        || {
-            still_selected(&current_report(context.workspace)?, selected)?;
+        move || {
+            still_selected(&current_report(&workspace)?, &selected)?;
             if let Some(path) = owner {
                 Config::enable_mcp_server_after_login(&path, &selected.entry)
                 .map_err(|_| ConfigFailure("Login saved. Could not enable the selected entry in its owning configuration."))?;
@@ -197,7 +201,7 @@ where
     F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice,
 {
     let (color, verbose, exit) = (gate.color, gate.verbose, gate.exit);
-    let mut print = |line: &str| crate::print_newt(line, color, verbose);
+    let print = |line: &str| crate::print_newt(line, color, verbose);
     let mut outcomes = BTreeMap::<String, (DiscoveredMcpServer, String)>::new();
     loop {
         let report = current_report(context.workspace)?;
@@ -215,7 +219,11 @@ where
                     (previous.source == server.source && previous_entry == *entry)
                         .then(|| message.clone())
                 });
-                (entry.name.clone(), row_state(mcp, entry), last)
+                (
+                    entry.name.clone(),
+                    row_state(mcp, entry),
+                    last.or_else(|| mcp.picker_outcome(server)),
+                )
             })
             .collect();
         rows.extend(
@@ -226,57 +234,35 @@ where
         );
         let pick = pick(&rows, |menu| surface.present_interaction(menu));
         context.cancel.store(false, Ordering::Relaxed);
-        let mut attempt = |server: &DiscoveredMcpServer, surface: &mut dyn InputSurface| {
-            let mut selected = server.clone();
-            let result = login(&mut selected, mcp, surface, gate, &context)
-                .map_err(|error| login_failure(&selected.entry, &error));
-            let message = match &result {
-                Ok(count) if mcp.is_muted(&server.entry.name) => {
-                    format!("Signed in · {count} tools connected · muted this session")
-                }
-                Ok(count) => format!("Signed in · {count} tools connected"),
-                Err(reason) => reason.clone(),
-            };
-            outcomes.insert(selected.entry.name.clone(), (selected, message.clone()));
-            result.map(|_| message)
-        };
         match pick {
             Pick::Server(i) => {
-                let message = attempt(&report.servers[i], surface).unwrap_or_else(|reason| reason);
+                let mut server = report.servers[i].clone();
+                let message = match login(&mut server, mcp, surface, gate, &context) {
+                    Ok(None) => {
+                        print(&crate::mcp_manager::pending_message(&server.entry.name));
+                        return Ok(());
+                    }
+                    Ok(Some(count)) if mcp.is_muted(&server.entry.name) => {
+                        format!("Signed in · {count} tools connected · muted this session")
+                    }
+                    Ok(Some(count)) => format!("Signed in · {count} tools connected"),
+                    Err(error) => login_failure(&server.entry, &error),
+                };
                 print(&message);
+                outcomes.insert(server.entry.name.clone(), (server, message));
             }
             Pick::All => {
-                let targets: Vec<_> = report
+                let targets = report
                     .servers
-                    .iter()
+                    .into_iter()
                     .zip(&rows)
                     .filter(|(_, (_, state, _))| state.needs_login())
                     .map(|(server, _)| server)
                     .collect();
-                let _ = login_batch(
-                    &targets,
-                    |server| &server.entry.name,
-                    |server| match batch_answer(&server.entry.name, server.entry.enabled, |menu| {
-                        surface.present_interaction(menu)
-                    }) {
-                        BatchAnswer::Login => {
-                            BatchOutcome::Attempted(attempt(server, surface).map(|_| ()))
-                        }
-                        BatchAnswer::Skip => BatchOutcome::Skipped,
-                        BatchAnswer::Stop => BatchOutcome::Stopped,
-                        BatchAnswer::Exit => {
-                            if let Some(exit) = exit {
-                                exit.store(true, Ordering::Relaxed);
-                            }
-                            BatchOutcome::Stopped
-                        }
-                    },
-                    &|| {
-                        context.cancel.load(Ordering::Relaxed)
-                            || exit.is_some_and(|exit| exit.load(Ordering::Relaxed))
-                    },
-                    &mut print,
-                );
+                if !mcp.queue_auth_batch(targets, true) {
+                    print("An MCP sign-in batch is already running.");
+                }
+                return Ok(());
             }
             Pick::Close => return Ok(()),
             Pick::Exit => {
@@ -290,6 +276,99 @@ where
             return Ok(());
         }
     }
+}
+
+pub(crate) fn advance_auth_batch<F>(
+    mcp: &mut Mcp,
+    surface: &mut dyn InputSurface,
+    gate: &mut PromptPermissionGate<'_, F>,
+    context: &Context<'_>,
+) -> anyhow::Result<()>
+where
+    F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice,
+{
+    while let Some((mut server, ask_each)) = mcp.next_auth_target() {
+        let name = &server.entry.name;
+        if ask_each {
+            match batch_answer(name, server.entry.enabled, |menu| {
+                surface.present_interaction(menu)
+            }) {
+                BatchAnswer::Skip => {
+                    mcp.record_batch_step(&crate::auth_command::BatchOutcome::Skipped);
+                    crate::print_newt(
+                        &format!("{} · skipped", name.escape_debug()),
+                        gate.color,
+                        gate.verbose,
+                    );
+                    continue;
+                }
+                BatchAnswer::Stop => {
+                    mcp.record_batch_step(&crate::auth_command::BatchOutcome::Stopped);
+                    if let Some(summary) = mcp.stop_auth_batch() {
+                        crate::print_newt(&summary, gate.color, gate.verbose);
+                    }
+                    break;
+                }
+                BatchAnswer::Exit => {
+                    mcp.record_batch_step(&crate::auth_command::BatchOutcome::Stopped);
+                    if let Some(summary) = mcp.stop_auth_batch() {
+                        crate::print_newt(&summary, gate.color, gate.verbose);
+                    }
+                    if let Some(exit) = gate.exit {
+                        exit.store(true, Ordering::Relaxed);
+                    }
+                    break;
+                }
+                BatchAnswer::Login => {}
+            }
+        }
+        context.cancel.store(false, Ordering::Relaxed);
+        let result = login(&mut server, mcp, surface, gate, context);
+        let name = &server.entry.name;
+        match result {
+            Ok(None) => {
+                mcp.wait_for_batch_login(name);
+                crate::print_newt(
+                    &crate::mcp_manager::pending_message(name),
+                    gate.color,
+                    gate.verbose,
+                );
+                break;
+            }
+            Ok(Some(count)) => {
+                mcp.record_batch_step(&crate::auth_command::BatchOutcome::Attempted(Ok(())));
+                crate::print_newt(
+                    &format!("{} · {count} tools connected", name.escape_debug()),
+                    gate.color,
+                    gate.verbose,
+                );
+            }
+            Err(error) => {
+                let reason = login_failure(&server.entry, &error);
+                mcp.record_batch_step(&crate::auth_command::BatchOutcome::Attempted(Err(
+                    reason.clone()
+                )));
+                crate::print_newt(
+                    &format!("{} · {reason}", name.escape_debug()),
+                    gate.color,
+                    gate.verbose,
+                );
+                if context.cancel.load(Ordering::Relaxed)
+                    || gate.exit.is_some_and(|exit| exit.load(Ordering::Relaxed))
+                {
+                    mcp.record_batch_step(&crate::auth_command::BatchOutcome::Stopped);
+                    if let Some(summary) = mcp.stop_auth_batch() {
+                        crate::print_newt(&summary, gate.color, gate.verbose);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    if let Some(summary) = mcp.completed_batch_summary() {
+        crate::print_newt(&summary, gate.color, gate.verbose);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -315,4 +394,4 @@ mod tests {
     }
 }
 
-// Model: GPT-6 | Harness: Codex | Operator: S Hartsock | Time: 18:28 EST | Date: 2026-12-08
+// Model: gpt-6.2-astra | Harness: Codex | Operator: S Hartsock | Time: 20:10 EST | Date: 2026-12-09
