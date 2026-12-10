@@ -187,6 +187,9 @@ pub struct ExposureSettings {
     /// tool put in the model's reach. Empty outside DevOps mode, so a tool's
     /// level never leaks into an ordinary session.
     pub tool_levels: std::collections::BTreeMap<String, crate::config::ToolLevel>,
+    /// Operator configuration for the DevOps runbook directory.
+    pub runbook_dir: Option<String>,
+    pub runbook_allow_git_worktree: bool,
 }
 
 impl Default for ExposureSettings {
@@ -202,6 +205,8 @@ impl Default for ExposureSettings {
             pane_pi_enabled: false,
             pane_intent: Default::default(),
             tool_levels: Default::default(),
+            runbook_dir: None,
+            runbook_allow_git_worktree: false,
         }
     }
 }
@@ -219,6 +224,8 @@ impl From<crate::config::ToolExposureConfig> for ExposureSettings {
             pane_pi_enabled: false,
             pane_intent: Default::default(),
             tool_levels: Default::default(),
+            runbook_dir: None,
+            runbook_allow_git_worktree: false,
         }
     }
 }
@@ -268,6 +275,8 @@ impl ExposureSettings {
                 list.extend(cfg.tools.keys().cloned());
             }
             self.tool_levels = cfg.effective_levels();
+            self.runbook_dir.clone_from(&cfg.dir);
+            self.runbook_allow_git_worktree = cfg.allow_git_worktree;
         }
         self
     }
@@ -446,6 +455,14 @@ impl HiddenTools {
     /// The operator's DevOps level for an MCP tool this turn (#3547).
     pub(crate) fn tool_level(&self, name: &str) -> Option<crate::config::ToolLevel> {
         self.state().policy.tool_level(name)
+    }
+
+    pub(crate) fn runbook_storage(&self) -> (Option<String>, bool) {
+        let state = self.state();
+        (
+            state.policy.runbook_dir.clone(),
+            state.policy.runbook_allow_git_worktree,
+        )
     }
 
     /// Whether the operator's tool policy excludes `name` this turn (#2932).

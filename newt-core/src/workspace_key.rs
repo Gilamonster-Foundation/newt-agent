@@ -94,6 +94,14 @@ fn git_identity(start: &Path) -> Option<(String, String)> {
     Some((url, branch))
 }
 
+/// Confirm every ancestor is free of a Git worktree marker. A linked worktree
+/// uses a file, and an unreadable marker does not establish that it is absent.
+pub(crate) fn outside_git(path: &Path) -> bool {
+    path.ancestors().all(|ancestor| {
+        matches!(std::fs::symlink_metadata(ancestor.join(".git")), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+    })
+}
+
 /// Walk up from `start` (inclusive) looking for a `.git` entry, mirroring
 /// `git rev-parse --git-dir` discovery: a *directory* is the git dir
 /// itself; a *file* is a worktree/submodule pointer (`gitdir: <path>`)
