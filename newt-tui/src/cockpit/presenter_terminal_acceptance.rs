@@ -5,6 +5,54 @@ use crate::cockpit::test_tty::{
 
 const CTRL_C: &[u8] = &[0x03];
 
+/// Grounds the exit-word and flock routing tests in a presenter with a live
+/// seat. Each child opens its own terminal and observes the session's read.
+#[test]
+#[ignore = "real-PTY acceptance tier; weekly, release, and scoped PTY CI only"]
+fn flock_exit_ends_the_session_at_the_prompt_and_mid_turn() {
+    for mode in ["flock_exit_idle", "flock_exit_busy"] {
+        crate::interaction_view_pty_test::drive_cockpit_case(mode);
+    }
+}
+
+pub(crate) fn flock_exit_case(busy: bool) {
+    let tty = TestTty::install();
+    let surface = crate::rich_input::RichSurface::new(None).unwrap();
+    let mut cockpit = Presenter::open(surface).unwrap();
+    let flock = crate::flock_view::tests::seat_member(&mut cockpit.switch);
+    cockpit
+        .handle_request(SurfaceRequest::SetFlock(Arc::new(flock)))
+        .unwrap();
+    let (reply, read) = std::sync::mpsc::sync_channel(1);
+    let request = SurfaceRequest::ReadLine {
+        prompt: String::new(),
+        reply,
+    };
+    if busy {
+        let cancel = Arc::new(AtomicBool::new(false));
+        cockpit
+            .handle_request(SurfaceRequest::TurnStarted {
+                cancel: cancel.clone(),
+            })
+            .unwrap();
+        cockpit.submit("exit".into());
+        assert!(cancel.load(Ordering::SeqCst));
+        cockpit.handle_request(SurfaceRequest::TurnEnded).unwrap();
+        cockpit.handle_request(request).unwrap();
+    } else {
+        cockpit.handle_request(request).unwrap();
+        cockpit.submit("exit".into());
+    }
+    let outcome = read.try_recv();
+    drop(cockpit);
+    drop(tty);
+    println!("session read: {outcome:?}");
+    assert!(
+        matches!(outcome, Ok(Ok(ReadOutcome::Eof))),
+        "session read: {outcome:?}"
+    );
+}
+
 /// Grounds the pager's row model and modal reservation in the real cockpit:
 /// cursor-addressed rows must reach the operator tty, own input through resize,
 /// and disappear before the restored composer accepts its next submission.

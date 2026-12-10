@@ -5,7 +5,9 @@
 //! `Roster`, taken by the surface each frame; nothing here reaches into a
 //! member. Input always belongs to `main`: the keys handled here move a
 //! selection, ask the roster to stop a member, or ask the surface to show a
-//! member's log read-only. None of them sends a member anything.
+//! member's log read-only. None of them sends a member anything. One member
+//! kind is different (#3569): a durable sub-agent's row asks the surface to
+//! give the prompt to it; step members keep the rule.
 //!
 //! The list is absent when the session has no members, and collapses to one
 //! line when the terminal is short.
@@ -325,6 +327,9 @@ pub(crate) enum ListAction {
     None,
     /// Show member `id`'s log, read-only.
     View(u64),
+    /// Give the prompt to durable member `id` (#3569). Only a durable member
+    /// is ever offered this; a step member's row only views.
+    SwitchIn(u64),
     /// Ask the roster to stop member `id`.
     Stop(u64),
     /// Ask the roster to stop every member.
@@ -376,7 +381,13 @@ impl Focus {
             ListKey::Up => self.select(list, at - 1),
             ListKey::Down => self.select(list, (at + 1).min(list.members.len())),
             ListKey::Enter => {
-                return member.map_or(ListAction::Leave, |m| ListAction::View(m.id));
+                return member.map_or(ListAction::Leave, |m| {
+                    if newt_core::agentic::flock::durable_name(&m.role).is_some() {
+                        ListAction::SwitchIn(m.id)
+                    } else {
+                        ListAction::View(m.id)
+                    }
+                });
             }
             ListKey::Stop => {
                 return member

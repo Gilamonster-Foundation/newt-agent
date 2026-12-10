@@ -207,6 +207,26 @@ pub(crate) fn conversation_titled(verb: &str, id: &str, created: bool) -> Option
     )
 }
 
+/// `/flock new <name>` — a confined durable sub-agent started: authority
+/// handed to a child process, so a [`EventKind::Grant`]. `name` is the
+/// member's own handle (letters, digits, `-`, `_`), never the operator's
+/// prose.
+pub(crate) fn flock_started(name: &str, access: &str) -> Option<JournalEvent> {
+    record(EventKind::Grant, "flock", name, access, "/flock new")
+}
+
+/// `/flock stop <name>` — a durable sub-agent asked to stop: a
+/// [`EventKind::Kill`].
+pub(crate) fn flock_stopped(name: &str) -> Option<JournalEvent> {
+    record(
+        EventKind::Kill,
+        "flock",
+        name,
+        "durable sub-agent stop requested",
+        "/flock stop",
+    )
+}
+
 /// The route a conversation-op line was typed through: the door and the verb,
 /// and nothing after them — the rest is an id and, for `rename`, the
 /// operator's own words.
@@ -231,6 +251,33 @@ mod tests {
     /// trail. The guard blanks `JOURNAL_PATH_ENV`, so these run fs-free.
     fn guard() -> newt_core::test_guard::GlobalSettingsGuard {
         newt_core::test_guard::GlobalSettingsGuard::acquire()
+    }
+
+    /// #3569: starting a member is authority granted and stopping it is a
+    /// kill; both name the member and the route actually typed.
+    #[test]
+    fn a_flock_start_is_a_grant_and_a_stop_is_a_kill() {
+        let _g = guard();
+        let started = flock_started(
+            "scout",
+            "Read: all\nWrite: None.\nCommands: none\nNetwork: none",
+        )
+        .expect("/flock is an Event row");
+        let stopped = flock_stopped("scout").expect("/flock is an Event row");
+        assert_eq!(started.kind, EventKind::Grant);
+        assert_eq!(
+            started.detail,
+            "Read: all\nWrite: None.\nCommands: none\nNetwork: none"
+        );
+        assert_eq!(stopped.kind, EventKind::Kill);
+        assert_eq!(
+            (started.subject.as_str(), started.via.as_str()),
+            ("scout", "/flock new")
+        );
+        assert_eq!(
+            (stopped.subject.as_str(), stopped.via.as_str()),
+            ("scout", "/flock stop")
+        );
     }
 
     #[test]

@@ -26,6 +26,7 @@ name = "newt_cli"
 path = "src/lib.rs"
 
 [dependencies]
+tempfile.workspace = true
 async-trait.workspace = true
 # Reuse the shell's existing portable PATH/PATHEXT lookup for doctor.
 brush-core = { package = "brush-ocap-core", version = "=0.6.0-rc.1" }
@@ -126,7 +127,6 @@ regex.workspace = true
 # Real-fs CLI tests share one lane (`#[serial(real_fs)]`) — no workspace
 # entry yet; version matches newt-core's direct dep.
 serial_test = "3"
-tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 wiremock.workspace = true
 

@@ -321,6 +321,8 @@ mod models_panel;
 mod session_worker;
 // #1669 PR-B: the tab projection that crosses the surface protocol.
 mod agent_list;
+#[cfg(all(unix, feature = "rich-tui"))]
+mod flock_view;
 mod setup;
 mod setup_tui;
 mod shepherd_run;
@@ -10222,8 +10224,18 @@ fn dispatch_slash_with_ask(
         "exit" | "quit" | "help" | "version" | "workspace" | "config" => {
             commands::meta::dispatch(cmd, arg1, workspace, color, verbose, markdown)
         }
-        "thinking" | "tenacity" | "cognition" | "psyche" | "shepherding" => {
+        "thinking" | "tenacity" | "cognition" | "psyche" => {
             commands::settings::dispatch(cmd, arg1, input, workspace, color, verbose)
+        }
+        // #3569: the chat loop answers `/flock` with the session's durable
+        // members; reached here there are none, and `shepherd` needs none.
+        "flock" => {
+            for line in
+                commands::flock::run(input, None, false, || Err("no live session".into())).lines
+            {
+                print_newt(&line, color, verbose);
+            }
+            Ok(true)
         }
         "models" | "probe" | "model" | "backend" | "backends" | "summarizer" => {
             commands::model::dispatch(cmd, arg1, arg2, color, verbose)

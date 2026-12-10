@@ -140,6 +140,9 @@ pub struct HeadlessArgs {
     /// `--member`: this run is a shepherd member (#3370). It reports each tool
     /// call on stderr and ends its trace with one `member_end` record.
     pub member: bool,
+    /// `--member-durable` (#3569): the member waits for each message and
+    /// answers it, across turns, until its stdin ends.
+    pub member_durable: bool,
 }
 
 /// The one name that is not a `[prompt] preset`: the bare `Workspace root:` message.
@@ -934,33 +937,83 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
             .ok()
     });
     let started = Instant::now();
-    driver
-        .submit(instruction.trim())
-        .map_err(|e| anyhow::anyhow!("submit failed: {e:?}"))?;
+    // #3569: a durable member answers messages until its stdin ends.
+    anyhow::ensure!(
+        !args.member_durable || lane == HeadlessLane::Confined,
+        "--member-durable requires a confined member"
+    );
+    if !args.member_durable {
+        driver
+            .submit(instruction.trim())
+            .map_err(|e| anyhow::anyhow!("submit failed: {e:?}"))?;
+    }
     // A `headless` run IS a real model turn — announce it through the seam so the
     // pane shows Working for the duration of the driver loop.
     newt_core::lifecycle::emit(newt_core::lifecycle::LifecycleEvent::TurnStarted);
 
     // A member's stdin is its lifeline (#3370). Its shepherd holds the other
     // end open and writes nothing, so the end of the stream means "end now",
-    // or that the shepherd is gone.
-    let cut = args.member.then(|| lifeline(std::io::stdin()).0);
-    let outcome = loop {
-        match driver.poll() {
-            TurnStatus::Completed(o) => break Ok(o),
-            TurnStatus::Failed(e) => break Err(e),
-            TurnStatus::Idle | TurnStatus::Running => {
-                if cut
-                    .as_ref()
-                    .is_some_and(|cut| cut.load(std::sync::atomic::Ordering::SeqCst))
-                {
-                    // Dropping the turn is what ends the tool processes it
-                    // started; killing this process would leave them running.
-                    driver.cancel();
-                    break Err("ended by its shepherd".to_string());
+    // or that the shepherd is gone. A durable member's shepherd also writes
+    // one byte per message (#3569): the instruction file then holds it.
+    let (cut, ticks) = match args.member.then(|| lifeline(std::io::stdin())) {
+        Some((cut, ticks, _)) => (Some(cut), Some(ticks)),
+        None => (None, None),
+    };
+    let ended = |cut: &Option<std::sync::Arc<std::sync::atomic::AtomicBool>>| {
+        cut.as_ref()
+            .is_some_and(|cut| cut.load(std::sync::atomic::Ordering::SeqCst))
+    };
+    let mut answered = 0usize;
+    let outcome = 'turns: loop {
+        if args.member_durable {
+            let ticks = ticks.as_ref().expect("a durable member is a member");
+            loop {
+                if ended(&cut) {
+                    break 'turns Err("ended by its shepherd".to_string());
+                }
+                if ticks.load(std::sync::atomic::Ordering::SeqCst) > answered {
+                    answered += 1;
+                    break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             }
+            let message = std::fs::read_to_string(&instruction_file)
+                .with_context(|| format!("reading {}", instruction_file.display()))?;
+            driver
+                .submit(message.trim())
+                .map_err(|e| anyhow::anyhow!("submit failed: {e:?}"))?;
+        }
+        let outcome = loop {
+            match driver.poll() {
+                TurnStatus::Completed(o) => break Ok(o),
+                TurnStatus::Failed(e) => break Err(e),
+                TurnStatus::Idle | TurnStatus::Running => {
+                    if ended(&cut) {
+                        // Dropping the turn is what ends the tool processes it
+                        // started; killing this process would leave them running.
+                        driver.cancel();
+                        break Err("ended by its shepherd".to_string());
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+            }
+        };
+        if !args.member_durable || ended(&cut) {
+            break 'turns outcome;
+        }
+        // One typed record per answer, a failed turn's included: the host
+        // reads it as it does a member's last line, and the member stays.
+        if let Some(events) = &args.events {
+            let line = match &outcome {
+                Ok(o) => durable_answer(o, &model),
+                Err(error) => durable_failure(&model, error),
+            };
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(events)
+                .with_context(|| format!("opening --events {}", events.display()))?;
+            writeln!(f, "{line}").context("writing events line")?;
         }
     };
     // #2937: a successful dump-and-stop returns PrepareOnly; the file was written
@@ -1435,6 +1488,32 @@ fn confined_bench_caveats(workspace: &str, scratch: &[String]) -> Caveats {
     confined_bench_caveats_with_grants(workspace, scratch, &extra)
 }
 
+/// Conservative write roots for choosing host-owned flock storage. Cover
+/// both confined lane variants, including configured scratch and signed grants.
+pub(crate) fn flock_storage_policy(
+    workspace: &std::path::Path,
+    session: &Caveats,
+) -> (Scope<String>, Caveats) {
+    let mut scratch = resolve_fence_scratch(workspace);
+    scratch.push(std::env::temp_dir().to_string_lossy().into_owned());
+    let workspace = workspace.to_string_lossy();
+    let mut ceiling = confined_bench_caveats(&workspace, &scratch);
+    newt_core::git_hardening::apply_cli_fs_grants(&mut ceiling, &workspace);
+    fold_ocap_grants(&mut ceiling, &resolve_ocap_store().0);
+    flock_handoff_policy(ceiling, session, &resolve_headless_grant)
+}
+
+fn flock_handoff_policy(
+    ceiling: Caveats,
+    session: &Caveats,
+    resolve: ResolveGrant<'_>,
+) -> (Scope<String>, Caveats) {
+    // Pin the same ceiling in the handoff. A grant reloaded by the child
+    // after this check cannot make its own policy directory writable.
+    let handed = member_caveats(&ceiling, session, resolve);
+    (ceiling.fs_write, handed)
+}
+
 /// Smart isolation narrows the startup fence; calibration cannot grant a new
 /// scratch or toolchain path. The ordinary lane keeps its baseline and names
 /// already-covered Build roots explicitly because Build admission uses the
@@ -1456,28 +1535,64 @@ fn calibrate_headless_filesystem(baseline: &mut Caveats, build: &Caveats, smart:
 
 /// Watch `stream` on its own thread and raise the returned flag when it
 /// ends. A read error ends it too: a member that cannot tell whether its
-/// shepherd is there does not keep working. Returns the watcher as well, so
-/// a test can wait for it.
+/// shepherd is there does not keep working. The second value counts the
+/// bytes read, which a durable member reads as messages waiting (#3569).
+/// Returns the watcher as well, so a test can wait for it.
 fn lifeline(
     mut stream: impl std::io::Read + Send + 'static,
 ) -> (
     std::sync::Arc<std::sync::atomic::AtomicBool>,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
     std::thread::JoinHandle<()>,
 ) {
     let cut = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let flag = std::sync::Arc::clone(&cut);
+    let ticks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = std::sync::Arc::clone(&ticks);
     let watcher = std::thread::spawn(move || {
         let mut sink = [0u8; 64];
         loop {
             match stream.read(&mut sink) {
-                Ok(read) if read > 0 => {}
+                Ok(read) if read > 0 => {
+                    count.fetch_add(read, std::sync::atomic::Ordering::SeqCst);
+                }
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
                 _ => break,
             }
         }
         flag.store(true, std::sync::atomic::Ordering::SeqCst);
     });
-    (cut, watcher)
+    (cut, ticks, watcher)
+}
+
+/// What a durable member writes when a turn failed: the same record, with the
+/// error and no reply.
+fn durable_failure(model: &str, error: &str) -> serde_json::Value {
+    newt_core::agentic::shepherd::MemberEnd {
+        model: model.to_string(),
+        error: Some(error.to_string()),
+        ..Default::default()
+    }
+    .trace_line()
+}
+
+/// The record a durable member writes after each answer (#3569): the typed
+/// [`MemberEnd`](newt_core::agentic::shepherd::MemberEnd) a step member
+/// writes last, once per turn.
+fn durable_answer(o: &newt_core::agentic::TurnOutcome, model: &str) -> serde_json::Value {
+    let totals = o.attempts;
+    newt_core::agentic::shepherd::MemberEnd {
+        model: o.served_model.clone().unwrap_or_else(|| model.to_string()),
+        end: o.end_reason,
+        tokens_in: totals.map_or(0, |t| t.in_tokens),
+        tokens_out: totals.map_or(0, |t| t.out_tokens),
+        tool_calls: o.tool_events.len() as u32,
+        write_calls: 0,
+        reply: newt_core::agentic::model_reply_for_history(&o.reply),
+        verdict_calls: None,
+        error: o.error.clone(),
+    }
+    .trace_line()
 }
 
 /// A shepherd member's authority (#3370): what this lane grants, narrowed to
@@ -2784,7 +2899,7 @@ mod tests {
         }
         let (shepherd, member) = std::sync::mpsc::channel();
         let (reading, reads) = std::sync::mpsc::channel();
-        let (cut, watcher) = lifeline(Held(member, reading));
+        let (cut, ticks, watcher) = lifeline(Held(member, reading));
         // Bytes on the lifeline are not its end. The second read is the
         // watcher back to wait after it took the byte: had the byte, or
         // merely starting, cut the lifeline, the flag would be up by then.
@@ -2792,10 +2907,53 @@ mod tests {
         reads.recv().unwrap();
         reads.recv().unwrap();
         assert!(!cut.load(std::sync::atomic::Ordering::SeqCst));
+        // #3569: and a byte is a message waiting, for a durable member.
+        assert_eq!(ticks.load(std::sync::atomic::Ordering::SeqCst), 1);
 
         drop(shepherd);
         watcher.join().unwrap();
         assert!(cut.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    fn flock_test_ceiling() -> Caveats {
+        let workspace = if cfg!(windows) { r"C:\work" } else { "/work" };
+        confined_bench_caveats_with_grants(workspace, &[], &[])
+    }
+
+    const AS_WRITTEN: ResolveGrant<'static> = &|path| Some(path.to_owned());
+
+    #[test]
+    fn flock_handoff_keeps_a_read_only_sessions_denials() {
+        let session = newt_core::ToolPermissions {
+            preset: newt_core::PermissionPreset::ReadOnly,
+            ..Default::default()
+        }
+        .to_caveats("/work");
+        let ceiling = flock_test_ceiling();
+        let (writes, handed) = flock_handoff_policy(ceiling.clone(), &session, AS_WRITTEN);
+        assert_eq!(writes, ceiling.fs_write);
+        assert_eq!(
+            (handed.fs_write, handed.exec, handed.net),
+            (Scope::none(), Scope::none(), Scope::none())
+        );
+    }
+
+    #[test]
+    fn flock_handoff_gives_an_unrestricted_session_exactly_the_lane() {
+        let ceiling = flock_test_ceiling();
+        let (_, handed) = flock_handoff_policy(ceiling.clone(), &Caveats::top(), AS_WRITTEN);
+        assert_eq!(handed, ceiling);
+    }
+
+    #[test]
+    fn flock_handoff_narrows_only_the_restricted_axis() {
+        let ceiling = flock_test_ceiling();
+        let session = Caveats {
+            exec: Scope::only(["cargo".to_owned()]),
+            ..ceiling.clone()
+        };
+        let (_, handed) = flock_handoff_policy(ceiling, &session, AS_WRITTEN);
+        assert_eq!(handed, session);
     }
 
     /// #3370: a member writes its own worktree when the session is fenced to
@@ -2858,6 +3016,15 @@ mod tests {
         );
         assert_eq!(reviewer.fs_write, Scope::none());
 
+        let read_only = newt_core::ToolPermissions {
+            preset: newt_core::PermissionPreset::ReadOnly,
+            ..Default::default()
+        }
+        .to_caveats(&at("repo-3370"));
+        let member = member_caveats(&lane, &read_only, &as_written);
+        assert_eq!(member.fs_write, Scope::none());
+        assert_eq!(member.exec, Scope::none());
+        assert_eq!(member_caveats(&lane, &lane, &as_written), lane);
         // An unfenced session hands the lane through unchanged.
         assert_eq!(member_caveats(&lane, &Caveats::top(), &as_written), lane);
     }

@@ -68,7 +68,9 @@ impl Controls {
                 Effect::Nothing
             }
             // The sub-agent list lives under the prompt, not inside a panel.
-            Step::Act(MetaAction::Agents | MetaAction::StopAgents) => Effect::Nothing,
+            Step::Act(MetaAction::Agents | MetaAction::StopAgents | MetaAction::Main) => {
+                Effect::Nothing
+            }
             Step::Act(MetaAction::Help) => {
                 self.help = true;
                 Effect::Nothing

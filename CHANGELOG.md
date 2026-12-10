@@ -48,7 +48,12 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   says `read`. An Ask first call shows you exactly what would leave the machine,
   with secrets, network addresses, host names and home paths already removed,
   and sends that cleaned copy.
-- **Shepherd mode** (#3370). `/shepherding on|off` (default `off`,
+- `/flock new [name]` starts a confined sub-agent with the session permissions
+  and tools available at launch. Later session restrictions apply to new members.
+  Use `/flock` to list members and `/flock stop <name>` to stop one. To exchange
+  messages, press Ctrl+Space then A and select a member with Enter. Ctrl+Space
+  then M returns to the main conversation.
+- **Shepherd mode** (#3370). `/flock shepherd on|off` (default `off`,
   `[tui] shepherd`) decides who implements an approved plan. Under `on` the
   planner keeps its read-only clamp and the harness hands each open plan step to a fresh **coder** in its
   own worktree, runs the step's acceptance command, and hands the diff and the
@@ -262,10 +267,10 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   talks the choice through and is told not to make it.
 - The model is told what each decision settled. A reply such as `1` reached
   it as that bare text and nothing else.
-- **`/shepherding on|off`** (#3370) replaces `/settings shepherd off|ask|on`.
+- **`/flock shepherd on|off`** (#3370) replaces `/settings shepherd off|ask|on`.
   Shepherding is off by default; while it is off, the approval question says
   what shepherding is whenever turning it on would shepherd that plan.
-  `/shepherding on|off`, typed in the approval's discussion field, asks about
+  `/flock shepherd on|off`, typed in the approval's discussion field, asks about
   the same plan again at once; at the chat prompt it only changes the setting. The
   `ask` state and its `shepherd` answer are gone: a config or `NEWT_SHEPHERD`
   value of `ask` reads as `off`. `/psyche` shows the state, and its rich panel toggles it.

@@ -218,6 +218,14 @@ use super::*;
 /// so `double`, `unlimited`, `config` and the configured baseline come from
 /// where they always did. Each row keeps its receipt column, so the debt
 /// count does not move.
+///
+/// # 35/42 held: `/flock` replaces `/shepherding` (#3569)
+///
+/// `/flock` is new (durable sub-agents: list, new, stop) and `/shepherding`
+/// moved under it as `/flock shepherd [on|off]`, so the old word is a retired
+/// pointer row that no longer counts as typed. One command in, one out, so
+/// neither bound rises. Measured by regenerating the target-set doc: 35
+/// commands, 42 tokens, as on main before this change.
 #[test]
 fn the_registered_surface_only_shrinks() {
     assert!(

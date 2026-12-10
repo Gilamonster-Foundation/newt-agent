@@ -782,6 +782,12 @@ pub struct HeadlessPromptArgs {
     /// starts, and end the trace with one `member_end` record.
     #[arg(long, hide = true)]
     member: bool,
+    /// Durable member (#3569): wait for each message instead of running one
+    /// objective. Each byte on stdin says the instruction file holds the next
+    /// message; the member answers it, reports the answer as a `member_end`
+    /// trace line, and waits again. The end of stdin still ends the member.
+    #[arg(long, hide = true, requires = "member")]
+    member_durable: bool,
 }
 
 #[derive(Subcommand, Debug)]
@@ -2172,6 +2178,7 @@ pub async fn dispatch(mut cli: Cli) -> anyhow::Result<()> {
                 member_tools: prompt.member_tools,
                 member_verdict: prompt.member_verdict,
                 member: prompt.member,
+                member_durable: prompt.member_durable,
                 launch,
             })
             .await?;

@@ -44,15 +44,15 @@ fn slash_policy_returns_guidance_for_the_surface_that_owns_repaint() {
 }
 
 /// #3370: in the plan approval's discussion field, and only there, a
-/// `/shepherding` line is an answer: it runs there, a bad argument is refused
+/// `/flock shepherd` line is an answer: it runs there, a bad argument is refused
 /// with the usage, and the approval is asked again. Any other slash command
-/// there, and `/shepherding` at any other prompt, still backs out.
+/// there, and `/flock shepherd` at any other prompt, still backs out.
 #[test]
 fn the_plan_discussion_keeps_a_shepherding_line_as_its_answer() {
     for line in [
-        "/shepherding on",
-        "/shepherding\toff",
-        "/shepherding on off",
+        "/flock shepherd on",
+        "/flock\tshepherd\toff",
+        "/flock shepherd on off",
     ] {
         let typed = HumanQuestionOutcome::Answer(line.into());
         let (outcome, notice) =
@@ -61,7 +61,7 @@ fn the_plan_discussion_keeps_a_shepherding_line_as_its_answer() {
     }
     for (question, answer) in [
         (PLAN_DISCUSS_QUESTION, "/help"),
-        ("Which file? ", "/shepherding on"),
+        ("Which file? ", "/flock shepherd on"),
     ] {
         let (outcome, notice) = apply_chat_prompt_policy(
             &asking(question),

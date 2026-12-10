@@ -59,7 +59,8 @@
   /settings permissions decisions reopen <n> - reopen a decision the harness made on its own (was /undo-lock)
   /settings nudge <on|off> - action-pressure nudges (narration rescue etc.); off = answer-in-peace mode
   /psyche                  - effort dial panel: cognition, tenacity, initiative, persona (Esc exits; /psyche obsessive = max)
-  /shepherding [on|off]    - a flock of sub-agents carries out an approved plan of several steps (default off)
+  /flock                   - list sub-agents that stay until you stop them; `new [name]`, `stop <name>`
+  /flock shepherd [on|off] - a flock of sub-agents carries out an approved plan of several steps (default off)
   /mcp [on|off|enable|disable|auth|login-all] [name] - MCP manager; session mute (on/off), durable config (enable/disable), or choose servers to sign in (auth)
   /auth                     - choose MCP servers to sign in
   /spill [status|N|reset|summary|excerpt|last|open [ID]] - tool output
@@ -160,7 +161,8 @@ auto-resuming the folder's latest with [conversations] resume = true.)
   /settings permissions decisions reopen <n> - reopen a decision the harness made on its own (was /undo-lock)
   /settings nudge <on|off> - action-pressure nudges (narration rescue etc.); off = answer-in-peace mode
   /psyche                  - effort dial panel: cognition, tenacity, initiative, persona (Esc exits; /psyche obsessive = max)
-  /shepherding [on|off]    - a flock of sub-agents carries out an approved plan of several steps (default off)
+  /flock                   - list sub-agents that stay until you stop them; `new [name]`, `stop <name>`
+  /flock shepherd [on|off] - a flock of sub-agents carries out an approved plan of several steps (default off)
   /mcp [on|off|enable|disable|auth|login-all] [name] - MCP manager; session mute (on/off), durable config (enable/disable), or choose servers to sign in (auth)
   /auth                     - choose MCP servers to sign in
   /spill [status|N|reset|summary|excerpt|last|open [ID]] - tool output

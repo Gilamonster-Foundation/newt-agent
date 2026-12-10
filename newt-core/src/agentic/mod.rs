@@ -188,6 +188,7 @@ mod adjudicate;
 mod artifact_hooks;
 mod artifact_read;
 mod disposition_voice;
+pub mod flock;
 mod mcp;
 mod memory_fetch;
 mod note_sink;

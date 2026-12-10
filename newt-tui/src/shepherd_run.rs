@@ -255,7 +255,7 @@ pub(crate) fn seat_routes(
     Ok(routes)
 }
 
-fn destination_id(
+pub(crate) fn destination_id(
     cfg: &newt_core::ResolvedConfig,
     route: &BackendOverride,
 ) -> Result<String, String> {

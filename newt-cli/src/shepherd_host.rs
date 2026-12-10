@@ -39,7 +39,9 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader};
 
 use crate::crew::{crew_normalize_commands, worktree_id, WorktreeWorkspace};
 mod checkout;
+mod flock;
 use checkout::plan_checkout;
+pub use flock::FlockHost;
 mod publication;
 
 /// How long one member, or one acceptance command, may run before the host
@@ -71,6 +73,8 @@ pub struct WorktreeHost {
     /// The session's worktree for what a run landed, while it exists.
     task: Mutex<Option<PathBuf>>,
     checks: Mutex<publication::LandingChecks>,
+    /// The runtime this host was built on, for durable sub-agents' tasks.
+    runtime: Option<tokio::runtime::Handle>,
 }
 
 impl WorktreeHost {
@@ -98,6 +102,7 @@ impl WorktreeHost {
             open: Mutex::default(),
             task: Mutex::default(),
             checks: Mutex::default(),
+            runtime: tokio::runtime::Handle::try_current().ok(),
         })
     }
 
@@ -144,41 +149,15 @@ impl WorktreeHost {
             member.set_model(model);
         }
         let mut command = tokio::process::Command::new(&self.newt);
-        command
-            .args(member_argv(
-                Path::new(seat.workspace),
-                &files,
-                route,
-                seat.profile.tools.as_deref(),
-                seat.build_grant.is_some(),
-                offers_verdict(seat.role),
-            ))
-            // The lifeline: held open and never written (`MemberProcess::release`).
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        // Its own process group, so a kill reaches what it started in that
-        // group, and a terminal's interrupt goes to the host, which stops its
-        // members in order, and not to both at once.
-        #[cfg(unix)]
-        command.process_group(0);
-        // The flags decide. The variables are kept in step with them so no
-        // reader inside the member sees the session's model beside another
-        // seat's backend.
-        if let Some(backend) = &route.name {
-            command.env("NEWT_PROVIDER", backend);
-        }
-        let destination_env = newt_core::agentic::shepherd::MEMBER_DESTINATION_ENV;
-        if let Some(destination) = seat.destination {
-            command.env(destination_env, destination);
-        } else {
-            command.env_remove(destination_env);
-        }
-        match &route.model {
-            Some(model) => command.env("NEWT_DGX_MODEL", model),
-            None => command.env_remove("NEWT_DGX_MODEL"),
-        };
+        configure_member(&mut command, route, seat.destination);
+        command.args(member_argv(
+            Path::new(seat.workspace),
+            &files,
+            route,
+            seat.profile.tools.as_deref(),
+            seat.build_grant.is_some(),
+            offers_verdict(seat.role),
+        ));
         // #3409 2a: the member's loop repairs a failing check itself, before
         // the harness's next attempt. Set either way, so an operator's own
         // setting never reaches a red step, whose check is meant to fail.
@@ -530,13 +509,58 @@ fn offers_verdict(role: &str) -> bool {
     role == "reviewer"
 }
 
-fn member_argv(
-    workspace: &Path,
-    files: &MemberFiles,
+fn member_authority_args(argv: &mut Vec<OsString>, caveats: &Path, tools: Option<&[String]>) {
+    argv.extend(["--member-caveats".into(), caveats.into()]);
+    if let Some(tools) = tools {
+        // A name containing the CLI delimiter cannot represent a single tool.
+        let tools: Vec<_> = tools
+            .iter()
+            .map(String::as_str)
+            .filter(|tool| !tool.contains(','))
+            .collect();
+        argv.extend(["--member-tools".into(), tools.join(",").into()]);
+    }
+}
+
+/// Keep the lifeline, process group and resolved route identical for both member lifetimes.
+fn configure_member(
+    command: &mut tokio::process::Command,
     route: &BackendOverride,
-    tools: Option<&[String]>,
-    build_grant: bool,
-    reviewer: bool,
+    destination: Option<&str>,
+) {
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    // Its own process group, so a kill reaches what it started in that
+    // group, and a terminal's interrupt goes to the host, which stops its
+    // members in order, and not to both at once.
+    #[cfg(unix)]
+    command.process_group(0);
+    // The flags decide. The variables are kept in step with them so no
+    // reader inside the member sees the session's model beside another
+    // seat's backend.
+    for (key, value) in [
+        ("NEWT_PROVIDER", route.name.as_deref()),
+        ("NEWT_DGX_MODEL", route.model.as_deref()),
+        (
+            newt_core::agentic::shepherd::MEMBER_DESTINATION_ENV,
+            destination,
+        ),
+    ] {
+        match value {
+            Some(value) => command.env(key, value),
+            None => command.env_remove(key),
+        };
+    }
+}
+
+fn confined_member_argv(
+    workspace: &Path,
+    brief: &Path,
+    trace: &Path,
+    route: &BackendOverride,
 ) -> Vec<OsString> {
     // An unknown name is a hard error in the member: it never falls back.
     let mut argv: Vec<OsString> = crate::BackendArgs::route_argv(route)
@@ -550,19 +574,27 @@ fn member_argv(
         "--cwd".into(),
         workspace.into(),
         "--instruction-file".into(),
-        (&files.brief).into(),
-        "--member-caveats".into(),
-        (&files.caveats).into(),
+        brief.into(),
         "--events".into(),
-        (&files.trace).into(),
+        trace.into(),
     ]);
+    argv
+}
+
+fn member_argv(
+    workspace: &Path,
+    files: &MemberFiles,
+    route: &BackendOverride,
+    tools: Option<&[String]>,
+    build_grant: bool,
+    reviewer: bool,
+) -> Vec<OsString> {
+    let mut argv = confined_member_argv(workspace, &files.brief, &files.trace, route);
     // The role's tool list (#3384), when its file has one.
     if build_grant {
         argv.extend(["--member-build-grant".into(), (&files.build_grant).into()]);
     }
-    if let Some(tools) = tools {
-        argv.extend(["--member-tools".into(), tools.join(",").into()]);
-    }
+    member_authority_args(&mut argv, &files.caveats, tools);
     // Only a reviewer is offered `submit_verdict`.
     if reviewer {
         argv.push("--member-verdict".into());
@@ -625,6 +657,13 @@ fn landing_message(
 
 #[async_trait]
 impl MemberHost for WorktreeHost {
+    fn flock_launcher(
+        &self,
+    ) -> Option<std::sync::Arc<dyn newt_core::agentic::flock::FlockLauncher>> {
+        let host = FlockHost::new(self.dir.clone(), self.runtime.clone()?).ok()?;
+        Some(std::sync::Arc::new(host))
+    }
+
     fn root(&self) -> String {
         self.dir.to_string_lossy().into_owned()
     }
@@ -1257,6 +1296,8 @@ mod tests {
         assert_eq!(heard.calls, 1);
         assert_eq!(roster.rows()[0].activity, "read_file src/lib.rs (call 1)");
         assert!(!process.released && !process.killed);
+        flock::finish(member, why, &heard);
+        assert_eq!(roster.rows()[0].outcome, "error: backend refused");
         drop(held_open);
     }
 
@@ -1559,6 +1600,7 @@ mod tests {
             open: Mutex::default(),
             task: Mutex::default(),
             checks: Mutex::default(),
+            runtime: None,
         };
 
         let (first, kept) = host.task_worktree("HEAD", None).unwrap();

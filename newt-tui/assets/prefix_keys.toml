@@ -15,6 +15,7 @@
 #   help    — show these bindings
 #   agents       — move the keys to the sub-agent list under the prompt, or back
 #   stop-agents  — stop every sub-agent
+#   main         — give the prompt back to main from a durable sub-agent (/flock)
 
 [bindings]
 z = "zoom"
@@ -29,3 +30,5 @@ l = "redraw"
 # works from the prompt, without moving to the list first.
 a = "agents"
 k = "stop-agents"
+# Back to main from a durable sub-agent you switched into (#3569).
+m = "main"

@@ -196,11 +196,24 @@ pub type Clock = Arc<dyn Fn() -> Duration + Send + Sync>;
 struct Entry {
     row: MemberRow,
     log: VecDeque<String>,
+    /// Lines ever logged, so a reader can ask for those after the last it saw
+    /// even once the log has wrapped.
+    logged: u64,
     /// What is arriving from the member now, under its heading. Kept apart
     /// from `log`: it is not harness-written, it changes several times a
     /// second, and it is not part of the record a member leaves.
     crawl: (String, String),
     stop: watch::Sender<bool>,
+}
+
+impl Entry {
+    fn push_log(&mut self, line: String) {
+        if self.log.len() == LOG_LINES {
+            self.log.pop_front();
+        }
+        self.log.push_back(line);
+        self.logged += 1;
+    }
 }
 
 #[derive(Default)]
@@ -295,6 +308,7 @@ impl Roster {
         state.members.push(Entry {
             row,
             log: VecDeque::new(),
+            logged: 0,
             crawl: (String::new(), String::new()),
             stop,
         });
@@ -303,6 +317,15 @@ impl Roster {
             id,
             stopped,
         }
+    }
+
+    /// Append one line to member `id`'s log as written, for a line the
+    /// harness writes on a member's behalf (the operator's words to it).
+    pub fn record(&self, id: u64, line: &str) {
+        let line: String = line.chars().filter(|c| !c.is_control()).collect();
+        self.update(id, |entry| {
+            entry.push_log(line);
+        });
     }
 
     /// A copy of every row, oldest first.
@@ -338,6 +361,20 @@ impl Roster {
             .find(|e| e.row.id == id)
             .map(|e| e.log.iter().cloned().collect())
             .unwrap_or_default()
+    }
+
+    /// The lines logged for member `id` after the first `seen` ever logged,
+    /// and the count to pass next time. A reader that falls more than
+    /// [`LOG_LINES`] behind misses the lines that wrapped away.
+    #[must_use]
+    pub fn log_since(&self, id: u64, seen: u64) -> (Vec<String>, u64) {
+        let state = self.lock();
+        let Some(entry) = state.members.iter().find(|e| e.row.id == id) else {
+            return (Vec::new(), seen);
+        };
+        let fresh = usize::try_from(entry.logged.saturating_sub(seen)).unwrap_or(usize::MAX);
+        let skip = entry.log.len().saturating_sub(fresh);
+        (entry.log.iter().skip(skip).cloned().collect(), entry.logged)
     }
 
     /// Ask member `id` to stop. `true` when a live member received the request.
@@ -563,6 +600,57 @@ impl Roster {
     }
 }
 
+/// A cloneable way to write to one member's row from another task: a durable
+/// member's host reads its answers on a task of its own (#3569) while the
+/// [`Member`] itself waits for a stop.
+#[derive(Clone)]
+pub struct MemberLog {
+    roster: Arc<Roster>,
+    id: u64,
+}
+
+impl MemberLog {
+    /// A durable member's answer: untrusted text, so it is made safe for a
+    /// terminal as the crawl is, and each line is logged under a heading
+    /// that says whose words they are.
+    pub fn say(&self, text: &str) {
+        const ANSWER_CHARS: usize = 16_384;
+        let text = member_text(text);
+        // Reserve a line each for the speaker and the omission count. Keep a
+        // prefix on a character boundary even when one line fills the budget.
+        let mut lines = 0;
+        let cut = text
+            .char_indices()
+            .enumerate()
+            .find_map(|(count, (byte, ch))| {
+                if count == ANSWER_CHARS || lines == LOG_LINES - 2 {
+                    return Some(byte);
+                }
+                lines += usize::from(ch == '\n');
+                None
+            })
+            .unwrap_or(text.len());
+        let omitted = text[cut..].chars().count();
+        let now = self.roster.now();
+        self.roster.update(self.id, |entry| {
+            entry.push_log("── member said ──".into());
+            for line in text[..cut].lines() {
+                entry.push_log(line.to_owned());
+            }
+            if omitted > 0 {
+                entry.push_log(format!("… {omitted} chars omitted"));
+            }
+            heard(&mut entry.row, now);
+        });
+    }
+
+    /// Show what the member is doing now, without logging it.
+    pub fn activity(&self, activity: &str) {
+        self.roster
+            .update(self.id, |entry| entry.row.activity = one_line(activity));
+    }
+}
+
 /// A started member's reporting handle. Dropping it without
 /// [`finish`](Self::finish) records a failure, so a row can never stay live
 /// after its host has gone.
@@ -583,10 +671,7 @@ impl Member {
         let line = one_line(line);
         let now = self.roster.now();
         self.roster.update(self.id, |entry| {
-            if entry.log.len() == LOG_LINES {
-                entry.log.pop_front();
-            }
-            entry.log.push_back(line.clone());
+            entry.push_log(line.clone());
             entry.row.activity = line;
             // A tool call starting ends whatever was arriving before it.
             entry.crawl = (String::new(), String::new());
@@ -625,11 +710,22 @@ impl Member {
     pub fn record(&self, line: &str) {
         let line: String = line.chars().filter(|c| !c.is_control()).collect();
         self.roster.update(self.id, |entry| {
-            if entry.log.len() == LOG_LINES {
-                entry.log.pop_front();
-            }
-            entry.log.push_back(line);
+            entry.push_log(line);
         });
+    }
+
+    /// A handle other tasks can write this member's row through.
+    #[must_use]
+    pub fn log_handle(&self) -> MemberLog {
+        MemberLog {
+            roster: Arc::clone(&self.roster),
+            id: self.id,
+        }
+    }
+
+    /// See [`MemberLog::say`].
+    pub fn say(&self, text: &str) {
+        self.log_handle().say(text);
     }
 
     /// The model the member ran on, as the member itself reported it. A row
@@ -712,11 +808,8 @@ fn heard(row: &mut MemberRow, now: Duration) {
     }
 }
 
-/// What a member sent to show while it works, made safe for a terminal and
-/// bounded: escape sequences removed, invisible and direction-changing
-/// characters marked as the notes scan marks them, other control characters
-/// dropped, and only the last [`CRAWL_CHARS`] kept.
-fn crawl_text(text: &str) -> String {
+/// Clean member text before either a live crawl or a durable answer displays it.
+fn member_text(text: &str) -> String {
     let text: String = crate::tty::width::strip_ansi(text)
         .replace("\r\n", "\n")
         .chars()
@@ -727,9 +820,12 @@ fn crawl_text(text: &str) -> String {
         })
         .filter(|c| *c == '\n' || !c.is_control())
         .collect();
-    let kept: Vec<char> = crate::notes_scan::neutralize_for_display(&text)
-        .chars()
-        .collect();
+    crate::notes_scan::neutralize_for_display(&text).into_owned()
+}
+
+/// The live crawl shows the most recent characters while a member works.
+fn crawl_text(text: &str) -> String {
+    let kept: Vec<char> = member_text(text).chars().collect();
     kept[kept.len().saturating_sub(CRAWL_CHARS)..]
         .iter()
         .collect()

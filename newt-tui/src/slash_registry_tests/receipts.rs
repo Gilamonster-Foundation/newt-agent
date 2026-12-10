@@ -254,6 +254,8 @@ fn every_event_journalled_mutator_reaches_the_journal() {
         ("dock", "event_receipt::dock_switched("),
         ("resume", "event_receipt::conversation_op("),
         ("rename", "event_receipt::conversation_titled("),
+        ("flock", "event_receipt::flock_started("),
+        ("flock", "event_receipt::flock_stopped("),
     ];
     let sources = dispatch_sources();
     for (token, call) in WIRED {

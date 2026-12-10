@@ -14,6 +14,24 @@ fn roster() -> (Arc<Roster>, Arc<AtomicU64>) {
 }
 
 #[test]
+fn flock_answers_keep_the_beginning_and_count_omitted_characters() {
+    let (roster, _) = roster();
+    let member = roster.start("flock:a", None, "waiting");
+    let answer = format!("first line\r\n{}", "界".repeat(1000));
+    member.say(&answer);
+    let lines = roster.log(member.id());
+    assert_eq!(lines[1], "first line");
+    assert_eq!(lines[2].chars().count(), 1000);
+
+    member.say(&"界".repeat(16_384 + 3));
+    assert_eq!(roster.log(member.id()).last().unwrap(), "… 3 chars omitted");
+    member.say(&"a\n".repeat(LOG_LINES));
+    let lines = roster.log(member.id());
+    assert_eq!(lines[0], "── member said ──");
+    assert_eq!(lines.last().unwrap(), "… 4 chars omitted");
+}
+
+#[test]
 fn a_row_reports_what_the_harness_wrote_and_freezes_when_it_ends() {
     let (roster, now) = roster();
     let member = roster.start("coder", Some("small-model"), "Extract cap_exit.rs");
@@ -433,4 +451,22 @@ async fn a_member_started_while_the_run_is_halted_is_already_stopped() {
 
     roster.reset();
     assert!(!roster.start("coder", None, "a step").stop_requested());
+}
+
+#[test]
+fn log_since_returns_only_the_lines_after_the_last_seen_even_once_the_log_wraps() {
+    let (roster, _now) = roster();
+    let member = roster.start("flock:a", None, "x");
+    member.record("one");
+    member.record("two");
+    let (lines, seen) = roster.log_since(member.id(), 0);
+    assert_eq!(lines, ["one", "two"]);
+    assert!(roster.log_since(member.id(), seen).0.is_empty());
+    for n in 0..LOG_LINES {
+        member.record(&format!("l{n}"));
+    }
+    // The log holds LOG_LINES and has wrapped; the newest line is still new.
+    let (lines, after) = roster.log_since(member.id(), seen + LOG_LINES as u64 - 1);
+    assert_eq!(lines, [format!("l{}", LOG_LINES - 1)]);
+    assert_eq!(after, seen + LOG_LINES as u64);
 }

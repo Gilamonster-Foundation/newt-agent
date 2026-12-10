@@ -1193,6 +1193,8 @@ pub(crate) struct Presenter {
     /// dispatch that asked: the view reads keys itself, and reading them
     /// while the dispatcher still owns stdin deadlocks.
     pending_agent_view: Option<u64>,
+    /// #3569: whether the prompt is `main`'s or a durable sub-agent's.
+    switch: crate::flock_view::Switch,
     dirty: bool,
     last_draw: Instant,
     /// The meta prefix at the prompt (`ctrl+space` then a key), fed before the
@@ -1388,6 +1390,7 @@ impl Presenter {
             serving_command: false,
             chat_inactive: false,
             pending_agent_view: None,
+            switch: crate::flock_view::Switch::default(),
             dirty: true,
             meta: crate::prefix::Sequencer::new(crate::prefix::current()),
             last_draw: Instant::now(),
@@ -1566,6 +1569,7 @@ impl Presenter {
                 self.surface.set_agents(roster);
                 self.dirty = true;
             }
+            SurfaceRequest::SetFlock(flock) => self.surface.set_flock(flock),
             SurfaceRequest::SetToolPolicy(label) => {
                 self.surface.set_tool_policy(label);
                 self.dirty = true;
@@ -2028,6 +2032,11 @@ impl Presenter {
                 }
                 "there are no sub-agents in this session".to_string()
             }
+            // #3569: the one key back to `main` from a durable sub-agent.
+            Step::Act(MetaAction::Main) => self
+                .switch
+                .switch_out()
+                .unwrap_or_else(|| "the prompt is already main's".to_string()),
             Step::Act(MetaAction::StopAgents) => {
                 match self.surface.roster().map(|roster| roster.stop_all()) {
                     Some(n) if n > 0 => format!("asked {n} sub-agent(s) to stop"),
@@ -2261,9 +2270,23 @@ impl Presenter {
             }
             // Only noted here. `poll_keys` opens it after it lets go of stdin.
             ListAction::View(id) => self.pending_agent_view = Some(id),
+            // #3569: a durable sub-agent takes the prompt; `main` runs on.
+            ListAction::SwitchIn(id) => {
+                let rows = self.switch.switch_in(&roster, id);
+                self.show_rows(rows)?;
+            }
             ListAction::None | ListAction::Leave => {}
         }
         Ok(())
+    }
+
+    /// Commit lines to the scrollback as the session's own rows.
+    fn show_rows(&mut self, lines: Vec<String>) -> io::Result<()> {
+        if lines.is_empty() {
+            return Ok(());
+        }
+        self.screen
+            .insert_rows(lines.into_iter().map(String::into_bytes).collect())
     }
 
     /// Show a sub-agent's log and what is arriving from it, read-only, on
@@ -2365,11 +2388,12 @@ impl Presenter {
     /// queued for the next `ReadLine`. It was already echoed into scrollback
     /// by the editor, so a queued line reads back exactly like a sent one.
     fn submit(&mut self, body: String) {
-        if ends_session(&body) {
-            self.close();
-            // The session is busy and will not read this line: its next read
-            // is answered with the exit instead (`SurfaceRequest::ReadLine`).
-            if self.pending_read.is_none() {
+        match self.switch.route(self.surface.flock().map(|f| &**f), &body) {
+            crate::flock_view::Routed::Exit => return self.close(),
+            crate::flock_view::Routed::Main => {}
+            crate::flock_view::Routed::Sent => return,
+            crate::flock_view::Routed::Gone(note) => {
+                let _ = self.show_rows(vec![note]);
                 return;
             }
         }
@@ -2396,6 +2420,9 @@ impl Presenter {
     /// exit typed mid-turn used to wait in the queue as one more chat line.
     fn close(&mut self) {
         self.closing = Some(Instant::now());
+        if let Some(reply) = self.pending_read.take() {
+            let _ = reply.send(Ok(ReadOutcome::Eof));
+        }
         self.queued.clear();
         self.screen.queued = 0;
         if let Some(turn) = &self.turn {
@@ -2450,7 +2477,18 @@ impl Presenter {
     fn draw(&mut self) -> io::Result<()> {
         // #3334: the list shows the roster as of this frame. The clock tick
         // already redraws, so a running sub-agent's row moves by itself.
-        self.editor.set_agents(self.surface.agent_list());
+        if let Some(roster) = self.surface.roster().cloned() {
+            let news = self.switch.news(&roster);
+            self.show_rows(news)?;
+        }
+        let mut agents = self.surface.agent_list();
+        if let Some(headline) = self
+            .switch
+            .headline(&crate::prefix::chord_label(crate::prefix::current()))
+        {
+            agents.headline = Some(headline);
+        }
+        self.editor.set_agents(agents);
         // Whatever the session is still printing on its own line comes first.
         if let (Some(since), true) = (self.closing, self.stream.partial().is_empty()) {
             let spent = since.elapsed();
@@ -2475,15 +2513,6 @@ impl Presenter {
     }
 }
 
-/// A line the session ends on: the words it takes bare at the prompt, and the
-/// slash command with its alias.
-fn ends_session(line: &str) -> bool {
-    matches!(
-        crate::chat::operator_task(line).as_str(),
-        "exit" | "quit" | "/exit" | "/quit"
-    )
-}
-
 /// Is the cockpit usable here? Rich surface already chosen by the caller;
 /// this adds the pty preconditions: both stdio halves are terminals (the
 /// same predicate `LineCaps` uses) and no protocol channel on fd 1.
@@ -2500,15 +2529,24 @@ pub(crate) fn supported() -> bool {
 #[cfg_attr(test, serial_test::serial(tty_arbiter))]
 #[cfg(test)]
 mod tests {
-    /// Only a line that is the exit, whole, ends the session: prose that
-    /// opens with the word is still a chat line.
+    /// #3569: a line routed to a sub-agent returns before `submit` touches the
+    /// session's read or its queue (the turn is only touched through `close`, which
+    /// only an exit line reaches). A `Presenter` needs a real pty
+    /// (`Presenter::open` leases the terminal's rows), so this is the
+    /// source-order form of that claim, as the raw-mode guard below is.
     #[test]
-    fn only_a_whole_exit_line_ends_the_session() {
-        for line in ["/exit", "/quit", "exit", "quit", "  /exit  "] {
-            assert!(super::ends_session(line), "{line:?}");
-        }
-        for line in ["/exit --help", "quit doing that", "exit code 2?", ""] {
-            assert!(!super::ends_session(line), "{line:?}");
+    fn a_line_for_a_sub_agent_returns_before_it_reaches_the_sessions_read_or_queue() {
+        let src = crate::production_source(include_str!("presenter.rs"));
+        let submit = &src[src.find("    fn submit(&mut self, body: String)").unwrap()..];
+        let submit = &submit[..submit.find("    fn close(&mut self)").unwrap()];
+        let route = submit.find("self.switch.route(").expect("submit routes");
+        let sent = submit.find("Routed::Sent => return").expect("Sent returns");
+        for touch in ["pending_read.take()", "queued.push_back"] {
+            let at = submit.find(touch).expect(touch);
+            assert!(
+                route < sent && sent < at,
+                "`{touch}` comes before the route returns"
+            );
         }
     }
 
@@ -3974,7 +4012,7 @@ pub(crate) use terminal_acceptance::{
     cockpit_acceptance_case, cockpit_agent_list_case, cockpit_bang_case,
     cockpit_buffered_input_case, cockpit_clarification_input_case, cockpit_panel_gap_case,
     cockpit_panel_loop_case, cockpit_panel_reopen_case, cockpit_resize_anchor_case,
-    panel_live_resize_case, panel_resize_case,
+    flock_exit_case, panel_live_resize_case, panel_resize_case,
 };
 
 #[cfg(feature = "live-spill")]

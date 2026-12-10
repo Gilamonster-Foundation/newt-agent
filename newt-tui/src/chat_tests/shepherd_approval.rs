@@ -517,7 +517,7 @@ fn the_hint_shows_exactly_when_on_would_shepherd_the_plan() {
     }
 }
 
-/// Invariant 4, after review: `/shepherding on` typed in the discussion field
+/// Invariant 4, after review: `/flock shepherd on` typed in the discussion field
 /// is not feedback for the planner. It comes back as the setting to apply, the
 /// clamp stays, no turn is queued, and the same plan awaits its question again.
 #[test]
@@ -529,7 +529,7 @@ fn shepherding_on_in_the_discussion_field_asks_again_instead_of_queuing_a_turn()
     let states = ConversationModeStates::default();
     states.plan.set_plan_mode(true).unwrap();
     let mut gate = Gate {
-        discussion: "/shepherding on",
+        discussion: "/flock shepherd on",
         ..Gate::answering("discuss")
     };
     let effects = approve(
@@ -553,8 +553,8 @@ fn shepherding_on_in_the_discussion_field_asks_again_instead_of_queuing_a_turn()
     assert!(states.plan.is_plan_mode(), "discuss keeps the clamp");
 }
 
-/// #3370 final review: the discussion field read `/shepherding` with its own
-/// parser, which wanted a literal space. `/shepherding<TAB>on` set on at the
+/// #3370 final review: the discussion field read `/flock shepherd` with its own
+/// parser, which wanted a literal space. `/flock shepherd<TAB>on` set on at the
 /// chat prompt but cancelled the field. Both now use the dispatcher's parser:
 /// the tab sets on in both, and a bad argument in the field is refused with
 /// the dispatcher's usage text, writes nothing and prints no receipt.
@@ -587,7 +587,7 @@ fn the_discussion_field_parses_shepherding_as_the_dispatcher_does() {
         assert!(effects.queued.is_none(), "{line} never reaches the planner");
         effects.shepherding.expect("the command ran")
     };
-    let tabbed = "/shepherding\ton";
+    let tabbed = "/flock\tshepherd\ton";
 
     newt_core::process_env::remove_var(SHEPHERD_ENV);
     crate::dispatch_slash(tabbed, ".", false, false, false).unwrap();
@@ -599,12 +599,12 @@ fn the_discussion_field_parses_shepherding_as_the_dispatcher_does() {
     assert!(!receipt.starts_with("usage:"), "{receipt}");
 
     newt_core::process_env::remove_var(SHEPHERD_ENV);
-    let refused = discuss("/shepherding maybe");
+    let refused = discuss("/flock shepherd maybe");
     assert_eq!(
         refused,
-        crate::commands::settings::shepherding_command("/shepherding maybe")
+        crate::commands::settings::shepherding_command("/flock shepherd maybe")
     );
-    assert!(refused.starts_with("usage: /shepherding"), "{refused}");
+    assert!(refused.starts_with("usage: /flock shepherd"), "{refused}");
     assert!(std::env::var(SHEPHERD_ENV).is_err(), "nothing written");
 }
 

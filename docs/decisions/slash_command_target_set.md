@@ -216,6 +216,7 @@ UPDATE_DOCS=1 cargo test -p newt-tui the_target_set_doc_is_generated_from_this_r
 | `/discuss` | `/chat` | `/` command | Session | keep — it performs | — read-only |
 | `/dock` | — | `/` command | Session | keep — it performs | `~/.newt/events.jsonl` (chained) |
 | `/end` | — | retired → `/new` | Session | keep — it performs | **none — #1965** |
+| `/flock` | — | `/` command | Session | keep — it performs | `~/.newt/events.jsonl` (chained) |
 | `/herdr` | — | `/` command | Session | keep — it performs | `~/.newt/events.jsonl` (chained) |
 | `/settings index` | — | field of `/settings` | Session | absorb → `/settings index` | `~/.newt/receipts.jsonl` |
 | `/mcp` | `/auth` | `/` command | Session | panel — a chooser, needs a region (#1979) | **none — #1965** |
@@ -230,7 +231,7 @@ UPDATE_DOCS=1 cargo test -p newt-tui the_target_set_doc_is_generated_from_this_r
 | `/settings permissions decisions reopen` | — | action inside a section | Session | keep — it performs | `~/.newt/events.jsonl` (chained) |
 | `/settings shepherd-coder` | — | field of `/settings` | Session | absorb → `/settings shepherd-coder` | `~/.newt/receipts.jsonl` |
 | `/settings shepherd-reviewer` | — | field of `/settings` | Session | absorb → `/settings shepherd-reviewer` | `~/.newt/receipts.jsonl` |
-| `/shepherding` | — | `/` command | Session | keep — it performs | `~/.newt/receipts.jsonl` |
+| `/shepherding` | — | retired → `/flock shepherd` | Session | keep — it performs | `~/.newt/receipts.jsonl` |
 | `/spill` | — | `/` command | Session | keep — it performs | — read-only |
 | `/start` | — | retired → `/new --keep` | Session | keep — it performs | **none — #1965** |
 | `/tab` | — | `/` command | Session | keep — it performs | **none — #1965** |
@@ -262,7 +263,7 @@ UPDATE_DOCS=1 cargo test -p newt-tui the_target_set_doc_is_generated_from_this_r
 | `/thinking` | — | retired → `/settings thinking` | Tuning | absorb → `/settings thinking` | `~/.newt/receipts.jsonl` |
 | `/settings tools` | — | field of `/settings` | Tuning | absorb → `/settings tools` | `~/.newt/receipts.jsonl` |
 
-**94 registered, 35 of them typed as `/` commands (42 tokens).** Absorb 26 · keep 64 · panel 4. Receipts: settings 27 · events 8 · workspace policies 1 · read-only 39 · **missing 19**.
+**95 registered, 35 of them typed as `/` commands (42 tokens).** Absorb 26 · keep 65 · panel 4. Receipts: settings 27 · events 9 · workspace policies 1 · read-only 39 · **missing 19**.
 
 <!-- END GENERATED -->
 
