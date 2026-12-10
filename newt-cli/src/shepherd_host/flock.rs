@@ -197,6 +197,13 @@ async fn deliver(
     // Dropping stdin is the end of the lifeline.
 }
 
+fn show_answer(log: &MemberLog, answer: &MemberEnd) {
+    match &answer.error {
+        Some(error) => log.say(&format!("(the turn failed: {error})\n{}", answer.reply)),
+        None => log.say(&answer.reply),
+    }
+}
+
 /// Read the trace for answers and show each on the member's row.
 async fn read_answers(trace: PathBuf, log: MemberLog, answered: UnboundedSender<()>) {
     let mut offset = 0u64;
@@ -208,10 +215,7 @@ async fn read_answers(trace: PathBuf, log: MemberLog, answered: UnboundedSender<
         let (fresh, consumed) = new_answers(&tail);
         offset += consumed as u64;
         for answer in fresh {
-            match &answer.error {
-                Some(error) => log.say(&format!("(the turn failed: {error})")),
-                None => log.say(&answer.reply),
-            }
+            show_answer(&log, &answer);
             let _ = answered.send(());
         }
     }
@@ -305,6 +309,27 @@ impl FlockLauncher for FlockHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flock_failed_turn_shows_the_partial_reply_and_error() {
+        let roster =
+            newt_core::agentic::roster::Roster::new(std::sync::Arc::new(|| Duration::ZERO));
+        let member = roster.start("flock:a", None, "working");
+        show_answer(
+            &member.log_handle(),
+            &MemberEnd {
+                reply: "partial answer".into(),
+                error: Some("interrupted".into()),
+                ..Default::default()
+            },
+        );
+        let lines = roster.log(member.id());
+        assert!(
+            lines.iter().any(|line| line == "partial answer"),
+            "{lines:?}"
+        );
+        assert!(lines.iter().any(|line| line.contains("interrupted")));
+    }
 
     fn record(reply: &str) -> String {
         MemberEnd {

@@ -14,6 +14,24 @@ fn roster() -> (Arc<Roster>, Arc<AtomicU64>) {
 }
 
 #[test]
+fn flock_answers_keep_the_beginning_and_count_omitted_characters() {
+    let (roster, _) = roster();
+    let member = roster.start("flock:a", None, "waiting");
+    let answer = format!("first line\r\n{}", "界".repeat(1000));
+    member.say(&answer);
+    let lines = roster.log(member.id());
+    assert_eq!(lines[1], "first line");
+    assert_eq!(lines[2].chars().count(), 1000);
+
+    member.say(&"界".repeat(16_384 + 3));
+    assert_eq!(roster.log(member.id()).last().unwrap(), "… 3 chars omitted");
+    member.say(&"a\n".repeat(LOG_LINES));
+    let lines = roster.log(member.id());
+    assert_eq!(lines[0], "── member said ──");
+    assert_eq!(lines.last().unwrap(), "… 4 chars omitted");
+}
+
+#[test]
 fn a_row_reports_what_the_harness_wrote_and_freezes_when_it_ends() {
     let (roster, now) = roster();
     let member = roster.start("coder", Some("small-model"), "Extract cap_exit.rs");

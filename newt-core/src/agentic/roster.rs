@@ -614,13 +614,34 @@ impl MemberLog {
     /// terminal as the crawl is, and each line is logged under a heading
     /// that says whose words they are.
     pub fn say(&self, text: &str) {
-        self.roster.record(self.id, "── member said ──");
-        for line in crawl_text(text).lines() {
-            self.roster.record(self.id, line);
-        }
+        const ANSWER_CHARS: usize = 16_384;
+        let text = member_text(text);
+        // Reserve a line each for the speaker and the omission count. Keep a
+        // prefix on a character boundary even when one line fills the budget.
+        let mut lines = 0;
+        let cut = text
+            .char_indices()
+            .enumerate()
+            .find_map(|(count, (byte, ch))| {
+                if count == ANSWER_CHARS || lines == LOG_LINES - 2 {
+                    return Some(byte);
+                }
+                lines += usize::from(ch == '\n');
+                None
+            })
+            .unwrap_or(text.len());
+        let omitted = text[cut..].chars().count();
         let now = self.roster.now();
-        self.roster
-            .update(self.id, |entry| heard(&mut entry.row, now));
+        self.roster.update(self.id, |entry| {
+            entry.push_log("── member said ──".into());
+            for line in text[..cut].lines() {
+                entry.push_log(line.to_owned());
+            }
+            if omitted > 0 {
+                entry.push_log(format!("… {omitted} chars omitted"));
+            }
+            heard(&mut entry.row, now);
+        });
     }
 
     /// Show what the member is doing now, without logging it.
@@ -787,11 +808,8 @@ fn heard(row: &mut MemberRow, now: Duration) {
     }
 }
 
-/// What a member sent to show while it works, made safe for a terminal and
-/// bounded: escape sequences removed, invisible and direction-changing
-/// characters marked as the notes scan marks them, other control characters
-/// dropped, and only the last [`CRAWL_CHARS`] kept.
-fn crawl_text(text: &str) -> String {
+/// Clean member text before either a live crawl or a durable answer displays it.
+fn member_text(text: &str) -> String {
     let text: String = crate::tty::width::strip_ansi(text)
         .replace("\r\n", "\n")
         .chars()
@@ -802,9 +820,12 @@ fn crawl_text(text: &str) -> String {
         })
         .filter(|c| *c == '\n' || !c.is_control())
         .collect();
-    let kept: Vec<char> = crate::notes_scan::neutralize_for_display(&text)
-        .chars()
-        .collect();
+    crate::notes_scan::neutralize_for_display(&text).into_owned()
+}
+
+/// The live crawl shows the most recent characters while a member works.
+fn crawl_text(text: &str) -> String {
+    let kept: Vec<char> = member_text(text).chars().collect();
     kept[kept.len().saturating_sub(CRAWL_CHARS)..]
         .iter()
         .collect()
