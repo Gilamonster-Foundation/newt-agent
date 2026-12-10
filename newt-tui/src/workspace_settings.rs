@@ -552,7 +552,7 @@ fn profile_summary(profile: &WorkspaceProfile) -> String {
     format!("Preset: {} — {}\nDefault working directory: {}\nAdditional read directories:\n{}\nAdditional write directories:\n{}",profile.preset.as_str(),profile.preset.description(),path_literal(&profile.default_cwd),directory_list(&profile.read_dirs),directory_list(&profile.write_dirs))
 }
 
-fn access_summary(caveats: &Caveats) -> String {
+pub(crate) fn access_summary(caveats: &Caveats) -> String {
     format!(
         "Read: {}\nWrite: {}\nCommands: {}\nNetwork: {}",
         scope(&caveats.fs_read, true),

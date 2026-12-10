@@ -1490,14 +1490,20 @@ fn confined_bench_caveats(workspace: &str, scratch: &[String]) -> Caveats {
 
 /// Conservative write roots for choosing host-owned flock storage. Cover
 /// both confined lane variants, including configured scratch and signed grants.
-pub(crate) fn flock_storage_writes(workspace: &std::path::Path) -> Scope<String> {
+pub(crate) fn flock_storage_policy(
+    workspace: &std::path::Path,
+    session: &Caveats,
+) -> (Scope<String>, Caveats) {
     let mut scratch = resolve_fence_scratch(workspace);
     scratch.push(std::env::temp_dir().to_string_lossy().into_owned());
     let workspace = workspace.to_string_lossy();
     let mut ceiling = confined_bench_caveats(&workspace, &scratch);
     newt_core::git_hardening::apply_cli_fs_grants(&mut ceiling, &workspace);
     fold_ocap_grants(&mut ceiling, &resolve_ocap_store().0);
-    ceiling.fs_write
+    // Pin the same ceiling in the handoff. A grant reloaded by the child
+    // after this check cannot make its own policy directory writable.
+    let handed = member_caveats(&ceiling, session, &resolve_headless_grant);
+    (ceiling.fs_write, handed)
 }
 
 /// Smart isolation narrows the startup fence; calibration cannot grant a new
@@ -2961,6 +2967,15 @@ mod tests {
         );
         assert_eq!(reviewer.fs_write, Scope::none());
 
+        let read_only = newt_core::ToolPermissions {
+            preset: newt_core::PermissionPreset::ReadOnly,
+            ..Default::default()
+        }
+        .to_caveats(&at("repo-3370"));
+        let member = member_caveats(&lane, &read_only, &as_written);
+        assert_eq!(member.fs_write, Scope::none());
+        assert_eq!(member.exec, Scope::none());
+        assert_eq!(member_caveats(&lane, &lane, &as_written), lane);
         // An unfenced session hands the lane through unchanged.
         assert_eq!(member_caveats(&lane, &Caveats::top(), &as_written), lane);
     }

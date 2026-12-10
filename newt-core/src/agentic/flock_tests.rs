@@ -10,7 +10,12 @@ struct Fake {
 }
 
 impl FlockLauncher for Fake {
-    fn launch(&self, name: &str, member: Member) -> Result<UnboundedSender<String>, String> {
+    fn launch(
+        &self,
+        name: &str,
+        member: Member,
+        _: &MemberAuthority,
+    ) -> Result<UnboundedSender<String>, String> {
         if self.refuse {
             return Err("no process".into());
         }
@@ -23,6 +28,13 @@ impl FlockLauncher for Fake {
     }
 }
 
+fn authority() -> MemberAuthority {
+    MemberAuthority {
+        caveats: crate::Caveats::top(),
+        tools: vec![],
+    }
+}
+
 fn flock(fake: Fake) -> (Flock, Arc<Fake>, Arc<Roster>) {
     let roster = Roster::new(Arc::new(|| Duration::ZERO));
     let fake = Arc::new(fake);
@@ -32,9 +44,9 @@ fn flock(fake: Fake) -> (Flock, Arc<Fake>, Arc<Roster>) {
 #[test]
 fn several_members_exist_at_once_each_a_row_in_the_roster() {
     let (flock, _fake, roster) = flock(Fake::default());
-    assert_eq!(flock.start(Some("scout")).unwrap(), "scout");
-    assert_eq!(flock.start(None).unwrap(), "flock-1");
-    assert_eq!(flock.start(None).unwrap(), "flock-2");
+    assert_eq!(flock.start(Some("scout"), &authority()).unwrap(), "scout");
+    assert_eq!(flock.start(None, &authority()).unwrap(), "flock-1");
+    assert_eq!(flock.start(None, &authority()).unwrap(), "flock-2");
     let roles: Vec<String> = roster.rows().into_iter().map(|r| r.role).collect();
     assert_eq!(roles, ["flock:scout", "flock:flock-1", "flock:flock-2"]);
     assert_eq!(flock.list().len(), 3);
@@ -43,10 +55,13 @@ fn several_members_exist_at_once_each_a_row_in_the_roster() {
 #[test]
 fn a_name_in_use_or_not_typeable_is_refused() {
     let (flock, _fake, _roster) = flock(Fake::default());
-    flock.start(Some("a")).unwrap();
-    assert!(flock.start(Some("a")).unwrap_err().contains("already"));
-    assert!(flock.start(Some("two words")).is_err());
-    assert!(flock.start(Some("")).is_err());
+    flock.start(Some("a"), &authority()).unwrap();
+    assert!(flock
+        .start(Some("a"), &authority())
+        .unwrap_err()
+        .contains("already"));
+    assert!(flock.start(Some("two words"), &authority()).is_err());
+    assert!(flock.start(Some(""), &authority()).is_err());
 }
 
 #[test]
@@ -55,15 +70,15 @@ fn a_launch_that_fails_is_reported_and_leaves_no_live_member() {
         refuse: true,
         ..Fake::default()
     });
-    assert!(flock.start(None).is_err());
+    assert!(flock.start(None, &authority()).is_err());
     assert!(flock.list().is_empty());
 }
 
 #[test]
 fn stop_reaches_the_named_member_only() {
     let (flock, _fake, roster) = flock(Fake::default());
-    flock.start(Some("a")).unwrap();
-    flock.start(Some("b")).unwrap();
+    flock.start(Some("a"), &authority()).unwrap();
+    flock.start(Some("b"), &authority()).unwrap();
     assert!(flock.stop("b"));
     assert!(!flock.stop("nobody"));
     let a = flock.id_of("a").unwrap();
@@ -82,7 +97,7 @@ fn stop_reaches_the_named_member_only() {
 #[test]
 fn a_message_reaches_its_member_and_shows_in_the_view_as_the_operators() {
     let (flock, fake, roster) = flock(Fake::default());
-    flock.start(Some("a")).unwrap();
+    flock.start(Some("a"), &authority()).unwrap();
     let id = flock.id_of("a").unwrap();
     flock.send(id, "hello").unwrap();
     let got = fake.inboxes.lock().unwrap()[0].1.try_recv().unwrap();
@@ -101,20 +116,20 @@ fn a_step_member_is_not_durable_and_takes_no_message() {
 #[test]
 fn a_member_that_has_ended_is_no_longer_listed_or_messageable() {
     let (flock, fake, _roster) = flock(Fake::default());
-    flock.start(Some("a")).unwrap();
+    flock.start(Some("a"), &authority()).unwrap();
     let id = flock.id_of("a").unwrap();
     let (_, _, member) = fake.inboxes.lock().unwrap().pop().unwrap();
     member.finish(super::super::roster::MemberState::Stopped, "stopped");
     assert!(flock.list().is_empty());
     assert!(flock.send(id, "late").is_err());
     // And the name is free again.
-    assert!(flock.start(Some("a")).is_ok());
+    assert!(flock.start(Some("a"), &authority()).is_ok());
 }
 
 #[test]
 fn an_answer_is_logged_under_a_heading_and_stripped_of_escapes() {
     let (flock, fake, roster) = flock(Fake::default());
-    flock.start(Some("a")).unwrap();
+    flock.start(Some("a"), &authority()).unwrap();
     let id = flock.id_of("a").unwrap();
     fake.inboxes.lock().unwrap()[0].2.say("one\n\x1b[31mtwo");
     assert_eq!(roster.log(id), ["── member said ──", "one", "two"]);
@@ -123,8 +138,8 @@ fn an_answer_is_logged_under_a_heading_and_stripped_of_escapes() {
 #[test]
 fn none_survive_the_session_dropping_the_flock_asks_every_member_to_stop() {
     let (flock, fake, _roster) = flock(Fake::default());
-    flock.start(Some("a")).unwrap();
-    flock.start(Some("b")).unwrap();
+    flock.start(Some("a"), &authority()).unwrap();
+    flock.start(Some("b"), &authority()).unwrap();
     drop(flock);
     let members = fake.inboxes.lock().unwrap();
     assert!(members.iter().all(|(_, _, m)| m.stop_requested()));

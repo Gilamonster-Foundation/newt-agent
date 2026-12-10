@@ -28,6 +28,12 @@ pub fn durable_name(role: &str) -> Option<&str> {
 /// Longest name accepted.
 const NAME_MAX: usize = 32;
 
+/// The session authority captured when the operator starts a durable member.
+pub struct MemberAuthority {
+    pub caveats: crate::Caveats,
+    pub tools: Vec<String>,
+}
+
 /// Starts the process behind a durable member. Implemented where processes
 /// are started.
 pub trait FlockLauncher: Send + Sync {
@@ -36,7 +42,12 @@ pub trait FlockLauncher: Send + Sync {
     ///
     /// # Errors
     /// Why the member could not be started.
-    fn launch(&self, name: &str, member: Member) -> Result<UnboundedSender<String>, String>;
+    fn launch(
+        &self,
+        name: &str,
+        member: Member,
+        authority: &MemberAuthority,
+    ) -> Result<UnboundedSender<String>, String>;
 }
 
 struct Seat {
@@ -113,7 +124,7 @@ impl Flock {
     ///
     /// # Errors
     /// A name that is invalid or already in use, or a launch that failed.
-    pub fn start(&self, name: Option<&str>) -> Result<String, String> {
+    pub fn start(&self, name: Option<&str>, authority: &MemberAuthority) -> Result<String, String> {
         let live = self.list();
         let name = match name {
             Some(name) if !valid(name) => {
@@ -141,7 +152,7 @@ impl Flock {
             "waiting for a message",
         );
         let id = member.id();
-        let inbox = self.launcher.launch(&name, member)?;
+        let inbox = self.launcher.launch(&name, member, authority)?;
         self.seats().push(Seat {
             name: name.clone(),
             id,

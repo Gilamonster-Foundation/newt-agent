@@ -4,12 +4,7 @@
 //! Pure: the lines a typed command answers with. Switching into a member is
 //! the list's own key, not a command.
 
-use newt_core::agentic::flock::Flock;
-
-/// What the confined lane grants a member (`confined_bench_caveats`): writes
-/// only inside the workspace and its scratch; reads, commands and network are
-/// not fenced by it. The answer says both halves.
-const FENCE: &str = "confined: writes only inside its workspace and scratch; reads, commands and network are not fenced";
+use newt_core::agentic::flock::{Flock, MemberAuthority};
 
 /// What every `/flock` answer says about getting in and out.
 const SWITCH_HINT: &str = "select it in the list (ctrl+space a, then enter) to talk to it; \
@@ -21,7 +16,7 @@ const SWITCH_HINT: &str = "select it in the list (ctrl+space a, then enter) to t
 pub(crate) struct Reply {
     pub lines: Vec<String>,
     /// The member this line started.
-    pub started: Option<String>,
+    pub started: Option<(String, String)>,
     /// The member this line asked to stop.
     pub stopped: Option<String>,
 }
@@ -37,7 +32,11 @@ impl From<Vec<String>> for Reply {
 
 /// Run one typed `/flock` line against the session's `flock` (`None` where
 /// the host cannot confine a member).
-pub(crate) fn run(line: &str, flock: Option<&Flock>) -> Reply {
+pub(crate) fn run(
+    line: &str,
+    flock: Option<&Flock>,
+    capture: impl FnOnce() -> Result<MemberAuthority, String>,
+) -> Reply {
     let body = line.trim_start().trim_start_matches('/');
     let mut words = body.split_whitespace().skip(1);
     let sub = words.next();
@@ -55,14 +54,26 @@ pub(crate) fn run(line: &str, flock: Option<&Flock>) -> Reply {
     let rest: Vec<&str> = words.collect();
     match (sub, rest.as_slice()) {
         (None, []) => list(flock).into(),
-        (Some("new"), [] | [_]) => match flock.start(rest.first().copied()) {
-            Ok(name) => Reply {
-                lines: vec![format!("{name} started, {FENCE}; {SWITCH_HINT}")],
-                started: Some(name),
-                ..Reply::default()
-            },
-            Err(why) => vec![format!("not started: {why}")].into(),
-        },
+        (Some("new"), [] | [_]) => {
+            let authority = match capture() {
+                Ok(authority) => authority,
+                Err(why) => return vec![format!("not started: {why}")].into(),
+            };
+            match flock.start(rest.first().copied(), &authority) {
+                Ok(name) => {
+                    let access = format!(
+                        "confined to the lane’s write roots and these session limits:\n{}",
+                        crate::workspace_settings::access_summary(&authority.caveats)
+                    );
+                    Reply {
+                        lines: vec![format!("{name} started, {access}\nNarrowing this session later does not narrow a running member. {SWITCH_HINT}")],
+                        started: Some((name, access)),
+                        ..Reply::default()
+                    }
+                }
+                Err(why) => vec![format!("not started: {why}")].into(),
+            }
+        }
         (Some("stop"), [name]) if flock.stop(name) => Reply {
             lines: vec![format!("asked {name} to stop")],
             stopped: Some((*name).to_string()),
@@ -90,6 +101,18 @@ fn list(flock: &Flock) -> Vec<String> {
 }
 
 #[cfg(test)]
+pub(crate) fn test_authority() -> MemberAuthority {
+    MemberAuthority {
+        caveats: newt_core::ToolPermissions {
+            preset: newt_core::PermissionPreset::ReadOnly,
+            ..Default::default()
+        }
+        .to_caveats("/w"),
+        tools: vec!["read_file".to_owned()],
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use newt_core::agentic::flock::FlockLauncher;
@@ -101,7 +124,14 @@ mod tests {
     #[derive(Default)]
     struct Fake(Mutex<Vec<Member>>);
     impl FlockLauncher for Fake {
-        fn launch(&self, _: &str, member: Member) -> Result<UnboundedSender<String>, String> {
+        fn launch(
+            &self,
+            _: &str,
+            member: Member,
+            authority: &MemberAuthority,
+        ) -> Result<UnboundedSender<String>, String> {
+            assert_eq!(authority.caveats, test_authority().caveats);
+            assert_eq!(authority.tools, test_authority().tools);
             self.0.lock().unwrap().push(member);
             Ok(unbounded_channel().0)
         }
@@ -112,6 +142,10 @@ mod tests {
             Roster::new(Arc::new(|| std::time::Duration::ZERO)),
             Arc::new(Fake::default()),
         )
+    }
+
+    fn run(line: &str, flock: Option<&Flock>) -> Reply {
+        super::run(line, flock, || Ok(test_authority()))
     }
 
     #[test]
@@ -138,12 +172,15 @@ mod tests {
     #[test]
     fn a_new_member_is_announced_with_its_fence() {
         let flock = flock();
-        let said = &run("/flock new scout", Some(&flock)).lines[0];
-        assert!(
-            said.contains("writes only inside its workspace and scratch")
-                && said.contains("reads, commands and network are not fenced"),
-            "{said}"
-        );
+        let reply = run("/flock new scout", Some(&flock));
+        let (name, access) = reply.started.unwrap();
+        assert_eq!(name, "scout");
+        assert!(access.contains(&crate::workspace_settings::access_summary(
+            &test_authority().caveats
+        )));
+        assert!(reply.lines[0].contains(&access));
+        assert!(reply.lines[0]
+            .contains("Narrowing this session later does not narrow a running member"));
     }
 
     /// The state change a line made is reported, so it can be journaled.
@@ -151,7 +188,13 @@ mod tests {
     fn a_start_and_a_stop_report_the_member_they_changed_and_a_refusal_reports_none() {
         let flock = flock();
         let new = run("/flock new scout", Some(&flock));
-        assert_eq!((new.started.as_deref(), new.stopped), (Some("scout"), None));
+        assert_eq!(
+            (
+                new.started.as_ref().map(|(name, _)| name.as_str()),
+                new.stopped
+            ),
+            (Some("scout"), None)
+        );
         let again = run("/flock new scout", Some(&flock));
         assert_eq!(again.started, None, "a refused start changed nothing");
         let stop = run("/flock stop scout", Some(&flock));

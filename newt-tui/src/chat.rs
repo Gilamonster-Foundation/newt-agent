@@ -236,6 +236,35 @@ fn consume_interrupted_objective_for_accepted_prompt(
     }
 }
 
+/// Validate the conversation's tool provider against the current authority.
+fn session_smart_harness(
+    sessions: &mut smart_sessions::Sessions,
+    config: Option<&newt_core::config::SmartHarnessConfig>,
+    conversation: (&str, impl FnOnce() -> bool),
+    context: (&str, &newt_core::Caveats),
+    primary: (&str, newt_core::BackendKind, newt_core::OpenAiApi),
+) -> anyhow::Result<Option<std::sync::Arc<newt_core::agentic::smart_harness::SmartHarness>>> {
+    let Some(config) = config else {
+        return Ok(None);
+    };
+    let launch = newt_core::config::HarnessLaunch {
+        workspace: std::path::Path::new(context.0),
+        caveats: context.1,
+        frame_dir: None,
+        resume_from: None,
+        hermetic: false,
+    };
+    sessions
+        .get(
+            (conversation.0, conversation.1()),
+            config,
+            &launch,
+            primary,
+            || newt_inference::smart_harness::build(config, primary.0, primary.1),
+        )
+        .map(Some)
+}
+
 fn messages_with_plan(
     mut messages: Vec<newt_core::MemMessage>,
     plan: Option<&str>,
@@ -5554,22 +5583,6 @@ fn session_body(
                         println!();
                         continue;
                     }
-                    // #3569: durable sub-agents, and `/flock shepherd` (what
-                    // `/shepherding` was).
-                    if slash_body == "flock" || slash_body.starts_with("flock ") {
-                        let reply = crate::commands::flock::run(slash_body, flock.as_deref());
-                        if let Some(name) = &reply.started {
-                            crate::event_receipt::flock_started(name);
-                        }
-                        if let Some(name) = &reply.stopped {
-                            crate::event_receipt::flock_stopped(name);
-                        }
-                        for said in &reply.lines {
-                            print_newt(said, color, verbose);
-                        }
-                        println!();
-                        continue;
-                    }
                     // #2679: propose a durable `approve.toml` from this session's
                     // flight-recorder capture. Session-scoped — only the caveats
                     // recorded under THIS session survive, so a shared capture
@@ -6773,6 +6786,179 @@ fn session_body(
                         println!();
                         continue;
                     }
+                    let session_limits = |recalled: &newt_core::Caveats,
+                                          posture: Option<&ActivePosture>,
+                                          plan_active| {
+                        operating_mode_caveats(
+                            cfg.tool_exposure().read_only,
+                            active_operating_mode,
+                            plan_active,
+                            meet_persona_caveats(
+                                effective_caveats(recalled, posture),
+                                active_persona.as_ref(),
+                            ),
+                        )
+                    };
+                    let next_intake = |plan_active: bool| {
+                        // The task is not known yet, so resolve the style and
+                        // disposition the way ordinary preparation does for a
+                        // stand-in action-shaped task: style from the raw
+                        // intake (a pending Auto selection is peeked, never
+                        // taken), then the authority clamp.
+                        let lexicon = cfg
+                            .intake
+                            .as_ref()
+                            .map(newt_core::IntakeConfig::to_lexicon)
+                            .unwrap_or_default();
+                        let mut intake = newt_core::agentic::PromptIntake::analyze_with(
+                            "Implement the requested change.",
+                            &lexicon,
+                        );
+                        let auto_selected = (active_operating_mode == OperatingMode::Auto
+                            && !plan_active
+                            && intake.disposition() == newt_core::agentic::PromptDisposition::Act)
+                            .then(|| {
+                                conversation_mode_states
+                                    .auto
+                                    .pending_for(&active_conversation_id)
+                            })
+                            .flatten();
+                        let style = effective_operating_mode(
+                            active_operating_mode,
+                            &intake,
+                            plan_active,
+                            auto_selected,
+                        );
+                        apply_operating_mode_to_intake(
+                            if plan_active {
+                                OperatingMode::Plan
+                            } else {
+                                active_operating_mode
+                            },
+                            &mut intake,
+                        );
+                        attribute_carried_plan_clamp(
+                            &mut intake,
+                            active_operating_mode,
+                            plan_active,
+                        );
+                        announce_plan_handoff(&mut intake, shepherd_host.as_ref(), &cfg, &choice);
+                        (intake, style)
+                    };
+                    let session_catalog = |plan_active,
+                                           disposition,
+                                           smart_harness: Option<
+                        &newt_core::agentic::smart_harness::SmartHarness,
+                    >| {
+                        // The same derivation the wire loops run, with each
+                        // presence flag read from the same session state that
+                        // fills the turn's `ChatCtx`.
+                        let exposure = newt_core::ExposureSettings::from(cfg.tool_exposure())
+                            .for_operating_mode(active_operating_mode)
+                            .with_runbook(active_operating_mode, &cfg.runbook());
+                        let features = context_features(
+                            &cfg,
+                            context_manager(&cfg, context_manager_override),
+                            &context_features_override,
+                            inf_kind,
+                        );
+                        let semantic = crate::turn_system::session_semantic_config(&cfg);
+                        let tools = newt_core::agentic::tool_set::exposed_tool_set(
+                            &newt_core::agentic::tool_set::ToolSetInputs {
+                                mcp: &mcp,
+                                advertise: newt_core::agentic::tool_set::Advertise {
+                                    save_note: true,
+                                    recall: conversation_store.is_some(),
+                                    memory_fetch: true,
+                                    git_read_scope: None,
+                                    team: crew_runner.is_some()
+                                        && exposure.operator_visible("crew"),
+                                    scratchpad: features.scratchpad,
+                                    code_search: features.semantic
+                                        && semantic_embedder_unavailable_reason(&semantic)
+                                            .is_none(),
+                                    experiential: features.experiential,
+                                    scheduled: features.scheduled,
+                                    devops: devops.as_ref().is_some_and(|p| p.enabled()),
+                                    herdr: herdr_panes.is_some(),
+                                    operating_mode: active_operating_mode == OperatingMode::Auto,
+                                    plan_mode: true,
+                                    plan_mode_active: plan_active,
+                                },
+                                command_budget,
+                                shell_dialect,
+                                persona_tools: active_persona
+                                    .as_ref()
+                                    .and_then(|p| p.profile.tools.as_deref()),
+                                smart_harness,
+                                disposition,
+                                exposure: &exposure,
+                                exposure_budget_tokens: last_exposure_budget,
+                                estimation: cfg
+                                    .context
+                                    .as_ref()
+                                    .map(|c| c.estimation)
+                                    .unwrap_or_default(),
+                                openai_compatible: inf_kind == newt_core::BackendKind::Openai,
+                            },
+                        );
+                        (exposure, tools)
+                    };
+                    // #3569: durable sub-agents, and `/flock shepherd` (what
+                    // `/shepherding` was).
+                    if slash_body == "flock" || slash_body.starts_with("flock ") {
+                        let capture = || {
+                            let recalled = permission_state
+                                .recalled_caveats(
+                                    cap.caveats(),
+                                    cap.delegation().map(|d| d.caveats()),
+                                )
+                                .map_err(|e| e.to_string())?;
+                            let plan_active = conversation_mode_states.plan.is_active();
+                            let caveats = session_limits(
+                                &recalled,
+                                newt_policy::posture::active_posture().as_ref(),
+                                plan_active,
+                            );
+                            let smart = session_smart_harness(
+                                &mut smart_sessions,
+                                smart_config.as_ref(),
+                                (&active_conversation_id, || {
+                                    memory.build_messages("", "").len() > 2
+                                }),
+                                (workspace, &caveats),
+                                (&inf_url, inf_kind, choice.api),
+                            )
+                            .map_err(|e| e.to_string())?;
+                            let (intake, _) = next_intake(plan_active);
+                            let (_, catalog) = session_catalog(
+                                plan_active,
+                                intake.disposition(),
+                                smart.as_deref(),
+                            );
+                            let tools = catalog
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|tool| tool["function"]["name"].as_str())
+                                .map(str::to_owned)
+                                .collect();
+                            Ok(newt_core::agentic::flock::MemberAuthority { caveats, tools })
+                        };
+                        let reply =
+                            crate::commands::flock::run(slash_body, flock.as_deref(), capture);
+                        if let Some((name, access)) = &reply.started {
+                            crate::event_receipt::flock_started(name, access);
+                        }
+                        if let Some(name) = &reply.stopped {
+                            crate::event_receipt::flock_stopped(name);
+                        }
+                        for said in &reply.lines {
+                            print_newt(said, color, verbose);
+                        }
+                        println!();
+                        continue;
+                    }
                     if slash_md == "context" || slash_md.starts_with("context ") {
                         // Step 24.8 (#559) / Step 26.1 (#588): the context-manager
                         // preset selector + composable feature toggles. Only
@@ -6852,60 +7038,8 @@ fn session_body(
                                 .map_err(|e| e.to_string())
                                 .and_then(|recalled| {
                                     let plan_active = conversation_mode_states.plan.is_active();
-                                    let caveats = operating_mode_caveats(
-                                        cfg.tool_exposure().read_only,
-                                        active_operating_mode,
-                                        plan_active,
-                                        meet_persona_caveats(
-                                            effective_caveats(&recalled, posture.as_ref()),
-                                            active_persona.as_ref(),
-                                        ),
-                                    );
-                                    // The task is not known yet, so resolve the style and
-                                    // disposition the way ordinary preparation does for a
-                                    // stand-in action-shaped task: style from the raw
-                                    // intake (a pending Auto selection is peeked, never
-                                    // taken), then the authority clamp.
-                                    let lexicon = cfg
-                                        .intake
-                                        .as_ref()
-                                        .map(newt_core::IntakeConfig::to_lexicon)
-                                        .unwrap_or_default();
-                                    let mut intake = newt_core::agentic::PromptIntake::analyze_with(
-                                        "Implement the requested change.",
-                                        &lexicon,
-                                    );
-                                    let auto_selected = (active_operating_mode
-                                        == OperatingMode::Auto
-                                        && !plan_active
-                                        && intake.disposition()
-                                            == newt_core::agentic::PromptDisposition::Act)
-                                        .then(|| {
-                                            conversation_mode_states
-                                                .auto
-                                                .pending_for(&active_conversation_id)
-                                        })
-                                        .flatten();
-                                    let style = effective_operating_mode(
-                                        active_operating_mode,
-                                        &intake,
-                                        plan_active,
-                                        auto_selected,
-                                    );
-                                    apply_operating_mode_to_intake(
-                                        if plan_active {
-                                            OperatingMode::Plan
-                                        } else {
-                                            active_operating_mode
-                                        },
-                                        &mut intake,
-                                    );
-                                    attribute_carried_plan_clamp(
-                                        &mut intake,
-                                        active_operating_mode,
-                                        plan_active,
-                                    );
-                                    announce_plan_handoff(&mut intake, shepherd_host.as_ref(), &cfg, &choice);
+                                    let caveats = session_limits(&recalled, posture.as_ref(), plan_active);
+                                    let (intake, style) = next_intake(plan_active);
                                     let disposition = intake.disposition();
                                     let turn_components = cfg.prompt_components().unwrap_or_default();
                                     let ws_state =
@@ -6951,63 +7085,7 @@ fn session_body(
                                             decision_notes: "",
                                         },
                                     );
-                                    // The same derivation the wire loops run, with each
-                                    // presence flag read from the same session state that
-                                    // fills the turn's `ChatCtx`.
-                                    let exposure =
-                                        newt_core::ExposureSettings::from(cfg.tool_exposure()).for_operating_mode(active_operating_mode)
-                                            .with_runbook(active_operating_mode, &cfg.runbook());
-                                    let features = context_features(
-                                        &cfg,
-                                        context_manager(&cfg, context_manager_override),
-                                        &context_features_override,
-                                        inf_kind,
-                                    );
-                                    let semantic =
-                                        crate::turn_system::session_semantic_config(&cfg);
-                                    let tools = newt_core::agentic::tool_set::exposed_tool_set(
-                                        &newt_core::agentic::tool_set::ToolSetInputs {
-                                            mcp: &mcp,
-                                            advertise: newt_core::agentic::tool_set::Advertise {
-                                                save_note: true,
-                                                recall: conversation_store.is_some(),
-                                                memory_fetch: true,
-                                                git_read_scope: None,
-                                                team: crew_runner.is_some()
-                                                    && exposure.operator_visible("crew"),
-                                                scratchpad: features.scratchpad,
-                                                code_search: features.semantic
-                                                    && semantic_embedder_unavailable_reason(
-                                                        &semantic,
-                                                    )
-                                                    .is_none(),
-                                                experiential: features.experiential,
-                                                scheduled: features.scheduled,
-                                                devops: devops.as_ref().is_some_and(|p|p.enabled()),
-                                                herdr: herdr_panes.is_some(),
-                                                operating_mode: active_operating_mode
-                                                    == OperatingMode::Auto,
-                                                plan_mode: true,
-                                                plan_mode_active: plan_active,
-                                            },
-                                            command_budget,
-                                            shell_dialect,
-                                            persona_tools: active_persona
-                                                .as_ref()
-                                                .and_then(|p| p.profile.tools.as_deref()),
-                                            smart_harness: None,
-                                            disposition,
-                                            exposure: &exposure,
-                                            exposure_budget_tokens: last_exposure_budget,
-                                            estimation: cfg
-                                                .context
-                                                .as_ref()
-                                                .map(|c| c.estimation)
-                                                .unwrap_or_default(),
-                                            openai_compatible: inf_kind
-                                                == newt_core::BackendKind::Openai,
-                                        },
-                                    );
+                                    let (exposure, tools) = session_catalog(plan_active, disposition, None);
                                     // Session annotations (identity/provider labels) plus
                                     // this turn's; a later label replaces an earlier one,
                                     // as `ReportSink::annotate` does.
@@ -10879,29 +10957,18 @@ fn session_body(
                     // visible throughout.
                     let _disclosure_guard =
                         newt_core::ocap::scoped_session_disclosure(session_disclosure.clone());
-                    let turn_smart_harness = if let Some(config) = &smart_config {
-                        let launch = newt_core::config::HarnessLaunch {
-                            workspace: std::path::Path::new(workspace),
-                            caveats: &turn_caveats,
-                            frame_dir: None,
-                            resume_from: None,
-                            hermetic: false,
-                        };
-                        match smart_sessions.get(
-                            (&active_conversation_id, messages.len() > 2),
-                            config,
-                            &launch,
-                            (&inf_url, inf_kind, turn_api),
-                            || newt_inference::smart_harness::build(config, &inf_url, inf_kind),
-                        ) {
-                            Ok(harness) => Some(harness),
-                            Err(error) => {
-                                print_newt(&format!("smart harness: {error}"), color, verbose);
-                                continue;
-                            }
+                    let turn_smart_harness = match session_smart_harness(
+                        &mut smart_sessions,
+                        smart_config.as_ref(),
+                        (&active_conversation_id, || messages.len() > 2),
+                        (workspace, &turn_caveats),
+                        (&inf_url, inf_kind, turn_api),
+                    ) {
+                        Ok(harness) => harness,
+                        Err(error) => {
+                            print_newt(&format!("smart harness: {error}"), color, verbose);
+                            continue;
                         }
-                    } else {
-                        None
                     };
                     // #2313: one attempt ledger per turn; its totals price the turn.
                     let turn_attempts =

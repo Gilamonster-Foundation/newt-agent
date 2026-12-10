@@ -211,14 +211,8 @@ pub(crate) fn conversation_titled(verb: &str, id: &str, created: bool) -> Option
 /// handed to a child process, so a [`EventKind::Grant`]. `name` is the
 /// member's own handle (letters, digits, `-`, `_`), never the operator's
 /// prose.
-pub(crate) fn flock_started(name: &str) -> Option<JournalEvent> {
-    record(
-        EventKind::Grant,
-        "flock",
-        name,
-        "durable sub-agent started, confined",
-        "/flock new",
-    )
+pub(crate) fn flock_started(name: &str, access: &str) -> Option<JournalEvent> {
+    record(EventKind::Grant, "flock", name, access, "/flock new")
 }
 
 /// `/flock stop <name>` — a durable sub-agent asked to stop: a
@@ -264,9 +258,17 @@ mod tests {
     #[test]
     fn a_flock_start_is_a_grant_and_a_stop_is_a_kill() {
         let _g = guard();
-        let started = flock_started("scout").expect("/flock is an Event row");
+        let started = flock_started(
+            "scout",
+            "Read: all\nWrite: None.\nCommands: none\nNetwork: none",
+        )
+        .expect("/flock is an Event row");
         let stopped = flock_stopped("scout").expect("/flock is an Event row");
         assert_eq!(started.kind, EventKind::Grant);
+        assert_eq!(
+            started.detail,
+            "Read: all\nWrite: None.\nCommands: none\nNetwork: none"
+        );
         assert_eq!(stopped.kind, EventKind::Kill);
         assert_eq!(
             (started.subject.as_str(), started.via.as_str()),

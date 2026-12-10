@@ -535,6 +535,19 @@ fn offers_verdict(role: &str) -> bool {
     role == "reviewer"
 }
 
+fn member_authority_args(argv: &mut Vec<OsString>, caveats: &Path, tools: Option<&[String]>) {
+    argv.extend(["--member-caveats".into(), caveats.into()]);
+    if let Some(tools) = tools {
+        // A name containing the CLI delimiter cannot represent a single tool.
+        let tools: Vec<_> = tools
+            .iter()
+            .map(String::as_str)
+            .filter(|tool| !tool.contains(','))
+            .collect();
+        argv.extend(["--member-tools".into(), tools.join(",").into()]);
+    }
+}
+
 fn member_argv(
     workspace: &Path,
     files: &MemberFiles,
@@ -556,8 +569,6 @@ fn member_argv(
         workspace.into(),
         "--instruction-file".into(),
         (&files.brief).into(),
-        "--member-caveats".into(),
-        (&files.caveats).into(),
         "--events".into(),
         (&files.trace).into(),
     ]);
@@ -565,9 +576,7 @@ fn member_argv(
     if build_grant {
         argv.extend(["--member-build-grant".into(), (&files.build_grant).into()]);
     }
-    if let Some(tools) = tools {
-        argv.extend(["--member-tools".into(), tools.join(",").into()]);
-    }
+    member_authority_args(&mut argv, &files.caveats, tools);
     // Only a reviewer is offered `submit_verdict`.
     if reviewer {
         argv.push("--member-verdict".into());

@@ -133,7 +133,7 @@ impl Switch {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use newt_core::agentic::flock::FlockLauncher;
+    use newt_core::agentic::flock::{FlockLauncher, MemberAuthority};
     use newt_core::agentic::roster::{Member, MemberState};
     use std::sync::{Arc, Mutex};
     use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
@@ -143,7 +143,12 @@ pub(crate) mod tests {
         held: Mutex<Vec<(Member, UnboundedReceiver<String>)>>,
     }
     impl FlockLauncher for Fake {
-        fn launch(&self, _: &str, member: Member) -> Result<UnboundedSender<String>, String> {
+        fn launch(
+            &self,
+            _: &str,
+            member: Member,
+            _: &MemberAuthority,
+        ) -> Result<UnboundedSender<String>, String> {
             let (tx, rx) = unbounded_channel();
             self.held.lock().unwrap().push((member, rx));
             Ok(tx)
@@ -158,7 +163,9 @@ pub(crate) mod tests {
 
     pub(crate) fn seat_member(switch: &mut Switch) -> Flock {
         let (roster, flock, _) = setup();
-        flock.start(Some("a")).unwrap();
+        flock
+            .start(Some("a"), &crate::commands::flock::test_authority())
+            .unwrap();
         switch.switch_in(&roster, flock.id_of("a").unwrap());
         assert_eq!(switch.name(), Some("a"));
         flock
@@ -183,7 +190,9 @@ pub(crate) mod tests {
     #[test]
     fn typed_lines_go_to_main_until_switched_in_then_only_to_the_member() {
         let (roster, flock, fake) = setup();
-        flock.start(Some("a")).unwrap();
+        flock
+            .start(Some("a"), &crate::commands::flock::test_authority())
+            .unwrap();
         let id = flock.id_of("a").unwrap();
         let mut switch = Switch::default();
         assert_eq!(switch.route(Some(&flock), "hi"), Routed::Main);
@@ -201,7 +210,9 @@ pub(crate) mod tests {
     #[test]
     fn while_switched_in_a_slash_line_is_mains_and_a_plain_line_is_the_members() {
         let (roster, flock, fake) = setup();
-        flock.start(Some("a")).unwrap();
+        flock
+            .start(Some("a"), &crate::commands::flock::test_authority())
+            .unwrap();
         let id = flock.id_of("a").unwrap();
         let mut switch = Switch::default();
         switch.switch_in(&roster, id);
@@ -228,7 +239,9 @@ pub(crate) mod tests {
     #[test]
     fn the_transcript_is_committed_once_and_then_only_what_is_new() {
         let (roster, flock, fake) = setup();
-        flock.start(Some("a")).unwrap();
+        flock
+            .start(Some("a"), &crate::commands::flock::test_authority())
+            .unwrap();
         let id = flock.id_of("a").unwrap();
         flock.send(id, "first").unwrap();
         let mut switch = Switch::default();
@@ -246,7 +259,9 @@ pub(crate) mod tests {
     #[test]
     fn a_member_that_ends_returns_the_prompt_to_main_instead_of_swallowing_lines() {
         let (roster, flock, fake) = setup();
-        flock.start(Some("a")).unwrap();
+        flock
+            .start(Some("a"), &crate::commands::flock::test_authority())
+            .unwrap();
         let id = flock.id_of("a").unwrap();
         let mut switch = Switch::default();
         switch.switch_in(&roster, id);
@@ -263,7 +278,9 @@ pub(crate) mod tests {
     #[test]
     fn a_line_to_a_member_that_vanished_is_not_lost_to_the_void() {
         let (roster, flock, fake) = setup();
-        flock.start(Some("a")).unwrap();
+        flock
+            .start(Some("a"), &crate::commands::flock::test_authority())
+            .unwrap();
         let id = flock.id_of("a").unwrap();
         let mut switch = Switch::default();
         switch.switch_in(&roster, id);

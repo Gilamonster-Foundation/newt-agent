@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use newt_core::agentic::flock::FlockLauncher;
+use newt_core::agentic::flock::{FlockLauncher, MemberAuthority};
 use newt_core::agentic::roster::{Member, MemberLog, MemberState};
 use newt_core::agentic::shepherd::{MemberEnd, MEMBER_END_KIND};
 use tokio::io::{AsyncWriteExt, BufReader};
@@ -32,14 +32,18 @@ struct Files {
 }
 
 impl Files {
-    fn create(workspace: &Path) -> anyhow::Result<Self> {
+    fn create(workspace: &Path, session: &newt_core::Caveats) -> anyhow::Result<Self> {
         let parent = newt_core::Config::user_config_dir()
             .ok_or_else(|| anyhow::anyhow!("no operator storage for durable members"))?;
-        let writes = crate::headless::flock_storage_writes(workspace);
-        Self::create_in(&parent, &writes)
+        let (writes, handed) = crate::headless::flock_storage_policy(workspace, session);
+        Self::create_in(&parent, &writes, &handed)
     }
 
-    fn create_in(parent: &Path, writes: &newt_core::Scope<String>) -> anyhow::Result<Self> {
+    fn create_in(
+        parent: &Path,
+        writes: &newt_core::Scope<String>,
+        handed: &newt_core::Caveats,
+    ) -> anyhow::Result<Self> {
         use newt_core::git_staging::{trust_check, TrustContext};
         anyhow::ensure!(
             matches!(writes, newt_core::Scope::Only(_)),
@@ -72,6 +76,8 @@ impl Files {
         let dir = private.tempdir_in(parent)?;
         trust_check(dir.path(), &trust).map_err(|e| anyhow::anyhow!("{e}"))?;
         let message = Self::create_file(&dir.path().join("message"))?;
+        let policy = Self::create_file(&dir.path().join("caveats.json"))?;
+        serde_json::to_writer(policy, handed)?;
         Ok(Self { dir, message })
     }
 
@@ -88,8 +94,8 @@ impl Files {
 }
 
 /// The argv of a durable member. `--confined` is not optional.
-fn argv(workspace: &Path, dir: &Path) -> Vec<std::ffi::OsString> {
-    vec![
+fn argv(workspace: &Path, dir: &Path, authority: &MemberAuthority) -> Vec<std::ffi::OsString> {
+    let mut args = vec![
         "headless".into(),
         "--confined".into(),
         "--member".into(),
@@ -100,7 +106,9 @@ fn argv(workspace: &Path, dir: &Path) -> Vec<std::ffi::OsString> {
         dir.join("message").into(),
         "--events".into(),
         dir.join("trace").into(),
-    ]
+    ];
+    super::member_authority_args(&mut args, &dir.join("caveats.json"), Some(&authority.tools));
+    args
 }
 
 fn write_message(file: &mut std::fs::File, text: &str) -> std::io::Result<()> {
@@ -235,11 +243,16 @@ impl FlockHost {
 }
 
 impl FlockLauncher for FlockHost {
-    fn launch(&self, _name: &str, mut member: Member) -> Result<UnboundedSender<String>, String> {
-        let files = Files::create(&self.dir).map_err(|e| e.to_string())?;
+    fn launch(
+        &self,
+        _name: &str,
+        mut member: Member,
+        authority: &MemberAuthority,
+    ) -> Result<UnboundedSender<String>, String> {
+        let files = Files::create(&self.dir, &authority.caveats).map_err(|e| e.to_string())?;
         let mut command = tokio::process::Command::new(&self.newt);
         command
-            .args(argv(&self.dir, files.dir.path()))
+            .args(argv(&self.dir, files.dir.path(), authority))
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -360,9 +373,22 @@ mod tests {
         let repo = root.path().join("workspace");
         std::fs::create_dir(&repo).unwrap();
         let writes = newt_core::Scope::only([repo.to_str().unwrap().to_owned()]);
-        assert!(Files::create_in(&repo, &writes).is_err());
-        let mut files = Files::create_in(&root.path().join("operator"), &writes).unwrap();
+        let session = newt_core::Caveats {
+            fs_write: newt_core::Scope::none(),
+            ..newt_core::Caveats::top()
+        };
+        assert!(Files::create_in(&repo, &writes, &session).is_err());
+        let mut files = Files::create_in(&root.path().join("operator"), &writes, &session).unwrap();
         let dir = files.dir.path();
+        let policy = std::fs::File::open(dir.join("caveats.json")).unwrap();
+        assert_eq!(
+            policy.metadata().unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            serde_json::from_reader::<_, newt_core::Caveats>(policy).unwrap(),
+            session
+        );
         assert!(!dir.starts_with(&repo));
         assert_eq!(dir.metadata().unwrap().permissions().mode() & 0o777, 0o700);
         let slot = dir.join("message");
@@ -378,7 +404,22 @@ mod tests {
 
     #[test]
     fn a_durable_member_is_always_the_confined_lane_and_never_the_unconfined() {
-        let argv = argv(Path::new("/w"), Path::new("/operator"));
+        let authority = MemberAuthority {
+            caveats: newt_core::ToolPermissions {
+                preset: newt_core::PermissionPreset::ReadOnly,
+                ..Default::default()
+            }
+            .to_caveats("/w"),
+            tools: vec!["read_file".into(), "list_files".into()],
+        };
+        let dir = Path::new("operator");
+        let argv = argv(Path::new("/w"), dir, &authority);
+        assert!(argv
+            .windows(2)
+            .any(|pair| pair[0] == "--member-caveats" && pair[1] == dir.join("caveats.json")));
+        assert!(argv
+            .windows(2)
+            .any(|pair| pair[0] == "--member-tools" && pair[1] == "read_file,list_files"));
         let argv: Vec<_> = argv
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
