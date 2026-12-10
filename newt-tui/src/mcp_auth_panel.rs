@@ -140,6 +140,7 @@ pub(crate) fn resource_approval(
 pub(crate) enum ServerAction {
     Back,
     SignIn,
+    ShowLoginLink,
     Access(ModelAccess),
     Remove,
     Exit,
@@ -168,6 +169,7 @@ impl ModelAccess {
 pub(crate) fn server_action(
     name: &str,
     can_login: bool,
+    pending_link: bool,
     access: Option<ModelAccess>,
     suppressed: bool,
     ask: impl FnMut(&SurfaceInteraction) -> HumanQuestionOutcome,
@@ -175,6 +177,13 @@ pub(crate) fn server_action(
     let mut choices = vec![("q".into(), "Back".into(), Some(ServerAction::Back))];
     if can_login {
         choices.push(("l".into(), "Sign in".into(), Some(ServerAction::SignIn)));
+    }
+    if can_login || pending_link {
+        choices.push((
+            "u".into(),
+            "Show sign-in link".into(),
+            Some(ServerAction::ShowLoginLink),
+        ));
     }
     let mut title = name.escape_debug().to_string();
     if let Some(access) = access {
@@ -316,7 +325,7 @@ mod tests {
         let state = classify(&entry, None, None);
         assert_eq!(state.label(), "suppressed import");
         assert!(!state.can_login() && !state.needs_login());
-        let choice = server_action("fixture", false, None, true, |prompt| {
+        let choice = server_action("fixture", false, false, None, true, |prompt| {
             let view = newt_core::interaction_view::InteractionView::new(prompt);
             assert!(view.fallback().contains("Restore import"));
             assert!(!view.fallback().contains("Sign in"));
@@ -330,6 +339,20 @@ mod tests {
                 HumanQuestionOutcome::Answer(view.answer_for_selection().unwrap())
             }),
             Some(false)
+        );
+    }
+
+    #[cfg(feature = "rich-tui")]
+    #[test]
+    fn pending_sign_in_can_reveal_the_existing_link() {
+        assert_eq!(
+            server_action("fixture", false, true, None, false, |prompt| {
+                let menu = newt_core::markup::plain::render(&prompt.definition);
+                assert!(menu.contains("Show sign-in link"));
+                assert!(!menu.contains("[l] Sign in"));
+                HumanQuestionOutcome::Answer("u".into())
+            }),
+            ServerAction::ShowLoginLink
         );
     }
 

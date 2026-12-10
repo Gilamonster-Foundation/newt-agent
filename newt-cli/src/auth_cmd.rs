@@ -13,6 +13,6 @@
 //!
 //! Model: GPT-5 | Harness: Codex | Operator: Shawn Hartsock | Time: 17:11 EDT | Date: 2026-08-13
 
-pub fn run(server_name: Option<String>, all: bool) -> anyhow::Result<()> {
-    newt_tui::run_auth(server_name.as_deref(), all)
+pub fn run(server_name: Option<String>, all: bool, show_url: bool) -> anyhow::Result<()> {
+    newt_tui::run_auth(server_name.as_deref(), all, show_url)
 }
