@@ -15,6 +15,15 @@ fn flock_exit_ends_the_session_at_the_prompt_and_mid_turn() {
     }
 }
 
+/// Grounds the `:wq text` flock routing fix in the real cockpit: while
+/// switched into a member the quit fires at the idle prompt instead of arming
+/// and waiting for main's next request.
+#[test]
+#[ignore = "real-PTY acceptance tier; weekly, release, and scoped PTY CI only"]
+fn flock_wq_while_switched_in_quits_at_the_idle_prompt() {
+    crate::interaction_view_pty_test::drive_cockpit_case("flock_wq_idle");
+}
+
 pub(crate) fn flock_exit_case(busy: bool) {
     let tty = TestTty::install();
     let surface = crate::rich_input::RichSurface::new(None).unwrap();
@@ -51,6 +60,75 @@ pub(crate) fn flock_exit_case(busy: bool) {
         matches!(outcome, Ok(Ok(ReadOutcome::Eof))),
         "session read: {outcome:?}"
     );
+}
+
+/// A durable-member launcher for the acceptance tier: it keeps each member's
+/// handle and inbox alive the way a host process's task would, so `Flock::send`
+/// finds the member live and records the operator's line on its roster log.
+#[derive(Default)]
+struct KeepAlive(
+    std::sync::Mutex<
+        Vec<(
+            newt_core::agentic::roster::Member,
+            tokio::sync::mpsc::UnboundedReceiver<String>,
+        )>,
+    >,
+);
+
+impl newt_core::agentic::flock::FlockLauncher for KeepAlive {
+    fn launch(
+        &self,
+        _: &str,
+        member: newt_core::agentic::roster::Member,
+        _: &newt_core::agentic::flock::MemberAuthority,
+    ) -> Result<tokio::sync::mpsc::UnboundedSender<String>, String> {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        self.0.lock().unwrap().push((member, rx));
+        Ok(tx)
+    }
+}
+
+/// Grounds the `:wq text` flock routing fix in a presenter with a live seat:
+/// while switched into a member, a `:wq text` line goes to the member and the
+/// quit must fire immediately the way a bare `:wq` does, instead of arming an
+/// end-quit that waits for main's next request.
+pub(crate) fn flock_wq_case() {
+    let tty = TestTty::install();
+    let surface = crate::rich_input::RichSurface::new(None).unwrap();
+    let mut cockpit = Presenter::open(surface).unwrap();
+    // Build the durable member and keep the roster the surface lists from, so
+    // the assertion below reads the member's log directly. `Flock::send`
+    // records the operator's line as `you: {text}` on this roster.
+    let roster = newt_core::agentic::roster::Roster::monotonic();
+    let flock =
+        newt_core::agentic::flock::Flock::new(Arc::clone(&roster), Arc::new(KeepAlive::default()));
+    let name = flock
+        .start(Some("a"), &crate::commands::flock::test_authority())
+        .unwrap();
+    let id = flock.id_of(&name).unwrap();
+    cockpit.switch.switch_in(&roster, id);
+    cockpit
+        .handle_request(SurfaceRequest::SetFlock(Arc::new(flock)))
+        .unwrap();
+    let (reply, read) = std::sync::mpsc::sync_channel(1);
+    let request = SurfaceRequest::ReadLine {
+        prompt: String::new(),
+        reply,
+    };
+    cockpit.handle_request(request).unwrap();
+    cockpit.on_outcome(EditorOutcome::LineThenQuit("hi".into()));
+    assert!(matches!(read.try_recv(), Ok(Ok(ReadOutcome::EndAndQuit))));
+    assert!(!cockpit.surface.take_end_quit());
+    assert!(cockpit.queued.is_empty());
+    // A wrong fix that skips `submit` while switched in (but still answers
+    // EndAndQuit) would leave the member empty. The text must have arrived.
+    assert!(
+        roster.log(id).iter().any(|line| line == "you: hi"),
+        "the member's log: {:?}",
+        roster.log(id)
+    );
+    drop(cockpit);
+    drop(tty);
 }
 
 /// Grounds the pager's row model and modal reservation in the real cockpit:
