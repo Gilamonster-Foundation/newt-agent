@@ -1500,9 +1500,17 @@ pub(crate) fn flock_storage_policy(
     let mut ceiling = confined_bench_caveats(&workspace, &scratch);
     newt_core::git_hardening::apply_cli_fs_grants(&mut ceiling, &workspace);
     fold_ocap_grants(&mut ceiling, &resolve_ocap_store().0);
+    flock_handoff_policy(ceiling, session, &resolve_headless_grant)
+}
+
+fn flock_handoff_policy(
+    ceiling: Caveats,
+    session: &Caveats,
+    resolve: ResolveGrant<'_>,
+) -> (Scope<String>, Caveats) {
     // Pin the same ceiling in the handoff. A grant reloaded by the child
     // after this check cannot make its own policy directory writable.
-    let handed = member_caveats(&ceiling, session, &resolve_headless_grant);
+    let handed = member_caveats(&ceiling, session, resolve);
     (ceiling.fs_write, handed)
 }
 
@@ -2905,6 +2913,47 @@ mod tests {
         drop(shepherd);
         watcher.join().unwrap();
         assert!(cut.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    fn flock_test_ceiling() -> Caveats {
+        let workspace = if cfg!(windows) { r"C:\work" } else { "/work" };
+        confined_bench_caveats_with_grants(workspace, &[], &[])
+    }
+
+    const AS_WRITTEN: ResolveGrant<'static> = &|path| Some(path.to_owned());
+
+    #[test]
+    fn flock_handoff_keeps_a_read_only_sessions_denials() {
+        let session = newt_core::ToolPermissions {
+            preset: newt_core::PermissionPreset::ReadOnly,
+            ..Default::default()
+        }
+        .to_caveats("/work");
+        let ceiling = flock_test_ceiling();
+        let (writes, handed) = flock_handoff_policy(ceiling.clone(), &session, AS_WRITTEN);
+        assert_eq!(writes, ceiling.fs_write);
+        assert_eq!(
+            (handed.fs_write, handed.exec, handed.net),
+            (Scope::none(), Scope::none(), Scope::none())
+        );
+    }
+
+    #[test]
+    fn flock_handoff_gives_an_unrestricted_session_exactly_the_lane() {
+        let ceiling = flock_test_ceiling();
+        let (_, handed) = flock_handoff_policy(ceiling.clone(), &Caveats::top(), AS_WRITTEN);
+        assert_eq!(handed, ceiling);
+    }
+
+    #[test]
+    fn flock_handoff_narrows_only_the_restricted_axis() {
+        let ceiling = flock_test_ceiling();
+        let session = Caveats {
+            exec: Scope::only(["cargo".to_owned()]),
+            ..ceiling.clone()
+        };
+        let (_, handed) = flock_handoff_policy(ceiling, &session, AS_WRITTEN);
+        assert_eq!(handed, session);
     }
 
     /// #3370: a member writes its own worktree when the session is fenced to

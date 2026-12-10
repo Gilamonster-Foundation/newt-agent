@@ -428,6 +428,18 @@ mod tests {
     }
 
     #[test]
+    fn empty_tool_snapshot_is_an_explicit_empty_member_tools_argument() {
+        let authority = MemberAuthority {
+            caveats: newt_core::Caveats::top(),
+            tools: vec![],
+        };
+        let args = argv(Path::new("/w"), Path::new("operator"), &authority);
+        assert!(args
+            .windows(2)
+            .any(|pair| pair[0] == "--member-tools" && pair[1].is_empty()));
+    }
+
+    #[test]
     fn a_durable_member_is_always_the_confined_lane_and_never_the_unconfined() {
         let authority = MemberAuthority {
             caveats: newt_core::ToolPermissions {
