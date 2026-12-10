@@ -3346,6 +3346,8 @@ fn session_body(
                 caveats: &connect_caveats,
                 protection: workspace_settings.protection.clone(),
                 session: Some(lifecycle_session.as_str()),
+                // Only the RichTUI has the picker that grants model access.
+                grant_required: surface_is_rich,
             },
             &explicit_net_hosts,
             Some((&mut grant_net, &startup_cancel)),
@@ -3361,13 +3363,11 @@ fn session_body(
         permission_state.web_store = conversation_store.clone();
     }
     if !mcp.is_empty() {
-        let summary = mcp
-            .summary()
-            .into_iter()
-            .map(|(name, n)| format!("{name} ({n})"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        print_newt(&format!("MCP: {summary}"), color, verbose);
+        print_newt(
+            &format!("MCP: {}", mcp.summary().join(", ")),
+            color,
+            verbose,
+        );
     }
     println!();
 
@@ -5204,7 +5204,11 @@ fn session_body(
                                 ("on", "") => {
                                     let unmuted = mcp.unmute_all();
                                     if unmuted.is_empty() {
-                                        print_newt("no muted MCP servers", color, verbose);
+                                        print_newt(
+                                            "no servers were muted by /mcp off — /mcp on <name> gives one model access",
+                                            color,
+                                            verbose,
+                                        );
                                     } else {
                                         print_newt(
                                             &format!(

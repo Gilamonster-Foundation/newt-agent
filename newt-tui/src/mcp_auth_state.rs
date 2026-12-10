@@ -26,7 +26,7 @@ impl RowState {
     }
 
     pub(crate) fn label(&self) -> String {
-        if self.disabled && self.can_login() {
+        if self.disabled {
             format!("{} · disabled at startup", self.label)
         } else {
             self.label.clone()
@@ -123,7 +123,8 @@ pub(crate) fn classify(
     RowState {
         label,
         login,
-        disabled: !entry.enabled,
+        // A suppression marker is disabled by construction; its label says so.
+        disabled: !entry.enabled && !entry.suppress_import,
     }
 }
 
@@ -236,6 +237,21 @@ mod tests {
             assert!(!row.label().contains("sensitive"), "{row:?}");
             assert_eq!((row.can_login(), row.needs_login()), (manual, batch));
         }
+    }
+
+    /// The marker used to show only on rows that can sign in, so a disabled
+    /// stdio row looked enabled in the picker. A suppression marker is disabled
+    /// by construction and keeps its own label.
+    #[test]
+    fn every_disabled_row_says_so_but_a_suppression_marker_keeps_its_own_label() {
+        let mut entry = test_http_entry("local");
+        entry.transport = TransportKind::Stdio;
+        entry.enabled = false;
+        let row = classify(&entry, None, None);
+        assert!(!row.can_login(), "{row:?}");
+        assert!(row.label().ends_with("· disabled at startup"), "{row:?}");
+        entry.suppress_import = true;
+        assert_eq!(classify(&entry, None, None).label(), "suppressed import");
     }
 
     #[test]

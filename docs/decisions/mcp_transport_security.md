@@ -72,9 +72,10 @@ them until Newt exits, and Always records the grant in the registration's
 owning config. Removing a registration keeps its saved sign-in and any
 lower-priority definitions. Removing a borrowed JSON registration writes a
 disabled suppression in the user's Newt MCP file. Its row offers Restore
-import, which removes only that suppression. Existing enabled entries without a saved grant start
-Off in interactive sessions after upgrade. The CLI headless driver and ACP
-worker keep their existing tool sets.
+import, which removes only that suppression. After upgrade, enabled entries
+without a saved grant start Off in a RichTUI session, the one surface with this
+picker. Lean, piped, headless and ACP sessions keep exposing every enabled
+registration.
 
 Reconnect uses the session's existing admission, network approvals, mute
 state, and tool exposure rules. A saved login can survive a failed reconnect.

@@ -171,6 +171,7 @@ pub(crate) fn server_action(
     can_login: bool,
     pending_link: bool,
     access: Option<ModelAccess>,
+    always_enables: bool,
     suppressed: bool,
     ask: impl FnMut(&SurfaceInteraction) -> HumanQuestionOutcome,
 ) -> ServerAction {
@@ -201,7 +202,12 @@ pub(crate) fn server_action(
             ),
             (
                 "a".into(),
-                "Always".into(),
+                if always_enables {
+                    "Always (also enables at startup)"
+                } else {
+                    "Always"
+                }
+                .into(),
                 Some(ServerAction::Access(ModelAccess::Always)),
             ),
         ]);
@@ -325,7 +331,7 @@ mod tests {
         let state = classify(&entry, None, None);
         assert_eq!(state.label(), "suppressed import");
         assert!(!state.can_login() && !state.needs_login());
-        let choice = server_action("fixture", false, false, None, true, |prompt| {
+        let choice = server_action("fixture", false, false, None, false, true, |prompt| {
             let view = newt_core::interaction_view::InteractionView::new(prompt);
             assert!(view.fallback().contains("Restore import"));
             assert!(!view.fallback().contains("Sign in"));
@@ -342,11 +348,66 @@ mod tests {
         );
     }
 
+    /// The three access items answer to `o`, `s` and `a`, each to the action it
+    /// names, and are offered only when the registration can take a grant.
+    #[cfg(feature = "rich-tui")]
+    #[test]
+    fn the_access_items_answer_to_their_letters() {
+        for (letter, access) in [
+            ("o", ModelAccess::Off),
+            ("s", ModelAccess::Session),
+            ("a", ModelAccess::Always),
+        ] {
+            let current = Some(ModelAccess::Off);
+            let action = server_action("docs", false, false, current, false, false, |_| {
+                HumanQuestionOutcome::Answer(letter.into())
+            });
+            assert_eq!(action, ServerAction::Access(access), "{letter}");
+        }
+        // With nothing to grant `a` is no choice: the menu asks again, and the
+        // cancel that answers the second time wins.
+        let mut answers = vec![
+            HumanQuestionOutcome::Cancelled,
+            HumanQuestionOutcome::Answer("a".into()),
+        ];
+        let action = server_action("docs", false, false, None, false, false, |_| {
+            answers.pop().unwrap()
+        });
+        assert_eq!(action, ServerAction::Back);
+    }
+
+    /// Always on a disabled registration also writes `enabled = true`; the menu
+    /// says so before the operator picks it, and says nothing when it does not.
+    #[cfg(feature = "rich-tui")]
+    #[test]
+    fn always_says_when_it_also_enables_a_disabled_registration() {
+        for (disabled, also_enables) in [(true, true), (false, false)] {
+            server_action(
+                "docs",
+                false,
+                false,
+                Some(ModelAccess::Off),
+                disabled,
+                false,
+                |prompt| {
+                    let menu = newt_core::markup::plain::render(&prompt.definition);
+                    assert!(menu.contains("Always"), "{menu}");
+                    assert_eq!(
+                        menu.contains("Always (also enables at startup)"),
+                        also_enables,
+                        "{menu}"
+                    );
+                    HumanQuestionOutcome::Answer("q".into())
+                },
+            );
+        }
+    }
+
     #[cfg(feature = "rich-tui")]
     #[test]
     fn pending_sign_in_can_reveal_the_existing_link() {
         assert_eq!(
-            server_action("fixture", false, true, None, false, |prompt| {
+            server_action("fixture", false, true, None, false, false, |prompt| {
                 let menu = newt_core::markup::plain::render(&prompt.definition);
                 assert!(menu.contains("Show sign-in link"));
                 assert!(!menu.contains("[l] Sign in"));
