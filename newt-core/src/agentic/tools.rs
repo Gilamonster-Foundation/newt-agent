@@ -4132,6 +4132,19 @@ async fn execute_authorized_tool(
     }
 
     if remote_call {
+        // #3547: the operator's own `[runbook]` level for this tool, never the
+        // server's or the model's word for it. `Read` runs unprompted; `Ask`
+        // prompts every call and is not skipped by full access.
+        let level = hidden_tools.and_then(|hidden| hidden.tool_level(name));
+        if level == Some(crate::config::ToolLevel::Read) {
+            return match leash_mcp_call(name, args, Some(McpGrant::OperatorRead)) {
+                Ok(leased) => mcp.call(&leased).await,
+                Err(_) => host_return(executed((
+                    format!("MCP tool `{name}` was not run."),
+                    crate::ExecOutcome::Denied,
+                ))),
+            };
+        }
         let Some(gate) = permission_gate else {
             return host_return(executed((
                 format!(
@@ -4141,18 +4154,37 @@ async fn execute_authorized_tool(
                 crate::ExecOutcome::Denied,
             )));
         };
+        let asks_first = level == Some(crate::config::ToolLevel::Ask);
+        // #3547: what an Ask-first call sends outward is shown first, with
+        // secrets, addresses, host names and home paths already removed, and
+        // that cleaned copy is the one that is sent.
+        let outbound;
+        let (args, reason) = if asks_first {
+            outbound = crate::redact::redact_outbound_value(args);
+            let shown = outbound.to_string();
+            let shown: String = shown.chars().take(600).collect();
+            (
+                &outbound,
+                format!("This call will send, with secrets and host names removed: {shown}"),
+            )
+        } else {
+            (
+                args,
+                "Approve this remote MCP operation. Persona preferences and server tool hints do not grant permission.".into(),
+            )
+        };
         let request = PermissionRequest {
             tool: name.to_string(),
             kind: DenialKind::RemoteTool,
             target: name.to_string(),
-            reason: "Approve this remote MCP operation. Persona preferences and server tool hints do not grant permission.".into(),
-            harness_bound: false,
+            reason,
+            harness_bound: asks_first,
         };
         // #2995: `--full-access` is the operator's own launch-time grant of
         // unrestricted authority (frozen `LaunchAuthority`, never config or a
         // persona), so the gate is asked to skip the PROMPT, not its vetoes.
         // Hints and personas still grant nothing.
-        let decision = if full_access_requested() {
+        let decision = if full_access_requested() && !asks_first {
             gate.ask_full_access(&[request])
         } else {
             gate.ask(&[request])
@@ -4233,6 +4265,18 @@ async fn execute_authorized_tool(
         }
     } else {
         None
+    };
+    // #3547: a `runbook` call becomes a governed file tool aimed at the
+    // runbook directory, so every filesystem authority check still applies.
+    let routed = match (routed, name) {
+        (None, "runbook") if devops_pane.is_none() => {
+            return host_return("error: no operator-shared DevOps pane on this turn".into())
+        }
+        (None, "runbook") => match super::runbook::route(args) {
+            Ok(route) => Some(route),
+            Err(error) => return host_return(error),
+        },
+        (routed, _) => routed,
     };
     // #2551 round 2: record the decision dispatch is ABOUT to act on —
     // never re-derived later (`is_progress_verification`'s should-fix).
@@ -4557,6 +4601,14 @@ async fn execute_authorized_tool(
                 None => "error: no operator-shared DevOps pane on this turn".into(),
             })
         }
+        "devops_read_pane" => host_return(match devops_pane {
+            // Screen text is data: framed as untrusted, never an instruction.
+            Some(call) => match call(&serde_json::json!({"action": "read"})) {
+                Ok(screen) => super::untrusted::wrap_untrusted("devops_read_pane", &screen),
+                Err(e) => format!("error: {e}"),
+            },
+            None => "error: no operator-shared DevOps pane on this turn".into(),
+        }),
         "select_operating_mode" => {
             let mode = args
                 .get("mode")

@@ -108,11 +108,16 @@ fn actual_socket_requests_require_pane_bound_approval_and_unchanged_screen() {
         ))
         .is_err());
     assert_eq!(writes.lock().unwrap().len(), 3);
-    panes.configure("revoke").unwrap();
-    assert!(panes
-        .call(PaneIntent::Type, &input, &|_| Cancelled)
-        .is_err());
-    panes.configure("pause").unwrap();
+    // #3547: pausing and revoking both stop pane reads at once, and typing.
+    for ending in ["revoke", "pause"] {
+        panes.configure("resume").unwrap();
+        assert!(panes.call(PaneIntent::Type, &read, &|_| panic!()).is_ok());
+        panes.configure(ending).unwrap();
+        assert!(panes.call(PaneIntent::Type, &read, &|_| panic!()).is_err());
+        assert!(panes
+            .call(PaneIntent::Type, &input, &|_| Cancelled)
+            .is_err());
+    }
     assert!(panes.call(PaneIntent::Type, &read, &|_| panic!()).is_err());
     panes.configure("resume").unwrap();
     assert!(panes

@@ -75,3 +75,80 @@ pub fn redact_secrets(input: &str) -> String {
     // session filter is installed (the guard is set per driven turn).
     crate::ocap::redact_session_ingress(&out)
 }
+
+/// What else must not leave the machine in a status update (#3547): network
+/// addresses, internal host names and a user's home path. Applied on top of
+/// [`redact_secrets`] to anything an `ask` runbook tool would send outward.
+/// Over-redacting a public host name is the safe direction here.
+const OUTBOUND_TABLE: &[(&str, &str)] = &[
+    (r"\b(?:\d{1,3}\.){3}\d{1,3}\b", "[ADDR]"),
+    (r"/(?:Users|home)/[A-Za-z0-9._-]+", "~"),
+    (
+        r"(?i)\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|io|dev|ai|local|internal|corp|lan|cloud)\b",
+        "[HOST]",
+    ),
+];
+
+fn outbound_patterns() -> &'static Vec<(regex::Regex, &'static str)> {
+    static PATTERNS: OnceLock<Vec<(regex::Regex, &'static str)>> = OnceLock::new();
+    PATTERNS.get_or_init(|| {
+        OUTBOUND_TABLE
+            .iter()
+            .map(|(pat, rep)| {
+                (
+                    regex::Regex::new(pat).expect("outbound pattern must compile"),
+                    *rep,
+                )
+            })
+            .collect()
+    })
+}
+
+/// [`redact_secrets`] plus addresses, host names and home paths.
+pub fn redact_outbound(input: &str) -> String {
+    let mut out = redact_secrets(input);
+    for (re, rep) in outbound_patterns() {
+        out = re.replace_all(&out, *rep).into_owned();
+    }
+    out
+}
+
+/// [`redact_outbound`] over every string inside a JSON value, keys untouched.
+pub fn redact_outbound_value(value: &serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        Value::String(text) => Value::String(redact_outbound(text)),
+        Value::Array(items) => Value::Array(items.iter().map(redact_outbound_value).collect()),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, v)| (k.clone(), redact_outbound_value(v)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+#[cfg(test)]
+mod outbound_tests {
+    use super::*;
+
+    #[test]
+    fn a_status_update_loses_secrets_hosts_addresses_and_home_paths() {
+        let text = "disk full on build-7.corp.example.com (192.0.2.3) see /Users/jane/logs, \
+                    token api_key=abcd1234efgh5678";
+        let out = redact_outbound(text);
+        for gone in ["example.com", "192.0.2.3", "jane", "abcd1234efgh5678"] {
+            assert!(!out.contains(gone), "{gone} survived: {out}");
+        }
+        assert!(out.contains("disk full"), "{out}");
+    }
+
+    #[test]
+    fn json_strings_are_cleaned_and_keys_kept() {
+        let v = serde_json::json!({"text": "ping 192.0.2.9", "n": 3, "list": ["a.internal"]});
+        let out = redact_outbound_value(&v);
+        assert_eq!(out["text"], "ping [ADDR]");
+        assert_eq!(out["n"], 3);
+        assert_eq!(out["list"][0], "[HOST]");
+    }
+}

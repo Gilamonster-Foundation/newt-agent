@@ -5807,6 +5807,97 @@ fn session_body(
                     }
                     // Operating modes guide how the harness works; they do not
                     // alter the authority posture above.
+                    // #3547: choose the tools the runbook engine may use.
+                    if slash_command == "devops runbook setup" {
+                        let defs = mcp.tool_defs();
+                        let configured = cfg.runbook().tools;
+                        // The operator typed `test N` or pressed `t`: one call, no arguments.
+                        let mut test_tool = |tool: &str| -> String {
+                            let args = serde_json::json!({});
+                            match newt_core::agentic::leash_mcp_call(
+                                tool,
+                                &args,
+                                Some(newt_core::agentic::McpGrant::HumanApproved),
+                            ) {
+                                Ok(leased) => tokio::task::block_in_place(|| {
+                                    rt.block_on(newt_core::agentic::McpTools::call(
+                                        &mut mcp, &leased,
+                                    ))
+                                }),
+                                Err(e) => e.reason,
+                            }
+                        };
+                        let save =
+                            |chosen: &std::collections::BTreeMap<String, newt_core::ToolLevel>| {
+                                crate::settings_form::persist_config(|text| {
+                                    newt_core::Config::with_runbook_tools(text, chosen)
+                                })
+                            };
+                        #[cfg(feature = "rich-tui")]
+                        let grid = interactive && !defs.is_empty();
+                        #[cfg(not(feature = "rich-tui"))]
+                        let grid = false;
+                        if grid {
+                            #[cfg(feature = "rich-tui")]
+                            {
+                                let mut panel = crate::runbook_panel::RunbookPanel::new(
+                                    newt_core::runbook_setup::candidates(&defs, &configured),
+                                );
+                                loop {
+                                    let window = surface
+                                        .open_panel(crate::session_worker::PanelMode::Inline(24));
+                                    let _ = crate::panel::drive(&mut panel, 24, window.as_ref());
+                                    drop(window);
+                                    if let Some(n) = panel.take_test() {
+                                        let item = &panel.list[n];
+                                        panel.note =
+                                            if item.level == Some(newt_core::ToolLevel::Read) {
+                                                let name = item.name.clone();
+                                                format!(
+                                                    "{name}: {}",
+                                                    newt_core::runbook_setup::test_outcome(
+                                                        &test_tool(&name)
+                                                    )
+                                                )
+                                            } else {
+                                                "Only a tool set to read can be tested.".into()
+                                            };
+                                        continue;
+                                    }
+                                    let text = if panel.saved {
+                                        let chosen = newt_core::runbook_setup::levels(&panel.list);
+                                        match save(&chosen) {
+                                            Ok(()) => format!(
+                                                "Saved {} runbook tool(s). They apply to the next turn.",
+                                                chosen.len()
+                                            ),
+                                            Err(e) => format!("Not saved: {e}"),
+                                        }
+                                    } else {
+                                        "Setup cancelled; nothing saved.".to_string()
+                                    };
+                                    print_newt(&text, color, verbose);
+                                    break;
+                                }
+                            }
+                        } else {
+                            crate::runbook_setup::run(
+                                &defs,
+                                &configured,
+                                |prompt| match surface.read_line(prompt) {
+                                    Ok(ReadOutcome::Line(line)) => Some(line),
+                                    _ => None,
+                                },
+                                &mut test_tool,
+                                |text| print_newt(text, color, verbose),
+                                save,
+                            );
+                        }
+                        reresolve(&mut cfg, color, verbose);
+                        surface.save_history();
+                        println!();
+                        continue;
+                    }
                     if slash_command == "devops" || slash_command.starts_with("devops ") {
                         let arg = slash_command.strip_prefix("devops").unwrap_or("").trim();
                         let result = crate::devops::Command::parse(arg).and_then(|cmd| {
@@ -6897,7 +6988,8 @@ fn session_body(
                                     // presence flag read from the same session state that
                                     // fills the turn's `ChatCtx`.
                                     let exposure =
-                                        newt_core::ExposureSettings::from(cfg.tool_exposure()).for_operating_mode(active_operating_mode);
+                                        newt_core::ExposureSettings::from(cfg.tool_exposure()).for_operating_mode(active_operating_mode)
+                                            .with_runbook(active_operating_mode, &cfg.runbook());
                                     let features = context_features(
                                         &cfg,
                                         context_manager(&cfg, context_manager_override),
@@ -10911,6 +11003,7 @@ fn session_body(
                                             // checked its tools are hidden).
                                             omit_card: !turn_components.is_on_id("card"),
                                             ..newt_core::ExposureSettings::from(cfg.tool_exposure()).for_operating_mode(active_operating_mode)
+                                            .with_runbook(active_operating_mode, &cfg.runbook())
                                         },
                                         // Step 26.6a (#585): the experiential store
                                         // for record/recall — Some only when on.
