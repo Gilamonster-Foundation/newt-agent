@@ -946,6 +946,26 @@ mod tests {
         assert!(graph.iter().all(|x| x.args == "<sym>"));
     }
 
+    #[test]
+    fn herdr_commands_complete_only_inside_herdr() {
+        for in_herdr in [false, true] {
+            let entries = parse_help_corpus(crate::help::help_lines_for(in_herdr));
+            let commands: Vec<_> = entries
+                .iter()
+                .map(|e| e.cmd.as_str())
+                .filter(|cmd| cmd.starts_with("/herdr") || cmd.starts_with("/approve"))
+                .collect();
+            assert_eq!(
+                commands,
+                if in_herdr {
+                    &["/herdr approve", "/herdr audit"][..]
+                } else {
+                    &[]
+                }
+            );
+        }
+    }
+
     /// The parity contract (#1674): the palette IS the `help_lines()` corpus.
     /// Every slash line parses to at least one entry, and structural
     /// invariants pin that parsing never INVENTS a command: a parsed cmd is

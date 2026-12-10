@@ -128,7 +128,15 @@ fn help_subcommand_is_byte_identical_to_the_plain_renderer() {
         (&["help", "/exit"], Some("exit")), // leading slash tolerated
     ];
     for (args, topic) in cases {
-        let out = common::newt()
+        let mut child = common::newt();
+        // Match the renderer's catalog without passing the operator's pane or socket.
+        if newt_tui::herdr::in_session() {
+            child
+                .env("HERDR_ENV", "1")
+                .env("HERDR_PANE_ID", "fixture-pane")
+                .env("HERDR_SOCKET_PATH", "fixture.sock");
+        }
+        let out = child
             .env("OLLAMA_HOST", "http://127.0.0.1:1")
             .env("NO_COLOR", "1")
             .args(args)

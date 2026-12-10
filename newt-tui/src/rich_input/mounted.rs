@@ -328,7 +328,7 @@ impl MountedEditor {
         // no lines → the height math is the pre-list shape.
         self.agent_lines =
             crate::agent_list::lines(&self.agents, self.agent_focus.as_ref(), term_w, term_h);
-        // A job's dock (`/approve`) is counted the same way, with the same cap
+        // A job's dock (`/herdr approve`) is counted the same way, with the same cap
         // `draw` applies: one summary row on a short terminal, a bounded few
         // otherwise.
         self.dock_cap = if term_h < crate::agent_list::MIN_FULL_HEIGHT {

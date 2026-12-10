@@ -309,7 +309,7 @@ fn every_typeable_command_is_listed_in_the_help_corpus() {
     /// Typeable today, absent from the corpus. This list may only SHRINK.
     const KNOWN_UNDOCUMENTED: &[&str] = &["tab"];
 
-    let corpus = crate::help::help_lines().join("\n");
+    let corpus = crate::help::help_lines_for(true).join("\n");
     let mut undocumented: Vec<&str> = slash_commands()
         .map(|c| c.name)
         .filter(|name| !corpus.contains(&format!("/{name}")))

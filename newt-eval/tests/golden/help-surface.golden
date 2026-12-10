@@ -43,7 +43,6 @@
   /crew edit [name]        - edit a crew's settings (roles, control loop, test, budgets)
   /setup [host]            - configure an inference backend (wizard, or probe a host); pasted keys are stored encrypted
   /mode [name]             - show/set operating style: chat, dev, devops, admin, plan, diagnose, auto, full-auto; /mode default returns to chat
-  /approve [grant]         - auto-answer other agents' approval prompts in your Herdr panes within a grant you confirm; /approve off stops it
   /devops [action]         - share a Herdr shell: on for coaching, watch for progress, drive for hands-on help, off to leave
   /settings posture [name] - show/set configured posture; permission floor is optional
   /permissions             - prompted decisions + active permission posture
@@ -98,3 +97,97 @@
 Ends the session. Conversations do NOT auto-resume on next launch (#1030): each
 launch starts fresh — use /resume to reopen a past conversation. (Opt into
 auto-resuming the folder's latest with [conversations] resume = true.)
+=== newt help (top) in Herdr ===
+>  Available commands:
+  /settings [field value]  - main settings index: Session · Permissions · Audit · Backends · Themes; text setters also work
+  /status models           - list the models the active backend serves, marking the active one
+  /status models capabilities - the same list as a matrix: tool use, thinking, context window, tuning
+  /model [name]            - pick a model, or switch by name (sticks across runs)
+  /backends [name]         - backend panel on a rich TTY (choose · edit · add · remove); text: list, or switch by name
+  /backend                 - alias of /backends
+  /probe [model|all]       - classify tool use, context window, thinking, calibration (all = re-probe every model; Esc cancels)
+  /probe window [model]    - empirical input-boundary search (records max input at High confidence)
+  /probe reset             - wipe all learned probe values (conformance, windows, calibration)
+  /compress [focus]        - compress context now, optionally focused on a topic (alias: /compact)
+  /settings summarizer     - show or change the summarizer backend and knobs
+  /settings rounds <n|double|reset|config|unlimited> - set this session's initial tool-call round allowance
+  /context                 - show the active context manager + features
+  /context manager [preset] - show or set the strategy preset (standard; progressive/distributed pending #546)
+  /context feature <name> [on|off] - toggle a composable context feature (all pending #582-#586)
+  /context compaction [headroom_aware|message_count|reset] - set this session's automatic-compaction trigger policy
+  /context stats           - experimentation dashboard: budget, compression, feature states
+  /context request         - preview the next request's system messages and tools; sends nothing
+  /search <query>          - semantic code search cockpit (#1387): preview · model · rejects · pin · exclude · status
+  /remember <fact>         - add a fact to persistent NOTES.md
+  /discuss [text]          - leave a pending decision open and talk it through in chat instead (alias: /chat); says so if nothing is pending
+  /new                     - finalize this conversation and start a fresh one (stays in the session; alias: /clear)
+  /restart                 - the same, recorded as a restart
+  /new --keep [title]      - begin a new conversation, leaving the current one open to /resume
+  /resume [name|search|n|id] - find & reopen a past conversation: bare lists recent, then match by name/title, id, or full-text search
+  /resume find [query]     - search conversations WITHOUT reopening one (bare: browse)
+  /resume list             - list saved conversations
+  /resume show <id>        - show a saved conversation
+  /resume restore <id>     - restore a saved conversation
+  /resume rename <id> <title> - rename a saved conversation
+  /resume delete <id>      - delete a saved conversation (asks first; alias: rm)
+  /name <title>            - retitle the current conversation so it is easy to find in /resume (alias: /rename)
+  /transcript              - review this conversation: full-screen pager (rich) / printed spine (lean)
+  /roadmap [sub]           - #1030 plan tree: new·list·show·use·add · next·bind·done·eval·drive · task <n> commit [sha] · issue <n> <#> · export·import [path]
+  /roadmap tree            - render the active roadmap tree (▶ marks the next-ready node / DFS cursor)
+  /persona list            - list configured personas
+  /persona show            - show the active persona
+  /persona <name>          - start fresh with a persona
+  /persona switch <name>   - same as /persona <name> (an explicit verb)
+  /persona clear           - start fresh with no persona
+  /crew edit [name]        - edit a crew's settings (roles, control loop, test, budgets)
+  /setup [host]            - configure an inference backend (wizard, or probe a host); pasted keys are stored encrypted
+  /mode [name]             - show/set operating style: chat, dev, devops, admin, plan, diagnose, auto, full-auto; /mode default returns to chat
+  /herdr approve [grant]   - answer other panes' prompts within a grant you confirm
+  /herdr audit [status|held|summary] - show the grant, waiting prompts and recent decisions by pane
+  /devops [action]         - share a Herdr shell: on for coaching, watch for progress, drive for hands-on help, off to leave
+  /settings posture [name] - show/set configured posture; permission floor is optional
+  /permissions             - prompted decisions + active permission posture
+  /ocap propose            - show this session's grant candidates from its flight-recorder capture
+  /ocap propose save       - also write them, unsigned, to approve.toml (existing entries kept)
+  /workspace               - review and save workspace access for the next process launch
+  /settings workspaces     - open the same operator workspace editor
+  /settings tools [all|pi|none|a,b,c] - which tools the model sees; bare opens the checklist on a rich TTY
+  /settings read-only [on|off] - hide write_file/edit_file/delete_file and clamp fs_write with them
+  /status                  - session and environment summary (the default view)
+  /status <topic>          - config · version · workspace · loadout · byline · memory · models · info
+  /dock [status|disable|enable] - remote-HTMX docking kill-switch (req 7): disable forcibly undocks THIS box from every hub; status lists approved peers
+  /settings permissions allow - same as /permissions (/allow is retired)
+  /settings permissions decisions reopen <n> - reopen a decision the harness made on its own (was /undo-lock)
+  /settings nudge <on|off> - action-pressure nudges (narration rescue etc.); off = answer-in-peace mode
+  /psyche                  - effort dial panel: cognition, tenacity, initiative, persona (Esc exits; /psyche obsessive = max)
+  /shepherding [on|off]    - a flock of sub-agents carries out an approved plan of several steps (default off)
+  /mcp [on|off|enable|disable|auth|login-all] [name] - MCP manager; session mute (on/off), durable config (enable/disable), or choose servers to sign in (auth)
+  /auth                     - choose MCP servers to sign in
+  /spill [status|N|reset|summary|excerpt|last|open [ID]] - tool output
+  /settings prompt "<template>" - set the prompt for this session; reset to revert
+  /settings edit-mode <vi|emacs|nano> - switch line-editor key bindings for this session
+  ! <command>              - run a host command interactively (e.g. ! pa login) — you, not the agent
+  /cd [dir]                - change the session working dir (shown in prompt), confined below the start dir; bare /cd returns to the root — use ! for pwd/ls/rm/…
+  Esc                      - while the agent is working: interrupt the turn, back to your prompt
+  Up/Down                  - while a tool is active: scroll its retained output
+  Space/Enter              - while a tool is active: toggle ⧉ expand / ▣ collapse
+  /search [query|preview|model|rejects|pin|exclude|status|clear] - #1387 semantic search cockpit
+  /nav                     - the code navigator; bare lists its verbs
+  /nav def <symbol>        - goto definition ([SYMBOL])
+  /nav text <regex>        - lexical search ([LEXICAL])
+  /nav uses <symbol>       - find references (usage index)
+  /nav tests <symbol>      - related tests (heuristic)
+  /nav map [unit]          - project map; optional expand unit
+  /nav callers <symbol>    - inbound edges (GRAPH regex-floor)
+  /nav callees <symbol>    - outbound edges (GRAPH regex-floor)
+  /nav implementations <symbol> - implementors (GRAPH regex-floor)
+  /nav hierarchy <symbol>  - type hierarchy (GRAPH regex-floor)
+  /nav type <symbol>       - inspect_type (not typechecker-proved)
+  /nav impact <unit>       - outbound/reverse deps (+ optional lcov)
+  /nav retrieval [turn N] [human|model|diff] - retrieval ledger
+  /nav compare <what>      - compare retrieval: semantic lexical · turn A B · index
+  /nav export <json|markdown> - export retrieval ledger
+  /help [command]          - this command list, or one command's detail page
+  /exit  /quit  exit  quit - leave the session
+
+  Add --help (or -h) to any command — or /help <command> — for its detail page.

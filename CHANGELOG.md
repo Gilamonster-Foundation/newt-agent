@@ -11,15 +11,16 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 
 ### Added
 
-- **`/approve`** (#3548). Answer other agents' approval prompts in your Herdr
-  panes within a grant you confirm: `/approve reads local-writes all for 2h`,
+- **`/herdr approve`** (#3548, #3573). Answer other agents' approval prompts in your Herdr
+  panes within a grant you confirm. Use `/herdr approve reads local-writes all for 2h`,
   or describe it in words and confirm the grant the model drafts. A background
   watcher answers only prompts the grant covers; unrecognised prompts, remote
   writes you did not grant, and destructive, credential and privilege actions
-  always wait for you (`/approve held`, `/approve yes N` answers one once).
+  always wait for you (`/herdr audit held`, `/herdr approve yes N` answers one once).
   The model never approves a live prompt: a deterministic classifier in
   `newt_core::approve` decides, and pane text cannot change the grant. The
-  watcher lives and dies with the session; `/approve off` prints the ledger.
+  watcher lives and dies with the session. `/herdr audit` shows the grant,
+  waiting prompts and recent decisions by pane. `/herdr approve off` stops the watcher.
   The RichTUI shows a dock under the prompt (a summary row and one pulsing row
   per watched pane), and every decision is appended, redacted, as a chained journal line to
   `approve-ledger.jsonl` in the newt config directory (mode 0600).
