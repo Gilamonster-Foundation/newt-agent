@@ -88,7 +88,9 @@ pub fn parse_with_help() -> anyhow::Result<Cli> {
 // subcommand, whose CLI-tree text remains available as `newt --help`.
 #[command(disable_help_subcommand = true)]
 pub struct Cli {
-    /// Path to config file (overrides default search order).
+    /// Config file replacing only the main config document; use --config-dir
+    /// for a separate config root. mcp.toml, personas, and session state still
+    /// come from the user config root.
     #[arg(short, long, global = true)]
     pub config: Option<PathBuf>,
 
@@ -2524,6 +2526,24 @@ mod backend_flag_axis_tests {
 mod tests {
     use super::*;
     use clap::Parser;
+
+    /// #3613: `--config` replaces only the MAIN config document. `mcp.toml`,
+    /// the personas directory and session state still come from the user
+    /// config root (`--config-dir`), so the flag's short help must point at
+    /// `--config-dir` and say "only" — not claim it overrides the whole
+    /// search order.
+    #[test]
+    fn the_config_flag_help_says_it_replaces_only_the_main_config_file() {
+        use clap::CommandFactory;
+        let cmd = Cli::command();
+        let arg = cmd
+            .get_arguments()
+            .find(|a| a.get_id() == "config")
+            .expect("--config");
+        let help = arg.get_help().expect("help").to_string();
+        assert!(help.contains("--config-dir"), "{help}");
+        assert!(help.contains("only"), "{help}");
+    }
 
     #[test]
     fn toolchain_signing_is_an_explicit_exclusive_doctor_command() {
