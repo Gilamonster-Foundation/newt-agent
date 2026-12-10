@@ -145,7 +145,7 @@ fn an_answer_is_logged_under_a_heading_and_stripped_of_escapes() {
     flock.start(Some("a"), &authority()).unwrap();
     let id = flock.id_of("a").unwrap();
     fake.inboxes.lock().unwrap()[0].2.say("one\n\x1b[31mtwo");
-    assert_eq!(roster.log(id), ["── member said ──", "one", "two"]);
+    assert_eq!(roster.log(id), ["── member said ──", "│ one", "│ two"]);
 }
 
 #[test]

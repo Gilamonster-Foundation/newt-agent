@@ -376,7 +376,7 @@ mod tests {
         );
         let lines = roster.log(member.id());
         assert!(
-            lines.iter().any(|line| line == "partial answer"),
+            lines.iter().any(|line| line == "│ partial answer"),
             "{lines:?}"
         );
         assert!(lines.iter().any(|line| line.contains("interrupted")));
