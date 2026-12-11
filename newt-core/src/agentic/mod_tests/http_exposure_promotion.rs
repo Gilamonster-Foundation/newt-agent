@@ -1,3 +1,4 @@
+use super::claimcheck_task_root_tests::git;
 use super::*;
 use crate::agentic::note_sink::tests::MockSink;
 
@@ -453,6 +454,112 @@ async fn devops_runbook_storage_uses_the_operator_policy() {
             assert!(!workspace.join("shared").exists());
         }
     }
+}
+
+/// #3646: runbook text is unredacted and can hold host names and incident
+/// detail, so the first write to the default `.newt/runbooks/` folder creates
+/// a `.gitignore` of `*` beside it — the folder ignores itself, and an
+/// operator-edited `.gitignore` is never touched.
+#[tokio::test]
+async fn devops_runbook_default_folder_ignores_itself() {
+    async fn write_runbook(
+        wire: Wire,
+        workspace: &std::path::Path,
+        allowed: &Caveats,
+        mode: crate::operating_mode::OperatingMode,
+        config: &crate::config::RunbookConfig,
+        name: &str,
+    ) -> String {
+        let (server, requests) = scripted(
+            wire,
+            vec![(
+                "runbook",
+                serde_json::json!({"action": "write", "name": name, "content": "# Steps"}),
+            )],
+        )
+        .await;
+        let messages = msgs();
+        let uri = server.uri();
+        let mut context = ctx(&uri, &messages, allowed);
+        context.workspace = workspace.to_str().unwrap();
+        let pane = |_: &serde_json::Value| Ok("screen".to_owned());
+        context.devops_pane = Some(&pane);
+        context.exposure = context
+            .exposure
+            .for_operating_mode(mode)
+            .with_runbook(mode, config);
+        wire.run(context, &mut Three).await;
+        let requests = requests.lock().unwrap();
+        wire.last_tool_result(&requests[1])
+    }
+
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    let workspace = root.join("workspace");
+    let home = root.join("home");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    git(&workspace, &home, &["init", "-q"]);
+    let mode = crate::operating_mode::OperatingMode::DevOps;
+    let wire = Wire::ChatCompletions;
+    let allowed = Caveats {
+        fs_write: crate::Scope::only([root.to_str().unwrap().to_owned()]),
+        ..Caveats::top()
+    };
+    let default_config: crate::config::RunbookConfig = toml::from_str("").unwrap();
+    let gitignore = workspace.join(".newt/runbooks/.gitignore");
+
+    // Run 1: the first runbook written to the default folder makes the
+    // folder ignore itself, so an accidental `git add .` cannot commit it.
+    let output = write_runbook(
+        wire,
+        &workspace,
+        &allowed,
+        mode,
+        &default_config,
+        "disk-full",
+    )
+    .await;
+    assert_eq!(
+        std::fs::read_to_string(&gitignore).unwrap_or_else(|error| panic!("{error}: {output}")),
+        "*\n"
+    );
+    git(
+        &workspace,
+        &home,
+        &["check-ignore", "-q", ".newt/runbooks/disk-full.md"],
+    );
+
+    // Run 2: an operator-edited `.gitignore` is the operator's, not ours to
+    // rewrite.
+    std::fs::write(&gitignore, "# mine\n").unwrap();
+    write_runbook(
+        wire,
+        &workspace,
+        &allowed,
+        mode,
+        &default_config,
+        "pager-storm",
+    )
+    .await;
+    assert_eq!(std::fs::read_to_string(&gitignore).unwrap(), "# mine\n");
+
+    // Run 3: a configured `dir` outside the worktree shares runbooks on
+    // purpose; it never gets a self-ignore.
+    let external = root.join("external");
+    let outside = toml::Value::String(external.to_str().unwrap().into());
+    let external_config: crate::config::RunbookConfig =
+        toml::from_str(&format!("dir = {outside}")).unwrap();
+    write_runbook(
+        wire,
+        &workspace,
+        &allowed,
+        mode,
+        &external_config,
+        "outside",
+    )
+    .await;
+    assert!(!external.join(".gitignore").exists());
 }
 
 /// #3644: a runbook is written from pane text and MCP output, both framed as
