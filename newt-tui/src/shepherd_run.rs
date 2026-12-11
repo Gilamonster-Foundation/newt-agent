@@ -263,16 +263,22 @@ pub(crate) fn destination_id(
         .name
         .as_deref()
         .unwrap_or(BackendOverride::DEFAULT_NAME);
-    let endpoint = route
-        .endpoint
-        .as_deref()
-        .or_else(|| {
-            cfg.backends
+    let endpoint = match route.endpoint.as_deref() {
+        Some(endpoint) => endpoint,
+        None => {
+            let backend = cfg
+                .backends
                 .iter()
                 .find(|backend| backend.name == name)
-                .map(|backend| backend.endpoint.as_str())
-        })
-        .ok_or_else(|| "a crew route has no configured destination".to_string())?;
+                .ok_or_else(|| "a crew route has no configured destination".to_string())?;
+            if !backend.is_http() {
+                return Err(format!(
+                    "backend `{name}` is an embedded (model_path) backend; a crew member runs `newt headless`, which drives HTTP backends only"
+                ));
+            }
+            backend.endpoint.as_str()
+        }
+    };
     Ok(newt_core::agentic::shepherd::member_destination_id(
         name,
         endpoint,

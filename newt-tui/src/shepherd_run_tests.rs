@@ -1457,6 +1457,48 @@ fn each_seat_is_settled_before_a_run_and_one_that_cannot_be_is_named() {
     );
 }
 
+/// A seat on an embedded (`model_path`) backend is refused before members
+/// are offered: `newt headless` drives HTTP backends only.
+#[test]
+fn a_seat_on_an_embedded_backend_is_refused_before_members_are_offered() {
+    use newt_core::config::BackendConfig;
+    use newt_core::{BackendKind, ResolvedConfig};
+    let declared = |name: &str, endpoint: &str| BackendConfig {
+        name: name.into(),
+        endpoint: endpoint.into(),
+        model: Some(format!("{name}-model")),
+        ..Default::default()
+    };
+    let base = newt_core::Config {
+        backends: vec![
+            declared("dgx", "http://router:8080"),
+            BackendConfig {
+                name: "local".into(),
+                model_path: Some("/models/x.gguf".into()),
+                kind: Some(BackendKind::Embedded),
+                model: Some("local-model".into()),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let cfg = ResolvedConfig::assemble_for_test(base, &[], None).unwrap();
+    let choice = crate::BackendChoice {
+        declared: true,
+        ..crate::BackendChoice::synthesized(
+            "dgx",
+            "http://router:8080".into(),
+            BackendKind::Openai,
+            Some("adopted".into()),
+        )
+    };
+    let mut roles = Roles::bundled();
+    roles.reviewer.backend = Some("local".into());
+    let err = seat_routes(&roles, &cfg, &choice).unwrap_err();
+    assert!(err.contains("local"), "{err}");
+    assert!(seat_route(&SeatModel::new(Some("local"), None), &cfg, &choice).is_err());
+}
+
 /// Every gate on handing a plan to members asks the session route too: the
 /// planner's card, its plan guidance and approval. Launch must use the
 /// approval snapshot rather than resolving the session route a fourth time.
