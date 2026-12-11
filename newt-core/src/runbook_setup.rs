@@ -126,6 +126,14 @@ fn writes_by_word(tool: &str) -> bool {
         .any(|w| WRITE_WORDS.contains(&w.as_str()))
 }
 
+/// A name that plainly writes: `writes_by_word` and not `sends_outward` (a
+/// sending tool never reaches read at all). Used to mark such a tool in the
+/// runbook wizard and to require the deliberate `read!` (#3642).
+#[must_use]
+pub fn looks_like_it_writes(tool: &str) -> bool {
+    writes_by_word(tool) && !sends_outward(tool)
+}
+
 /// A read word anywhere in the name (callers rule out write words first).
 fn reads_by_word(tool: &str) -> bool {
     crate::config::name_words(tool)
@@ -171,8 +179,13 @@ fn label(level: Option<ToolLevel>) -> &'static str {
 pub fn render(list: &[Candidate]) -> String {
     let mut text = String::from("Tools the model may use while building a runbook:\n");
     for (i, c) in list.iter().enumerate() {
+        let mark = if looks_like_it_writes(&c.name) {
+            "  (looks like it writes)"
+        } else {
+            ""
+        };
         text.push_str(&format!(
-            "  {:>3}  [{}] {}{}\n",
+            "  {:>3}  [{}] {}{mark}{}\n",
             i + 1,
             label(c.level),
             c.name,
@@ -185,16 +198,19 @@ pub fn render(list: &[Candidate]) -> String {
     }
     text.push_str(
         "Change with `N=read`, `N=ask` or `N=off` (several allowed), `test N` to try one \
-         tool, Enter to save, `q` to cancel. Tools that send outward stay at ask.\n",
+         tool, Enter to save, `q` to cancel. Tools that send outward stay at ask; `N=read!` \
+         sets a tool that looks like it writes to read.\n",
     );
     text
 }
 
 /// Move a tool to the next (or previous) level in off, read, ask order. A tool
 /// that sends outward skips read, so no key press can put it above ask first.
+/// A tool that looks like it writes (#3642) skips read too: it reaches read
+/// only on purpose, by the grid's `r` key or `N=read!` in the text wizard.
 pub fn cycle(item: &mut Candidate, forward: bool) {
     let mut order = vec![None, Some(ToolLevel::Read), Some(ToolLevel::Ask)];
-    if sends_outward(&item.name) {
+    if sends_outward(&item.name) || looks_like_it_writes(&item.name) {
         order.remove(1);
     }
     let at = order.iter().position(|l| *l == item.level).unwrap_or(0);
@@ -254,15 +270,22 @@ pub fn answer(list: &mut [Candidate], line: &str) -> Result<Answer, String> {
         let item = list
             .get_mut(n.wrapping_sub(1))
             .ok_or_else(|| format!("there is no tool {n}"))?;
+        let deliberate_read = level == "read!";
         let level = match level {
-            "read" => Some(ToolLevel::Read),
+            "read" | "read!" => Some(ToolLevel::Read),
             "ask" => Some(ToolLevel::Ask),
             "off" => None,
-            other => return Err(format!("`{other}` is not read, ask or off")),
+            other => return Err(format!("`{other}` is not read, read!, ask or off")),
         };
         if level == Some(ToolLevel::Read) && sends_outward(&item.name) {
             return Err(format!(
                 "{} sends outward, so it stays at ask first; every send is confirmed",
+                item.name
+            ));
+        }
+        if level == Some(ToolLevel::Read) && !deliberate_read && looks_like_it_writes(&item.name) {
+            return Err(format!(
+                "{} looks like it writes; type `{n}=read!` to set it to read anyway",
                 item.name
             ));
         }
@@ -425,6 +448,70 @@ mod tests {
     fn a_sign_in_failure_is_named_as_one() {
         assert!(test_outcome("HTTP 401 Unauthorized").contains("/mcp"));
         assert!(test_outcome("3 pages found\nmore").starts_with("answered: 3 pages"));
+    }
+
+    /// #3642: a write-looking tool can reach read, but only on purpose.
+    #[test]
+    fn a_write_like_tool_reaches_read_only_on_purpose() {
+        let defs = [
+            def("tracker__add_comment", None),
+            def("docs__search", None),
+            def("slack__send_message", None),
+        ];
+        let mut list = candidates(&defs, &BTreeMap::new());
+        let rendered = render(&list);
+        let names: Vec<_> = list.iter().map(|c| c.name.as_str()).collect();
+        let add = names
+            .iter()
+            .position(|n| *n == "tracker__add_comment")
+            .unwrap()
+            + 1;
+        let send = names
+            .iter()
+            .position(|n| *n == "slack__send_message")
+            .unwrap()
+            + 1;
+        let tracker_row = rendered
+            .lines()
+            .find(|l| l.contains("tracker__add_comment"))
+            .unwrap();
+        let search_row = rendered
+            .lines()
+            .find(|l| l.contains("docs__search"))
+            .unwrap();
+        assert!(
+            tracker_row.contains("(looks like it writes)"),
+            "{tracker_row}"
+        );
+        assert!(!search_row.contains("(looks like it writes)"));
+        let err = answer(&mut list, &format!("{add}=read")).unwrap_err();
+        assert!(err.contains("=read!"), "{err}");
+        assert_eq!(list[add - 1].level, None);
+        assert!(matches!(
+            answer(&mut list, &format!("{add}=read!")),
+            Ok(Answer::Changed(_))
+        ));
+        assert_eq!(list[add - 1].level, Some(ToolLevel::Read));
+        assert!(answer(&mut list, &format!("{send}=read!")).is_err());
+        assert_eq!(list[send - 1].level, Some(ToolLevel::Ask));
+        assert!(matches!(
+            answer(&mut list, &format!("{add}=ask")),
+            Ok(Answer::Changed(_))
+        ));
+        assert_eq!(list[add - 1].level, Some(ToolLevel::Ask));
+        let mut t = Candidate {
+            name: "tracker__add_comment".into(),
+            suggested: None,
+            level: None,
+        };
+        for _ in 0..3 {
+            cycle(&mut t, true);
+            assert_ne!(t.level, Some(ToolLevel::Read));
+        }
+        for _ in 0..3 {
+            cycle(&mut t, false);
+            assert_ne!(t.level, Some(ToolLevel::Read));
+        }
     }
 }
 
