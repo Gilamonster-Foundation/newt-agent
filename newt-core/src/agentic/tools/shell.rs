@@ -154,6 +154,14 @@ pub(super) fn venv_env_map() -> std::collections::BTreeMap<String, String> {
     env_map(carried_tools_dir().as_deref())
 }
 
+/// The environment variable that publishes a session's child `TMPDIR` to the
+/// confined shell seam ([`venv_env_map`] reads it and sets `TMPDIR` for the
+/// child). One name, shared by every site that writes or reads it: the
+/// headless confined lane and the interactive TUI lane publish it from the
+/// SAME value the write fence is built from, and `configure_member` clears it
+/// so a member resolves its own rather than inheriting its parent's.
+pub const CHILD_TMPDIR_ENV: &str = "NEWT_CHILD_TMPDIR";
+
 /// [`venv_env_map`] with the carried pack given.
 fn env_map(tools: Option<&std::path::Path>) -> std::collections::BTreeMap<String, String> {
     let mut map = std::collections::BTreeMap::new();
@@ -184,10 +192,11 @@ fn env_map(tools: Option<&std::path::Path>) -> std::collections::BTreeMap<String
     // engine runs `do_not_inherit_env(true)`, so the ambient `TMPDIR` is not
     // inherited: this seam entry is what the child sees. Without it the child's
     // tools fall back to the platform temp dir, which a configured fence may not
-    // grant. `NEWT_CHILD_TMPDIR` is published by the headless confined
-    // lane from the SAME value the fence is built from (one owner, no second
-    // resolution); unset everywhere else, so other lanes are unchanged.
-    if let Ok(tmp) = std::env::var("NEWT_CHILD_TMPDIR") {
+    // grant. `NEWT_CHILD_TMPDIR` is published by the headless confined lane
+    // and the interactive TUI lane from the SAME value the fence is built from
+    // (one owner, no second resolution); unset everywhere else, so other
+    // lanes are unchanged.
+    if let Ok(tmp) = std::env::var(CHILD_TMPDIR_ENV) {
         if !tmp.trim().is_empty() {
             map.insert("TMPDIR".to_string(), tmp);
         }

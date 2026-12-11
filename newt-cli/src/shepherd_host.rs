@@ -559,6 +559,9 @@ fn configure_member(
             newt_core::agentic::shepherd::MEMBER_DESTINATION_ENV,
             destination,
         ),
+        // #3639: a member resolves its own private temp dir; it must never
+        // inherit its parent's, so its fence cannot be widened by one.
+        (newt_core::agentic::CHILD_TMPDIR_ENV, None),
     ] {
         match value {
             Some(value) => command.env(key, value),
@@ -1871,5 +1874,12 @@ mod tests {
                 "{key} must be removed, not inherited"
             );
         }
+        // #3639: a member resolves its own temp dir; it must never inherit its
+        // parent's, so the parent's value cannot widen the member's fence.
+        assert_eq!(
+            removed.get("NEWT_CHILD_TMPDIR"),
+            Some(&None),
+            "NEWT_CHILD_TMPDIR must be removed, not inherited"
+        );
     }
 }

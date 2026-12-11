@@ -124,6 +124,59 @@ fn full_access_opts_out_of_the_read_lock() {
     });
 }
 
+// #3639: a confined session gets a private temp dir outside every git work
+// tree. The child's TMPDIR is published via NEWT_CHILD_TMPDIR from the SAME
+// value the fence is built from, so the fence must grant it on both axes.
+#[test]
+fn child_tmpdir_is_granted_to_a_confined_session() {
+    use newt_policy::caveats::permits_path;
+    with_env_vars(
+        &[("NEWT_CHILD_TMPDIR", "/tmp/newt-session-x")],
+        &["NEWT_READ_PATHS", "NEWT_WRITE_PATHS"],
+        || {
+            let cav = policy_for_launch(
+                None,
+                "/ws",
+                newt_core::launch_authority::LaunchAuthority::WORKSPACE_ACCESS,
+            );
+            assert!(
+                permits_path(&cav.fs_write, "/tmp/newt-session-x/f"),
+                "the child temp dir is writable"
+            );
+            assert!(
+                permits_path(&cav.fs_read, "/tmp/newt-session-x/f"),
+                "the child temp dir is readable"
+            );
+        },
+    );
+}
+
+// #3639 guard: with no NEWT_CHILD_TMPDIR published, a confined session's fence
+// stays exactly the workspace — nothing outside it is granted.
+#[test]
+fn a_confined_session_without_child_tmpdir_grants_nothing_outside_the_workspace() {
+    use newt_policy::caveats::permits_path;
+    with_env_vars(
+        &[],
+        &["NEWT_CHILD_TMPDIR", "NEWT_READ_PATHS", "NEWT_WRITE_PATHS"],
+        || {
+            let cav = policy_for_launch(
+                None,
+                "/ws",
+                newt_core::launch_authority::LaunchAuthority::WORKSPACE_ACCESS,
+            );
+            assert!(
+                !permits_path(&cav.fs_write, "/tmp/newt-session-x/f"),
+                "no write grant outside the workspace without a child temp dir"
+            );
+            assert!(
+                !permits_path(&cav.fs_read, "/tmp/newt-session-x/f"),
+                "no read grant outside the workspace without a child temp dir"
+            );
+        },
+    );
+}
+
 #[test]
 fn read_only_reads_are_confined_to_the_workspace() {
     use newt_policy::caveats::{CaveatsExt, Scope};
