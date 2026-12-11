@@ -2892,6 +2892,10 @@ fn session_body(
     // P2#4 visibility: warn ONCE if cognition is set on a backend that ignores it
     // (Responses-only) so the dial isn't silently dropped.
     let mut cognition_scope_noted = false;
+    // #3645: DevOps hold notes already printed this session, so a tool a
+    // turn holds is told about once, not on every turn. Cleared where the
+    // session's other say-once flags reset.
+    let mut runbook_hold_notes = std::collections::BTreeSet::new();
 
     // Resolve the inference backend and permission caveats once at session
     // start.  Both are re-read after each slash command (config.toml on disk).
@@ -5940,8 +5944,20 @@ fn session_body(
                     // alter the authority posture above.
                     // #3547: choose the tools the runbook engine may use.
                     if slash_command == "devops runbook setup" {
+                        // #3645: setup re-pins every saved tool, so a tool
+                        // that changes again afterwards is reported again.
+                        runbook_hold_notes.clear();
                         let defs = mcp.tool_defs();
-                        let configured = cfg.runbook().tools;
+                        // #3645: each saved tool is pinned to the digest of
+                        // its definition and server. Taken before `test_tool`
+                        // borrows `mcp` mutably.
+                        let pins = mcp.tool_digests();
+                        let runbook_tools = cfg.runbook().tools;
+                        let configured: std::collections::BTreeMap<String, newt_core::ToolLevel> =
+                            runbook_tools
+                                .iter()
+                                .map(|(name, entry)| (name.clone(), entry.level()))
+                                .collect();
                         // The operator typed `test N` or pressed `t`: one call, no arguments.
                         let mut test_tool = |tool: &str| -> String {
                             let args = serde_json::json!({});
@@ -5961,7 +5977,7 @@ fn session_body(
                         let save =
                             |chosen: &std::collections::BTreeMap<String, newt_core::ToolLevel>| {
                                 crate::settings_form::persist_config(|text| {
-                                    newt_core::Config::with_runbook_tools(text, chosen)
+                                    newt_core::Config::with_runbook_tools(text, chosen, &pins)
                                 })
                             };
                         #[cfg(feature = "rich-tui")]
@@ -10704,6 +10720,18 @@ fn session_body(
                     let persona_tools = active_persona
                         .as_ref()
                         .and_then(|p| p.profile.tools.as_deref());
+                    // #3645: in DevOps mode, hold every pinned `read` tool
+                    // whose definition or server changed since setup, and
+                    // tell the operator once per session about each hold.
+                    let mut runbook = cfg.runbook();
+                    if active_operating_mode == newt_core::operating_mode::OperatingMode::DevOps {
+                        let notes = runbook.hold_changed(&mcp.tool_digests());
+                        for note in &notes {
+                            if runbook_hold_notes.insert(note.clone()) {
+                                newt_core::agentic::print_harness_notice(note, color);
+                            }
+                        }
+                    }
                     // Cognition always rides the Responses wire and may also
                     // project to Chat Completions when the endpoint explicitly
                     // advertises that extension. Otherwise say so once — never
@@ -11140,7 +11168,7 @@ fn session_body(
                                             // checked its tools are hidden).
                                             omit_card: !turn_components.is_on_id("card"),
                                             ..newt_core::ExposureSettings::from(cfg.tool_exposure()).for_operating_mode(active_operating_mode)
-                                            .with_runbook(active_operating_mode, &cfg.runbook())
+                                            .with_runbook(active_operating_mode, &runbook)
                                         },
                                         // Step 26.6a (#585): the experiential store
                                         // for record/recall — Some only when on.

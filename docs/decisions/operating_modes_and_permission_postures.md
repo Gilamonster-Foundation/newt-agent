@@ -212,7 +212,9 @@ anything whose name sends outward (send, post, notify, reply, publish,
 broadcast), and Off for everything else, and `test N` tries one read tool. The
 proposals are hints from tool names and server annotations; only your answer
 becomes a level. A tool that sends outward is held at Ask first even if the file
-says `read`.
+says `read`. Setup also pins each tool to its definition and its server. A pinned
+`read` tool whose definition or server has changed is asked first, with a note,
+until setup is run again; a level written by hand has no pin and is not checked.
 
 `ask` is one-shot: no session grant, and `--full-access` does not skip it. The
 prompt shows the call's text with secrets, addresses, host names and home paths

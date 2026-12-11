@@ -575,19 +575,23 @@ mod persist_tests {
             ("docs__search".to_owned(), ToolLevel::Read),
             ("slack__send_message".to_owned(), ToolLevel::Ask),
         ]);
-        let text = crate::Config::with_runbook_tools(before, &levels).unwrap();
+        let text = crate::Config::with_runbook_tools(before, &levels, &BTreeMap::new()).unwrap();
         assert!(text.contains("default_backend"), "{text}");
         assert!(!text.contains("old__tool"), "{text}");
         let cfg: crate::Config = toml::from_str(&text).unwrap();
-        assert_eq!(cfg.runbook().tools, levels);
+        let expected: BTreeMap<String, crate::config::ToolEntry> = levels
+            .iter()
+            .map(|(k, v)| (k.clone(), crate::config::ToolEntry::Level(*v)))
+            .collect();
+        assert_eq!(cfg.runbook().tools, expected);
         // An empty config gets the table created.
-        let fresh = crate::Config::with_runbook_tools("", &levels).unwrap();
+        let fresh = crate::Config::with_runbook_tools("", &levels, &BTreeMap::new()).unwrap();
         assert_eq!(
             toml::from_str::<crate::Config>(&fresh)
                 .unwrap()
                 .runbook()
                 .tools,
-            levels
+            expected
         );
     }
 }

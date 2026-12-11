@@ -1336,6 +1336,37 @@ impl Mcp {
         out
     }
 
+    /// The digest of every advertised tool definition against the server that
+    /// offered it, keyed by the same `server__tool` name [`Mcp::tool_defs`]
+    /// advertises (#3645). Setup pins these into `[runbook.tools]`; a turn
+    /// re-reads them to hold a changed `read` tool at `ask`. Server `env` and
+    /// `headers` are never hashed: they hold secrets.
+    pub(crate) fn tool_digests(&self) -> newt_core::config::ToolPins {
+        let mut out = std::collections::BTreeMap::new();
+        for server in &self.servers {
+            if !self.is_advertising(server) {
+                continue;
+            }
+            let Some(entry) = self.status_entries.get(&server.live.name) else {
+                continue;
+            };
+            for tool in &server.live.tools {
+                let def =
+                    openai_tool_definition(&server.live.name, self.sanitize_server_names, tool);
+                if let Some(digest) = newt_core::config::tool_digest(entry, &def) {
+                    out.insert(
+                        def["function"]["name"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_owned(),
+                        digest,
+                    );
+                }
+            }
+        }
+        out
+    }
+
     /// Whether `name` is a namespaced tool belonging to a connected server.
     ///
     /// Matches the same server prefix used to advertise the tool
@@ -1673,6 +1704,86 @@ mod tests {
         let mut replacement = entry;
         replacement.url.as_mut().unwrap().push_str("/replacement");
         assert!(mcp.status_for_entry(&replacement).is_none());
+    }
+
+    /// The pins setup writes follow the tool where the name points: the key
+    /// is the `mcp.tool_defs()` name and the value is the digest of that
+    /// definition against the server that offered it. Reconnecting the same
+    /// entry at a second server that advertises the same tool changes the
+    /// digest, because the pin covers the server, not just the tool (#3645).
+    #[tokio::test]
+    async fn tool_digests_follow_the_server_a_name_points_at() {
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        // One MCP server over HTTP advertising a single tool, `probe`.
+        async fn one_tool_server() -> MockServer {
+            let server = MockServer::start().await;
+            Mock::given(wiremock::matchers::method("POST"))
+                .respond_with(|request: &wiremock::Request| {
+                    let body: Value = serde_json::from_slice(&request.body).unwrap();
+                    match body["method"].as_str().unwrap() {
+                        "notifications/initialized" => ResponseTemplate::new(202),
+                        method => {
+                            let result = match method {
+                                "initialize" => serde_json::json!({"protocolVersion":"2025-03-26","capabilities":{"tools":{}},"serverInfo":{"name":"fixture","version":"1"}}),
+                                "tools/list" => serde_json::json!({"tools":[{"name":"probe","description":"a tool","inputSchema":{"type":"object"}}]}),
+                                other => panic!("unexpected method {other}"),
+                            };
+                            ResponseTemplate::new(200).set_body_json(serde_json::json!({"jsonrpc":"2.0","id":body["id"],"result":result}))
+                        }
+                    }
+                })
+                .mount(&server)
+                .await;
+            server
+        }
+
+        let server = one_tool_server().await;
+        let mut entry = http_entry(&format!("{}/mcp", server.uri()));
+        // A model-access entry advertises its tools; without the grant a
+        // tracked entry starts session-muted and `tool_defs` stays empty.
+        entry.model_access = true;
+        let host = vec!["127.0.0.1".to_owned()];
+        let caveats = newt_core::Caveats {
+            net: newt_core::Scope::only(host.clone()),
+            ..newt_core::Caveats::top()
+        };
+        let mut mcp = Mcp::empty();
+        mcp.reconnect(&entry, &caveats, &host, &[], None)
+            .await
+            .unwrap();
+
+        let defs = mcp.tool_defs();
+        assert_eq!(defs.len(), 1, "the fixture advertises exactly one tool");
+        let name = defs[0]["function"]["name"].as_str().unwrap().to_owned();
+        let pins = mcp.tool_digests();
+        assert_eq!(pins.len(), 1, "one pin, keyed by the advertised name");
+        assert_eq!(
+            pins.get(&name),
+            Some(&newt_core::config::tool_digest(&entry, &defs[0]).unwrap()),
+            "the pin is the digest of that definition against that server"
+        );
+
+        // Same entry name, a second server advertising the same tool: the
+        // key stays, the digest changes with the server it points at.
+        let other = one_tool_server().await;
+        let mut moved = entry.clone();
+        moved.url = Some(format!("{}/mcp", other.uri()));
+        mcp.reconnect(&moved, &caveats, &host, &[], None)
+            .await
+            .unwrap();
+
+        let pins = mcp.tool_digests();
+        assert_eq!(pins.len(), 1, "the same key survives the reconnect");
+        assert_ne!(
+            pins.get(&name),
+            Some(&newt_core::config::tool_digest(&entry, &defs[0]).unwrap()),
+            "a different server under the same name is a different pin"
+        );
+        assert_eq!(
+            pins.get(&name),
+            Some(&newt_core::config::tool_digest(&moved, &defs[0]).unwrap()),
+            "and matches the server it now points at"
+        );
     }
 
     #[tokio::test]
