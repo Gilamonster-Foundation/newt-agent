@@ -1385,7 +1385,7 @@ fn check_member_destination(
     let actual = member_destination_id(&backend.name, &backend.endpoint, backend.effective_model());
     anyhow::ensure!(
         approved == std::ffi::OsStr::new(&actual),
-        "the approved crew destination changed; review the seat configuration and approve the plan again"
+        "this member's backend, endpoint or model changed after it was started; start it again"
     );
     Ok(())
 }
@@ -2166,11 +2166,35 @@ mod tests {
         let error = check_member_destination(approved, &backend)
             .unwrap_err()
             .to_string();
-        assert!(error.contains("approve the plan again"));
+        assert!(error.contains("start it again"));
         assert!(!error.contains("http"));
         backend.endpoint = "http://approved:8080".into();
         backend.model = Some("substitute-model".into());
         assert!(check_member_destination(approved, &backend).is_err());
+    }
+
+    /// A durable member's destination refusal names the fix for a member
+    /// (start it again); it speaks of no plan and no seat.
+    #[test]
+    fn a_durable_member_destination_refusal_does_not_speak_of_a_plan() {
+        use newt_core::agentic::shepherd::member_destination_id;
+        let mut backend = BackendConfig {
+            name: "coder".into(),
+            endpoint: "http://approved:8080".into(),
+            model: Some("approved-model".into()),
+            ..BackendConfig::default()
+        };
+        let approved =
+            member_destination_id(&backend.name, &backend.endpoint, backend.effective_model());
+        let approved = std::ffi::OsStr::new(&approved);
+        backend.endpoint = "http://changed:8080".into();
+        let error = check_member_destination(approved, &backend)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            !error.contains("approve the plan") && !error.contains("seat"),
+            "{error}"
+        );
     }
 
     /// #2552 round 3: `commits_since` — the exact function `handback`'s

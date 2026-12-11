@@ -228,7 +228,7 @@ pub(crate) fn seat_route(
 ) -> Result<BackendOverride, String> {
     seat.check(cfg)?;
     let route = if seat.follows_session() {
-        follow_route(cfg, choice)?
+        follow_route(cfg, choice, true)?
     } else {
         seat.route(cfg, &BackendOverride::default())?
     };
@@ -299,7 +299,7 @@ pub(crate) fn session_route(
     if !roles.follows_the_session() {
         return Ok(BackendOverride::default());
     }
-    follow_route(cfg, choice)
+    follow_route(cfg, choice, true)
 }
 
 /// What the session runs, as a member is told it: the model the session
@@ -324,28 +324,38 @@ pub(crate) fn session_route(
 pub(crate) fn follow_route(
     cfg: &newt_core::ResolvedConfig,
     choice: &crate::BackendChoice,
+    seat: bool,
 ) -> Result<BackendOverride, String> {
     let model = choice
         .active_model
         .clone()
         .filter(|model| !model.trim().is_empty());
-    let model = model.ok_or(
+    let model = model.ok_or(if seat {
         "shepherd: a seat that names no backend runs the session's backend and model, and \
          this session has no model of its own (its server picks one): choose one with \
          /model, or give the seat its own with /settings shepherd-<coder|reviewer> \
-         backend=<name> model=<id>",
-    )?;
-    let own_backend = "give the seat a backend of its own with /settings \
-                       shepherd-<coder|reviewer> backend=<name>";
+         backend=<name> model=<id>"
+    } else {
+        "this session has no model of its own (its server picks one), and a durable \
+         sub-agent runs the session's model: choose one with /model, then try `/flock new` \
+         again"
+    })?;
+    let own_backend = if seat {
+        "give the seat a backend of its own with /settings \
+         shepherd-<coder|reviewer> backend=<name>"
+    } else {
+        "switch this session to a backend the config declares, then try `/flock new` again"
+    };
+    let prefix = if seat { "shepherd: " } else { "" };
     let name = Some(choice.name.clone()).filter(|name| !name.is_empty());
     let known_as = name.as_deref().unwrap_or(BackendOverride::DEFAULT_NAME);
     let route = match cfg.backends().find(|b| b.backend.name == known_as) {
         Some(declared) if choice.declared && declared.backend.endpoint == choice.url => cfg
             .member_route(&declared, Some(model))
-            .map_err(|why| format!("shepherd: {why}"))?,
+            .map_err(|why| format!("{prefix}{why}"))?,
         Some(_) => {
             return Err(format!(
-                "shepherd: a member would know the session's backend as `{known_as}`, which \
+                "{prefix}a member would know the session's backend as `{known_as}`, which \
                  this config declares {}, so it would take that backend's settings and key: \
                  {own_backend}",
                 if choice.declared {
@@ -357,7 +367,7 @@ pub(crate) fn follow_route(
         }
         None if newt_core::config::url_carries_secrets(&choice.url) => {
             return Err(format!(
-                "shepherd: the session's endpoint carries a credential, which a member's \
+                "{prefix}the session's endpoint carries a credential, which a member's \
                  command line would show: declare the backend in the config so a member \
                  can name it, or {own_backend}"
             ))

@@ -6,6 +6,12 @@
 
 use newt_core::agentic::flock::{Flock, MemberAuthority};
 
+/// Whether a slash body names `/flock` (any subcommand, any whitespace
+/// between fields — a tab-separated `flock\tnew` is a flock line too).
+pub(crate) fn names_flock(body: &str) -> bool {
+    crate::slash_parts(body).0 == "flock"
+}
+
 /// What every `/flock` answer says about getting in and out, using the
 /// operator's configured prefix chord (`ctrl+space` by default).
 fn switch_hint() -> String {
@@ -172,6 +178,36 @@ mod tests {
 
     fn run(line: &str, flock: Option<&Flock>) -> Reply {
         super::run(line, flock, true, || Ok(test_authority()))
+    }
+
+    /// The chat loop's `/flock` predicate must also catch a tab-separated
+    /// line; whitespace between fields is syntax, not a new command.
+    #[test]
+    fn a_tab_separated_flock_line_is_a_flock_line() {
+        assert!(names_flock("flock\tnew") && names_flock("flock") && names_flock("flock new"));
+        assert!(!names_flock("flockx"));
+    }
+
+    /// A `/flock new` route refusal speaks to the durable sub-agent the
+    /// operator is starting, not to a shepherd seat they never asked for.
+    #[test]
+    fn flock_new_route_refusal_speaks_of_the_sub_agent_not_a_shepherd_seat() {
+        let cfg = newt_core::ResolvedConfig::unrequested(newt_core::Config::default());
+        let choice = crate::BackendChoice::synthesized(
+            "dgx",
+            "http://router:8080".into(),
+            newt_core::BackendKind::Openai,
+            None,
+        );
+        let said = super::run("/flock new", Some(&flock()), true, || {
+            crate::shepherd_run::follow_route(&cfg, &choice, false).map(|_| test_authority())
+        })
+        .lines;
+        assert!(
+            !said[0].contains("shepherd") && !said[0].contains("seat"),
+            "{:?}",
+            said[0]
+        );
     }
 
     #[test]
