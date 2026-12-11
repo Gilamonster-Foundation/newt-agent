@@ -2349,8 +2349,11 @@ impl Presenter {
             EditorOutcome::Agent(_) => {}
             EditorOutcome::Line(body) => self.submit(body),
             EditorOutcome::LineThenQuit(body) => {
-                self.surface.arm_end_quit();
                 self.submit(body);
+                // A line main took leaves no read pending, so this only arms
+                // the quit; a line a member took leaves main's read pending, so
+                // this quits now.
+                self.on_outcome(EditorOutcome::EndAndQuit);
             }
             EditorOutcome::EndAndQuit => {
                 if let Some(reply) = self.pending_read.take() {
@@ -4012,7 +4015,7 @@ pub(crate) use terminal_acceptance::{
     cockpit_acceptance_case, cockpit_agent_list_case, cockpit_bang_case,
     cockpit_buffered_input_case, cockpit_clarification_input_case, cockpit_panel_gap_case,
     cockpit_panel_loop_case, cockpit_panel_reopen_case, cockpit_resize_anchor_case,
-    flock_exit_case, panel_live_resize_case, panel_resize_case,
+    flock_exit_case, flock_wq_case, panel_live_resize_case, panel_resize_case,
 };
 
 #[cfg(feature = "live-spill")]
