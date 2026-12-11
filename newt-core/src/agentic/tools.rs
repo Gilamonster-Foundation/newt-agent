@@ -4162,9 +4162,10 @@ async fn execute_authorized_tool(
         // gate is asked, so the operator never approves text they were not
         // shown.
         const ASK_FIRST_PROMPT_CAP: usize = 600;
-        // #3547: what an Ask-first call sends outward is shown first, with
-        // secrets, addresses, host names and home paths already removed, and
-        // that cleaned copy is the one that is sent.
+        // #3547/#3641: what an Ask-first call sends outward is shown first,
+        // with known secret and host patterns already removed, and that
+        // cleaned copy is the one that is sent. The removal is best-effort,
+        // so the prompt tells the operator to check the text.
         let outbound;
         let (args, reason) = if asks_first {
             outbound = crate::redact::redact_outbound_value(args);
@@ -4182,7 +4183,7 @@ async fn execute_authorized_tool(
             }
             (
                 &outbound,
-                format!("This call will send, with secrets and host names removed: {shown}"),
+                format!("This call will send the text below, with known secret and host patterns removed. Check it before you approve: {shown}"),
             )
         } else {
             (
