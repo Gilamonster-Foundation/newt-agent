@@ -105,6 +105,38 @@ pub(crate) fn flock_exit_case(busy: bool) {
     );
 }
 
+/// #3600: while switched into a member, Ctrl-C must NOT interrupt
+/// main's turn — the prompt is the member's, so the escape falls through to
+/// the editor instead of cancelling work the operator is not looking at.
+#[test]
+#[ignore = "real-PTY acceptance tier; weekly, release, and scoped PTY CI only"]
+fn flock_ctrl_c_while_switched_in_leaves_mains_turn_running() {
+    crate::interaction_view_pty_test::drive_cockpit_case("flock_ctrl_c_switched_in");
+}
+
+pub(crate) fn flock_ctrl_c_switched_in_case() {
+    let tty = TestTty::install();
+    let surface = crate::rich_input::RichSurface::new(None).unwrap();
+    let mut cockpit = Presenter::open(surface).unwrap();
+    let flock = crate::flock_view::tests::seat_member(&mut cockpit.switch);
+    cockpit
+        .handle_request(SurfaceRequest::SetFlock(Arc::new(flock)))
+        .unwrap();
+    // Start main's turn while the prompt is the member's.
+    let cancel = Arc::new(AtomicBool::new(false));
+    cockpit
+        .handle_request(SurfaceRequest::TurnStarted {
+            cancel: cancel.clone(),
+        })
+        .unwrap();
+    tty.type_bytes(CTRL_C);
+    cockpit.poll_keys().unwrap();
+    assert!(!cancel.load(Ordering::SeqCst));
+    cockpit.handle_request(SurfaceRequest::TurnEnded).unwrap();
+    drop(cockpit);
+    drop(tty);
+}
+
 /// Grounds #3611: a line sent to a sub-agent returns from `submit` without
 /// answering main's pending read or queueing a line for it. The source-order
 /// check this replaces proved the same claim only by where the `return` sat in

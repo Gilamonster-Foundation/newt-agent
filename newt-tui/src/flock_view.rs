@@ -91,10 +91,11 @@ impl Switch {
         let Some(seat) = &self.0 else {
             return Routed::Main;
         };
-        // A line the session reads as a command stays the session's: it is
-        // how the operator stops this member or leaves it, and it is never
-        // text for the member (the same test `hand_over` applies).
-        if task.starts_with('/') {
+        // A line the session reads as a command — `/…` or a `!cmd` bang —
+        // stays the session's: it is how the operator stops this member,
+        // leaves it, or runs a host command on main, and it is never text
+        // for the member (`hand_over` applies the `/` half of this test).
+        if task.starts_with('/') || crate::bang_command(&task).is_some() {
             return Routed::Main;
         }
         match flock.map(|flock| flock.send(seat.id, line)) {
@@ -225,6 +226,21 @@ pub(crate) mod tests {
             "plain words"
         );
         assert_eq!(switch.name(), Some("a"), "still switched in");
+    }
+
+    /// #3600: while switched in, a bang line (`!cmd`) is `main`'s so
+    /// the host command runs on main's bang handler, never the member's model.
+    #[test]
+    fn while_switched_in_a_bang_line_is_mains_not_the_members() {
+        let (roster, flock, fake) = setup();
+        flock
+            .start(Some("a"), &crate::commands::flock::test_authority())
+            .unwrap();
+        let id = flock.id_of("a").unwrap();
+        let mut switch = Switch::default();
+        switch.switch_in(&roster, id);
+        assert_eq!(switch.route(Some(&flock), "!date"), Routed::Main);
+        assert!(fake.held.lock().unwrap()[0].1.try_recv().is_err());
     }
 
     #[test]

@@ -2212,12 +2212,16 @@ impl Presenter {
             return false;
         };
         let claiming = self.editor.claim_set();
+        // While switched in, the prompt is the member's, so Esc/Ctrl-C fall
+        // through to the editor. Main's turn can still be interrupted after
+        // switching out with the meta `m` key.
+        let work_running = self.turn.is_some() && self.switch.name().is_none();
         matches!(
             crate::esc_ladder::ESC_LADDER.resolve(
                 trigger,
                 &precedence_ladder::Situation {
                     claiming: &claiming,
-                    work_running: self.turn.is_some(),
+                    work_running,
                 },
             ),
             precedence_ladder::Verdict::Escape { .. }
@@ -3999,8 +4003,8 @@ pub(crate) use terminal_acceptance::{
     cockpit_acceptance_case, cockpit_agent_list_case, cockpit_bang_case,
     cockpit_buffered_input_case, cockpit_clarification_input_case, cockpit_panel_gap_case,
     cockpit_panel_loop_case, cockpit_panel_reopen_case, cockpit_resize_anchor_case,
-    flock_enter_ended_case, flock_exit_case, flock_sent_line_case, flock_wq_case,
-    panel_live_resize_case, panel_resize_case,
+    flock_ctrl_c_switched_in_case, flock_enter_ended_case, flock_exit_case, flock_sent_line_case,
+    flock_wq_case, panel_live_resize_case, panel_resize_case,
 };
 
 #[cfg(feature = "live-spill")]
