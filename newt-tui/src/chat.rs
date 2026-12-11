@@ -3273,6 +3273,36 @@ fn session_body(
         }
     }
 
+    // #3612: --allow-build / NEWT_ALLOW_BUILD=1 — record the launch workspace's
+    // confined build authority at startup (the same grant a "session allow"
+    // answer to the first build prompt records), plus ONE `allow-build` line in
+    // the #263 permission log. A failed canonicalization warns and grants nothing.
+    if std::env::var("NEWT_ALLOW_BUILD").as_deref() == Ok("1") {
+        match permission_state.grant_launch_build(std::path::Path::new(workspace)) {
+            Ok(root) => {
+                if let Some(path) = permission_log_path.as_deref() {
+                    if let Err(e) = newt_core::permission_journal::append_record(
+                        path,
+                        allow_build_record(&active_conversation_id, &root),
+                    ) {
+                        print_newt(
+                            &format!("warning: permission log write failed: {e}"),
+                            color,
+                            verbose,
+                        );
+                    }
+                }
+            }
+            Err(e) => {
+                print_newt(
+                    &format!("warning: --allow-build could not record the workspace: {e}"),
+                    color,
+                    verbose,
+                );
+            }
+        }
+    }
+
     // --net (#3089): name the session's launch net grants.
     let net_hosts = newt_policy::caveats::cli_net_hosts();
     if !net_hosts.is_empty() {

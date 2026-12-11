@@ -5,7 +5,7 @@
 //! `run_command` lanes alike.
 
 use super::danger::{DangerTable, DangerTier};
-use super::permission_prompt_tests::scripted_gate;
+use super::permission_prompt_tests::{base_caveats, scripted_gate};
 use super::{
     permission_policy, session_grant_covers, Audience, PermissionPromptState, PromptChoice,
 };
@@ -23,6 +23,129 @@ fn build_request(workspace: &str) -> PermissionRequest {
         reason: "Run this resolved lifecycle command: cargo test".into(),
         harness_bound: false,
     }
+}
+
+/// `--allow-build` records a session `Build` grant at launch for the canonical
+/// workspace, so a build (and the `cargo` exec it routes) runs without a prompt
+/// even when authorization prompts are turned off. A build rooted anywhere
+/// else stays refused, with the fail-closed `authorization-prompts-disabled`
+/// scope, exactly as a session that never recorded the grant.
+#[test]
+fn a_launch_build_grant_admits_a_build_with_prompts_off() {
+    // The launch workspace is the crate's own directory (canonicalized); the
+    // unit tier never creates temp directories.
+    let ws = std::fs::canonicalize(env!("CARGO_MANIFEST_DIR"))
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+
+    // The launch grant: canonicalize the workspace, record (Build, canonical).
+    let mut state = PermissionPromptState::default();
+    state
+        .grant_launch_build(std::path::Path::new(env!("CARGO_MANIFEST_DIR")))
+        .unwrap();
+
+    let cargo = PermissionRequest {
+        tool: "run_command".into(),
+        kind: DenialKind::Exec,
+        target: "cargo".into(),
+        reason: "cargo test".into(),
+        harness_bound: false,
+    };
+
+    // Prompts off, grant present: the build and its cargo exec are covered.
+    let prompts = Rc::new(Cell::new(0));
+    let build = build_request(&ws);
+    // A build rooted elsewhere (another directory, the crate's parent) is not
+    // covered and is refused the fail-closed way.
+    let other = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .canonicalize()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    // The first gate's block only limits the gate's borrow of `state`.
+    {
+        let mut gate = scripted_gate(
+            &mut state,
+            base_caveats(&ws),
+            None,
+            None,
+            vec![],
+            prompts.clone(),
+        );
+        gate.authorization_prompts_enabled = false;
+        assert!(
+            matches!(
+                gate.ask(std::slice::from_ref(&build)),
+                newt_policy::PermissionDecision::Allow(_)
+            ),
+            "a launch Build grant must admit the workspace build with prompts off"
+        );
+        assert!(
+            matches!(
+                gate.ask(std::slice::from_ref(&cargo)),
+                newt_policy::PermissionDecision::Allow(_)
+            ),
+            "a launch Build grant must admit the workspace's cargo exec with prompts off"
+        );
+    }
+    assert_eq!(prompts.get(), 0, "covered requests must not open a prompt");
+    assert!(
+        state.decisions.is_empty(),
+        "covered requests must not record a decision"
+    );
+
+    // The out-of-workspace build is refused with the authorization-prompts-disabled scope.
+    let other_build = build_request(&other);
+    let mut gate = scripted_gate(
+        &mut state,
+        base_caveats(&ws),
+        None,
+        None,
+        vec![],
+        prompts.clone(),
+    );
+    gate.authorization_prompts_enabled = false;
+    assert!(
+        matches!(
+            gate.ask(std::slice::from_ref(&other_build)),
+            newt_policy::PermissionDecision::Deny
+        ),
+        "a build rooted outside the launch workspace must not be covered"
+    );
+    assert_eq!(prompts.get(), 0, "the refusal must not open a prompt");
+    drop(gate);
+    assert_eq!(state.decisions.len(), 1);
+    assert_eq!(
+        state.decisions[0].scope, "authorization-prompts-disabled",
+        "an uncovered build with prompts off must record the disabled scope"
+    );
+
+    // Control: no grant, prompts off — the workspace build is refused the same
+    // way the uncovered build above was.
+    let mut control = PermissionPromptState::default();
+    let control_prompts = Rc::new(Cell::new(0));
+    let mut control_gate = scripted_gate(
+        &mut control,
+        base_caveats(&ws),
+        None,
+        None,
+        vec![],
+        control_prompts.clone(),
+    );
+    control_gate.authorization_prompts_enabled = false;
+    assert!(
+        matches!(
+            control_gate.ask(std::slice::from_ref(&build)),
+            newt_policy::PermissionDecision::Deny
+        ),
+        "without a grant the workspace build must be refused with prompts off"
+    );
+    assert_eq!(control_prompts.get(), 0);
+    assert_eq!(control.decisions.len(), 1);
+    assert_eq!(control.decisions[0].scope, "authorization-prompts-disabled");
 }
 
 /// Would fail before the fix: `Build` was hardcoded to `DangerTier::High`

@@ -159,6 +159,30 @@ fn full_access_record_is_the_session_shape_and_appends() {
     assert_eq!(newt_core::permission_journal::records(&lines)[0], rec);
 }
 
+/// The `allow-build` session record mirrors the `full-access` one — tool
+/// `session`, kind `build`, target the workspace, `decision: "allow-build"`,
+/// `scope: "session"` — and lands in the same #263 jsonl log as prompted
+/// decisions, one line, lossless round-trip.
+#[serial_test::serial(real_fs)]
+#[test]
+fn allow_build_record_is_the_session_shape_and_appends() {
+    let rec = allow_build_record("conv-allow-build", "/ws");
+    assert_eq!(rec.conversation_id, "conv-allow-build");
+    assert_eq!(rec.tool, "session");
+    assert_eq!(rec.kind, "build");
+    assert_eq!(rec.target, "/ws");
+    assert_eq!(rec.decision, "allow-build");
+    assert_eq!(rec.scope, "session");
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("permission-log.jsonl");
+    newt_core::permission_journal::append_record(&path, rec.clone()).unwrap();
+    let body = std::fs::read_to_string(&path).unwrap();
+    let lines = newt_core::permission_journal::read_jsonl(&body);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(newt_core::permission_journal::records(&lines)[0], rec);
+}
+
 /// `--full-access` / NEWT_FULL_ACCESS=1: `policy_for` builds the session
 /// policy from the `full_access` preset (`Caveats::top()`) regardless of
 /// the configured preset — and with the override absent, the configured
