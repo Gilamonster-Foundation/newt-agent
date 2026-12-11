@@ -959,68 +959,16 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
         Some((cut, ticks, _)) => (Some(cut), Some(ticks)),
         None => (None, None),
     };
-    let ended = |cut: &Option<std::sync::Arc<std::sync::atomic::AtomicBool>>| {
-        cut.as_ref()
-            .is_some_and(|cut| cut.load(std::sync::atomic::Ordering::SeqCst))
-    };
-    let mut answered = 0usize;
-    let outcome = 'turns: loop {
-        if args.member_durable {
-            let ticks = ticks.as_ref().expect("a durable member is a member");
-            loop {
-                if ended(&cut) {
-                    break 'turns Err("ended by its shepherd".to_string());
-                }
-                if ticks.load(std::sync::atomic::Ordering::SeqCst) > answered {
-                    answered += 1;
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            }
-            let message = std::fs::read_to_string(&instruction_file)
-                .with_context(|| format!("reading {}", instruction_file.display()))?;
-            driver
-                .submit(message.trim())
-                .map_err(|e| anyhow::anyhow!("submit failed: {e:?}"))?;
-        }
-        let outcome = loop {
-            match driver.poll() {
-                TurnStatus::Completed(o) => break Ok(o),
-                TurnStatus::Failed(e) => break Err(e),
-                TurnStatus::Idle | TurnStatus::Running => {
-                    if ended(&cut) {
-                        // Dropping the turn is what ends the tool processes it
-                        // started; killing this process would leave them running.
-                        driver.cancel();
-                        break Err("ended by its shepherd".to_string());
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                }
-            }
-        };
-        if !args.member_durable || ended(&cut) {
-            break 'turns outcome;
-        }
-        // One typed record per answer, a failed turn's included: the host
-        // reads it as it does a member's last line, and the member stays.
-        if let Some(events) = &args.events {
-            let line = member_end(
-                outcome.as_ref().ok().map(|v| &**v),
-                &model,
-                match &outcome {
-                    Ok(o) => o.error.clone(),
-                    Err(e) => Some(e.clone()),
-                },
-            )
-            .trace_line();
-            let mut f = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(events)
-                .with_context(|| format!("opening --events {}", events.display()))?;
-            writeln!(f, "{line}").context("writing events line")?;
-        }
-    };
+    let outcome = run_member_turns(
+        &mut driver,
+        &model,
+        &instruction_file,
+        args.member_durable,
+        args.events.as_deref(),
+        cut,
+        ticks,
+    )
+    .await?;
     // #2937: a successful dump-and-stop returns PrepareOnly; the file was written
     // inside the driver. A write failure would have produced TurnEndReason::Failed.
     if let Ok(ref o) = outcome {
@@ -1362,6 +1310,83 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
     // Clean completion → 0; any failure (inference error carried on the outcome,
     // or a spawn/thread Err) → 1.
     Ok(if clean { 0 } else { 1 })
+}
+
+/// Drive the run's turns to their end. An ordinary run has one, already
+/// submitted. A durable member answers one per message, recording each in
+/// `events`, until its shepherd ends it. Returns the last turn's outcome; an
+/// `Err` from reading, submitting or recording fails the run.
+async fn run_member_turns(
+    driver: &mut TurnDriver,
+    model: &str,
+    instruction_file: &std::path::Path,
+    member_durable: bool,
+    events: Option<&std::path::Path>,
+    cut: Option<Arc<std::sync::atomic::AtomicBool>>,
+    ticks: Option<Arc<std::sync::atomic::AtomicUsize>>,
+) -> Result<std::result::Result<Box<newt_core::agentic::TurnOutcome>, String>> {
+    let ended = |cut: &Option<Arc<std::sync::atomic::AtomicBool>>| {
+        cut.as_ref()
+            .is_some_and(|cut| cut.load(std::sync::atomic::Ordering::SeqCst))
+    };
+    let mut answered = 0usize;
+    'turns: loop {
+        if member_durable {
+            let ticks = ticks.as_ref().expect("a durable member is a member");
+            loop {
+                if ended(&cut) {
+                    break 'turns Ok(Err("ended by its shepherd".to_string()));
+                }
+                if ticks.load(std::sync::atomic::Ordering::SeqCst) > answered {
+                    answered += 1;
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            let message = std::fs::read_to_string(instruction_file)
+                .with_context(|| format!("reading {}", instruction_file.display()))?;
+            driver
+                .submit(message.trim())
+                .map_err(|e| anyhow::anyhow!("submit failed: {e:?}"))?;
+        }
+        let outcome = loop {
+            match driver.poll() {
+                TurnStatus::Completed(o) => break Ok(o),
+                TurnStatus::Failed(e) => break Err(e),
+                TurnStatus::Idle | TurnStatus::Running => {
+                    if ended(&cut) {
+                        // Dropping the turn is what ends the tool processes it
+                        // started; killing this process would leave them running.
+                        driver.cancel();
+                        break Err("ended by its shepherd".to_string());
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+            }
+        };
+        if !member_durable || ended(&cut) {
+            break 'turns Ok(outcome);
+        }
+        // One typed record per answer, a failed turn's included: the host
+        // reads it as it does a member's last line, and the member stays.
+        if let Some(events) = events {
+            let line = member_end(
+                outcome.as_ref().ok().map(|v| &**v),
+                model,
+                match &outcome {
+                    Ok(o) => o.error.clone(),
+                    Err(e) => Some(e.clone()),
+                },
+            )
+            .trace_line();
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(events)
+                .with_context(|| format!("opening --events {}", events.display()))?;
+            writeln!(f, "{line}").context("writing events line")?;
+        }
+    }
 }
 
 /// Load an explicit `--profile` FILE and run it through the fallible
@@ -2142,6 +2167,35 @@ mod tests {
         assert_eq!(with(None), (true, true));
         assert_eq!(with(Some(vec!["read_file", TOOL])), (true, true));
         assert_eq!(with(Some(vec!["read_file"])), (false, false));
+    }
+
+    /// The `/flock` host passes `--member-tools ""` for a member with no
+    /// tools. The child parses that as one empty name, which must still
+    /// narrow the member's tools, to none.
+    #[test]
+    fn an_empty_member_tools_argument_admits_no_tool() {
+        use clap::Parser;
+        let cli = crate::Cli::try_parse_from([
+            "newt",
+            "headless",
+            "--instruction-file",
+            "task.md",
+            "--member-tools",
+            "",
+        ])
+        .unwrap();
+        let Some(crate::Command::Headless { prompt, .. }) = cli.command else {
+            panic!("expected the headless subcommand");
+        };
+        let tools = prompt.member_tools.as_deref();
+        assert!(tools.is_some(), "an empty --member-tools still narrows");
+        let (exposure, _) = super::member_exposure(
+            newt_core::ExposureSettings::default(),
+            tools,
+            &Caveats::top(),
+            false,
+        );
+        assert!(!exposure.operator_visible("read_file"));
     }
 
     use super::*;

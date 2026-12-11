@@ -723,10 +723,7 @@ impl Member {
     /// its brief, or its closing message. Kept as written apart from control
     /// characters, so indentation in a diff survives.
     pub fn record(&self, line: &str) {
-        let line: String = line.chars().filter(|c| !c.is_control()).collect();
-        self.roster.update(self.id, |entry| {
-            entry.push_log(line);
-        });
+        self.roster.record(self.id, line);
     }
 
     /// A handle other tasks can write this member's row through.

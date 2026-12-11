@@ -262,10 +262,16 @@ async fn deliver<W: tokio::io::AsyncWrite + Unpin>(
             text = inbox.recv() => match text { Some(text) => text, None => break },
             _ = close.wait_for(|closed| *closed) => break,
         };
-        if write(&text).is_err() || lifeline.write_all(b"\n").await.is_err() {
+        let sent: std::io::Result<()> = async {
+            write(&text)?;
+            lifeline.write_all(b"\n").await?;
+            lifeline.flush().await
+        }
+        .await;
+        if let Err(error) = sent {
+            log.activity(&format!("could not deliver the message: {error}"));
             break;
         }
-        let _ = lifeline.flush().await;
         log.activity("working on a message");
         tokio::select! {
             _ = answered.recv() => {}
@@ -339,16 +345,14 @@ impl FlockHost {
             runtime,
         })
     }
-}
 
-impl FlockLauncher for FlockHost {
-    fn launch(
+    /// Start `member`'s child in its private `files` and supervise it until it ends.
+    fn start(
         &self,
-        _name: &str,
+        files: Files,
         mut member: Member,
         authority: &MemberAuthority,
     ) -> Result<UnboundedSender<String>, String> {
-        let files = Files::create(&self.dir, &authority.caveats).map_err(|e| e.to_string())?;
         let mut command = tokio::process::Command::new(&self.newt);
         Self::configure_child(&mut command, &self.dir, files.dir.path(), authority);
         member.set_model(&authority.route_label());
@@ -385,26 +389,59 @@ impl FlockLauncher for FlockHost {
             ));
             let (ended_early, heard) =
                 supervise(stderr, &mut process, &mut member, NO_DEADLINE).await;
+            // Copied, not taken: `Spawned`'s drop reads it to tell a reaped
+            // child from a live one.
+            let status = process.inner.status;
             delivery.abort();
             answers.abort();
-            finish(member, ended_early, &heard);
+            finish(member, ended_early, status, &heard);
             drop(files.dir);
         });
         Ok(inbox_tx)
     }
 }
 
-pub(super) fn finish(member: Member, ended_early: Option<&str>, heard: &super::Heard) {
+impl FlockLauncher for FlockHost {
+    fn launch(
+        &self,
+        _name: &str,
+        member: Member,
+        authority: &MemberAuthority,
+    ) -> Result<UnboundedSender<String>, String> {
+        let files = Files::create(&self.dir, &authority.caveats).map_err(|e| e.to_string())?;
+        self.start(files, member, authority)
+    }
+}
+
+pub(super) fn finish(
+    member: Member,
+    ended_early: Option<&str>,
+    status: Option<std::process::ExitStatus>,
+    heard: &super::Heard,
+) {
     if ended_early.is_some() {
         member.finish(MemberState::Stopped, "stopped");
         return;
+    }
+    // Killed by a signal: the signal is the cause, not an old stderr line.
+    if let Some(status) = status {
+        if status.code().is_none() {
+            member.finish(
+                MemberState::Failed,
+                &format!("the process was killed ({status})"),
+            );
+            return;
+        }
     }
     let last = heard
         .tail
         .iter()
         .rfind(|line| !line.trim().is_empty())
         .map_or("the process exited", String::as_str);
-    member.finish(MemberState::Failed, &redact_seat_diagnostic(last));
+    // Redact before cutting, so a credential cut mid-word cannot leak.
+    let line: String = redact_seat_diagnostic(last).chars().take(200).collect();
+    let status = status.map_or("no exit status".to_string(), |status| status.to_string());
+    member.finish(MemberState::Failed, &format!("{status}: {line}"));
 }
 
 #[cfg(test)]
@@ -572,6 +609,61 @@ mod tests {
         write_message(&mut files.message, "next").unwrap();
         assert_eq!(std::fs::read_to_string(original).unwrap(), "next");
         assert!(Files::create_file(&slot).is_err());
+    }
+
+    /// A member that exits on its own: its row names the exit status and its
+    /// last stderr line, its inbox closes, and
+    /// its private directory is removed.
+    #[cfg(unix)]
+    #[ignore = "real processes; weekly and release, single-threaded"]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_started_member_that_exits_reports_its_status_and_leaves_nothing_behind() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let repo = root.path().join("workspace");
+        std::fs::create_dir(&repo).unwrap();
+        let writes = newt_core::Scope::only([repo.to_str().unwrap().to_owned()]);
+        let session = newt_core::Caveats {
+            fs_write: newt_core::Scope::none(),
+            ..newt_core::Caveats::top()
+        };
+        let files = Files::create_in(&root.path().join("operator"), &writes, &session).unwrap();
+        let dir = files.dir.path().to_path_buf();
+        // A stub child: it ignores the arguments `start` passes.
+        let stub = root.path().join("newt");
+        std::fs::write(&stub, "#!/bin/sh\necho 'error: boom' >&2\nexit 3\n").unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let host = FlockHost {
+            dir: repo.clone(),
+            newt: stub,
+            runtime: tokio::runtime::Handle::current(),
+        };
+        let roster =
+            newt_core::agentic::roster::Roster::new(std::sync::Arc::new(|| Duration::ZERO));
+        let member = roster.start("flock:a", None, "working");
+        let authority = MemberAuthority {
+            caveats: session.clone(),
+            tools: vec![],
+            destination: "d".into(),
+            route: newt_core::config::BackendOverride::default(),
+        };
+        let inbox = host.start(files, member, &authority).unwrap();
+        tokio::time::timeout(newt_core::test_guard::HANG_GUARD, inbox.closed())
+            .await
+            .expect("the member's inbox did not close");
+        let started = std::time::Instant::now();
+        while dir.exists() {
+            assert!(
+                started.elapsed() < newt_core::test_guard::HANG_GUARD,
+                "the member's directory was not removed"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(roster.rows()[0].state, MemberState::Failed);
+        assert_eq!(roster.rows()[0].outcome, "exit status: 3: error: boom");
     }
 
     fn route_flags(route: newt_core::config::BackendOverride) -> Vec<std::ffi::OsString> {
@@ -902,5 +994,45 @@ mod tests {
         let _once_more = Files::create_in(&parent, &writes, &handed).unwrap();
         assert!(link.symlink_metadata().is_ok(), "a symlink was swept");
         assert!(elsewhere.is_dir(), "the symlink's target was swept");
+    }
+
+    #[tokio::test]
+    async fn a_failed_message_write_is_shown_on_the_members_row() {
+        let roster =
+            newt_core::agentic::roster::Roster::new(std::sync::Arc::new(|| Duration::ZERO));
+        let member = roster.start("flock:a", None, "working");
+        let log = member.log_handle();
+        let (inbox_tx, inbox) = unbounded_channel();
+        let (_answered_tx, answered) = unbounded_channel::<()>();
+        let (_close, closed) = tokio::sync::watch::channel(false);
+        let (lifeline, _reader) = tokio::io::duplex(64);
+        let write = |_text: &str| Err(std::io::Error::other("disk full"));
+
+        inbox_tx.send("m1".into()).unwrap();
+        deliver(inbox, answered, lifeline, closed, write, log).await;
+
+        let activity = &roster.rows()[0].activity;
+        assert!(activity.contains("could not deliver"), "{activity}");
+        assert!(activity.contains("disk full"), "{activity}");
+    }
+
+    #[tokio::test]
+    async fn a_broken_lifeline_is_shown_on_the_members_row() {
+        let roster =
+            newt_core::agentic::roster::Roster::new(std::sync::Arc::new(|| Duration::ZERO));
+        let member = roster.start("flock:a", None, "working");
+        let log = member.log_handle();
+        let (inbox_tx, inbox) = unbounded_channel();
+        let (_answered_tx, answered) = unbounded_channel::<()>();
+        let (_close, closed) = tokio::sync::watch::channel(false);
+        let (lifeline, reader) = tokio::io::duplex(64);
+        drop(reader);
+        let (_sink, write) = message_sink();
+
+        inbox_tx.send("m1".into()).unwrap();
+        deliver(inbox, answered, lifeline, closed, write, log).await;
+
+        let activity = &roster.rows()[0].activity;
+        assert!(activity.contains("could not deliver"), "{activity}");
     }
 }

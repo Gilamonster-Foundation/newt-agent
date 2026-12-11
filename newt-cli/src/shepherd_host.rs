@@ -1307,18 +1307,131 @@ mod tests {
         assert_eq!(heard.calls, 1);
         assert_eq!(roster.rows()[0].activity, "read_file src/lib.rs (call 1)");
         assert!(!process.released && !process.killed);
-        flock::finish(member, why, &heard);
-        assert_eq!(roster.rows()[0].outcome, "error: backend refused");
+        flock::finish(member, why, None, &heard);
+        assert_eq!(
+            roster.rows()[0].outcome,
+            "no exit status: error: backend refused"
+        );
         drop(held_open);
     }
 
     #[test]
     fn a_stopped_durable_member_ends_as_stopped_not_failed() {
         let (roster, member) = a_member();
-        flock::finish(member, Some("stopped by the operator"), &Heard::default());
+        flock::finish(
+            member,
+            Some("stopped by the operator"),
+            None,
+            &Heard::default(),
+        );
         let row = &roster.rows()[0];
         assert_eq!(row.outcome, "stopped");
         assert_eq!(row.state, newt_core::agentic::roster::MemberState::Stopped);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_durable_member_that_exits_by_itself_reports_its_exit_status() {
+        use std::os::unix::process::ExitStatusExt;
+        let (roster, member) = a_member();
+        let status = std::process::ExitStatus::from_raw(9);
+        flock::finish(member, None, Some(status), &Heard::default());
+        assert!(
+            roster.rows()[0].outcome.contains("signal: 9"),
+            "{}",
+            roster.rows()[0].outcome
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_durable_member_killed_after_an_old_warning_names_the_kill_not_the_warning() {
+        use std::os::unix::process::ExitStatusExt;
+        let (roster, member) = a_member();
+        let heard = Heard {
+            tail: vec!["warning: deprecated flag".to_string()],
+            ..Heard::default()
+        };
+        flock::finish(
+            member,
+            None,
+            Some(std::process::ExitStatus::from_raw(9)),
+            &heard,
+        );
+        let outcome = &roster.rows()[0].outcome;
+        assert!(!outcome.contains("warning"), "{outcome}");
+        assert!(outcome.contains("signal: 9"), "{outcome}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_durable_members_failure_line_is_bounded() {
+        use std::os::unix::process::ExitStatusExt;
+        let (roster, member) = a_member();
+        let heard = Heard {
+            tail: vec!["e".repeat(20_000)],
+            ..Heard::default()
+        };
+        flock::finish(
+            member,
+            None,
+            Some(std::process::ExitStatus::from_raw(1 << 8)),
+            &heard,
+        );
+        assert!(
+            roster.rows()[0].outcome.chars().count() <= 300,
+            "outcome is {} chars",
+            roster.rows()[0].outcome.chars().count()
+        );
+        for event in roster.drain_events() {
+            assert!(
+                event.line(roster.now()).chars().count() <= 400,
+                "event line too long: {}",
+                event.line(roster.now())
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_durable_members_exit_line_is_redacted_and_falls_back_when_silent() {
+        use std::os::unix::process::ExitStatusExt;
+        // Exit 1 with a diagnostic line: the endpoint is redacted.
+        let (roster, member) = a_member();
+        let heard = Heard {
+            tail: vec!["error: http://10.0.0.1:8080/v1 refused".to_string()],
+            ..Heard::default()
+        };
+        flock::finish(
+            member,
+            None,
+            Some(std::process::ExitStatus::from_raw(1 << 8)),
+            &heard,
+        );
+        assert_eq!(
+            roster.rows()[0].outcome,
+            "exit status: 1: error: [endpoint omitted] refused"
+        );
+
+        // No status, nothing heard: a plain fallback.
+        let (roster, member) = a_member();
+        flock::finish(member, None, None, &Heard::default());
+        assert_eq!(
+            roster.rows()[0].outcome,
+            "no exit status: the process exited"
+        );
+
+        // No status, only blank lines: the same fallback.
+        let (roster, member) = a_member();
+        let heard = Heard {
+            tail: vec!["  ".to_string()],
+            ..Heard::default()
+        };
+        flock::finish(member, None, None, &heard);
+        assert_eq!(
+            roster.rows()[0].outcome,
+            "no exit status: the process exited"
+        );
     }
 
     /// Between tool calls a member reports what it is doing. The report moves
@@ -1706,6 +1819,57 @@ mod tests {
                 "the sleep {pid} outlived the hang guard; the group kill did not reach it"
             );
             std::thread::yield_now();
+        }
+    }
+
+    /// The environment a durable member is offered names its route and its
+    /// destination, or clears all three: a member whose route carries no
+    /// name must not inherit `NEWT_PROVIDER` from its parent.
+    #[test]
+    fn configure_member_sets_or_removes_route_and_destination_env() {
+        let env_of = |route: &BackendOverride, destination: Option<&str>| {
+            let mut command = tokio::process::Command::new("true");
+            super::configure_member(&mut command, route, destination);
+            let mut envs = std::collections::BTreeMap::new();
+            for (key, value) in command.as_std().get_envs() {
+                envs.insert(
+                    key.to_string_lossy().into_owned(),
+                    value.map(|v| v.to_string_lossy().into_owned()),
+                );
+            }
+            envs
+        };
+        let keys = [
+            "NEWT_PROVIDER",
+            "NEWT_DGX_MODEL",
+            newt_core::agentic::shepherd::MEMBER_DESTINATION_ENV,
+        ];
+        let set = env_of(
+            &BackendOverride {
+                name: Some("a".into()),
+                model: Some("m".into()),
+                ..Default::default()
+            },
+            Some("d"),
+        );
+        for (key, expected) in keys.iter().zip([
+            Some("a".to_string()),
+            Some("m".to_string()),
+            Some("d".to_string()),
+        ]) {
+            assert_eq!(
+                set.get(*key),
+                Some(&expected),
+                "{key} must carry {expected:?}"
+            );
+        }
+        let removed = env_of(&BackendOverride::default(), None);
+        for key in keys {
+            assert_eq!(
+                removed.get(key),
+                Some(&None),
+                "{key} must be removed, not inherited"
+            );
         }
     }
 }
