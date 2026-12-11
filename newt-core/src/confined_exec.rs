@@ -782,6 +782,8 @@ mod scratch;
 #[cfg(any(test, feature = "confine"))]
 #[allow(unused_imports)]
 pub(crate) use scratch::ScratchDir;
+#[cfg(any(test, feature = "confine"))]
+pub use scratch::SessionScratchDir;
 #[allow(unused_imports)]
 pub use scratch::{build_scratch_dir, build_scratch_root};
 #[allow(unused_imports)]

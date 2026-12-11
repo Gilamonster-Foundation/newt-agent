@@ -1375,6 +1375,23 @@ fn policy_for_launch(
     if !reads_deliberately_unbounded {
         newt_core::git_hardening::apply_cli_fs_grants(&mut caveats, workspace);
     }
+    // #3639: a confined session's private temp dir rides the SAME value the
+    // child's TMPDIR is set from (`NEWT_CHILD_TMPDIR`). When the fence is
+    // confined (`fs_write` is `Scope::Only`), grant that dir on both axes so
+    // the child can actually write its temp files. Deliberately NOT in
+    // `apply_cli_fs_grants`: the headless smart lane calls that helper and
+    // must not gain a scratch grant it did not calibrate.
+    if let Scope::Only(writes) = &mut caveats.fs_write {
+        if let Ok(tmp) = std::env::var(newt_core::agentic::CHILD_TMPDIR_ENV) {
+            let tmp = tmp.trim().trim_end_matches('/');
+            if !tmp.is_empty() {
+                writes.insert(tmp.to_string());
+                if let Scope::Only(reads) = &mut caveats.fs_read {
+                    reads.insert(tmp.to_string());
+                }
+            }
+        }
+    }
     caveats
 }
 

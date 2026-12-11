@@ -694,7 +694,7 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
         if let (false, Some(root)) = (smart_enabled, scratch.first()) {
             // Same single-threaded-at-this-point contract as the lane's other
             // env writes above.
-            unsafe { std::env::set_var("NEWT_CHILD_TMPDIR", root) };
+            unsafe { std::env::set_var(newt_core::agentic::CHILD_TMPDIR_ENV, root) };
         }
         dc.caveats = confined_bench_caveats(&workspace, &scratch);
         let scoped = newt_core::confined_exec::build_tool_caveats(std::path::Path::new(&workspace));

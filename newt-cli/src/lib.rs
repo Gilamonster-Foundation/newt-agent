@@ -1827,6 +1827,27 @@ pub async fn dispatch(mut cli: Cli) -> anyhow::Result<()> {
             } else {
                 newt_core::launch_authority::LaunchAuthority::from_env()
             });
+            // #3639: a confined session's private temp dir, granted by the TUI fence and
+            // set as the child's TMPDIR. It is held until the session returns, then removed.
+            // Otherwise the variable is removed, so an inherited value cannot widen the fence.
+            let authority = newt_core::launch_authority::current();
+            let session_scratch = if authority.full_access() || authority.ocap_disabled() {
+                None
+            } else {
+                newt_core::confined_exec::SessionScratchDir::create()
+                    .inspect_err(|e| {
+                        eprintln!("warning: could not create a session temp dir: {e}; continuing");
+                    })
+                    .ok()
+            };
+            match &session_scratch {
+                Some(dir) => unsafe {
+                    std::env::set_var(newt_core::agentic::CHILD_TMPDIR_ENV, dir.path());
+                },
+                None => unsafe {
+                    std::env::remove_var(newt_core::agentic::CHILD_TMPDIR_ENV);
+                },
+            }
             // #1176: arm the shadow-OCAP flight recorder whenever the session
             // runs UNCONFINED (--full-access or --yolo/--disable-ocap). Every
             // unconfined command then records the authority a leash would have

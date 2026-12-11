@@ -435,6 +435,14 @@ fn each_build_scratch_dir_is_unique() {
     assert_ne!(build_scratch_dir(ws), build_scratch_dir(ws));
 }
 
+/// #3639: a session temp dir inside a build partition has a model-writable
+/// parent, and the smart harness switches itself off.
+#[test]
+fn the_session_temp_dir_is_outside_the_build_partition() {
+    let session = SessionScratchDir::plan();
+    assert!(!session.starts_with(build_scratch_root(Path::new("/ws"))));
+}
+
 /// Pure approval/spawn projection; the real pre-push and Brush binaries
 /// ground reuse across requests and the resulting kernel fence.
 #[test]

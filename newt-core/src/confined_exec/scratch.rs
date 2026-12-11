@@ -123,3 +123,36 @@ impl Drop for ScratchDir {
         }
     }
 }
+
+/// A session's private temp dir under the managed base (outside every git work
+/// tree, owner-only), held for the session's lifetime and removed when it ends.
+/// It has a partition of its own: Build requests may write a workspace's whole
+/// build partition, so a grant inside one would have a model-writable parent,
+/// which the smart harness refuses as an unstable anchor.
+#[cfg(any(test, feature = "confine"))]
+pub struct SessionScratchDir {
+    dir: ScratchDir,
+}
+
+#[cfg(any(test, feature = "confine"))]
+impl SessionScratchDir {
+    /// Where the session's temp dir goes. `session` is a relative path, so it
+    /// is never a workspace's build identity.
+    pub(super) fn plan() -> PathBuf {
+        scratch_dir_under(
+            Path::new("session"),
+            Some(crate::scratch::build_scratch_base()),
+        )
+    }
+
+    /// Create the session's temp dir, owner-only.
+    pub fn create() -> std::io::Result<Self> {
+        ScratchDir::create(&Self::plan()).map(|dir| Self { dir })
+    }
+
+    /// The temp dir's path, the value published as `TMPDIR`.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.dir.path
+    }
+}
