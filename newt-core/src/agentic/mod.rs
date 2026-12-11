@@ -391,6 +391,7 @@ pub use transcript::{
     transcript_lines, transcript_lines_styled, TranscriptLine, TranscriptRole, TranscriptStyle,
 };
 pub use trim::{ollama_usage, openai_usage, trim_for_summary};
+pub(crate) use untrusted::parse_untrusted;
 pub use untrusted::{wrap_internal_summary, wrap_untrusted};
 pub use warmup::warmup_if_cold;
 

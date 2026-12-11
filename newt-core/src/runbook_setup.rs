@@ -280,33 +280,55 @@ pub fn levels(list: &[Candidate]) -> BTreeMap<String, ToolLevel> {
         .collect()
 }
 
-/// What to tell the operator after a test call. A server that needs sign-in is
-/// named as such, not shown as a failure of the tool.
+/// What to tell the operator after a test call. An answer is told from a
+/// failure by the result's shape: a server reply is a wrapped untrusted
+/// envelope whose body is not a tool error, and only a failure is scanned for
+/// sign-in markers.
 #[must_use]
 pub fn test_outcome(result: &str) -> String {
-    let lower = result.to_ascii_lowercase();
-    if [
-        "401",
-        "403",
-        "unauthor",
-        "sign in",
-        "sign-in",
-        "login",
-        "authenticat",
-    ]
-    .iter()
-    .any(|m| lower.contains(m))
-    {
-        return "needs sign-in: authenticate this server with /mcp, then test again".into();
+    let sign_in =
+        || "needs sign-in: authenticate this server with /mcp, then test again".to_owned();
+    let needs_sign_in = |text: &str| {
+        let lower = text.to_ascii_lowercase();
+        [
+            "401",
+            "403",
+            "unauthor",
+            "sign in",
+            "sign-in",
+            "login",
+            "authenticat",
+        ]
+        .iter()
+        .any(|m| lower.contains(m))
+    };
+    if let Some((_source, body)) = crate::agentic::parse_untrusted(result) {
+        return if body.starts_with("tool error:") {
+            if needs_sign_in(&body) {
+                sign_in()
+            } else {
+                format!("failed: {}", excerpt(&body))
+            }
+        } else {
+            format!("answered: {}", excerpt(&body))
+        };
     }
-    let first: String = result
-        .lines()
-        .next()
-        .unwrap_or("")
+    if needs_sign_in(result) {
+        return sign_in();
+    }
+    format!("failed: {}", excerpt(result))
+}
+
+/// The text with every control character (newlines included) turned into a
+/// space, trimmed, at most 160 characters.
+fn excerpt(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .trim()
         .chars()
         .take(160)
-        .collect();
-    format!("answered: {first}")
+        .collect()
 }
 
 #[cfg(test)]
@@ -421,10 +443,35 @@ mod tests {
         );
     }
 
+    /// An answer is told from a failure by its shape: a wrapped envelope whose
+    /// body is not a tool error is an answer, whatever its text says; only a
+    /// failure is scanned for sign-in markers.
     #[test]
-    fn a_sign_in_failure_is_named_as_one() {
-        assert!(test_outcome("HTTP 401 Unauthorized").contains("/mcp"));
-        assert!(test_outcome("3 pages found\nmore").starts_with("answered: 3 pages"));
+    fn a_test_call_is_judged_by_the_shape_of_its_result() {
+        // A real answer is shown as its body, not as the envelope tag, and a
+        // working tool that merely mentions "login" is not a sign-in failure.
+        let answered = crate::wrap_untrusted("srv__docs", "3 pages found\nmore");
+        let out = test_outcome(&answered);
+        assert!(out.starts_with("answered: 3 pages found more"), "{out}");
+        assert!(!out.contains("<untrusted-data"), "{out}");
+
+        let howto = crate::wrap_untrusted("srv__docs", "How to login to the portal");
+        assert!(test_outcome(&howto).starts_with("answered:"));
+
+        // A plain client error naming a sign-in marker is named as sign-in.
+        let denied = test_outcome("error: HTTP 401 Unauthorized");
+        assert!(denied.contains("/mcp"), "{denied}");
+
+        // A wrapped tool error is a failure, so it is scanned for sign-in too.
+        let tool_err = crate::wrap_untrusted("srv__docs", "tool error: 403 forbidden");
+        assert!(test_outcome(&tool_err).contains("/mcp"));
+
+        // Any other failure is reported as a failure with an excerpt.
+        let refused = test_outcome("error: connection refused");
+        assert!(
+            refused.starts_with("failed: error: connection refused"),
+            "{refused}"
+        );
     }
 }
 
