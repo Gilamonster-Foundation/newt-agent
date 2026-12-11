@@ -468,6 +468,31 @@ fn context_gauge_budget(
 #[path = "chat_tests/context_window_handoff.rs"]
 mod context_window_handoff_tests;
 
+/// #3645: the runbook settings for one turn. In DevOps mode every pinned `read`
+/// tool whose live digest differs from the one setup saved is asked first, and
+/// its note is returned the first time only (`said` remembers). `live` runs
+/// only in DevOps mode.
+fn runbook_for_turn(
+    mut runbook: newt_core::config::RunbookConfig,
+    mode: newt_core::operating_mode::OperatingMode,
+    live: impl FnOnce() -> newt_core::config::ToolPins,
+    said: &mut std::collections::BTreeSet<String>,
+) -> (newt_core::config::RunbookConfig, Vec<String>) {
+    if mode != newt_core::operating_mode::OperatingMode::DevOps {
+        return (runbook, Vec::new());
+    }
+    let notes = runbook
+        .hold_changed(&live())
+        .into_iter()
+        .filter(|note| said.insert(note.clone()))
+        .collect();
+    (runbook, notes)
+}
+
+#[cfg(test)]
+#[path = "chat_tests/runbook_hold.rs"]
+mod runbook_hold_tests;
+
 /// #3370: the harness-authored turns that share `HarnessPlanApproval`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HarnessPlanTurn {
@@ -10720,17 +10745,15 @@ fn session_body(
                     let persona_tools = active_persona
                         .as_ref()
                         .and_then(|p| p.profile.tools.as_deref());
-                    // #3645: in DevOps mode, hold every pinned `read` tool
-                    // whose definition or server changed since setup, and
-                    // tell the operator once per session about each hold.
-                    let mut runbook = cfg.runbook();
-                    if active_operating_mode == newt_core::operating_mode::OperatingMode::DevOps {
-                        let notes = runbook.hold_changed(&mcp.tool_digests());
-                        for note in &notes {
-                            if runbook_hold_notes.insert(note.clone()) {
-                                newt_core::agentic::print_harness_notice(note, color);
-                            }
-                        }
+                    // #3645: hold changed pinned `read` tools for this turn.
+                    let (runbook, hold_notes) = runbook_for_turn(
+                        cfg.runbook(),
+                        active_operating_mode,
+                        || mcp.tool_digests(),
+                        &mut runbook_hold_notes,
+                    );
+                    for note in &hold_notes {
+                        newt_core::agentic::print_harness_notice(note, color);
                     }
                     // Cognition always rides the Responses wire and may also
                     // project to Chat Completions when the endpoint explicitly
