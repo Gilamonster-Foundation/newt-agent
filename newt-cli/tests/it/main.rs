@@ -10,6 +10,7 @@ mod common;
 
 mod capability_wiring;
 mod cli_tests;
+mod config_dir_mode;
 mod config_isolation;
 mod doctor_cli;
 mod doctor_durable_grants;

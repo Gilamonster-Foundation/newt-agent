@@ -192,6 +192,9 @@ pub fn diagnose_tool_paths() -> ToolTrustReport {
         for tool in candidates {
             report.inspect(&tool, &ctx);
         }
+        if let Some(dir) = crate::config::Config::user_config_dir().filter(|d| d.is_dir()) {
+            report.inspect(&dir, &ctx);
+        }
         if !report.hints.is_empty() {
             report.lines.push(
                 "Homebrew operations may restore group write; run `newt doctor` to re-check."
@@ -412,5 +415,44 @@ mod tests {
             Ok(())
         });
         assert_eq!(calls, 1);
+    }
+
+    /// #3604: doctor reports a group-writable ~/.newt and offers chmod g-w.
+    #[test]
+    #[cfg(unix)]
+    #[ignore = "real filesystem; weekly and release, single-threaded"]
+    fn doctor_reports_group_writable_operator_config_dir() {
+        use crate::agentic::tools::disable_ocap_tests::EnvVar;
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let newt_dir = root.path().join(".newt");
+        std::fs::create_dir(&newt_dir).unwrap();
+        std::fs::set_permissions(&newt_dir, std::fs::Permissions::from_mode(0o775)).unwrap();
+
+        // Point NEWT_CONFIG_DIR at the .newt directory (simulating the real ~/.newt)
+        let _config_dir = EnvVar::set("NEWT_CONFIG_DIR", newt_dir.to_str().unwrap());
+
+        let report = diagnose_tool_paths();
+        let text = report.lines.join("\n");
+
+        // Check that .newt directory is reported as group-writable
+        assert!(
+            text.contains(".newt") && text.contains("writable"),
+            "doctor should report .newt as writable: {text}"
+        );
+
+        // Verify the hint has the correct chmod argument
+        assert!(
+            report
+                .hints
+                .iter()
+                .any(|h| { h.path.ends_with(".newt") && h.chmod_arg == "g-w" }),
+            "hint should specify chmod g-w for .newt: {text}\nhints: {:?}",
+            report.hints
+        );
     }
 }

@@ -1364,6 +1364,13 @@ pub async fn dispatch(mut cli: Cli) -> anyhow::Result<()> {
         // SAFETY: single-threaded before any async work or config resolution.
         unsafe { std::env::set_var(newt_core::config::NEWT_CONFIG_DIR_ENV, dir) };
     }
+    // #3604: create the operator config dir privately, once, at startup before any
+    // writer (the embedded model download, setup, the journal) can create it under a
+    // looser umask. An existing directory is left as-is; `newt doctor` reports a loose
+    // one.
+    if let Some(dir) = newt_core::Config::user_config_dir() {
+        let _ = newt_core::atomic_fs::create_private_dir_all(&dir);
+    }
     newt_core::toolchains::initialize(
         newt_core::Config::user_config_dir(),
         std::env::var_os("HOME").map(PathBuf::from),

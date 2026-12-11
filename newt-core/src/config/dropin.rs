@@ -9,6 +9,14 @@ pub fn write_backend_dropin(
     config_path: &std::path::Path,
     backend: &BackendConfig,
 ) -> std::result::Result<std::path::PathBuf, String> {
+    // Create the config file's directory (`.newt`) privately before taking the
+    // lock so it is not created with a looser umask when this runs outside
+    // dispatch. A config path with no parent (e.g. `--config config.toml`)
+    // needs none.
+    if let Some(dir) = config_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        crate::atomic_fs::create_private_dir_all(dir)
+            .map_err(|e| format!("create {}: {e}", dir.display()))?;
+    }
     let config_destination = crate::atomic_fs::ResolvedPath::resolve(config_path)
         .map_err(|error| format!("resolve config destination: {error:#}"))?;
     let _lock = crate::atomic_fs::acquire_lock(&config_destination.lock_path())
@@ -24,7 +32,8 @@ fn write_backend_dropin_unlocked(
         return Err("backend drop-in needs a name (it becomes the filename)".into());
     }
     let dir = config_path.with_file_name("backends");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    crate::atomic_fs::create_private_dir_all(&dir)
+        .map_err(|e| format!("create {}: {e}", dir.display()))?;
     let path = dir.join(format!("{}.toml", backend.name));
     let destination = crate::atomic_fs::ResolvedPath::resolve(&path)
         .map_err(|e| format!("resolve {}: {e:#}", path.display()))?;
