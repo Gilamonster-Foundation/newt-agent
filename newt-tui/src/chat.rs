@@ -12082,6 +12082,14 @@ fn session_body(
         }
     }
 
+    // #3569: on every exit path, wait for the durable members to finish. The
+    // flock holds no process of its own — its `close` asks each member to
+    // stop and waits for them (bounded by the host's grace), and the host's
+    // `Spawned` drop is the group-kill backstop for any member still live.
+    if let Some(flock) = &flock {
+        tokio::task::block_in_place(|| rt.block_on(flock.close()));
+    }
+
     // 19.4: close-time extraction on a clean exit only — the EMFILE/panic
     // crash breaks above leave `clean_exit` false (a degraded terminal does
     // not need one more network round-trip). Failure never blocks exit.

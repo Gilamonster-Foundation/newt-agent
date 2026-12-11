@@ -181,3 +181,26 @@ fn starting_past_the_member_cap_is_refused() {
     assert!(refused.contains("/flock stop"), "{refused}");
     assert_eq!(flock.list().len(), MAX_MEMBERS);
 }
+
+#[tokio::test(start_paused = true)]
+async fn ending_the_session_waits_until_every_member_has_finished() {
+    let (flock, fake, _roster) = flock(Fake::default());
+    flock.start(Some("a"), &authority()).unwrap();
+    flock.start(Some("b"), &authority()).unwrap();
+    let close = flock.close();
+    tokio::pin!(close);
+    // Both members are still live: closing must not resolve until they finish.
+    assert!(tokio::time::timeout(Duration::from_secs(1), &mut close)
+        .await
+        .is_err());
+    // The flock is still alive, so only `close` can have asked them to stop.
+    {
+        let members = fake.inboxes.lock().unwrap();
+        assert!(members.iter().all(|(_, _, m)| m.stop_requested()));
+    }
+    // Every member finishes; now the close resolves.
+    for (_, _, member) in fake.inboxes.lock().unwrap().drain(..) {
+        member.finish(super::super::roster::MemberState::Stopped, "stopped");
+    }
+    close.await;
+}
