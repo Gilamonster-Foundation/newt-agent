@@ -139,8 +139,8 @@ pub(crate) mod tests {
     use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
     #[derive(Default)]
-    struct Fake {
-        held: Mutex<Vec<(Member, UnboundedReceiver<String>)>>,
+    pub(crate) struct Fake {
+        pub(crate) held: Mutex<Vec<(Member, UnboundedReceiver<String>)>>,
     }
     impl FlockLauncher for Fake {
         fn launch(
@@ -155,7 +155,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn setup() -> (Arc<Roster>, Flock, Arc<Fake>) {
+    pub(crate) fn setup() -> (Arc<Roster>, Flock, Arc<Fake>) {
         let roster = Roster::new(Arc::new(|| std::time::Duration::ZERO));
         let fake = Arc::new(Fake::default());
         (roster.clone(), Flock::new(roster, fake.clone()), fake)
