@@ -77,14 +77,41 @@ pub fn redact_secrets(input: &str) -> String {
 }
 
 /// What else must not leave the machine in a status update (#3547): network
-/// addresses, internal host names and a user's home path. Applied on top of
-/// [`redact_secrets`] to anything an `ask` runbook tool would send outward.
-/// Over-redacting a public host name is the safe direction here.
+/// addresses, email addresses, internal host names and a user's home path.
+/// Applied on top of [`redact_secrets`] to anything an `ask` runbook tool
+/// would send outward.
+/// Over-redacting a public host name is the safe direction here. The table
+/// catches *known* patterns — it is best-effort, not a guarantee of complete
+/// removal (e.g. dotless host names like `db-prod-3` are indistinguishable
+/// from ordinary words), which is why the Ask prompt tells the operator to
+/// check the text before approving.
 const OUTBOUND_TABLE: &[(&str, &str)] = &[
-    (r"\b(?:\d{1,3}\.){3}\d{1,3}\b", "[ADDR]"),
-    (r"/(?:Users|home)/[A-Za-z0-9._-]+", "~"),
+    // Email addresses, local part included (#3641). Runs first, so neither
+    // a host name nor an address leaves the local part behind.
     (
-        r"(?i)\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|io|dev|ai|local|internal|corp|lan|cloud)\b",
+        r"(?i)\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\b",
+        "[EMAIL]",
+    ),
+    (r"\b(?:\d{1,3}\.){3}\d{1,3}\b", "[ADDR]"),
+    // IPv6: full eight-group or `::`-compressed forms (#3641). Requiring
+    // eight groups, or hex digits adjacent to `::`, keeps Rust paths
+    // (`std::env::var`) and times (`12:30:45`) out.
+    (
+        r"\b(?:[A-Fa-f0-9]{1,4}:){7}[A-Fa-f0-9]{1,4}\b|\b[A-Fa-f0-9]{1,4}(?::[A-Fa-f0-9]{1,4})*::[A-Fa-f0-9]{1,4}(?::[A-Fa-f0-9]{1,4})*\b",
+        "[ADDR]",
+    ),
+    (
+        r"/(?:Users|home)/[A-Za-z0-9._-]+|/root\b|[A-Za-z]:\\Users\\[A-Za-z0-9._-]+",
+        "~",
+    ),
+    // Host names: a listed longer suffix, or ANY two-letter final label
+    // (every country code, `.co.uk`'s `.uk` included). The trailing `\b` is
+    // what keeps file names safe: in `Cargo.toml` the two letters `to` are
+    // followed by `ml`, so no word boundary lands there and nothing matches.
+    // A genuine two-letter extension like `.md` is redacted — accepted
+    // over-redaction.
+    (
+        r"(?i)\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|io|dev|ai|local|internal|corp|lan|cloud|edu|gov|mil|int|info|biz|app|arpa|home|site|online|tech|xyz|[a-z]{2})\b",
         "[HOST]",
     ),
 ];
@@ -104,7 +131,9 @@ fn outbound_patterns() -> &'static Vec<(regex::Regex, &'static str)> {
     })
 }
 
-/// [`redact_secrets`] plus addresses, host names and home paths.
+/// [`redact_secrets`] plus known address, host name, email and home-path
+/// patterns. Best-effort: it removes shapes the table knows, not everything
+/// sensitive — dotless host names pass through untouched (#3641).
 pub fn redact_outbound(input: &str) -> String {
     let mut out = redact_secrets(input);
     for (re, rep) in outbound_patterns() {
@@ -131,6 +160,54 @@ pub fn redact_outbound_value(value: &serde_json::Value) -> serde_json::Value {
 #[cfg(test)]
 mod outbound_tests {
     use super::*;
+
+    /// #3641: every host/address shape the outbound table must catch — and
+    /// the file names, Rust paths, times and versions it must not touch.
+    #[test]
+    fn outbound_table_catches_host_address_email_and_home_shapes() {
+        let cases: &[(&str, &[&str], &[&str])] = &[
+            // Host names under suffixes the old list missed.
+            ("ci.example.co.uk", &[], &["[HOST]"]),
+            ("db.example.de", &[], &["[HOST]"]),
+            ("www.example.edu", &[], &["[HOST]"]),
+            ("portal.example.gov", &[], &["[HOST]"]),
+            ("get.example.sh", &[], &["[HOST]"]),
+            ("my.example.app", &[], &["[HOST]"]),
+            // IPv6: full, compressed and padded forms.
+            ("2001:db8::8a2e:370:7334", &[], &["[ADDR]"]),
+            ("fe80::1", &[], &["[ADDR]"]),
+            ("2001:0db8:0000:0000:0000:ff00:0042:8329", &[], &["[ADDR]"]),
+            // Email addresses, local part included.
+            ("jane.doe@example.com", &["jane"], &["[EMAIL]"]),
+            ("deploy@build-7", &["deploy"], &["[EMAIL]"]),
+            // An address standing in for a host name: the local part must
+            // not survive behind it (#3641).
+            ("ssh deploy@192.0.2.3", &["deploy"], &["[EMAIL]"]),
+            // Home paths outside /Users and /home.
+            // `/root` is a home itself: only `/root` is replaced, and a
+            // path that merely starts with it must survive.
+            ("/root/.ssh/config", &["/root"], &["~/.ssh/config"]),
+            ("/rootfs/etc", &[], &["/rootfs/etc"]),
+            (r"C:\Users\jane\notes.txt", &["jane"], &["~"]),
+            // Ordinary text: must be present, unchanged.
+            ("Cargo.toml", &[], &["Cargo.toml"]),
+            ("config.yaml", &[], &["config.yaml"]),
+            ("data.json", &[], &["data.json"]),
+            ("std::env::var", &[], &["std::env::var"]),
+            ("12:30:45", &[], &["12:30:45"]),
+            ("v1.2.3", &[], &["v1.2.3"]),
+            ("disk full", &[], &["disk full"]),
+        ];
+        for (input, gone, present) in cases {
+            let out = redact_outbound(input);
+            for needle in *gone {
+                assert!(!out.contains(needle), "{input}: {needle} survived: {out}");
+            }
+            for needle in *present {
+                assert!(out.contains(needle), "{input}: missing {needle}: {out}");
+            }
+        }
+    }
 
     #[test]
     fn a_status_update_loses_secrets_hosts_addresses_and_home_paths() {

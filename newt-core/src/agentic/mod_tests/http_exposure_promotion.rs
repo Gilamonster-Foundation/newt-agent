@@ -539,6 +539,16 @@ async fn devops_runbook_tools_obey_the_operators_levels() {
         reason.contains("[ADDR]") && !reason.contains("192.0.2.3"),
         "the operator is shown the cleaned text: {reason}"
     );
+    // #3641: the prompt must not promise complete removal — the table only
+    // catches *known* secret and host patterns.
+    assert!(
+        reason.contains("Check it before you approve"),
+        "the prompt tells the operator to check the text: {reason}"
+    );
+    assert!(
+        !reason.contains("host names removed"),
+        "the prompt no longer promises every host name is gone: {reason}"
+    );
 }
 
 /// #3640: an Ask-first prompt shows at most 600 characters, so a call whose
