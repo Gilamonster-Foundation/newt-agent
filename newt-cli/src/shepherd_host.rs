@@ -1740,4 +1740,55 @@ mod tests {
         assert!(Path::new(&third).is_dir());
         assert_ne!(second, third);
     }
+
+    /// The environment a durable member is offered names its route and its
+    /// destination, or clears all three: a member whose route carries no
+    /// name must not inherit `NEWT_PROVIDER` from its parent.
+    #[test]
+    fn configure_member_sets_or_removes_route_and_destination_env() {
+        let env_of = |route: &BackendOverride, destination: Option<&str>| {
+            let mut command = tokio::process::Command::new("true");
+            super::configure_member(&mut command, route, destination);
+            let mut envs = std::collections::BTreeMap::new();
+            for (key, value) in command.as_std().get_envs() {
+                envs.insert(
+                    key.to_string_lossy().into_owned(),
+                    value.map(|v| v.to_string_lossy().into_owned()),
+                );
+            }
+            envs
+        };
+        let keys = [
+            "NEWT_PROVIDER",
+            "NEWT_DGX_MODEL",
+            newt_core::agentic::shepherd::MEMBER_DESTINATION_ENV,
+        ];
+        let set = env_of(
+            &BackendOverride {
+                name: Some("a".into()),
+                model: Some("m".into()),
+                ..Default::default()
+            },
+            Some("d"),
+        );
+        for (key, expected) in keys.iter().zip([
+            Some("a".to_string()),
+            Some("m".to_string()),
+            Some("d".to_string()),
+        ]) {
+            assert_eq!(
+                set.get(*key),
+                Some(&expected),
+                "{key} must carry {expected:?}"
+            );
+        }
+        let removed = env_of(&BackendOverride::default(), None);
+        for key in keys {
+            assert_eq!(
+                removed.get(key),
+                Some(&None),
+                "{key} must be removed, not inherited"
+            );
+        }
+    }
 }
