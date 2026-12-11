@@ -1441,7 +1441,7 @@ fn each_seat_is_settled_before_a_run_and_one_that_cannot_be_is_named() {
     let mut roles = Roles::bundled();
     roles.reviewer.backend = Some("hosted".into());
     let routes = seat_routes(&roles, &cfg, &choice).unwrap();
-    assert_eq!(Ok(routes.coder), follow_route(&cfg, &choice));
+    assert_eq!(Ok(routes.coder), follow_route(&cfg, &choice, true));
     assert_eq!(
         routes.reviewer,
         BackendOverride {
