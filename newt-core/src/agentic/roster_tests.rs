@@ -484,3 +484,15 @@ fn log_since_returns_only_the_lines_after_the_last_seen_even_once_the_log_wraps(
     assert_eq!(lines, [format!("l{}", LOG_LINES - 1)]);
     assert_eq!(after, seen + LOG_LINES as u64);
 }
+
+#[test]
+fn status_names_the_step_member_not_a_durable_member() {
+    let (roster, _now) = roster();
+    let _durable = roster.start("flock:scout", None, "waiting for a message");
+    roster.set_steps([("s1".into(), "Extract a.rs".into())]);
+    roster.step("s1", StepState::Running { attempt: 1, of: 2 });
+    let _coder = roster.start("coder", None, "Extract a.rs");
+    let status = roster.status();
+    assert!(status[1].contains("coder"));
+    assert!(!status[1].contains("flock:scout"));
+}

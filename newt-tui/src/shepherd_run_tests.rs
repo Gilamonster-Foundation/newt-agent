@@ -694,6 +694,57 @@ async fn a_question_during_a_run_is_answered_by_the_harness_with_its_status() {
     }
 }
 
+/// #3602: a durable `/flock` member is the operator's, not the run's, so the
+/// operator's stop ends every step member and leaves the durable one running
+/// (`stop_run` must not regress to `stop_all`).
+#[tokio::test(start_paused = true)]
+async fn a_run_stopped_by_the_operator_leaves_a_durable_member_running() {
+    let roster = roster();
+    let ledger = ledger(&[
+        ("Extract a.rs", StepStatus::Active),
+        ("Extract b.rs", StepStatus::Todo),
+    ]);
+    // A durable member: a roster row whose role is `flock:<name>`. It is
+    // there from the start, so the operator waits for a `coder` row instead
+    // of `rows().is_empty()`.
+    let scout = roster.start("flock:scout", None, "waiting for a message");
+    let cancel = AtomicBool::new(false);
+    let said = Mutex::new(Vec::<String>::new());
+    let run = async {
+        drive(
+            deps(true, &roster, &ledger, &cancel),
+            &Caveats::top(),
+            &mut |line| said.lock().unwrap().push(line),
+        )
+        .await
+    };
+    let operator = async {
+        while !roster
+            .rows()
+            .iter()
+            .any(|row| row.role == "coder" && row.state.is_live())
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+    };
+    // A run that waited on the scout would hang here instead of failing.
+    let (_end, ()) = tokio::time::timeout(Duration::from_secs(600), async {
+        tokio::join!(run, operator)
+    })
+    .await
+    .expect("the run ended instead of waiting on the durable member");
+
+    let said = said.into_inner().unwrap();
+    assert!(
+        said.iter()
+            .any(|line| line.starts_with("✗ step 1 of 2 stopped: ")),
+        "{said:?}"
+    );
+    assert!(!scout.stop_requested(), "the durable member keeps running");
+}
+
 /// A finished member leaves the list, so the line that says it ended is where
 /// its record is found: the surface keeps the log and the line names how to
 /// open it. Lines that are not a member's end carry no log and are untouched,

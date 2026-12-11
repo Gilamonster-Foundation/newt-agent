@@ -410,12 +410,24 @@ impl Roster {
     /// Ask every live member to stop and halt the run that starts them.
     /// Returns how many members received the request.
     pub fn stop_all(&self) -> usize {
+        self.stop_where(|_| true)
+    }
+
+    /// The shepherd run's cancel; durable members are the operator's and
+    /// outlive it.
+    pub fn stop_run(&self) -> usize {
+        self.stop_where(|row| super::flock::durable_name(&row.role).is_none())
+    }
+
+    /// Ask live members matching `stops` to stop and halt the run that
+    /// starts them. Returns how many members received the request.
+    fn stop_where(&self, stops: impl Fn(&MemberRow) -> bool) -> usize {
         let state = self.lock();
         self.halt.send_replace(true);
         state
             .members
             .iter()
-            .filter(|e| e.row.state.is_live())
+            .filter(|e| e.row.state.is_live() && stops(&e.row))
             .map(|e| {
                 let _ = e.stop.send(true);
             })
@@ -550,7 +562,7 @@ impl Roster {
             .members
             .iter()
             .map(|e| &e.row)
-            .find(|row| row.state.is_live());
+            .find(|row| row.state.is_live() && super::flock::durable_name(&row.role).is_none());
         let mut lines = vec![format!("shepherd: {headline}.")];
         for (index, step) in state.steps.iter().enumerate() {
             let (mark, detail) = match &step.state {
