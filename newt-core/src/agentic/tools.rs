@@ -4309,6 +4309,9 @@ async fn execute_authorized_tool(
     if let (Some(slot), Some((tool, routed_args))) = (routed_to_slot, &routed) {
         let _ = slot.set((*tool, routed_args.clone()));
     }
+    // #3644: record the read while name and args are still the model's own
+    // call, so the rerouted read_file page can come back framed.
+    let runbook_read = name == "runbook" && args["action"] == "read";
     let (name, args): (&str, &serde_json::Value) = match &routed {
         Some((tool, routed_args)) => (*tool, routed_args),
         None => (name, args),
@@ -5914,9 +5917,17 @@ async fn execute_authorized_tool(
                         Ok(v) => v,
                         Err(e) => return format!("error: read_file: {e}"),
                     };
-                    match read_history {
+                    let page = match read_history {
                         Some(history) => history.read(path, &contents, offset, limit, char_offset, tool_offload),
                         None => read_file_page(path, &contents, offset, limit, char_offset, tool_offload),
+                    };
+                    if runbook_read {
+                        // #3644: a runbook read reroutes onto read_file, and a
+                        // runbook is written from untrusted pane/tool text, so
+                        // the page comes back framed as untrusted data.
+                        super::untrusted::wrap_untrusted("runbook", &page)
+                    } else {
+                        page
                     }
                 }
                 Err(tool_output) => tool_output,
