@@ -97,7 +97,7 @@ pub fn wrap_internal_summary(body: &str) -> String {
 /// guard note, and no raw structural delimiter inside — then decode the logical
 /// `(source, body)`. Returns `None` for anything that is not byte-exactly a
 /// Newt-canonical envelope (a mere matching prefix is never accepted).
-pub(super) fn parse_untrusted(content: &str) -> Option<(String, String)> {
+pub(crate) fn parse_untrusted(content: &str) -> Option<(String, String)> {
     let rest = content.strip_prefix(UNTRUSTED_OPEN)?;
     let (enc_source, rest) = rest.split_once("\">\n")?;
     let inner = rest.strip_suffix(&format!("\n{UNTRUSTED_CLOSE}"))?;
