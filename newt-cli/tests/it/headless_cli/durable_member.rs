@@ -574,3 +574,98 @@ async fn a_durable_member_reports_a_failed_turn_and_answers_the_next() {
     drop(stdin);
     let _ = child.wait().await;
 }
+
+/// A durable member whose shepherd ends it mid-turn cancels the turn and
+/// exits: it does not wait for the backend, and the cancelled turn records no answer of its own.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_durable_member_ended_mid_turn_cancels_the_turn_and_exits() {
+    use newt_core::agentic::flock::MemberAuthority;
+    use tokio::io::AsyncWriteExt as _;
+    let server = MockServer::start().await;
+    // A reply that never arrives within the test: the only way out of the
+    // turn is the cancel.
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_delay(2 * newt_core::test_guard::HANG_GUARD))
+        .mount(&server)
+        .await;
+    let root = common::isolated_root();
+    let workspace = root.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let config = root.path().join("config.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "default_backend = \"fixture\"\n[[backends]]\nname = \"fixture\"\nendpoint = \"{}\"\nmodel = \"fixture\"\nkind = \"openai\"\n",
+            server.uri()
+        ),
+    )
+    .unwrap();
+    let authority = MemberAuthority {
+        caveats: newt_core::Caveats::top(),
+        tools: vec![],
+        destination: newt_core::agentic::shepherd::member_destination_id(
+            "fixture",
+            &server.uri(),
+            Some("fixture"),
+        ),
+        route: newt_core::config::BackendOverride {
+            name: Some("fixture".into()),
+            endpoint: Some(server.uri()),
+            model: Some("fixture".into()),
+            kind: Some(newt_core::BackendKind::Openai),
+            ..Default::default()
+        },
+    };
+    let message = root.path().join("message");
+    let events = root.path().join("trace");
+    std::fs::write(
+        root.path().join("caveats.json"),
+        serde_json::to_vec(&authority.caveats).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(&message, "").unwrap();
+    let program = assert_cmd::cargo::cargo_bin("newt");
+    let mut command = tokio::process::Command::new(program);
+    common::isolate(command.as_std_mut(), root.path());
+    command.arg("--config").arg(&config);
+    newt_cli::shepherd_host::FlockHost::configure_child(
+        &mut command,
+        &workspace,
+        root.path(),
+        &authority,
+    );
+    let mut child = command
+        .stderr(std::process::Stdio::inherit())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    std::fs::write(&message, "hello").unwrap();
+    stdin.write_all(b"\n").await.unwrap();
+    stdin.flush().await.unwrap();
+    // Wait until the backend has received the request, so the turn is
+    // genuinely mid-turn when the shepherd ends the member.
+    let started = std::time::Instant::now();
+    while server.received_requests().await.unwrap().is_empty() {
+        assert!(
+            started.elapsed() < newt_core::test_guard::HANG_GUARD,
+            "the request never reached the backend"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    drop(stdin);
+    let status = tokio::time::timeout(newt_core::test_guard::HANG_GUARD, child.wait())
+        .await
+        .expect("the member did not end mid-turn")
+        .unwrap();
+    assert_eq!(
+        status.code(),
+        Some(1),
+        "the same code an idle member whose stdin ends exits with"
+    );
+    let ends = member_ends(&events);
+    assert_eq!(ends.len(), 1, "only the run's closing record: {ends:?}");
+    assert_eq!(ends[0]["error"], "ended by its shepherd", "{ends:?}");
+    assert_eq!(ends[0]["reply"], "", "{ends:?}");
+}
