@@ -288,16 +288,14 @@ impl FlockHost {
             runtime,
         })
     }
-}
 
-impl FlockLauncher for FlockHost {
-    fn launch(
+    /// Start `member`'s child in its private `files` and supervise it until it ends.
+    fn start(
         &self,
-        _name: &str,
+        files: Files,
         mut member: Member,
         authority: &MemberAuthority,
     ) -> Result<UnboundedSender<String>, String> {
-        let files = Files::create(&self.dir, &authority.caveats).map_err(|e| e.to_string())?;
         let mut command = tokio::process::Command::new(&self.newt);
         Self::configure_child(&mut command, &self.dir, files.dir.path(), authority);
         member.set_model(&authority.route_label());
@@ -343,6 +341,18 @@ impl FlockLauncher for FlockHost {
             drop(files.dir);
         });
         Ok(inbox_tx)
+    }
+}
+
+impl FlockLauncher for FlockHost {
+    fn launch(
+        &self,
+        _name: &str,
+        member: Member,
+        authority: &MemberAuthority,
+    ) -> Result<UnboundedSender<String>, String> {
+        let files = Files::create(&self.dir, &authority.caveats).map_err(|e| e.to_string())?;
+        self.start(files, member, authority)
     }
 }
 
@@ -542,6 +552,61 @@ mod tests {
         write_message(&mut files.message, "next").unwrap();
         assert_eq!(std::fs::read_to_string(original).unwrap(), "next");
         assert!(Files::create_file(&slot).is_err());
+    }
+
+    /// A member that exits on its own: its row names the exit status and its
+    /// last stderr line, its inbox closes, and
+    /// its private directory is removed.
+    #[cfg(unix)]
+    #[ignore = "real processes; weekly and release, single-threaded"]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_started_member_that_exits_reports_its_status_and_leaves_nothing_behind() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let repo = root.path().join("workspace");
+        std::fs::create_dir(&repo).unwrap();
+        let writes = newt_core::Scope::only([repo.to_str().unwrap().to_owned()]);
+        let session = newt_core::Caveats {
+            fs_write: newt_core::Scope::none(),
+            ..newt_core::Caveats::top()
+        };
+        let files = Files::create_in(&root.path().join("operator"), &writes, &session).unwrap();
+        let dir = files.dir.path().to_path_buf();
+        // A stub child: it ignores the arguments `start` passes.
+        let stub = root.path().join("newt");
+        std::fs::write(&stub, "#!/bin/sh\necho 'error: boom' >&2\nexit 3\n").unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let host = FlockHost {
+            dir: repo.clone(),
+            newt: stub,
+            runtime: tokio::runtime::Handle::current(),
+        };
+        let roster =
+            newt_core::agentic::roster::Roster::new(std::sync::Arc::new(|| Duration::ZERO));
+        let member = roster.start("flock:a", None, "working");
+        let authority = MemberAuthority {
+            caveats: session.clone(),
+            tools: vec![],
+            destination: "d".into(),
+            route: newt_core::config::BackendOverride::default(),
+        };
+        let inbox = host.start(files, member, &authority).unwrap();
+        tokio::time::timeout(newt_core::test_guard::HANG_GUARD, inbox.closed())
+            .await
+            .expect("the member's inbox did not close");
+        let started = std::time::Instant::now();
+        while dir.exists() {
+            assert!(
+                started.elapsed() < newt_core::test_guard::HANG_GUARD,
+                "the member's directory was not removed"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(roster.rows()[0].state, MemberState::Failed);
+        assert_eq!(roster.rows()[0].outcome, "exit status: 3: error: boom");
     }
 
     fn route_flags(route: newt_core::config::BackendOverride) -> Vec<std::ffi::OsString> {
