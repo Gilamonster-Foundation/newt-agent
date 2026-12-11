@@ -38,6 +38,44 @@ fn answers(events: &std::path::Path) -> Vec<String> {
         .collect()
 }
 
+/// The raw `member_end` records in `events`, in order.
+#[cfg(unix)]
+fn member_ends(events: &std::path::Path) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(events)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|v| v["kind"] == "member_end")
+        .collect()
+}
+
+/// Answers the first request with HTTP 500, then every later one with
+/// `CountUserTurns`. A durable member must record the failed turn and stay up.
+#[cfg(unix)]
+struct FailFirstThenCountUserTurns(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+#[cfg(unix)]
+impl Respond for FailFirstThenCountUserTurns {
+    fn respond(&self, request: &Request) -> ResponseTemplate {
+        if self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            return ResponseTemplate::new(500);
+        }
+        let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+        let users = body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "user")
+            .count();
+        let text = format!("seen {users}");
+        let frame =
+            serde_json::json!({"choices": [{"delta": {"content": text}, "finish_reason": "stop"}]});
+        let usage = serde_json::json!({"choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": 7}});
+        let sse = format!("data: {frame}\n\ndata: {usage}\n\ndata: [DONE]\n\n");
+        ResponseTemplate::new(200).set_body_raw(sse.into_bytes(), "text/event-stream")
+    }
+}
+
 /// Fails without `--member-durable`: a plain member runs its one objective
 /// and exits, so the second message is never answered and its context never
 /// carries the first.
@@ -149,8 +187,11 @@ async fn durable_conversation(override_default: bool) {
         .collect();
     assert_eq!(seen[1], seen[0] + 1);
     drop(stdin);
-    // EOF asks the shepherded child to stop after its last answer.
-    assert!(child.wait().await.unwrap().code().is_some());
+    // EOF asks the shepherded child to stop after its last answer: the `'turns`
+    // loop breaks with `ended by its shepherd`, an `Err` outcome, so the run
+    // reports a failed turn and exits 1 (see how `run` derives `clean` in
+    // headless.rs).
+    assert_eq!(child.wait().await.unwrap().code(), Some(1));
     if override_default {
         let requests = session.received_requests().await.unwrap();
         assert_eq!(
@@ -349,4 +390,187 @@ async fn a_durable_member_off_the_confined_lane_is_refused_and_starts_no_turn() 
         "no turn may start"
     );
     assert!(answers(&events).is_empty());
+}
+
+/// A durable member that wrote a file must report its write, exactly as the
+/// step record does: `write_calls` counted through `is_workspace_write_call`.
+/// On main this is 0.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_durable_members_answer_counts_its_writes() {
+    use std::io::Write as _;
+    let root = common::isolated_root();
+    let workspace = root.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let target = workspace.join("inside.txt");
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(WriteThenSay {
+            target: target.clone(),
+        })
+        .mount(&server)
+        .await;
+    let config = root.path().join("config.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "default_backend = \"fixture\"\n[[backends]]\nname = \"fixture\"\nendpoint = \"{}\"\nmodel = \"fixture\"\nkind = \"openai\"\n",
+            server.uri()
+        ),
+    )
+    .unwrap();
+    let message = workspace.join("message.md");
+    let events = root.path().join("events.jsonl");
+    std::fs::write(&message, "write the file").unwrap();
+    let mut command = std::process::Command::new(assert_cmd::cargo::cargo_bin("newt"));
+    common::isolate(&mut command, root.path());
+    let mut child = command
+        .arg("--config")
+        .arg(&config)
+        .args([
+            "headless",
+            "--confined",
+            "--member",
+            "--member-durable",
+            "--cwd",
+        ])
+        .arg(&workspace)
+        .arg("--instruction-file")
+        .arg(&message)
+        .arg("--events")
+        .arg(&events)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(b"\n").unwrap();
+    stdin.flush().unwrap();
+    let mut waited = 0;
+    while member_ends(&events).is_empty() {
+        assert!(waited < 1200, "no answer");
+        waited += 1;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    drop(stdin);
+    let _ = child.wait();
+    let ends = member_ends(&events);
+    assert_eq!(
+        ends[0]["write_calls"].as_u64(),
+        Some(1),
+        "a durable member's write must be counted: {ends:?}"
+    );
+}
+
+/// A durable member whose first turn fails (HTTP 500) records a member_end with
+/// an error, stays up, and answers the next message.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_durable_member_reports_a_failed_turn_and_answers_the_next() {
+    use newt_core::agentic::flock::MemberAuthority;
+    use tokio::io::AsyncWriteExt as _;
+    let counts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(FailFirstThenCountUserTurns(std::sync::Arc::clone(&counts)))
+        .mount(&server)
+        .await;
+    let root = common::isolated_root();
+    let workspace = root.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let config = root.path().join("config.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "default_backend = \"fixture\"\n[[backends]]\nname = \"fixture\"\nendpoint = \"{}\"\nmodel = \"fixture\"\nkind = \"openai\"\n",
+            server.uri()
+        ),
+    )
+    .unwrap();
+    let authority = MemberAuthority {
+        caveats: newt_core::Caveats::top(),
+        tools: vec![],
+        destination: newt_core::agentic::shepherd::member_destination_id(
+            "fixture",
+            &server.uri(),
+            Some("fixture"),
+        ),
+        route: newt_core::config::BackendOverride {
+            name: Some("fixture".into()),
+            endpoint: Some(server.uri()),
+            model: Some("fixture".into()),
+            kind: Some(newt_core::BackendKind::Openai),
+            ..Default::default()
+        },
+    };
+    let message = root.path().join("message");
+    let events = root.path().join("trace");
+    std::fs::write(
+        root.path().join("caveats.json"),
+        serde_json::to_vec(&authority.caveats).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(&message, "").unwrap();
+    let program = assert_cmd::cargo::cargo_bin("newt");
+    let mut command = tokio::process::Command::new(program);
+    common::isolate(command.as_std_mut(), root.path());
+    command.arg("--config").arg(&config);
+    newt_cli::shepherd_host::FlockHost::configure_child(
+        &mut command,
+        &workspace,
+        root.path(),
+        &authority,
+    );
+    // A genuine failed turn: no retry absorbs the 500.
+    command.env("NEWT_HTTP_MAX_RETRIES", "0");
+    let mut child = command
+        .stderr(std::process::Stdio::inherit())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    // First message: the request 500s, so the end is a failed turn.
+    std::fs::write(&message, "first").unwrap();
+    stdin.write_all(b"\n").await.unwrap();
+    stdin.flush().await.unwrap();
+    let mut waited = 0;
+    while member_ends(&events).is_empty() {
+        assert_eq!(
+            child.try_wait().unwrap(),
+            None,
+            "member exited on the failure"
+        );
+        assert!(waited < 1200, "no failed-turn record");
+        waited += 1;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let first = member_ends(&events);
+    assert!(
+        first[0].get("error").is_some_and(|e| e.is_string()),
+        "the failed turn must record an error: {first:?}"
+    );
+    assert_eq!(
+        child.try_wait().unwrap(),
+        None,
+        "member exited after the failure"
+    );
+    // Second message: the member is still alive and answers it.
+    std::fs::write(&message, "second").unwrap();
+    stdin.write_all(b"\n").await.unwrap();
+    stdin.flush().await.unwrap();
+    let mut waited = 0;
+    while answers(&events).is_empty() {
+        assert_eq!(
+            child.try_wait().unwrap(),
+            None,
+            "member exited before answering"
+        );
+        assert!(waited < 1200, "no answer to the second message");
+        waited += 1;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    drop(stdin);
+    let _ = child.wait().await;
 }

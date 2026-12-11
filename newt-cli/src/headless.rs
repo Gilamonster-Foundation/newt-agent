@@ -1004,10 +1004,15 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
         // One typed record per answer, a failed turn's included: the host
         // reads it as it does a member's last line, and the member stays.
         if let Some(events) = &args.events {
-            let line = match &outcome {
-                Ok(o) => durable_answer(o, &model),
-                Err(error) => durable_failure(&model, error),
-            };
+            let line = member_end(
+                outcome.as_ref().ok().map(|v| &**v),
+                &model,
+                match &outcome {
+                    Ok(o) => o.error.clone(),
+                    Err(e) => Some(e.clone()),
+                },
+            )
+            .trace_line();
             let mut f = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
@@ -1325,23 +1330,8 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
     ));
     // #3370: the one record a shepherd reads. Typed, so neither end parses prose.
     if args.member {
-        let totals = o_opt.and_then(|o| o.attempts);
-        trace_lines.push(
-            newt_core::agentic::shepherd::MemberEnd {
-                model: effective_model.clone(),
-                end: o_opt.and_then(|o| o.end_reason),
-                tokens_in: totals.map_or(0, |t| t.in_tokens),
-                tokens_out: totals.map_or(0, |t| t.out_tokens),
-                tool_calls: tool_calls as u32,
-                write_calls: write_calls as u32,
-                reply: o_opt
-                    .map(|o| newt_core::agentic::model_reply_for_history(&o.reply))
-                    .unwrap_or_default(),
-                verdict_calls: o_opt.and_then(|o| o.verdict.clone()),
-                error: error.clone(),
-            }
-            .trace_line(),
-        );
+        trace_lines
+            .push(member_end(o_opt.map(|v| &**v), &effective_model, error.clone()).trace_line());
     }
     // #2372: the Chat and Ollama loops return their answer unprinted, so show it
     // here, before anything that can fail — the model's final claim is what a
@@ -1565,34 +1555,42 @@ fn lifeline(
     (cut, ticks, watcher)
 }
 
-/// What a durable member writes when a turn failed: the same record, with the
-/// error and no reply.
-fn durable_failure(model: &str, error: &str) -> serde_json::Value {
-    newt_core::agentic::shepherd::MemberEnd {
-        model: model.to_string(),
-        error: Some(error.to_string()),
-        ..Default::default()
-    }
-    .trace_line()
-}
-
-/// The record a durable member writes after each answer (#3569): the typed
-/// [`MemberEnd`](newt_core::agentic::shepherd::MemberEnd) a step member
-/// writes last, once per turn.
-fn durable_answer(o: &newt_core::agentic::TurnOutcome, model: &str) -> serde_json::Value {
+/// The record a member writes — the step record a member ends with, and the
+/// per-answer record a durable member writes after each turn (#3569). One
+/// derivation so neither shape can drift: `tool_calls`, `write_calls` (through
+/// [`newt_core::agentic::is_workspace_write_call`], never a copy of its list),
+/// `end`, tokens, `reply` and `verdict_calls` all come from `o` exactly as the
+/// step record did. With `o: None` it is a failed turn with no outcome yet
+/// (an infrastructure failure whose trajectory never started).
+fn member_end(
+    o: Option<&newt_core::agentic::TurnOutcome>,
+    model: &str,
+    error: Option<String>,
+) -> newt_core::agentic::shepherd::MemberEnd {
+    let Some(o) = o else {
+        return newt_core::agentic::shepherd::MemberEnd {
+            model: model.to_string(),
+            error,
+            ..Default::default()
+        };
+    };
     let totals = o.attempts;
+    let write_calls = o
+        .tool_events
+        .iter()
+        .filter(|e| newt_core::agentic::is_workspace_write_call(&e.tool))
+        .count() as u32;
     newt_core::agentic::shepherd::MemberEnd {
         model: o.served_model.clone().unwrap_or_else(|| model.to_string()),
         end: o.end_reason,
         tokens_in: totals.map_or(0, |t| t.in_tokens),
         tokens_out: totals.map_or(0, |t| t.out_tokens),
         tool_calls: o.tool_events.len() as u32,
-        write_calls: 0,
+        write_calls,
         reply: newt_core::agentic::model_reply_for_history(&o.reply),
-        verdict_calls: None,
-        error: o.error.clone(),
+        verdict_calls: o.verdict.clone(),
+        error,
     }
-    .trace_line()
 }
 
 /// A shepherd member's authority (#3370): what this lane grants, narrowed to
