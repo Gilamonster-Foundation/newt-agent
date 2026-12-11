@@ -1301,6 +1301,15 @@ mod tests {
         drop(held_open);
     }
 
+    #[test]
+    fn a_stopped_durable_member_ends_as_stopped_not_failed() {
+        let (roster, member) = a_member();
+        flock::finish(member, Some("stopped by the operator"), &Heard::default());
+        let row = &roster.rows()[0];
+        assert_eq!(row.outcome, "stopped");
+        assert_eq!(row.state, newt_core::agentic::roster::MemberState::Stopped);
+    }
+
     /// Between tool calls a member reports what it is doing. The report moves
     /// its row and what the view shows arriving; it is neither a tool call
     /// nor one of the lines kept to explain a member that died. Every line
