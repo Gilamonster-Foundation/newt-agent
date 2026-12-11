@@ -4286,6 +4286,7 @@ async fn execute_authorized_tool(
     };
     // #3547: a `runbook` call becomes a governed file tool aimed at the
     // runbook directory, so every filesystem authority check still applies.
+    let mut runbook_default_write = false;
     let routed = match (routed, name) {
         (None, "runbook") if devops_pane.is_none() => {
             return host_return("error: no operator-shared DevOps pane on this turn".into())
@@ -4293,6 +4294,10 @@ async fn execute_authorized_tool(
         (None, "runbook") => {
             let (directory, allow_git_worktree) =
                 hidden_tools.map_or_else(Default::default, HiddenTools::runbook_storage);
+            // #3646: the default folder is unredacted incident text; the
+            // `write_file` arm drops a self-ignoring `.gitignore` beside the
+            // first runbook written there.
+            runbook_default_write = directory.is_none() && args["action"] == "write";
             match super::runbook::route(
                 args,
                 std::path::Path::new(workspace),
@@ -6128,6 +6133,29 @@ async fn execute_authorized_tool(
                                 format!("error: write_file returned success for {path}, but the submitted bytes could not be verified"),
                                 "",
                                 presentation,
+                            );
+                        }
+                        // #3646: the first runbook written to the default
+                        // folder leaves a `.gitignore` of `*` beside it, so
+                        // unredacted incident text cannot be committed by
+                        // accident. Sharing runbooks stays possible through a
+                        // configured `dir` with `allow_git_worktree`. An
+                        // existing `.gitignore` is the operator's and is never
+                        // touched. The result is ignored: the runbook itself
+                        // is already written.
+                        if runbook_default_write
+                            && scope_permits
+                            && !full.with_file_name(".gitignore").exists()
+                        {
+                            let gitignore_full = full.with_file_name(".gitignore");
+                            let gitignore_display = gitignore_full.to_string_lossy();
+                            let _ = object_bound_write(
+                                &caveats.fs_write,
+                                "fs_write",
+                                &gitignore_display,
+                                &gitignore_full,
+                                &gitignore_display,
+                                "*\n",
                             );
                         }
                         let line_count = content.lines().count();
