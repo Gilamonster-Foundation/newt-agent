@@ -28,6 +28,10 @@ pub fn durable_name(role: &str) -> Option<&str> {
 /// Longest name accepted.
 const NAME_MAX: usize = 32;
 
+/// How many durable members may run at once. A flock past this refuses to
+/// start a new member.
+pub const MAX_MEMBERS: usize = 8;
+
 /// The session authority captured when the operator starts a durable member.
 pub struct MemberAuthority {
     pub caveats: crate::Caveats,
@@ -140,12 +144,20 @@ impl Flock {
             .collect()
     }
 
-    /// Start a durable member called `name`, or `flock-N` when none is given.
+    /// The name a new member would get for `name`, or why it may not start.
+    /// Checks the cap, validity, auto-naming where none was given, and
+    /// whether the name is already running — before any authority is
+    /// captured or a launch attempted.
     ///
     /// # Errors
-    /// A name that is invalid or already in use, or a launch that failed.
-    pub fn start(&self, name: Option<&str>, authority: &MemberAuthority) -> Result<String, String> {
+    /// A full flock, a name that is not typeable, or one already running.
+    pub fn name_for(&self, name: Option<&str>) -> Result<String, String> {
         let live = self.list();
+        if live.len() >= MAX_MEMBERS {
+            return Err(format!(
+                "{MAX_MEMBERS} sub-agents are already running: stop one with `/flock stop <name>` first"
+            ));
+        }
         let name = match name {
             Some(name) if !valid(name) => {
                 return Err(format!(
@@ -161,6 +173,16 @@ impl Flock {
         if live.iter().any(|(taken, _)| *taken == name) {
             return Err(format!("`{name}` is already running"));
         }
+        Ok(name)
+    }
+
+    /// Start a durable member called `name`, or `flock-N` when none is given.
+    ///
+    /// # Errors
+    /// A name that is invalid or already in use, a full flock, or a launch
+    /// that failed.
+    pub fn start(&self, name: Option<&str>, authority: &MemberAuthority) -> Result<String, String> {
+        let name = self.name_for(name)?;
         // A stop-all leaves the roster halted; a member started after it
         // is the operator's new word.
         if self.roster.halted() {
@@ -172,7 +194,13 @@ impl Flock {
             "waiting for a message",
         );
         let id = member.id();
-        let inbox = self.launcher.launch(&name, member, authority)?;
+        let inbox = match self.launcher.launch(&name, member, authority) {
+            Ok(inbox) => inbox,
+            Err(why) => {
+                self.roster.forget(id);
+                return Err(why);
+            }
+        };
         self.seats().push(Seat {
             name: name.clone(),
             id,
