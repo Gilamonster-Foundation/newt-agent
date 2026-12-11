@@ -205,10 +205,16 @@ async fn deliver<W: tokio::io::AsyncWrite + Unpin>(
             text = inbox.recv() => match text { Some(text) => text, None => break },
             _ = close.wait_for(|closed| *closed) => break,
         };
-        if write(&text).is_err() || lifeline.write_all(b"\n").await.is_err() {
+        let sent: std::io::Result<()> = async {
+            write(&text)?;
+            lifeline.write_all(b"\n").await?;
+            lifeline.flush().await
+        }
+        .await;
+        if let Err(error) = sent {
+            log.activity(&format!("could not deliver the message: {error}"));
             break;
         }
-        let _ = lifeline.flush().await;
         log.activity("working on a message");
         tokio::select! {
             _ = answered.recv() => {}
@@ -328,26 +334,47 @@ impl FlockLauncher for FlockHost {
             ));
             let (ended_early, heard) =
                 supervise(stderr, &mut process, &mut member, NO_DEADLINE).await;
+            // Copied, not taken: `Spawned`'s drop reads it to tell a reaped
+            // child from a live one.
+            let status = process.inner.status;
             delivery.abort();
             answers.abort();
-            finish(member, ended_early, &heard);
+            finish(member, ended_early, status, &heard);
             drop(files.dir);
         });
         Ok(inbox_tx)
     }
 }
 
-pub(super) fn finish(member: Member, ended_early: Option<&str>, heard: &super::Heard) {
+pub(super) fn finish(
+    member: Member,
+    ended_early: Option<&str>,
+    status: Option<std::process::ExitStatus>,
+    heard: &super::Heard,
+) {
     if ended_early.is_some() {
         member.finish(MemberState::Stopped, "stopped");
         return;
+    }
+    // Killed by a signal: the signal is the cause, not an old stderr line.
+    if let Some(status) = status {
+        if status.code().is_none() {
+            member.finish(
+                MemberState::Failed,
+                &format!("the process was killed ({status})"),
+            );
+            return;
+        }
     }
     let last = heard
         .tail
         .iter()
         .rfind(|line| !line.trim().is_empty())
         .map_or("the process exited", String::as_str);
-    member.finish(MemberState::Failed, &redact_seat_diagnostic(last));
+    // Redact before cutting, so a credential cut mid-word cannot leak.
+    let line: String = redact_seat_diagnostic(last).chars().take(200).collect();
+    let status = status.map_or("no exit status".to_string(), |status| status.to_string());
+    member.finish(MemberState::Failed, &format!("{status}: {line}"));
 }
 
 #[cfg(test)]
@@ -786,5 +813,45 @@ mod tests {
             answered.try_recv(),
             Err(tokio::sync::mpsc::error::TryRecvError::Empty)
         );
+    }
+
+    #[tokio::test]
+    async fn a_failed_message_write_is_shown_on_the_members_row() {
+        let roster =
+            newt_core::agentic::roster::Roster::new(std::sync::Arc::new(|| Duration::ZERO));
+        let member = roster.start("flock:a", None, "working");
+        let log = member.log_handle();
+        let (inbox_tx, inbox) = unbounded_channel();
+        let (_answered_tx, answered) = unbounded_channel::<()>();
+        let (_close, closed) = tokio::sync::watch::channel(false);
+        let (lifeline, _reader) = tokio::io::duplex(64);
+        let write = |_text: &str| Err(std::io::Error::other("disk full"));
+
+        inbox_tx.send("m1".into()).unwrap();
+        deliver(inbox, answered, lifeline, closed, write, log).await;
+
+        let activity = &roster.rows()[0].activity;
+        assert!(activity.contains("could not deliver"), "{activity}");
+        assert!(activity.contains("disk full"), "{activity}");
+    }
+
+    #[tokio::test]
+    async fn a_broken_lifeline_is_shown_on_the_members_row() {
+        let roster =
+            newt_core::agentic::roster::Roster::new(std::sync::Arc::new(|| Duration::ZERO));
+        let member = roster.start("flock:a", None, "working");
+        let log = member.log_handle();
+        let (inbox_tx, inbox) = unbounded_channel();
+        let (_answered_tx, answered) = unbounded_channel::<()>();
+        let (_close, closed) = tokio::sync::watch::channel(false);
+        let (lifeline, reader) = tokio::io::duplex(64);
+        drop(reader);
+        let (_sink, write) = message_sink();
+
+        inbox_tx.send("m1".into()).unwrap();
+        deliver(inbox, answered, lifeline, closed, write, log).await;
+
+        let activity = &roster.rows()[0].activity;
+        assert!(activity.contains("could not deliver"), "{activity}");
     }
 }
