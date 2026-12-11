@@ -209,6 +209,163 @@ async fn durable_conversation(override_default: bool) {
     }
 }
 
+/// A member whose destination token no longer matches the backend it resolved
+/// is refused before any turn starts, and the trace stays empty: the refusal
+/// must not leave a half-run behind.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_durable_member_with_a_wrong_destination_is_refused_and_starts_no_turn() {
+    use newt_core::agentic::flock::MemberAuthority;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(CountUserTurns)
+        .mount(&server)
+        .await;
+    let root = common::isolated_root();
+    let workspace = root.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let config = root.path().join("config.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "default_backend = \"fixture\"\n[[backends]]\nname = \"fixture\"\nendpoint = \"{}\"\nmodel = \"fixture\"\nkind = \"openai\"\n",
+            server.uri()
+        ),
+    )
+    .unwrap();
+    let authority = MemberAuthority {
+        caveats: newt_core::Caveats::top(),
+        tools: vec![],
+        destination: "wrong".into(),
+        route: newt_core::config::BackendOverride {
+            name: Some("fixture".into()),
+            model: Some("fixture".into()),
+            kind: Some(newt_core::BackendKind::Openai),
+            ..Default::default()
+        },
+    };
+    let message = root.path().join("message");
+    let events = root.path().join("trace");
+    std::fs::write(
+        root.path().join("caveats.json"),
+        serde_json::to_vec(&authority.caveats).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(&message, "").unwrap();
+    let mut command = tokio::process::Command::new(assert_cmd::cargo::cargo_bin("newt"));
+    common::isolate(command.as_std_mut(), root.path());
+    command.arg("--config").arg(&config);
+    newt_cli::shepherd_host::FlockHost::configure_child(
+        &mut command,
+        &workspace,
+        root.path(),
+        &authority,
+    );
+    let out = command.output().await.unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("changed after it was started; start it again"),
+        "{stderr}"
+    );
+    assert!(
+        server.received_requests().await.unwrap().is_empty(),
+        "no turn may start"
+    );
+    assert!(answers(&events).is_empty());
+}
+
+/// A backend that declares no `model = ` still runs, on the model the
+/// session's adopted route carries: the member never falls back to nothing.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_durable_member_runs_the_adopted_model_of_a_backend_that_declares_none() {
+    use newt_core::agentic::flock::MemberAuthority;
+    use tokio::io::AsyncWriteExt as _;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(CountUserTurns)
+        .mount(&server)
+        .await;
+    let root = common::isolated_root();
+    let workspace = root.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let config = root.path().join("config.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "default_backend = \"fixture\"\n[[backends]]\nname = \"fixture\"\nendpoint = \"{}\"\nkind = \"openai\"\n",
+            server.uri()
+        ),
+    )
+    .unwrap();
+    let authority = MemberAuthority {
+        caveats: newt_core::Caveats::top(),
+        tools: vec![],
+        destination: newt_core::agentic::shepherd::member_destination_id(
+            "fixture",
+            &server.uri(),
+            Some("served"),
+        ),
+        route: newt_core::config::BackendOverride {
+            name: Some("fixture".into()),
+            model: Some("served".into()),
+            kind: Some(newt_core::BackendKind::Openai),
+            ..Default::default()
+        },
+    };
+    let message = root.path().join("message");
+    let events = root.path().join("trace");
+    std::fs::write(
+        root.path().join("caveats.json"),
+        serde_json::to_vec(&authority.caveats).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(&message, "").unwrap();
+    let mut command = tokio::process::Command::new(assert_cmd::cargo::cargo_bin("newt"));
+    common::isolate(command.as_std_mut(), root.path());
+    command.arg("--config").arg(&config);
+    newt_cli::shepherd_host::FlockHost::configure_child(
+        &mut command,
+        &workspace,
+        root.path(),
+        &authority,
+    );
+    let mut child = command
+        .stderr(std::process::Stdio::inherit())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    std::fs::write(&message, "hello").unwrap();
+    stdin.write_all(b"\n").await.unwrap();
+    stdin.flush().await.unwrap();
+    // A hang guard, not a measurement: the answer is what is waited for.
+    let mut waited = 0;
+    while answers(&events).is_empty() {
+        assert_eq!(
+            child.try_wait().unwrap(),
+            None,
+            "member exited before answering"
+        );
+        assert!(waited < 1200, "no answer to the one message");
+        waited += 1;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    drop(stdin);
+    let _ = child.wait().await;
+    let requests = server.received_requests().await.unwrap();
+    assert!(!requests.is_empty());
+    for request in requests {
+        assert_eq!(
+            request.body_json::<serde_json::Value>().unwrap()["model"],
+            "served",
+            "every request must carry the adopted model"
+        );
+    }
+}
+
 /// First asks to write `target`, then, once it has the tool's result, says so.
 #[cfg(unix)]
 struct WriteThenSay {
