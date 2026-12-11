@@ -579,6 +579,15 @@ struct PlanApprovalEffects {
     queued: Option<PendingPlanTurn>,
     /// `/mode plan` was the operator's standing choice; approval leaves it.
     switch_to_dev: bool,
+    /// #3648: `/mode plan` was the operator's standing choice and the
+    /// operator abandoned the plan — leave it for `/mode chat`, the same two
+    /// writes the loop applies for [`Self::switch_to_dev`].
+    switch_to_chat: bool,
+    /// #3648: the operator abandoned the plan. The loop treats this like an
+    /// explicit `/mode` selection: it ends a stopped shepherd run and any
+    /// model-selected Auto style, so the next plan does not resume the
+    /// abandoned one's partial branch.
+    abandoned: bool,
     notice: String,
     /// #3370: the plan was approved for members. Carries the prompt the run's
     /// return turn descends from. The clamp stays, and nothing is queued: the
@@ -1017,13 +1026,13 @@ fn run_plan_approval_with(
     // the mode (design row 3).
     let question: &str = match (shepherd.at, entry) {
         (AtApproval::Shepherd, _) => {
-            "Approve this plan and hand its steps to members? [Y/n/discuss] "
+            "Approve this plan and hand its steps to members? [Y/n/discuss/abandon] "
         }
         (_, PlanEntry::OperatorSelected) => {
-            "Approve this plan and switch to /mode dev? [Y/n/discuss] "
+            "Approve this plan and switch to /mode dev? [Y/n/discuss/abandon] "
         }
         (_, PlanEntry::ModelDuringAct | PlanEntry::IntakeInferred) => {
-            "Approve this plan? [Y/n/discuss] "
+            "Approve this plan? [Y/n/discuss/abandon] "
         }
     };
     let hinted;
@@ -1142,6 +1151,21 @@ fn run_plan_approval_with(
             }
             .to_string();
         }
+        // #3648: the operator dropped the plan. Leave plan mode the way an
+        // explicit mode selection does, drop the draft so nothing is
+        // presented or seeded later, queue nothing, hand nothing to members.
+        PlanVerdict::Abandoned => {
+            plan_state.clear();
+            plan_draft.clear();
+            effects.abandoned = true;
+            effects.switch_to_chat = entry == PlanEntry::OperatorSelected;
+            effects.notice = if entry == PlanEntry::OperatorSelected {
+                "plan abandoned — switched to /mode chat."
+            } else {
+                "plan abandoned — back to chat."
+            }
+            .to_string();
+        }
         PlanVerdict::StayClamped {
             feedback: Some(feedback),
         } => {
@@ -1149,7 +1173,8 @@ fn run_plan_approval_with(
             // discussion follow-up) runs as the next turn's input — queued like a
             // harness retry, but tagged OperatorPlanFeedback so intake keeps
             // it addressed to the planner and honestly operator-authored.
-            effects.notice = format!("staying in plan mode — you said: {feedback}");
+            effects.notice =
+                format!("staying in plan mode (/mode <name> leaves it) — you said: {feedback}");
             if let Some(parent) = parent {
                 effects.queued = Some(PendingPlanTurn {
                     text: feedback,
@@ -1159,7 +1184,8 @@ fn run_plan_approval_with(
             }
         }
         PlanVerdict::StayClamped { feedback: None } => {
-            effects.notice = "plan not approved — staying in plan mode.".to_string();
+            effects.notice =
+                "plan not approved — staying in plan mode (/mode <name> leaves it).".to_string();
         }
     }
     effects
@@ -4333,6 +4359,17 @@ fn session_body(
                 // loop's own mirror of it.
                 newt_core::operating_mode::set_session_operating_mode(OperatingMode::Dev);
                 active_operating_mode = OperatingMode::Dev;
+            }
+            if effects.switch_to_chat {
+                // #3648: the same two writes `/mode chat` performs.
+                newt_core::operating_mode::set_session_operating_mode(OperatingMode::Chat);
+                active_operating_mode = OperatingMode::Chat;
+            }
+            if effects.abandoned {
+                // #3648: what an explicit `/mode` selection clears, so the
+                // next plan does not resume the abandoned one's branch.
+                conversation_mode_states.set_stopped_run(None);
+                conversation_mode_states.auto.clear();
             }
             if let Some(queued) = effects.queued {
                 pending_plan_turn = Some(queued);
