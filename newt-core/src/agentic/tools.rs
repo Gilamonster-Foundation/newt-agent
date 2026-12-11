@@ -4157,6 +4157,11 @@ async fn execute_authorized_tool(
             )));
         };
         let asks_first = level == Some(crate::config::ToolLevel::Ask);
+        // #3640: an Ask-first prompt shows at most this many characters of the
+        // redacted payload. A payload longer than that is refused before the
+        // gate is asked, so the operator never approves text they were not
+        // shown.
+        const ASK_FIRST_PROMPT_CAP: usize = 600;
         // #3547: what an Ask-first call sends outward is shown first, with
         // secrets, addresses, host names and home paths already removed, and
         // that cleaned copy is the one that is sent.
@@ -4164,7 +4169,17 @@ async fn execute_authorized_tool(
         let (args, reason) = if asks_first {
             outbound = crate::redact::redact_outbound_value(args);
             let shown = outbound.to_string();
-            let shown: String = shown.chars().take(600).collect();
+            let count = shown.chars().count();
+            if count > ASK_FIRST_PROMPT_CAP {
+                return host_return(executed((
+                    format!(
+                        "MCP tool `{name}` was not run: after redaction it would send \
+                         {count} characters, and an Ask-first prompt shows at most \
+                         {ASK_FIRST_PROMPT_CAP}. Shorten the arguments and call it again."
+                    ),
+                    crate::ExecOutcome::Denied,
+                )));
+            }
             (
                 &outbound,
                 format!("This call will send, with secrets and host names removed: {shown}"),
