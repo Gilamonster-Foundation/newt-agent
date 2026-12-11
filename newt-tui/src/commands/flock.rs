@@ -70,11 +70,15 @@ pub(crate) fn run(
                 ]
                 .into();
             }
+            let name = match flock.name_for(rest.first().copied()) {
+                Ok(name) => name,
+                Err(why) => return vec![format!("not started: {why}")].into(),
+            };
             let authority = match capture() {
                 Ok(authority) => authority,
                 Err(why) => return vec![format!("not started: {why}")].into(),
             };
-            match flock.start(rest.first().copied(), &authority) {
+            match flock.start(Some(&name), &authority) {
                 Ok(name) => {
                     let access = format!(
                         "confined to the lane’s write roots and these session limits:\n{}",
@@ -256,6 +260,24 @@ mod tests {
         assert!(run("/flock new a", Some(&flock)).lines[0].contains("already running"));
         assert!(run("/flock new a b", Some(&flock)).lines[0].starts_with("usage:"));
         assert!(run("/flock bogus", Some(&flock)).lines[0].starts_with("usage:"));
+    }
+
+    #[test]
+    fn a_bad_or_taken_name_is_refused_before_the_authority_is_captured() {
+        let flock = flock();
+        let reply = super::run("/flock new bad!name", Some(&flock), true, || {
+            panic!("captured before the name was checked")
+        });
+        assert!(reply.lines[0].contains("is not a name"));
+        run("/flock new scout", Some(&flock));
+        assert!(super::run(
+            "/flock new scout",
+            Some(&flock),
+            true,
+            || Err("boom".into())
+        )
+        .lines[0]
+            .contains("already running"));
     }
 
     /// `/shepherding` moved here; the old word must point, not say "unknown".

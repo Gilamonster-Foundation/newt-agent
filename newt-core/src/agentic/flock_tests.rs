@@ -67,13 +67,14 @@ fn a_name_in_use_or_not_typeable_is_refused() {
 }
 
 #[test]
-fn a_launch_that_fails_is_reported_and_leaves_no_live_member() {
-    let (flock, _fake, _roster) = flock(Fake {
+fn a_launch_that_fails_leaves_no_row_and_no_event() {
+    let (flock, _fake, roster) = flock(Fake {
         refuse: true,
         ..Fake::default()
     });
-    assert!(flock.start(None, &authority()).is_err());
-    assert!(flock.list().is_empty());
+    assert!(flock.start(Some("a"), &authority()).is_err());
+    assert!(roster.rows().is_empty(), "{:?}", roster.rows());
+    assert!(roster.drain_events().is_empty());
 }
 
 #[test]
@@ -156,4 +157,15 @@ fn none_survive_the_session_dropping_the_flock_asks_every_member_to_stop() {
     drop(flock);
     let members = fake.inboxes.lock().unwrap();
     assert!(members.iter().all(|(_, _, m)| m.stop_requested()));
+}
+
+#[test]
+fn starting_past_the_member_cap_is_refused() {
+    let (flock, _fake, _roster) = flock(Fake::default());
+    for _ in 0..MAX_MEMBERS {
+        flock.start(None, &authority()).unwrap();
+    }
+    let refused = flock.start(Some("one-more"), &authority()).unwrap_err();
+    assert!(refused.contains("/flock stop"), "{refused}");
+    assert_eq!(flock.list().len(), MAX_MEMBERS);
 }
