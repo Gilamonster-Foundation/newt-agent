@@ -100,7 +100,10 @@ impl Files {
 
 fn storage_trust_error(refusal: Refusal) -> anyhow::Error {
     if refusal.hints().is_empty() {
-        return anyhow::anyhow!("{refusal}");
+        return anyhow::anyhow!(
+            "{refusal}. Start newt from a workspace that does not contain that directory, \
+             then try `/flock new` again."
+        );
     }
     anyhow::Error::msg(storage_trust_message(refusal.hints()))
 }
@@ -365,6 +368,20 @@ mod tests {
         );
         assert!(message.contains("durable sub-agent") && message.contains("/flock new"));
         assert!(!message.contains("governed push") && !message.contains("newt doctor"));
+    }
+
+    #[test]
+    fn a_storage_refusal_inside_the_workspace_names_a_remedy() {
+        let said = storage_trust_error(Refusal::from(
+            "governed push refused: '~/.config/newt' is inside a model-writable tree; \
+             the file must live outside the session's writable roots"
+                .to_string(),
+        ))
+        .to_string();
+        assert!(
+            said.contains("/flock new") && said.contains("workspace"),
+            "{said}"
+        );
     }
 
     #[test]

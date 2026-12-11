@@ -6,6 +6,12 @@
 
 use newt_core::agentic::flock::{Flock, MemberAuthority};
 
+/// Whether a slash body names `/flock` (any subcommand, any whitespace
+/// between fields — a tab-separated `flock\tnew` is a flock line too).
+pub(crate) fn names_flock(body: &str) -> bool {
+    crate::slash_parts(body).0 == "flock"
+}
+
 /// What every `/flock` answer says about getting in and out, using the
 /// operator's configured prefix chord (`ctrl+space` by default).
 fn switch_hint() -> String {
@@ -70,11 +76,15 @@ pub(crate) fn run(
                 ]
                 .into();
             }
+            let name = match flock.name_for(rest.first().copied()) {
+                Ok(name) => name,
+                Err(why) => return vec![format!("not started: {why}")].into(),
+            };
             let authority = match capture() {
                 Ok(authority) => authority,
                 Err(why) => return vec![format!("not started: {why}")].into(),
             };
-            match flock.start(rest.first().copied(), &authority) {
+            match flock.start(Some(&name), &authority) {
                 Ok(name) => {
                     let access = format!(
                         "confined to the lane’s write roots and these session limits:\n{}",
@@ -170,6 +180,36 @@ mod tests {
         super::run(line, flock, true, || Ok(test_authority()))
     }
 
+    /// The chat loop's `/flock` predicate must also catch a tab-separated
+    /// line; whitespace between fields is syntax, not a new command.
+    #[test]
+    fn a_tab_separated_flock_line_is_a_flock_line() {
+        assert!(names_flock("flock\tnew") && names_flock("flock") && names_flock("flock new"));
+        assert!(!names_flock("flockx"));
+    }
+
+    /// A `/flock new` route refusal speaks to the durable sub-agent the
+    /// operator is starting, not to a shepherd seat they never asked for.
+    #[test]
+    fn flock_new_route_refusal_speaks_of_the_sub_agent_not_a_shepherd_seat() {
+        let cfg = newt_core::ResolvedConfig::unrequested(newt_core::Config::default());
+        let choice = crate::BackendChoice::synthesized(
+            "dgx",
+            "http://router:8080".into(),
+            newt_core::BackendKind::Openai,
+            None,
+        );
+        let said = super::run("/flock new", Some(&flock()), true, || {
+            crate::shepherd_run::follow_route(&cfg, &choice, false).map(|_| test_authority())
+        })
+        .lines;
+        assert!(
+            !said[0].contains("shepherd") && !said[0].contains("seat"),
+            "{:?}",
+            said[0]
+        );
+    }
+
     #[test]
     fn new_list_and_stop_walk_through_one_members_life() {
         let flock = flock();
@@ -256,6 +296,24 @@ mod tests {
         assert!(run("/flock new a", Some(&flock)).lines[0].contains("already running"));
         assert!(run("/flock new a b", Some(&flock)).lines[0].starts_with("usage:"));
         assert!(run("/flock bogus", Some(&flock)).lines[0].starts_with("usage:"));
+    }
+
+    #[test]
+    fn a_bad_or_taken_name_is_refused_before_the_authority_is_captured() {
+        let flock = flock();
+        let reply = super::run("/flock new bad!name", Some(&flock), true, || {
+            panic!("captured before the name was checked")
+        });
+        assert!(reply.lines[0].contains("is not a name"));
+        run("/flock new scout", Some(&flock));
+        assert!(super::run(
+            "/flock new scout",
+            Some(&flock),
+            true,
+            || Err("boom".into())
+        )
+        .lines[0]
+            .contains("already running"));
     }
 
     /// `/shepherding` moved here; the old word must point, not say "unknown".

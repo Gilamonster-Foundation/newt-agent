@@ -342,6 +342,18 @@ impl Roster {
         self.lock().events.drain(..).collect()
     }
 
+    /// Remove member `id` and its start/end events, as if it was never
+    /// started. Used when a launch fails after `start` registered the row,
+    /// so no trace of the refused member is left.
+    pub fn forget(&self, id: u64) {
+        let mut state = self.lock();
+        state.members.retain(|entry| entry.row.id != id);
+        state.events.retain(|event| match event {
+            RosterEvent::Started(row) | RosterEvent::Ended(row, _) => row.id != id,
+            RosterEvent::Step(_) => true,
+        });
+    }
+
     /// What is arriving from member `id` now, if anything: its heading
     /// ([`MemberPhase::crawl_label`](super::shepherd::MemberPhase::crawl_label))
     /// and its last lines, oldest first. The model's words or a command's

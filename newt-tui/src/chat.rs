@@ -6906,9 +6906,9 @@ fn session_body(
                     };
                     // #3569: durable sub-agents, and `/flock shepherd` (what
                     // `/shepherding` was).
-                    if slash_body == "flock" || slash_body.starts_with("flock ") {
+                    if crate::commands::flock::names_flock(slash_body) {
                         let capture = || {
-                            let route = crate::shepherd_run::follow_route(&cfg, &choice)?;
+                            let route = crate::shepherd_run::follow_route(&cfg, &choice, false)?;
                             let destination = crate::shepherd_run::destination_id(&cfg, &route)?;
                             let recalled = permission_state
                                 .recalled_caveats(
