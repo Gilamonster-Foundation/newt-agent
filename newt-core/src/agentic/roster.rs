@@ -25,6 +25,9 @@ pub const KEEP_ENDED: usize = 3;
 pub const LOG_LINES: usize = 400;
 /// Characters kept of what is arriving from a member now ([`Roster::crawl`]).
 pub const CRAWL_CHARS: usize = 600;
+/// A fixed gutter in front of every member line, so no member line can
+/// match a harness or operator line (the heading, an operator `you: `).
+pub(crate) const MEMBER_GUTTER: &str = "│ ";
 
 /// Where a member is in its life.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -635,7 +638,7 @@ impl MemberLog {
         self.roster.update(self.id, |entry| {
             entry.push_log("── member said ──".into());
             for line in text[..cut].lines() {
-                entry.push_log(line.to_owned());
+                entry.push_log(format!("{MEMBER_GUTTER}{line}"));
             }
             if omitted > 0 {
                 entry.push_log(format!("… {omitted} chars omitted"));

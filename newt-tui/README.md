@@ -71,6 +71,15 @@ only when a step is blocked, and a plan it submits then asks for approval
 again. A run you approve after one stopped continues it from the last commit
 that run landed.
 
+`/flock new [name]` starts a durable, confined sub-agent on the session's
+route and model (the answer names it). The member takes the session's
+permissions and tools at launch, and narrowing the session later does not
+narrow a running member. It needs the rich cockpit and the confined lane
+(Landlock on Linux, Seatbelt on macOS). `/flock` lists members and
+`/flock stop <name>` stops one. To talk to a member, press the prefix chord
+(`ctrl+space` by default, `/settings prefix`) then `a`, select the member and
+press Enter. The prefix chord then `m` returns to main.
+
 A step lands the exact tree that was judged: the repository's formatters run
 first, the acceptance commands and the reviewer see the result, and that tree
 is what is committed. A reviewer's verdict comes only from one executed
@@ -153,7 +162,8 @@ kept current while the view is open and following the end unless you scroll
 up, read-only; `x`
 asks it to stop, `X` asks all to stop, and Up from `main` or Esc returns to the
 prompt. The prefix chord then `k` stops all from the prompt. No key in the list
-sends a sub-agent input.
+sends input to a sub-agent a shepherd run started; a durable member is the
+exception: select it and press Enter to give it the prompt.
 
 Open `/settings` → **MCP**, or `/mcp`, to manage discovered servers. The list
 shows configuration sources, namespace conflicts, connection status, and tool

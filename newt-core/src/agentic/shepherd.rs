@@ -28,7 +28,7 @@ use serde_json::Value;
 
 use super::crew_attest::{crew_authz, crew_step_up_policy, CrewAuthz, Presence};
 use super::crew_tool::CrewRunner;
-use super::roster::{Member, MemberState, Roster, StepState};
+use super::roster::{Member, MemberState, Roster, StepState, MEMBER_GUTTER};
 use super::scheduled::{PlanSnapshot, StepStatus};
 use crate::event_journal::{Journal, JournalLine};
 use crate::plan::{CaveatPolicy, Plan, Subtask, SubtaskStatus};
@@ -1785,7 +1785,9 @@ impl ShepherdRunner {
         member.set_model(&end.model);
         member.set_tokens(end.tokens_in + end.tokens_out);
         member.record(&format!("── the {role}'s closing message ──"));
-        end.reply.lines().for_each(|line| member.record(line));
+        end.reply
+            .lines()
+            .for_each(|line| member.record(&format!("{MEMBER_GUTTER}{line}")));
         match (&end.error, stopped) {
             (_, true) => member.finish(MemberState::Stopped, "stopped"),
             (Some(error), false) => member.finish(MemberState::Failed, error),

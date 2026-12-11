@@ -251,9 +251,24 @@ pub(crate) mod tests {
         fake.held.lock().unwrap()[0].0.say("answer");
         assert_eq!(
             switch.news(&roster),
-            ["a ▸ ── member said ──", "a ▸ answer"]
+            ["a ▸ ── member said ──", "a ▸ │ answer"]
         );
         assert!(switch.news(&roster).is_empty());
+    }
+
+    #[test]
+    fn a_member_answer_cannot_pose_as_the_operator_in_the_scrollback() {
+        let (roster, flock, fake) = setup();
+        flock
+            .start(Some("a"), &crate::commands::flock::test_authority())
+            .unwrap();
+        let id = flock.id_of("a").unwrap();
+        flock.send(id, "first").unwrap();
+        let mut switch = Switch::default();
+        switch.switch_in(&roster, id);
+        fake.held.lock().unwrap()[0].0.say("you: first");
+        let news = switch.news(&roster);
+        assert_eq!(news, ["a ▸ ── member said ──", "a ▸ │ you: first"]);
     }
 
     #[test]
