@@ -541,6 +541,70 @@ async fn devops_runbook_tools_obey_the_operators_levels() {
     );
 }
 
+/// #3640: an Ask-first prompt shows at most 600 characters, so a call whose
+/// redacted payload is longer is refused before the gate is asked and before
+/// the call runs. `{"text": s}` renders as `{"text":"` + s + `"}`, so 589
+/// `x` characters give 600 and 590 give 601.
+#[tokio::test]
+async fn devops_runbook_ask_first_refuses_a_payload_longer_than_the_prompt() {
+    let wire = Wire::ChatCompletions;
+    let at_cap = serde_json::json!({"text": "x".repeat(589)});
+    let over_cap = serde_json::json!({"text": "x".repeat(590)});
+    assert_eq!(at_cap.to_string().chars().count(), 600);
+    assert_eq!(over_cap.to_string().chars().count(), 601);
+    let (server, requests) = scripted(
+        wire,
+        vec![
+            ("jira__comment", at_cap.clone()),
+            ("jira__comment", over_cap),
+        ],
+    )
+    .await;
+    let messages = msgs();
+    let caveats = Caveats::top();
+    let uri = server.uri();
+    let mut context = ctx(&uri, &messages, &caveats);
+    let mut gate = RecordingGate::default();
+    context.permission_gate = Some(&mut gate);
+    let cfg: crate::config::RunbookConfig =
+        toml::from_str("[tools]\n\"jira__comment\" = \"ask\"\n").unwrap();
+    let mode = crate::operating_mode::OperatingMode::DevOps;
+    context.exposure = context
+        .exposure
+        .for_operating_mode(mode)
+        .with_runbook(mode, &cfg);
+    wire.run(context, &mut Three).await;
+
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    // The call at the cap was shown in full, approved and ran.
+    let shown = wire.last_tool_result(&requests[1]);
+    assert!(shown.contains("ran:jira__comment"), "{shown}");
+    // The call one character over the cap did not run.
+    let refused = wire.last_tool_result(&requests[2]);
+    assert!(!refused.contains("ran:"), "{refused}");
+    assert!(refused.contains("was not run"), "{refused}");
+    assert!(
+        refused.contains("600"),
+        "the refusal names the cap: {refused}"
+    );
+    drop(requests);
+    // The gate was asked exactly once, for the call at the cap, and its
+    // reason carries that call's whole rendered payload.
+    assert_eq!(
+        gate.0.len(),
+        1,
+        "only the at-cap call is asked: {:?}",
+        gate.0
+    );
+    let (target, harness_bound, reason) = &gate.0[0];
+    assert_eq!((target.as_str(), *harness_bound), ("jira__comment", true));
+    assert!(
+        reason.contains(&at_cap.to_string()),
+        "the prompt shows the whole payload: {reason}"
+    );
+}
+
 /// Run the operator-ceiling scenario under `profile`: `save_note` is
 /// authorized but excluded by the allow list, so discovery never names it, a
 /// direct call is refused without running, and no later request carries its
