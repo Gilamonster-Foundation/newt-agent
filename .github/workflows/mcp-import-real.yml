@@ -153,6 +153,15 @@ jobs:
           -p newt-core --lib atomic_fs::tests::
           -- --ignored --test-threads=1
 
+      - name: Run /flock real-filesystem and real-process grounding (#3611)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: >-
+          bash .github/scripts/cargo-test-nonempty.sh
+          --require-test flock_message_slot_is_outside_the_workspace
+          -p newt-agent --lib shepherd_host::
+          -- --ignored --test-threads=1
+
       # HOOK PARITY: CI-only; settings_update_fs is ignored by ordinary tests.
       - name: Run settings concurrent-update filesystem grounding (#3090)
         shell: bash
