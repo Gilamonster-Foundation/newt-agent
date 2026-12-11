@@ -5,7 +5,8 @@
 use crate::config_panel::{hint_line, render_panel, status_line, RowView};
 use crate::list_cursor::ListCursor;
 use crate::panel::{Flow, Key, Screen};
-use newt_core::runbook_setup::{cycle, level_word, Candidate};
+use newt_core::config::sends_outward;
+use newt_core::runbook_setup::{cycle, level_word, looks_like_it_writes, Candidate};
 
 const ROWS: usize = 16;
 
@@ -43,9 +44,14 @@ impl RunbookPanel {
             .map(|(i, c)| RowView {
                 label: "",
                 value: format!(
-                    "{:<5} {}{}",
+                    "{:<5} {}{}{}",
                     level_word(c.level),
                     c.name,
+                    if looks_like_it_writes(&c.name) {
+                        "  (looks like it writes)"
+                    } else {
+                        ""
+                    },
                     if c.level == c.suggested {
                         ""
                     } else {
@@ -63,7 +69,7 @@ impl RunbookPanel {
 impl Screen for RunbookPanel {
     fn draw(&self, frame: &mut ratatui::Frame) {
         let bottom = if self.note.is_empty() {
-            hint_line("↑↓ move · ←→ level · t test · Enter save · Esc cancel")
+            hint_line("↑↓ move · ←→ level · r read · t test · Enter save · Esc cancel")
         } else {
             status_line(&self.note)
         };
@@ -89,6 +95,15 @@ impl Screen for RunbookPanel {
             Key::Left | Key::Char('h') => {
                 if let Some(item) = self.list.get_mut(at) {
                     cycle(item, false);
+                }
+            }
+            Key::Char('r') if at < self.list.len() => {
+                let name = self.list[at].name.clone();
+                if sends_outward(&name) {
+                    self.note = format!("{name} sends outward, so it stays at ask first");
+                } else {
+                    self.list[at].level = Some(newt_core::ToolLevel::Read);
+                    self.note = format!("{name} is now read");
                 }
             }
             Key::Char('t') if at < self.list.len() => {
@@ -127,7 +142,8 @@ mod tests {
         p.key(Key::Down);
         p.key(Key::Down);
         p.key(Key::Right);
-        assert_eq!(p.list[2].level, Some(ToolLevel::Read));
+        // #3642: a tool that looks like it writes skips read when cycling.
+        assert_eq!(p.list[2].level, Some(ToolLevel::Ask));
         assert_eq!(p.key(Key::Enter), Flow::Close(true));
         assert!(p.saved);
     }
@@ -171,5 +187,22 @@ mod tests {
         assert_eq!(rows.len(), 3);
         assert!(rows[0].selected && rows[0].value.contains("(changed)"));
         assert!(!rows[1].selected && !rows[1].value.contains("(changed)"));
+    }
+
+    /// #3642: `r` reaches read for a write-looking tool, never for a sending one.
+    #[test]
+    fn r_sets_a_write_like_tool_to_read_but_never_a_sending_one() {
+        let mut p = panel();
+        p.key(Key::Down);
+        p.key(Key::Down);
+        p.key(Key::Char('r'));
+        assert_eq!(p.list[2].level, Some(ToolLevel::Read));
+        let rows = p.rows();
+        assert!(rows[2].value.contains("(looks like it writes)"));
+        let mut p = panel();
+        p.key(Key::Down);
+        p.key(Key::Char('r'));
+        assert_eq!(p.list[1].level, Some(ToolLevel::Ask));
+        assert!(p.note.contains("stays at ask"), "{}", p.note);
     }
 }
