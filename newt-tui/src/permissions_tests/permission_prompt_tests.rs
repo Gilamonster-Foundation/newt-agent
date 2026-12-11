@@ -6,7 +6,7 @@ use newt_policy::{CaveatsExt as _, DenialKind, PermissionGate as _, PermissionRe
 use std::cell::Cell;
 use std::rc::Rc;
 
-fn base_caveats(ws: &str) -> Caveats {
+pub(super) fn base_caveats(ws: &str) -> Caveats {
     Caveats {
         fs_read: Scope::only([ws.to_string()]),
         fs_write: Scope::only([ws.to_string()]),

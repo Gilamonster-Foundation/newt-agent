@@ -2818,6 +2818,24 @@ fn full_access_record(conversation_id: &str) -> newt_policy::PermissionRecord {
     )
 }
 
+/// The ONE `allow-build` line written to the #263 permission log at session
+/// start when `--allow-build` / `NEWT_ALLOW_BUILD=1` recorded the launch
+/// workspace's confined `Build` grant, so the audit trail shows this session
+/// granted build authority at startup rather than through a prompted "session
+/// allow". Keyed on the Build axis, `target` the canonical workspace, `scope:
+/// "session"` — the same shape `full_access_record` uses for the unrestricted
+/// preset override. A record, not authority: nothing reads it back.
+fn allow_build_record(conversation_id: &str, workspace: &str) -> newt_policy::PermissionRecord {
+    newt_policy::PermissionRecord::new(
+        conversation_id,
+        "session",
+        newt_policy::DenialKind::Build,
+        workspace,
+        "allow-build",
+        "session",
+    )
+}
+
 /// Contract honesty (#2532 review, item 3): the ONE `ocap-store-folded` line
 /// written to the #263 permission log at session start when
 /// `fold_ocap_approvals` actually widened something — so `/permissions` (and

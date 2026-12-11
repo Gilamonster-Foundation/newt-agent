@@ -262,6 +262,13 @@ pub struct Cli {
     #[arg(long, global = true, default_value_t = false)]
     pub no_prompt_for_permissions: bool,
 
+    /// Grant this session confined build authority for its launch workspace at
+    /// startup: the fence the build prompt offers, with network denied. Same as
+    /// answering "session allow" to the first build prompt. Interactive sessions
+    /// only; `newt headless` ignores it.
+    #[arg(long, global = true, default_value_t = false)]
+    pub allow_build: bool,
+
     /// Everything off, for THIS interactive session: `--yolo` is exactly
     /// `--disable-ocap --full-access --ambient`. Approvals are off, the confinement
     /// (fs fence, net leash, exec allowlist) is lifted, and `run_command` runs your
@@ -1772,6 +1779,11 @@ pub async fn dispatch(mut cli: Cli) -> anyhow::Result<()> {
             if cli.no_prompt_for_permissions {
                 unsafe { std::env::set_var("NEWT_NO_PROMPT_FOR_PERMISSIONS", "1") };
             }
+            // #3612: --allow-build threads the same way — the TUI records the
+            // launch-workspace build grant at startup.
+            if cli.allow_build {
+                unsafe { std::env::set_var("NEWT_ALLOW_BUILD", "1") };
+            }
             // --plain (alias --no-footer) forces the footer off; the TUI reads
             // NEWT_FOOTER once. CLI > env > [tui] footer > default (auto).
             if cli.plain {
@@ -3167,6 +3179,18 @@ mod tests {
         assert!(cli.no_prompt_for_permissions);
         let cli = Cli::try_parse_from(["newt", "code", "--no-prompt-for-permissions"]).unwrap();
         assert!(cli.no_prompt_for_permissions);
+    }
+
+    /// #3612: `--allow-build` grants confined build authority at launch — off
+    /// by default, parses bare and under `code`.
+    #[test]
+    fn parses_allow_build_global() {
+        let cli = Cli::try_parse_from(["newt"]).unwrap();
+        assert!(!cli.allow_build);
+        let cli = Cli::try_parse_from(["newt", "--allow-build"]).unwrap();
+        assert!(cli.allow_build);
+        let cli = Cli::try_parse_from(["newt", "code", "--allow-build"]).unwrap();
+        assert!(cli.allow_build);
     }
 
     #[test]

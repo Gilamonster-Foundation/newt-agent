@@ -1245,6 +1245,22 @@ impl PermissionPromptState {
         self.session_grants.len()
     }
 
+    /// Record a launch `Build` grant for `workspace` (issue #3612): canonicalize
+    /// the workspace and insert the `(Build, canonical)` pair into
+    /// `session_grants`, the same standing authority a "session allow" answer to
+    /// the first build prompt records. Returns the canonical path, so the caller
+    /// can log a matching `allow-build` record.
+    pub(crate) fn grant_launch_build(
+        &mut self,
+        workspace: &std::path::Path,
+    ) -> std::io::Result<String> {
+        let canonical = std::fs::canonicalize(workspace)?;
+        let target = canonical.to_string_lossy().into_owned();
+        self.session_grants
+            .insert((newt_policy::DenialKind::Build, target.clone()));
+        Ok(target)
+    }
+
     pub(crate) fn terminal_default(&self) -> PromptChoice {
         self.prompt_default.unwrap_or(PromptChoice::AllowOnce)
     }
