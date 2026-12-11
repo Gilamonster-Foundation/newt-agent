@@ -29,6 +29,12 @@ const ANSWER_POLL: Duration = Duration::from_millis(200);
 struct Files {
     dir: tempfile::TempDir,
     message: std::fs::File,
+    /// The lock on the directory itself: holding it is what makes the
+    /// directory's ownership visible to a later session's sweep. A dir whose
+    /// flock-owner died drops this handle, so the lock frees and the dir is
+    /// sweepable.
+    #[cfg(unix)]
+    _owner: std::fs::File,
 }
 
 impl Files {
@@ -74,16 +80,25 @@ impl Files {
             Err(e) => return Err(e.into()),
         }
         trust_check(parent, &trust).map_err(storage_trust_error)?;
+        #[cfg(unix)]
+        sweep_orphaned_dirs(parent);
         let mut private = tempfile::Builder::new();
         private.prefix("flock-");
         #[cfg(unix)]
         private.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
         let dir = private.tempdir_in(parent)?;
         trust_check(dir.path(), &trust).map_err(storage_trust_error)?;
+        #[cfg(unix)]
+        let _owner = take_directory_lock(dir.path())?;
         let message = Self::create_file(&dir.path().join("message"))?;
         let policy = Self::create_file(&dir.path().join("caveats.json"))?;
         serde_json::to_writer(policy, handed)?;
-        Ok(Self { dir, message })
+        Ok(Self {
+            dir,
+            message,
+            #[cfg(unix)]
+            _owner,
+        })
     }
 
     fn create_file(path: &Path) -> std::io::Result<std::fs::File> {
@@ -106,6 +121,48 @@ fn storage_trust_error(refusal: Refusal) -> anyhow::Error {
         );
     }
     anyhow::Error::msg(storage_trust_message(refusal.hints()))
+}
+
+/// Sweep `parent` for `flock-*` directories whose owning session died: an
+/// entry that is a real directory (never a symlink) and whose ownership lock
+/// is free. Each is opened and, if the lock can be taken, removed whole. A
+/// directory whose owner still lives cannot be locked, so it is left alone.
+#[cfg(unix)]
+fn sweep_orphaned_dirs(parent: &Path) {
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if !name.to_string_lossy().starts_with("flock-") {
+            continue;
+        }
+        let path = entry.path();
+        // A symlink is not a member's directory: leave it, and never follow it.
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.is_dir() {
+            continue;
+        }
+        if let Ok(file) = std::fs::File::open(&path) {
+            if file.try_lock().is_ok() {
+                let _ = std::fs::remove_dir_all(&path);
+            }
+        }
+    }
+}
+
+/// Take the ownership lock on a freshly created member directory. The handle
+/// is held for the member's life, so a later session's sweep sees the lock
+/// busy.
+/// ponytail: `tempdir_in` then lock — a sweeper that wins the lock between
+/// the two makes `/flock new` fail with an error, and no data is lost.
+#[cfg(unix)]
+fn take_directory_lock(path: &Path) -> std::io::Result<std::fs::File> {
+    let file = std::fs::File::open(path)?;
+    file.try_lock()?;
+    Ok(file)
 }
 
 fn storage_trust_message(hints: &[TrustHint]) -> String {
@@ -786,5 +843,64 @@ mod tests {
             answered.try_recv(),
             Err(tokio::sync::mpsc::error::TryRecvError::Empty)
         );
+    }
+
+    /// A new member's storage sweep removes a `flock-*` directory whose owner
+    /// died (no live lock), while leaving a still-owned one alone. Real
+    /// filesystem: the sweep and the lock are kernel-level, so this grounds
+    /// the mocked behaviour the other `Files` tests assume.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "real filesystem; weekly and release, single-threaded"]
+    fn a_new_member_sweeps_flock_dirs_whose_owner_is_gone() {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let root = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let parent = root.path().join("operator");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&parent)
+            .unwrap();
+        let writes =
+            newt_core::Scope::only([root.path().join("workspace").to_str().unwrap().to_owned()]);
+        let handed = newt_core::Caveats::top();
+
+        // A stale dir whose owner is gone: no lock held, so it is swept.
+        let stale = parent.join("flock-stale");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&stale)
+            .unwrap();
+        std::fs::write(stale.join("message"), "stale").unwrap();
+
+        // A live member holds its dir's lock for the length of `files`; its
+        // first sweep already removes the stale dir.
+        let files = Files::create_in(&parent, &writes, &handed).unwrap();
+        let live = files.dir.path().to_path_buf();
+        assert!(
+            !stale.exists(),
+            "the first member's sweep kept the stale dir"
+        );
+
+        // A second member's sweep leaves the live member's dir, removes nothing else.
+        let _again = Files::create_in(&parent, &writes, &handed).unwrap();
+        assert!(live.is_dir(), "a live member's dir was swept");
+
+        // A symlink named like a dir is never followed, never removed. Its
+        // target is a dir outside `parent` that nothing locks, so surviving
+        // the sweep proves the link was not followed (following it would drag
+        // the target in and delete it).
+        let elsewhere = root.path().join("elsewhere");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&elsewhere)
+            .unwrap();
+        let link = parent.join("flock-link");
+        std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+        let _once_more = Files::create_in(&parent, &writes, &handed).unwrap();
+        assert!(link.symlink_metadata().is_ok(), "a symlink was swept");
+        assert!(elsewhere.is_dir(), "the symlink's target was swept");
     }
 }

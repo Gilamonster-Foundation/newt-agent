@@ -12,6 +12,7 @@
 //! `--unconfined` option is not built here.
 
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -19,6 +20,13 @@ use super::roster::{Member, MemberRow, Roster};
 
 /// The row role every durable member carries, followed by its name.
 pub const ROLE_PREFIX: &str = "flock:";
+
+/// How long [`Flock::close`] waits for every member to finish before it
+/// gives up. It is a hang guard, not the real stop signal: the host asks
+/// each member to stop and gives it a 10s grace to exit before killing its
+/// process group, so this guard is longer than that grace.
+pub const CLOSE_GUARD: Duration = Duration::from_secs(15);
+
 /// The name a durable member's row role carries, or `None` for a step member.
 #[must_use]
 pub fn durable_name(role: &str) -> Option<&str> {
@@ -142,6 +150,25 @@ impl Flock {
                     .then(|| (seat.name.clone(), row.clone()))
             })
             .collect()
+    }
+
+    /// Ask every member to stop, then wait for them all to have finished.
+    ///
+    /// This is the session's end: nothing else waits for durable members, so
+    /// a member's tool process groups otherwise outlive the session. The wait
+    /// is bounded by [`CLOSE_GUARD`]; a member still live after it is left to
+    /// the host's own group-kill backstop, since this crate holds no process.
+    pub async fn close(&self) {
+        let ids: Vec<u64> = self.seats().iter().map(|seat| seat.id).collect();
+        for id in ids {
+            self.roster.stop(id);
+        }
+        let _ = tokio::time::timeout(CLOSE_GUARD, async {
+            while !self.list().is_empty() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await;
     }
 
     /// The name a new member would get for `name`, or why it may not start.

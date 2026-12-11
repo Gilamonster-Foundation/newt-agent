@@ -207,6 +207,17 @@ struct Spawned {
     status: Option<std::process::ExitStatus>,
 }
 
+/// The backstop when a member's guard expires or the runtime is dropped:
+/// a member that never recorded an exit status is killed — with its whole
+/// process group — rather than left to orphan the tool groups it started.
+impl Drop for Spawned {
+    fn drop(&mut self) {
+        if self.status.is_none() {
+            self.kill();
+        }
+    }
+}
+
 impl MemberProcess for Spawned {
     async fn exited(&mut self) {
         if self.status.is_none() {
@@ -1626,5 +1637,75 @@ mod tests {
         assert!(Path::new(&second).join("fix.txt").is_file());
         assert!(Path::new(&third).is_dir());
         assert_ne!(second, third);
+    }
+
+    /// #3569: a member that never recorded an exit status — the guard
+    /// expired or the runtime was dropped — is killed with its whole process
+    /// group when `Spawned` drops, so the tool processes it started cannot
+    /// outlive it. Real process: the drop must reach a `sleep` the member
+    /// left in its own group.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "real processes; weekly and release, single-threaded"]
+    fn dropping_a_spawned_member_kills_its_whole_group() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let dir = tempfile::tempdir().unwrap();
+        let pidfile = dir.path().join("pidfile");
+        // The `sleep` outlasts the hang guard below, so it cannot end on its
+        // own and pass the test without the group kill.
+        let sleep = 2 * newt_core::test_guard::HANG_GUARD.as_secs();
+        let child = tokio::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("sleep {sleep} & echo $! > \"$PIDFILE\"; wait"))
+            .process_group(0)
+            .kill_on_drop(true)
+            .env("PIDFILE", &pidfile)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let spawned = Spawned {
+            child,
+            lifeline: None,
+            status: None,
+        };
+        // The pidfile is the `sleep`'s pid; it shares the leader's group.
+        // Event wait, not a fixed poll: the pidfile only appears once `sh`
+        // has forked the `sleep`, and the hang guard bounds the wait.
+        let pid = {
+            let deadline = std::time::Instant::now() + newt_core::test_guard::HANG_GUARD;
+            loop {
+                if let Ok(text) = std::fs::read_to_string(&pidfile) {
+                    if let Ok(pid) = text.trim().parse::<i32>() {
+                        break pid;
+                    }
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the sleep did not write its pid within the hang guard"
+                );
+                std::thread::yield_now();
+            }
+        };
+        drop(spawned);
+        // The process is gone (a zombie counts) when its `/proc` status file
+        // is missing or reports `State:\tZ`. `kill(pid, 0)` would still succeed
+        // on a zombie, and the killed `sleep` stays a zombie until something
+        // reaps it, so probing liveness that way lies.
+        let alive = |pid: i32| {
+            std::fs::read_to_string(format!("/proc/{pid}/status"))
+                .map(|status| !status.contains("State:\tZ"))
+                .unwrap_or(false)
+        };
+        let deadline = std::time::Instant::now() + newt_core::test_guard::HANG_GUARD;
+        while alive(pid) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the sleep {pid} outlived the hang guard; the group kill did not reach it"
+            );
+            std::thread::yield_now();
+        }
     }
 }
