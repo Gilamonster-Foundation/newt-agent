@@ -391,9 +391,9 @@ fn on_keeps_the_clamp_and_queues_members_instead_of_an_implementing_turn() {
         let effects = approve(&mut gate, &states, entry, false, at(AtApproval::Shepherd));
         assert_eq!(
             gate.asked,
-            ["Approve this plan and hand its steps to members? [Y/n/discuss] "]
+            ["Approve this plan and hand its steps to members? [Y/n/discuss/abandon] "]
         );
-        assert_eq!(gate.offered, ["yes", "no", "discuss"]);
+        assert_eq!(gate.offered, ["yes", "no", "discuss", "abandon"]);
         assert!(effects.shepherd.is_some(), "{entry:?}");
         assert!(
             effects.queued.is_none(),
@@ -425,12 +425,39 @@ fn on_refused_or_discussed_starts_no_member() {
     }
 }
 
+/// #3648: under shepherding, `abandon` hands nothing to members and leaves
+/// plan mode — the plan is dropped, not discussed.
+#[test]
+fn abandon_under_shepherding_hands_nothing_to_members_and_leaves_plan_mode() {
+    for answer in ["abandon", "a"] {
+        let states = ConversationModeStates::default();
+        states.plan.set_plan_mode(true).unwrap();
+        let mut gate = Gate::answering(answer);
+        let effects = approve(
+            &mut gate,
+            &states,
+            PlanEntry::ModelDuringAct,
+            false,
+            at(AtApproval::Shepherd),
+        );
+        assert!(
+            effects.shepherd.is_none(),
+            "{answer}: nothing may be handed to members"
+        );
+        assert!(
+            !states.plan.is_plan_mode(),
+            "{answer}: plan mode must be left"
+        );
+        assert!(effects.queued.is_none(), "{answer}: nothing may be queued");
+    }
+}
+
 fn two_step_plan() -> newt_core::PlanSnapshot {
     use newt_core::StepStatus::{Active, Todo};
     check_plan(&[(Active, None), (Todo, None)])
 }
 
-const PLAIN_QUESTION: &str = "Approve this plan? [Y/n/discuss] ";
+const PLAIN_QUESTION: &str = "Approve this plan? [Y/n/discuss/abandon] ";
 
 /// Invariant 4: while shepherding is off, the question for a plan that
 /// shepherding would hand to members carries the hint, and the answers and
@@ -457,7 +484,7 @@ fn off_puts_the_hint_inside_the_question_for_a_plan_of_several_steps() {
              You approve each workflow before it runs.\n{PLAIN_QUESTION}"
         )]
     );
-    assert_eq!(gate.offered, ["yes", "no", "discuss"]);
+    assert_eq!(gate.offered, ["yes", "no", "discuss", "abandon"]);
     assert!(effects.shepherd.is_none());
     assert!(
         !states.plan.is_plan_mode(),

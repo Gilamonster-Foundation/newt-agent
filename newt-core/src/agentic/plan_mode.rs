@@ -147,12 +147,20 @@ pub enum PlanVerdict {
     /// obtained at all (unavailable/cancelled/exit/closed/failed all fail
     /// closed to this, per [`HumanQuestionOutcome`]'s own variants).
     StayClamped { feedback: Option<String> },
+    /// #3648: the operator dropped the plan instead of approving or staying.
+    /// Leave plan mode, clear the draft so nothing is presented or seeded
+    /// later, queue no turn, and hand nothing to members. For
+    /// [`PlanEntry::OperatorSelected`] this also requests a switch back to
+    /// [`crate::operating_mode::OperatingMode::Chat`], since `/mode plan`
+    /// was the operator's own standing choice.
+    Abandoned,
 }
 
-/// The three answers a plan question offers, in presentation order. `yes`
-/// is the default for a blank submission (`[Y/n/discuss]`). Cancellation or
-/// unavailable input is not a submission and never approves. `discuss` opens
-/// a free-text follow-up whose text is fed back to the model.
+/// The answers a plan question offers, in presentation order. `yes`
+/// is the default for a blank submission (`[Y/n/discuss/abandon]`).
+/// Cancellation or unavailable input is not a submission and never approves.
+/// `discuss` opens a free-text follow-up whose text is fed back to the model.
+/// `abandon` (#3648) drops the plan and returns to chat.
 pub const PLAN_APPROVAL_CHOICES: &[newt_policy::permissions::ChoiceSpec] = &[
     newt_policy::permissions::ChoiceSpec {
         id: "yes",
@@ -172,11 +180,18 @@ pub const PLAN_APPROVAL_CHOICES: &[newt_policy::permissions::ChoiceSpec] = &[
         key: "d",
         role: newt_interaction::SemanticRole::Value,
     },
+    newt_policy::permissions::ChoiceSpec {
+        id: "abandon",
+        label: "abandon — drop this plan and return to chat",
+        key: "a",
+        role: newt_interaction::SemanticRole::Deny,
+    },
 ];
 
-/// Map a submitted answer to approval, decline or verbatim feedback.
-/// Blank, `y`/`yes`, and bare continuation answers approve; `n`/`no` declines.
-/// Non-answer outcomes always retain the clamp, regardless of the default.
+/// Map a submitted answer to approval, decline, abandon or verbatim feedback.
+/// Blank, `y`/`yes`, and bare continuation answers approve; `n`/`no` declines;
+/// `abandon`/`a` (#3648) drops the plan. Non-answer outcomes always retain the
+/// clamp, regardless of the default.
 #[must_use]
 pub fn plan_verdict(
     _entry: PlanEntry,
@@ -202,6 +217,11 @@ pub fn plan_verdict(
     }
     if trimmed.eq_ignore_ascii_case("n") || trimmed.eq_ignore_ascii_case("no") {
         return PlanVerdict::StayClamped { feedback: None };
+    }
+    // #3648: the fourth offered answer. Checked after yes/no so the existing
+    // mappings are untouched; `a` is not a bare continuation.
+    if trimmed.eq_ignore_ascii_case("abandon") || trimmed.eq_ignore_ascii_case("a") {
+        return PlanVerdict::Abandoned;
     }
     PlanVerdict::StayClamped {
         feedback: Some(text),
@@ -239,7 +259,7 @@ mod tests {
                 .iter()
                 .map(|choice| choice.id)
                 .collect::<Vec<_>>(),
-            ["yes", "no", "discuss"]
+            ["yes", "no", "discuss", "abandon"]
         );
     }
 
@@ -283,6 +303,29 @@ mod tests {
                 "{text:?} must decline with no feedback"
             );
         }
+    }
+
+    /// #3648: the abandon answers drop the plan instead of staying clamped.
+    #[test]
+    fn abandon_answers_drop_the_plan() {
+        for text in ["abandon", "A", "a", " Abandon "] {
+            assert_eq!(
+                plan_verdict(
+                    PlanEntry::IntakeInferred,
+                    HumanQuestionOutcome::Answer(text.to_string())
+                ),
+                PlanVerdict::Abandoned,
+                "{text:?} must abandon"
+            );
+        }
+        // Control: `n` still declines with no feedback — a plain stay.
+        assert_eq!(
+            plan_verdict(
+                PlanEntry::IntakeInferred,
+                HumanQuestionOutcome::Answer("n".to_string())
+            ),
+            PlanVerdict::StayClamped { feedback: None }
+        );
     }
 
     #[test]

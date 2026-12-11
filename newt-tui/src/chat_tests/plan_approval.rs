@@ -367,8 +367,8 @@ impl PermissionGate for ScriptedGate {
     ) -> HumanQuestionOutcome {
         assert_eq!(
             options.iter().map(|o| o.id).collect::<Vec<_>>(),
-            vec!["yes", "no", "discuss"],
-            "the plan question offers exactly its three answers, yes first"
+            vec!["yes", "no", "discuss", "abandon"],
+            "the plan question offers exactly its four answers, yes first"
         );
         self.ask_question(question)
     }
@@ -597,7 +597,10 @@ fn approval_queues_exactly_one_harness_turn_with_the_presented_plan() {
 
     let effects = approve(&mut gate, &states, PlanEntry::ModelDuringAct, Some(&a));
 
-    assert_eq!(gate.asked, vec!["Approve this plan? [Y/n/discuss] "]);
+    assert_eq!(
+        gate.asked,
+        vec!["Approve this plan? [Y/n/discuss/abandon] "]
+    );
     assert!(!states.plan.is_plan_mode(), "clamp lifted");
     assert!(!effects.switch_to_dev);
     let (input, origin) = effects.queued.expect("one continuation").into_input();
@@ -647,6 +650,7 @@ fn every_non_approval_outcome_queues_nothing_and_keeps_the_clamp() {
         assert!(effects.queued.is_none(), "{outcome:?} queued a turn");
         assert!(states.plan.is_plan_mode(), "{outcome:?} lifted the clamp");
         assert!(!effects.switch_to_dev);
+        assert!(!effects.abandoned, "{outcome:?} abandoned the plan");
         assert!(
             states
                 .plan_draft
@@ -803,7 +807,7 @@ fn operator_selected_approval_asks_about_the_mode_switch_and_requests_it() {
     let effects = approve(&mut gate, &states, PlanEntry::OperatorSelected, Some(&a));
     assert_eq!(
         gate.asked,
-        vec!["Approve this plan and switch to /mode dev? [Y/n/discuss] "]
+        vec!["Approve this plan and switch to /mode dev? [Y/n/discuss/abandon] "]
     );
     assert!(effects.switch_to_dev);
     assert!(effects.queued.is_some());
@@ -972,7 +976,7 @@ fn plan_default_yes_blank_approval_seeds_implementation() {
             let effects = approve(&mut gate, &states, entry, Some(&parent));
             assert!(!states.plan.is_plan_mode());
             assert_eq!(effects.switch_to_dev, entry == PlanEntry::OperatorSelected);
-            assert!(gate.asked[0].contains("[Y/n/discuss]"));
+            assert!(gate.asked[0].contains("[Y/n/discuss/abandon]"));
             let (input, origin) = effects.queued.expect("one implementing turn").into_input();
             let ReadOutcome::Line(line) = input else {
                 panic!("implementation line")
@@ -986,6 +990,56 @@ fn plan_default_yes_blank_approval_seeds_implementation() {
                 .plan_draft
                 .take_approved(parent.active().root_prompt_id())
                 .is_none());
+        }
+    }
+}
+
+/// #3648: `abandon` (or its key `a`) leaves plan mode, queues nothing,
+/// requests no mode switch for non-OperatorSelected entries, and clears the
+/// presented snapshot so nothing is seeded later.
+#[test]
+fn abandon_leaves_plan_mode_with_nothing_queued() {
+    for entry in [
+        PlanEntry::IntakeInferred,
+        PlanEntry::ModelDuringAct,
+        PlanEntry::OperatorSelected,
+    ] {
+        for answer_text in ["abandon", "a"] {
+            let states = ConversationModeStates::default();
+            let parent = objective("A");
+            presented_plan(&states, &parent, "# plan A");
+            let mut gate = ScriptedGate::new([answer(answer_text)]);
+            let effects = approve(&mut gate, &states, entry, Some(&parent));
+            assert!(
+                !states.plan.is_plan_mode(),
+                "{entry:?}/{answer_text}: plan mode must be left"
+            );
+            assert!(
+                effects.queued.is_none(),
+                "{entry:?}/{answer_text}: nothing may be queued"
+            );
+            assert!(
+                !effects.switch_to_dev,
+                "{entry:?}/{answer_text}: must not switch to dev"
+            );
+            // #3648: only the operator's own `/mode plan` asks for a mode
+            // switch at the question, so only it requests a way back to chat.
+            assert_eq!(
+                effects.switch_to_chat,
+                entry == PlanEntry::OperatorSelected,
+                "{entry:?}/{answer_text}: chat switch request"
+            );
+            assert!(
+                effects.abandoned,
+                "{entry:?}/{answer_text}: abandon must flag the effect"
+            );
+            assert!(
+                states
+                    .plan_draft
+                    .take_approved(parent.active().root_prompt_id())
+                    .is_none(),
+                "{entry:?}/{answer_text}: snapshot must be cleared"
+            );
         }
     }
 }
