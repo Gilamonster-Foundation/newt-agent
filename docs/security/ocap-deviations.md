@@ -91,6 +91,7 @@ A deviation is only real if the system *enforces* the bound. Two enforcement poi
 | `posture-report-honesty` | every security-posture surface is DERIVED from the same `verify_*` invariants the gates enforce, never independent prose | 🟢 closed | (a posture surface that asserts a claim the verifiers don't back — a report/enforcement drift) |
 | `platform-capability-ceiling` | an unsupported/unverified platform reports each guarantee as `unsupported` and REFUSES operations needing it — never a Linux-equivalent OCAP claim | 🟢 closed | (a non-Linux build silently claiming a kernel-backed guarantee it cannot provide) |
 | `dependency-fetch-egress` | a networked child's host allow-list is kernel-enforced | 🟠 ACTIVE (operator-gated) | the build lane's `cargo fetch --locked` without the operator's `net` grant for the crates.io hosts |
+| `flock-member-authority-snapshot` | narrowing a session's authority reaches every live delegate | 🟠 ACTIVE | nothing re-grants a running member; a member started after a narrowing gets the narrowed snapshot |
 
 ### confine-off-build
 - **Invariant (ideal):** operations requiring confinement have a compiled backend
@@ -1321,6 +1322,16 @@ A deviation is only real if the system *enforces* the bound. Two enforcement poi
 - **Ratchet guard:** `confined_exec::tests::dependency_fetch_is_online_to_crates_io_only_and_never_writes_credentials`
   pins the fence; `dependency_fetch::tests` pin the screens and the fail-closed gate.
 - **Status:** OPEN. owner: — · review-by: #1599.
+
+### flock-member-authority-snapshot
+- **Invariant (ideal):** narrowing a session's authority narrows every agent it delegated to, before that agent's next tool call.
+- **Practical caveat (now):** a `/flock` durable member takes its authority once, at launch. The host writes the session's attenuated caveats to the member's private `caveats.json` (`newt-cli/src/shepherd_host/flock.rs`, `Files::create_in`, from `flock_storage_policy` in `newt-cli/src/headless.rs`), and the member parses them once at startup through `--member-caveats` (`newt-cli/src/headless.rs`); nothing re-reads the file per message.
+- **Residual:** 🟠 ACTIVE. Until the operator stops a member, it may use authority the session has since given up — but never more than the session held when the member started.
+- **Disabled while open:** no path re-grants a running member; a member started after a narrowing gets the narrowed snapshot.
+- **Compensating controls:** the handed caveats are never wider than the session's (`flock_handoff_keeps_a_read_only_sessions_denials`, `newt-cli/src/headless.rs`); `/flock stop <name>` and stop-all end a member (`newt-tui/src/commands/flock.rs`, `newt-core/src/agentic/flock.rs`); the member's directory is created 0700 and the file 0600 on unix (`create_in`, `create_file`, `newt-cli/src/shepherd_host/flock.rs`).
+- **Closure criterion:** a session narrowing reaches every live member before its next tool call — the member re-reads its policy per message, or the host stops a member whose snapshot is wider than the session — proven by a test that narrows the session while a member is live and shows the member's next write refused.
+- **Ratchet guard:** `flock_handoff_keeps_a_read_only_sessions_denials` (`newt-cli/src/headless.rs`), which pins what a read-only session hands a member, and `flock_message_slot_is_outside_the_workspace` (`newt-cli/src/shepherd_host/flock.rs`), which reads `caveats.json` back and checks it holds exactly the handed caveats.
+- **Status:** OPEN. owner: `/flock` · review-by: #3611.
 
 ### Known issues (governed push)
 
