@@ -718,7 +718,7 @@ mod tests {
             .into_iter()
             .filter(|line| line != "── member said ──")
             .collect();
-        assert_eq!(answers, ["one", "two"]);
+        assert_eq!(answers, ["│ one", "│ two"]);
 
         close.send(true).unwrap();
         tokio::time::timeout(Duration::from_secs(1), task)
@@ -763,7 +763,7 @@ mod tests {
             .into_iter()
             .filter(|line| line != "── member said ──")
             .collect();
-        assert_eq!(answers, ["one", "two"]);
+        assert_eq!(answers, ["│ one", "│ two"]);
         assert_eq!(answered.try_recv(), Ok(()));
         assert_eq!(
             answered.try_recv(),
