@@ -89,6 +89,7 @@ const ENV_KEYS: &[&str] = &[
     "NEWT_THINKING",
     "NEWT_NUDGE",
     "NEWT_MARKDOWN",
+    "NEWT_PREFIX_KEY",
     // #3370: `/flock shepherd on|off` and each shepherd seat's session override.
     crate::config::SHEPHERD_ENV,
     crate::config::ShepherdSeat::Coder.env(),
