@@ -23,6 +23,14 @@ pub(crate) enum ActionKind {
     Reconnect,
     #[cfg(feature = "rich-tui")]
     Test,
+    #[cfg(feature = "rich-tui")]
+    Mute,
+    #[cfg(feature = "rich-tui")]
+    Unmute,
+    #[cfg(feature = "rich-tui")]
+    Add,
+    #[cfg(feature = "rich-tui")]
+    Remove,
 }
 
 pub(crate) struct Context<'a> {
@@ -317,7 +325,7 @@ pub(crate) fn run<F>(
 where
     F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice,
 {
-    let report = discovery(context.cfg, context.workspace);
+    let report = crate::mcp_auth::current_report(context.workspace)?;
     let mut panel = McpPanel::new(
         views(mcp, &report),
         context
@@ -330,13 +338,29 @@ where
     let (color, verbose) = (gate.color, gate.verbose);
     let mut commit = |text: &str| crate::print_newt(text, color, verbose);
     loop {
-        let window = surface.open_panel(crate::session_worker::PanelMode::Inline(24));
+        let window = surface.open_panel(crate::session_worker::PanelMode::Transcript(24));
         crate::panel::drive(&mut panel, 24, window.as_ref())?;
         drop(window);
         let Some(action) = panel.take_action() else {
             return Ok(());
         };
-        let report = discovery(context.cfg, context.workspace);
+        let report = crate::mcp_auth::current_report(context.workspace)?;
+        if action.kind == ActionKind::Add {
+            let result = crate::mcp_auth::add_registration(context.workspace, surface, gate.exit);
+            let message = match result {
+                Ok(true) => "Server added · select it to sign in or reconnect".into(),
+                Ok(false) => "Add cancelled".into(),
+                Err(error) => error.to_string(),
+            };
+            outcome(&mut panel, message, &mut commit);
+            let report = crate::mcp_auth::current_report(context.workspace)?;
+            panel.refresh(views(mcp, &report));
+            panel.notices = report.diagnostics;
+            if gate.exit.is_some_and(|exit| exit.load(Ordering::Relaxed)) {
+                return Ok(());
+            }
+            continue;
+        }
         let Some(server) = report
             .servers
             .iter()
@@ -350,6 +374,50 @@ where
             continue;
         };
         let entry = &server.entry;
+        if action.kind == ActionKind::Remove {
+            let result = crate::mcp_auth::remove_registration(
+                &report,
+                server,
+                context.workspace,
+                mcp,
+                surface,
+                gate.exit,
+            );
+            let message = match result {
+                Ok(true) => "Registration removed · saved sign-in kept".into(),
+                Ok(false) => "Removal cancelled".into(),
+                Err(error) => error.to_string(),
+            };
+            outcome(&mut panel, message, &mut commit);
+            let report = crate::mcp_auth::current_report(context.workspace)?;
+            panel.refresh(views(mcp, &report));
+            panel.notices = report.diagnostics;
+            if gate.exit.is_some_and(|exit| exit.load(Ordering::Relaxed)) {
+                return Ok(());
+            }
+            continue;
+        }
+        if matches!(action.kind, ActionKind::Mute | ActionKind::Unmute) {
+            let access = if action.kind == ActionKind::Mute {
+                crate::mcp_auth_panel::ModelAccess::Off
+            } else {
+                crate::mcp_auth_panel::ModelAccess::Always
+            };
+            let message =
+                match crate::mcp_auth::set_model_access(server, context.workspace, mcp, access) {
+                    Ok(()) => format!(
+                        "{} · model access {} · saved for future sessions",
+                        entry.name,
+                        access.label()
+                    ),
+                    Err(error) => error.to_string(),
+                };
+            outcome(&mut panel, message, &mut commit);
+            let report = crate::mcp_auth::current_report(context.workspace)?;
+            panel.refresh(views(mcp, &report));
+            panel.notices = report.diagnostics;
+            continue;
+        }
         context.cancel.store(false, Ordering::Relaxed);
         if action.kind == ActionKind::Login && entry.transport == TransportKind::Stdio {
             let Some(argv) = entry.operator_login_argv() else {
@@ -404,7 +472,7 @@ where
             Err(error) => failure_message(&error),
         };
         outcome(&mut panel, message, &mut commit);
-        let report = discovery(context.cfg, context.workspace);
+        let report = crate::mcp_auth::current_report(context.workspace)?;
         panel.refresh(views(mcp, &report));
         panel.notices = report.diagnostics;
         if gate.exit.is_some_and(|exit| exit.load(Ordering::Relaxed)) {

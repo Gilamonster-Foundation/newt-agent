@@ -2223,6 +2223,29 @@ mod tests {
         assert!(lean.is_muted("granted"));
     }
 
+    /// A fresh session reads the serialized choice through the normal config
+    /// decoder; the core owning-file test separately grounds durable writeback.
+    #[test]
+    fn saved_model_access_survives_a_fresh_session() {
+        let mut entry = http_entry("https://example.test/mcp");
+        for on in [true, false] {
+            entry.model_access = on;
+            let saved = newt_core::Config::with_mcp_server_added("", &entry).unwrap();
+            entry = newt_core::mcp::parse_newt_mcp_toml_checked(&saved)
+                .unwrap()
+                .remove(0);
+            let fresh = Mcp::from_launch(
+                Vec::new(),
+                Vec::new(),
+                None,
+                true,
+                true,
+                vec![entry.clone()],
+            );
+            assert_eq!(fresh.is_muted(&entry.name), !on);
+        }
+    }
+
     #[test]
     fn drop_server_clears_session_mute() {
         let mut mcp = Mcp::empty();

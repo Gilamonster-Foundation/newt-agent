@@ -190,7 +190,7 @@ fn model_access(mcp: &Mcp, entry: &McpServerEntry) -> Option<ModelAccess> {
 }
 
 #[cfg(feature = "rich-tui")]
-fn set_model_access(
+pub(crate) fn set_model_access(
     selected: &DiscoveredMcpServer,
     workspace: &str,
     mcp: &mut Mcp,
@@ -261,7 +261,72 @@ fn next_definition(
 }
 
 #[cfg(feature = "rich-tui")]
-fn remove_registration(
+pub(crate) fn add_registration(
+    workspace: &str,
+    surface: &mut dyn InputSurface,
+    exit: Option<&std::sync::atomic::AtomicBool>,
+) -> anyhow::Result<bool> {
+    let mut ask = |interaction: &SurfaceInteraction| {
+        let answer = surface.present_interaction(interaction);
+        if answer == newt_policy::HumanQuestionOutcome::ExitRequested {
+            if let Some(exit) = exit {
+                exit.store(true, Ordering::Relaxed);
+            }
+        }
+        answer
+    };
+    let Some(entry) = crate::mcp_auth_panel::registration_form(&mut ask)? else {
+        return Ok(false);
+    };
+    let report = current_report(workspace)?;
+    anyhow::ensure!(
+        !report.servers.iter().any(|s| s.entry.name == entry.name),
+        "A server with that name is already registered."
+    );
+    let path = Config::user_config_dir()
+        .ok_or_else(|| anyhow::anyhow!("Cannot locate the Newt configuration directory."))?
+        .join("mcp.toml");
+    let snapshot = Config::read_optional_mcp_file(&path)?;
+    let target = if entry.transport == TransportKind::Http {
+        entry.url.as_deref().unwrap_or_default().to_owned()
+    } else {
+        format!(
+            "{} {:?}",
+            entry.command.as_deref().unwrap_or_default(),
+            entry.args
+        )
+    };
+    let oauth = entry
+        .oauth_client_id
+        .as_ref()
+        .map_or_else(String::new, |id| {
+            format!(
+                "\nOAuth client ID: {} · callback port: {}",
+                id.escape_debug(),
+                entry
+                    .oauth_callback_port
+                    .map_or_else(|| "automatic".into(), |port| port.to_string())
+            )
+        });
+    let body = format!("Add {}?\n{target}{oauth}\nSave in {}. Model access starts Off; sign in or reconnect, then use Space to enable it.", entry.name.escape_debug(), path.display());
+    if crate::mcp_auth_panel::confirm_action(&body, ("n", "Cancel"), ("y", "Add server"), &mut ask)
+        != Some(true)
+    {
+        return Ok(false);
+    }
+    anyhow::ensure!(
+        !current_report(workspace)?
+            .servers
+            .iter()
+            .any(|s| s.entry.name == entry.name),
+        "A server with that name was registered while the form was open."
+    );
+    Config::add_mcp_registration(&path, &entry, snapshot.as_deref())?;
+    Ok(true)
+}
+
+#[cfg(feature = "rich-tui")]
+pub(crate) fn remove_registration(
     report: &McpDiscoveryReport,
     selected: &DiscoveredMcpServer,
     workspace: &str,

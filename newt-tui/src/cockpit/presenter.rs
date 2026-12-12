@@ -1719,6 +1719,11 @@ impl Presenter {
                 }
                 let mut rows = match mode {
                     PanelMode::Inline(requested) => self.take_modal_rows(requested)?,
+                    PanelMode::Transcript(requested) => ModalRows {
+                        requested,
+                        reservation: Some(self.screen.reserve_modal_rows(requested)?),
+                        alternate: None,
+                    },
                     // The caller's alternate buffer occludes the composer and
                     // saves the primary screen. Do not erase or scroll it first.
                     PanelMode::AlternateScreen => ModalRows {
@@ -2117,6 +2122,13 @@ impl Presenter {
         let reservation = rows.and_then(|rows| rows.reservation);
         let cleanup = self.finish_modal_rows(reservation.as_ref());
         let released = self.screen.tty.release();
+        // A blocking panel's drag guard disables SGR reporting on drop. Its
+        // lifetime is entirely inside handle_request, so the main loop never
+        // observes a suspended edge; restore the session guard here too.
+        #[cfg(feature = "live-spill")]
+        if let Some(mouse) = &self.mouse {
+            mouse.reassert();
+        }
         cleanup.and(released)
     }
 
@@ -4002,9 +4014,10 @@ pub(crate) use terminal_acceptance::cockpit_psyche_case;
 pub(crate) use terminal_acceptance::{
     cockpit_acceptance_case, cockpit_agent_list_case, cockpit_bang_case,
     cockpit_buffered_input_case, cockpit_clarification_input_case, cockpit_panel_gap_case,
-    cockpit_panel_loop_case, cockpit_panel_reopen_case, cockpit_resize_anchor_case,
-    flock_ctrl_c_switched_in_case, flock_enter_ended_case, flock_exit_case, flock_sent_line_case,
-    flock_wq_case, panel_live_resize_case, panel_resize_case,
+    cockpit_panel_loop_case, cockpit_panel_reopen_case, cockpit_panel_transcript_case,
+    cockpit_resize_anchor_case, flock_ctrl_c_switched_in_case, flock_enter_ended_case,
+    flock_exit_case, flock_sent_line_case, flock_wq_case, panel_live_resize_case,
+    panel_resize_case,
 };
 
 #[cfg(feature = "live-spill")]
