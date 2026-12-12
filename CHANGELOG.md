@@ -365,6 +365,10 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 
 ### Fixed
 
+- On a llama.cpp router, newt took the training context the router lists in
+  `/v1/models` as the model's context window. So a long session overran the
+  window the server runs and failed with a 400. Newt now also asks `/props`
+  for the model and keeps the smaller window (#3659).
 - The session showed nothing while the harness asked the model whether a
   flagged sentence needed your input, or which decision an answer without a
   number was about. On a slow backend that looked like a hang. A spinner now
