@@ -5,7 +5,10 @@ name: Release
 # The same check holds every other job to both acceptance tiers unless it
 # lists the job as publishing nothing, and keeps the repository write token
 # away from those exempt jobs. Binary/wheel/npm assembly and publication are
-# CI-only.
+# CI-only, and so is the source preflight (#3163): on main it holds the
+# crates.io upload and the sdist, with a warning, because main builds through
+# a [patch] until the agent-bridle fork retires. Its unit tests run in the
+# hook with the other publish-order tests.
 
 # Patterned on agent-mesh's release.yml: a single PyO3 cdylib wheel
 # (`newt-agent-py`) for two OSes (Linux + macOS — Windows fails on
@@ -23,8 +26,8 @@ name: Release
 # account-scoped tokens, so NEW components publish with no per-registry
 # per-project setup — just add the crate to the publish matrix:
 #  - CARGO_REGISTRY_TOKEN — crates.io publish (publish-crates job)
-#  - PYPI_API_TOKEN       — PyPI wheel publish (publish-pypi job),
-#                           scope "Entire account"
+#  - PYPI_API_TOKEN       — PyPI publish (publish-pypi and publish-pypi-sdist
+#                           jobs), scope "Entire account"
 
 on:
   push:
@@ -433,10 +436,12 @@ jobs:
       - name: Collect archives
         run: |
           mkdir -p dist
+          # #3163: the sdist matches *.tar.gz too, but it ships only from
+          # publish-pypi-sdist, which crates-io-preflight can hold.
           find all-artifacts -type f \
             \( -name '*.tar.gz' -o -name '*.zip' -o -name '*.deb' \
                -o -name '*.rpm' -o -name '*.nupkg' -o -name 'newt.rb' \) \
-            -exec cp {} dist/ \;
+            ! -name 'newt_agent_py-*' -exec cp {} dist/ \;
           # The SBOM ships only on a v* release tag (any other tag gets none).
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             find all-artifacts -type f -name '*.spdx.json' -exec cp {} dist/ \;
@@ -474,16 +479,37 @@ jobs:
           python3 scripts/test_publish_order.py
           python3 scripts/check_publish_order.py /tmp/workspace-metadata.json
 
+  # #3163: a `[patch]` applies only inside this workspace, so a crates.io user
+  # builds the unpatched release of each patched dependency. Published
+  # newt-core 0.8.x called agent-bridle APIs that only the vendored patch
+  # carried, and did not compile. The sdist keeps the [patch] table but not
+  # the paths it names. This job holds the uploads of source while any
+  # published crate builds a patched package, under any feature, or any
+  # [patch] names a path. A hold warns and sets source_release=false; only
+  # publish-crates and publish-pypi-sdist require it to be true. The run stays
+  # green, and the binaries, npm packages and wheels still ship the patched
+  # build that was tested here. check_publish_order.py enforces this wiring.
+  crates-io-preflight:
+    name: Hold the uploads of source while they would not build
+    runs-on: ubuntu-latest
+    outputs:
+      source_release: ${{ steps.preflight.outputs.source_release }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check that the crates and the sdist build without the [patch]
+        id: preflight
+        run: |
+          set -euo pipefail
+          cargo metadata --locked --all-features --format-version 1 | python3 scripts/check_publish_order.py --crates-io -
+
   publish-crates:
     name: Publish ${{ matrix.crate }} → crates.io
-    # Enabled once agent-bridle 0.1.0 landed on crates.io (agent-bridle#21).
-    # newt-tui and newt-mcp-server now declare `agent-bridle = "0.1"` as a
-    # registry dep; the workspace [patch.crates-io] is removed after crates.io
-    # indexes agent-bridle.
-    if: startsWith(github.ref, 'refs/tags/')
+    if: startsWith(github.ref, 'refs/tags/') && needs.crates-io-preflight.outputs.source_release == 'true'
     # #2873: no crate uploads until every gate job has passed. A gate job
     # going red holds this job; a registry-side failure elsewhere does not.
-    needs: [setup-acceptance, mcp-import-acceptance, build-binaries, build-wheels, build-sdist, check-publish-order, npm-preflight]
+    # #3163: crates-io-preflight holds it while a crate builds through [patch].
+    needs: [setup-acceptance, mcp-import-acceptance, build-binaries, build-wheels, build-sdist, check-publish-order, npm-preflight, crates-io-preflight]
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false   # leaves keep going if one fails
@@ -685,7 +711,7 @@ jobs:
     needs: [setup-acceptance, mcp-import-acceptance, build-binaries, build-wheels, build-sdist, check-publish-order, npm-preflight]
     if: startsWith(github.ref, 'refs/tags/v')
     steps:
-      - name: Download all wheels + sdist
+      - name: Download all wheels
         uses: actions/download-artifact@v4
         with:
           path: dist-merged
@@ -693,11 +719,11 @@ jobs:
         run: |
           set -eux
           mkdir -p dist
-          # Only the Python package (newt_agent_py-*) may go to PyPI. The
+          # Only the wheels go to PyPI here. The sdist is source, so it waits
+          # for the crates.io preflight in publish-pypi-sdist (#3163). The
           # newt-agent-v* binary archives are GitHub-release assets, not Python
-          # dists; a broad *.tar.gz glob would copy those binary tarballs here
-          # and pypi-publish would fail with InvalidDistribution: No PKG-INFO.
-          find dist-merged -type f \( -name 'newt_agent_py-*.whl' -o -name 'newt_agent_py-*.tar.gz' \) -exec cp {} dist/ \;
+          # dists, and pypi-publish fails on them with No PKG-INFO.
+          find dist-merged -type f -name 'newt_agent_py-*.whl' -exec cp {} dist/ \;
           ls -lh dist/
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
@@ -711,6 +737,29 @@ jobs:
           # default raises "Attestations are not supported when using a
           # username/password" and the 0.6.5 PyPI upload failed. We auth with an
           # account-scoped API token, so attestations MUST be disabled here.
+          attestations: false
+          skip-existing: true
+
+  # #3163: pip builds the sdist outside this workspace. The newt-agent-py
+  # 0.8.6 sdist kept the [patch] but not vendor/, so it could not build.
+  # PyPI accepts the sdist after the wheels, so only it waits.
+  publish-pypi-sdist:
+    name: Publish the sdist to PyPI
+    runs-on: ubuntu-latest
+    needs: [setup-acceptance, mcp-import-acceptance, build-binaries, build-wheels, build-sdist, check-publish-order, npm-preflight, crates-io-preflight]
+    if: startsWith(github.ref, 'refs/tags/v') && needs.crates-io-preflight.outputs.source_release == 'true'
+    steps:
+      - name: Download the sdist
+        uses: actions/download-artifact@v4
+        with:
+          name: sdist
+          path: dist
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/
+          # The same token auth as publish-pypi, so attestations stay off (#121).
+          password: ${{ secrets.PYPI_API_TOKEN }}
           attestations: false
           skip-existing: true
 

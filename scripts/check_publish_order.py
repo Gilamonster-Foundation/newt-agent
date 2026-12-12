@@ -14,7 +14,13 @@ import yaml
 # Release jobs that upload to a registry, and the jobs that can fail without
 # uploading. An upload cannot be taken back, so every publish job must reach
 # every gate through `needs:` (#2873: v0.8.0 half-published twice).
-PUBLISH_JOBS = ("publish-crates", "build-npm", "publish-npm-meta", "publish-pypi")
+PUBLISH_JOBS = (
+    "publish-crates",
+    "build-npm",
+    "publish-npm-meta",
+    "publish-pypi",
+    "publish-pypi-sdist",
+)
 ACCEPTANCE = ("setup-acceptance", "mcp-import-acceptance")
 RELEASE_GATES = (
     *ACCEPTANCE,
@@ -24,12 +30,22 @@ RELEASE_GATES = (
     "check-publish-order",
     "npm-preflight",
 )
+# The uploads of source also wait for this gate's verdict. A `[patch]` applies
+# only inside this workspace, so a crate from crates.io gets the unpatched
+# release of a patched dependency, and the PyPI sdist keeps the `[patch]` table
+# but not the paths it names (#3163). The binaries, npm packages and wheels ship
+# what was built here, through the patch, so they do not wait. A hold is a
+# warning, not a failure: the rest of the release stays green.
+CRATES_IO_GATE = "crates-io-preflight"
+SOURCE_UPLOADS = ("publish-crates", "publish-pypi-sdist")
+SOURCE_RELEASE = "source_release"
+HOLD = f"needs.{CRATES_IO_GATE}.outputs.{SOURCE_RELEASE} == 'true'"
 # The builds run beside the acceptance tiers, not after them, so the built
 # archives exist before acceptance passes. Every job in release.yml therefore
 # waits for both tiers itself, unless it is listed here as publishing nothing:
 # the gates, and `sbom`, which only leaves a run artifact. A new job that
 # ships something is gated without anyone remembering to list it.
-UNGATED = frozenset(RELEASE_GATES) | {"sbom"}
+UNGATED = frozenset(RELEASE_GATES) | {CRATES_IO_GATE, "sbom"}
 # `needs:` holds a job back only while GitHub's own "every need succeeded"
 # check applies. Any status function in `if:` replaces that check, and
 # `continue-on-error` on a gate makes its failure count as success.
@@ -45,11 +61,25 @@ def gate_errors(jobs):
     ]
     errors += [
         f"gate '{gate}' holds nothing back: it sets continue-on-error"
-        for gate in RELEASE_GATES
+        for gate in (*RELEASE_GATES, CRATES_IO_GATE)
         if jobs.get(gate, {}).get("continue-on-error")
     ]
+    # The preflight passes when it holds, so `needs:` alone holds nothing.
+    errors += [
+        f"'{job}' ignores the {CRATES_IO_GATE} verdict: its `if:` must require {HOLD}"
+        for job in SOURCE_UPLOADS
+        if job in jobs and HOLD not in str(jobs[job].get("if", ""))
+    ]
+    run = " ".join(str(s.get("run", "")) for s in jobs.get(CRATES_IO_GATE, {}).get("steps", []))
+    if CRATES_IO_GATE in jobs and not ("--crates-io" in run and "--all-features" in run):
+        errors.append(
+            f"gate '{CRATES_IO_GATE}' must run check_publish_order.py --crates-io "
+            "on the --all-features resolve"
+        )
     for job, spec in jobs.items():
-        if job in PUBLISH_JOBS:
+        if job in SOURCE_UPLOADS:
+            gates = (*RELEASE_GATES, CRATES_IO_GATE)
+        elif job in PUBLISH_JOBS:
             gates = RELEASE_GATES
         elif job in UNGATED:
             continue
@@ -361,6 +391,100 @@ def crates_io_versions(name, urlopen=urllib.request.urlopen):
         raise RegistryError(f"{type(error).__name__}: {error}") from error
 
 
+CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
+
+
+def patched_builds(metadata, matrix, manifest):
+    """{patched package: [published crates that build it]} (#3163).
+
+    `[patch]` applies only inside this workspace, so a crates.io user builds the
+    unpatched release instead: published newt-core 0.8.x called agent-bridle APIs
+    that only the vendored patch carried, and did not compile. `metadata` is the
+    `cargo metadata --all-features` resolve, so a patch reached only through an
+    optional feature counts too. A dev-dependency is never built for a crates.io
+    user, so dev edges are not followed.
+    """
+    names = {
+        entry.get("package", name)
+        for table in manifest.get("patch", {}).values()
+        for name, entry in table.items()
+    }
+    packages = {p["id"]: p for p in metadata["packages"]}
+    deps = {
+        node["id"]: [
+            d["pkg"] for d in node["deps"] if any(k["kind"] != "dev" for k in d["dep_kinds"])
+        ]
+        for node in metadata["resolve"]["nodes"]
+    }
+    found = {}
+    for root in metadata["workspace_members"]:
+        if packages[root]["name"] not in matrix:
+            continue
+        seen, todo = set(), [root]
+        while todo:
+            for dep in deps[todo.pop()]:
+                if dep not in seen:
+                    seen.add(dep)
+                    todo.append(dep)
+        for dep in seen:
+            if packages[dep]["name"] in names and packages[dep]["source"] != CRATES_IO:
+                found.setdefault(packages[dep]["name"], []).append(packages[root]["name"])
+    return {name: sorted(crates) for name, crates in sorted(found.items())}
+
+
+def path_patches(manifest):
+    """`[patch]` entries that name a local path (#3163).
+
+    maturin copies the root manifest into the sdist but not the patched paths,
+    and cargo refuses a missing patch path even when nothing uses it, so any one
+    of them breaks the sdist build.
+    """
+    return sorted(
+        name
+        for table in manifest.get("patch", {}).values()
+        for name, entry in table.items()
+        if "path" in entry
+    )
+
+
+def _record_output(key, value):
+    """Append `key=value` to the GitHub step output, when there is one."""
+    if path := os.environ.get("GITHUB_OUTPUT"):
+        with open(path, "a", encoding="utf-8") as output:
+            output.write(f"{key}={value}\n")
+
+
+def crates_io_preflight(metadata, matrix, load=_load_toml, record=_record_output):
+    """Record whether the uploads of source can ship (#3163).
+
+    The verdict is the job's `source_release` output, which each upload of source
+    requires. A hold warns and exits 0, so the binaries, npm packages and wheels
+    ship from a green run.
+    """
+    manifest = load(os.path.join(metadata.get("workspace_root", "."), "Cargo.toml"))
+    found = patched_builds(metadata, matrix, manifest)
+    paths = path_patches(manifest)
+    for name, crates in found.items():
+        print(
+            f"::warning::crates.io: '{name}' comes from this workspace's [patch], which "
+            f"crates.io users do not get, and {len(crates)} published crates build it: "
+            f"{', '.join(crates)}. Release the patched code upstream and remove the "
+            "patch (#3163)"
+        )
+    for name in paths:
+        print(
+            f"::warning::sdist: [patch] '{name}' names a local path, which the sdist "
+            "does not carry, so pip cannot build it. Remove the path patch (#3163)"
+        )
+    held = bool(found or paths)
+    record(SOURCE_RELEASE, "false" if held else "true")
+    if held:
+        print("::notice::Holding the crates.io upload and the PyPI sdist (#3163)")
+    else:
+        print(f"source preflight OK: none of {len(matrix)} crates builds a [patch]ed package")
+    return 0
+
+
 def topological_order(packages):
     """Return every publishable package in dependency order, or identify a cycle."""
     names = {p["name"] for p in packages if p.get("publish") != []}
@@ -385,13 +509,17 @@ def topological_order(packages):
 
 
 def main():
+    """`[--crates-io] <metadata.json | ->`: the publish checks, or the crates.io preflight."""
+    source = sys.argv[-1]
     metadata = (
         json.load(sys.stdin)
-        if sys.argv[1] == "-"
-        else json.loads(Path(sys.argv[1]).read_text())
+        if source == "-"
+        else json.loads(Path(source).read_text())
     )
     workflow = yaml.safe_load(Path(".github/workflows/release.yml").read_text())
     matrix = workflow["jobs"]["publish-crates"]["strategy"]["matrix"]["crate"]
+    if sys.argv[1] == "--crates-io":
+        return crates_io_preflight(metadata, matrix)
     errors = check(metadata["packages"], matrix) + gate_errors(workflow["jobs"])
     errors += token_errors(workflow)
     errors += registry_gaps(
