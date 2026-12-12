@@ -5,9 +5,10 @@ name: Release
 # The same check holds every other job to both acceptance tiers unless it
 # lists the job as publishing nothing, and keeps the repository write token
 # away from those exempt jobs. Binary/wheel/npm assembly and publication are
-# CI-only, and so is the crates.io preflight (#3163): it would refuse on main,
-# which builds through a [patch] until the agent-bridle fork retires. Its unit
-# tests run in the hook with the other publish-order tests.
+# CI-only, and so is the source preflight (#3163): on main it holds the
+# crates.io upload and the sdist, with a warning, because main builds through
+# a [patch] until the agent-bridle fork retires. Its unit tests run in the
+# hook with the other publish-order tests.
 
 # Patterned on agent-mesh's release.yml: a single PyO3 cdylib wheel
 # (`newt-agent-py`) for two OSes (Linux + macOS — Windows fails on

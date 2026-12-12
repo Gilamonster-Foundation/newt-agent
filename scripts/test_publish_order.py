@@ -490,12 +490,24 @@ class PublishGates(unittest.TestCase):
                  "on the --all-features resolve"],
             )
 
+    @staticmethod
+    def release_run(job):
+        """The run text of `job` in the real release.yml."""
+        workflow = Path(__file__).resolve().parents[1] / ".github/workflows/release.yml"
+        steps = check_publish_order.yaml.safe_load(workflow.read_text())["jobs"][job]["steps"]
+        return " ".join(s.get("run", "") for s in steps)
+
     def test_the_github_release_does_not_attach_the_sdist(self):
         """#3163: the release's *.tar.gz glob also caught the sdist, so the
         v0.8.6 release carried one that could not build. Reads the real file."""
-        workflow = Path(__file__).resolve().parents[1] / ".github/workflows/release.yml"
-        steps = check_publish_order.yaml.safe_load(workflow.read_text())["jobs"]["github-release"]["steps"]
-        self.assertIn("! -name 'newt_agent_py-*'", " ".join(s.get("run", "") for s in steps))
+        self.assertIn("! -name 'newt_agent_py-*'", self.release_run("github-release"))
+
+    def test_publish_pypi_uploads_only_the_wheels(self):
+        """#3163: the sdist waits for the preflight in publish-pypi-sdist, so
+        publish-pypi must not collect it and upload it unheld. Reads the real file."""
+        run = self.release_run("publish-pypi")
+        self.assertIn("-name 'newt_agent_py-*.whl'", run)
+        self.assertNotIn(".tar.gz", run)
 
 
 class PatchedBuilds(unittest.TestCase):
