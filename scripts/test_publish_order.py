@@ -10,6 +10,7 @@ import check_publish_order
 from check_publish_order import (
     CRATES_IO,
     CRATES_IO_GATE,
+    HOLD,
     PUBLISH_JOBS,
     REGISTRY_TIMEOUT,
     RELEASE_GATES,
@@ -340,6 +341,11 @@ class PublishGates(unittest.TestCase):
         jobs.update({job: {"needs": list(RELEASE_GATES)} for job in PUBLISH_JOBS})
         for job in SOURCE_UPLOADS:
             jobs[job]["needs"].append(CRATES_IO_GATE)
+            jobs[job]["if"] = f"startsWith(github.ref, 'refs/tags/') && {HOLD}"
+        jobs[CRATES_IO_GATE]["steps"] = [
+            {"run": "cargo metadata --locked --all-features --format-version 1 "
+                    "| python3 scripts/check_publish_order.py --crates-io -"}
+        ]
         acceptance = ["setup-acceptance", "mcp-import-acceptance"]
         jobs["github-release"] = {"needs": ["build-binaries", *acceptance]}
         jobs["sbom-attest"] = {"needs": ["build-binaries", *acceptance]}
@@ -460,6 +466,29 @@ class PublishGates(unittest.TestCase):
             ["gate 'crates-io-preflight' holds nothing back: it sets continue-on-error"],
         )
 
+    def test_the_uploads_of_source_require_the_preflight_verdict(self):
+        """The preflight passes when it holds, so an upload that only `needs:`
+        it would ship anyway; and a resolve without --all-features misses a
+        patch that an optional feature reaches."""
+        for job in SOURCE_UPLOADS:
+            jobs = self.jobs()
+            jobs[job]["if"] = "startsWith(github.ref, 'refs/tags/')"
+            self.assertEqual(
+                gate_errors(jobs),
+                [f"'{job}' ignores the crates-io-preflight verdict: its `if:` must require {HOLD}"],
+            )
+        for command in (
+            "cargo metadata --locked --format-version 1 | python3 scripts/check_publish_order.py --crates-io -",
+            "cargo metadata --locked --all-features --format-version 1 | python3 scripts/check_publish_order.py -",
+        ):
+            jobs = self.jobs()
+            jobs[CRATES_IO_GATE]["steps"] = [{"run": command}]
+            self.assertEqual(
+                gate_errors(jobs),
+                ["gate 'crates-io-preflight' must run check_publish_order.py --crates-io "
+                 "on the --all-features resolve"],
+            )
+
 
 class PatchedBuilds(unittest.TestCase):
     """#3163: `[patch]` applies only in this workspace, so published newt-core
@@ -535,19 +564,41 @@ class PatchedBuilds(unittest.TestCase):
         })
         self.assertEqual(patched_builds(metadata, ["newt-core"], self.MANIFEST), {})
 
-    def test_the_preflight_exits_nonzero_and_names_the_patch(self):
-        metadata = self.metadata({"newt-core": [("agent-bridle-core", None)]})
-        out = io.StringIO()
+    def preflight(self, metadata, manifest):
+        """(exit status, recorded verdict, printed text) of one preflight run."""
+        out, recorded = io.StringIO(), {}
         with mock.patch("sys.stdout", out):
-            code = crates_io_preflight(metadata, ["newt-core"], load=lambda _: self.MANIFEST)
-        self.assertEqual(code, 1)
-        self.assertIn(
-            "::error::crates.io: 'agent-bridle-core' comes from this workspace's [patch]",
-            out.getvalue(),
-        )
-        with mock.patch("sys.stdout", io.StringIO()):
-            self.assertEqual(crates_io_preflight(metadata, ["newt-core"], load=lambda _: {}), 0)
+            code = crates_io_preflight(
+                metadata, ["newt-core"], load=lambda _: manifest, record=recorded.__setitem__
+            )
+        return code, recorded, out.getvalue()
 
+    def test_the_preflight_holds_the_uploads_of_source_and_names_why(self):
+        """A hold is a warning: the release run stays green and ships the rest."""
+        metadata = self.metadata({"newt-core": [("agent-bridle-core", None)]})
+        code, recorded, out = self.preflight(metadata, self.MANIFEST)
+        self.assertEqual((code, recorded), (0, {"source_release": "false"}))
+        self.assertIn(
+            "::warning::crates.io: 'agent-bridle-core' comes from this workspace's [patch]",
+            out,
+        )
+        self.assertNotIn("::error::", out)
+        code, recorded, out = self.preflight(metadata, {})
+        self.assertEqual((code, recorded), (0, {"source_release": "true"}))
+
+    def test_an_unused_path_patch_still_holds_the_sdist(self):
+        """Round 2 of #3664: maturin copies `[patch]` into the sdist but not
+        `vendor/`, and cargo refuses a missing patch path even when nothing uses
+        it. Before this, a patch no published crate reaches let the sdist ship."""
+        metadata = self.metadata({"newt-core": [("serde", None)]})
+        manifest = {"patch": {"crates-io": {"unused": {"path": "vendor/unused"}}}}
+        self.assertEqual(patched_builds(metadata, ["newt-core"], manifest), {})
+        code, recorded, out = self.preflight(metadata, manifest)
+        self.assertEqual((code, recorded), (0, {"source_release": "false"}))
+        self.assertIn("::warning::sdist: [patch] 'unused' names a local path", out)
+        # A git patch nothing reaches is fetched, not missing.
+        manifest = {"patch": {"crates-io": {"term": {"git": "https://example.invalid/term"}}}}
+        self.assertEqual(self.preflight(metadata, manifest)[1], {"source_release": "true"})
 
 
 class CombinedMain(unittest.TestCase):

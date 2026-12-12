@@ -30,13 +30,16 @@ RELEASE_GATES = (
     "check-publish-order",
     "npm-preflight",
 )
-# The uploads of source also wait for this gate. A `[patch]` applies only
-# inside this workspace, so a crate from crates.io, or the PyPI sdist built by
-# pip, gets the unpatched release of a patched dependency instead (#3163). The
-# binaries, npm packages and wheels ship what was built here, through the
-# patch, so they do not wait.
+# The uploads of source also wait for this gate's verdict. A `[patch]` applies
+# only inside this workspace, so a crate from crates.io gets the unpatched
+# release of a patched dependency, and the PyPI sdist keeps the `[patch]` table
+# but not the paths it names (#3163). The binaries, npm packages and wheels ship
+# what was built here, through the patch, so they do not wait. A hold is a
+# warning, not a failure: the rest of the release stays green.
 CRATES_IO_GATE = "crates-io-preflight"
 SOURCE_UPLOADS = ("publish-crates", "publish-pypi-sdist")
+SOURCE_RELEASE = "source_release"
+HOLD = f"needs.{CRATES_IO_GATE}.outputs.{SOURCE_RELEASE} == 'true'"
 # The builds run beside the acceptance tiers, not after them, so the built
 # archives exist before acceptance passes. Every job in release.yml therefore
 # waits for both tiers itself, unless it is listed here as publishing nothing:
@@ -61,6 +64,18 @@ def gate_errors(jobs):
         for gate in (*RELEASE_GATES, CRATES_IO_GATE)
         if jobs.get(gate, {}).get("continue-on-error")
     ]
+    # The preflight passes when it holds, so `needs:` alone holds nothing.
+    errors += [
+        f"'{job}' ignores the {CRATES_IO_GATE} verdict: its `if:` must require {HOLD}"
+        for job in SOURCE_UPLOADS
+        if job in jobs and HOLD not in str(jobs[job].get("if", ""))
+    ]
+    run = " ".join(str(s.get("run", "")) for s in jobs.get(CRATES_IO_GATE, {}).get("steps", []))
+    if CRATES_IO_GATE in jobs and not ("--crates-io" in run and "--all-features" in run):
+        errors.append(
+            f"gate '{CRATES_IO_GATE}' must run check_publish_order.py --crates-io "
+            "on the --all-features resolve"
+        )
     for job, spec in jobs.items():
         if job in SOURCE_UPLOADS:
             gates = (*RELEASE_GATES, CRATES_IO_GATE)
@@ -417,20 +432,56 @@ def patched_builds(metadata, matrix, manifest):
     return {name: sorted(crates) for name, crates in sorted(found.items())}
 
 
-def crates_io_preflight(metadata, matrix, load=_load_toml):
-    """Exit status of the release job that holds the uploads of source (#3163)."""
+def path_patches(manifest):
+    """`[patch]` entries that name a local path (#3163).
+
+    maturin copies the root manifest into the sdist but not the patched paths,
+    and cargo refuses a missing patch path even when nothing uses it, so any one
+    of them breaks the sdist build.
+    """
+    return sorted(
+        name
+        for table in manifest.get("patch", {}).values()
+        for name, entry in table.items()
+        if "path" in entry
+    )
+
+
+def _record_output(key, value):
+    """Append `key=value` to the GitHub step output, when there is one."""
+    if path := os.environ.get("GITHUB_OUTPUT"):
+        with open(path, "a", encoding="utf-8") as output:
+            output.write(f"{key}={value}\n")
+
+
+def crates_io_preflight(metadata, matrix, load=_load_toml, record=_record_output):
+    """Record whether the uploads of source can ship (#3163).
+
+    The verdict is the job's `source_release` output, which each upload of source
+    requires. A hold warns and exits 0, so the binaries, npm packages and wheels
+    ship from a green run.
+    """
     manifest = load(os.path.join(metadata.get("workspace_root", "."), "Cargo.toml"))
     found = patched_builds(metadata, matrix, manifest)
+    paths = path_patches(manifest)
     for name, crates in found.items():
         print(
-            f"::error::crates.io: '{name}' comes from this workspace's [patch], which "
+            f"::warning::crates.io: '{name}' comes from this workspace's [patch], which "
             f"crates.io users do not get, and {len(crates)} published crates build it: "
             f"{', '.join(crates)}. Release the patched code upstream and remove the "
-            "patch before publishing (#3163)"
+            "patch (#3163)"
         )
-    if found:
-        return 1
-    print(f"crates.io preflight OK: none of {len(matrix)} crates builds a [patch]ed package")
+    for name in paths:
+        print(
+            f"::warning::sdist: [patch] '{name}' names a local path, which the sdist "
+            "does not carry, so pip cannot build it. Remove the path patch (#3163)"
+        )
+    held = bool(found or paths)
+    record(SOURCE_RELEASE, "false" if held else "true")
+    if held:
+        print("::notice::Holding the crates.io upload and the PyPI sdist (#3163)")
+    else:
+        print(f"source preflight OK: none of {len(matrix)} crates builds a [patch]ed package")
     return 0
 
 
