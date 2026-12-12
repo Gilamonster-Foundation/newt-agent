@@ -113,8 +113,13 @@ fn connection(server: &ServerView) -> String {
     }
     match &server.status {
         Some(McpStatus::Connected { tools, .. }) => format!(
-            "connected · {tools} tools{}",
-            if server.muted { " · muted" } else { "" }
+            "connected · {tools} tools{}{}",
+            if server.muted { " · muted" } else { "" },
+            if server.entry.model_access == server.muted {
+                " · session only"
+            } else {
+                ""
+            }
         ),
         Some(McpStatus::Disabled) => "disabled".into(),
         Some(McpStatus::Rejected { .. }) => {
@@ -130,6 +135,18 @@ fn connection(server: &ServerView) -> String {
     }
 }
 
+fn access_checkbox(server: &ServerView) -> &'static str {
+    if server.conflict.is_some() || !matches!(server.status, Some(McpStatus::Connected { .. })) {
+        "[-]"
+    } else if server.entry.model_access && !server.muted {
+        "[x]"
+    } else if !server.entry.model_access && server.muted {
+        "[ ]"
+    } else {
+        "[~]"
+    }
+}
+
 impl McpPanel {
     pub(crate) fn new(mut servers: Vec<ServerView>, sanitize_names: bool) -> Self {
         servers.sort_by_key(|server| server.source);
@@ -141,7 +158,7 @@ impl McpPanel {
             server: ListCursor::new(servers.len(), 16, 0),
             servers,
             tools,
-            actions: ListCursor::new(4, 16, 0),
+            actions: ListCursor::new(5, 16, 0),
             page: Page::Servers,
             scroll: ListCursor::new(0, 16, 0),
             width: std::cell::Cell::new(76),
@@ -264,12 +281,16 @@ impl McpPanel {
         let notices = self.notices.iter().map(|notice| row(notice.clone(), false));
         let Some(server) = self.servers.get(self.server.at()) else {
             return notices
-                .chain([row("No MCP servers discovered".into(), false)])
+                .chain([
+                    row("No MCP servers discovered".into(), false),
+                    row("+ Add server (a)".into(), false),
+                ])
                 .collect();
         };
         match self.page {
             Page::Servers => {
                 let mut rows: Vec<_> = notices.collect();
+                rows.push(row("+ Add server (a)".into(), false));
                 let mut source = None;
                 for (i, server) in self.servers.iter().enumerate() {
                     if source != Some(server.source) {
@@ -277,7 +298,12 @@ impl McpPanel {
                         source = Some(server.source);
                     }
                     rows.push(row(
-                        format!("{} · {}", server.entry.name, connection(server)),
+                        format!(
+                            "{} {} · {}",
+                            access_checkbox(server),
+                            server.entry.name,
+                            connection(server)
+                        ),
                         i == self.server.at(),
                     ));
                 }
@@ -308,6 +334,13 @@ impl McpPanel {
                     row(format!("Server: {}", server.entry.name), false),
                     row(format!("Source: {}", source_label(server.source)), false),
                     row(format!("Connection: {}", connection(server)), false),
+                    row(
+                        format!(
+                            "{} Model access · Space changes saved preference",
+                            access_checkbox(server)
+                        ),
+                        false,
+                    ),
                     row(format!("Authentication: {}", server.auth), false),
                     row(format!("OCAP: {ocap}"), false),
                     row(format!("Endpoint: {}", endpoint(&server.entry)), false),
@@ -325,6 +358,7 @@ impl McpPanel {
                         "Login",
                         "Reconnect — fresh connection",
                         "Test — list tools only",
+                        "Remove registration…",
                     ]
                     .iter()
                     .enumerate()
@@ -379,10 +413,14 @@ impl Screen for McpPanel {
                 Page::Tool => "MCP tool details",
             },
             &self.rows(),
-            if self.page == Page::Server && !self.message.is_empty() {
+            if matches!(self.page, Page::Servers | Page::Server) && !self.message.is_empty() {
                 crate::config_panel::status_line(&format!("Esc back · {}", clean(&self.message)))
             } else {
-                hint_line("↑↓ navigate · Enter select · Esc back")
+                hint_line(match self.page {
+                    Page::Servers => "Esc back · Space access · a Add · Enter select · ↑↓",
+                    Page::Server => "Esc back · Space access · Enter select · ↑↓",
+                    _ => "↑↓ navigate · Enter select · Esc back",
+                })
             },
             0,
             0,
@@ -398,8 +436,26 @@ impl Screen for McpPanel {
             };
             return Flow::Stay;
         }
+        if key == Key::Char('a') && self.page == Page::Servers {
+            self.action = Some(Action {
+                server: String::new(),
+                kind: ActionKind::Add,
+            });
+            return Flow::Close(true);
+        }
         if self.servers.is_empty() {
             return Flow::Stay;
+        }
+        if key == Key::Char(' ') && matches!(self.page, Page::Servers | Page::Server) {
+            let server = &self.servers[self.server.at()];
+            if access_checkbox(server) == "[-]" {
+                return Flow::Stay;
+            }
+            return self.request(if server.entry.model_access {
+                ActionKind::Mute
+            } else {
+                ActionKind::Unmute
+            });
         }
         if key == Key::Enter {
             self.page = match self.page {
@@ -415,7 +471,8 @@ impl Screen for McpPanel {
                         0 => Page::Tools,
                         1 => return self.request(ActionKind::Login),
                         2 => return self.request(ActionKind::Reconnect),
-                        _ => return self.request(ActionKind::Test),
+                        3 => return self.request(ActionKind::Test),
+                        _ => return self.request(ActionKind::Remove),
                     }
                 }
                 Page::Tools => {
@@ -500,6 +557,86 @@ mod tests {
             .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn registrations_can_be_added_when_empty_and_removed_from_details() {
+        let mut empty = McpPanel::new(Vec::new(), true);
+        assert!(render(&empty, 80, 12).contains("Add server"));
+        assert_eq!(empty.key(Key::Char('a')), Flow::Close(true));
+        assert_eq!(empty.take_action().unwrap().kind, ActionKind::Add);
+        let mut panel = McpPanel::new(vec![server("documents")], true);
+        panel.key(Key::Enter);
+        for _ in 0..4 {
+            panel.key(Key::Down);
+        }
+        assert_eq!(panel.key(Key::Enter), Flow::Close(true));
+        let action = panel.take_action().unwrap();
+        assert_eq!(action.kind, ActionKind::Remove);
+        assert_eq!(action.server, "documents");
+    }
+
+    #[test]
+    fn session_access_checkboxes_follow_live_state_and_request_explicit_changes() {
+        let mut muted = server("muted");
+        muted.muted = true;
+        let mut active = server("active");
+        active.entry.model_access = true;
+        let mut temporary_mute = server("temporary-mute");
+        temporary_mute.entry.model_access = true;
+        temporary_mute.muted = true;
+        let mut panel = McpPanel::new(
+            vec![active, muted, server("temporary"), temporary_mute],
+            true,
+        );
+        let text = render(&panel, 100, 15);
+        assert!(text.contains("[x] active"), "{text}");
+        assert!(text.contains("[ ] muted"), "{text}");
+        assert!(text.contains("[~] temporary ·"), "{text}");
+        assert!(text.contains("[~] temporary-mute ·"), "{text}");
+        assert!(text.contains("session only"), "{text}");
+        assert!(text.contains("Space"), "{text}");
+        assert_eq!(panel.key(Key::Char(' ')), Flow::Close(true));
+        let action = panel.take_action().unwrap();
+        assert_eq!(action.server, "active");
+        assert_eq!(action.kind, ActionKind::Mute);
+        panel.key(Key::Down);
+        panel.key(Key::Enter);
+        assert!(render(&panel, 100, 18).contains("[ ] Model access"));
+        assert_eq!(panel.key(Key::Char(' ')), Flow::Close(true));
+        let action = panel.take_action().unwrap();
+        assert_eq!(action.server, "muted");
+        assert_eq!(action.kind, ActionKind::Unmute);
+        panel.key(Key::Esc);
+        panel.key(Key::Down);
+        assert_eq!(panel.key(Key::Char(' ')), Flow::Close(true));
+        let action = panel.take_action().unwrap();
+        assert_eq!(action.server, "temporary");
+        assert_eq!(action.kind, ActionKind::Unmute);
+        panel.key(Key::Down);
+        assert_eq!(panel.key(Key::Char(' ')), Flow::Close(true));
+        let action = panel.take_action().unwrap();
+        assert_eq!(action.server, "temporary-mute");
+        assert_eq!(action.kind, ActionKind::Mute);
+    }
+
+    #[test]
+    fn unavailable_servers_cannot_toggle_session_access() {
+        for status in [None, Some(McpStatus::Disabled)] {
+            let mut unavailable = server("unavailable");
+            unavailable.status = status;
+            let mut panel = McpPanel::new(vec![unavailable], true);
+            assert!(render(&panel, 100, 15).contains("[-] unavailable"));
+            for key in [Key::Char(' '), Key::Enter, Key::Char(' ')] {
+                assert_eq!(panel.key(key), Flow::Stay);
+                assert!(panel.take_action().is_none());
+            }
+        }
+        let mut conflicted = server("shadowed");
+        conflicted.conflict = Some("winner".into());
+        let mut panel = McpPanel::new(vec![conflicted], true);
+        assert_eq!(panel.key(Key::Char(' ')), Flow::Stay);
+        assert!(panel.take_action().is_none());
     }
 
     #[test]

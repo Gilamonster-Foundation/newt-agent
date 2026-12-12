@@ -3076,6 +3076,28 @@ impl Config {
         }
     }
 
+    /// Append a validated registration only if the confirmed file is unchanged.
+    pub fn add_mcp_registration(
+        path: &Path,
+        entry: &crate::mcp::McpServerEntry,
+        confirmed_text: Option<&str>,
+    ) -> anyhow::Result<()> {
+        Self::edit_mcp_file(
+            path,
+            |_, text| {
+                anyhow::ensure!(
+                    text == confirmed_text,
+                    "MCP registration file changed after confirmation"
+                );
+                Ok(Self::with_mcp_server_added(
+                    text.unwrap_or_default(),
+                    entry,
+                )?)
+            },
+            || Ok(()),
+        )
+    }
+
     /// Remove exactly the winning registration from the file the operator confirmed.
     /// Credentials and other definitions stay in place.
     pub fn remove_mcp_registration(

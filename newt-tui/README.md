@@ -169,6 +169,20 @@ Open `/settings` → **MCP**, or `/mcp`, to manage discovered servers. The list
 shows configuration sources, namespace conflicts, connection status, and tool
 counts. Enter opens a server, then its tools and each tool's description and
 parameter schema. Up/Down navigates; Esc returns one level and keeps selection.
+The conversation stays visible above the manager. Space toggles a connected
+server's model-access checkbox and saves the choice for future sessions. `[x]`
+means saved On, `[ ]` saved Off, and `[~]` a session-only override; Space on
+`[~]` remembers its current state. `[-]` marks an unavailable checkbox.
+`/mcp on|off` remain session-only shortcuts.
+Press `a` to add an HTTP endpoint or a local stdio command in the user MCP file,
+then sign in or reconnect. New registrations start with model access Off.
+The HTTP form accepts an optional registered OAuth application ID
+(`oauth_client_id`) and callback port (`oauth_callback_port`). Leave the ID
+blank for automatic registration; a configured public PKCE client must accept
+the `http://localhost:PORT/callback` redirect Newt uses.
+**Remove registration** previews and confirms the edit while keeping saved
+sign-in; borrowed registrations are suppressed in Newt without editing their
+source file. Closing a panel restores the session's mouse selection.
 Connection, saved authentication, and OCAP are separate: a connected stdio
 server has not necessarily authenticated its upstream services. Tool effect
 hints are server metadata, never permission grants.

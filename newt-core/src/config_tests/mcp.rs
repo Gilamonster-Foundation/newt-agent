@@ -2399,3 +2399,30 @@ fn suppressing_a_trusted_registration_is_refused_before_any_io() {
         "Only a borrowed registration can be suppressed in the Newt user MCP file."
     );
 }
+#[test]
+/// Grounds `with_mcp_server_added_appends_and_preserves_comments` and
+/// `with_mcp_server_added_rejects_duplicates_and_invalid_entries` in the
+/// locked real-file writer, including a stale confirmation.
+#[ignore = "real-resource: disposable config file and the locked writer"]
+#[serial_test::serial(real_fs)]
+fn adding_a_registration_preserves_other_settings_and_refuses_a_stale_confirmation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mcp.toml");
+    let entry: crate::mcp::McpServerEntry =
+        toml::from_str("name='example'\ntype='http'\nurl='https://example.test/mcp'\n").unwrap();
+    let initial = "# retain this\nmodel = 'example'\n";
+    std::fs::write(&path, initial).unwrap();
+    Config::add_mcp_registration(&path, &entry, None).unwrap_err();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), initial);
+    Config::add_mcp_registration(&path, &entry, Some(initial)).unwrap();
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(saved.contains(initial));
+    assert_eq!(
+        crate::mcp::parse_newt_mcp_toml_checked(&saved)
+            .unwrap()
+            .len(),
+        1
+    );
+    Config::add_mcp_registration(&path, &entry, Some(&saved)).unwrap_err();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
+}

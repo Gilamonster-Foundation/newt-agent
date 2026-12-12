@@ -163,6 +163,9 @@ fn interaction_view_child() {
         "cockpit_panel_gap" => {
             crate::cockpit::presenter::cockpit_panel_gap_case();
         }
+        "cockpit_panel_transcript" => {
+            crate::cockpit::presenter::cockpit_panel_transcript_case();
+        }
         "cockpit_panel_reopen" => {
             crate::cockpit::presenter::cockpit_panel_reopen_case();
         }
@@ -1160,21 +1163,48 @@ pub(crate) fn drive_cockpit_resize_anchor() {
 /// operator does. The line printed after the close must sit directly under the last history
 /// row: the rows the panel scrolled the transcript out of are reclaimed, not left blank.
 pub(crate) fn drive_cockpit_panel_gap() {
+    drive_panel_gap("cockpit_panel_gap", false, false);
+}
+
+pub(crate) fn drive_cockpit_panel_transcript() {
+    drive_panel_gap("cockpit_panel_transcript", true, false);
+}
+
+#[cfg(feature = "live-spill")]
+pub(crate) fn drive_cockpit_panel_mouse() {
+    drive_panel_gap("cockpit_panel_gap", false, true);
+}
+
+fn drive_panel_gap(mode: &str, keep_transcript: bool, restore_mouse: bool) {
     let pty = Pty::open_with_cursor_reply(1, 1);
     pty.resize(24, 80);
-    let mut child = spawn_child(&pty, "cockpit_panel_gap");
+    let mut child = spawn_child(&pty, mode);
     let mut transcript = String::new();
     let result = (|| -> Result<(), String> {
         if !pty.wait_for_screen_after("panel-row-00", "╯", REACH_TIMEOUT) {
             return Err("the panel never painted".into());
         }
         transcript.push_str(&pty.screen());
+        if keep_transcript {
+            let grid = erasing_grid(&transcript, 24);
+            if !grid.iter().any(|row| row.contains("HISTORY_ABOVE_PANEL")) {
+                return Err(format!(
+                    "conversation disappeared while the panel was open: {grid:?}"
+                ));
+            }
+            if transcript.contains("\x1b[?1049h") {
+                return Err("the conversation panel entered the alternate screen".into());
+            }
+        }
         pty.type_in("\x1b");
         if !pty.wait_for_screen("PANEL_CLOSED", REACH_TIMEOUT) {
             return Err("Esc did not close the panel".into());
         }
         transcript.push_str(&pty.screen());
         let grid = erasing_grid(&transcript, 24);
+        if restore_mouse && transcript.rfind("\x1b[?1006h") < transcript.rfind("\x1b[?1006l") {
+            return Err("closing the modal disabled the session's SGR mouse selection".into());
+        }
         let at = |needle: &str| grid.iter().position(|row| row.contains(needle));
         let (Some(history), Some(closed)) = (at("HISTORY_ABOVE_PANEL"), at("PANEL_CLOSED")) else {
             return Err(format!(

@@ -1384,19 +1384,40 @@ fn closing_a_panel_gives_back_the_screen_it_opened_over_3056() {
 }
 
 pub(crate) fn cockpit_panel_loop_case() {
-    panel_loop(0, true, false, &[8]);
+    panel_loop(0, true, false, &[8], false);
 }
 
 /// #3012: the same cockpit, with enough history that the block sits at the bottom of the
 /// screen, so an inline panel (one the operator did not open) has to scroll transcript rows
 /// up to make room.
 pub(crate) fn cockpit_panel_gap_case() {
-    panel_loop(40, false, false, &[8]);
+    panel_loop(40, false, false, &[8], false);
+}
+
+/// Grounds the inline reservation and cleanup row-model tests in a real PTY:
+/// an operator-opened conversation panel keeps history visible and restores the draft.
+#[test]
+#[ignore = "real-PTY acceptance tier; weekly, release, and scoped PTY CI only"]
+fn an_mcp_panel_keeps_the_conversation_visible() {
+    crate::interaction_view_pty_test::drive_cockpit_panel_transcript();
+}
+
+/// Grounds the hover guard's mocked reassertion in an actual panel handoff:
+/// the panel's drag guard must not leave the session's SGR selection disabled.
+#[cfg(feature = "live-spill")]
+#[test]
+#[ignore = "real-PTY acceptance tier; weekly, release, and scoped PTY CI only"]
+fn closing_a_panel_restores_mouse_selection() {
+    crate::interaction_view_pty_test::drive_cockpit_panel_mouse();
+}
+
+pub(crate) fn cockpit_panel_transcript_case() {
+    panel_loop(40, true, false, &[8], true);
 }
 
 /// #3056: a full screen, then a decision, a 12-row panel and a 6-row one.
 pub(crate) fn cockpit_panel_reopen_case() {
-    panel_loop(40, true, true, &[12, 6]);
+    panel_loop(40, true, true, &[12, 6], false);
 }
 
 /// Hand the session a line the operator typed, the way a submit at the prompt does, so
@@ -1418,13 +1439,21 @@ fn operator_typed(cockpit: &mut Presenter, line: &str) {
 /// after an operation starts and ends), each closed by the operator, then print
 /// `PANEL_CLOSED`. With `operator`, a command the
 /// operator typed opens them.
-fn panel_loop(fill_rows: usize, operator: bool, decide: bool, heights: &'static [u16]) {
+fn panel_loop(
+    fill_rows: usize,
+    operator: bool,
+    decide: bool,
+    heights: &'static [u16],
+    transcript: bool,
+) {
     // This disposable child owns the tty queried by Crossterm's geometry API.
     assert!(unsafe { libc::setsid() } >= 0);
     assert_eq!(unsafe { libc::ioctl(0, libc::TIOCSCTTY as _, 0) }, 0);
     let before = termios_of(0);
     let surface = crate::rich_input::RichSurface::new(None).expect("rich surface");
     let mut cockpit = Presenter::open(surface).expect("cockpit");
+    #[cfg(feature = "live-spill")]
+    cockpit.capture_mouse(true).unwrap();
     // A full transcript puts the block at the bottom: an inline panel then scrolls transcript
     // rows into scrollback, which releasing it must reclaim (#3012).
     let mut history: Vec<Vec<u8>> = (0..fill_rows)
@@ -1458,8 +1487,14 @@ fn panel_loop(fill_rows: usize, operator: bool, decide: bool, heights: &'static 
                 crate::chat::InputSurface::turn_started(&mut remote, cancel);
                 crate::chat::InputSurface::turn_ended(&mut remote);
             }
-            let window =
-                crate::chat::InputSurface::open_panel(&mut remote, PanelMode::Inline(height));
+            let window = crate::chat::InputSurface::open_panel(
+                &mut remote,
+                if transcript {
+                    PanelMode::Transcript(height)
+                } else {
+                    PanelMode::Inline(height)
+                },
+            );
             let rows = (0..30).map(|n| format!("{name}-row-{n:02}")).collect();
             let mut panel = crate::lines_panel::LinesPanel::new("loop", rows);
             crate::panel::drive(&mut panel, height, window.as_ref()).unwrap();

@@ -70,6 +70,8 @@ pub(crate) enum PanelMode {
     /// alternate screen for a panel the operator opened, inline under the transcript
     /// otherwise (#3056).
     Inline(u16),
+    /// Reserve rows beneath the conversation, including for an operator command.
+    Transcript(u16),
     /// The caller's alternate-screen guard preserves the primary screen.
     AlternateScreen,
 }
