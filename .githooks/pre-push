@@ -45,7 +45,10 @@
 # acceptance tiers unless the check lists it as publishing nothing, and that
 # no such exempt job holds a repository write token.
 # Release binaries, wheels, npm artifacts and registry publication
-# (.github/workflows/release.yml) remain CI-only.
+# (.github/workflows/release.yml) remain CI-only. So does the release's
+# crates.io preflight (#3163, `check_publish_order.py --crates-io`): it refuses
+# while a published crate builds through a [patch], which main does until the
+# agent-bridle fork retires. Its unit tests run here.
 #
 # CI-ONLY (never run here -- too slow, or needs infrastructure a dev box
 # lacks; each of these is named so CRAFT-14's "scoped in the hook or named

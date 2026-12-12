@@ -365,6 +365,11 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 
 ### Fixed
 
+- Published newt-core did not compile from crates.io. It needed agent-bridle
+  code that only this workspace's `[patch]` supplies, and a crates.io user
+  gets the unpatched release. A release now refuses the crates.io upload while
+  any published crate builds a `[patch]`ed dependency. The binaries and the
+  npm and PyPI packages still ship (#3163).
 - On a llama.cpp router, newt took the training context the router lists in
   `/v1/models` as the model's context window. So a long session overran the
   window the server runs and failed with a 400. Newt now also asks `/props`

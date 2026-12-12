@@ -5,7 +5,9 @@ name: Release
 # The same check holds every other job to both acceptance tiers unless it
 # lists the job as publishing nothing, and keeps the repository write token
 # away from those exempt jobs. Binary/wheel/npm assembly and publication are
-# CI-only.
+# CI-only, and so is the crates.io preflight (#3163): it would refuse on main,
+# which builds through a [patch] until the agent-bridle fork retires. Its unit
+# tests run in the hook with the other publish-order tests.
 
 # Patterned on agent-mesh's release.yml: a single PyO3 cdylib wheel
 # (`newt-agent-py`) for two OSes (Linux + macOS — Windows fails on
@@ -474,16 +476,31 @@ jobs:
           python3 scripts/test_publish_order.py
           python3 scripts/check_publish_order.py /tmp/workspace-metadata.json
 
+  # #3163: a `[patch]` applies only inside this workspace, so a crates.io user
+  # builds the unpatched release of each patched dependency. Published
+  # newt-core 0.8.x called agent-bridle APIs that only the vendored patch
+  # carried, and did not compile. This job refuses the crates.io upload while
+  # any published crate builds a patched package. Only publish-crates waits for
+  # it: a refusal holds the whole upload, never part of it, and the binaries,
+  # npm and PyPI still ship the patched build that was tested here.
+  crates-io-preflight:
+    name: Refuse crates that build a [patch]ed dependency
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Every published crate builds from crates.io sources
+        run: |
+          set -euo pipefail
+          cargo metadata --locked --format-version 1 | python3 scripts/check_publish_order.py --crates-io -
+
   publish-crates:
     name: Publish ${{ matrix.crate }} → crates.io
-    # Enabled once agent-bridle 0.1.0 landed on crates.io (agent-bridle#21).
-    # newt-tui and newt-mcp-server now declare `agent-bridle = "0.1"` as a
-    # registry dep; the workspace [patch.crates-io] is removed after crates.io
-    # indexes agent-bridle.
     if: startsWith(github.ref, 'refs/tags/')
     # #2873: no crate uploads until every gate job has passed. A gate job
     # going red holds this job; a registry-side failure elsewhere does not.
-    needs: [setup-acceptance, mcp-import-acceptance, build-binaries, build-wheels, build-sdist, check-publish-order, npm-preflight]
+    # #3163: crates-io-preflight holds it while a crate builds through [patch].
+    needs: [setup-acceptance, mcp-import-acceptance, build-binaries, build-wheels, build-sdist, check-publish-order, npm-preflight, crates-io-preflight]
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false   # leaves keep going if one fails
