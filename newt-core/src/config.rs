@@ -54,7 +54,9 @@ pub use profile::{
     KNOWN_TECHNIQUES,
 };
 pub use prompt::{ComponentDeltas, PromptConfig, SystemPromptOverride, SYSTEM_PROMPT_FILE_ENV};
-pub use runbook::{name_words, sends_outward, RunbookConfig, ToolLevel};
+pub use runbook::{
+    name_words, sends_outward, tool_digest, RunbookConfig, ToolEntry, ToolLevel, ToolPins,
+};
 pub use semantic::{OnEmbedFailure, SemanticConfig};
 pub use skills::SkillsConfig;
 pub(crate) use smart_harness::validate_stable_anchor;
@@ -2384,10 +2386,13 @@ impl Config {
     }
 
     /// Replace `[runbook.tools]` (#3547) with `levels`, preserving the rest of
-    /// the document. PURE: the caller owns the filesystem write.
+    /// the document. A tool with a digest in `pins` is written as
+    /// `{ level, digest }` (#3645); a tool without one, as the bare level.
+    /// PURE: the caller owns the filesystem write.
     pub fn with_runbook_tools(
         text: &str,
         levels: &std::collections::BTreeMap<String, ToolLevel>,
+        pins: &ToolPins,
     ) -> Result<String> {
         let mut doc = text
             .parse::<toml_edit::DocumentMut>()
@@ -2408,7 +2413,15 @@ impl Config {
                 ToolLevel::Read => "read",
                 ToolLevel::Ask => "ask",
             };
-            tools.insert(name, toml_edit::value(word));
+            let item = if let Some(digest) = pins.get(name) {
+                let mut pinned = toml_edit::InlineTable::new();
+                pinned.insert("level", toml_edit::Value::from(word));
+                pinned.insert("digest", toml_edit::Value::from(digest.to_string()));
+                toml_edit::value(pinned)
+            } else {
+                toml_edit::value(word)
+            };
+            tools.insert(name, item);
         }
         runbook.insert("tools", toml_edit::Item::Table(tools));
         Ok(doc.to_string())

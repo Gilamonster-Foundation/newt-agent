@@ -468,6 +468,31 @@ fn context_gauge_budget(
 #[path = "chat_tests/context_window_handoff.rs"]
 mod context_window_handoff_tests;
 
+/// #3645: the runbook settings for one turn. In DevOps mode every pinned `read`
+/// tool whose live digest differs from the one setup saved is asked first, and
+/// its note is returned the first time only (`said` remembers). `live` runs
+/// only in DevOps mode.
+fn runbook_for_turn(
+    mut runbook: newt_core::config::RunbookConfig,
+    mode: newt_core::operating_mode::OperatingMode,
+    live: impl FnOnce() -> newt_core::config::ToolPins,
+    said: &mut std::collections::BTreeSet<String>,
+) -> (newt_core::config::RunbookConfig, Vec<String>) {
+    if mode != newt_core::operating_mode::OperatingMode::DevOps {
+        return (runbook, Vec::new());
+    }
+    let notes = runbook
+        .hold_changed(&live())
+        .into_iter()
+        .filter(|note| said.insert(note.clone()))
+        .collect();
+    (runbook, notes)
+}
+
+#[cfg(test)]
+#[path = "chat_tests/runbook_hold.rs"]
+mod runbook_hold_tests;
+
 /// #3370: the harness-authored turns that share `HarnessPlanApproval`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HarnessPlanTurn {
@@ -2892,6 +2917,10 @@ fn session_body(
     // P2#4 visibility: warn ONCE if cognition is set on a backend that ignores it
     // (Responses-only) so the dial isn't silently dropped.
     let mut cognition_scope_noted = false;
+    // #3645: DevOps hold notes already printed this session, so a tool a
+    // turn holds is told about once, not on every turn. Cleared where the
+    // session's other say-once flags reset.
+    let mut runbook_hold_notes = std::collections::BTreeSet::new();
 
     // Resolve the inference backend and permission caveats once at session
     // start.  Both are re-read after each slash command (config.toml on disk).
@@ -5940,8 +5969,20 @@ fn session_body(
                     // alter the authority posture above.
                     // #3547: choose the tools the runbook engine may use.
                     if slash_command == "devops runbook setup" {
+                        // #3645: setup re-pins every saved tool, so a tool
+                        // that changes again afterwards is reported again.
+                        runbook_hold_notes.clear();
                         let defs = mcp.tool_defs();
-                        let configured = cfg.runbook().tools;
+                        // #3645: each saved tool is pinned to the digest of
+                        // its definition and server. Taken before `test_tool`
+                        // borrows `mcp` mutably.
+                        let pins = mcp.tool_digests();
+                        let runbook_tools = cfg.runbook().tools;
+                        let configured: std::collections::BTreeMap<String, newt_core::ToolLevel> =
+                            runbook_tools
+                                .iter()
+                                .map(|(name, entry)| (name.clone(), entry.level()))
+                                .collect();
                         // The operator typed `test N` or pressed `t`: one call, no arguments.
                         let mut test_tool = |tool: &str| -> String {
                             let args = serde_json::json!({});
@@ -5961,7 +6002,7 @@ fn session_body(
                         let save =
                             |chosen: &std::collections::BTreeMap<String, newt_core::ToolLevel>| {
                                 crate::settings_form::persist_config(|text| {
-                                    newt_core::Config::with_runbook_tools(text, chosen)
+                                    newt_core::Config::with_runbook_tools(text, chosen, &pins)
                                 })
                             };
                         #[cfg(feature = "rich-tui")]
@@ -10704,6 +10745,16 @@ fn session_body(
                     let persona_tools = active_persona
                         .as_ref()
                         .and_then(|p| p.profile.tools.as_deref());
+                    // #3645: hold changed pinned `read` tools for this turn.
+                    let (runbook, hold_notes) = runbook_for_turn(
+                        cfg.runbook(),
+                        active_operating_mode,
+                        || mcp.tool_digests(),
+                        &mut runbook_hold_notes,
+                    );
+                    for note in &hold_notes {
+                        newt_core::agentic::print_harness_notice(note, color);
+                    }
                     // Cognition always rides the Responses wire and may also
                     // project to Chat Completions when the endpoint explicitly
                     // advertises that extension. Otherwise say so once — never
@@ -11140,7 +11191,7 @@ fn session_body(
                                             // checked its tools are hidden).
                                             omit_card: !turn_components.is_on_id("card"),
                                             ..newt_core::ExposureSettings::from(cfg.tool_exposure()).for_operating_mode(active_operating_mode)
-                                            .with_runbook(active_operating_mode, &cfg.runbook())
+                                            .with_runbook(active_operating_mode, &runbook)
                                         },
                                         // Step 26.6a (#585): the experiential store
                                         // for record/recall — Some only when on.

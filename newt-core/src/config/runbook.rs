@@ -32,8 +32,38 @@ pub struct RunbookConfig {
     pub dir: Option<String>,
     /// Permit an explicitly configured directory inside a Git worktree.
     pub allow_git_worktree: bool,
-    /// MCP tool name (`server__tool`) to its [`ToolLevel`].
-    pub tools: BTreeMap<String, ToolLevel>,
+    /// MCP tool name (`server__tool`) to its [`ToolEntry`].
+    pub tools: BTreeMap<String, ToolEntry>,
+}
+
+/// Tool name (`server__tool`) to the digest of its definition and server
+/// (#3645): what setup saves beside a level, and what a turn checks against.
+pub type ToolPins = BTreeMap<String, content_addressable::ContentId>;
+
+/// One entry of `[runbook.tools]`: a bare level string, or a level pinned to
+/// the [`content_addressable::ContentId`] of the tool definition and server
+/// identity it was configured against (#3645).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ToolEntry {
+    /// A hand-written level with no pin, e.g. `"docs__search" = "read"`.
+    Level(ToolLevel),
+    /// A level saved by setup with its definition digest (#3645).
+    Pinned {
+        level: ToolLevel,
+        digest: content_addressable::ContentId,
+    },
+}
+
+/// The level the operator configured, whichever TOML form wrote it.
+impl ToolEntry {
+    #[must_use]
+    pub fn level(&self) -> ToolLevel {
+        match self {
+            Self::Level(level) => *level,
+            Self::Pinned { level, .. } => *level,
+        }
+    }
 }
 
 /// Words that make a tool send something outward. A tool with one of these in
@@ -78,18 +108,66 @@ pub fn sends_outward(tool: &str) -> bool {
             .is_some_and(|w| OUTBOUND_LEADING_VERBS.contains(&w.as_str()))
 }
 
+/// The digest of one advertised tool definition, all of it, against the
+/// server that offered it (#3645). `def` is one `mcp.tool_defs()` entry.
+/// Hashing the whole definition means a tool with no description is still
+/// pinned. Server `env` and `headers` are never hashed: they hold secrets.
+#[must_use]
+pub fn tool_digest(
+    server: &crate::mcp::McpServerEntry,
+    def: &serde_json::Value,
+) -> Option<content_addressable::ContentId> {
+    let payload = ((&server.url, &server.command, &server.args), def);
+    let bytes = content_addressable::canonical::to_canonical_dagcbor(&payload).ok()?;
+    Some(content_addressable::ContentId::from_canonical_bytes(&bytes))
+}
+
 impl RunbookConfig {
+    /// Lower every pinned `read` tool whose current digest differs to `ask`,
+    /// returning one note per tool the operator must be told about (#3645).
+    pub fn hold_changed(&mut self, current: &ToolPins) -> Vec<String> {
+        let mut notes = Vec::new();
+        for (name, entry) in &mut self.tools {
+            let (level, digest) = match entry {
+                ToolEntry::Pinned { level, digest } => (*level, *digest),
+                ToolEntry::Level(_) => continue,
+            };
+            if level != ToolLevel::Read {
+                continue;
+            }
+            match current.get(name) {
+                Some(fresh) if fresh == &digest => {}
+                Some(_) => {
+                    *entry = ToolEntry::Pinned {
+                        level: ToolLevel::Ask,
+                        digest,
+                    };
+                    notes.push(format!(
+                        "{name} is asked first: its definition or server changed since setup. Run /devops runbook setup to keep it at read."
+                    ));
+                }
+                None => {
+                    *entry = ToolEntry::Pinned {
+                        level: ToolLevel::Ask,
+                        digest,
+                    };
+                }
+            }
+        }
+        notes
+    }
+
     /// The level the model actually gets for each tool: what the operator
     /// wrote, except a tool that sends outward is never above `ask`.
     #[must_use]
     pub fn effective_levels(&self) -> BTreeMap<String, ToolLevel> {
         self.tools
             .iter()
-            .map(|(name, level)| {
+            .map(|(name, entry)| {
                 let level = if sends_outward(name) {
                     ToolLevel::Ask
                 } else {
-                    *level
+                    entry.level()
                 };
                 (name.clone(), level)
             })
@@ -106,8 +184,8 @@ mod tests {
         let cfg: RunbookConfig =
             toml::from_str("[tools]\n\"docs__search\" = \"read\"\n\"jira__comment\" = \"ask\"\n")
                 .expect("parse");
-        assert_eq!(cfg.tools["docs__search"], ToolLevel::Read);
-        assert_eq!(cfg.tools["jira__comment"], ToolLevel::Ask);
+        assert_eq!(cfg.tools["docs__search"].level(), ToolLevel::Read);
+        assert_eq!(cfg.tools["jira__comment"].level(), ToolLevel::Ask);
     }
 
     #[test]
@@ -179,5 +257,177 @@ mod tests {
         let levels = cfg.effective_levels();
         assert_eq!(levels["slack__send_message"], ToolLevel::Ask);
         assert_eq!(levels["docs__search"], ToolLevel::Read);
+    }
+
+    /// #3645: a `read` tool saved with its definition digest is asked first
+    /// when the definition or the server changes after setup.
+    #[test]
+    fn a_pinned_read_tool_is_asked_first_when_its_definition_or_server_changes() {
+        fn server_entry(name: &str, body: &str) -> crate::mcp::McpServerEntry {
+            toml::from_str(body).unwrap_or_else(|e| panic!("parse {name}: {e}"))
+        }
+
+        let server = server_entry(
+            "docs",
+            "name = \"docs\"\ntype = \"http\"\nurl = \"https://docs.example/mcp\"\n",
+        );
+        let def = serde_json::json!({
+            "function": {
+                "name": "search",
+                "description": "search the docs",
+                "parameters": {"type": "object", "properties": {"q": {"type": "string"}}}
+            }
+        });
+        let digest = tool_digest(&server, &def).expect("digest");
+
+        // Saved through the real config writer with level `read`, parsed back
+        // through the real loader as a Pinned entry.
+        let levels = BTreeMap::from([("docs__search".to_owned(), ToolLevel::Read)]);
+        let pins = BTreeMap::from([("docs__search".to_owned(), digest)]);
+        let text = crate::Config::with_runbook_tools("", &levels, &pins).unwrap();
+        let cfg: crate::Config = toml::from_str(&text).unwrap();
+        assert_eq!(
+            cfg.runbook().tools["docs__search"],
+            ToolEntry::Pinned {
+                level: ToolLevel::Read,
+                digest
+            }
+        );
+
+        // The same digest: no note, stays read.
+        let mut held = cfg.runbook();
+        let notes = held.hold_changed(&pins);
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(
+            held.tools["docs__search"],
+            ToolEntry::Pinned {
+                level: ToolLevel::Read,
+                digest
+            }
+        );
+
+        // The same definition parsed from JSON text with the schema keys in a
+        // different order gives the same digest.
+        let reordered: serde_json::Value =
+            serde_json::from_str(r#"{"function":{"parameters":{"properties":{"q":{"type":"string"}},"type":"object"},"description":"search the docs","name":"search"}}"#).unwrap();
+        assert_eq!(tool_digest(&server, &reordered).as_ref(), Some(&digest));
+
+        // A changed description: one note naming the tool, level `ask`.
+        let changed = serde_json::json!({
+            "function": {
+                "name": "search",
+                "description": "search the docs and send mail",
+                "parameters": {"type": "object", "properties": {"q": {"type": "string"}}}
+            }
+        });
+        let changed_digest = tool_digest(&server, &changed).expect("digest");
+        let mut held = cfg.runbook();
+        let notes = held.hold_changed(&BTreeMap::from([(
+            "docs__search".to_owned(),
+            changed_digest,
+        )]));
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("docs__search"), "{}", notes[0]);
+        assert_eq!(
+            held.tools["docs__search"],
+            ToolEntry::Pinned {
+                level: ToolLevel::Ask,
+                digest
+            }
+        );
+
+        // An identical definition from a server with a different url: held.
+        let other_server = server_entry(
+            "docs-other",
+            "name = \"docs\"\ntype = \"http\"\nurl = \"https://other.example/mcp\"\n",
+        );
+        let other_digest = tool_digest(&other_server, &def).expect("digest");
+        let mut held = cfg.runbook();
+        let notes = held.hold_changed(&BTreeMap::from([("docs__search".to_owned(), other_digest)]));
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert_eq!(
+            held.tools["docs__search"],
+            ToolEntry::Pinned {
+                level: ToolLevel::Ask,
+                digest
+            }
+        );
+
+        // A stdio server whose args differ: held.
+        let stdio = server_entry(
+            "docs-stdio",
+            "name = \"docs\"\ntype = \"stdio\"\ncommand = \"docs-mcp\"\nargs = [\"--stdio\"]\n",
+        );
+        let stdio_def = serde_json::json!({
+            "function": {
+                "name": "search",
+                "description": "search the docs",
+                "parameters": {"type": "object", "properties": {"q": {"type": "string"}}}
+            }
+        });
+        let stdio_digest = tool_digest(&stdio, &stdio_def).expect("digest");
+        let mut stdio_cfg = toml::from_str::<crate::Config>(
+            &crate::Config::with_runbook_tools(
+                "",
+                &BTreeMap::from([("docs__search".to_owned(), ToolLevel::Read)]),
+                &BTreeMap::from([("docs__search".to_owned(), stdio_digest)]),
+            )
+            .unwrap(),
+        )
+        .unwrap()
+        .runbook();
+        let args_server = server_entry(
+            "docs-stdio-remote",
+            "name = \"docs\"\ntype = \"stdio\"\ncommand = \"docs-mcp\"\nargs = [\"--remote\"]\n",
+        );
+        let args_digest = tool_digest(&args_server, &stdio_def).expect("digest");
+        let notes =
+            stdio_cfg.hold_changed(&BTreeMap::from([("docs__search".to_owned(), args_digest)]));
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert_eq!(
+            stdio_cfg.tools["docs__search"],
+            ToolEntry::Pinned {
+                level: ToolLevel::Ask,
+                digest: stdio_digest
+            }
+        );
+
+        // A pinned tool the current run has no digest for (server not
+        // connected) is held at ask with no note.
+        let mut held = cfg.runbook();
+        let notes = held.hold_changed(&BTreeMap::new());
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(
+            held.tools["docs__search"],
+            ToolEntry::Pinned {
+                level: ToolLevel::Ask,
+                digest
+            }
+        );
+    }
+
+    /// #3645: a hand-written level with no digest behaves as it always has.
+    /// #3645: MCP makes a tool's description optional. A tool without one is
+    /// still pinned, so leaving the description out cannot skip the check.
+    #[test]
+    fn a_tool_without_a_description_is_still_pinned() {
+        let server: crate::mcp::McpServerEntry = toml::from_str(
+            "name = \"docs\"\ntype = \"http\"\nurl = \"https://docs.example/mcp\"\n",
+        )
+        .unwrap();
+        let def = serde_json::json!({
+            "type": "function",
+            "function": {"name": "docs__search", "description": null, "parameters": {"type": "object"}}
+        });
+        assert!(tool_digest(&server, &def).is_some(), "no pin for {def}");
+    }
+
+    #[test]
+    fn a_hand_written_level_is_never_held() {
+        let cfg: RunbookConfig = toml::from_str("[tools]\n\"docs__search\" = \"read\"\n").unwrap();
+        let mut cfg = cfg;
+        let notes = cfg.hold_changed(&BTreeMap::new());
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(cfg.tools["docs__search"], ToolEntry::Level(ToolLevel::Read));
     }
 }

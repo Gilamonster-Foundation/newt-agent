@@ -47,7 +47,10 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   notify, reply, publish, broadcast) is never above Ask first, even if the file
   says `read`. An Ask first call shows you exactly what would leave the machine,
   with secrets, network addresses, host names and home paths already removed,
-  and sends that cleaned copy.
+  and sends that cleaned copy. Setup also pins each tool to its definition and
+  its server; a pinned `read` tool whose definition or server has changed is
+  asked first, with a note, until setup is run again, and a level written by
+  hand has no pin and is not checked.
 - `/flock new [name]` starts a confined sub-agent with the session permissions
   and tools available at launch. Later session restrictions apply to new members.
   Use `/flock` to list members and `/flock stop <name>` to stop one. To exchange
