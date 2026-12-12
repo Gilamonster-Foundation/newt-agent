@@ -14,7 +14,13 @@ import yaml
 # Release jobs that upload to a registry, and the jobs that can fail without
 # uploading. An upload cannot be taken back, so every publish job must reach
 # every gate through `needs:` (#2873: v0.8.0 half-published twice).
-PUBLISH_JOBS = ("publish-crates", "build-npm", "publish-npm-meta", "publish-pypi")
+PUBLISH_JOBS = (
+    "publish-crates",
+    "build-npm",
+    "publish-npm-meta",
+    "publish-pypi",
+    "publish-pypi-sdist",
+)
 ACCEPTANCE = ("setup-acceptance", "mcp-import-acceptance")
 RELEASE_GATES = (
     *ACCEPTANCE,
@@ -24,11 +30,13 @@ RELEASE_GATES = (
     "check-publish-order",
     "npm-preflight",
 )
-# The crates.io upload alone also waits for this gate. A `[patch]` applies only
-# inside this workspace, so a crates.io user builds the unpatched release of a
-# patched dependency instead (#3163). The binaries and the npm and PyPI
-# packages ship what was built here, through the patch, so they do not wait.
+# The uploads of source also wait for this gate. A `[patch]` applies only
+# inside this workspace, so a crate from crates.io, or the PyPI sdist built by
+# pip, gets the unpatched release of a patched dependency instead (#3163). The
+# binaries, npm packages and wheels ship what was built here, through the
+# patch, so they do not wait.
 CRATES_IO_GATE = "crates-io-preflight"
+SOURCE_UPLOADS = ("publish-crates", "publish-pypi-sdist")
 # The builds run beside the acceptance tiers, not after them, so the built
 # archives exist before acceptance passes. Every job in release.yml therefore
 # waits for both tiers itself, unless it is listed here as publishing nothing:
@@ -54,7 +62,7 @@ def gate_errors(jobs):
         if jobs.get(gate, {}).get("continue-on-error")
     ]
     for job, spec in jobs.items():
-        if job == "publish-crates":
+        if job in SOURCE_UPLOADS:
             gates = (*RELEASE_GATES, CRATES_IO_GATE)
         elif job in PUBLISH_JOBS:
             gates = RELEASE_GATES
@@ -377,8 +385,9 @@ def patched_builds(metadata, matrix, manifest):
     `[patch]` applies only inside this workspace, so a crates.io user builds the
     unpatched release instead: published newt-core 0.8.x called agent-bridle APIs
     that only the vendored patch carried, and did not compile. `metadata` is the
-    full `cargo metadata` resolve. A dev-dependency is never built for a
-    crates.io user, so dev edges are not followed.
+    `cargo metadata --all-features` resolve, so a patch reached only through an
+    optional feature counts too. A dev-dependency is never built for a crates.io
+    user, so dev edges are not followed.
     """
     names = {
         entry.get("package", name)
@@ -409,7 +418,7 @@ def patched_builds(metadata, matrix, manifest):
 
 
 def crates_io_preflight(metadata, matrix, load=_load_toml):
-    """Exit status of the release job that holds the crates.io upload (#3163)."""
+    """Exit status of the release job that holds the uploads of source (#3163)."""
     manifest = load(os.path.join(metadata.get("workspace_root", "."), "Cargo.toml"))
     found = patched_builds(metadata, matrix, manifest)
     for name, crates in found.items():

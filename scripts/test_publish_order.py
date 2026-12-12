@@ -13,6 +13,7 @@ from check_publish_order import (
     PUBLISH_JOBS,
     REGISTRY_TIMEOUT,
     RELEASE_GATES,
+    SOURCE_UPLOADS,
     check,
     crates_io_preflight,
     crates_io_versions,
@@ -337,7 +338,8 @@ class PublishGates(unittest.TestCase):
         # ships reaches an acceptance tier through a build job.
         jobs = {gate: {} for gate in (*RELEASE_GATES, CRATES_IO_GATE)}
         jobs.update({job: {"needs": list(RELEASE_GATES)} for job in PUBLISH_JOBS})
-        jobs["publish-crates"]["needs"].append(CRATES_IO_GATE)
+        for job in SOURCE_UPLOADS:
+            jobs[job]["needs"].append(CRATES_IO_GATE)
         acceptance = ["setup-acceptance", "mcp-import-acceptance"]
         jobs["github-release"] = {"needs": ["build-binaries", *acceptance]}
         jobs["sbom-attest"] = {"needs": ["build-binaries", *acceptance]}
@@ -438,15 +440,19 @@ class PublishGates(unittest.TestCase):
         del jobs["publish-pypi"]
         self.assertIn("publish job 'publish-pypi' is missing from release.yml", gate_errors(jobs))
 
-    def test_only_the_crates_io_upload_waits_for_the_crates_io_preflight(self):
-        """#3163: crates that build only through a [patch] reached crates.io. The
-        other uploads ship the patched build that was tested, so they do not wait."""
-        jobs = self.jobs()
-        jobs["publish-crates"]["needs"].remove(CRATES_IO_GATE)
-        self.assertEqual(
-            gate_errors(jobs),
-            ["'publish-crates' can publish before gate 'crates-io-preflight' passes"],
-        )
+    def test_only_the_uploads_of_source_wait_for_the_crates_io_preflight(self):
+        """#3163: crates that build only through a [patch] reached crates.io, and
+        the PyPI sdist named [patch] paths it did not carry. The binaries, npm
+        packages and wheels ship the patched build that was tested, so the
+        fixture's other publish jobs pass without the gate."""
+        self.assertEqual(SOURCE_UPLOADS, ("publish-crates", "publish-pypi-sdist"))
+        for job in SOURCE_UPLOADS:
+            jobs = self.jobs()
+            jobs[job]["needs"].remove(CRATES_IO_GATE)
+            self.assertEqual(
+                gate_errors(jobs),
+                [f"'{job}' can publish before gate 'crates-io-preflight' passes"],
+            )
         jobs = self.jobs()
         jobs[CRATES_IO_GATE]["continue-on-error"] = True
         self.assertEqual(

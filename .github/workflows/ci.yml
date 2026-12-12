@@ -116,9 +116,6 @@ jobs:
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
-      # (retired) The "agent-bridle stub guard" step is gone: agent-bridle is now
-      # a published crates.io dep (`= "0.7"`), so there is no git `[patch.crates-io]`
-      # pin to guard against. See #300/#660.
       - name: fmt check
         if: always()
         run: cargo fmt --all -- --check
