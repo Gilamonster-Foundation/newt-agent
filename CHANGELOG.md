@@ -371,7 +371,8 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
   it kept the `[patch]` but not the paths it names. A release now holds the
   crates.io upload and the sdist, with a warning, while any published crate
   builds a `[patch]`ed dependency or a `[patch]` names a path. The binaries,
-  npm packages and wheels still ship from a green run (#3163).
+  npm packages and wheels still ship from a green run, and the GitHub release
+  no longer attaches the sdist (#3163).
 - On a llama.cpp router, newt took the training context the router lists in
   `/v1/models` as the model's context window. So a long session overran the
   window the server runs and failed with a 400. Newt now also asks `/props`

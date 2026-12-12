@@ -435,10 +435,12 @@ jobs:
       - name: Collect archives
         run: |
           mkdir -p dist
+          # #3163: the sdist matches *.tar.gz too, but it ships only from
+          # publish-pypi-sdist, which crates-io-preflight can hold.
           find all-artifacts -type f \
             \( -name '*.tar.gz' -o -name '*.zip' -o -name '*.deb' \
                -o -name '*.rpm' -o -name '*.nupkg' -o -name 'newt.rb' \) \
-            -exec cp {} dist/ \;
+            ! -name 'newt_agent_py-*' -exec cp {} dist/ \;
           # The SBOM ships only on a v* release tag (any other tag gets none).
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             find all-artifacts -type f -name '*.spdx.json' -exec cp {} dist/ \;

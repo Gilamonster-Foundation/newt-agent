@@ -2,6 +2,7 @@
 
 import io
 import json
+from pathlib import Path
 import unittest
 from unittest import mock
 import urllib.error
@@ -488,6 +489,13 @@ class PublishGates(unittest.TestCase):
                 ["gate 'crates-io-preflight' must run check_publish_order.py --crates-io "
                  "on the --all-features resolve"],
             )
+
+    def test_the_github_release_does_not_attach_the_sdist(self):
+        """#3163: the release's *.tar.gz glob also caught the sdist, so the
+        v0.8.6 release carried one that could not build. Reads the real file."""
+        workflow = Path(__file__).resolve().parents[1] / ".github/workflows/release.yml"
+        steps = check_publish_order.yaml.safe_load(workflow.read_text())["jobs"]["github-release"]["steps"]
+        self.assertIn("! -name 'newt_agent_py-*'", " ".join(s.get("run", "") for s in steps))
 
 
 class PatchedBuilds(unittest.TestCase):
