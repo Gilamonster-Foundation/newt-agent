@@ -24,12 +24,17 @@ RELEASE_GATES = (
     "check-publish-order",
     "npm-preflight",
 )
+# The crates.io upload alone also waits for this gate. A `[patch]` applies only
+# inside this workspace, so a crates.io user builds the unpatched release of a
+# patched dependency instead (#3163). The binaries and the npm and PyPI
+# packages ship what was built here, through the patch, so they do not wait.
+CRATES_IO_GATE = "crates-io-preflight"
 # The builds run beside the acceptance tiers, not after them, so the built
 # archives exist before acceptance passes. Every job in release.yml therefore
 # waits for both tiers itself, unless it is listed here as publishing nothing:
 # the gates, and `sbom`, which only leaves a run artifact. A new job that
 # ships something is gated without anyone remembering to list it.
-UNGATED = frozenset(RELEASE_GATES) | {"sbom"}
+UNGATED = frozenset(RELEASE_GATES) | {CRATES_IO_GATE, "sbom"}
 # `needs:` holds a job back only while GitHub's own "every need succeeded"
 # check applies. Any status function in `if:` replaces that check, and
 # `continue-on-error` on a gate makes its failure count as success.
@@ -45,11 +50,13 @@ def gate_errors(jobs):
     ]
     errors += [
         f"gate '{gate}' holds nothing back: it sets continue-on-error"
-        for gate in RELEASE_GATES
+        for gate in (*RELEASE_GATES, CRATES_IO_GATE)
         if jobs.get(gate, {}).get("continue-on-error")
     ]
     for job, spec in jobs.items():
-        if job in PUBLISH_JOBS:
+        if job == "publish-crates":
+            gates = (*RELEASE_GATES, CRATES_IO_GATE)
+        elif job in PUBLISH_JOBS:
             gates = RELEASE_GATES
         elif job in UNGATED:
             continue
@@ -361,6 +368,63 @@ def crates_io_versions(name, urlopen=urllib.request.urlopen):
         raise RegistryError(f"{type(error).__name__}: {error}") from error
 
 
+CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
+
+
+def patched_builds(metadata, matrix, manifest):
+    """{patched package: [published crates that build it]} (#3163).
+
+    `[patch]` applies only inside this workspace, so a crates.io user builds the
+    unpatched release instead: published newt-core 0.8.x called agent-bridle APIs
+    that only the vendored patch carried, and did not compile. `metadata` is the
+    full `cargo metadata` resolve. A dev-dependency is never built for a
+    crates.io user, so dev edges are not followed.
+    """
+    names = {
+        entry.get("package", name)
+        for table in manifest.get("patch", {}).values()
+        for name, entry in table.items()
+    }
+    packages = {p["id"]: p for p in metadata["packages"]}
+    deps = {
+        node["id"]: [
+            d["pkg"] for d in node["deps"] if any(k["kind"] != "dev" for k in d["dep_kinds"])
+        ]
+        for node in metadata["resolve"]["nodes"]
+    }
+    found = {}
+    for root in metadata["workspace_members"]:
+        if packages[root]["name"] not in matrix:
+            continue
+        seen, todo = set(), [root]
+        while todo:
+            for dep in deps[todo.pop()]:
+                if dep not in seen:
+                    seen.add(dep)
+                    todo.append(dep)
+        for dep in seen:
+            if packages[dep]["name"] in names and packages[dep]["source"] != CRATES_IO:
+                found.setdefault(packages[dep]["name"], []).append(packages[root]["name"])
+    return {name: sorted(crates) for name, crates in sorted(found.items())}
+
+
+def crates_io_preflight(metadata, matrix, load=_load_toml):
+    """Exit status of the release job that holds the crates.io upload (#3163)."""
+    manifest = load(os.path.join(metadata.get("workspace_root", "."), "Cargo.toml"))
+    found = patched_builds(metadata, matrix, manifest)
+    for name, crates in found.items():
+        print(
+            f"::error::crates.io: '{name}' comes from this workspace's [patch], which "
+            f"crates.io users do not get, and {len(crates)} published crates build it: "
+            f"{', '.join(crates)}. Release the patched code upstream and remove the "
+            "patch before publishing (#3163)"
+        )
+    if found:
+        return 1
+    print(f"crates.io preflight OK: none of {len(matrix)} crates builds a [patch]ed package")
+    return 0
+
+
 def topological_order(packages):
     """Return every publishable package in dependency order, or identify a cycle."""
     names = {p["name"] for p in packages if p.get("publish") != []}
@@ -385,13 +449,17 @@ def topological_order(packages):
 
 
 def main():
+    """`[--crates-io] <metadata.json | ->`: the publish checks, or the crates.io preflight."""
+    source = sys.argv[-1]
     metadata = (
         json.load(sys.stdin)
-        if sys.argv[1] == "-"
-        else json.loads(Path(sys.argv[1]).read_text())
+        if source == "-"
+        else json.loads(Path(source).read_text())
     )
     workflow = yaml.safe_load(Path(".github/workflows/release.yml").read_text())
     matrix = workflow["jobs"]["publish-crates"]["strategy"]["matrix"]["crate"]
+    if sys.argv[1] == "--crates-io":
+        return crates_io_preflight(metadata, matrix)
     errors = check(metadata["packages"], matrix) + gate_errors(workflow["jobs"])
     errors += token_errors(workflow)
     errors += registry_gaps(
