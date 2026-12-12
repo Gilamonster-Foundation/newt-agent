@@ -260,11 +260,49 @@ async fn openai_context_window_reads_a_llamacpp_served_window_per_model() {
     );
 }
 
-/// vLLM's `max_model_len` still wins outright, and `/props` is never consulted
-/// when it does — the new read is a fallback that fills a `None`, so no
-/// endpoint that answered before can start answering differently.
+/// #3659: a llama.cpp router lists each model's TRAINING context in
+/// `/v1/models` (`context_length`), but the window it actually RUNS is
+/// `/props`'s `n_ctx` — eight times smaller on qwen4-35b-a3b. The served
+/// window is the one newt must budget for, so it wins over the listed one.
 #[tokio::test]
-async fn a_declared_max_model_len_still_wins_without_a_props_fetch() {
+async fn a_router_training_context_yields_to_the_served_window() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "data": [{"id": "qwen4-35b-a3b", "context_length": 1048576}]
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/props"))
+        .and(query_param("model", "qwen4-35b-a3b"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "default_generation_settings": {"n_ctx": 131072}
+        })))
+        .mount(&server)
+        .await;
+    assert_eq!(
+        api_for(BackendKind::Openai)
+            .context_window(
+                &reqwest::Client::new(),
+                &server.uri(),
+                "qwen4-35b-a3b",
+                None
+            )
+            .await,
+        Some(131_072),
+        "the served window must win over the training context listed in /v1/models"
+    );
+}
+
+/// `/props` is always asked now, and the smaller of the two windows is kept
+/// (#3659): a window that is too large fails requests, so a declared
+/// `max_model_len` is kept only when `/props` is absent or reports a larger
+/// window.
+#[tokio::test]
+async fn a_declared_max_model_len_is_kept_when_props_is_absent_or_larger() {
+    // A server with no `/props` route at all: nothing to compare against.
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/v1/models"))
@@ -273,17 +311,33 @@ async fn a_declared_max_model_len_still_wins_without_a_props_fetch() {
         })))
         .mount(&server)
         .await;
-    Mock::given(method("GET"))
-        .and(path("/props"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "default_generation_settings": {"n_ctx": 4096}
-        })))
-        .expect(0)
-        .mount(&server)
-        .await;
     assert_eq!(
         api_for(BackendKind::Openai)
             .context_window(&reqwest::Client::new(), &server.uri(), "m", None)
+            .await,
+        Some(262_144)
+    );
+    // `/props` reports a LARGER window: the declared one is smaller, so it is
+    // still the window kept.
+    let bigger = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "data": [{"id": "m", "max_model_len": 262_144}]
+        })))
+        .mount(&bigger)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/props"))
+        .and(query_param("model", "m"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "default_generation_settings": {"n_ctx": 524_288}
+        })))
+        .mount(&bigger)
+        .await;
+    assert_eq!(
+        api_for(BackendKind::Openai)
+            .context_window(&reqwest::Client::new(), &bigger.uri(), "m", None)
             .await,
         Some(262_144)
     );

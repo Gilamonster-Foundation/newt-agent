@@ -363,23 +363,16 @@ impl BackendApi for OpenAiApi {
         model: &str,
         api_key: Option<&str>,
     ) -> Option<u32> {
-        // #1195: vLLM has no `/api/show`; its `/v1/models` declares
-        // `max_model_len` — the authoritative window (vLLM pre-allocates KV for
-        // exactly it). Without this a 256k model got NO window and compacted at
-        // a tiny default.
-        if let Ok(json) = openai_models_json(client, endpoint, api_key).await {
-            if let Some(window) = parse_openai_models_window(&json, model) {
-                return Some(window);
-            }
-        }
-        // #2248: llama.cpp declares nothing in `/v1/models`, so until now this
-        // returned `None` for it and the window stayed whatever a human typed
-        // into `--context-window` or a tunings file — a declaration corrected
-        // only by failing (`cw_overflow` shrinks 20% per rejected request). Its
-        // `/props` carries the real number. Second, not first, so every
-        // endpoint that answers today keeps answering identically; this only
-        // fills a `None`.
-        llamacpp_served_window(client, endpoint, model, api_key).await
+        // vLLM declares `max_model_len` in `/v1/models`; a llama.cpp router
+        // lists the TRAINING context as `context_length`; `/props` gives the
+        // window the router actually runs. A window that is too large fails
+        // requests, so the smaller of the two is kept (#3659).
+        let declared = openai_models_json(client, endpoint, api_key)
+            .await
+            .ok()
+            .and_then(|json| parse_openai_models_window(&json, model));
+        let served = llamacpp_served_window(client, endpoint, model, api_key).await;
+        declared.into_iter().chain(served).min()
     }
 
     fn serving(&self, served_count: usize) -> Serving {

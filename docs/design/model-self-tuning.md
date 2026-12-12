@@ -350,8 +350,10 @@ served slot 65536. Launch arguments therefore never establish the budget
 window; it remains unknown until effective metadata arrives. A sibling
 model's window is never substituted.
 
-The fallback is `GET /props?model=<URL-encoded model id>`, reading positive
-`default_generation_settings.n_ctx` (or top-level `n_ctx`). Bare router
+`GET /props?model=<URL-encoded model id>` is always asked as well, reading
+positive `default_generation_settings.n_ctx` (or top-level `n_ctx`). The
+smaller of that window and the one `/v1/models` declares is kept, because a
+router lists the model's training context there (#3659). Bare router
 `/props` describes the router and can return zero. These shapes and routing
 are documented in the upstream [server API](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md#get-props-get-server-global-properties)
 and [routing guide](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md#routing-requests).
