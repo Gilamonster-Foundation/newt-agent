@@ -259,7 +259,7 @@ pub(crate) fn confirm_removal(
     )
 }
 
-fn confirm_action(
+pub(crate) fn confirm_action(
     title: &str,
     reject: (&str, &str),
     accept: (&str, &str),
@@ -275,6 +275,102 @@ fn confirm_action(
         None,
         ask,
     )
+}
+
+#[cfg(feature = "rich-tui")]
+pub(crate) fn registration_form(
+    mut ask: impl FnMut(&SurfaceInteraction) -> HumanQuestionOutcome,
+) -> anyhow::Result<Option<newt_core::mcp::McpServerEntry>> {
+    use newt_core::mcp::TransportKind;
+    let field = |body: &str,
+                 hint: &str,
+                 ask: &mut dyn FnMut(&SurfaceInteraction) -> HumanQuestionOutcome| {
+        match ask(&SurfaceInteraction::blocking(interaction_form::text_field(
+            body, hint,
+        ))) {
+            HumanQuestionOutcome::Answer(answer) => Some(answer.trim().to_owned()),
+            _ => None,
+        }
+    };
+    let Some(name) = field(
+        "Server name",
+        "A unique name for this registration",
+        &mut ask,
+    ) else {
+        return Ok(None);
+    };
+    let transport = menu(
+        "Connection type",
+        &[
+            (
+                "http".into(),
+                "HTTP server".into(),
+                Some(Some(TransportKind::Http)),
+            ),
+            (
+                "stdio".into(),
+                "Local command (stdio)".into(),
+                Some(Some(TransportKind::Stdio)),
+            ),
+        ],
+        None,
+        None,
+        &mut ask,
+    );
+    let Some(transport) = transport else {
+        return Ok(None);
+    };
+    let mut entry = serde_json::json!({"name": name, "type": transport.as_str()});
+    if transport == TransportKind::Http {
+        let Some(url) = field("Server URL", "HTTP MCP endpoint", &mut ask) else {
+            return Ok(None);
+        };
+        entry["url"] = url.into();
+        let Some(client_id) = field("OAuth application / client ID (optional)", "Blank uses automatic client registration. Enter a registered public PKCE client ID to use it instead.", &mut ask) else { return Ok(None); };
+        if !client_id.is_empty() {
+            anyhow::ensure!(
+                newt_core::mcp::valid_oauth_client_id(&client_id),
+                "OAuth client ID must be nonempty visible ASCII."
+            );
+            entry["oauth_client_id"] = client_id.into();
+            let Some(port) = field("OAuth callback port (optional)", "Match the registered http://localhost:PORT/callback redirect. Blank uses an available port.", &mut ask) else { return Ok(None); };
+            if !port.is_empty() {
+                let port = port
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|port| *port != 0)
+                    .ok_or_else(|| anyhow::anyhow!("Callback port must be between 1 and 65535."))?;
+                entry["oauth_callback_port"] = port.into();
+            }
+        }
+    } else {
+        let Some(command) = field(
+            "Executable",
+            "Program name or path; arguments are entered next",
+            &mut ask,
+        ) else {
+            return Ok(None);
+        };
+        let Some(args) = field(
+            "Arguments",
+            r#"JSON array, e.g. ["--path", "two words"]. Blank means no arguments."#,
+            &mut ask,
+        ) else {
+            return Ok(None);
+        };
+        let args: Vec<String> = if args.is_empty() {
+            Vec::new()
+        } else {
+            serde_json::from_str(&args)
+                .map_err(|_| anyhow::anyhow!("Arguments must be a JSON array of strings."))?
+        };
+        entry["command"] = command.into();
+        entry["args"] = serde_json::to_value(args)?;
+    }
+    let entry = serde_json::from_value(entry)?;
+    // The same validator and TOML builder used by `newt mcp add`.
+    newt_core::Config::with_mcp_server_added("", &entry)?;
+    Ok(Some(entry))
 }
 
 fn menu<T: Copy>(
@@ -320,7 +416,57 @@ fn menu<T: Copy>(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "rich-tui")]
+    #[test]
+    fn registration_form_builds_http_and_stdio_and_cancels_without_a_registration() {
+        use newt_policy::HumanQuestionOutcome::{Answer, Cancelled};
+        for (answers, transport) in [
+            (
+                vec!["docs", "http", "https://example.test/mcp", ""],
+                newt_core::mcp::TransportKind::Http,
+            ),
+            (
+                vec![
+                    "local",
+                    "stdio",
+                    "example-mcp",
+                    r#"["--path", "two words"]"#,
+                ],
+                newt_core::mcp::TransportKind::Stdio,
+            ),
+        ] {
+            let mut answers = answers.into_iter();
+            let entry = super::registration_form(|_| Answer(answers.next().unwrap().into()))
+                .unwrap()
+                .unwrap();
+            assert_eq!(entry.transport, transport);
+            assert!(!entry.model_access);
+            if transport == newt_core::mcp::TransportKind::Stdio {
+                assert_eq!(entry.args, ["--path", "two words"]);
+            }
+        }
+        assert!(super::registration_form(|_| Cancelled).unwrap().is_none());
+    }
+
     use super::*;
+    #[cfg(feature = "rich-tui")]
+    #[test]
+    fn registration_form_keeps_the_configured_public_oauth_client_and_callback() {
+        let mut answers = [
+            "docs",
+            "http",
+            "https://example.test/mcp",
+            "registered-client",
+            "12345",
+        ]
+        .into_iter();
+        let entry =
+            registration_form(|_| HumanQuestionOutcome::Answer(answers.next().unwrap().into()))
+                .unwrap()
+                .unwrap();
+        assert_eq!(entry.oauth_client_id.as_deref(), Some("registered-client"));
+        assert_eq!(entry.oauth_callback_port, Some(12345));
+    }
     use crate::mcp_auth_state::classify;
     use crate::mcp_token::AuthState;
     #[cfg(feature = "rich-tui")]

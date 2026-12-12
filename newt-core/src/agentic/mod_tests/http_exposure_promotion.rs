@@ -212,7 +212,10 @@ macro_rules! per_wire {
         #[tokio::test]
         #[serial_test::serial(anthropic_loop_env)]
         async fn $anthropic() {
-            let _env = crate::agentic::anthropic_loop_tests::test_env(false);
+            // Other wire fixtures use process_env, not this serial lane.
+            // Own their lock before installing and while restoring the valve.
+            let _settings = default_loop_settings();
+            let _env = crate::agentic::anthropic_loop_tests::test_env_with_process_lock(false);
             $scenario(Wire::Anthropic).await;
         }
     };
@@ -1444,7 +1447,8 @@ async fn chat_completions_compaction_never_restores_hidden_recovery_recipes() {
 #[tokio::test]
 #[serial_test::serial(anthropic_loop_env)]
 async fn anthropic_compaction_never_restores_hidden_recovery_recipes() {
-    let _env = crate::agentic::anthropic_loop_tests::test_env(false);
+    let _settings = default_loop_settings();
+    let _env = crate::agentic::anthropic_loop_tests::test_env_with_process_lock(false);
     a_mid_turn_compaction_never_restores_hidden_recovery_recipes(Wire::Anthropic).await;
 }
 
@@ -1502,7 +1506,8 @@ async fn chat_completions_read_only_nudges_never_name_write_tools() {
 #[tokio::test]
 #[serial_test::serial(anthropic_loop_env)]
 async fn anthropic_read_only_nudges_never_name_write_tools() {
-    let _env = crate::agentic::anthropic_loop_tests::test_env(false);
+    let _settings = default_loop_settings();
+    let _env = crate::agentic::anthropic_loop_tests::test_env_with_process_lock(false);
     read_only_nudges_never_name_write_tools(Wire::Anthropic).await;
 }
 
