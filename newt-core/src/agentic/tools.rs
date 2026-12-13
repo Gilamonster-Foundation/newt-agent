@@ -81,6 +81,8 @@ pub(crate) mod output_budget;
 mod publication;
 mod read_history;
 pub(crate) use read_history::ReadHistory;
+#[cfg(feature = "confine")]
+mod script_review;
 mod shell;
 pub use shell::{
     ambient_interpreter_description, run_command_dialect_sentence, shell_dialect_sentence,
@@ -4995,7 +4997,13 @@ async fn execute_authorized_tool(
             // Match the ordinary host route: an explicit preset floor still wins.
             let publication_bypass = ocap_disabled() && shell::exec_floor_permits(exec_floor, cmd);
             let governed_git = publication::governed(cmd, publication_bypass, presentation);
-            if governed_git {
+            // Only the complete inventory form below may use a loop variable
+            // for -C. Every other command keeps the literal Git checks.
+            #[cfg(feature = "confine")]
+            let read_loop = governed_git && native_git::read_loop::recognizes(cmd);
+            #[cfg(not(feature = "confine"))]
+            let read_loop = false;
+            if governed_git && !read_loop {
                 if let Ok(inspection) = crate::shell_inspect::inspect_shell(cmd) {
                     if let Err(reason) = git_words::check_policy_words(&inspection) {
                         return host_return(reason);
@@ -5153,13 +5161,18 @@ async fn execute_authorized_tool(
             }
             #[cfg(feature = "confine")]
             if governed_git {
-                if let Err(reason) = native_git::preflight(
-                    cmd,
-                    std::path::Path::new(&run_cwd),
-                    caveats,
-                    &mut permission_gate,
-                    commit_broker.is_some(),
-                ) {
+                let preflight = if read_loop {
+                    native_git::read_loop::confirm(cmd, &run_cwd, &mut permission_gate)
+                } else {
+                    native_git::preflight(
+                        cmd,
+                        std::path::Path::new(&run_cwd),
+                        caveats,
+                        &mut permission_gate,
+                        commit_broker.is_some(),
+                    )
+                };
+                if let Err(reason) = preflight {
                     if let Some(notice) = adopted.as_ref().and_then(|policy| worktree::branch::wrapper_refusal(policy, cmd)) {
                         return host_return(executed((notice, crate::ExecOutcome::Denied)));
                     }
@@ -5399,10 +5412,16 @@ async fn execute_authorized_tool(
                 spill_store,
                 live_tool_output.clone(),
                 presentation,
-                commit_broker,
-                detach_guard
-                    .as_ref()
-                    .map(|guard| guard.clone() as std::sync::Arc<dyn Send + Sync>),
+                if read_loop {
+                    shell::CommandGuard::GitInventory
+                } else {
+                    shell::CommandGuard::Normal {
+                        broker: commit_broker,
+                        lease: detach_guard
+                            .as_ref()
+                            .map(|guard| guard.clone() as std::sync::Arc<dyn Send + Sync>),
+                    }
+                },
                 &mut fs_pre_exec_missing,
                 retry_authorized,
                 args.get("timeout_secs").and_then(serde_json::Value::as_u64),
@@ -5512,8 +5531,10 @@ async fn execute_authorized_tool(
             // denial string does not. A native-Git commit-producing command is
             // excluded (commit_broker_used) to prevent replaying under a bypass
             // of the attribution/signing policy and the gitdir-write caveat.
+            // The generic replay also lacks the inventory's read-only worker
+            // restrictions. A new inventory attempt needs a fresh review.
             if let (Some(slot), Some(missing)) = (pending_rerun, fs_pre_exec_missing) {
-                if !commit_broker_used {
+                if !commit_broker_used && !read_loop {
                     *slot = Some(PendingRerun {
                         cmd: cmd.to_string(),
                         cwd: run_cwd.clone(),

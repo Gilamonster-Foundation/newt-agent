@@ -1,0 +1,47 @@
+for dir in . ./* ./.??*; do
+  [ -d "$dir/.git" ] || continue
+  name="${dir#./}"
+  data="$(git -C "$dir" worktree list --porcelain 2>/dev/null)" || continue
+  count="$(printf '%s\n' "$data" | grep -c '^worktree ')"
+  [ "$count" -gt 1 ] || continue
+  printf '\n=== %s (%s worktrees) ===\n' "$name" "$count"
+  printf '%s\n' "$data" | awk '
+    /^worktree / { if (path != "") print path "\t" head "\t" branch "\t" flags; path=substr($0,10); head=""; branch="detached"; flags="" }
+    /^HEAD / { head=substr($0,6) }
+    /^branch / { branch=substr($0,8); sub("^refs/heads/", "", branch) }
+    /^detached/ { branch="detached" }
+    /^locked/ { flags=flags " locked" }
+    /^prunable/ { flags=flags " prunable(" substr($0,10) ")" }
+    END { if (path != "") print path "\t" head "\t" branch "\t" flags }
+  ' | {
+    n=0
+    while IFS="$(printf '\t')" read -r wt head branch flags; do
+      n=$((n+1))
+      if [ "$n" -eq 1 ]; then kind="main"; else kind="linked"; fi
+      printf '\n[%s] %s\n' "$kind" "$wt"
+      printf '  branch/state: %s%s\n' "$branch" "$flags"
+      printf '  commit: %s\n' "$(git -C "$wt" log -1 --format='%h %cs %s' 2>&1)"
+      status="$(git -C "$wt" status --porcelain=v1 --untracked-files=normal 2>&1)"
+      if [ -z "$status" ]; then
+        printf '  working tree: clean\n'
+      else
+        printf '  working tree: %s status entries\n' "$(printf '%s\n' "$status" | wc -l | tr -d ' ')"
+        printf '%s\n' "$status" | sed -n '1,8s/^/    /p'
+      fi
+      if [ "$branch" != "detached" ]; then
+        upstream="$(git -C "$wt" rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null)"
+        if [ -n "$upstream" ]; then
+          printf '  upstream: %s; ahead/behind: %s\n' "$upstream" "$(git -C "$wt" rev-list --left-right --count "$upstream...HEAD" 2>/dev/null | tr '\t' '/')"
+        else
+          printf '  upstream: none\n'
+        fi
+      fi
+    done
+  }
+done
+printf '\n=== administrative prunable entries (dry run) ===\n'
+for dir in . ./* ./.??*; do
+  [ -d "$dir/.git" ] || continue
+  out="$(git -C "$dir" worktree prune --dry-run --verbose 2>&1)"
+  [ -z "$out" ] || printf '%s: %s\n' "${dir#./}" "$out"
+done

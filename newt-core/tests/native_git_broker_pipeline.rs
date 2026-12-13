@@ -153,7 +153,12 @@ fn main() {
         native::run();
         // Keep each fixture's environment isolated from the commit fixtures,
         // and run them in the same scheduled/release real-resource tier.
-        for scenario in ["--pre-push", "--creation-3273", "--gh-config-3374"] {
+        for scenario in [
+            "--pre-push",
+            "--creation-3273",
+            "--gh-config-3374",
+            "--review-git-loop",
+        ] {
             let status = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--confined-contract", scenario])
                 .status()

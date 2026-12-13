@@ -370,6 +370,7 @@ impl MountedEditor {
             &self.editor,
             self.gutter,
             RichStatus {
+                mouse_handed_back: chrome.mouse_handed_back,
                 tabs: chrome.tabs,
                 model: chrome.model,
                 endpoint: chrome.endpoint,

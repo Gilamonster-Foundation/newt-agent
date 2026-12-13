@@ -409,26 +409,44 @@ fn buffered_input_case() {
     let tty = TestTty::install();
     let surface = crate::rich_input::RichSurface::new(None).expect("rich surface");
     let mut cockpit = Presenter::open(surface).expect("cockpit");
-    // A wheel-up over no open window gives the terminal the mouse to scroll its
-    // own history, and the next key takes it back. Grounds the mocked
-    // `fold_wheel` result in the presenter that holds the capture guard.
+    // Ground the fold and footer tests in the real capture guard. The cue
+    // must go away when the keyboard restores clicks, even with a draft.
     #[cfg(feature = "live-spill")]
     {
-        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
-        cockpit.capture_mouse(true).unwrap();
-        let wheel_up = MouseEvent {
-            kind: MouseEventKind::ScrollUp,
-            column: 0,
-            row: 0,
-            modifiers: KeyModifiers::NONE,
+        let paint = |cockpit: &mut Presenter| {
+            let start = tty.painted().len();
+            cockpit.draw().unwrap();
+            assert!(tty.wait_for_painted_after(start, "\x1b[?2026l", Duration::from_secs(2)));
+            crate::interaction_view_pty_test::erasing_grid(&tty.painted(), 24).join("\n")
         };
-        cockpit.on_event(Event::Mouse(wheel_up)).unwrap();
+        cockpit.capture_mouse(true).unwrap();
+        cockpit.on_event(Event::Paste("draft".into())).unwrap();
+        tty.type_bytes(b"\x1b[D");
+        cockpit.poll_keys().unwrap();
+        assert!(!paint(&mut cockpit).contains("restores clicks"));
+        let caret = cockpit.screen.caret_frame.unwrap();
+        tty.type_bytes(b"\x1b[<64;1;1M");
+        cockpit.poll_keys().unwrap();
         assert!(cockpit.mouse.is_none(), "the wheel handed the mouse back");
-        cockpit
-            .on_event(Event::Key(KeyEvent::from(KeyCode::Right)))
-            .unwrap();
+        let paused = paint(&mut cockpit);
+        assert!(paused.contains("Right arrow restores clicks"), "{paused}");
+        assert_eq!(cockpit.screen.caret_frame, Some(caret));
+        tty.type_bytes(b"\x1b[C");
+        cockpit.poll_keys().unwrap();
         assert!(cockpit.mouse.is_some(), "a key took it back");
-        cockpit.capture_mouse(false).unwrap();
+        assert!(!paint(&mut cockpit).contains("restores clicks"));
+        assert_eq!(cockpit.screen.caret_frame, Some(caret));
+        assert_eq!(cockpit.editor.draft(), "draft");
+        // A second Right is an ordinary editor key again.
+        tty.type_bytes(b"\x1b[C");
+        cockpit.poll_keys().unwrap();
+        paint(&mut cockpit);
+        assert_eq!(cockpit.screen.caret_frame.unwrap().x, caret.x + 1);
+        tty.type_bytes(CTRL_C);
+        cockpit.poll_keys().unwrap();
+        tty.type_bytes(b"\x1b[<64;1;1M");
+        cockpit.poll_keys().unwrap();
+        assert!(cockpit.mouse.is_none());
     }
     let prefetch = |bytes: &[u8]| {
         let _stdin = newt_core::tty::try_watch_stdin().expect("prefetch owns stdin");
@@ -456,6 +474,8 @@ fn buffered_input_case() {
         .unwrap();
     prefetch(b"\x1b[200~atomic paste\x1b[201~\r");
     cockpit.poll_keys().unwrap();
+    #[cfg(feature = "live-spill")]
+    assert!(cockpit.mouse.is_some(), "the paste also restored clicks");
     assert!(
         matches!(received.try_recv(), Ok(Ok(ReadOutcome::Line(line))) if line == "atomic paste"),
         "buffered paste and Enter must submit without another terminal byte"
@@ -504,8 +524,12 @@ fn buffered_input_case() {
             .on_event(Event::Paste("unsent draft".into()))
             .unwrap();
         let draft = cockpit.editor.draft();
+        prefetch(b"\x1b[<64;1;1M");
+        cockpit.poll_keys().unwrap();
+        assert!(cockpit.mouse.is_none());
         prefetch(b"\x1bOS");
         cockpit.poll_keys().unwrap();
+        assert!(cockpit.mouse.is_some(), "F4 still works after scrolling");
         assert_eq!(cockpit.editor.draft(), draft);
         assert!(cockpit.queued.is_empty());
         assert!(matches!(
@@ -1384,14 +1408,22 @@ fn closing_a_panel_gives_back_the_screen_it_opened_over_3056() {
 }
 
 pub(crate) fn cockpit_panel_loop_case() {
-    panel_loop(0, true, false, &[8], false);
+    panel_loop(0, true, None, &[8], false);
+}
+
+pub(crate) fn cockpit_review_case() {
+    let review = crate::permissions::git_read_loop_form(
+        r#"for d in */; do d=${d%/}; if [ -e "$d/.git" ]; then printf '\n=== %s ===\n' "$d"; git -C "$d" worktree list --porcelain; fi; done"#,
+        "/project",
+    );
+    panel_loop(8, false, Some(review), &[], false);
 }
 
 /// #3012: the same cockpit, with enough history that the block sits at the bottom of the
 /// screen, so an inline panel (one the operator did not open) has to scroll transcript rows
 /// up to make room.
 pub(crate) fn cockpit_panel_gap_case() {
-    panel_loop(40, false, false, &[8], false);
+    panel_loop(40, false, None, &[8], false);
 }
 
 /// Grounds the inline reservation and cleanup row-model tests in a real PTY:
@@ -1412,12 +1444,13 @@ fn closing_a_panel_restores_mouse_selection() {
 }
 
 pub(crate) fn cockpit_panel_transcript_case() {
-    panel_loop(40, true, false, &[8], true);
+    panel_loop(40, true, None, &[8], true);
 }
 
 /// #3056: a full screen, then a decision, a 12-row panel and a 6-row one.
 pub(crate) fn cockpit_panel_reopen_case() {
-    panel_loop(40, true, true, &[12, 6], false);
+    let decision = crate::interaction_view_pty_test::fixture_interaction();
+    panel_loop(40, true, Some(decision), &[12, 6], false);
 }
 
 /// Hand the session a line the operator typed, the way a submit at the prompt does, so
@@ -1434,7 +1467,7 @@ fn operator_typed(cockpit: &mut Presenter, line: &str) {
     cockpit.on_outcome(EditorOutcome::Line(line.into()));
 }
 
-/// Present a decision first if `decide` (`interaction_view_pty_test`'s fixture), then one
+/// Present the optional decision first, then one
 /// panel per entry of `heights` (the first lists `panel-row-NN`, the next `again-row-NN`,
 /// after an operation starts and ends), each closed by the operator, then print
 /// `PANEL_CLOSED`. With `operator`, a command the
@@ -1442,7 +1475,7 @@ fn operator_typed(cockpit: &mut Presenter, line: &str) {
 fn panel_loop(
     fill_rows: usize,
     operator: bool,
-    decide: bool,
+    decision: Option<newt_core::interaction_surface::SurfaceInteraction>,
     heights: &'static [u16],
     transcript: bool,
 ) {
@@ -1459,6 +1492,13 @@ fn panel_loop(
     let mut history: Vec<Vec<u8>> = (0..fill_rows)
         .map(|n| format!("FILL-{n:02}").into_bytes())
         .collect();
+    // A long tool call can fill the screen with just one logical row.
+    if decision
+        .as_ref()
+        .is_some_and(|d| d.command_review.is_some())
+    {
+        history.insert(0, vec![b'x'; 8192]);
+    }
     history.push(b"HISTORY_ABOVE_PANEL".to_vec());
     cockpit.screen.insert_rows(history).unwrap();
     cockpit
@@ -1475,9 +1515,14 @@ fn panel_loop(
     let (to_ui, requests) = std::sync::mpsc::sync_channel(8);
     let worker = std::thread::spawn(move || {
         let mut remote = crate::session_worker::RemoteSurface::new(to_ui);
-        if decide {
-            let decision = crate::interaction_view_pty_test::fixture_interaction();
-            crate::chat::InputSurface::present_interaction(&mut remote, &decision);
+        if let Some(decision) = decision {
+            let outcome = crate::chat::InputSurface::present_interaction(&mut remote, &decision);
+            if decision.command_review.is_some() {
+                assert_eq!(
+                    outcome,
+                    newt_policy::HumanQuestionOutcome::Answer("deny".into())
+                );
+            }
         }
         for (&height, name) in heights.iter().zip(["panel", "again"]) {
             if name == "again" {
@@ -1789,8 +1834,10 @@ fn acceptance_case() {
         );
         let definition = crate::permissions::free_text_form("Cockpit modal visible?");
         let interaction = newt_core::interaction_surface::SurfaceInteraction::blocking(definition);
-        let requested_rows =
-            crate::interaction_view::requested_rows(&interaction, cockpit.screen.cols);
+        let requested_rows = crate::interaction_view::requested_rows(
+            &interaction,
+            (cockpit.screen.cols, cockpit.screen.rows),
+        );
         let expected_reservation =
             plan_modal_reservation(expected_top, cockpit.screen.rows, requested_rows);
         assert!(

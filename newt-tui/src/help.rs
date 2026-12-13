@@ -606,7 +606,7 @@ The model and noninteractive surfaces cannot approve changes in this editor."
   /spill open            open the newest retained result (rich, this session)
   /spill open <ID>       open another by its marker id (≥6 trailing chars; Tab lists them)
   /spill last            same as a bare /spill open
-  F4 (cockpit)           choose retained output without submitting a prompt
+  F4 (cockpit)           unfold the newest visible result or fold the focused one
   F4 (decision prompt)   inspect the pending request; Esc returns without answering
 
 While a tool is active, Up/Down scroll retained output. Space or Enter toggles
@@ -615,8 +615,10 @@ Completed bodies are memory-only and bounded; older IDs can expire.
 
 The mouse is newt's by default ([tui] mouse_viewport): a click folds or unfolds
 an excerpt, the wheel scrolls an open one, and a drag selects text and copies
-it on release. A wheel-up away from an open window hands the mouse to the
-terminal so the wheel scrolls its history; the next key takes it back.
+it on release. Scrolling up outside an open result gives the terminal the
+mouse for scrollback. At the chat prompt, press Right arrow to restore clicks
+without moving the cursor. Other keys and pastes also resume mouse control
+and keep their usual actions.
 mouse_viewport = false (or NEWT_MOUSE=0) gives the mouse back to the terminal."
         }
         "config" => {

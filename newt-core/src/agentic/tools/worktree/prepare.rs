@@ -150,11 +150,20 @@ impl PermissionGate for Guard<'_, '_> {
         base: &Caveats,
         requests: &[PermissionRequest],
     ) -> PermissionDecision {
+        self.ask_with_script_review(base, requests, None)
+    }
+
+    fn ask_with_script_review(
+        &mut self,
+        base: &Caveats,
+        requests: &[PermissionRequest],
+        review: Option<&newt_policy::permissions::ScriptReview>,
+    ) -> PermissionDecision {
         let decision = self
             .inner
             .as_deref_mut()
             .map_or(PermissionDecision::Deny, |g| {
-                g.ask_with_caveats(base, requests)
+                g.ask_with_script_review(base, requests, review)
             });
         self.checked(decision)
     }
@@ -170,6 +179,11 @@ impl PermissionGate for Guard<'_, '_> {
                 g.ask_dependency_fetch(prepared, request)
             });
         self.checked(decision)
+    }
+    fn confirm_git_read_loop(&mut self, source: &str, cwd: &str) -> bool {
+        self.inner
+            .as_deref_mut()
+            .is_some_and(|g| g.confirm_git_read_loop(source, cwd))
     }
     fn ask_question(&mut self, q: &str) -> HumanQuestionOutcome {
         self.inner

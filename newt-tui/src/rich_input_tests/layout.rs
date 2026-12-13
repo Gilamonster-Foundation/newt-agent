@@ -539,10 +539,59 @@ fn a_running_job_leads_the_layout_rather_than_shifting_the_input() {
 }
 
 #[test]
+fn mouse_handoff_shows_the_return_key_in_the_footer_without_moving_the_draft() {
+    for (width, hint) in [
+        (140, "Terminal scrollback · Right arrow restores clicks"),
+        (102, "Terminal scrollback · Right arrow restores clicks"),
+        (40, "Scrollback · Right resumes clicks"),
+        (24, "Right resumes clicks"),
+        (16, "Right for mouse"),
+        (12, "Right"),
+    ] {
+        let mut term =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 3)).unwrap();
+        for (released, inactive) in [(false, false), (true, false), (true, true), (false, false)] {
+            term.draw(|f| {
+                draw(
+                    f,
+                    &TextArea::new(vec!["draft".into()]),
+                    &vi_editor(),
+                    Some(1),
+                    RichStatus {
+                        mouse_handed_back: released,
+                        chat_inactive: inactive,
+                        session: "session",
+                        model: "local-review-model",
+                        endpoint: "http://localhost:12345",
+                        ..RichStatus::default()
+                    },
+                );
+            })
+            .unwrap();
+            let buf = term.backend().buffer();
+            let row = |y| (0..width).map(|x| buf[(x, y)].symbol()).collect::<String>();
+            assert!(row(0).contains("[session]"));
+            assert!(row(1).contains("draft"));
+            let footer = row(2);
+            assert_eq!(
+                footer.starts_with(hint),
+                released && !inactive,
+                "{footer:?}"
+            );
+            assert!(!footer.contains("Esc"));
+            if released && !inactive {
+                assert_eq!(footer.contains("local-"), width == 140, "{footer}");
+                assert_eq!(footer.contains("localhost:12345"), width == 140, "{footer}");
+            }
+        }
+    }
+}
+
+#[test]
 fn pane_polling_uses_only_the_footer_even_in_a_narrow_split() {
     let job = BackgroundJob::polling("pane 2s".into());
     let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(28, 3)).unwrap();
-    for active in [true, false] {
+    for (active, released) in [(true, false), (true, true), (false, false)] {
         if !active {
             job.finish();
         }
@@ -553,6 +602,7 @@ fn pane_polling_uses_only_the_footer_even_in_a_narrow_split() {
                 &vi_editor(),
                 Some(1),
                 RichStatus {
+                    mouse_handed_back: released,
                     background_jobs: std::slice::from_ref(&job),
                     ..RichStatus::default()
                 },
@@ -567,6 +617,7 @@ fn pane_polling_uses_only_the_footer_even_in_a_narrow_split() {
         };
         assert!(row(1).contains('❯'));
         assert_eq!(row(2).contains("pane 2s]"), active);
+        assert_eq!(row(2).contains("Right for mouse"), released, "{}", row(2));
         assert!(!row(0).contains("background"));
     }
 }
@@ -986,6 +1037,7 @@ fn the_viewport_reserves_the_rows_a_jobs_dock_will_paint() {
         .with_dock(move || (0..4).map(|n| row(&format!("row {n}"))).collect());
     let height = |jobs: &[BackgroundJob], term_h: u16| {
         let chrome = Chrome {
+            mouse_handed_back: false,
             headline: "",
             modal: None,
             model: "",

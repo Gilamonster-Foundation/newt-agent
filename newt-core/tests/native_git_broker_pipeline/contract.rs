@@ -78,7 +78,10 @@ pub fn run() {
         .build()
         .unwrap()
         .block_on(async {
-            if std::env::args().any(|arg| arg == "--gh-config-3374") {
+            if std::env::args().any(|arg| arg == "--review-git-loop") {
+                review_git_loop().await;
+                changed_script_during_review().await;
+            } else if std::env::args().any(|arg| arg == "--gh-config-3374") {
                 gh_config_3374(home.path()).await;
             } else if std::env::args().any(|arg| arg == "--creation-3273") {
                 approved_creation_from_read_only_workspace().await;
@@ -363,6 +366,11 @@ impl Operator {
 }
 
 impl PermissionGate for Operator {
+    fn confirm_git_read_loop(&mut self, source: &str, cwd: &str) -> bool {
+        self.asked.push(format!("{cwd}\n{source}"));
+        self.allow
+    }
+
     fn ask(&mut self, requests: &[PermissionRequest]) -> PermissionDecision {
         self.asked
             .extend(requests.iter().map(|request| request.target.clone()));
@@ -413,6 +421,178 @@ async fn dispatch_with_operator(
         Some(operator),
     )
     .await
+}
+
+/// The operator's two inventory commands against both kinds of .git entry,
+/// using production Brush and the default workspace grants.
+async fn review_git_loop() {
+    let inventories = [
+        r#"for d in */; do if [ -d "$d/.git" ] || [ -f "$d/.git" ]; then echo "=== ${d%/} ==="; git -C "$d" worktree list --porcelain 2>/dev/null; fi; done"#,
+        r#"for d in */; do d=${d%/}; if git -C "$d" rev-parse --is-inside-work-tree >/dev/null 2>&1; then printf '\n=== %s ===\n' "$d"; git -C "$d" worktree list --porcelain; fi; done"#,
+    ];
+    let (_temp, main, _, _) = fixture();
+    let root = main.parent().unwrap();
+    real_git(
+        &main,
+        &["worktree", "add", "-q", "-b", "task", "../linked tree"],
+    );
+    std::fs::create_dir(root.join("plain")).unwrap();
+    let session = WorktreeSession::default();
+    let caveats = newt_core::config::ToolPermissions::default().to_caveats(root.to_str().unwrap());
+    for source in inventories {
+        for allow in [false, true] {
+            let mut operator = Operator::new(allow);
+            let out = dispatch_with_operator(&session, root, &caveats, source, &mut operator).await;
+            assert_eq!(
+                operator.asked,
+                [format!("{}\n{source}", root.display())],
+                "{out}"
+            );
+            assert!(!out.contains("=== plain ==="), "{out}");
+            if allow {
+                assert!(
+                    out.contains("=== main ===") && out.contains("=== linked tree ==="),
+                    "{out}"
+                );
+                assert_eq!(out.matches("branch refs/heads/task").count(), 2, "{out}");
+            } else {
+                assert!(
+                    out.contains("refused") && !out.contains("=== main ==="),
+                    "{out}"
+                );
+            }
+        }
+        println!("PASS reviewed Git loop with normal and linked worktrees: {source}");
+    }
+    // Ground the compound inventory checks in the actual worker. This report
+    // reads worktree paths from Git and invokes Git again inside a pipeline.
+    real_git(&main, &["branch", "--set-upstream-to=main", "task"]);
+    let report = include_str!("worktree_report.txt");
+    for allow in [false, true] {
+        let mut operator = Operator::new(allow);
+        let out = dispatch_with_operator(&session, root, &caveats, report, &mut operator).await;
+        assert_eq!(
+            operator.asked,
+            [format!("{}\n{report}", root.display())],
+            "{out}"
+        );
+        if allow {
+            for marker in [
+                "=== main (2 worktrees) ===",
+                "[main]",
+                "[linked]",
+                "linked tree",
+                "?? sentinel",
+                "upstream: main; ahead/behind: 0/0",
+                "administrative prunable entries (dry run)",
+            ] {
+                assert!(out.contains(marker), "missing {marker} in {out}");
+            }
+        } else {
+            assert!(
+                out.contains("refused") && !out.contains("[linked]"),
+                "{out}"
+            );
+        }
+    }
+    println!("PASS compound worktree inventory with an explicit one-run decision");
+
+    // Even an operator who would say yes to a grant should see exactly
+    // one question. Confirmation cannot add missing execution privileges.
+    let restricted = Caveats {
+        exec: Scope::none(),
+        ..caveats.clone()
+    };
+    let source = r#"for d in main; do git -C "$d" worktree list --porcelain; done"#;
+    let mut operator = Operator::new(true);
+    let out = dispatch_with_operator(&session, root, &restricted, source, &mut operator).await;
+    assert_eq!(operator.asked, [format!("{}\n{source}", root.display())]);
+    assert!(!out.contains("branch refs/heads/main"), "{out}");
+    assert!(out.contains("denied") || out.contains("refused"), "{out}");
+    println!("PASS inventory approval did not grant Git execution");
+
+    // Leave a stale registration in this disposable repository. The real
+    // dry run must report it, and the destructive variant must never run.
+    std::fs::rename(root.join("linked tree"), root.join("moved")).unwrap();
+    let listing = || real_git_output(&main, &["worktree", "list", "--porcelain"]);
+    let before = listing();
+    assert!(before.contains("prunable"), "{before}");
+    let preview = r#"for d in main; do git -C "$d" worktree prune --dry-run --verbose 2>&1; done"#;
+    for source in [preview.to_owned(), preview.replace(" --dry-run", "")] {
+        let mut operator = Operator::new(true);
+        let out = dispatch_with_operator(&session, root, &caveats, &source, &mut operator).await;
+        if source == preview {
+            assert_eq!(operator.asked, [format!("{}\n{source}", root.display())]);
+            assert!(out.contains("worktrees/"), "{out}");
+        } else {
+            assert!(
+                operator.asked.is_empty() && out.contains("refused"),
+                "{out}"
+            );
+        }
+        assert_eq!(listing(), before);
+    }
+    println!("PASS prune preview preserved stale registration");
+}
+
+/// Reproduce the follow-up the model tried after a refused loop. Changing
+/// the file while its preview is open must invalidate even an allow answer.
+async fn changed_script_during_review() {
+    const BODY: &str = "echo original-inventory\n";
+    struct Reviewer(bool);
+    impl PermissionGate for Reviewer {
+        fn ask_with_script_review(
+            &mut self,
+            base: &Caveats,
+            requests: &[PermissionRequest],
+            review: Option<&newt_policy::permissions::ScriptReview>,
+        ) -> PermissionDecision {
+            let review = review.expect("literal interpreter operand must be inspectable");
+            assert_eq!(review.source.as_deref(), Ok(BODY));
+            assert_eq!(review.command, format!("bash {}", review.path));
+            assert!(review.browse_dir.is_some());
+            std::fs::write(&review.path, "echo changed-inventory > executed\n").unwrap();
+            self.0 = true;
+            self.ask_with_caveats(base, requests)
+        }
+        fn ask(&mut self, requests: &[PermissionRequest]) -> PermissionDecision {
+            assert!(requests.iter().all(|r| r.target.ends_with("/bash")));
+            PermissionDecision::Allow(Caveats::top())
+        }
+        fn ask_dependency_fetch(
+            &mut self,
+            _: &Caveats,
+            _: &PermissionRequest,
+        ) -> PermissionDecision {
+            PermissionDecision::Deny
+        }
+        fn ask_question(&mut self, _: &str) -> newt_policy::HumanQuestionOutcome {
+            newt_policy::HumanQuestionOutcome::Unavailable
+        }
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    std::fs::create_dir(root.join(".scratch")).unwrap();
+    let path = root.join(".scratch/sweep-worktrees.sh");
+    std::fs::write(&path, BODY).unwrap();
+    let mut reviewer = Reviewer(false);
+    let caveats = newt_core::config::ToolPermissions::default().to_caveats(root.to_str().unwrap());
+    let out = chat::dispatch_gated(
+        &WorktreeSession::default(),
+        &root,
+        &caveats,
+        &format!("bash {}", path.display()),
+        None,
+        Some(&mut reviewer),
+    )
+    .await;
+    assert!(
+        reviewer.0 && out.contains("script changed during review"),
+        "{out}"
+    );
+    assert!(!root.join("executed").exists());
+    assert!(!out.contains("original-inventory") && !out.contains("changed-inventory"));
+    println!("PASS script changed during review never ran");
 }
 
 async fn adopt(

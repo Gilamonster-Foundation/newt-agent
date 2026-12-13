@@ -277,6 +277,52 @@ binding survives conversation and persona changes within the session.
 See [personality and named personas](../docs/guide/personality.md) for tab-local
 overrides, save/reload behavior, and the meaning of each preference.
 
+## Reviewing a script or a Git loop
+
+In the rich cockpit, short reviews open just tall enough to show the
+request. Long reviews leave room for the conversation. Drag the top border
+or use Shift-Up and Shift-Down to resize. Ctrl-Z toggles full height.
+Page Up, Page Down and the mouse wheel scroll the command without changing
+the decision. The choices stay visible when there is room. On a very short
+screen the top border tells you what Enter will confirm.
+
+F4 opens a read-only view. Use the arrow keys to
+scroll and `/` to search. When the footer says `→ more`, Right scrolls across
+long lines. Home returns to the top left. Esc returns to the pending decision.
+
+For a direct invocation such as `bash ./inventory.sh`, the interpreter prompt
+shows a source preview. F4 opens the numbered file and Tab switches between
+the source and the exact invocation, keeping your place in each view.
+On macOS and Linux, F2 browses related files under the script directory
+when the current read grant covers it. Enter opens a file or folder,
+Backspace goes up, and Esc backs out one level.
+Previews require a literal script path and a readable UTF-8 file up to 256 KiB.
+Newt checks the snapshot again after approval and binds a deferred one-time
+retry to the reviewed content.
+
+Newt can also ask to run a read-only Git inventory loop such as
+`for d in */; do git -C "$d" worktree list --porcelain; done`. The prompt
+shows the command and working directory. **Allow once** is the first choice
+and the default unless you configured `prompt_default = "deny"`. Enter
+confirms the selected choice. Esc cancels the request. A second run asks
+again. Paths expand during execution and can include linked worktrees
+outside the current directory. The worker keeps the existing read and
+execution limits, disables file writes and network access, and refuses to
+run if it cannot enforce those restrictions.
+
+The loop can strip the trailing slash from the directory, test for a
+`.git` entry or run `git -C "$d" rev-parse --is-inside-work-tree`, and
+print a heading with `echo` or a literal `printf` format using one `%s`.
+Git can discover a parent repository from an ordinary subdirectory.
+To list only checkout roots, test for `[ -e "$d/.git" ]` instead.
+
+Newt also recognizes worktree reports that capture `git worktree list
+--porcelain`, format the output, and read each worktree's status, latest
+commit and upstream counts. A `git worktree prune --dry-run --verbose`
+preview can be part of that report. Newt checks the whole script, including
+pipelines and command substitutions. Actual pruning, worktree removal
+and commands outside the supported report forms require separate requests.
+
 ## Remembering permissions
 
 Open `/settings` → **Permissions (OCAP)** to choose the terminal approval
@@ -286,7 +332,8 @@ the displayed choice. Closing the prompt, losing input, or running without an
 interactive terminal does not approve a request. The setting grants no
 authority by itself and is saved as `[tui.permissions].prompt_default`.
 When that setting is absent, MCP connection prompts retain the older
-`mcp_net_prompt_default` preference; other terminal approvals use Allow once.
+`mcp_net_prompt_default` preference. Ordinary executable and filesystem
+permission prompts use Allow once.
 
 Permanent promotion shows every current session allow and asks **Are you sure?**
 with cancellation selected. Only that reviewed snapshot is saved; once-only
@@ -367,6 +414,18 @@ Up/Down moving through retained output. Space or Enter toggles the boundary
 control: `⧉` expands from the configured height up to the terminal's safe row
 budget, and `▣` collapses it again. The thumb disappears whenever all retained
 lines fit.
+
+Click a completed result to expand or collapse it. Several results can stay
+open together. If an expansion would push the top of an earlier result off
+the screen, Newt folds that result first.
+
+Scroll inside an open result to read it. Scrolling up outside it hands the
+mouse to the terminal so you can read earlier history. The live footer
+shows how to resume clicks.
+At the chat prompt, press **Right Arrow** once to restore clicks without
+moving the cursor, changing a draft or closing the result. Other keys and
+pastes keep their usual actions. Use `/spill open <ID>` to read a result
+that has scrolled off the screen.
 
 `/spill <N>` changes the row count for the current session, `/spill reset`
 restores configuration, and `/spill 0` disables the live viewport while

@@ -814,6 +814,8 @@ fn background_frame() -> usize {
 
 #[derive(Default)]
 struct RichStatus<'a> {
+    /// The terminal owns scrolling until the next key or paste.
+    mouse_handed_back: bool,
     model: &'a str,
     endpoint: &'a str,
     gauge: Option<(u32, Option<u32>)>,
@@ -1003,11 +1005,38 @@ fn draw(
         status.tools,
         !empty && input_focused,
     );
-    if let Some(marker) = status
+    let mut poll = status
         .background_jobs
         .iter()
-        .find_map(BackgroundJob::poll_marker)
-    {
+        .find_map(BackgroundJob::poll_marker);
+    if status.mouse_handed_back && input_focused {
+        // Stay on the live footer. A transcript message would push more
+        // content into history and still look current after clicks resume.
+        let short = "Right for mouse";
+        let width = usize::from(footer_area.width);
+        poll = poll.filter(|marker| str_width(marker) + str_width(short) <= width);
+        let available = width.saturating_sub(poll.as_deref().map_or(0, str_width));
+        let hint = [
+            "Terminal scrollback · Right arrow restores clicks",
+            "Scrollback · Right resumes clicks",
+            "Right resumes clicks",
+            short,
+        ]
+        .into_iter()
+        .find(|hint| str_width(hint) <= available)
+        .unwrap_or("Right");
+        let style = crate::theme::style(crate::theme::Role::Accent).add_modifier(Modifier::BOLD);
+        // Keep as many complete fields as fit beside the cue.
+        let mut used = str_width(hint) + 2;
+        footer.spans.retain(|span| {
+            used += span.width();
+            used <= available
+        });
+        footer
+            .spans
+            .insert(0, Span::styled(format!("{hint}  "), style));
+    }
+    if let Some(marker) = poll {
         footer.spans.insert(
             0,
             Span::styled(marker, crate::theme::style(crate::theme::Role::Dim)),
@@ -1518,6 +1547,7 @@ impl RichSurface {
     /// that is not the editor's own state.
     pub(crate) fn chrome(&self) -> Chrome<'_> {
         Chrome {
+            mouse_handed_back: false,
             model: &self.model,
             endpoint: &self.endpoint,
             gauge: self.gauge,
@@ -1666,6 +1696,7 @@ impl RichSurface {
 /// the surface per frame; the editor never stores it.
 #[derive(Clone, Copy)]
 pub(crate) struct Chrome<'a> {
+    pub(crate) mouse_handed_back: bool,
     pub(crate) model: &'a str,
     pub(crate) endpoint: &'a str,
     pub(crate) gauge: Option<(u32, Option<u32>)>,

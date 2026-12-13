@@ -922,6 +922,95 @@ pub(super) fn scripted_gate<'a>(
     }
 }
 
+#[test]
+fn review_git_loop_enter_allows_once_and_non_answers_still_cancel() {
+    let command = r#"for d in */; do git -C "$d" worktree list --porcelain; done"#;
+    for (answer, allowed) in [
+        (HumanQuestionOutcome::Answer("allow_once".into()), true),
+        (HumanQuestionOutcome::Answer("a".into()), true),
+        (HumanQuestionOutcome::Answer("A".into()), false),
+        (HumanQuestionOutcome::Answer("allow".into()), false),
+        (HumanQuestionOutcome::Answer("allow_session".into()), false),
+        (HumanQuestionOutcome::Answer("deny".into()), false),
+        (HumanQuestionOutcome::Answer(String::new()), true),
+        (HumanQuestionOutcome::Cancelled, false),
+        (HumanQuestionOutcome::ExitRequested, false),
+        (HumanQuestionOutcome::Unavailable, false),
+    ] {
+        let mut state = PermissionPromptState::default();
+        let count = Cell::new(0);
+        let ask = |form: &SurfaceInteraction| {
+            count.set(count.get() + 1);
+            assert!(form.definition.markdown.contains(command));
+            assert!(form.definition.markdown.contains("/ws"));
+            assert_eq!(form.answer_or_default(""), "allow_once");
+            let ControlKind::Choice { options } = &form.definition.controls[0].kind else {
+                panic!("expected one-time approval choices");
+            };
+            assert_eq!(
+                options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(),
+                ["Allow once", "Deny"]
+            );
+            assert!(
+                matches!(&form.command_review, Some(CommandReview::GitReadLoop { command: c, cwd }) if c == command && cwd == "/ws")
+            );
+            answer.clone()
+        };
+        let cancel = AtomicBool::new(false);
+        let exit = AtomicBool::new(false);
+        let mut gate = scripted_gate(
+            &mut state,
+            base_caveats("/ws"),
+            None,
+            None,
+            vec![],
+            Rc::default(),
+        );
+        gate.ask_surface = Some(&ask);
+        gate.cancel = Some(&cancel);
+        gate.exit = Some(&exit);
+        assert_eq!(gate.confirm_git_read_loop(command, "/ws"), allowed);
+        assert_eq!(gate.confirm_git_read_loop(command, "/ws"), allowed);
+        gate.authorization_prompts_enabled = false;
+        assert!(!gate.confirm_git_read_loop(command, "/ws"));
+        assert_eq!(count.get(), 2);
+        assert_eq!(
+            cancel.load(Ordering::Relaxed),
+            matches!(
+                answer,
+                HumanQuestionOutcome::Cancelled | HumanQuestionOutcome::ExitRequested
+            )
+        );
+        assert_eq!(
+            exit.load(Ordering::Relaxed),
+            matches!(answer, HumanQuestionOutcome::ExitRequested)
+        );
+        assert!(gate.state.pending_once_grants.is_empty());
+    }
+}
+
+#[test]
+fn review_git_loop_respects_an_explicit_deny_default() {
+    let mut state = PermissionPromptState {
+        prompt_default: Some(PromptChoice::Deny),
+        ..Default::default()
+    };
+    let ask = |form: &SurfaceInteraction| {
+        assert_eq!(form.answer_or_default(""), "deny");
+        HumanQuestionOutcome::Answer(String::new())
+    };
+    let mut gate = scripted_gate(
+        &mut state,
+        base_caveats("/ws"),
+        None,
+        None,
+        vec![],
+        Rc::default(),
+    );
+    gate.ask_surface = Some(&ask);
+    assert!(!gate.confirm_git_read_loop(r#"for d in */; do git -C "$d" status; done"#, "/ws"));
+}
+
 /// #2636 round1 finding 2: an `AllowOnce` answer to a `request_permissions`
 /// call queues a proactive once-grant for the model's own later retry
 /// (`pending_once_grants`). When that same grant is instead spent
@@ -1783,7 +1872,7 @@ fn question_policy_and_markdown_cover_each_axis_and_danger_tier() {
         "arbitrary command execution",
         "model-authored, unverified",
         "list the files",
-        "session allow refused",
+        "This permission can be allowed for one invocation only.",
     ] {
         assert!(text.contains(expected), "missing {expected:?}: {text}");
     }

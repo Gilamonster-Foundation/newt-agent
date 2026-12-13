@@ -101,8 +101,29 @@ fn interaction_view_child() {
         // accelerator — so resize and narrow-width are exercised against the
         // production loop rather than against a fixture that merely holds
         // raw mode.
-        "present" => {
-            let interaction = fixture_interaction();
+        "present" | "script-review" | "git-loop-review" => {
+            let mut interaction = fixture_interaction();
+            if mode == "git-loop-review" {
+                interaction = crate::permissions::git_read_loop_form(
+                    r#"for d in */; do if [ -d "$d/.git" ] || [ -f "$d/.git" ]; then echo "=== ${d%/} ==="; git -C "$d" worktree list --porcelain 2>/dev/null; fi; done"#,
+                    "/project",
+                );
+            }
+            if mode == "script-review" {
+                interaction.command_review =
+                    Some(newt_core::interaction_surface::CommandReview::Script(
+                        newt_policy::permissions::ScriptReview {
+                            path: "/project/task.sh".into(),
+                            cwd: "/project".into(),
+                            command: "bash task.sh reviewed-argument".into(),
+                            source: Ok((1..=40)
+                                .map(|n| format!("echo source-line-{n}"))
+                                .collect::<Vec<_>>()
+                                .join("\n")),
+                            browse_dir: None,
+                        },
+                    ));
+            }
             let outcome =
                 crate::interaction_view::present(&interaction).expect("the frame runs and returns");
             // Printed AFTER the guard has dropped and erased the region, so
@@ -154,6 +175,9 @@ fn interaction_view_child() {
         }
         "cockpit_panel_loop" => {
             crate::cockpit::presenter::cockpit_panel_loop_case();
+        }
+        "cockpit_review" => {
+            crate::cockpit::presenter::cockpit_review_case();
         }
         "cockpit_resize_anchor" | "cockpit_resize_anchor_dirty" => {
             crate::cockpit::presenter::cockpit_resize_anchor_case(
@@ -448,6 +472,7 @@ fn spawn_child(pty: &Pty, mode: &str) -> std::process::Child {
             | "cockpit_buffered_input"
             | "cockpit_pager"
             | "cockpit_panel_loop"
+            | "cockpit_review"
             | "cockpit_resize_anchor"
             | "cockpit_resize_anchor_dirty"
             | "cockpit_panel_gap"
@@ -1818,6 +1843,155 @@ fn inspect_pending_grant_returns_without_answering() {
     assert!(f.tail.contains("inspect pending request"), "{:?}", f.tail);
     assert!(f.tail.contains("Answer(\"deny\")"), "{:?}", f.tail);
     assert!(!f.tail.contains("Answer(\"allow_once\")"));
+}
+
+#[serial_test::serial(interaction_pty)]
+#[test]
+#[ignore = "real-PTY acceptance tier"]
+fn script_review_pages_to_last_source_line_and_returns_to_decision() {
+    let pty = Pty::open();
+    pty.resize(32, 100);
+    let mut child = spawn_child(&pty, "script-review");
+    let mut screen = collect(&pty, 35);
+    assert!(pty.is_raw());
+    for (keys, marker) in [
+        ("\x1bOSG", "source-line-40"),
+        ("\t\r", "reviewed-argument"),
+        ("\x1bOS", "F4 review script"),
+    ] {
+        pty.type_in(keys);
+        screen.push_str(&collect(&pty, 10));
+        let visible = screen_grid(&screen).join("\n");
+        assert!(visible.contains(marker), "{marker}: {visible}");
+        assert!(pty.is_raw());
+    }
+    pty.type_in("d\r");
+    screen.push_str(&collect(&pty, 10));
+    assert!(wait_for_child(&mut child, EXIT_TIMEOUT).is_some_and(|status| status.success()));
+    assert!(screen.contains("Answer(\"deny\")"));
+    assert!(!pty.is_raw());
+}
+
+#[serial_test::serial(interaction_pty)]
+#[test]
+#[ignore = "real-PTY acceptance tier; weekly, release, and scoped PTY CI only"]
+fn review_git_loop_can_inspect_without_approving_then_allow_once() {
+    let pty = Pty::open();
+    pty.resize(32, 100);
+    let mut child = spawn_child(&pty, "git-loop-review");
+    let mut screen = collect(&pty, 35);
+    let visible = screen_grid(&screen).join("\n");
+    for marker in [
+        "F4 review loop",
+        "for d in */",
+        "/project",
+        "--porcelain",
+        "fi; done",
+        "Deny",
+        "> Allow once",
+    ] {
+        assert!(visible.contains(marker), "{marker}: {visible}");
+    }
+    pty.type_in("\x1bOSa\r");
+    screen.push_str(&collect(&pty, 10));
+    let inspection = screen_grid(&screen).join("\n");
+    assert!(
+        inspection.contains("Git loop") && inspection.contains("fi; done"),
+        "{inspection}"
+    );
+    assert!(pty.is_raw() && !screen.contains("OUTCOME:"));
+    pty.type_in("\x1bOS");
+    screen.push_str(&collect(&pty, 10));
+    assert!(screen_grid(&screen).join("\n").contains("F4 review loop"));
+    pty.type_in("\r");
+    screen.push_str(&collect(&pty, 10));
+    assert!(wait_for_child(&mut child, EXIT_TIMEOUT).is_some_and(|status| status.success()));
+    assert!(screen.contains("Answer(\"allow_once\")"), "{screen}");
+    assert!(!pty.is_raw());
+}
+
+#[serial_test::serial(interaction_pty)]
+#[test]
+#[ignore = "real-PTY acceptance tier; weekly, release, and scoped PTY CI only"]
+fn review_git_loop_drag_and_zoom_keep_the_pending_decision_and_draft() {
+    let pty = Pty::open_with_cursor_reply(1, 1);
+    pty.resize(59, 102);
+    let baseline = pty.termios_snapshot();
+    let mut child = spawn_child(&pty, "cockpit_review");
+    let result = (|| -> Result<(), String> {
+        let (mut stream, opening) = wait_for_panel_repaint(&pty, 59, |rows| {
+            panel_height(rows).is_some() && rows.iter().any(|line| line.contains("F4 review loop"))
+        })?;
+        let initial = panel_height(&opening).unwrap();
+        // Select Deny and drag the top edge (one-based coordinates). Growing,
+        // shrinking and zooming must keep history flush against that edge.
+        let grow = format!("d\x1b[<0;20;{}M\x1b[<32;20;19M\x1b[<0;20;19m", 60 - initial);
+        for (keys, height) in [
+            (grow.as_str(), 41),
+            ("\x1b[1;2B", 40),
+            ("\x1b[<0;20;20M\x1b[<32;20;33M\x1b[<0;20;33m", 27),
+            ("\x1b[1;2B", 26),
+            ("\x1a", 59),
+            ("\x1a", 26),
+        ] {
+            pty.type_in(keys);
+            let (bytes, _) = wait_for_panel_repaint(&pty, 59, |rows| {
+                panel_height(rows) == Some(height)
+                    && rows.iter().any(|line| line.contains("F4 review loop"))
+                    && rows.iter().any(|line| line.contains("> Deny"))
+            })?;
+            stream.push_str(&bytes);
+            let grid = erasing_grid(&stream, 59);
+            if height < 59
+                && (!grid[58 - height].contains("HISTORY_ABOVE_PANEL")
+                    || !grid[57 - height].contains("FILL-07"))
+            {
+                return Err(format!(
+                    "history detached from {height}-row review: {grid:?}"
+                ));
+            }
+        }
+        if initial != 13 {
+            return Err(format!(
+                "expected 13 rows for the wrapped inventory, got {initial}"
+            ));
+        }
+        // A real pane resize also changes the width used to wrap history.
+        pty.resize(47, 88);
+        signal_winch(child.id());
+        let (mut resized, grid) = wait_for_panel_repaint(&pty, 47, |rows| {
+            panel_height(rows) == Some(26) && rows.iter().any(|line| line.contains("> Deny"))
+        })?;
+        if !grid[20].contains("HISTORY_ABOVE_PANEL") || !grid[19].contains("FILL-07") {
+            return Err(format!("missing history after terminal resize: {grid:?}"));
+        }
+        pty.type_in("\r");
+        if !pty.wait_for_screen("PANEL_CLOSED", REACH_TIMEOUT) {
+            return Err("Enter did not submit the selected Deny option".into());
+        }
+        resized.push_str(&pty.screen());
+        let grid = erasing_grid(&resized, 47);
+        if !grid
+            .windows(2)
+            .any(|pair| pair[0].contains("HISTORY_ABOVE_PANEL") && pair[1].contains("PANEL_CLOSED"))
+        {
+            return Err(format!("gap after review closed: {grid:?}"));
+        }
+        pty.type_in("\r");
+        if !pty.wait_for_screen("PANEL_LOOP_RESTORED", REACH_TIMEOUT)
+            || pty.termios_snapshot() != baseline
+        {
+            return Err("the chat draft or terminal mode was lost".into());
+        }
+        pty.type_in("\n");
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = child.kill();
+    }
+    let status = wait_for_child(&mut child, EXIT_TIMEOUT);
+    assert!(result.is_ok(), "{result:?}");
+    assert!(status.is_some_and(|s| s.success()));
 }
 
 /// **Narrow width: content degrades legibly rather than corrupting the frame.**

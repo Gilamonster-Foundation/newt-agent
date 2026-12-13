@@ -9,6 +9,7 @@ pub(super) mod gh_issue;
 pub(in crate::agentic) mod gh_merge;
 pub(super) mod gh_read;
 mod push_failure;
+pub(super) mod read_loop;
 use push_failure::classify_failure;
 
 use super::git_words::{
@@ -34,11 +35,14 @@ pub(super) fn preflight(
         // The shell inspector cannot see into xargs, sh -c, env and the like, so a delete
         // behind one would run without the confirmation below. Refuse it.
         Err(_) if hides_git_delete(source) => {
+            if source.split_whitespace().next() == Some("for") {
+                return Err("refused: newt could not verify the Git operations in this loop. Run the Git commands separately with literal directories and arguments for review.".into());
+            }
             return Err(format!(
                 "refused: this command uses a program newt cannot see into (xargs, \
                  env, nice), so newt cannot show the operator what its git command \
                  destroys. {NAME_IT_LITERALLY}"
-            ))
+            ));
         }
         // Other interpreter/dispatcher execution remains the confined
         // executor's responsibility. Text mentioning Git is not proof of
@@ -2126,6 +2130,276 @@ mod tests {
         requests: Vec<PermissionRequest>,
     }
 
+    const WORKTREE_INVENTORY: &str = r#"for d in */; do if [ -d "$d/.git" ] || [ -f "$d/.git" ]; then echo "=== ${d%/} ==="; git -C "$d" worktree list --porcelain 2>/dev/null; fi; done"#;
+    const PROBED_INVENTORY: &str = r#"for d in */; do d=${d%/}; if git -C "$d" rev-parse --is-inside-work-tree >/dev/null 2>&1; then printf '\n=== %s ===\n' "$d"; git -C "$d" worktree list --porcelain; fi; done"#;
+    const WORKTREE_REPORT: &str =
+        include_str!("../../../tests/native_git_broker_pipeline/worktree_report.txt");
+
+    #[test]
+    fn review_git_loop_checks_every_stage_of_a_compound_report() {
+        assert!(read_loop::recognizes(WORKTREE_REPORT));
+        assert!(read_loop::recognizes(
+            r#"for root in . ./*; do [ -d "$root/.git" ] || continue; list="$(git -C "$root" worktree list --porcelain)" || continue; printf '%s\n' "$list"; done"#
+        ));
+        assert!(read_loop::recognizes(
+            r#"for root in */; do git -C "$root" worktree prune --dry-run --verbose; done"#
+        ));
+        assert!(read_loop::recognizes(
+            r#"for repo in . ./* ./.??*; do [ -d "$repo/.git" ] || continue; git -C "$repo" worktree list --porcelain; done"#
+        ));
+        let shorter = WORKTREE_REPORT
+            .replace("log -1 --format='%h %cs %s'", "log -1 --oneline")
+            .replace("--porcelain=v1 --untracked-files=normal", "--porcelain")
+            .replace("upstream", "tracking")
+            .replace("@{tracking}", "@{upstream}")
+            .replace("1,8s", "1,12s");
+        assert!(read_loop::recognizes(&shorter));
+        for (from, to) in [
+            ("prune --dry-run", "prune"),
+            ("--dry-run", "--dry-run --no-dry-run"),
+            ("worktree list", "worktree remove"),
+            ("git -C", "git -c x=y -C"),
+            ("git -C", "env git -C"),
+            ("git -C", "$program -C"),
+            ("git -C", "git -C $(run)"),
+            ("status --porcelain", "reset --hard --porcelain"),
+            ("log -1", "log --output=report -1"),
+            (
+                "--untracked-files=normal",
+                "--no-optional-locks --output=report",
+            ),
+            ("--count", "--count $(run)"),
+            ("head branch flags;", "head branch PATH;"),
+            ("data=", "PATH="),
+            ("count=", "count=$(run); count="),
+            ("n+1", "n+$(run)"),
+            ("n=0", "n=\"$data\""),
+            ("read -r wt head", "read -r wt n"),
+            ("n=$((n+1))", "n=$((n+1)); n=\"$wt\""),
+            (
+                r#"IFS="$(printf '\t')" read -r wt head branch flags"#,
+                r#"[ -n "$data" ]"#,
+            ),
+            ("| grep", "| run | grep"),
+            ("| awk '", "| awk 'BEGIN { system(\"run\") } "),
+            ("sed -n", "sed -i"),
+            ("1,8s/^/    /p", "1,8w report"),
+            ("2>/dev/null", "2>log"),
+            ("2>&1", "2>&3"),
+            ("|| continue", "|| run"),
+            ("./.??*", "$(run)"),
+            ("done\n", "done\nrun\n"),
+            ("data=", "data=$(git -C \"$dir\" worktree prune); data="),
+        ] {
+            let changed = WORKTREE_REPORT.replace(from, to);
+            assert_ne!(changed, WORKTREE_REPORT);
+            assert!(!read_loop::recognizes(&changed), "accepted {to}");
+        }
+    }
+
+    #[test]
+    fn review_git_loop_recognizes_a_read_only_repository_probe() {
+        assert!(read_loop::recognizes(PROBED_INVENTORY));
+        assert!(read_loop::recognizes(
+            r#"for repo in ./*/; do repo="${repo%/}"; if git -C "${repo}" rev-parse --is-inside-work-tree >/dev/null; then printf '%s\n' "$repo"; git -C "$repo" worktree list; fi; done"#
+        ));
+        for (from, to) in [
+            ("d=${d%/}", "other=${d%/}"),
+            ("d=${d%/}", "d=$(run)"),
+            ("d=${d%/}", "d=${other%/}"),
+            ("d=${d%/}", "d=${d%/} run"),
+            ("d=${d%/}", "d=${d%/} x=y"),
+            ("d=${d%/}", "d=${d%/} >file"),
+            ("d=${d%/}", "d=${d%/}; run"),
+            ("if git", "if run || git"),
+            ("\"$d\" rev-parse", "\"$other\" rev-parse"),
+            ("rev-parse --is-inside-work-tree", "worktree prune"),
+            ("rev-parse --is-inside-work-tree", "$probe"),
+            (">/dev/null", ">output"),
+            ("2>&1", "2>&3"),
+            ("2>&1", "2>&1 >output"),
+            ("2>&1", "2>&1 && run"),
+            ("printf", "printf -v d"),
+            ("%s", "%n"),
+            ("%s", "%s %s"),
+            (r#"'\n=== %s ===\n'"#, r#""$(run)%s""#),
+            ("\"$d\"; git", "\"$d\" \"$(run)\"; git"),
+            ("worktree list --porcelain", "worktree prune"),
+            (
+                "worktree list --porcelain",
+                "worktree list --porcelain; run",
+            ),
+        ] {
+            let changed = PROBED_INVENTORY.replace(from, to);
+            assert_ne!(changed, PROBED_INVENTORY);
+            assert!(!read_loop::recognizes(&changed), "{changed}");
+        }
+    }
+
+    #[test]
+    fn review_git_loop_requires_the_entire_program_to_be_inspectable() {
+        for source in [
+            WORKTREE_INVENTORY,
+            "for d in 'a b' repo; do\n git -C \"${d}\" branch --show-current\ndone",
+            r#"for repo in ./*/; do if test -e "$repo/.git"; then git -C "$repo" rev-parse HEAD; fi; done"#,
+        ] {
+            assert!(read_loop::recognizes(source), "{source}");
+        }
+        for (from, to) in [
+            ("*/", "$(get_dirs)"),
+            ("*/", "*.sh $(run)"),
+            ("-d", "-d $(run)"),
+            ("||", "|| run ||"),
+            ("${d%/}", "${d%/} $(run)"),
+            ("echo", "echo test; run; echo"),
+            ("git -C", "X=y git -C"),
+            ("git -C", "git -c x=y -C"),
+            ("\"$d\" worktree", "$d worktree"),
+            ("\"$d\" worktree", "\"$other\" worktree"),
+            ("worktree list", "worktree prune"),
+            ("worktree list", "$action"),
+            ("--porcelain", "--porcelain | run"),
+            ("--porcelain", ">(run)"),
+            ("/dev/null", "file"),
+            ("fi;", "else run; fi;"),
+            ("done", "done &"),
+            ("done", "done; another"),
+            ("done", "done\nanother"),
+            ("done", "done >file"),
+            ("for d", "for PATH"),
+        ] {
+            let source = WORKTREE_INVENTORY.replace(from, to);
+            assert!(!read_loop::recognizes(&source), "{source}");
+        }
+    }
+
+    #[tokio::test]
+    async fn review_git_loop_requires_an_explicit_decision_before_confined_dispatch() {
+        use std::sync::atomic::Ordering;
+        let _lock = env_lock().await;
+        let _authority = crate::launch_authority::ScopedAuthority::new(false, false);
+        let _engine = EnvVar::set("NEWT_SHELL_ENGINE", "brush");
+        let probe = super::super::command_probe::Probe::default();
+        let mut gate = Gate {
+            allow: true,
+            requests: vec![],
+        };
+        assert!(read_loop::confirm(WORKTREE_INVENTORY, "/workspace", &mut None).is_err());
+        {
+            let _engine = EnvVar::set("NEWT_SHELL_ENGINE", "safe-subset");
+            let reason = read_loop::confirm(WORKTREE_INVENTORY, "/workspace", &mut Some(&mut gate))
+                .unwrap_err();
+            assert!(reason.contains("safe-subset"), "{reason}");
+        }
+        let prune = WORKTREE_INVENTORY.replace("worktree list --porcelain", "worktree prune");
+        let probed_prune = PROBED_INVENTORY.replace("worktree list --porcelain", "worktree prune");
+        let destructive_report = WORKTREE_REPORT.replace("prune --dry-run", "prune");
+        for (source, allow, expected) in [
+            (WORKTREE_INVENTORY, true, 1),
+            (WORKTREE_INVENTORY, false, 1),
+            (
+                r#"for repo in */; do git -C "$repo" worktree list; done"#,
+                true,
+                2,
+            ),
+            (
+                r#"for repo in */; do git -C "$repo" worktree prune; done"#,
+                true,
+                2,
+            ),
+            (prune.as_str(), true, 2),
+            (PROBED_INVENTORY, false, 2),
+            (PROBED_INVENTORY, true, 3),
+            (probed_prune.as_str(), true, 3),
+            (destructive_report.as_str(), true, 3),
+            (WORKTREE_REPORT, false, 3),
+            (WORKTREE_REPORT, true, 4),
+        ] {
+            gate.allow = allow;
+            let text = execute_tool_with_collaborators(
+                "run_command",
+                &serde_json::json!({"command": source}),
+                "/workspace",
+                false,
+                40,
+                &Caveats::top(),
+                &mut NoMcp,
+                ToolCollaborators {
+                    command_probe: Some(&probe),
+                    permission_gate: Some(&mut gate),
+                    ..Default::default()
+                },
+                false,
+                PromptDisposition::Act,
+                None,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(
+                probe.confined.load(Ordering::SeqCst),
+                expected,
+                "{source}: {text}"
+            );
+            assert_eq!(probe.host.load(Ordering::SeqCst), 0);
+            if source == prune {
+                assert!(
+                    text.contains("this loop") && !text.contains("xargs"),
+                    "{text}"
+                );
+            }
+            assert!(gate.requests.is_empty(), "review must not mint permissions");
+        }
+    }
+
+    #[tokio::test]
+    async fn review_git_loop_rejects_declared_writes_without_queuing_a_normal_retry() {
+        let _lock = env_lock().await;
+        let _authority = crate::launch_authority::ScopedAuthority::new(false, false);
+        let _engine = EnvVar::set("NEWT_SHELL_ENGINE", "brush");
+        let probe = super::super::command_probe::Probe {
+            io_only: true,
+            ..Default::default()
+        };
+        let mut gate = Gate {
+            allow: true,
+            requests: vec![],
+        };
+        let mut pending = None;
+        let target = if cfg!(windows) {
+            r"C:\workspace"
+        } else {
+            "/workspace"
+        };
+        let text = execute_tool_with_collaborators(
+            "run_command",
+            &serde_json::json!({"command": WORKTREE_REPORT, "fs_write": [target]}),
+            "/workspace",
+            false,
+            40,
+            &Caveats::top(),
+            &mut NoMcp,
+            ToolCollaborators {
+                command_probe: Some(&probe),
+                permission_gate: Some(&mut gate),
+                pending_rerun: Some(&mut pending),
+                ..Default::default()
+            },
+            false,
+            PromptDisposition::Act,
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(text.contains("declared filesystem authority"), "{text}");
+        assert!(gate.requests.is_empty());
+        assert!(
+            pending.is_none(),
+            "a normal retry would lose the inventory restrictions"
+        );
+    }
+
     #[test]
     fn native_descendants_cannot_borrow_a_direct_commits_broker() {
         for source in [
@@ -2151,6 +2425,16 @@ mod tests {
     }
 
     impl PermissionGate for Gate {
+        fn confirm_git_read_loop(&mut self, source: &str, cwd: &str) -> bool {
+            assert!(
+                source == WORKTREE_INVENTORY
+                    || source == PROBED_INVENTORY
+                    || source == WORKTREE_REPORT
+                    || source == r#"for repo in */; do git -C "$repo" worktree list; done"#
+            );
+            assert_eq!(cwd, "/workspace");
+            self.allow
+        }
         fn ask_dependency_fetch(
             &mut self,
             _prepared: &newt_policy::caveats::Caveats,

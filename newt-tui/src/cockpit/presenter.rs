@@ -367,11 +367,14 @@ struct ModalReservation {
     start: u16,
     rows: u16,
     chat_visible: bool,
-    /// The first row below the transcript while the panel is up: the block's top when the
+    /// The first row below the transcript on opening: the block's top when the
     /// panel opened, or `start` if the panel scrolled the transcript up to make room.
     /// Releasing moves the block back here, so the next transcript insert fills the rows
     /// the panel covered instead of leaving them blank in scrollback.
     transcript_end: u16,
+    /// First row owned by a resized review. Restore history from here
+    /// on close, leaving any shell output above Newt untouched.
+    redraw_from: Option<u16>,
 }
 
 /// The rows a blocking window holds until [`Presenter::finish_modal`] gives them back.
@@ -398,6 +401,7 @@ fn plan_modal_reservation(
         rows,
         chat_visible: false,
         transcript_end: transcript_end.min(start),
+        redraw_from: None,
     }
 }
 
@@ -507,6 +511,16 @@ impl<W: Write> Screen<W> {
         Ok(plan)
     }
 
+    /// Dragging and zooming temporarily change how much history we can see.
+    /// Keep the opening reservation so repeated drags never feed the same
+    /// lines into scrollback, and closing restores the original transcript.
+    fn paint_review_history(&mut self, from: u16, end: u16) -> io::Result<()> {
+        let mut bytes = modal_cleanup_bytes(from)?;
+        bytes.extend(reveal_bytes(&self.tail, self.cols, end, 0)?);
+        self.tty.write_all(&bytes)?;
+        self.tty.flush()
+    }
+
     /// Park the cursor on a blocking window's top row. Not [`Self::moved_cursor`]: an inline
     /// reservation has already said so, and the alternate screen keeps the primary cursor
     /// where the last draw left it, which is what a resize measures after (#3056).
@@ -523,9 +537,13 @@ impl<W: Write> Screen<W> {
         if reservation.chat_visible {
             return Ok(());
         }
-        self.tty
-            .write_all(&modal_cleanup_bytes(reservation.start)?)?;
-        self.tty.flush()?;
+        if let Some(from) = reservation.redraw_from {
+            self.paint_review_history(from, reservation.transcript_end)?;
+        } else {
+            self.tty
+                .write_all(&modal_cleanup_bytes(reservation.start)?)?;
+            self.tty.flush()?;
+        }
         if self.reclaim_modal_rows(reservation) {
             self.rebuild_term()?;
         }
@@ -1009,6 +1027,15 @@ fn caret_row_wrap(x: u16, width: usize, cols: u16) -> Option<u16> {
     }
 }
 
+/// Most recent physical rows, newest first. One tool call can wrap over
+/// more lines than the entire visible transcript.
+fn visible_tail(tail: &VecDeque<Row>, cols: u16, top: u16) -> impl Iterator<Item = Row> + '_ {
+    tail.iter()
+        .rev()
+        .flat_map(move |row| wrap_row(row, usize::from(cols)).into_iter().rev())
+        .take(usize::from(top))
+}
+
 /// The bytes that fill the rows a slide down left blank at the top of the screen.
 ///
 /// `shown` transcript rows were above the block before the slide, and `top` rows are
@@ -1018,14 +1045,7 @@ fn caret_row_wrap(x: u16, width: usize, cols: u16) -> Option<u16> {
 /// already on screen, so rows this screen did not write (the shell's, before the
 /// session) are never painted over. The repainted rows are in scrollback as well.
 fn reveal_bytes(tail: &VecDeque<Row>, cols: u16, top: u16, shown: u16) -> io::Result<Vec<u8>> {
-    let mut phys: Vec<Row> = Vec::new();
-    for row in tail.iter().rev() {
-        if phys.len() >= usize::from(top) {
-            break;
-        }
-        phys.extend(wrap_row(row, usize::from(cols)).into_iter().rev());
-    }
-    phys.truncate(usize::from(top));
+    let phys: Vec<Row> = visible_tail(tail, cols, top).collect();
     let mut buf = Vec::new();
     if phys.len() <= usize::from(shown) {
         return Ok(buf);
@@ -1628,9 +1648,11 @@ impl Presenter {
                 if self.dirty {
                     self.draw()?;
                 }
-                let requested_rows =
-                    crate::interaction_view::requested_rows(&interaction, self.screen.cols);
-                let rows = self.take_modal_rows(requested_rows)?;
+                let requested_rows = crate::interaction_view::requested_rows(
+                    &interaction,
+                    (self.screen.cols, self.screen.rows),
+                );
+                let mut rows = self.take_modal_rows(requested_rows)?;
                 let area = self.lent_area(&rows);
                 // The modal is the only visible input surface until it exits.
                 self.chat_inactive = true;
@@ -1653,7 +1675,20 @@ impl Presenter {
                 let window = Self::suspend_terminal(prompt_output);
                 let rich = self.screen.tty.try_clone().and_then(|out| {
                     let terminal = crate::inline_viewport::cockpit_panel_terminal(out, area)?;
-                    crate::interaction_view::present_in(terminal, &interaction)
+                    let _mouse = if interaction.command_review.is_some() {
+                        Some(crate::mouse::MouseCaptureGuard::enable_drag(
+                            crate::mouse::MouseSink::Tty(self.screen.tty.try_clone()?),
+                        ))
+                    } else {
+                        None
+                    };
+                    crate::interaction_view::present_in(terminal, &interaction, |height| {
+                        let area = self.resize_review(&mut rows, height)?;
+                        crate::inline_viewport::cockpit_panel_terminal(
+                            self.screen.tty.try_clone()?,
+                            area,
+                        )
+                    })
                 });
                 // A question the dialog showed leaves with it, so it is
                 // committed here: the tool-call line above names the tool and
@@ -1948,10 +1983,8 @@ impl Presenter {
         }
         self.dirty = true;
         #[cfg(feature = "live-spill")]
-        if matches!(&evt, Event::Key(key) if key.kind == KeyEventKind::Press)
-            || matches!(&evt, Event::Paste(_))
-        {
-            self.take_mouse_back()?;
+        if self.take_mouse_back(&evt)? {
+            return Ok(());
         }
         match evt {
             #[cfg(feature = "live-spill")]
@@ -2097,6 +2130,37 @@ impl Presenter {
             .unwrap_or((self.screen.cols, self.screen.rows));
         let lent = rows.requested.min(height);
         Rect::new(0, height - lent, cols, lent)
+    }
+
+    fn resize_review(&mut self, rows: &mut ModalRows, requested: u16) -> io::Result<Rect> {
+        let Some(r) = &mut rows.reservation else {
+            rows.requested = requested;
+            return Ok(self.lent_area(rows));
+        };
+        if self.screen.terminal_size()? != (self.screen.cols, self.screen.rows) {
+            // The tty may have rewrapped the entire dialog. Re-anchor the
+            // original reservation before painting history at the new width.
+            self.finish_modal_rows(Some(r))?;
+            *r = plan_modal_reservation(self.screen.top, self.screen.rows, rows.requested);
+            r.redraw_from = Some(0);
+        }
+        let from = r.redraw_from.unwrap_or_else(|| {
+            let owned = visible_tail(&self.screen.tail, self.screen.cols, r.transcript_end).count();
+            r.transcript_end - owned as u16
+        });
+        let start = self.screen.rows.saturating_sub(requested);
+        if from > 0 && start < r.transcript_end {
+            // Lifting the transcript would cover pre-session shell output.
+            // Preserve it in scrollback through the ordinary reservation.
+            self.screen.release_modal(r)?;
+            *r = self.screen.reserve_modal_rows(requested)?;
+            return Ok(self.lent_area(rows));
+        }
+        r.start = start;
+        r.rows = self.screen.rows - start;
+        r.redraw_from = Some(from);
+        self.screen.paint_review_history(from, start)?;
+        Ok(self.lent_area(rows))
     }
 
     /// #2571: the terminal resized under a live panel, or the operator sized it (Shift-↑/↓,
@@ -2529,8 +2593,13 @@ impl Presenter {
             self.editor
                 .wanted_rows(self.screen.cols, self.screen.rows, &self.surface.chrome());
         self.screen.relayout(editor_rows, status_rows)?;
-        self.screen
-            .draw(&self.editor, self.surface.chrome(), self.chat_inactive)?;
+        let chrome = self.surface.chrome();
+        #[cfg(feature = "live-spill")]
+        let chrome = Chrome {
+            mouse_handed_back: self.mouse_handed_back && self.closing.is_none(),
+            ..chrome
+        };
+        self.screen.draw(&self.editor, chrome, self.chat_inactive)?;
         self.dirty = false;
         self.last_draw = Instant::now();
         Ok(())
@@ -2669,6 +2738,7 @@ mod tests {
                 rows: 5,
                 chat_visible: false,
                 transcript_end: 19,
+                redraw_from: None,
             }
         );
         assert_eq!(
@@ -2678,6 +2748,7 @@ mod tests {
                 rows: 7,
                 chat_visible: false,
                 transcript_end: 0,
+                redraw_from: None,
             },
             "a short terminal gives the blocking modal the whole screen"
         );
@@ -2688,6 +2759,7 @@ mod tests {
                 rows: 2,
                 chat_visible: false,
                 transcript_end: 0,
+                redraw_from: None,
             }
         );
     }
@@ -3794,6 +3866,7 @@ mod tests {
         screen.status = b"working".to_vec();
         let editor = MountedEditor::new(crate::rich_input::Edit::Emacs, None, Vec::new(), "hi");
         let chrome = crate::rich_input::Chrome {
+            mouse_handed_back: false,
             model: "m",
             endpoint: "e",
             gauge: None,
@@ -4015,9 +4088,9 @@ pub(crate) use terminal_acceptance::{
     cockpit_acceptance_case, cockpit_agent_list_case, cockpit_bang_case,
     cockpit_buffered_input_case, cockpit_clarification_input_case, cockpit_panel_gap_case,
     cockpit_panel_loop_case, cockpit_panel_reopen_case, cockpit_panel_transcript_case,
-    cockpit_resize_anchor_case, flock_ctrl_c_switched_in_case, flock_enter_ended_case,
-    flock_exit_case, flock_sent_line_case, flock_wq_case, panel_live_resize_case,
-    panel_resize_case,
+    cockpit_resize_anchor_case, cockpit_review_case, flock_ctrl_c_switched_in_case,
+    flock_enter_ended_case, flock_exit_case, flock_sent_line_case, flock_wq_case,
+    panel_live_resize_case, panel_resize_case,
 };
 
 #[cfg(feature = "live-spill")]

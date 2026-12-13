@@ -226,6 +226,17 @@ pub fn append_denial(path: &Path, kind: DenialKind, target: &str) -> std::io::Re
     writeln!(file, "{line}")
 }
 
+/// A local, read-only snapshot for the terminal reviewing an interpreter invocation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScriptReview {
+    /// Grant root and relative script directory, when directory reads are allowed.
+    pub browse_dir: Option<(String, std::path::PathBuf)>,
+    pub path: String,
+    pub cwd: String,
+    pub command: String,
+    pub source: Result<String, String>,
+}
+
 /// One denied capability surfaced for a human decision.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PermissionRequest {
@@ -486,6 +497,22 @@ pub trait PermissionGate {
             }
             PermissionDecision::Deny => PermissionDecision::Deny,
         }
+    }
+
+    /// Present local script evidence through the same permission and delegation checks.
+    fn ask_with_script_review(
+        &mut self,
+        baseline: &Caveats,
+        requests: &[PermissionRequest],
+        _review: Option<&ScriptReview>,
+    ) -> PermissionDecision {
+        self.ask_with_caveats(baseline, requests)
+    }
+
+    /// Confirm a single inspected Git inventory loop. This authorizes no
+    /// additional capabilities and never creates a reusable grant.
+    fn confirm_git_read_loop(&mut self, _source: &str, _cwd: &str) -> bool {
+        false
     }
 
     /// Approve the exact fence of one harness-owned `cargo fetch --locked`.

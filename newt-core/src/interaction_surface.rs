@@ -127,6 +127,9 @@ pub struct SurfaceInteraction {
     /// What is being asked. The surface renders THIS, not a string the asker
     /// pre-rendered for it.
     pub definition: InteractionDefinition,
+    /// Local terminal evidence. File contents must never enter a serialized offer.
+    #[serde(skip)]
+    pub command_review: Option<CommandReview>,
     /// Whether the asker is parked on the answer.
     pub disposition: Disposition,
     /// Whether answering should interrupt the operator.
@@ -137,12 +140,35 @@ pub struct SurfaceInteraction {
     pub default_option: Option<newt_interaction::OptionId>,
 }
 
+/// Local evidence for inspecting a pending decision. The operator may look
+/// through this material without submitting or changing a decision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommandReview {
+    Script(newt_policy::permissions::ScriptReview),
+    GitReadLoop { command: String, cwd: String },
+}
+
+/// Read a bounded text preview from an already-authorized regular file.
+pub fn read_review_text(file: std::fs::File) -> Result<String, String> {
+    use std::io::Read;
+    const LIMIT: u64 = 256 * 1024;
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if bytes.len() as u64 > LIMIT {
+        return Err("File exceeds the 256 KiB preview limit.".into());
+    }
+    String::from_utf8(bytes).map_err(|_| "File is not UTF-8 text.".into())
+}
+
 impl SurfaceInteraction {
     /// The common case: the asker is parked and needs the operator now.
     #[must_use]
     pub fn blocking(definition: InteractionDefinition) -> Self {
         Self {
             definition,
+            command_review: None,
             disposition: Disposition::Blocking,
             attention: Attention::Requested,
             default_option: None,
@@ -224,6 +250,35 @@ mod c1 {
     }
 
     #[test]
+    fn script_review_stays_local_to_the_operator() {
+        let mut interaction = SurfaceInteraction::blocking(definition());
+        let original = serde_json::to_vec(&interaction).unwrap();
+        interaction.command_review = Some(CommandReview::Script(
+            newt_policy::permissions::ScriptReview {
+                path: "/project/task.sh".into(),
+                cwd: "/project".into(),
+                command: "bash task.sh".into(),
+                source: Ok("private script text".into()),
+                browse_dir: Some(("/project".into(), ".".into())),
+            },
+        ));
+        assert_eq!(serde_json::to_vec(&interaction).unwrap(), original);
+    }
+
+    #[test]
+    fn script_review_never_presents_a_truncated_file_as_complete() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("script");
+        let read = || read_review_text(std::fs::File::open(&path).unwrap());
+        std::fs::write(&path, vec![b'x'; 256 * 1024]).unwrap();
+        assert_eq!(read().unwrap().len(), 256 * 1024);
+        std::fs::write(&path, vec![b'x'; 256 * 1024 + 1]).unwrap();
+        assert!(read().unwrap_err().contains("256 KiB"));
+        std::fs::write(&path, [0xff]).unwrap();
+        assert!(read().unwrap_err().contains("UTF-8"));
+    }
+
+    #[test]
     fn an_explicit_default_survives_round_trip_and_only_resolves_blank_input() {
         let interaction = SurfaceInteraction::blocking(crate::interaction_form::confirm(
             "Connect once?",
@@ -294,6 +349,7 @@ mod c1 {
     #[test]
     fn disposition_and_attention_are_independent() {
         let quiet_block = SurfaceInteraction {
+            command_review: None,
             definition: definition(),
             disposition: Disposition::Blocking,
             attention: Attention::Passive,
@@ -303,6 +359,7 @@ mod c1 {
         assert!(!quiet_block.wants_attention());
 
         let loud_nonblock = SurfaceInteraction {
+            command_review: None,
             definition: definition(),
             disposition: Disposition::NonBlocking,
             attention: Attention::Requested,

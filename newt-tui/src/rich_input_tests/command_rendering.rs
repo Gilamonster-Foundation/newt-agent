@@ -106,6 +106,7 @@ fn special_command_rendering_bang_never_inherits_the_chat_gutter() {
 #[test]
 fn special_command_rendering_bang_height_uses_command_geometry_for_every_gutter() {
     let chrome = Chrome {
+        mouse_handed_back: false,
         headline: "",
         modal: None,
         model: "",
