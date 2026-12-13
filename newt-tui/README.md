@@ -303,6 +303,12 @@ execution time and the existing permissions in force. The loop must use
 a quoted directory variable and a fixed read-only Git operation. Commands
 that change worktrees still need their own review.
 
+The loop can strip the trailing slash from the directory, test for a
+`.git` entry or run `git -C "$d" rev-parse --is-inside-work-tree`, and
+print a heading with `echo` or a literal `printf` format using one `%s`.
+Git can discover a parent repository from an ordinary subdirectory.
+To list only checkout roots, test for `[ -e "$d/.git" ]` instead.
+
 ## Remembering permissions
 
 Open `/settings` → **Permissions (OCAP)** to choose the terminal approval

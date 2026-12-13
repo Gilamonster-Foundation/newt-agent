@@ -56,6 +56,11 @@ pub(in crate::agentic::tools) fn recognizes(source: &str) -> bool {
     }
     let refs = [format!("${var}"), format!("${{{var}}}")];
     let mut body = for_loop.body.list.0.as_slice();
+    if let [first, rest @ ..] = body {
+        if trims_directory(first, var) {
+            body = rest;
+        }
+    }
     if let [item] = body {
         if let Some(Command::Compound(CompoundCommand::IfClause(guard), None)) = direct(item) {
             if guard.elses.is_some() || !repository_test(&guard.condition, &refs) {
@@ -69,12 +74,32 @@ pub(in crate::agentic::tools) fn recognizes(source: &str) -> bool {
         [header, git] if heading(header, &refs, var) => git,
         _ => return false,
     };
-    let Some(words) = direct(git).and_then(|command| words(command, true)) else {
+    let Some(words) = direct(git).and_then(words) else {
         return false;
     };
     matches!(words.as_slice(), ["git", "-C", dir, args @ ..]
-        if refs.iter().any(|v| *dir == format!("\"{v}\""))
+        if quoted_directory(dir, &refs)
         && (read_only_git(args) || args == ["worktree", "list", "--porcelain"]))
+}
+
+fn quoted_directory(word: &str, refs: &[String; 2]) -> bool {
+    refs.iter().any(|v| word == format!("\"{v}\""))
+}
+
+// A single assignment may strip the slash supplied by */. Do not admit a
+// command with an assignment prefix, or assignments to other shell variables.
+fn trims_directory(item: &CompoundListItem, var: &str) -> bool {
+    let Some(Command::Simple(command)) = direct(item) else {
+        return false;
+    };
+    let Some(prefix) = &command.prefix else {
+        return false;
+    };
+    let trim = format!("${{{var}%/}}");
+    command.word_or_name.is_none()
+        && command.suffix.is_none()
+        && matches!(prefix.0.as_slice(), [Item::AssignmentWord(_, word)]
+            if word.value == format!("{var}={trim}") || word.value == format!("{var}=\"{trim}\""))
 }
 
 fn direct(item: &CompoundListItem) -> Option<&Command> {
@@ -94,7 +119,14 @@ fn single(pipe: &Pipeline) -> Option<&Command> {
     (!pipe.bang && pipe.timed.is_none()).then_some(command)
 }
 
-fn words(command: &Command, allow_quiet_git: bool) -> Option<Vec<&str>> {
+fn probe_directory<'a>(args: &[&'a str]) -> Option<&'a str> {
+    match args {
+        ["git", "-C", dir, "rev-parse", "--is-inside-work-tree"] => Some(dir),
+        _ => None,
+    }
+}
+
+fn words(command: &Command) -> Option<Vec<&str>> {
     let Command::Simple(simple) = command else {
         return None;
     };
@@ -103,23 +135,34 @@ fn words(command: &Command, allow_quiet_git: bool) -> Option<Vec<&str>> {
     }
     let mut args = vec![simple.word_or_name.as_ref()?.value.as_str()];
     let mut items = simple.suffix.as_ref()?.0.as_slice();
-    if allow_quiet_git {
-        if let [rest @ .., Item::IoRedirect(IoRedirect::File(
-            Some(2),
-            IoFileRedirectKind::Write,
-            IoFileRedirectTarget::Filename(path),
-        ))] = items
+    while let [Item::Word(word), rest @ ..] = items {
+        args.push(&word.value);
+        items = rest;
+    }
+    // Only a probe may discard stdout. Its stderr can follow stdout once
+    // stdout has been sent to /dev/null. No other descriptors or destinations.
+    use IoFileRedirectKind::{DuplicateOutput, Write};
+    use IoFileRedirectTarget::{Duplicate, Filename};
+    use IoRedirect::File;
+    let allowed = match items {
+        [] => true,
+        [Item::IoRedirect(File(Some(2), Write, Filename(path)))] => {
+            args[0] == "git" && path.value == "/dev/null"
+        }
+        [Item::IoRedirect(File(None | Some(1), Write, Filename(path))), rest @ ..]
+            if probe_directory(&args).is_some() && path.value == "/dev/null" =>
         {
-            if path.value == "/dev/null" {
-                items = rest;
+            match rest {
+                [] => true,
+                [Item::IoRedirect(File(Some(2), DuplicateOutput, Duplicate(fd)))] => {
+                    fd.value == "1"
+                }
+                _ => false,
             }
         }
-    }
-    for item in items {
-        let Item::Word(word) = item else { return None };
-        args.push(&word.value);
-    }
-    Some(args)
+        _ => false,
+    };
+    allowed.then_some(args)
 }
 
 fn repository_test(condition: &CompoundList, refs: &[String; 2]) -> bool {
@@ -127,9 +170,12 @@ fn repository_test(condition: &CompoundList, refs: &[String; 2]) -> bool {
         return false;
     };
     let test = |pipe: &Pipeline| {
-        let Some(args) = single(pipe).and_then(|cmd| words(cmd, false)) else {
+        let Some(args) = single(pipe).and_then(words) else {
             return false;
         };
+        if let Some(dir) = probe_directory(&args) {
+            return list.additional.is_empty() && quoted_directory(dir, refs);
+        }
         matches!(args.as_slice(), ["[", "-d" | "-f" | "-e", path, "]"] | ["test", "-d" | "-f" | "-e", path]
             if refs.iter().any(|v| *path == format!("\"{v}/.git\"")))
     };
@@ -141,15 +187,21 @@ fn repository_test(condition: &CompoundList, refs: &[String; 2]) -> bool {
 }
 
 fn heading(item: &CompoundListItem, refs: &[String; 2], var: &str) -> bool {
-    let Some(args) = direct(item).and_then(|cmd| words(cmd, false)) else {
+    let Some(args) = direct(item).and_then(words) else {
         return false;
     };
+    let padding = [' ', '=', '-', ':'];
+    if let ["printf", format, dir] = args.as_slice() {
+        return quoted_directory(dir, refs)
+            && literal(format)
+                .is_some_and(|text| text.replace("\\n", " ").trim_matches(padding) == "%s");
+    }
     let ["echo", value] = args.as_slice() else {
         return false;
     };
     let Some(text) = value.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
         return false;
     };
-    let name = text.trim_matches([' ', '=', '-', ':']);
+    let name = text.trim_matches(padding);
     refs.iter().any(|v| v == name) || name == format!("${{{var}%/}}")
 }

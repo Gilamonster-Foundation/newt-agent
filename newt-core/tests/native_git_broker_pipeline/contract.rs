@@ -423,10 +423,13 @@ async fn dispatch_with_operator(
     .await
 }
 
-/// The operator's exact inventory command against both kinds of .git entry,
+/// The operator's two inventory commands against both kinds of .git entry,
 /// using production Brush and the default workspace grants.
 async fn review_git_loop() {
-    let source = r#"for d in */; do if [ -d "$d/.git" ] || [ -f "$d/.git" ]; then echo "=== ${d%/} ==="; git -C "$d" worktree list --porcelain 2>/dev/null; fi; done"#;
+    let inventories = [
+        r#"for d in */; do if [ -d "$d/.git" ] || [ -f "$d/.git" ]; then echo "=== ${d%/} ==="; git -C "$d" worktree list --porcelain 2>/dev/null; fi; done"#,
+        r#"for d in */; do d=${d%/}; if git -C "$d" rev-parse --is-inside-work-tree >/dev/null 2>&1; then printf '\n=== %s ===\n' "$d"; git -C "$d" worktree list --porcelain; fi; done"#,
+    ];
     let (_temp, main, _, _) = fixture();
     let root = main.parent().unwrap();
     real_git(
@@ -436,29 +439,31 @@ async fn review_git_loop() {
     std::fs::create_dir(root.join("plain")).unwrap();
     let session = WorktreeSession::default();
     let caveats = newt_core::config::ToolPermissions::default().to_caveats(root.to_str().unwrap());
-    for allow in [false, true] {
-        let mut operator = Operator::new(allow);
-        let out = dispatch_with_operator(&session, root, &caveats, source, &mut operator).await;
-        assert_eq!(
-            operator.asked,
-            [format!("{}\n{source}", root.display())],
-            "{out}"
-        );
-        assert!(!out.contains("=== plain ==="), "{out}");
-        if allow {
-            assert!(
-                out.contains("=== main ===") && out.contains("=== linked tree ==="),
+    for source in inventories {
+        for allow in [false, true] {
+            let mut operator = Operator::new(allow);
+            let out = dispatch_with_operator(&session, root, &caveats, source, &mut operator).await;
+            assert_eq!(
+                operator.asked,
+                [format!("{}\n{source}", root.display())],
                 "{out}"
             );
-            assert_eq!(out.matches("branch refs/heads/task").count(), 2, "{out}");
-        } else {
-            assert!(
-                out.contains("refused") && !out.contains("=== main ==="),
-                "{out}"
-            );
+            assert!(!out.contains("=== plain ==="), "{out}");
+            if allow {
+                assert!(
+                    out.contains("=== main ===") && out.contains("=== linked tree ==="),
+                    "{out}"
+                );
+                assert_eq!(out.matches("branch refs/heads/task").count(), 2, "{out}");
+            } else {
+                assert!(
+                    out.contains("refused") && !out.contains("=== main ==="),
+                    "{out}"
+                );
+            }
         }
+        println!("PASS reviewed Git loop with normal and linked worktrees: {source}");
     }
-    println!("PASS approved Git loop with normal and linked worktrees");
 }
 
 /// Reproduce the follow-up the model tried after a refused loop. Changing

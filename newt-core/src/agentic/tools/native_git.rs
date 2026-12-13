@@ -2131,6 +2131,46 @@ mod tests {
     }
 
     const WORKTREE_INVENTORY: &str = r#"for d in */; do if [ -d "$d/.git" ] || [ -f "$d/.git" ]; then echo "=== ${d%/} ==="; git -C "$d" worktree list --porcelain 2>/dev/null; fi; done"#;
+    const PROBED_INVENTORY: &str = r#"for d in */; do d=${d%/}; if git -C "$d" rev-parse --is-inside-work-tree >/dev/null 2>&1; then printf '\n=== %s ===\n' "$d"; git -C "$d" worktree list --porcelain; fi; done"#;
+
+    #[test]
+    fn review_git_loop_recognizes_a_read_only_repository_probe() {
+        assert!(read_loop::recognizes(PROBED_INVENTORY));
+        assert!(read_loop::recognizes(
+            r#"for repo in ./*/; do repo="${repo%/}"; if git -C "${repo}" rev-parse --is-inside-work-tree >/dev/null; then printf '%s\n' "$repo"; git -C "$repo" worktree list; fi; done"#
+        ));
+        for (from, to) in [
+            ("d=${d%/}", "other=${d%/}"),
+            ("d=${d%/}", "d=$(run)"),
+            ("d=${d%/}", "d=${other%/}"),
+            ("d=${d%/}", "d=${d%/} run"),
+            ("d=${d%/}", "d=${d%/} x=y"),
+            ("d=${d%/}", "d=${d%/} >file"),
+            ("d=${d%/}", "d=${d%/}; run"),
+            ("if git", "if run || git"),
+            ("\"$d\" rev-parse", "\"$other\" rev-parse"),
+            ("rev-parse --is-inside-work-tree", "worktree prune"),
+            ("rev-parse --is-inside-work-tree", "$probe"),
+            (">/dev/null", ">output"),
+            ("2>&1", "2>&3"),
+            ("2>&1", "2>&1 >output"),
+            ("2>&1", "2>&1 && run"),
+            ("printf", "printf -v d"),
+            ("%s", "%n"),
+            ("%s", "%s %s"),
+            (r#"'\n=== %s ===\n'"#, r#""$(run)%s""#),
+            ("\"$d\"; git", "\"$d\" \"$(run)\"; git"),
+            ("worktree list --porcelain", "worktree prune"),
+            (
+                "worktree list --porcelain",
+                "worktree list --porcelain; run",
+            ),
+        ] {
+            let changed = PROBED_INVENTORY.replace(from, to);
+            assert_ne!(changed, PROBED_INVENTORY);
+            assert!(!read_loop::recognizes(&changed), "{changed}");
+        }
+    }
 
     #[test]
     fn review_git_loop_requires_the_entire_program_to_be_inspectable() {
@@ -2188,6 +2228,7 @@ mod tests {
             assert!(reason.contains("safe-subset"), "{reason}");
         }
         let prune = WORKTREE_INVENTORY.replace("worktree list --porcelain", "worktree prune");
+        let probed_prune = PROBED_INVENTORY.replace("worktree list --porcelain", "worktree prune");
         for (source, allow, expected) in [
             (WORKTREE_INVENTORY, true, 1),
             (WORKTREE_INVENTORY, false, 1),
@@ -2202,6 +2243,9 @@ mod tests {
                 2,
             ),
             (prune.as_str(), true, 2),
+            (PROBED_INVENTORY, false, 2),
+            (PROBED_INVENTORY, true, 3),
+            (probed_prune.as_str(), true, 3),
         ] {
             gate.allow = allow;
             let text = execute_tool_with_collaborators(
@@ -2268,6 +2312,7 @@ mod tests {
         fn confirm_git_read_loop(&mut self, source: &str, cwd: &str) -> bool {
             assert!(
                 source == WORKTREE_INVENTORY
+                    || source == PROBED_INVENTORY
                     || source == r#"for repo in */; do git -C "$repo" worktree list; done"#
             );
             assert_eq!(cwd, "/workspace");
