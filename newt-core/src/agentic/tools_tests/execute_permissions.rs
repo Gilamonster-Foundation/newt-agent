@@ -96,6 +96,33 @@ async fn pre_prompt_refusal_cause_reaches_model_and_does_not_leak_to_next_call()
     assert_eq!(gate.take_refusal_cause(), None);
 }
 
+#[test]
+#[cfg(feature = "confine")]
+fn active_worker_launch_failure_is_unavailable_and_explains_recovery() {
+    let reason = "worker executable is invalid: No such file or directory (os error 2)";
+    let (message, outcome) = shell::dispatch_error_result(agent_bridle::ToolError::denied(reason));
+    assert_eq!(outcome, ExecOutcome::Unavailable, "{message}");
+    // RepeatCallGuard remembers only a capped first line. The recovery
+    // instruction must survive even if the OS error is long.
+    let memo = crate::agentic::first_line(&message);
+    for text in [
+        "Newt executable",
+        "restart Newt",
+        "Do not retry",
+        "No command ran",
+        "file tools",
+    ] {
+        assert!(memo.contains(text), "{memo}");
+    }
+    assert!(message.contains("os error 2"), "{message}");
+    assert!(!message.contains("denied"), "{message}");
+    // A genuine policy denial may mention similar text in its path.
+    let (text, classified) = shell::dispatch_error_result(agent_bridle::ToolError::denied(
+        format!("read of /workspace/{reason}"),
+    ));
+    assert_eq!(classified, ExecOutcome::Denied, "{text}");
+}
+
 /// Brush rejects this cwd before starting its worker, so the unit harness can
 /// exercise the actual out-of-band ToolError even though normal unit dispatch
 /// substitutes the safe-subset engine for Brush's worker re-exec.

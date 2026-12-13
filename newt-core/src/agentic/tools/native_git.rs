@@ -1398,6 +1398,9 @@ fn inspect_commands(
                      cannot show the operator what it destroys. {NAME_IT_LITERALLY}"
                 ));
             }
+            if op == "worktree-remove" {
+                protect_worker_checkout(cwd, &command.argv)?;
+            }
             destroys.push(op);
             continue;
         }
@@ -1535,6 +1538,49 @@ fn inspect_commands(
                 native_commit_broker,
             )?;
         }
+    }
+    Ok(())
+}
+
+/// Brush reopens the running executable for each command. Removing its
+/// checkout can succeed, then strand every subsequent command in this session.
+/// Only inspect the literal Git invocation already admitted by preflight.
+fn protect_worker_checkout(cwd: &Path, argv: &[String]) -> Result<(), String> {
+    let words = literal_arguments(argv)?;
+    let mut base = cwd.to_owned();
+    let (_, args, _) = super::git_words::invocation_with_dirs(&words, |dir| base.push(dir))?;
+    let mut positional = false;
+    let target = args.iter().skip(1).find(|word| {
+        if !positional && word.as_str() == "--" {
+            positional = true;
+            return false;
+        }
+        positional || !word.starts_with('-')
+    });
+    let Some(target) = target.filter(|name| !name.is_empty()) else {
+        return Ok(());
+    };
+    let exe = std::env::current_exe()
+        .map_err(|_| "refused: cannot locate the running Newt executable to check this worktree")?;
+    let requested = base.join(target);
+    let resolved = requested.canonicalize().unwrap_or(requested);
+    // Git also accepts the unique trailing components of a registered checkout.
+    // Require the linked checkout marker for this shorthand, so a directory
+    // like target/debug beside an installed binary does not reserve 'debug'.
+    let contains = |image: &Path| {
+        image.starts_with(&resolved)
+            || image
+                .ancestors()
+                .skip(1)
+                .any(|dir| dir.ends_with(target) && dir.join(".git").is_file())
+    };
+    if contains(&exe) || exe.canonicalize().is_ok_and(|path| contains(&path)) {
+        return Err(
+            "refused: this worktree contains the running Newt executable. \
+            Removing it would prevent new shell commands. Ask the operator to \
+            restart Newt outside this worktree before removing it."
+                .into(),
+        );
     }
     Ok(())
 }
@@ -3056,6 +3102,50 @@ mod tests {
             .unwrap_err()
             .contains("protected default branch 'stable'"));
         assert_eq!(gate.requests.len(), 1);
+    }
+
+    // Preflight only. These commands are never executed.
+    #[test]
+    fn active_worker_checkout_is_protected_before_git_confirmation() {
+        let exe = std::env::current_exe().unwrap().canonicalize().unwrap();
+        let checkout = exe.parent().unwrap();
+        let parent = checkout.parent().unwrap();
+        let directory = checkout.file_name().unwrap().to_str().unwrap();
+        let mut gate = Gate {
+            allow: true,
+            requests: Vec::new(),
+        };
+        for source in [
+            format!(
+                "git -C . worktree remove '{}' && echo removed",
+                checkout.display()
+            ),
+            format!("git worktree remove --force -- '{directory}'"),
+            format!("git -C '{directory}' -C .. worktree remove -ff './{directory}'"),
+            format!("git worktree remove '{directory}' --force"),
+        ] {
+            let mut ask: Option<&mut dyn PermissionGate> = Some(&mut gate);
+            let result = preflight(&source, parent, &Caveats::top(), &mut ask, false);
+            assert!(
+                result.is_err_and(|e| e.contains("Newt executable")
+                    && e.contains("restart Newt")
+                    && crate::agentic::first_line(&e) == e),
+                "{source}"
+            );
+            assert!(gate.requests.is_empty(), "{source}");
+        }
+        let other = format!("git worktree remove '{directory}-old'");
+        let mut ask: Option<&mut dyn PermissionGate> = Some(&mut gate);
+        assert_eq!(
+            preflight(&other, parent, &Caveats::top(), &mut ask, false),
+            Ok(())
+        );
+        assert_eq!(gate.requests.len(), 1);
+        let reason = &gate.requests[0].reason;
+        assert!(
+            reason.contains("ignored files") && !reason.contains("stash"),
+            "{reason}"
+        );
     }
 
     /// #3145: the ops are named by their words, and a dry run or a soft reset is not one.

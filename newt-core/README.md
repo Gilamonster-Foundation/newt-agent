@@ -278,6 +278,18 @@ so it can outlive Newt's own timeout or cancellation. The inspector reports this
 caveat. Projecting a descendant says nothing about its lifetime and does not
 make its native execution independently intercepted or brokered.
 
+## Running Newt during worktree cleanup
+
+Brush starts each shell worker from the running Newt executable. If you
+run a local build from a checkout, Newt checks direct `git worktree remove`
+requests before showing the confirmation. It refuses removal of the checkout
+containing that executable. Restart from a build outside the checkout before
+removing it.
+
+If another process moves or deletes the executable, the current conversation
+can stay open and file tools can still work. Shell commands need a restart
+from an available build. Additional permissions cannot restore the executable.
+
 ## Worktree adoption with ambient execution
 
 Verified task-worktree creation protects the original checkout in confined

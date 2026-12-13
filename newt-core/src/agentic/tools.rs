@@ -2029,10 +2029,17 @@ fn git_data_loss_confirmed(gate: &mut dyn PermissionGate, ops: &[&str], subject:
             tool: "git".to_string(),
             kind: DenialKind::GitWrite,
             target: op.to_string(),
-            reason: format!(
-                "git {op} DESTROYS work irrecoverably (a dropped stash or deleted branch \
-                 cannot be recovered). Confirm this command: {subject}"
-            ),
+            reason: if *op == "worktree-remove" {
+                format!(
+                    "Removing a worktree deletes the checkout, including ignored files. \
+                     Using --force can discard uncommitted changes. The branch stays.\n{subject}"
+                )
+            } else {
+                format!(
+                    "git {op} DESTROYS work irrecoverably (a dropped stash or deleted branch \
+                     cannot be recovered). Confirm this command: {subject}"
+                )
+            },
             harness_bound: false,
         })
         .collect();

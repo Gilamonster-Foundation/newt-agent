@@ -2205,6 +2205,22 @@ async fn exec_bridled(
 /// tool-event funnel. Both initial dispatch and the existing grant retry use it.
 #[cfg(feature = "confine")]
 pub(super) fn dispatch_error_result(error: agent_bridle::ToolError) -> (String, ExecOutcome) {
+    // Bridle reports a failed current_exe/canonicalize as Denied before
+    // starting the worker. Match only its dispatch error, never shell output.
+    if let agent_bridle::ToolError::Denied { reason } = &error {
+        if let Some(cause) = reason.strip_prefix("worker executable is invalid: ") {
+            return (
+                format!(
+                    "error: Newt cannot start the shell worker. The Newt executable is \
+                    unavailable. No command ran. Do not retry or request permissions. \
+                    Use file tools and ask the operator to restart Newt.\n\
+                    Newt could not resolve its executable path. {cause}. \
+                    Restart from an available build."
+                ),
+                ExecOutcome::Unavailable,
+            );
+        }
+    }
     let outcome = if matches!(error, agent_bridle::ToolError::Denied { .. }) {
         ExecOutcome::Denied
     } else {
