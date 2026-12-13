@@ -40,7 +40,7 @@ fn terminal_low_net_offers_every_grant_including_the_permanents() {
              [s]ession allow\n\
              [A]llow permanently (signs a durable grant)\n\
              [d]eny (default)\n\
-             [D]eny always\n\
+             [D]eny for this session\n\
              [P]ermanently deny"
         );
 }
@@ -64,11 +64,11 @@ fn terminal_high_exec_refuses_session_allow_and_says_why() {
         "\u{2298} run_command wants to run `bash` \u{2014} outside the granted exec allowlist.\n\
              \u{26a0} `bash` is an interpreter: this grants arbitrary command execution\n  \
              (exec of \"bash\" is not within the granted authority)\n\
-             high-danger: session allow refused; key allow / step-up is the future path, P3\n\
+             This permission can be allowed for one invocation only.\n\
              Esc=back \u{b7} Ctrl-C/Ctrl-D=exit\n\
              [a]llow once\n\
              [d]eny (default)\n\
-             [D]eny always\n\
+             [D]eny for this session\n\
              [P]ermanently deny"
     );
 }

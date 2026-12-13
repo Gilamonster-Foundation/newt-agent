@@ -277,6 +277,32 @@ binding survives conversation and persona changes within the session.
 See [personality and named personas](../docs/guide/personality.md) for tab-local
 overrides, save/reload behavior, and the meaning of each preference.
 
+## Reviewing a script or a Git loop
+
+When a command review opens in the rich cockpit, drag its top border or use
+Shift-Up and Shift-Down to resize it. Ctrl-Z toggles full height. Page Up and
+Page Down scroll the request. F4 opens a read-only view. Use the arrow keys to
+scroll and `/` to search. When the footer says `→ more`, Right scrolls across
+long lines. Home returns to the top left. Esc returns to the pending decision.
+
+For a direct invocation such as `bash ./inventory.sh`, the interpreter prompt
+shows a source preview. F4 opens the numbered file and Tab switches between
+the source and the exact invocation, keeping your place in each view.
+On macOS and Linux, F2 browses related files under the script directory
+when the current read grant covers it. Enter opens a file or folder,
+Backspace goes up, and Esc backs out one level.
+Previews require a literal script path and a readable UTF-8 file up to 256 KiB.
+Newt checks the snapshot again after approval and binds a deferred one-time
+retry to the reviewed content.
+
+Newt can also ask to run a read-only Git inventory loop such as
+`for d in */; do git -C "$d" worktree list --porcelain; done`. The prompt
+shows the complete command and working directory. **Deny** is selected by
+default. **Allow once** covers one run, with directory patterns expanded at
+execution time and the existing permissions in force. The loop must use
+a quoted directory variable and a fixed read-only Git operation. Commands
+that change worktrees still need their own review.
+
 ## Remembering permissions
 
 Open `/settings` → **Permissions (OCAP)** to choose the terminal approval
@@ -286,7 +312,8 @@ the displayed choice. Closing the prompt, losing input, or running without an
 interactive terminal does not approve a request. The setting grants no
 authority by itself and is saved as `[tui.permissions].prompt_default`.
 When that setting is absent, MCP connection prompts retain the older
-`mcp_net_prompt_default` preference; other terminal approvals use Allow once.
+`mcp_net_prompt_default` preference. Ordinary executable and filesystem
+permission prompts use Allow once.
 
 Permanent promotion shows every current session allow and asks **Are you sure?**
 with cancellation selected. Only that reviewed snapshot is saved; once-only

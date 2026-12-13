@@ -12,7 +12,7 @@ use crate::danger;
 use crate::mint_operating_key;
 use newt_core::agentic::{newt_line, print_newt};
 use newt_core::interaction_adapter::{action_for_option, role_of, DECISION_CONTROL};
-use newt_core::interaction_surface::SurfaceInteraction;
+use newt_core::interaction_surface::{CommandReview, SurfaceInteraction};
 use newt_core::markup::plain;
 use newt_core::tty::{
     modal_prompt_controls, read_prompt_window_line, ControlReader, Echo, PromptLine as ModalLine,
@@ -182,7 +182,7 @@ fn permission_policy(
         actions.push(OfferedAction {
             action: PromptChoice::DenyAlways,
             key: "D",
-            label: "Deny always",
+            label: "Deny for this session",
         });
         actions.push(OfferedAction {
             action: PromptChoice::DenyPermanent,
@@ -204,7 +204,7 @@ fn permission_policy(
             format!("Confined build authority: session authorization is available.\n{MODAL_CONTROL_HINT}"),
         ),
         (danger::DangerTier::High, Audience::Terminal) => Some(format!(
-            "high-danger: session allow refused; key allow / step-up is the future path, P3\n{MODAL_CONTROL_HINT}"
+            "This permission can be allowed for one invocation only.\n{MODAL_CONTROL_HINT}"
         )),
         (danger::DangerTier::High, Audience::Web) => Some(format!(
             "High danger: session authorization is unavailable.\n{MODAL_CONTROL_HINT}"
@@ -698,6 +698,41 @@ pub(crate) fn choice_form(
             .with_default_option(OptionId::new(first.id).expect(WIRE_NAMES_ARE_OPTION_IDS)),
         None => interaction,
     }
+}
+
+/// Keep cwd and shell source literal in both presentations. An indented code
+/// block also protects filenames containing Markdown delimiters.
+pub(crate) fn git_read_loop_form(command: &str, cwd: &str) -> SurfaceInteraction {
+    use newt_core::notes_scan::neutralize_for_display;
+    use newt_interaction::SemanticRole;
+    use newt_policy::permissions::ChoiceSpec;
+    let code = |text: &str| neutralize_for_display(text).replace('\n', "\n    ");
+    let question = format!(
+        "**Run this Git inventory loop once?**\n\nDirectory patterns expand when the loop runs. Existing permissions still apply.\n\n**Working directory**\n\n    {}\n\n**Command**\n\n    {}",
+        code(cwd), code(command)
+    );
+    let mut form = choice_form(
+        &question,
+        &[
+            ChoiceSpec {
+                id: "deny",
+                label: "Deny",
+                key: "d",
+                role: SemanticRole::Deny,
+            },
+            ChoiceSpec {
+                id: "allow_once",
+                label: "Allow once",
+                key: "a",
+                role: SemanticRole::Allow,
+            },
+        ],
+    );
+    form.command_review = Some(CommandReview::GitReadLoop {
+        command: command.to_owned(),
+        cwd: cwd.to_owned(),
+    });
+    form
 }
 
 /// A question asked in free text ([`free_text_form`]) as transcript rows, for
@@ -1490,6 +1525,7 @@ impl<F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> PromptPermiss
         &self,
         store: &newt_core::ConversationStore,
         req: &newt_policy::PermissionRequest,
+        _review: Option<&newt_policy::permissions::ScriptReview>,
     ) -> (PromptChoice, &'static str) {
         // B0b-2 (#1846): publish the OFFER — the definition AND the instance
         // that binds it — so the answer is validated against the offer that
@@ -1548,7 +1584,9 @@ impl<F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> PromptPermiss
                 Some(note) => format!("{context}\n{note}"),
                 None => context.into(),
             });
-            SurfaceInteraction::blocking(displayed)
+            let mut interaction = SurfaceInteraction::blocking(displayed);
+            interaction.command_review = _review.cloned().map(CommandReview::Script);
+            interaction
         };
         #[cfg(feature = "rich-tui")]
         let panel = self.open_panel.and_then(|open| {
@@ -2171,6 +2209,33 @@ impl<F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> newt_policy::
         self.ask_recorded(baseline, requests, false, false)
     }
 
+    fn ask_with_script_review(
+        &mut self,
+        baseline: &newt_core::Caveats,
+        requests: &[newt_policy::PermissionRequest],
+        review: Option<&newt_policy::permissions::ScriptReview>,
+    ) -> newt_policy::PermissionDecision {
+        let result = self.ask_scoped(baseline, requests, false, false, review);
+        self.record_decision(result)
+    }
+
+    fn confirm_git_read_loop(&mut self, command: &str, cwd: &str) -> bool {
+        if !self.authorization_prompts_enabled {
+            return false;
+        }
+        let form = git_read_loop_form(command, cwd);
+        match present(self.ask_surface, &form) {
+            HumanQuestionOutcome::Answer(answer) => {
+                return newt_core::interaction_form::resolve(&form.definition, &answer)
+                    .is_some_and(|id| id.as_str() == "allow_once");
+            }
+            HumanQuestionOutcome::Cancelled => self.apply_control(PromptChoice::Back),
+            HumanQuestionOutcome::ExitRequested => self.apply_control(PromptChoice::Exit),
+            _ => {}
+        }
+        false
+    }
+
     fn ask_dependency_fetch(
         &mut self,
         prepared: &newt_core::Caveats,
@@ -2329,7 +2394,7 @@ impl<F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> PromptPermiss
         operation_only: bool,
         preapproved: bool,
     ) -> newt_policy::PermissionDecision {
-        let result = self.ask_scoped(baseline, requests, operation_only, preapproved);
+        let result = self.ask_scoped(baseline, requests, operation_only, preapproved, None);
         self.record_decision(result)
     }
 
@@ -2367,6 +2432,7 @@ impl<F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> PromptPermiss
         requests: &'r [newt_policy::PermissionRequest],
         operation_only: bool,
         preapproved: bool,
+        review: Option<&newt_policy::permissions::ScriptReview>,
     ) -> Result<ControlFlow<(), newt_core::Caveats>, PermissionRefusal<'r>> {
         let first = requests.first();
         // An "Ask first" runbook tool (#3547) is asked every call, so full
@@ -2675,7 +2741,7 @@ impl<F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> PromptPermiss
             // race the cockpit and leave its composer over the permission menu.
             let mut window = None;
             let (choice, scope) = match &web {
-                Some(store) => self.await_web_decision(store, req),
+                Some(store) => self.await_web_decision(store, req, review),
                 None => {
                     // ONE definition: rendered to the operator, and the
                     // authority the answer is checked against. No store is
@@ -2687,7 +2753,7 @@ impl<F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> PromptPermiss
                     // which meant the value displayed and the value
                     // authorized against were two objects that happened to
                     // agree; now they are one.
-                    let interaction = permission_interaction(
+                    let mut interaction = permission_interaction(
                         req,
                         &self.danger,
                         self.state.prompt_default.unwrap_or_else(|| {
@@ -2701,6 +2767,7 @@ impl<F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> PromptPermiss
                             }
                         }),
                     );
+                    interaction.command_review = review.cloned().map(CommandReview::Script);
                     let decoded = match self.ask_surface {
                         Some(ask) => match ask(&interaction) {
                             HumanQuestionOutcome::Answer(answer) => decode_answer(

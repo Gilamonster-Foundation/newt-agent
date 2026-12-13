@@ -9,6 +9,7 @@ pub(super) mod gh_issue;
 pub(in crate::agentic) mod gh_merge;
 pub(super) mod gh_read;
 mod push_failure;
+pub(super) mod read_loop;
 use push_failure::classify_failure;
 
 use super::git_words::{
@@ -34,11 +35,14 @@ pub(super) fn preflight(
         // The shell inspector cannot see into xargs, sh -c, env and the like, so a delete
         // behind one would run without the confirmation below. Refuse it.
         Err(_) if hides_git_delete(source) => {
+            if source.split_whitespace().next() == Some("for") {
+                return Err("refused: newt could not verify the Git operations in this loop. Run the Git commands separately with literal directories and arguments for review.".into());
+            }
             return Err(format!(
                 "refused: this command uses a program newt cannot see into (xargs, \
                  env, nice), so newt cannot show the operator what its git command \
                  destroys. {NAME_IT_LITERALLY}"
-            ))
+            ));
         }
         // Other interpreter/dispatcher execution remains the confined
         // executor's responsibility. Text mentioning Git is not proof of
@@ -2126,6 +2130,116 @@ mod tests {
         requests: Vec<PermissionRequest>,
     }
 
+    const WORKTREE_INVENTORY: &str = r#"for d in */; do if [ -d "$d/.git" ] || [ -f "$d/.git" ]; then echo "=== ${d%/} ==="; git -C "$d" worktree list --porcelain 2>/dev/null; fi; done"#;
+
+    #[test]
+    fn review_git_loop_requires_the_entire_program_to_be_inspectable() {
+        for source in [
+            WORKTREE_INVENTORY,
+            "for d in 'a b' repo; do\n git -C \"${d}\" branch --show-current\ndone",
+            r#"for repo in ./*/; do if test -e "$repo/.git"; then git -C "$repo" rev-parse HEAD; fi; done"#,
+        ] {
+            assert!(read_loop::recognizes(source), "{source}");
+        }
+        for (from, to) in [
+            ("*/", "$(get_dirs)"),
+            ("*/", "*.sh $(run)"),
+            ("-d", "-d $(run)"),
+            ("||", "|| run ||"),
+            ("${d%/}", "${d%/} $(run)"),
+            ("echo", "echo test; run; echo"),
+            ("git -C", "X=y git -C"),
+            ("git -C", "git -c x=y -C"),
+            ("\"$d\" worktree", "$d worktree"),
+            ("\"$d\" worktree", "\"$other\" worktree"),
+            ("worktree list", "worktree prune"),
+            ("worktree list", "$action"),
+            ("--porcelain", "--porcelain | run"),
+            ("--porcelain", ">(run)"),
+            ("/dev/null", "file"),
+            ("fi;", "else run; fi;"),
+            ("done", "done &"),
+            ("done", "done; another"),
+            ("done", "done\nanother"),
+            ("done", "done >file"),
+            ("for d", "for PATH"),
+        ] {
+            let source = WORKTREE_INVENTORY.replace(from, to);
+            assert!(!read_loop::recognizes(&source), "{source}");
+        }
+    }
+
+    #[tokio::test]
+    async fn review_git_loop_requires_an_explicit_decision_before_confined_dispatch() {
+        use std::sync::atomic::Ordering;
+        let _lock = env_lock().await;
+        let _authority = crate::launch_authority::ScopedAuthority::new(false, false);
+        let _engine = EnvVar::set("NEWT_SHELL_ENGINE", "brush");
+        let probe = super::super::command_probe::Probe::default();
+        let mut gate = Gate {
+            allow: true,
+            requests: vec![],
+        };
+        assert!(read_loop::confirm(WORKTREE_INVENTORY, "/workspace", &mut None).is_err());
+        {
+            let _engine = EnvVar::set("NEWT_SHELL_ENGINE", "safe-subset");
+            let reason = read_loop::confirm(WORKTREE_INVENTORY, "/workspace", &mut Some(&mut gate))
+                .unwrap_err();
+            assert!(reason.contains("safe-subset"), "{reason}");
+        }
+        let prune = WORKTREE_INVENTORY.replace("worktree list --porcelain", "worktree prune");
+        for (source, allow, expected) in [
+            (WORKTREE_INVENTORY, true, 1),
+            (WORKTREE_INVENTORY, false, 1),
+            (
+                r#"for repo in */; do git -C "$repo" worktree list; done"#,
+                true,
+                2,
+            ),
+            (
+                r#"for repo in */; do git -C "$repo" worktree prune; done"#,
+                true,
+                2,
+            ),
+            (prune.as_str(), true, 2),
+        ] {
+            gate.allow = allow;
+            let text = execute_tool_with_collaborators(
+                "run_command",
+                &serde_json::json!({"command": source}),
+                "/workspace",
+                false,
+                40,
+                &Caveats::top(),
+                &mut NoMcp,
+                ToolCollaborators {
+                    command_probe: Some(&probe),
+                    permission_gate: Some(&mut gate),
+                    ..Default::default()
+                },
+                false,
+                PromptDisposition::Act,
+                None,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(
+                probe.confined.load(Ordering::SeqCst),
+                expected,
+                "{source}: {text}"
+            );
+            assert_eq!(probe.host.load(Ordering::SeqCst), 0);
+            if source == prune {
+                assert!(
+                    text.contains("this loop") && !text.contains("xargs"),
+                    "{text}"
+                );
+            }
+            assert!(gate.requests.is_empty(), "review must not mint permissions");
+        }
+    }
+
     #[test]
     fn native_descendants_cannot_borrow_a_direct_commits_broker() {
         for source in [
@@ -2151,6 +2265,14 @@ mod tests {
     }
 
     impl PermissionGate for Gate {
+        fn confirm_git_read_loop(&mut self, source: &str, cwd: &str) -> bool {
+            assert!(
+                source == WORKTREE_INVENTORY
+                    || source == r#"for repo in */; do git -C "$repo" worktree list; done"#
+            );
+            assert_eq!(cwd, "/workspace");
+            self.allow
+        }
         fn ask_dependency_fetch(
             &mut self,
             _prepared: &newt_policy::caveats::Caveats,

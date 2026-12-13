@@ -92,6 +92,8 @@ mod inline_viewport;
 // C2 (#1876): the RichTUI renderer for one interaction. Rich-only — the pure
 // view model it draws lives in `newt_core::interaction_view`, where ratatui is
 // not a dependency, so "no renderer in the model" is a compile error.
+#[cfg(all(feature = "rich-tui", any(target_os = "linux", target_os = "macos")))]
+mod approval_files;
 #[cfg(feature = "rich-tui")]
 mod interaction_view;
 // #2524 item 7: the RichTUI free-text modal for a pending clarification

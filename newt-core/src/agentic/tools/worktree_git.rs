@@ -45,7 +45,7 @@ pub(super) fn argument(word: &str) -> Option<String> {
 /// Fixed read-only forms; no global options, aliases, paths, or output gadgets.
 /// Confined dispatch supplies sandbox_git_env's repository-config hardening;
 /// pin() also disables pagers and optional index writes for these siblings.
-pub(super) fn read_only(args: &[&str]) -> bool {
+pub(in crate::agentic::tools) fn read_only(args: &[&str]) -> bool {
     // PR #2827: log can invoke signature verifiers; status can invoke clean
     // filters and submodule summaries (which run log). Neither is read-only
     // under repository config, even with pagers and optional locks disabled.

@@ -1630,7 +1630,7 @@ impl Presenter {
                 }
                 let requested_rows =
                     crate::interaction_view::requested_rows(&interaction, self.screen.cols);
-                let rows = self.take_modal_rows(requested_rows)?;
+                let mut rows = self.take_modal_rows(requested_rows)?;
                 let area = self.lent_area(&rows);
                 // The modal is the only visible input surface until it exits.
                 self.chat_inactive = true;
@@ -1653,7 +1653,26 @@ impl Presenter {
                 let window = Self::suspend_terminal(prompt_output);
                 let rich = self.screen.tty.try_clone().and_then(|out| {
                     let terminal = crate::inline_viewport::cockpit_panel_terminal(out, area)?;
-                    crate::interaction_view::present_in(terminal, &interaction)
+                    let _mouse = if interaction.command_review.is_some() {
+                        Some(crate::mouse::MouseCaptureGuard::enable_drag(
+                            crate::mouse::MouseSink::Tty(self.screen.tty.try_clone()?),
+                        ))
+                    } else {
+                        None
+                    };
+                    crate::interaction_view::present_in(terminal, &interaction, |height| {
+                        if rows.alternate.is_some() {
+                            rows.requested = height;
+                        } else {
+                            self.finish_modal_rows(rows.reservation.as_ref())?;
+                            rows.reservation = Some(self.screen.reserve_modal_rows(height)?);
+                        }
+                        let area = self.lent_area(&rows);
+                        crate::inline_viewport::cockpit_panel_terminal(
+                            self.screen.tty.try_clone()?,
+                            area,
+                        )
+                    })
                 });
                 // A question the dialog showed leaves with it, so it is
                 // committed here: the tool-call line above names the tool and
@@ -4015,9 +4034,9 @@ pub(crate) use terminal_acceptance::{
     cockpit_acceptance_case, cockpit_agent_list_case, cockpit_bang_case,
     cockpit_buffered_input_case, cockpit_clarification_input_case, cockpit_panel_gap_case,
     cockpit_panel_loop_case, cockpit_panel_reopen_case, cockpit_panel_transcript_case,
-    cockpit_resize_anchor_case, flock_ctrl_c_switched_in_case, flock_enter_ended_case,
-    flock_exit_case, flock_sent_line_case, flock_wq_case, panel_live_resize_case,
-    panel_resize_case,
+    cockpit_resize_anchor_case, cockpit_review_case, flock_ctrl_c_switched_in_case,
+    flock_enter_ended_case, flock_exit_case, flock_sent_line_case, flock_wq_case,
+    panel_live_resize_case, panel_resize_case,
 };
 
 #[cfg(feature = "live-spill")]

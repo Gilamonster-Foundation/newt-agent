@@ -107,7 +107,7 @@ fn the_terminal_matrix_is_byte_identical_to_its_a0_golden() {
              [s]ession allow\n\
              [A]llow permanently (signs a durable grant)\n\
              [d]eny (default)\n\
-             [D]eny always\n\
+             [D]eny for this session\n\
              [P]ermanently deny"
         );
 }

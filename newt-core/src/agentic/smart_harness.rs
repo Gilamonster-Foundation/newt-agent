@@ -234,10 +234,23 @@ impl newt_policy::permissions::PermissionGate for FramePermissionGate<'_> {
         self.inner.ask_question(question)
     }
 
+    fn confirm_git_read_loop(&mut self, source: &str, cwd: &str) -> bool {
+        self.inner.confirm_git_read_loop(source, cwd)
+    }
+
     fn ask_with_caveats(
         &mut self,
         baseline: &newt_policy::caveats::Caveats,
         requests: &[newt_policy::permissions::PermissionRequest],
+    ) -> newt_policy::permissions::PermissionDecision {
+        self.ask_with_script_review(baseline, requests, None)
+    }
+
+    fn ask_with_script_review(
+        &mut self,
+        baseline: &newt_policy::caveats::Caveats,
+        requests: &[newt_policy::permissions::PermissionRequest],
+        review: Option<&newt_policy::permissions::ScriptReview>,
     ) -> newt_policy::permissions::PermissionDecision {
         use newt_policy::permissions::{widen_caveats, PermissionDecision};
         let grants: Vec<_> = requests
@@ -252,7 +265,9 @@ impl newt_policy::permissions::PermissionGate for FramePermissionGate<'_> {
         ) {
             return PermissionDecision::Deny;
         }
-        let decision = self.inner.ask_with_caveats(baseline, requests);
+        let decision = self
+            .inner
+            .ask_with_script_review(baseline, requests, review);
         self.validate_decision(decision)
     }
 

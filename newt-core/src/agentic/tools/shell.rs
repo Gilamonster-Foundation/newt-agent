@@ -1826,8 +1826,12 @@ async fn exec_bridled(
     // deliberately opaque to inspect_shell, but an exact command/cwd retry can
     // still use its exact granted executable paths. Proactive target-only grants
     // retain their existing statically inspected matching behavior below.
+    let review = permission_gate
+        .as_ref()
+        .and_then(|_| super::script_review::capture(cmd, cwd, caveats));
+    let retry_key = super::script_review::retry_key(cmd, review.as_ref().map(|(_, review)| review));
     let bound = permission_gate.as_deref_mut().map(|gate| {
-        let mut current = gate.apply_command_retry(cmd, cwd, caveats);
+        let mut current = gate.apply_command_retry(&retry_key, cwd, caveats);
         for program in crate::shell_inspect::known_delegated_programs(cmd) {
             current = gate.apply_pending_once(DenialKind::Exec, &program, &current);
             if let Some(target) = host_path_lookup(&program) {
@@ -1956,9 +1960,29 @@ async fn exec_bridled(
                     if let Some(requests) =
                         exec_denial_requests(&envelope).or_else(|| net_denial_requests(&envelope))
                     {
+                        let script = review
+                            .as_ref()
+                            .filter(|(interpreter, _)| {
+                                requests.iter().all(|req| {
+                                    req.kind == DenialKind::Exec
+                                        && std::path::Path::new(&req.target)
+                                            .file_name()
+                                            .and_then(|n| n.to_str())
+                                            == Some(interpreter.as_str())
+                                })
+                            })
+                            .map(|(_, review)| review);
                         if let PermissionDecision::Allow(widened) =
-                            gate.ask_with_caveats(caveats, &requests)
+                            gate.ask_with_script_review(caveats, &requests, script)
                         {
+                            if script.is_some()
+                                && super::script_review::capture(cmd, cwd, caveats) != review
+                            {
+                                return (
+                                    "capability denied: script changed during review. Request approval again.".into(),
+                                    ExecOutcome::Denied,
+                                );
+                            }
                             // #2691: Allow is not evidence that every requested axis/target
                             // was granted. Never mint a pending grant from an insufficient reply.
                             use newt_policy::caveats::CaveatsExt as _;
@@ -1999,7 +2023,7 @@ async fn exec_bridled(
                                     .iter()
                                     .all(|request| request.kind == DenialKind::Exec)
                                 {
-                                    gate.queue_command_retry(cmd, cwd, &requests);
+                                    gate.queue_command_retry(&retry_key, cwd, &requests);
                                     if let Some(ready) = retry_authorized {
                                         let _ = ready.set(());
                                     }
@@ -2008,7 +2032,7 @@ async fn exec_bridled(
                                         gate.queue_pending_once(request.kind, &request.target);
                                     }
                                 }
-                                let granted = requests
+                                let mut granted = requests
                                     .iter()
                                     .map(|request| {
                                         permission_granted_result(
@@ -2018,6 +2042,11 @@ async fn exec_bridled(
                                     })
                                     .collect::<Vec<_>>()
                                     .join("\n");
+                                if script.is_some_and(|review| review.source.is_ok()) {
+                                    granted.push_str(
+                                        " This retry is bound to the reviewed script contents.",
+                                    );
+                                }
                                 return with_denial_context(
                                     (granted, ExecOutcome::Denied),
                                     workspace,

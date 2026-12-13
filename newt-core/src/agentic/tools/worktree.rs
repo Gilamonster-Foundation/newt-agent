@@ -10,6 +10,8 @@ pub(super) mod branch;
 mod detect;
 #[path = "worktree_git.rs"]
 mod git_identity;
+#[cfg(feature = "confine")]
+pub(super) use git_identity::read_only as read_only_git;
 mod nudge;
 pub(super) mod prepare;
 
@@ -408,6 +410,15 @@ impl PermissionGate for Guard<'_, '_> {
         base: &Caveats,
         requests: &[PermissionRequest],
     ) -> PermissionDecision {
+        self.ask_with_script_review(base, requests, None)
+    }
+
+    fn ask_with_script_review(
+        &mut self,
+        base: &Caveats,
+        requests: &[PermissionRequest],
+        review: Option<&newt_policy::permissions::ScriptReview>,
+    ) -> PermissionDecision {
         if self.blocked(requests) {
             return PermissionDecision::Deny;
         }
@@ -415,7 +426,7 @@ impl PermissionGate for Guard<'_, '_> {
             .inner
             .as_deref_mut()
             .map_or(PermissionDecision::Deny, |g| {
-                g.ask_with_caveats(base, requests)
+                g.ask_with_script_review(base, requests, review)
             });
         self.decision(decision)
     }
@@ -431,6 +442,11 @@ impl PermissionGate for Guard<'_, '_> {
                 g.ask_dependency_fetch(prepared, request)
             });
         self.decision(decision)
+    }
+    fn confirm_git_read_loop(&mut self, source: &str, cwd: &str) -> bool {
+        self.inner
+            .as_deref_mut()
+            .is_some_and(|g| g.confirm_git_read_loop(source, cwd))
     }
     fn ask_question(&mut self, q: &str) -> newt_policy::permissions::HumanQuestionOutcome {
         self.inner.as_deref_mut().map_or(

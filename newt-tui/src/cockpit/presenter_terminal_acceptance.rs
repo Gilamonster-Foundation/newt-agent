@@ -1384,14 +1384,22 @@ fn closing_a_panel_gives_back_the_screen_it_opened_over_3056() {
 }
 
 pub(crate) fn cockpit_panel_loop_case() {
-    panel_loop(0, true, false, &[8], false);
+    panel_loop(0, true, None, &[8], false);
+}
+
+pub(crate) fn cockpit_review_case() {
+    let review = crate::permissions::git_read_loop_form(
+        r#"for d in */; do git -C "$d" worktree list; done"#,
+        "/project",
+    );
+    panel_loop(40, false, Some(review), &[], false);
 }
 
 /// #3012: the same cockpit, with enough history that the block sits at the bottom of the
 /// screen, so an inline panel (one the operator did not open) has to scroll transcript rows
 /// up to make room.
 pub(crate) fn cockpit_panel_gap_case() {
-    panel_loop(40, false, false, &[8], false);
+    panel_loop(40, false, None, &[8], false);
 }
 
 /// Grounds the inline reservation and cleanup row-model tests in a real PTY:
@@ -1412,12 +1420,13 @@ fn closing_a_panel_restores_mouse_selection() {
 }
 
 pub(crate) fn cockpit_panel_transcript_case() {
-    panel_loop(40, true, false, &[8], true);
+    panel_loop(40, true, None, &[8], true);
 }
 
 /// #3056: a full screen, then a decision, a 12-row panel and a 6-row one.
 pub(crate) fn cockpit_panel_reopen_case() {
-    panel_loop(40, true, true, &[12, 6], false);
+    let decision = crate::interaction_view_pty_test::fixture_interaction();
+    panel_loop(40, true, Some(decision), &[12, 6], false);
 }
 
 /// Hand the session a line the operator typed, the way a submit at the prompt does, so
@@ -1434,7 +1443,7 @@ fn operator_typed(cockpit: &mut Presenter, line: &str) {
     cockpit.on_outcome(EditorOutcome::Line(line.into()));
 }
 
-/// Present a decision first if `decide` (`interaction_view_pty_test`'s fixture), then one
+/// Present the optional decision first, then one
 /// panel per entry of `heights` (the first lists `panel-row-NN`, the next `again-row-NN`,
 /// after an operation starts and ends), each closed by the operator, then print
 /// `PANEL_CLOSED`. With `operator`, a command the
@@ -1442,7 +1451,7 @@ fn operator_typed(cockpit: &mut Presenter, line: &str) {
 fn panel_loop(
     fill_rows: usize,
     operator: bool,
-    decide: bool,
+    decision: Option<newt_core::interaction_surface::SurfaceInteraction>,
     heights: &'static [u16],
     transcript: bool,
 ) {
@@ -1475,9 +1484,14 @@ fn panel_loop(
     let (to_ui, requests) = std::sync::mpsc::sync_channel(8);
     let worker = std::thread::spawn(move || {
         let mut remote = crate::session_worker::RemoteSurface::new(to_ui);
-        if decide {
-            let decision = crate::interaction_view_pty_test::fixture_interaction();
-            crate::chat::InputSurface::present_interaction(&mut remote, &decision);
+        if let Some(decision) = decision {
+            let outcome = crate::chat::InputSurface::present_interaction(&mut remote, &decision);
+            if decision.command_review.is_some() {
+                assert_eq!(
+                    outcome,
+                    newt_policy::HumanQuestionOutcome::Answer("deny".into())
+                );
+            }
         }
         for (&height, name) in heights.iter().zip(["panel", "again"]) {
             if name == "again" {

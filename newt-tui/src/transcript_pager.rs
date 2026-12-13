@@ -28,7 +28,7 @@ use newt_core::ConversationTurn;
 pub(crate) struct OutputView {
     lines: Vec<String>,
     scroll: usize,
-    horizontal: u16,
+    horizontal: usize,
     query: Option<String>,
     search: String,
     search_match: Option<usize>,
@@ -55,6 +55,28 @@ fn escaped(lines: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<String> {
 
 #[cfg(feature = "rich-tui")]
 impl OutputView {
+    // A reviewed script line can exceed the u16 offset of Paragraph::scroll.
+    // Slice on grapheme boundaries so a search can expose the entire line.
+    fn from_column(line: &str, column: usize) -> &str {
+        if column == 0 {
+            return line;
+        }
+        if line.is_ascii() {
+            return line.get(column..).unwrap_or_default();
+        }
+        let mut cells = 0;
+        let mut bytes = 0;
+        let span = ratatui::text::Span::raw(line);
+        for grapheme in span.styled_graphemes(ratatui::style::Style::default()) {
+            if cells >= column {
+                break;
+            }
+            cells += newt_core::tty::str_width(grapheme.symbol);
+            bytes += grapheme.symbol.len();
+        }
+        &line[bytes..]
+    }
+
     pub(crate) fn new(lines: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
         Self {
             lines: escaped(lines),
@@ -102,14 +124,30 @@ impl OutputView {
             .iter()
             .skip(self.scroll)
             .take(rows)
-            .map(|line| ratatui::text::Line::raw(line.clone()))
+            .map(|line| ratatui::text::Line::raw(Self::from_column(line, self.horizontal)))
             .collect::<Vec<_>>();
+        let more = visible
+            .iter()
+            .any(|line| line.width() > usize::from(area.width));
         frame.render_widget(
-            ratatui::widgets::Paragraph::new(visible).scroll((0, self.horizontal)),
+            ratatui::widgets::Paragraph::new(visible),
             ratatui::layout::Rect::new(area.x, area.y, area.width, rows as u16),
         );
         let hint = self.query.as_ref().map_or_else(
-            || "Esc back · arrows scroll · / search · n next".to_string(),
+            || {
+                let left = if self.horizontal > 0 {
+                    "← Home · "
+                } else {
+                    ""
+                };
+                let right = if more { "→ more · " } else { "" };
+                format!(
+                    "{left}{right}Esc back · arrows scroll · / search · n next · {}–{} of {}",
+                    (self.scroll + 1).min(self.lines.len()),
+                    (self.scroll + rows).min(self.lines.len()),
+                    self.lines.len()
+                )
+            },
             |query| format!("/{query} · Enter search · Esc cancel search"),
         );
         if area.height > 0 {
@@ -165,7 +203,10 @@ impl OutputView {
             }
             KeyCode::PageUp => self.scroll = self.scroll.saturating_sub(rows),
             KeyCode::PageDown => self.scroll = self.scroll.saturating_add(rows).min(max),
-            KeyCode::Home | KeyCode::Char('g') => self.scroll = 0,
+            KeyCode::Home | KeyCode::Char('g') => {
+                self.scroll = 0;
+                self.horizontal = 0;
+            }
             KeyCode::End | KeyCode::Char('G') => self.scroll = max,
             KeyCode::Left => self.horizontal = self.horizontal.saturating_sub(8),
             KeyCode::Right => self.horizontal = self.horizontal.saturating_add(8),
@@ -192,9 +233,7 @@ impl OutputView {
             self.search_match = Some(index);
             self.scroll = index;
             if let Some(byte) = self.lines[index].find(&self.search) {
-                self.horizontal =
-                    u16::try_from(newt_core::tty::str_width(&self.lines[index][..byte]))
-                        .unwrap_or(u16::MAX);
+                self.horizontal = newt_core::tty::str_width(&self.lines[index][..byte]);
             }
         }
     }
