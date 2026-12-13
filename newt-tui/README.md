@@ -333,7 +333,12 @@ query's output. Extra file arguments and output files block the loop.
 Press F4 to inspect the full command before deciding.
 
 The loop can strip a trailing slash, check for a `.git` entry, or run
-`git -C "$d" rev-parse --is-inside-work-tree`.
+`git -C "$d" rev-parse --is-inside-work-tree`. It can spell `*/` with the
+command's absolute working directory as a prefix. A heading such as
+`echo "=== $(basename "$d") ==="` may use the directory name for display.
+Newt checks the nested command before offering the loop for review.
+The session still needs permission to run `basename`. A heading such as
+`echo "=== ${d%/} ==="` works without an extra executable.
 Git can discover a parent repository from an ordinary subdirectory.
 To list only checkout roots, test for `[ -e "$d/.git" ]` instead.
 

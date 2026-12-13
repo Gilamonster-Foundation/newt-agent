@@ -2348,6 +2348,40 @@ mod tests {
     }
 
     #[test]
+    fn review_git_loop_accepts_basename_only_as_a_directory_label() {
+        let source =
+            include_str!("../../../tests/native_git_broker_pipeline/worktree_basename.txt");
+        for variant in [
+            source.to_string(),
+            source.replace("/workspace/", ""),
+            source.replace("/workspace/", r#""/workspace"/"#),
+            source.replace(r#"$(basename "$d")"#, "$d"),
+            source.replace(r#"basename "$d""#, r#"basename -- "${d}""#),
+        ] {
+            assert!(read_loop::recognizes(&variant), "{variant}");
+        }
+        for (from, to) in [
+            ("/workspace/", "/other/"),
+            ("/workspace/", "/workspace/../"),
+            ("/workspace/", "/workspace/$(run)/"),
+            ("basename", "run"),
+            ("basename", "A=B basename"),
+            ("basename", "basename -a"),
+            (r#"basename "$d""#, r#"basename "$other""#),
+            (r#"basename "$d""#, r#"basename "$d"; run"#),
+            (r#"basename "$d""#, r#"basename "$d" | run"#),
+            (r#"basename "$d""#, r#"basename "$d" > file"#),
+            (r#"basename "$d""#, r#"basename "$(run)""#),
+            (r#"git -C "$d""#, r#"git -C "$(basename "$d")""#),
+            ("worktree list", "worktree prune"),
+        ] {
+            let changed = source.replace(from, to);
+            assert_ne!(source, changed);
+            assert!(!read_loop::recognizes(&changed), "{changed}");
+        }
+    }
+
+    #[test]
     fn review_git_loop_recognizes_a_read_only_repository_probe() {
         assert!(read_loop::recognizes(PROBED_INVENTORY));
         assert!(read_loop::recognizes(

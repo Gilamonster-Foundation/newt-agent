@@ -477,6 +477,42 @@ async fn review_git_loop() {
         }
         println!("PASS reviewed Git loop with normal and linked worktrees: {source}");
     }
+    let absolute =
+        include_str!("worktree_basename.txt").replace("/workspace", root.to_str().unwrap());
+    // The live operator had an exec grant for basename. Reviewing the
+    // inventory must not silently add that grant to the default preset.
+    let with_basename = newt_core::config::ToolPermissions {
+        extra_exec: vec!["basename".into()],
+        ..Default::default()
+    }
+    .to_caveats(root.to_str().unwrap());
+    for (allowed, limits) in [
+        (false, &with_basename),
+        (true, &caveats),
+        (true, &with_basename),
+    ] {
+        let mut operator = Operator::new(allowed);
+        let out = dispatch_with_operator(&session, root, limits, &absolute, &mut operator).await;
+        assert_eq!(
+            operator.asked,
+            [format!("{}\n{absolute}", root.display())],
+            "{out}"
+        );
+        if limits == &caveats {
+            assert!(out.contains("denied") && out.contains("basename"), "{out}");
+        } else if allowed {
+            for text in ["=== main ===", "=== linked tree ===", "[main]", "[task]"] {
+                assert!(out.contains(text), "missing {text} in {out}");
+            }
+            assert!(!out.contains("=== plain ==="), "{out}");
+        } else {
+            assert!(
+                out.contains("refused") && !out.contains("=== main ==="),
+                "{out}"
+            );
+        }
+    }
+    println!("PASS reviewed absolute Git inventory with basename labels");
     // Ground the compound inventory checks in the actual worker. This report
     // reads worktree paths from Git and invokes Git again inside a pipeline.
     real_git(&main, &["branch", "--set-upstream-to=main", "task"]);

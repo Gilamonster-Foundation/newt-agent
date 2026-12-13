@@ -29,7 +29,12 @@ pub(in crate::agentic::tools) fn confirm(
     }
 }
 
-pub(in crate::agentic::tools) fn recognizes(source: &str) -> bool {
+#[cfg(test)]
+pub(super) fn recognizes(source: &str) -> bool {
+    recognizes_in(source, "/workspace")
+}
+
+pub(in crate::agentic::tools) fn recognizes_in(source: &str, cwd: &str) -> bool {
     if !source.trim_start().starts_with("for") || !source.contains("git") {
         return false;
     }
@@ -40,7 +45,7 @@ pub(in crate::agentic::tools) fn recognizes(source: &str) -> bool {
     for item in program.complete_commands.iter().flat_map(|list| &list.0) {
         match direct(item) {
             Some(Command::Compound(CompoundCommand::ForClause(outer), None))
-                if reviewable(outer) =>
+                if reviewable(outer, cwd) =>
             {
                 seen = true;
             }
@@ -54,7 +59,7 @@ pub(in crate::agentic::tools) fn recognizes(source: &str) -> bool {
     seen
 }
 
-fn reviewable(for_loop: &ForClauseCommand) -> bool {
+fn reviewable(for_loop: &ForClauseCommand, cwd: &str) -> bool {
     let Some(values) = &for_loop.values else {
         return false;
     };
@@ -68,7 +73,8 @@ fn reviewable(for_loop: &ForClauseCommand) -> bool {
         if !matches!(
             word.value.as_str(),
             "." | "*/" | "./*/" | "*" | "./*" | "./.??*" | "./.[!.]*" | ".[!.]*"
-        ) {
+        ) && !children_of_cwd(&word.value, cwd)
+        {
             if literal(&word.value).is_none_or(|s| s.is_empty()) {
                 return false;
             }
@@ -76,6 +82,20 @@ fn reviewable(for_loop: &ForClauseCommand) -> bool {
         }
     }
     report::recognizes(&for_loop.body.list, var, local_patterns_only)
+}
+
+// The absolute spelling of */ must have a literal directory prefix.
+// Compare paths without expanding globs, following links or reading the disk.
+fn children_of_cwd(pattern: &str, cwd: &str) -> bool {
+    use std::path::Path;
+    pattern
+        .strip_suffix("*/")
+        .and_then(literal)
+        .is_some_and(|prefix| {
+            prefix.ends_with('/')
+                && Path::new(&prefix).is_absolute()
+                && Path::new(&prefix) == Path::new(cwd)
+        })
 }
 
 fn query(words: &[&str], var: &str) -> bool {
@@ -109,7 +129,7 @@ enum DirectoryUse {
 
 // Brush keeps the quoted parameter separate from literal text. A .git
 // suffix can sit on either side of the closing quote. Only the loop
-// variable may expand, with a fixed slash trim or display prefix trim.
+// variable may expand. Headings may also display its basename.
 fn directory_word(source: &str, dir: &str, usage: DirectoryUse) -> bool {
     use brush_parser::word::{self, Parameter::Named, ParameterExpr as Expr, WordPiece as Piece};
     let Ok(parts) = word::parse(source, &brush_parser::ParserOptions::default()) else {
@@ -140,9 +160,11 @@ fn directory_word(source: &str, dir: &str, usage: DirectoryUse) -> bool {
     };
     if usage == DirectoryUse::Heading {
         return outside.is_empty()
-            && inside
-                .iter()
-                .all(|p| matches!(p.piece, Piece::Text(_)) || is_dir(&p.piece));
+            && inside.iter().all(|p| match &p.piece {
+                Piece::Text(_) => true,
+                Piece::CommandSubstitution(body) => directory_basename(body, dir),
+                piece => is_dir(piece),
+            });
     }
     let [first, suffix @ ..] = inside.as_slice() else {
         return false;
@@ -155,6 +177,20 @@ fn directory_word(source: &str, dir: &str, usage: DirectoryUse) -> bool {
             }
             _ => false,
         }
+}
+
+// Reuse the script inspector's single-command check. A basename used for
+// display cannot feed Git, take another operand, or launch a second command.
+fn directory_basename(body: &str, dir: &str) -> bool {
+    let Some(program) = script_review::program(body) else {
+        return false;
+    };
+    script_review::single_command(&program)
+        .and_then(words)
+        .is_some_and(|args| {
+            matches!(args.as_slice(), ["basename", path] | ["basename", "--", path]
+            if directory_word(path, dir, DirectoryUse::Path))
+        })
 }
 
 // A single assignment may strip the slash supplied by */. Do not admit a
