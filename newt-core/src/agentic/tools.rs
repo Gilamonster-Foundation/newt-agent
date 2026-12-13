@@ -5412,10 +5412,16 @@ async fn execute_authorized_tool(
                 spill_store,
                 live_tool_output.clone(),
                 presentation,
-                commit_broker,
-                detach_guard
-                    .as_ref()
-                    .map(|guard| guard.clone() as std::sync::Arc<dyn Send + Sync>),
+                if read_loop {
+                    shell::CommandGuard::GitInventory
+                } else {
+                    shell::CommandGuard::Normal {
+                        broker: commit_broker,
+                        lease: detach_guard
+                            .as_ref()
+                            .map(|guard| guard.clone() as std::sync::Arc<dyn Send + Sync>),
+                    }
+                },
                 &mut fs_pre_exec_missing,
                 retry_authorized,
                 args.get("timeout_secs").and_then(serde_json::Value::as_u64),
@@ -5525,8 +5531,10 @@ async fn execute_authorized_tool(
             // denial string does not. A native-Git commit-producing command is
             // excluded (commit_broker_used) to prevent replaying under a bypass
             // of the attribution/signing policy and the gitdir-write caveat.
+            // The generic replay also lacks the inventory's read-only worker
+            // restrictions. A new inventory attempt needs a fresh review.
             if let (Some(slot), Some(missing)) = (pending_rerun, fs_pre_exec_missing) {
-                if !commit_broker_used {
+                if !commit_broker_used && !read_loop {
                     *slot = Some(PendingRerun {
                         cmd: cmd.to_string(),
                         cwd: run_cwd.clone(),

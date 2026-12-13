@@ -923,7 +923,7 @@ pub(super) fn scripted_gate<'a>(
 }
 
 #[test]
-fn review_git_loop_only_accepts_an_explicit_one_time_answer() {
+fn review_git_loop_enter_allows_once_and_non_answers_still_cancel() {
     let command = r#"for d in */; do git -C "$d" worktree list --porcelain; done"#;
     for (answer, allowed) in [
         (HumanQuestionOutcome::Answer("allow_once".into()), true),
@@ -932,7 +932,7 @@ fn review_git_loop_only_accepts_an_explicit_one_time_answer() {
         (HumanQuestionOutcome::Answer("allow".into()), false),
         (HumanQuestionOutcome::Answer("allow_session".into()), false),
         (HumanQuestionOutcome::Answer("deny".into()), false),
-        (HumanQuestionOutcome::Answer(String::new()), false),
+        (HumanQuestionOutcome::Answer(String::new()), true),
         (HumanQuestionOutcome::Cancelled, false),
         (HumanQuestionOutcome::ExitRequested, false),
         (HumanQuestionOutcome::Unavailable, false),
@@ -943,7 +943,14 @@ fn review_git_loop_only_accepts_an_explicit_one_time_answer() {
             count.set(count.get() + 1);
             assert!(form.definition.markdown.contains(command));
             assert!(form.definition.markdown.contains("/ws"));
-            assert_eq!(form.answer_or_default(""), "deny");
+            assert_eq!(form.answer_or_default(""), "allow_once");
+            let ControlKind::Choice { options } = &form.definition.controls[0].kind else {
+                panic!("expected one-time approval choices");
+            };
+            assert_eq!(
+                options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(),
+                ["Allow once", "Deny"]
+            );
             assert!(
                 matches!(&form.command_review, Some(CommandReview::GitReadLoop { command: c, cwd }) if c == command && cwd == "/ws")
             );
@@ -980,6 +987,28 @@ fn review_git_loop_only_accepts_an_explicit_one_time_answer() {
         );
         assert!(gate.state.pending_once_grants.is_empty());
     }
+}
+
+#[test]
+fn review_git_loop_respects_an_explicit_deny_default() {
+    let mut state = PermissionPromptState {
+        prompt_default: Some(PromptChoice::Deny),
+        ..Default::default()
+    };
+    let ask = |form: &SurfaceInteraction| {
+        assert_eq!(form.answer_or_default(""), "deny");
+        HumanQuestionOutcome::Answer(String::new())
+    };
+    let mut gate = scripted_gate(
+        &mut state,
+        base_caveats("/ws"),
+        None,
+        None,
+        vec![],
+        Rc::default(),
+    );
+    gate.ask_surface = Some(&ask);
+    assert!(!gate.confirm_git_read_loop(r#"for d in */; do git -C "$d" status; done"#, "/ws"));
 }
 
 /// #2636 round1 finding 2: an `AllowOnce` answer to a `request_permissions`

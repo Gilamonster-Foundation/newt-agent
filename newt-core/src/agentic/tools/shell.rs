@@ -1519,8 +1519,7 @@ pub(super) async fn exec_confined_command(
         spill_store,
         live_tool_output,
         presentation,
-        None,
-        None,
+        CommandGuard::default(),
         &mut None,
         None,
         None,
@@ -1528,6 +1527,25 @@ pub(super) async fn exec_confined_command(
         command_budget,
     )
     .await
+}
+
+/// A report may borrow current read and exec grants, never the commit
+/// broker, a mutation lease or the ordinary prompt-and-retry path.
+pub(super) enum CommandGuard {
+    Normal {
+        broker: Option<std::sync::Arc<dyn crate::sandbox_seam::CommandBroker>>,
+        lease: Option<std::sync::Arc<dyn Send + Sync>>,
+    },
+    GitInventory,
+}
+
+impl Default for CommandGuard {
+    fn default() -> Self {
+        Self::Normal {
+            broker: None,
+            lease: None,
+        }
+    }
 }
 
 /// Broker-bearing native commands use Brush's runtime external-command hook.
@@ -1566,8 +1584,7 @@ pub(super) async fn exec_confined_command_with_broker(
     spill_store: Option<&dyn SpillStore>,
     live_tool_output: Option<std::sync::Arc<dyn crate::agentic::LiveToolOutput>>,
     presentation: &mut dyn ToolPresentation,
-    command_broker: Option<std::sync::Arc<dyn crate::sandbox_seam::CommandBroker>>,
-    execution_lease: Option<std::sync::Arc<dyn Send + Sync>>,
+    guard: CommandGuard,
     // #2636 finding 1 / #2681: typed signal for a structured pre-exec denial
     // — set to the missing authority set whenever a STRUCTURED denial (a
     // missing declared FS request, or an exec/net denial the confined shell
@@ -1632,9 +1649,15 @@ pub(super) async fn exec_confined_command_with_broker(
     #[cfg(not(test))]
     let (windows_cmd, runner_available, engine) = discover();
     let route = select_shell_route(
-        ocap_disabled(),
-        command_broker.is_some(),
-        execution_lease.is_some(),
+        ocap_disabled() && !matches!(guard, CommandGuard::GitInventory),
+        matches!(
+            guard,
+            CommandGuard::Normal {
+                broker: Some(_),
+                ..
+            }
+        ),
+        matches!(guard, CommandGuard::Normal { lease: Some(_), .. }),
         exec_floor_permits(exec_floor, cmd),
         cfg!(windows),
         windows_cmd,
@@ -1734,8 +1757,7 @@ pub(super) async fn exec_confined_command_with_broker(
         spill_store,
         live_tool_output,
         presentation,
-        command_broker,
-        execution_lease,
+        guard,
         pre_exec_missing,
         retry_authorized,
         timeout_secs,
@@ -1760,8 +1782,7 @@ async fn exec_bridled(
     _spill_store: Option<&dyn SpillStore>,
     _live_tool_output: Option<std::sync::Arc<dyn crate::agentic::LiveToolOutput>>,
     _presentation: &mut dyn ToolPresentation,
-    _command_broker: Option<std::sync::Arc<dyn crate::sandbox_seam::CommandBroker>>,
-    _execution_lease: Option<std::sync::Arc<dyn Send + Sync>>,
+    _guard: CommandGuard,
     _pre_exec_missing: &mut Option<Vec<PermissionRequest>>,
     _retry_authorized: Option<&std::sync::OnceLock<()>>,
     _timeout_secs: Option<u64>,
@@ -1792,8 +1813,7 @@ async fn exec_bridled(
     spill_store: Option<&dyn SpillStore>,
     live_tool_output: Option<std::sync::Arc<dyn crate::agentic::LiveToolOutput>>,
     presentation: &mut dyn ToolPresentation,
-    command_broker: Option<std::sync::Arc<dyn crate::sandbox_seam::CommandBroker>>,
-    execution_lease: Option<std::sync::Arc<dyn Send + Sync>>,
+    guard: CommandGuard,
     pre_exec_missing: &mut Option<Vec<PermissionRequest>>,
     retry_authorized: Option<&std::sync::OnceLock<()>>,
     timeout_secs: Option<u64>,
@@ -1821,6 +1841,29 @@ async fn exec_bridled(
         None => None,
     };
     let caveats = refreshed.as_ref().unwrap_or(caveats);
+
+    // Apply this ceiling after refreshing session permissions. No cached
+    // grants, prompts or retries can widen the reviewed run. Require the
+    // kernel to enforce the file and network restrictions on descendants.
+    let mut no_prompts = None;
+    let restricted;
+    let (caveats, permission_gate, command_broker, execution_lease, floor) = match guard {
+        CommandGuard::Normal { broker, lease } => (caveats, permission_gate, broker, lease, None),
+        CommandGuard::GitInventory => {
+            restricted = newt_policy::caveats::Caveats {
+                fs_write: crate::Scope::none(),
+                net: crate::Scope::none(),
+                ..dispatch_caveats_for_command(cmd, caveats)
+            };
+            (
+                &restricted,
+                &mut no_prompts,
+                None,
+                None,
+                Some(agent_bridle::EnforcementFloor::CONFINED),
+            )
+        }
+    };
 
     // Bind an operator-approved invocation before inspection: interpreters are
     // deliberately opaque to inspect_shell, but an exact command/cwd retry can
@@ -1884,6 +1927,9 @@ async fn exec_bridled(
     // #783: RAW cmd + venv via the env seam — never the `export …;` prefix,
     // which the confined safe-subset engine refuses.
     let mut dispatch_args = confined_dispatch_args(cmd, cwd, caveats);
+    if floor.is_some() {
+        dispatch_args["env"]["GIT_OPTIONAL_LOCKS"] = serde_json::json!("0");
+    }
     dispatch_args["timeout_secs"] = serde_json::json!(timeout_secs);
     let preflight = descendant_exec_denial(cmd, caveats, host_path_lookup);
     let no_command_ran = preflight.is_some();
@@ -1894,7 +1940,7 @@ async fn exec_bridled(
                 dispatch_args.clone(),
                 caveats,
                 live_tool_output.clone(),
-                None,
+                floor,
                 execution_lease.clone(),
                 command_broker.clone(),
                 Vec::new(),

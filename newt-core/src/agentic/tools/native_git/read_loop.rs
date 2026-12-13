@@ -1,6 +1,6 @@
-//! A complete, reviewable Git inventory. The only varying Git argument is
-//! the quoted directory. Nothing here expands a glob or evaluates shell text.
-use super::super::{script_review::single_command, shell, worktree::read_only_git};
+//! Inspect complete Git inventories without expanding globs or running the script.
+mod report;
+use super::super::{script_review, shell, worktree::read_only_git};
 use super::{literal, PermissionGate};
 use brush_parser::ast::{
     AndOr, Command, CommandPrefixOrSuffixItem as Item, CompoundCommand, CompoundList,
@@ -33,21 +33,24 @@ pub(in crate::agentic::tools) fn recognizes(source: &str) -> bool {
     if !source.trim_start().starts_with("for") || !source.contains("git") {
         return false;
     }
+    let Some(program) = script_review::program(source) else {
+        return false;
+    };
+    if source.contains("$(") && report::recognizes(&program) {
+        return true;
+    }
     let Some(Command::Compound(CompoundCommand::ForClause(for_loop), None)) =
-        single_command(source)
+        script_review::single_command(&program)
     else {
         return false;
     };
     let var = &for_loop.variable_name;
     // Do not assign special shell variables such as PATH or IFS.
-    if !var.starts_with(|ch: char| ch.is_ascii_lowercase())
-        || !var
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    if !variable(var)
         || !for_loop.values.as_ref().is_some_and(|values| {
             !values.is_empty()
                 && values.iter().all(|word| {
-                    matches!(word.value.as_str(), "*/" | "./*/" | "*" | "./*")
+                    matches!(word.value.as_str(), "*/" | "./*/" | "*" | "./*" | "./.??*")
                         || literal(&word.value).is_some_and(|s| !s.is_empty())
                 })
         })
@@ -59,6 +62,15 @@ pub(in crate::agentic::tools) fn recognizes(source: &str) -> bool {
     if let [first, rest @ ..] = body {
         if trims_directory(first, var) {
             body = rest;
+        }
+    }
+    if let [CompoundListItem(test, SeparatorOperator::Sequence), rest @ ..] = body {
+        if let [AndOr::Or(skip)] = test.additional.as_slice() {
+            if single(skip).and_then(words).as_deref() == Some(&["continue"][..])
+                && repository_probe(&test.first, &refs, true)
+            {
+                body = rest;
+            }
         }
     }
     if let [item] = body {
@@ -79,7 +91,24 @@ pub(in crate::agentic::tools) fn recognizes(source: &str) -> bool {
     };
     matches!(words.as_slice(), ["git", "-C", dir, args @ ..]
         if quoted_directory(dir, &refs)
-        && (read_only_git(args) || args == ["worktree", "list", "--porcelain"]))
+        && (read_only_git(args) || inventory(args)))
+}
+
+fn variable(name: &str) -> bool {
+    name.starts_with(|ch: char| ch.is_ascii_lowercase())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+fn inventory(args: &[&str]) -> bool {
+    matches!(
+        args,
+        ["worktree", "list", "--porcelain"]
+            | ["worktree", "prune", "--dry-run"]
+            | ["worktree", "prune", "--dry-run", "--verbose"]
+            | ["worktree", "prune", "--verbose", "--dry-run"]
+    )
 }
 
 fn quoted_directory(word: &str, refs: &[String; 2]) -> bool {
@@ -134,13 +163,13 @@ fn words(command: &Command) -> Option<Vec<&str>> {
         return None;
     }
     let mut args = vec![simple.word_or_name.as_ref()?.value.as_str()];
-    let mut items = simple.suffix.as_ref()?.0.as_slice();
+    let mut items = simple.suffix.as_ref().map_or(&[][..], |s| s.0.as_slice());
     while let [Item::Word(word), rest @ ..] = items {
         args.push(&word.value);
         items = rest;
     }
-    // Only a probe may discard stdout. Its stderr can follow stdout once
-    // stdout has been sent to /dev/null. No other descriptors or destinations.
+    // Git can suppress diagnostics or capture them with its output. Only
+    // the repository probe may also discard stdout.
     use IoFileRedirectKind::{DuplicateOutput, Write};
     use IoFileRedirectTarget::{Duplicate, Filename};
     use IoRedirect::File;
@@ -148,6 +177,9 @@ fn words(command: &Command) -> Option<Vec<&str>> {
         [] => true,
         [Item::IoRedirect(File(Some(2), Write, Filename(path)))] => {
             args[0] == "git" && path.value == "/dev/null"
+        }
+        [Item::IoRedirect(File(Some(2), DuplicateOutput, Duplicate(fd)))] => {
+            args[0] == "git" && fd.value == "1" && probe_directory(&args).is_none()
         }
         [Item::IoRedirect(File(None | Some(1), Write, Filename(path))), rest @ ..]
             if probe_directory(&args).is_some() && path.value == "/dev/null" =>
@@ -169,21 +201,22 @@ fn repository_test(condition: &CompoundList, refs: &[String; 2]) -> bool {
     let [CompoundListItem(list, SeparatorOperator::Sequence)] = condition.0.as_slice() else {
         return false;
     };
-    let test = |pipe: &Pipeline| {
-        let Some(args) = single(pipe).and_then(words) else {
-            return false;
-        };
-        if let Some(dir) = probe_directory(&args) {
-            return list.additional.is_empty() && quoted_directory(dir, refs);
-        }
-        matches!(args.as_slice(), ["[", "-d" | "-f" | "-e", path, "]"] | ["test", "-d" | "-f" | "-e", path]
-            if refs.iter().any(|v| *path == format!("\"{v}/.git\"")))
-    };
-    test(&list.first)
+    repository_probe(&list.first, refs, list.additional.is_empty())
         && list
             .additional
             .iter()
-            .all(|p| matches!(p, AndOr::Or(next) if test(next)))
+            .all(|p| matches!(p, AndOr::Or(next) if repository_probe(next, refs, false)))
+}
+
+fn repository_probe(pipe: &Pipeline, refs: &[String; 2], allow_git: bool) -> bool {
+    let Some(args) = single(pipe).and_then(words) else {
+        return false;
+    };
+    if let Some(dir) = probe_directory(&args) {
+        return allow_git && quoted_directory(dir, refs);
+    }
+    matches!(args.as_slice(), ["[", "-d" | "-f" | "-e", path, "]"] | ["test", "-d" | "-f" | "-e", path]
+        if refs.iter().any(|v| *path == format!("\"{v}/.git\"")))
 }
 
 fn heading(item: &CompoundListItem, refs: &[String; 2], var: &str) -> bool {

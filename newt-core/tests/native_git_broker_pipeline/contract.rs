@@ -464,6 +464,75 @@ async fn review_git_loop() {
         }
         println!("PASS reviewed Git loop with normal and linked worktrees: {source}");
     }
+    // Ground the compound inventory checks in the actual worker. This report
+    // reads worktree paths from Git and invokes Git again inside a pipeline.
+    real_git(&main, &["branch", "--set-upstream-to=main", "task"]);
+    let report = include_str!("worktree_report.txt");
+    for allow in [false, true] {
+        let mut operator = Operator::new(allow);
+        let out = dispatch_with_operator(&session, root, &caveats, report, &mut operator).await;
+        assert_eq!(
+            operator.asked,
+            [format!("{}\n{report}", root.display())],
+            "{out}"
+        );
+        if allow {
+            for marker in [
+                "=== main (2 worktrees) ===",
+                "[main]",
+                "[linked]",
+                "linked tree",
+                "?? sentinel",
+                "upstream: main; ahead/behind: 0/0",
+                "administrative prunable entries (dry run)",
+            ] {
+                assert!(out.contains(marker), "missing {marker} in {out}");
+            }
+        } else {
+            assert!(
+                out.contains("refused") && !out.contains("[linked]"),
+                "{out}"
+            );
+        }
+    }
+    println!("PASS compound worktree inventory with an explicit one-run decision");
+
+    // Even an operator who would say yes to a grant should see exactly
+    // one question. Confirmation cannot add missing execution privileges.
+    let restricted = Caveats {
+        exec: Scope::none(),
+        ..caveats.clone()
+    };
+    let source = r#"for d in main; do git -C "$d" worktree list --porcelain; done"#;
+    let mut operator = Operator::new(true);
+    let out = dispatch_with_operator(&session, root, &restricted, source, &mut operator).await;
+    assert_eq!(operator.asked, [format!("{}\n{source}", root.display())]);
+    assert!(!out.contains("branch refs/heads/main"), "{out}");
+    assert!(out.contains("denied") || out.contains("refused"), "{out}");
+    println!("PASS inventory approval did not grant Git execution");
+
+    // Leave a stale registration in this disposable repository. The real
+    // dry run must report it, and the destructive variant must never run.
+    std::fs::rename(root.join("linked tree"), root.join("moved")).unwrap();
+    let listing = || real_git_output(&main, &["worktree", "list", "--porcelain"]);
+    let before = listing();
+    assert!(before.contains("prunable"), "{before}");
+    let preview = r#"for d in main; do git -C "$d" worktree prune --dry-run --verbose 2>&1; done"#;
+    for source in [preview.to_owned(), preview.replace(" --dry-run", "")] {
+        let mut operator = Operator::new(true);
+        let out = dispatch_with_operator(&session, root, &caveats, &source, &mut operator).await;
+        if source == preview {
+            assert_eq!(operator.asked, [format!("{}\n{source}", root.display())]);
+            assert!(out.contains("worktrees/"), "{out}");
+        } else {
+            assert!(
+                operator.asked.is_empty() && out.contains("refused"),
+                "{out}"
+            );
+        }
+        assert_eq!(listing(), before);
+    }
+    println!("PASS prune preview preserved stale registration");
 }
 
 /// Reproduce the follow-up the model tried after a refused loop. Changing

@@ -279,9 +279,14 @@ overrides, save/reload behavior, and the meaning of each preference.
 
 ## Reviewing a script or a Git loop
 
-When a command review opens in the rich cockpit, drag its top border or use
-Shift-Up and Shift-Down to resize it. Ctrl-Z toggles full height. Page Up and
-Page Down scroll the request. F4 opens a read-only view. Use the arrow keys to
+In the rich cockpit, short reviews open just tall enough to show the
+request. Long reviews leave room for the conversation. Drag the top border
+or use Shift-Up and Shift-Down to resize. Ctrl-Z toggles full height.
+Page Up, Page Down and the mouse wheel scroll the command without changing
+the decision. The choices stay visible when there is room. On a very short
+screen the top border tells you what Enter will confirm.
+
+F4 opens a read-only view. Use the arrow keys to
 scroll and `/` to search. When the footer says `→ more`, Right scrolls across
 long lines. Home returns to the top left. Esc returns to the pending decision.
 
@@ -297,17 +302,26 @@ retry to the reviewed content.
 
 Newt can also ask to run a read-only Git inventory loop such as
 `for d in */; do git -C "$d" worktree list --porcelain; done`. The prompt
-shows the complete command and working directory. **Deny** is selected by
-default. **Allow once** covers one run, with directory patterns expanded at
-execution time and the existing permissions in force. The loop must use
-a quoted directory variable and a fixed read-only Git operation. Commands
-that change worktrees still need their own review.
+shows the command and working directory. **Allow once** is the first choice
+and the default unless you configured `prompt_default = "deny"`. Enter
+confirms the selected choice. Esc cancels the request. A second run asks
+again. Paths expand during execution and can include linked worktrees
+outside the current directory. The worker keeps the existing read and
+execution limits, disables file writes and network access, and refuses to
+run if it cannot enforce those restrictions.
 
 The loop can strip the trailing slash from the directory, test for a
 `.git` entry or run `git -C "$d" rev-parse --is-inside-work-tree`, and
 print a heading with `echo` or a literal `printf` format using one `%s`.
 Git can discover a parent repository from an ordinary subdirectory.
 To list only checkout roots, test for `[ -e "$d/.git" ]` instead.
+
+Newt also recognizes worktree reports that capture `git worktree list
+--porcelain`, format the output, and read each worktree's status, latest
+commit and upstream counts. A `git worktree prune --dry-run --verbose`
+preview can be part of that report. Newt checks the whole script, including
+pipelines and command substitutions. Actual pruning, worktree removal
+and commands outside the supported report forms require separate requests.
 
 ## Remembering permissions
 

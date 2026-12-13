@@ -190,7 +190,10 @@ mod terminal {
         newt_core::tty::wrap_line(&text, usize::from(width.max(1))).len()
     }
 
-    pub(crate) fn requested_rows(interaction: &SurfaceInteraction, cols: u16) -> u16 {
+    pub(crate) fn requested_rows(
+        interaction: &SurfaceInteraction,
+        (cols, rows): (u16, u16),
+    ) -> u16 {
         let input = ModalInput::new(interaction);
         let body: usize = input
             .rows
@@ -200,14 +203,14 @@ mod terminal {
         // Two borders, a control legend, and an editable answer for a form.
         let needed =
             u16::try_from(body + 3 + usize::from(input.options.is_none())).unwrap_or(u16::MAX);
-        if interaction.command_review.is_some() {
-            // Start at two thirds of the screen, using more when a long path
-            // or a wrapped command would otherwise hide the decision.
-            let rows = crossterm::terminal::size().map_or(42, |(_, rows)| rows);
-            needed.max(rows - rows / 3).min(rows)
+        // Keep some conversation in view for long reviews. On short terminals
+        // leave enough room to read the command, paths and choices together.
+        let limit = if interaction.command_review.is_some() {
+            rows.div_ceil(2).max(16).min(rows)
         } else {
-            needed
-        }
+            rows
+        };
+        needed.min(limit)
     }
 
     fn draw(frame: &mut ratatui::Frame, input: &mut ModalInput, waiting: Option<&str>) {
@@ -248,7 +251,7 @@ mod terminal {
             return;
         }
         let free_text = input.options.is_none();
-        let lines: Vec<Line<'static>> = input
+        let mut lines: Vec<Line<'static>> = input
             .rows
             .iter()
             .map(|row| line_of(row, input.selection()))
@@ -256,9 +259,12 @@ mod terminal {
         // What the body can show, so the chrome can say where it is: two
         // borders, the legend, and the answer row of a free-text question.
         let area = frame.area();
-        let visible = usize::from(area.height.saturating_sub(3 + u16::from(free_text)));
-        let total: usize = input
-            .rows
+        let (split, pinned) = input.review_choices(area);
+        let visible = usize::from(
+            area.height
+                .saturating_sub(3 + u16::from(free_text) + pinned),
+        );
+        let total: usize = input.rows[..split]
             .iter()
             .map(|row| physical_rows(row, area.width.saturating_sub(2)))
             .sum();
@@ -384,6 +390,14 @@ mod terminal {
                 ));
             }
             body
+        } else if pinned > 0 {
+            let [body, choices] =
+                Layout::vertical([Constraint::Min(0), Constraint::Length(pinned)]).areas(body);
+            frame.render_widget(
+                Paragraph::new(lines.split_off(split)).wrap(Wrap { trim: false }),
+                choices,
+            );
+            body
         } else {
             body
         };
@@ -440,7 +454,7 @@ mod terminal {
         interaction: &SurfaceInteraction,
     ) -> io::Result<(crate::inline_viewport::InlineTerm, Cleanup)> {
         let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
-        let height = requested_rows(interaction, cols).min(rows).max(1);
+        let height = requested_rows(interaction, (cols, rows)).max(1);
         // #1950: through the ONE inline constructor. A permission frame that
         // will not open is a decision the operator never gets to make.
         // #1979: Shift, for `config_panel`'s reason — a permission frame opens
@@ -580,6 +594,30 @@ mod terminal {
             options.iter().position(|option| option.id == id)
         }
 
+        /// Keep the decision below the scrollable command whenever at least
+        /// three rows remain to read it. On smaller screens the border names
+        /// the Enter action and the choices scroll with the request.
+        fn review_choices(&self, area: Rect) -> (usize, u16) {
+            let inline = (self.rows.len(), 0);
+            if self.review.is_none() {
+                return inline;
+            }
+            let split = self
+                .rows
+                .iter()
+                .rposition(|row| !matches!(row.kind, RowKind::Option { .. }))
+                .map_or(0, |last| last + 1);
+            let height: usize = self.rows[split..]
+                .iter()
+                .map(|row| physical_rows(row, area.width.saturating_sub(2)))
+                .sum();
+            if height <= usize::from(area.height.saturating_sub(6)) {
+                (split, height as u16)
+            } else {
+                inline
+            }
+        }
+
         fn open_inspection(&mut self, area: Rect) {
             let text = match &self.review {
                 Some(CommandReview::GitReadLoop { command, cwd }) => {
@@ -714,8 +752,12 @@ mod terminal {
                     }
                     self.answer.clear();
                     self.armed = true;
+                    let (_, pinned) = self.review_choices(area);
                     let (view, scroll) = (&mut self.view, &mut self.scroll);
                     view.move_selection(if key.code == KeyCode::Up { -1 } else { 1 });
+                    if pinned > 0 {
+                        return None;
+                    }
                     let visible = usize::from(area.height.saturating_sub(3));
                     let mut before = 0;
                     for row in &self.rows {
@@ -906,7 +948,7 @@ mod terminal {
             if let Event::Resize(cols, rows) = event {
                 match self.cleanup {
                     Cleanup::Presenter => {
-                        let height = requested_rows(&self.interaction, cols).min(rows);
+                        let height = requested_rows(&self.interaction, (cols, rows));
                         terminal.clear()?;
                         terminal.resize(Rect::new(0, rows.saturating_sub(height), cols, height))?;
                     }
@@ -1018,7 +1060,7 @@ mod terminal {
         #[test]
         fn modal_height_counts_wrapped_reason_and_every_choice() {
             let view = InteractionView::new(&interaction());
-            let height = requested_rows(&interaction(), 30);
+            let height = requested_rows(&interaction(), (30, 60));
             assert!(
                 height > view.rows().len() as u16 + 2,
                 "a narrow window must reserve the wrapped reason and choices"
@@ -1084,6 +1126,66 @@ mod terminal {
         }
 
         #[test]
+        fn review_git_loop_starts_at_its_wrapped_content_height() {
+            let form = crate::permissions::git_read_loop_form(
+                r#"for d in */; do d=${d%/}; if [ -e "$d/.git" ]; then printf '\n=== %s ===\n' "$d"; git -C "$d" worktree list --porcelain; fi; done"#,
+                "/project",
+            );
+            assert_eq!(requested_rows(&form, (102, 59)), 13);
+            assert!(requested_rows(&form, (50, 59)) > 13);
+        }
+
+        #[test]
+        fn review_git_loop_leaves_room_for_history_above_a_long_report() {
+            let form = crate::permissions::git_read_loop_form(
+                &"git -C \"$d\" worktree list --porcelain\n".repeat(70),
+                "/project",
+            );
+            assert_eq!(requested_rows(&form, (102, 59)), 30);
+            assert_eq!(requested_rows(&form, (80, 24)), 16);
+            assert_eq!(requested_rows(&form, (80, 10)), 10);
+        }
+
+        #[test]
+        fn review_git_loop_scrolling_keeps_choices_in_view_and_selection_keeps_place() {
+            let form = crate::permissions::git_read_loop_form(
+                &"git -C \"$d\" worktree list --porcelain\n".repeat(70),
+                "/project",
+            );
+            let mut input = ModalInput::new(&form);
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 16)).unwrap();
+            for (code, selected) in [
+                (KeyCode::PageDown, "> Allow once"),
+                (KeyCode::Down, "> Deny"),
+            ] {
+                assert_eq!(
+                    input.event(key(code, KeyModifiers::NONE), Rect::new(0, 0, 80, 16)),
+                    None
+                );
+                terminal
+                    .draw(|frame| draw(frame, &mut input, None))
+                    .unwrap();
+                let choices: String = terminal
+                    .backend()
+                    .buffer()
+                    .content
+                    .iter()
+                    .skip(12 * 80)
+                    .take(2 * 80)
+                    .map(|cell| cell.symbol())
+                    .collect();
+                assert!(
+                    choices.contains(selected)
+                        && choices.contains("Allow once")
+                        && choices.contains("Deny"),
+                    "{choices}"
+                );
+                assert_eq!(input.scroll, 5);
+            }
+        }
+
+        #[test]
         fn review_git_loop_keeps_the_enter_action_visible_on_short_screens() {
             let source = format!(
                 "for d in */; do{}git -C \"$d\" worktree list; done",
@@ -1094,9 +1196,9 @@ mod terminal {
             let mut terminal =
                 ratatui::Terminal::new(ratatui::backend::TestBackend::new(50, 8)).unwrap();
             for (code, expected) in [
-                (KeyCode::PageDown, "Enter confirms Deny"),
-                (KeyCode::Down, "Enter confirms Allow once"),
-                (KeyCode::PageUp, "Enter confirms Allow once"),
+                (KeyCode::PageDown, "Enter confirms Allow once"),
+                (KeyCode::Down, "Enter confirms Deny"),
+                (KeyCode::PageUp, "Enter confirms Deny"),
             ] {
                 assert_eq!(
                     input.event(key(code, KeyModifiers::NONE), Rect::new(0, 0, 50, 8)),
@@ -1534,7 +1636,7 @@ mod terminal {
             assert_eq!(
                 requested_rows(
                     &SurfaceInteraction::blocking(crate::permissions::free_text_form("One row?")),
-                    70
+                    (70, 24)
                 ),
                 5,
                 "two borders, the question, the answer row and the legend"

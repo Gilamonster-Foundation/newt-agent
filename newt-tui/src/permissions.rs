@@ -708,23 +708,23 @@ pub(crate) fn git_read_loop_form(command: &str, cwd: &str) -> SurfaceInteraction
     use newt_policy::permissions::ChoiceSpec;
     let code = |text: &str| neutralize_for_display(text).replace('\n', "\n    ");
     let question = format!(
-        "**Run this Git inventory loop once?**\n\nDirectory patterns expand when the loop runs. Existing permissions still apply.\n\n**Working directory**\n\n    {}\n\n**Command**\n\n    {}",
+        "**Run this Git inventory loop once?**\n\nPaths resolve at run time. File writes and network access are blocked.\n\n**Working directory**\n\n    {}\n\n**Command**\n\n    {}",
         code(cwd), code(command)
     );
     let mut form = choice_form(
         &question,
         &[
             ChoiceSpec {
-                id: "deny",
-                label: "Deny",
-                key: "d",
-                role: SemanticRole::Deny,
-            },
-            ChoiceSpec {
                 id: "allow_once",
                 label: "Allow once",
                 key: "a",
                 role: SemanticRole::Allow,
+            },
+            ChoiceSpec {
+                id: "deny",
+                label: "Deny",
+                key: "d",
+                role: SemanticRole::Deny,
             },
         ],
     );
@@ -1590,8 +1590,8 @@ impl<F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> PromptPermiss
         };
         #[cfg(feature = "rich-tui")]
         let panel = self.open_panel.and_then(|open| {
-            let cols = crossterm::terminal::size().map_or(80, |(cols, _)| cols);
-            open(crate::interaction_view::requested_rows(&interaction, cols))
+            let size = crossterm::terminal::size().unwrap_or((80, 24));
+            open(crate::interaction_view::requested_rows(&interaction, size))
         });
         #[cfg(feature = "rich-tui")]
         if self.open_panel.is_some() && panel.is_none() {
@@ -2223,11 +2223,18 @@ impl<F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> newt_policy::
         if !self.authorization_prompts_enabled {
             return false;
         }
-        let form = git_read_loop_form(command, cwd);
+        let mut form = git_read_loop_form(command, cwd);
+        if self.state.terminal_default() == PromptChoice::Deny {
+            form =
+                form.with_default_option(OptionId::new("deny").expect(WIRE_NAMES_ARE_OPTION_IDS));
+        }
         match present(self.ask_surface, &form) {
             HumanQuestionOutcome::Answer(answer) => {
-                return newt_core::interaction_form::resolve(&form.definition, &answer)
-                    .is_some_and(|id| id.as_str() == "allow_once");
+                return newt_core::interaction_form::resolve(
+                    &form.definition,
+                    form.answer_or_default(&answer),
+                )
+                .is_some_and(|id| id.as_str() == "allow_once");
             }
             HumanQuestionOutcome::Cancelled => self.apply_control(PromptChoice::Back),
             HumanQuestionOutcome::ExitRequested => self.apply_control(PromptChoice::Exit),

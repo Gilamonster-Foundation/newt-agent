@@ -1389,10 +1389,10 @@ pub(crate) fn cockpit_panel_loop_case() {
 
 pub(crate) fn cockpit_review_case() {
     let review = crate::permissions::git_read_loop_form(
-        r#"for d in */; do git -C "$d" worktree list; done"#,
+        r#"for d in */; do d=${d%/}; if [ -e "$d/.git" ]; then printf '\n=== %s ===\n' "$d"; git -C "$d" worktree list --porcelain; fi; done"#,
         "/project",
     );
-    panel_loop(40, false, Some(review), &[], false);
+    panel_loop(8, false, Some(review), &[], false);
 }
 
 /// #3012: the same cockpit, with enough history that the block sits at the bottom of the
@@ -1468,6 +1468,13 @@ fn panel_loop(
     let mut history: Vec<Vec<u8>> = (0..fill_rows)
         .map(|n| format!("FILL-{n:02}").into_bytes())
         .collect();
+    // A long tool call can fill the screen with just one logical row.
+    if decision
+        .as_ref()
+        .is_some_and(|d| d.command_review.is_some())
+    {
+        history.insert(0, vec![b'x'; 8192]);
+    }
     history.push(b"HISTORY_ABOVE_PANEL".to_vec());
     cockpit.screen.insert_rows(history).unwrap();
     cockpit
@@ -1803,8 +1810,10 @@ fn acceptance_case() {
         );
         let definition = crate::permissions::free_text_form("Cockpit modal visible?");
         let interaction = newt_core::interaction_surface::SurfaceInteraction::blocking(definition);
-        let requested_rows =
-            crate::interaction_view::requested_rows(&interaction, cockpit.screen.cols);
+        let requested_rows = crate::interaction_view::requested_rows(
+            &interaction,
+            (cockpit.screen.cols, cockpit.screen.rows),
+        );
         let expected_reservation =
             plan_modal_reservation(expected_top, cockpit.screen.rows, requested_rows);
         assert!(

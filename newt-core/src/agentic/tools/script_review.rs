@@ -1,34 +1,43 @@
 //! Local evidence for an interpreter approval. Read only the literal script operand.
-use brush_parser::ast::{Command, CommandPrefixOrSuffixItem, CompoundListItem, SeparatorOperator};
+use brush_parser::ast::{
+    Command, CommandPrefixOrSuffixItem, CompoundListItem, Program, SeparatorOperator,
+};
 use newt_policy::permissions::ScriptReview;
 use std::path::Path;
 
 /// Inspect the entire input. Neither an interpreter preview nor a loop
 /// confirmation may describe just one part of a larger shell program.
-pub(super) fn single_command(source: &str) -> Option<Command> {
+pub(super) fn program(source: &str) -> Option<Program> {
     if source.len() > crate::shell_inspect::MAX_SOURCE_BYTES {
         return None;
     }
     let options = brush_parser::ParserOptions::default();
-    let program = brush_parser::Parser::new(std::io::Cursor::new(source.as_bytes()), &options)
+    brush_parser::Parser::new(std::io::Cursor::new(source.as_bytes()), &options)
         .parse_program()
-        .ok()?;
-    let [list]: [_; 1] = program.complete_commands.try_into().ok()?;
-    let [CompoundListItem(list, SeparatorOperator::Sequence)]: [_; 1] = list.0.try_into().ok()?
-    else {
+        .ok()
+}
+
+pub(super) fn single_command(program: &Program) -> Option<&Command> {
+    let [list] = program.complete_commands.as_slice() else {
+        return None;
+    };
+    let [CompoundListItem(list, SeparatorOperator::Sequence)] = list.0.as_slice() else {
         return None;
     };
     if !list.additional.is_empty() || list.first.bang || list.first.timed.is_some() {
         return None;
     }
-    let [command]: [_; 1] = list.first.seq.try_into().ok()?;
+    let [command] = list.first.seq.as_slice() else {
+        return None;
+    };
     Some(command)
 }
 
 /// A direct interpreter invocation. Dynamic operands, shell options and compound
 /// commands need different resolution rules and are left to ordinary inspection.
 fn script_operand(source: &str) -> Option<(String, String)> {
-    let Command::Simple(command) = single_command(source)? else {
+    let program = program(source)?;
+    let Command::Simple(command) = single_command(&program)? else {
         return None;
     };
     if command.prefix.is_some() {
