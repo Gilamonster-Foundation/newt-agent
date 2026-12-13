@@ -216,13 +216,24 @@ impl<W: Write> Screen<W> {
             return Ok(false);
         }
         let window = Window::new(lines, body);
+        // Expanding can push an earlier window into history just like new
+        // output. Folding those windows moves this excerpt, but leaves the
+        // rows from here to the end of the transcript unchanged.
+        let from_end = self.tail.len() - idx;
+        let growth = window.height().saturating_sub(old_h);
+        if growth > free && !self.open.is_empty() {
+            self.make_room(growth as u16)?;
+        }
+        let idx = self.tail.len() - from_end;
+        // Save the absolute row before replace_rows trims a full tail.
+        let at = self.tail_base + idx as u64;
         let committed: Vec<Row> = self.tail.range(idx..idx + len).cloned().collect();
         let rows = window.rows(usize::from(self.cols), true);
         if !self.replace_rows(idx, len, rows)? {
             return Ok(false);
         }
         self.open.push(OpenFold {
-            at: self.tail_base + idx as u64,
+            at,
             committed,
             window,
             focused: true,
@@ -439,6 +450,7 @@ impl Presenter {
             ))),
             false => None,
         };
+        self.dirty = true;
         Ok(())
     }
 
@@ -549,13 +561,21 @@ impl Presenter {
         Ok(())
     }
 
-    /// A key or a paste after the wheel handed the mouse back: the operator is
-    /// at the prompt again, so the cockpit takes the mouse back.
-    pub(super) fn take_mouse_back(&mut self) -> io::Result<()> {
-        if self.mouse_handed_back {
-            self.capture_mouse(true)?;
+    /// The advertised Right arrow resumes clicks without moving the caret
+    /// or leaving an open result. Other keys and pastes still do their usual job.
+    pub(super) fn take_mouse_back(&mut self, event: &Event) -> io::Result<bool> {
+        if !self.mouse_handed_back {
+            return Ok(false);
         }
-        Ok(())
+        let resume_only = match event {
+            Event::Key(key) if key.kind == KeyEventKind::Press => {
+                key.code == crossterm::event::KeyCode::Right && key.modifiers.is_empty()
+            }
+            Event::Paste(_) => false,
+            _ => return Ok(false),
+        };
+        self.capture_mouse(true)?;
+        Ok(resume_only)
     }
 
     /// Put a selection on the operator's clipboard.
@@ -807,6 +827,51 @@ mod tests {
         rows.extend(more);
         let history = Vt::replay(&log, 40, 12).history();
         assert_eq!(history, rows, "scrollback holds the committed excerpt only");
+    }
+
+    #[serial_test::serial(tty_arbiter)]
+    #[test]
+    fn a_full_transcript_tail_keeps_the_expanded_result_clickable() {
+        let (mut screen, log, rows) = screen_with_excerpt(TAIL_ROWS);
+        screen.fold_click(6, &lines).unwrap();
+        let vt = Vt::replay(&log, 40, 12);
+        assert!(vt.screen()[2].starts_with("▾ lines 1-5 of 100"));
+        assert!(screen.fold_wheel(3, 3).unwrap(), "over the open result");
+        screen.fold_click(2, &lines).unwrap();
+        assert!(screen.open.is_empty());
+        assert_eq!(Vt::replay(&log, 40, 12).history(), rows);
+    }
+
+    #[serial_test::serial(tty_arbiter)]
+    #[test]
+    fn opening_a_lower_result_keeps_earlier_windows_out_of_scrollback() {
+        let (mut screen, log) = screen_with_block(COLS, ROWS, 0, 2, &[], (0, 0));
+        let rows = [
+            "first",
+            "▒ 1",
+            "▲ 98 lines hidden  [/spill open [abc]]",
+            "▓ 100",
+            "second",
+            "▒ 1",
+            "▲ 98 lines hidden  [/spill open [abc]]",
+            "▓ 100",
+        ];
+        screen
+            .insert_rows(rows.iter().map(|row| row.as_bytes().to_vec()).collect())
+            .unwrap();
+        // The first expansion fills the screen. Expanding the second at its
+        // new position would leave only the bottom of the first on screen.
+        screen.fold_click(2, &lines).unwrap();
+        assert_eq!(screen.top + screen.block_h, ROWS);
+        screen.fold_click(8, &lines).unwrap();
+        let vt = Vt::replay(&log, 40, 12);
+        assert_eq!(vt.scrollback, ["first"]);
+        assert_eq!(vt.screen()[..3], rows[1..4]);
+        assert!(vt.screen()[4].starts_with("▾ lines 1-5 of 100"));
+        assert!(screen.fold_wheel(5, 3).unwrap());
+        screen.fold_click(4, &lines).unwrap();
+        assert!(screen.open.is_empty());
+        assert_eq!(Vt::replay(&log, 40, 12).history(), rows);
     }
 
     #[serial_test::serial(tty_arbiter)]

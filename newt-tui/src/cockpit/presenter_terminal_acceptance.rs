@@ -409,26 +409,44 @@ fn buffered_input_case() {
     let tty = TestTty::install();
     let surface = crate::rich_input::RichSurface::new(None).expect("rich surface");
     let mut cockpit = Presenter::open(surface).expect("cockpit");
-    // A wheel-up over no open window gives the terminal the mouse to scroll its
-    // own history, and the next key takes it back. Grounds the mocked
-    // `fold_wheel` result in the presenter that holds the capture guard.
+    // Ground the fold and footer tests in the real capture guard. The cue
+    // must go away when the keyboard restores clicks, even with a draft.
     #[cfg(feature = "live-spill")]
     {
-        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
-        cockpit.capture_mouse(true).unwrap();
-        let wheel_up = MouseEvent {
-            kind: MouseEventKind::ScrollUp,
-            column: 0,
-            row: 0,
-            modifiers: KeyModifiers::NONE,
+        let paint = |cockpit: &mut Presenter| {
+            let start = tty.painted().len();
+            cockpit.draw().unwrap();
+            assert!(tty.wait_for_painted_after(start, "\x1b[?2026l", Duration::from_secs(2)));
+            crate::interaction_view_pty_test::erasing_grid(&tty.painted(), 24).join("\n")
         };
-        cockpit.on_event(Event::Mouse(wheel_up)).unwrap();
+        cockpit.capture_mouse(true).unwrap();
+        cockpit.on_event(Event::Paste("draft".into())).unwrap();
+        tty.type_bytes(b"\x1b[D");
+        cockpit.poll_keys().unwrap();
+        assert!(!paint(&mut cockpit).contains("restores clicks"));
+        let caret = cockpit.screen.caret_frame.unwrap();
+        tty.type_bytes(b"\x1b[<64;1;1M");
+        cockpit.poll_keys().unwrap();
         assert!(cockpit.mouse.is_none(), "the wheel handed the mouse back");
-        cockpit
-            .on_event(Event::Key(KeyEvent::from(KeyCode::Right)))
-            .unwrap();
+        let paused = paint(&mut cockpit);
+        assert!(paused.contains("Right arrow restores clicks"), "{paused}");
+        assert_eq!(cockpit.screen.caret_frame, Some(caret));
+        tty.type_bytes(b"\x1b[C");
+        cockpit.poll_keys().unwrap();
         assert!(cockpit.mouse.is_some(), "a key took it back");
-        cockpit.capture_mouse(false).unwrap();
+        assert!(!paint(&mut cockpit).contains("restores clicks"));
+        assert_eq!(cockpit.screen.caret_frame, Some(caret));
+        assert_eq!(cockpit.editor.draft(), "draft");
+        // A second Right is an ordinary editor key again.
+        tty.type_bytes(b"\x1b[C");
+        cockpit.poll_keys().unwrap();
+        paint(&mut cockpit);
+        assert_eq!(cockpit.screen.caret_frame.unwrap().x, caret.x + 1);
+        tty.type_bytes(CTRL_C);
+        cockpit.poll_keys().unwrap();
+        tty.type_bytes(b"\x1b[<64;1;1M");
+        cockpit.poll_keys().unwrap();
+        assert!(cockpit.mouse.is_none());
     }
     let prefetch = |bytes: &[u8]| {
         let _stdin = newt_core::tty::try_watch_stdin().expect("prefetch owns stdin");
@@ -456,6 +474,8 @@ fn buffered_input_case() {
         .unwrap();
     prefetch(b"\x1b[200~atomic paste\x1b[201~\r");
     cockpit.poll_keys().unwrap();
+    #[cfg(feature = "live-spill")]
+    assert!(cockpit.mouse.is_some(), "the paste also restored clicks");
     assert!(
         matches!(received.try_recv(), Ok(Ok(ReadOutcome::Line(line))) if line == "atomic paste"),
         "buffered paste and Enter must submit without another terminal byte"
@@ -504,8 +524,12 @@ fn buffered_input_case() {
             .on_event(Event::Paste("unsent draft".into()))
             .unwrap();
         let draft = cockpit.editor.draft();
+        prefetch(b"\x1b[<64;1;1M");
+        cockpit.poll_keys().unwrap();
+        assert!(cockpit.mouse.is_none());
         prefetch(b"\x1bOS");
         cockpit.poll_keys().unwrap();
+        assert!(cockpit.mouse.is_some(), "F4 still works after scrolling");
         assert_eq!(cockpit.editor.draft(), draft);
         assert!(cockpit.queued.is_empty());
         assert!(matches!(

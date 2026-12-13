@@ -415,6 +415,18 @@ control: `⧉` expands from the configured height up to the terminal's safe row
 budget, and `▣` collapses it again. The thumb disappears whenever all retained
 lines fit.
 
+Click a completed result to expand or collapse it. Several results can stay
+open together. If an expansion would push the top of an earlier result off
+the screen, Newt folds that result first.
+
+Scroll inside an open result to read it. Scrolling up outside it hands the
+mouse to the terminal so you can read earlier history. The live footer
+shows how to resume clicks.
+At the chat prompt, press **Right Arrow** once to restore clicks without
+moving the cursor, changing a draft or closing the result. Other keys and
+pastes keep their usual actions. Use `/spill open <ID>` to read a result
+that has scrolled off the screen.
+
 `/spill <N>` changes the row count for the current session, `/spill reset`
 restores configuration, and `/spill 0` disables the live viewport while
 keeping unbounded completed output. Live interaction requires Unix plus both

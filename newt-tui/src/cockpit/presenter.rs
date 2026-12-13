@@ -1983,10 +1983,8 @@ impl Presenter {
         }
         self.dirty = true;
         #[cfg(feature = "live-spill")]
-        if matches!(&evt, Event::Key(key) if key.kind == KeyEventKind::Press)
-            || matches!(&evt, Event::Paste(_))
-        {
-            self.take_mouse_back()?;
+        if self.take_mouse_back(&evt)? {
+            return Ok(());
         }
         match evt {
             #[cfg(feature = "live-spill")]
@@ -2595,8 +2593,13 @@ impl Presenter {
             self.editor
                 .wanted_rows(self.screen.cols, self.screen.rows, &self.surface.chrome());
         self.screen.relayout(editor_rows, status_rows)?;
-        self.screen
-            .draw(&self.editor, self.surface.chrome(), self.chat_inactive)?;
+        let chrome = self.surface.chrome();
+        #[cfg(feature = "live-spill")]
+        let chrome = Chrome {
+            mouse_handed_back: self.mouse_handed_back && self.closing.is_none(),
+            ..chrome
+        };
+        self.screen.draw(&self.editor, chrome, self.chat_inactive)?;
         self.dirty = false;
         self.last_draw = Instant::now();
         Ok(())
@@ -3863,6 +3866,7 @@ mod tests {
         screen.status = b"working".to_vec();
         let editor = MountedEditor::new(crate::rich_input::Edit::Emacs, None, Vec::new(), "hi");
         let chrome = crate::rich_input::Chrome {
+            mouse_handed_back: false,
             model: "m",
             endpoint: "e",
             gauge: None,

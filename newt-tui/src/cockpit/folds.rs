@@ -47,12 +47,19 @@ fn plain(row: &[u8]) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// The handle a marker row names: the text inside `/spill open [...]`.
-fn handle_of(text: &str) -> Option<&str> {
-    let rest = text.strip_prefix("▲ ")?;
-    let (_, rest) = rest.split_once("/spill open [")?;
+/// The handle inside `/spill open [...]` and the number of rows in its marker.
+/// ToolDisplay wraps long markers with a two-space continuation gutter.
+fn marker(rows: &[String]) -> Option<(String, usize)> {
+    let mut parts = rows.iter();
+    let mut part = parts.next()?.strip_prefix("▲ ")?;
+    let mut text = std::borrow::Cow::Borrowed(part);
+    while !part.contains(']') {
+        part = parts.next()?.strip_prefix("  ")?;
+        text.to_mut().push_str(part);
+    }
+    let (_, rest) = text.split_once("/spill open [")?;
     let (handle, _) = rest.split_once(']')?;
-    (!handle.is_empty()).then_some(handle)
+    (!handle.is_empty()).then(|| (handle.to_owned(), rows.len() - parts.len()))
 }
 
 /// Every committed excerpt in `rows`, top to bottom.
@@ -61,7 +68,7 @@ pub(crate) fn excerpts<'a>(rows: impl IntoIterator<Item = &'a [u8]>) -> Vec<Exce
     let mut found = Vec::new();
     let mut at = 0;
     while at < text.len() {
-        let Some(handle) = handle_of(&text[at]) else {
+        let Some((handle, marker_rows)) = marker(&text[at..]) else {
             at += 1;
             continue;
         };
@@ -70,7 +77,7 @@ pub(crate) fn excerpts<'a>(rows: impl IntoIterator<Item = &'a [u8]>) -> Vec<Exce
             start -= 1;
         }
         // Tail rows carry `▒`, and the last one `▓`.
-        let mut end = at + 1;
+        let mut end = at + marker_rows;
         while end < text.len() && text[end].starts_with("▒ ") {
             end += 1;
         }
@@ -80,7 +87,7 @@ pub(crate) fn excerpts<'a>(rows: impl IntoIterator<Item = &'a [u8]>) -> Vec<Exce
         found.push(Excerpt {
             start,
             len: end - start,
-            handle: handle.to_owned(),
+            handle,
         });
         at = end;
     }
@@ -228,9 +235,40 @@ mod tests {
     }
 
     #[test]
+    fn wrapped_spill_markers_keep_their_handle_and_cover_every_row() {
+        // ToolDisplay preserves spaces when wrapping, and replaces the
+        // two-cell gutter with spaces on each continuation.
+        for width in [16, 24, 40, 52, 80] {
+            let mut transcript = vec![b"tool".to_vec(), "▒ start".as_bytes().to_vec()];
+            let hint = "40 lines hidden  [F4 unfolds · /spill open [uspoy6dm]]";
+            for (i, part) in newt_core::tty::wrap_line(hint, width - 2)
+                .into_iter()
+                .enumerate()
+            {
+                let gutter = if i == 0 { "▲ " } else { "  " };
+                transcript.push(format!("\x1b[90m{gutter}{part}\x1b[0m").into_bytes());
+            }
+            transcript.push("▓ end".as_bytes().to_vec());
+            transcript.push(b"  unrelated".to_vec());
+            assert_eq!(
+                excerpts(transcript.iter().map(Vec::as_slice)),
+                [Excerpt {
+                    start: 1,
+                    len: transcript.len() - 2,
+                    handle: "uspoy6dm".into(),
+                }],
+                "width {width}"
+            );
+        }
+    }
+
+    #[test]
     fn rows_that_only_look_like_a_marker_are_not_excerpts() {
         let transcript = rows(&[
             "▲ 3 lines hidden  [/spill N raises this view]",
+            "  /spill open [abc]",
+            "▲ 3 lines hidden  [F4 unfolds · ",
+            "/spill open [abc]]",
             "▲ 3 lines hidden  [/spill open []]",
             "  ▲ 9 lines hidden  [/spill open [abc]]",
             "▒ loose head",
