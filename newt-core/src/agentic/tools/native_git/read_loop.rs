@@ -3,8 +3,8 @@ mod report;
 use super::super::{script_review, shell, worktree::read_only_git};
 use super::{literal, PermissionGate};
 use brush_parser::ast::{
-    AndOr, Command, CommandPrefixOrSuffixItem as Item, CompoundCommand, CompoundList,
-    CompoundListItem, IoFileRedirectKind, IoFileRedirectTarget, IoRedirect, Pipeline,
+    Command, CommandPrefixOrSuffixItem as Item, CompoundCommand, CompoundListItem,
+    ForClauseCommand, IoFileRedirectKind, IoFileRedirectTarget, IoRedirect, Pipeline,
     SeparatorOperator,
 };
 
@@ -36,62 +36,51 @@ pub(in crate::agentic::tools) fn recognizes(source: &str) -> bool {
     let Some(program) = script_review::program(source) else {
         return false;
     };
-    if source.contains("$(") && report::recognizes(&program) {
-        return true;
+    let mut seen = false;
+    for item in program.complete_commands.iter().flat_map(|list| &list.0) {
+        match direct(item) {
+            Some(Command::Compound(CompoundCommand::ForClause(outer), None))
+                if reviewable(outer) =>
+            {
+                seen = true;
+            }
+            Some(command)
+                if seen && words(command).is_some_and(
+                    |args| matches!(args.as_slice(), ["printf", text] if report::format_word(text)),
+                ) => {}
+            _ => return false,
+        }
     }
-    let Some(Command::Compound(CompoundCommand::ForClause(for_loop), None)) =
-        script_review::single_command(&program)
-    else {
+    seen
+}
+
+fn reviewable(for_loop: &ForClauseCommand) -> bool {
+    let Some(values) = &for_loop.values else {
         return false;
     };
     let var = &for_loop.variable_name;
     // Do not assign special shell variables such as PATH or IFS.
-    if !variable(var)
-        || !for_loop.values.as_ref().is_some_and(|values| {
-            !values.is_empty()
-                && values.iter().all(|word| {
-                    matches!(word.value.as_str(), "*/" | "./*/" | "*" | "./*" | "./.??*")
-                        || literal(&word.value).is_some_and(|s| !s.is_empty())
-                })
-        })
-    {
+    if !variable(var) || values.is_empty() {
         return false;
     }
-    let refs = [format!("${var}"), format!("${{{var}}}")];
-    let mut body = for_loop.body.list.0.as_slice();
-    if let [first, rest @ ..] = body {
-        if trims_directory(first, var) {
-            body = rest;
-        }
-    }
-    if let [CompoundListItem(test, SeparatorOperator::Sequence), rest @ ..] = body {
-        if let [AndOr::Or(skip)] = test.additional.as_slice() {
-            if single(skip).and_then(words).as_deref() == Some(&["continue"][..])
-                && repository_probe(&test.first, &refs, true)
-            {
-                body = rest;
-            }
-        }
-    }
-    if let [item] = body {
-        if let Some(Command::Compound(CompoundCommand::IfClause(guard), None)) = direct(item) {
-            if guard.elses.is_some() || !repository_test(&guard.condition, &refs) {
+    let mut local_patterns_only = true;
+    for word in values {
+        if !matches!(
+            word.value.as_str(),
+            "." | "*/" | "./*/" | "*" | "./*" | "./.??*" | "./.[!.]*" | ".[!.]*"
+        ) {
+            if literal(&word.value).is_none_or(|s| s.is_empty()) {
                 return false;
             }
-            body = &guard.then.0;
+            local_patterns_only = false;
         }
     }
-    let git = match body {
-        [git] => git,
-        [header, git] if heading(header, &refs, var) => git,
-        _ => return false,
-    };
-    let Some(words) = direct(git).and_then(words) else {
-        return false;
-    };
-    matches!(words.as_slice(), ["git", "-C", dir, args @ ..]
-        if quoted_directory(dir, &refs)
-        && (read_only_git(args) || inventory(args)))
+    report::recognizes(&for_loop.body.list, var, local_patterns_only)
+}
+
+fn query(words: &[&str], var: &str) -> bool {
+    matches!(words, ["git", "-C", dir, args @ ..]
+        if directory_word(dir, var, DirectoryUse::Path) && (read_only_git(args) || inventory(args)))
 }
 
 fn variable(name: &str) -> bool {
@@ -111,8 +100,61 @@ fn inventory(args: &[&str]) -> bool {
     )
 }
 
-fn quoted_directory(word: &str, refs: &[String; 2]) -> bool {
-    refs.iter().any(|v| word == format!("\"{v}\""))
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DirectoryUse {
+    Path,
+    GitEntry,
+    Heading,
+}
+
+// Brush keeps the quoted parameter separate from literal text. A .git
+// suffix can sit on either side of the closing quote. Only the loop
+// variable may expand, with a fixed slash trim or display prefix trim.
+fn directory_word(source: &str, dir: &str, usage: DirectoryUse) -> bool {
+    use brush_parser::word::{self, Parameter::Named, ParameterExpr as Expr, WordPiece as Piece};
+    let Ok(parts) = word::parse(source, &brush_parser::ParserOptions::default()) else {
+        return false;
+    };
+    let [quoted, outside @ ..] = parts.as_slice() else {
+        return false;
+    };
+    let Piece::DoubleQuotedSequence(inside) = &quoted.piece else {
+        return false;
+    };
+    let is_dir = |piece: &Piece| match piece {
+        Piece::ParameterExpansion(Expr::Parameter {
+            parameter: Named(name),
+            indirect: false,
+        }) => name == dir,
+        Piece::ParameterExpansion(Expr::RemoveSmallestSuffixPattern {
+            parameter: Named(name),
+            indirect: false,
+            pattern: Some(pattern),
+        }) => name == dir && pattern == "/",
+        Piece::ParameterExpansion(Expr::RemoveSmallestPrefixPattern {
+            parameter: Named(name),
+            indirect: false,
+            pattern: Some(pattern),
+        }) => usage == DirectoryUse::Heading && name == dir && pattern == "./",
+        _ => false,
+    };
+    if usage == DirectoryUse::Heading {
+        return outside.is_empty()
+            && inside
+                .iter()
+                .all(|p| matches!(p.piece, Piece::Text(_)) || is_dir(&p.piece));
+    }
+    let [first, suffix @ ..] = inside.as_slice() else {
+        return false;
+    };
+    is_dir(&first.piece)
+        && match (usage, suffix, outside) {
+            (DirectoryUse::Path, [], []) => true,
+            (DirectoryUse::GitEntry, [entry], []) | (DirectoryUse::GitEntry, [], [entry]) => {
+                matches!(&entry.piece, Piece::Text(s) if s == ".git" || s == "/.git")
+            }
+            _ => false,
+        }
 }
 
 // A single assignment may strip the slash supplied by */. Do not admit a
@@ -197,44 +239,29 @@ fn words(command: &Command) -> Option<Vec<&str>> {
     allowed.then_some(args)
 }
 
-fn repository_test(condition: &CompoundList, refs: &[String; 2]) -> bool {
-    let [CompoundListItem(list, SeparatorOperator::Sequence)] = condition.0.as_slice() else {
-        return false;
+fn directory_test(args: &[&str], dir: &str) -> bool {
+    let (flag, path) = match args {
+        ["[", flag, path, "]"] | ["test", flag, path] => (*flag, *path),
+        _ => return false,
     };
-    repository_probe(&list.first, refs, list.additional.is_empty())
-        && list
-            .additional
-            .iter()
-            .all(|p| matches!(p, AndOr::Or(next) if repository_probe(next, refs, false)))
+    (flag == "-d" && directory_word(path, dir, DirectoryUse::Path))
+        || (matches!(flag, "-d" | "-f" | "-e") && directory_word(path, dir, DirectoryUse::GitEntry))
 }
 
-fn repository_probe(pipe: &Pipeline, refs: &[String; 2], allow_git: bool) -> bool {
-    let Some(args) = single(pipe).and_then(words) else {
-        return false;
-    };
-    if let Some(dir) = probe_directory(&args) {
-        return allow_git && quoted_directory(dir, refs);
+fn heading(args: &[&str], dir: &str) -> bool {
+    let label =
+        |value| directory_word(value, dir, DirectoryUse::Heading) || literal(value).is_some();
+    match args {
+        ["echo", value] => label(value),
+        ["printf", format] => {
+            literal(format).is_some_and(|s| !s.starts_with('-') && !s.contains('%'))
+        }
+        ["printf", format, value] => {
+            label(value)
+                && literal(format).is_some_and(|text| {
+                    !text.starts_with('-') && text.matches('%').count() == 1 && text.contains("%s")
+                })
+        }
+        _ => false,
     }
-    matches!(args.as_slice(), ["[", "-d" | "-f" | "-e", path, "]"] | ["test", "-d" | "-f" | "-e", path]
-        if refs.iter().any(|v| *path == format!("\"{v}/.git\"")))
-}
-
-fn heading(item: &CompoundListItem, refs: &[String; 2], var: &str) -> bool {
-    let Some(args) = direct(item).and_then(words) else {
-        return false;
-    };
-    let padding = [' ', '=', '-', ':'];
-    if let ["printf", format, dir] = args.as_slice() {
-        return quoted_directory(dir, refs)
-            && literal(format)
-                .is_some_and(|text| text.replace("\\n", " ").trim_matches(padding) == "%s");
-    }
-    let ["echo", value] = args.as_slice() else {
-        return false;
-    };
-    let Some(text) = value.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
-        return false;
-    };
-    let name = text.trim_matches(padding);
-    refs.iter().any(|v| v == name) || name == format!("${{{var}%/}}")
 }

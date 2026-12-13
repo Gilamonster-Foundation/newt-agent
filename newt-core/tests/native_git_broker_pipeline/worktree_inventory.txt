@@ -1,0 +1,8 @@
+for d in ./* ./.[!.]*; do
+  [ -d "$d" ] || continue
+  [ -e "$d/.git" ] || continue
+  printf '\n=== %s ===\n' "${d#./}"
+  git -C "$d" worktree list --porcelain 2>&1
+  printf '%s\n' '--- prunable (dry run) ---'
+  git -C "$d" worktree prune --dry-run --verbose 2>&1
+done

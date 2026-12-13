@@ -310,9 +310,30 @@ outside the current directory. The worker keeps the existing read and
 execution limits, disables file writes and network access, and refuses to
 run if it cannot enforce those restrictions.
 
-The loop can strip the trailing slash from the directory, test for a
-`.git` entry or run `git -C "$d" rev-parse --is-inside-work-tree`, and
-print a heading with `echo` or a literal `printf` format using one `%s`.
+One review can cover several read-only Git queries, including commands
+joined by `&&` or `||`. Newt checks both sides before asking. For example,
+this loop lists worktrees and previews stale registrations in ordinary
+and hidden repositories.
+
+```sh
+for d in ./* ./.[!.]*; do
+  [ -d "$d" ] || continue
+  [ -e "$d/.git" ] || continue
+  printf '\n=== %s ===\n' "${d#./}"
+  git -C "$d" worktree list --porcelain 2>&1
+  printf '%s\n' '--- prunable (dry run) ---'
+  git -C "$d" worktree prune --dry-run --verbose 2>&1
+done
+```
+
+Removing `--dry-run` blocks the entire loop before the first query runs.
+Newt also checks each stage when a query feeds a filter such as
+`grep -E '^(worktree|branch|prunable|HEAD)'`. The filter can read the
+query's output. Extra file arguments and output files block the loop.
+Press F4 to inspect the full command before deciding.
+
+The loop can strip a trailing slash, check for a `.git` entry, or run
+`git -C "$d" rev-parse --is-inside-work-tree`.
 Git can discover a parent repository from an ordinary subdirectory.
 To list only checkout roots, test for `[ -e "$d/.git" ]` instead.
 

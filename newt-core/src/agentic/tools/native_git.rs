@@ -2134,6 +2134,110 @@ mod tests {
     const PROBED_INVENTORY: &str = r#"for d in */; do d=${d%/}; if git -C "$d" rev-parse --is-inside-work-tree >/dev/null 2>&1; then printf '\n=== %s ===\n' "$d"; git -C "$d" worktree list --porcelain; fi; done"#;
     const WORKTREE_REPORT: &str =
         include_str!("../../../tests/native_git_broker_pipeline/worktree_report.txt");
+    const COMPOUND_INVENTORY: &str =
+        include_str!("../../../tests/native_git_broker_pipeline/worktree_inventory.txt");
+    const WORKTREE_SUMMARY: &str =
+        include_str!("../../../tests/native_git_broker_pipeline/worktree_summary.txt");
+    const FILTERED_INVENTORY: &str =
+        include_str!("../../../tests/native_git_broker_pipeline/worktree_filtered.txt");
+
+    #[test]
+    fn review_git_loop_checks_the_quoted_directory_and_literal_suffix() {
+        for path in [r#""$d".git"#, r#""${d}"/.git"#, r#""${d%/}/.git""#] {
+            let source = FILTERED_INVENTORY.replace(r#""$d.git""#, path);
+            assert!(read_loop::recognizes(&source), "{source}");
+        }
+        let trimmed = r#"for d in */; do [ -e "$d"/.git ] || continue; echo "Repository: ${d%/}"; git -C "${d%/}" worktree list; done"#;
+        assert!(read_loop::recognizes(trimmed));
+        for (from, to) in [
+            (r#""$d"/.git"#, r#"$d/.git"#),
+            (r#""$d"/.git"#, r#""$d"/.git$(run)"#),
+            (r#""$d"/.git"#, r#""$d"/.git*"#),
+            (r#""$d"/.git"#, r#""$d"/$other"#),
+            ("${d%/}", "${!d}"),
+            ("${d%/}", "${d%$(run)}"),
+            ("${d%/}", "${d[0]}"),
+            ("Repository:", "$(run)"),
+            (r#""${d%/}" worktree"#, r#""${d%/}"/elsewhere worktree"#),
+        ] {
+            let changed = trimmed.replace(from, to);
+            assert_ne!(changed, trimmed);
+            assert!(!read_loop::recognizes(&changed), "accepted {changed}");
+        }
+    }
+
+    #[test]
+    fn review_git_loop_checks_each_pipeline_and_branch() {
+        for source in [
+            FILTERED_INVENTORY,
+            r#"for dir in ./*/; do test -e "${dir}.git" || continue; git -C "$dir" worktree list --porcelain | grep '^branch ' | wc -l; done"#,
+            r#"for d in */; do [ -d "$d.git" ] && { git -C "$d" worktree list | grep -F 'main'; git -C "$d" branch --show-current; }; done"#,
+            r#"for d in */; do if [ -f "$d.git" ]; then git -C "$d" rev-parse HEAD; else git -C "$d" worktree list; fi; done"#,
+        ] {
+            assert!(read_loop::recognizes(source), "{source}");
+        }
+        for (from, to) in [
+            ("$d.git", "$other.git"),
+            ("$d.git", "$d.$(run)"),
+            ("grep -E", "grep -f"),
+            ("grep -E", "grep -E file"),
+            ("grep -E", "run | grep -E"),
+            ("grep -E", "grep -E $(run)"),
+            ("'^(worktree|branch|prunable|HEAD)'", "'-fconfig'"),
+            (" ; fi", " file; fi"),
+            (" ; fi", " >file; fi"),
+            (" ; fi", " | run; fi"),
+            (" ; fi", " || run; fi"),
+            (" ; fi", " ; else run; fi"),
+            ("worktree list --porcelain", "worktree prune"),
+        ] {
+            let changed = FILTERED_INVENTORY.replace(from, to);
+            assert_ne!(changed, FILTERED_INVENTORY);
+            assert!(!read_loop::recognizes(&changed), "accepted {changed}");
+        }
+    }
+
+    #[test]
+    fn review_git_loop_checks_each_operation_in_a_direct_inventory() {
+        for source in [
+            COMPOUND_INVENTORY,
+            WORKTREE_SUMMARY,
+            r#"for repo in ./*; do test -d "$repo" || continue; git -C "$repo" worktree list; git -C "$repo" worktree prune --verbose --dry-run; done"#,
+            r#"for d in ./*; do git -C "$d" worktree list; done; printf 'Preview\n'; for d in ./*; do git -C "$d" worktree prune --dry-run; done"#,
+            r#"for d in ./* ./.[!.]*; do [ -d "$d" ] || continue; list="$(git -C "$d" worktree list --porcelain)"; printf '%s\n' "$list"; git -C "$d" worktree prune --dry-run; done"#,
+        ] {
+            assert!(read_loop::recognizes(source), "{source}");
+        }
+        for (from, to) in [
+            ("./.[!.]*", "./.[!.]*$(run)"),
+            ("-d \"$d\"", "-d \"$(run)\""),
+            ("|| continue", "|| run"),
+            ("${d#./}", "${d#$(run)}"),
+            ("worktree list", "worktree remove"),
+            ("2>&1\n  printf", "2>&1 &\n  printf"),
+            ("2>&1\n  printf", "2>&1\n  run\n  printf"),
+            ("'%s\\n'", "'%n'"),
+            ("'--- prunable (dry run) ---'", "\"$(run)\""),
+            ("--dry-run ", ""),
+            ("--verbose", "--verbose --no-dry-run"),
+            ("--verbose 2>&1", "--verbose >output"),
+            ("done", "done; run"),
+            (
+                "done",
+                "done; for d in ./*; do git -C \"$d\" worktree prune; done",
+            ),
+        ] {
+            let changed = COMPOUND_INVENTORY.replace(from, to);
+            assert_ne!(changed, COMPOUND_INVENTORY);
+            assert!(!read_loop::recognizes(&changed), "accepted {changed}");
+        }
+        assert!(!read_loop::recognizes(
+            &WORKTREE_SUMMARY.replace("rev-parse HEAD", "reset --hard")
+        ));
+        assert!(!read_loop::recognizes(
+            r#"for d in ./*; do [ -d "$d/.git" ] || continue; printf '%s\n' "$d"; done"#
+        ));
+    }
 
     #[test]
     fn review_git_loop_checks_every_stage_of_a_compound_report() {
@@ -2314,6 +2418,11 @@ mod tests {
             (destructive_report.as_str(), true, 3),
             (WORKTREE_REPORT, false, 3),
             (WORKTREE_REPORT, true, 4),
+            (COMPOUND_INVENTORY, false, 4),
+            (COMPOUND_INVENTORY, true, 5),
+            (WORKTREE_SUMMARY, true, 6),
+            (FILTERED_INVENTORY, false, 6),
+            (FILTERED_INVENTORY, true, 7),
         ] {
             gate.allow = allow;
             let text = execute_tool_with_collaborators(
@@ -2430,6 +2539,9 @@ mod tests {
                 source == WORKTREE_INVENTORY
                     || source == PROBED_INVENTORY
                     || source == WORKTREE_REPORT
+                    || source == COMPOUND_INVENTORY
+                    || source == WORKTREE_SUMMARY
+                    || source == FILTERED_INVENTORY
                     || source == r#"for repo in */; do git -C "$repo" worktree list; done"#
             );
             assert_eq!(cwd, "/workspace");

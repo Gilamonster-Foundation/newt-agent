@@ -1,60 +1,50 @@
-//! Worktree reports collect Git output into variables, then feed it to
-//! filters and a read loop. Inspect every branch, including substitutions.
-//! The worker separately enforces no file writes and no network access.
-use super::{direct, inventory, literal, script_review, variable, words, Item};
+//! Walk Brush's control-flow nodes for both direct queries and reports.
+//! Each loop must contain an approved Git data source. The richer report
+//! operations require a verified worktree capture on a local glob.
+use super::{
+    direct, directory_test, directory_word, heading, inventory, literal, probe_directory, query,
+    script_review, trims_directory, variable, words, DirectoryUse, Item,
+};
 use brush_parser::ast::{
-    Command, CompoundCommand as Block, CompoundList, Program, SeparatorOperator, SimpleCommand,
+    Command, CompoundCommand as Block, CompoundList, Pipeline, SeparatorOperator, SimpleCommand,
 };
 use brush_parser::word::{self, WordPiece};
 
-pub(super) fn recognizes(program: &Program) -> bool {
-    let mut seen = false;
-    for item in program.complete_commands.iter().flat_map(|list| &list.0) {
-        match direct(item) {
-            Some(Command::Compound(Block::ForClause(outer), None)) => {
-                let name = &outer.variable_name;
-                if !variable(name)
-                    || !outer.values.as_ref().is_some_and(|values| {
-                        !values.is_empty()
-                            && values.iter().all(|v| {
-                                matches!(
-                                    v.value.as_str(),
-                                    "." | "./*" | "./.??*" | "*/" | "./*/" | "*"
-                                )
-                            })
-                    })
-                {
-                    return false;
-                }
-                let mut report = Report {
-                    dir: name,
-                    captured: false,
-                };
-                if !report.statements(&outer.body.list, 0, None) || !report.captured {
-                    return false;
-                }
-                seen = true;
-            }
-            Some(command)
-                if seen
-                    && words(command).is_some_and(
-                        |args| matches!(args.as_slice(), ["printf", text] if format_word(text)),
-                    ) => {}
-            _ => return false,
-        }
-    }
-    seen
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Direct,
+    Captured,
 }
 
-struct Report<'a> {
+pub(super) fn recognizes(body: &CompoundList, dir: &str, local_patterns_only: bool) -> bool {
+    let check = |mode| {
+        let mut review = Review {
+            dir,
+            mode,
+            saw_query: false,
+        };
+        review.statements(body, 0, None) && review.saw_query
+    };
+    check(Mode::Direct) || (local_patterns_only && check(Mode::Captured))
+}
+
+struct Review<'a> {
     dir: &'a str,
-    captured: bool,
+    mode: Mode,
+    saw_query: bool,
 }
 
-impl Report<'_> {
+impl Review<'_> {
     fn statements(&mut self, list: &CompoundList, depth: usize, counter: Option<&str>) -> bool {
         depth < 12
             && list.0.iter().enumerate().all(|(index, item)| {
+                if self.mode == Mode::Direct
+                    && depth == 0
+                    && index == 0
+                    && trims_directory(item, self.dir)
+                {
+                    return true;
+                }
                 if let Some(Command::Compound(Block::WhileClause(w), None)) = direct(item) {
                     // Shell arithmetic can evaluate variable contents. Only
                     // increment a counter set to zero just before this loop.
@@ -62,20 +52,36 @@ impl Report<'_> {
                         .checked_sub(1)
                         .and_then(|i| direct(&list.0[i]))
                         .and_then(zero_counter);
-                    return counter.is_none()
+                    return self.mode == Mode::Captured
+                        && counter.is_none()
                         && reads_fields(&w.0, reset)
                         && self.statements(&w.1.list, depth + 1, reset);
                 }
                 matches!(item.1, SeparatorOperator::Sequence)
-                    && item.0.iter().all(|(_, pipe)| {
-                        !pipe.bang
-                            && pipe.timed.is_none()
-                            && pipe
-                                .seq
-                                .iter()
-                                .all(|cmd| self.command(cmd, depth + 1, counter))
-                    })
+                    && item
+                        .0
+                        .iter()
+                        .all(|(_, pipe)| self.pipeline(pipe, depth + 1, counter))
             })
+    }
+
+    // A direct pipeline must start with a checked query. Each later stage
+    // consumes stdin only. Check every branch even if it can short-circuit.
+    fn pipeline(&mut self, pipe: &Pipeline, depth: usize, counter: Option<&str>) -> bool {
+        if pipe.bang || pipe.timed.is_some() {
+            return false;
+        }
+        let Some((first, rest)) = pipe.seq.split_first() else {
+            return false;
+        };
+        if words(first).is_some_and(|args| query(&args, self.dir)) {
+            self.saw_query |= self.mode == Mode::Direct;
+            return rest
+                .iter()
+                .all(|cmd| words(cmd).is_some_and(|args| stream_filter(&args)));
+        }
+        (rest.is_empty() || self.mode == Mode::Captured)
+            && pipe.seq.iter().all(|cmd| self.command(cmd, depth, counter))
     }
 
     fn command(&mut self, cmd: &Command, depth: usize, counter: Option<&str>) -> bool {
@@ -93,7 +99,7 @@ impl Report<'_> {
                             && self.statements(&e.body, depth, counter)
                     })
             }
-            Command::Simple(s) if s.prefix.is_some() => {
+            Command::Simple(s) if self.mode == Mode::Captured && s.prefix.is_some() => {
                 let Some((name, value)) = assignment(s) else {
                     return false;
                 };
@@ -108,7 +114,12 @@ impl Report<'_> {
             }
             _ => words(cmd).is_some_and(|args| match args.as_slice() {
                 ["continue"] => true,
-                ["[", "-d" | "-e" | "-f", path, "]"] => *path == format!("\"${}/.git\"", self.dir),
+                _ if directory_test(&args, self.dir) => true,
+                _ if self.mode == Mode::Direct => {
+                    probe_directory(&args)
+                        .is_some_and(|dir| directory_word(dir, self.dir, DirectoryUse::Path))
+                        || heading(&args, self.dir)
+                }
                 ["[", "-z" | "-n", value, "]"] => reference(value),
                 ["[", left, "-gt" | "-eq" | "!=" | "=", right, "]"] => {
                     reference(left) && literal(right).is_some()
@@ -166,8 +177,8 @@ impl Report<'_> {
                     format_word(format) && rest.iter().all(|v| data(v))
                 }
                 ["git", "-C", path, args @ ..] if reference(path) => {
-                    if inventory(args) && *path == format!("\"${}\"", self.dir) {
-                        self.captured = true;
+                    if inventory(args) && directory_word(path, self.dir, DirectoryUse::Path) {
+                        self.saw_query = true;
                         return true;
                     }
                     report_query(args)
@@ -256,7 +267,7 @@ fn data(word: &str) -> bool {
     reference(word) || literal(word).is_some()
 }
 
-fn format_word(word: &str) -> bool {
+pub(super) fn format_word(word: &str) -> bool {
     literal(word).is_some_and(|s| {
         !s.starts_with('-') && !s.replace("%%", "").replace("%s", "").contains('%')
     })
@@ -264,9 +275,11 @@ fn format_word(word: &str) -> bool {
 
 // All filter inputs are stdin. Keep external programs and file operands
 // out of the formatting stages, including awk's command and file operators.
-fn filter(args: &[&str]) -> bool {
+fn stream_filter(args: &[&str]) -> bool {
     match args {
-        ["grep", "-c", pattern] => literal(pattern).is_some_and(|s| !s.starts_with('-')),
+        ["grep", pattern] | ["grep", "-c" | "-E" | "-F", pattern] => {
+            literal(pattern).is_some_and(|s| !s.starts_with('-'))
+        }
         ["wc", "-l"] | ["tr", "-d", "' '"] | ["tr", "'\t'" | "'\\t'", "'/'"] => true,
         // A bounded preview of the first N lines, optionally indented.
         ["sed", "-n", range] => literal(range).is_some_and(|range| {
@@ -276,6 +289,12 @@ fn filter(args: &[&str]) -> bool {
             let number = end.strip_suffix("s/^/    /").unwrap_or(end);
             number.bytes().all(|b| b.is_ascii_digit()) && number.parse::<u16>().is_ok_and(|n| n > 0)
         }),
+        _ => false,
+    }
+}
+
+fn filter(args: &[&str]) -> bool {
+    match args {
         ["awk", body] => body
             .strip_prefix('\'')
             .and_then(|s| s.strip_suffix('\''))
@@ -285,6 +304,6 @@ fn filter(args: &[&str]) -> bool {
                     && !s.contains("system")
                     && !s.contains("getline")
             }),
-        _ => false,
+        _ => stream_filter(args),
     }
 }

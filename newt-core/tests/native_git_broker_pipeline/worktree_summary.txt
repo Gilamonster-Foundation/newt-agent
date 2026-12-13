@@ -1,0 +1,9 @@
+for repo in ./*/; do
+  repo=${repo%/}
+  if [ -d "${repo}"/.git ] || [ -f "$repo"/.git ]; then
+    echo "=== ${repo#./} ==="
+    git -C "${repo}" branch --show-current && git -C "$repo" rev-parse HEAD
+    printf 'Worktrees:\n'
+    git -C "$repo" worktree list --porcelain
+  fi
+done
