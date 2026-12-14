@@ -1,6 +1,6 @@
 //! `/ocap propose` in the TUI (#2679), round-2 review findings on #2687.
 
-use super::{ocap_propose_command_lines, parse_ocap_command};
+use super::{ocap_propose_command_lines, parse_ocap_command, OcapCommand};
 
 const S1: &str = r#"{"axis":"exec","target":"jq","command":"jq .","count":1,"session":"s1"}"#;
 const FOREIGN: &str =
@@ -75,10 +75,21 @@ fn scope_is_this_session_only_and_no_session_proposes_nothing() {
 /// P2: the advertised grammar parses; anything else is rejected.
 #[test]
 fn ocap_grammar_is_exact() {
-    assert_eq!(parse_ocap_command("ocap propose"), Some(false));
-    assert_eq!(parse_ocap_command("ocap propose save"), Some(true));
-    assert_eq!(parse_ocap_command("ocap  propose   save"), Some(true));
+    assert_eq!(
+        parse_ocap_command("ocap propose"),
+        Some(OcapCommand::Propose { save: false })
+    );
+    assert_eq!(
+        parse_ocap_command("ocap propose save"),
+        Some(OcapCommand::Propose { save: true })
+    );
+    assert_eq!(
+        parse_ocap_command("ocap  propose   save"),
+        Some(OcapCommand::Propose { save: true })
+    );
     assert_eq!(parse_ocap_command("ocap save"), None);
+    assert_eq!(parse_ocap_command("ocap audit"), Some(OcapCommand::Audit));
+    assert_eq!(parse_ocap_command("ocap audit now"), None);
     assert_eq!(parse_ocap_command("ocap"), None);
     assert_eq!(parse_ocap_command("ocap propose now"), None);
 }

@@ -19,6 +19,8 @@ use newt_core::tty::{
     PromptWindow, Terminal, MODAL_CONTROL_HINT, MODAL_INPUT_GLYPH,
 };
 use newt_policy::HumanQuestionOutcome;
+#[path = "permissions_revoke.rs"]
+mod revoke;
 #[path = "permission_workflow.rs"]
 mod workflow;
 pub(crate) use newt_policy::PermissionAction as PromptChoice;
@@ -3070,6 +3072,10 @@ mod session_promotion;
 #[cfg(test)]
 #[path = "permissions_tests/ocap_grant_fold.rs"]
 mod ocap_grant_fold;
+
+#[cfg(test)]
+#[path = "permissions_tests/ocap_audit.rs"]
+mod ocap_audit_tests;
 
 #[cfg(test)]
 #[path = "permissions_tests/permanent_grant_writer.rs"]

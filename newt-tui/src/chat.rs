@@ -5694,10 +5694,41 @@ fn session_body(
                     // recorded under THIS session survive, so a shared capture
                     // never mixes one session's observed authority with another's.
                     if slash_body == "ocap" || slash_body.starts_with("ocap ") {
-                        let Some(save) = crate::parse_ocap_command(slash_body) else {
-                            print_newt(crate::OCAP_USAGE, color, verbose);
-                            println!();
-                            continue;
+                        let save = match crate::parse_ocap_command(slash_body) {
+                            Some(crate::OcapCommand::Propose { save }) => save,
+                            Some(crate::OcapCommand::Audit) => {
+                                #[cfg(feature = "rich-tui")]
+                                let lines = if interactive
+                                    && std::io::IsTerminal::is_terminal(&std::io::stdout())
+                                {
+                                    crate::ocap_audit::run_panel(
+                                        &mut permission_state,
+                                        permission_config_path.as_deref(),
+                                        &ask_surface,
+                                        |height| surface.open_panel(PanelMode::Inline(height)),
+                                    )
+                                } else {
+                                    crate::ocap_audit::list_lines(
+                                        &permission_state,
+                                        permission_config_path.as_deref(),
+                                    )
+                                };
+                                #[cfg(not(feature = "rich-tui"))]
+                                let lines = crate::ocap_audit::list_lines(
+                                    &permission_state,
+                                    permission_config_path.as_deref(),
+                                );
+                                for line in lines {
+                                    print_newt(&line, color, verbose);
+                                }
+                                println!();
+                                continue;
+                            }
+                            None => {
+                                print_newt(crate::OCAP_USAGE, color, verbose);
+                                println!();
+                                continue;
+                            }
                         };
                         let _ = &active_conversation_id;
                         let user_config = newt_core::Config::user_config_path();
