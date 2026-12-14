@@ -302,12 +302,25 @@ pub(super) fn check_policy_words(inspection: &ShellInspection) -> Result<(), Str
 /// Find the native verb without translating argv. Repository/config selectors
 /// remain usable for reads, but mutation cannot rely on the caller's cwd then.
 pub(super) fn invocation(argv: &[String]) -> Result<(&str, &[String], bool), String> {
+    invocation_with_dirs(argv, |_| {})
+}
+
+/// Visit each global -C in order. A -C after the verb is a command option.
+pub(super) fn invocation_with_dirs(
+    argv: &[String],
+    mut change_dir: impl FnMut(&str),
+) -> Result<(&str, &[String], bool), String> {
     let mut index = 1;
     let mut same_repository = true;
     while let Some(word) = argv.get(index) {
         match word.as_str() {
             "--no-pager" | "--paginate" | "--no-optional-locks" => index += 1,
             "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--config-env" => {
+                if word == "-C" {
+                    if let Some(dir) = argv.get(index + 1) {
+                        change_dir(dir);
+                    }
+                }
                 same_repository = false;
                 index += 2;
             }

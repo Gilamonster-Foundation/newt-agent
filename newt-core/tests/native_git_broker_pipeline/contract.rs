@@ -423,12 +423,16 @@ async fn dispatch_with_operator(
     .await
 }
 
-/// The operator's two inventory commands against both kinds of .git entry,
-/// using production Brush and the default workspace grants.
+/// Ground the loop recognizer and one-shot gate tests in production Brush
+/// with ordinary, hidden and linked repositories under the default grants.
 async fn review_git_loop() {
+    let compound = include_str!("worktree_inventory.txt");
     let inventories = [
         r#"for d in */; do if [ -d "$d/.git" ] || [ -f "$d/.git" ]; then echo "=== ${d%/} ==="; git -C "$d" worktree list --porcelain 2>/dev/null; fi; done"#,
         r#"for d in */; do d=${d%/}; if git -C "$d" rev-parse --is-inside-work-tree >/dev/null 2>&1; then printf '\n=== %s ===\n' "$d"; git -C "$d" worktree list --porcelain; fi; done"#,
+        compound,
+        include_str!("worktree_summary.txt"),
+        include_str!("worktree_filtered.txt"),
     ];
     let (_temp, main, _, _) = fixture();
     let root = main.parent().unwrap();
@@ -437,6 +441,7 @@ async fn review_git_loop() {
         &["worktree", "add", "-q", "-b", "task", "../linked tree"],
     );
     std::fs::create_dir(root.join("plain")).unwrap();
+    real_git(root, &["init", "-q", "-b", "hidden", ".hidden"]);
     let session = WorktreeSession::default();
     let caveats = newt_core::config::ToolPermissions::default().to_caveats(root.to_str().unwrap());
     for source in inventories {
@@ -455,6 +460,14 @@ async fn review_git_loop() {
                     "{out}"
                 );
                 assert_eq!(out.matches("branch refs/heads/task").count(), 2, "{out}");
+                if source == compound {
+                    assert!(out.contains("=== .hidden ==="), "{out}");
+                    assert_eq!(
+                        out.matches("--- prunable (dry run) ---").count(),
+                        3,
+                        "{out}"
+                    );
+                }
             } else {
                 assert!(
                     out.contains("refused") && !out.contains("=== main ==="),
@@ -464,6 +477,42 @@ async fn review_git_loop() {
         }
         println!("PASS reviewed Git loop with normal and linked worktrees: {source}");
     }
+    let absolute =
+        include_str!("worktree_basename.txt").replace("/workspace", root.to_str().unwrap());
+    // The live operator had an exec grant for basename. Reviewing the
+    // inventory must not silently add that grant to the default preset.
+    let with_basename = newt_core::config::ToolPermissions {
+        extra_exec: vec!["basename".into()],
+        ..Default::default()
+    }
+    .to_caveats(root.to_str().unwrap());
+    for (allowed, limits) in [
+        (false, &with_basename),
+        (true, &caveats),
+        (true, &with_basename),
+    ] {
+        let mut operator = Operator::new(allowed);
+        let out = dispatch_with_operator(&session, root, limits, &absolute, &mut operator).await;
+        assert_eq!(
+            operator.asked,
+            [format!("{}\n{absolute}", root.display())],
+            "{out}"
+        );
+        if limits == &caveats {
+            assert!(out.contains("denied") && out.contains("basename"), "{out}");
+        } else if allowed {
+            for text in ["=== main ===", "=== linked tree ===", "[main]", "[task]"] {
+                assert!(out.contains(text), "missing {text} in {out}");
+            }
+            assert!(!out.contains("=== plain ==="), "{out}");
+        } else {
+            assert!(
+                out.contains("refused") && !out.contains("=== main ==="),
+                "{out}"
+            );
+        }
+    }
+    println!("PASS reviewed absolute Git inventory with basename labels");
     // Ground the compound inventory checks in the actual worker. This report
     // reads worktree paths from Git and invokes Git again inside a pipeline.
     real_git(&main, &["branch", "--set-upstream-to=main", "task"]);
@@ -518,18 +567,21 @@ async fn review_git_loop() {
     let before = listing();
     assert!(before.contains("prunable"), "{before}");
     let preview = r#"for d in main; do git -C "$d" worktree prune --dry-run --verbose 2>&1; done"#;
-    for source in [preview.to_owned(), preview.replace(" --dry-run", "")] {
+    for source in [preview, compound] {
         let mut operator = Operator::new(true);
-        let out = dispatch_with_operator(&session, root, &caveats, &source, &mut operator).await;
-        if source == preview {
-            assert_eq!(operator.asked, [format!("{}\n{source}", root.display())]);
-            assert!(out.contains("worktrees/"), "{out}");
-        } else {
-            assert!(
-                operator.asked.is_empty() && out.contains("refused"),
-                "{out}"
-            );
-        }
+        let out = dispatch_with_operator(&session, root, &caveats, source, &mut operator).await;
+        assert_eq!(operator.asked, [format!("{}\n{source}", root.display())]);
+        assert!(out.contains("worktrees/"), "{out}");
+        assert_eq!(listing(), before);
+
+        let prune = source.replace(" --dry-run", "");
+        let mut operator = Operator::new(true);
+        let out = dispatch_with_operator(&session, root, &caveats, &prune, &mut operator).await;
+        assert!(
+            operator.asked.is_empty() && out.contains("refused"),
+            "{out}"
+        );
+        assert!(!out.contains("branch refs/heads/main"), "{out}");
         assert_eq!(listing(), before);
     }
     println!("PASS prune preview preserved stale registration");

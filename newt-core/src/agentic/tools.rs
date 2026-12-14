@@ -2029,10 +2029,17 @@ fn git_data_loss_confirmed(gate: &mut dyn PermissionGate, ops: &[&str], subject:
             tool: "git".to_string(),
             kind: DenialKind::GitWrite,
             target: op.to_string(),
-            reason: format!(
-                "git {op} DESTROYS work irrecoverably (a dropped stash or deleted branch \
-                 cannot be recovered). Confirm this command: {subject}"
-            ),
+            reason: if *op == "worktree-remove" {
+                format!(
+                    "Removing a worktree deletes the checkout, including ignored files. \
+                     Using --force can discard uncommitted changes. The branch stays.\n{subject}"
+                )
+            } else {
+                format!(
+                    "git {op} DESTROYS work irrecoverably (a dropped stash or deleted branch \
+                     cannot be recovered). Confirm this command: {subject}"
+                )
+            },
             harness_bound: false,
         })
         .collect();
@@ -4997,10 +5004,14 @@ async fn execute_authorized_tool(
             // Match the ordinary host route: an explicit preset floor still wins.
             let publication_bypass = ocap_disabled() && shell::exec_floor_permits(exec_floor, cmd);
             let governed_git = publication::governed(cmd, publication_bypass, presentation);
+            // A folded leading cd takes precedence over an explicit cwd. Review
+            // absolute inventory globs against exactly the directory we run in.
+            let command_cwd = resolve_exec_cwd(workspace, args["cwd"].as_str());
+            let run_cwd = resolve_exec_cwd(&command_cwd, cd_path.as_deref());
             // Only the complete inventory form below may use a loop variable
             // for -C. Every other command keeps the literal Git checks.
             #[cfg(feature = "confine")]
-            let read_loop = governed_git && native_git::read_loop::recognizes(cmd);
+            let read_loop = governed_git && native_git::read_loop::recognizes_in(cmd, &run_cwd);
             #[cfg(not(feature = "confine"))]
             let read_loop = false;
             if governed_git && !read_loop {
@@ -5053,11 +5064,7 @@ async fn execute_authorized_tool(
             // Route the WHOLE command through agent-bridle's confined shell
             // (free-form `cmd` mode) under the SAME Caveats the TUI resolved from
             // `[tui].permissions`. The confined-exec core is shared with the
-            // `lifecycle` arm (#891) so both honor identical exec caveats. A
-            // folded leading `cd` becomes the cwd (it wins over an explicit
-            // `cwd` arg — it's the more specific, in-command intent).
-            let command_cwd = resolve_exec_cwd(workspace, args["cwd"].as_str());
-            let run_cwd = resolve_exec_cwd(&command_cwd, cd_path.as_deref());
+            // `lifecycle` arm (#891) so both honor identical exec caveats.
             let check_cwd = || {
                 #[cfg(all(test, feature = "confine"))]
                 if governed_git && (
