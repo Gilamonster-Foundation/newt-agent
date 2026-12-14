@@ -3733,6 +3733,9 @@ fn first_line(s: &str) -> String {
 enum RepeatMemo {
     Failure {
         first_line: String,
+        /// If execution was unavailable, the command itself may be fine.
+        /// Preserve the tool's recovery advice without suggesting a retry.
+        execution_unavailable: bool,
         /// A confinement refusal or typed failed native execution can be
         /// rechecked after a confirmed grant. This does not infer authority
         /// or a failure's cause from native stderr.
@@ -3880,6 +3883,11 @@ impl RepeatCallGuard {
         let key = Self::key(name, args);
         let raw: String = match self.repeat_memos.get(&key)? {
             RepeatMemo::Failure {
+                first_line: prev,
+                execution_unavailable: true,
+                ..
+            } => format!("You already called `{name}` with these arguments. {prev}"),
+            RepeatMemo::Failure {
                 first_line: prev, ..
             } => format!(
                 "You already called `{name}` with these exact arguments and it failed: {prev}. \
@@ -3984,6 +3992,7 @@ impl RepeatCallGuard {
             let lower = result.to_ascii_lowercase();
             return Some(RepeatMemo::Failure {
                 first_line: first_line(result),
+                execution_unavailable: matches!(execution, Some(crate::ExecOutcome::Unavailable)),
                 retry_after_grant: CONFINEMENT_DENIAL_NEEDLES
                     .iter()
                     .any(|needle| lower.contains(needle))

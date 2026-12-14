@@ -115,7 +115,33 @@ fn active_worker_launch_failure_is_unavailable_and_explains_recovery() {
         assert!(memo.contains(text), "{memo}");
     }
     assert!(message.contains("os error 2"), "{message}");
+    // Keep the recovery visible in the default three-row terminal preview.
+    assert!(
+        !crate::agentic::display::spills_past(&message, 3, 80),
+        "{message}"
+    );
     assert!(!message.contains("denied"), "{message}");
+    // A repeated probe should retain the recovery steps without appending
+    // generic advice to fix and retry the command.
+    let mut guard = crate::agentic::RepeatCallGuard::default();
+    let args = serde_json::json!({"command": "pwd"});
+    guard.record(
+        "run_command",
+        &args,
+        false,
+        &message,
+        Some(outcome),
+        ReadScope {
+            workspace: "/workspace",
+            caveats: &Caveats::top(),
+        },
+    );
+    let repeat = guard.repeat_steer("run_command", &args).unwrap();
+    assert!(repeat.contains(&memo), "{repeat}");
+    assert!(!repeat.contains("before retrying"), "{repeat}");
+    assert!(guard
+        .repeat_steer("run_command", &serde_json::json!({"command": "git status"}))
+        .is_none());
     // A genuine policy denial may mention similar text in its path.
     let (text, classified) = shell::dispatch_error_result(agent_bridle::ToolError::denied(
         format!("read of /workspace/{reason}"),

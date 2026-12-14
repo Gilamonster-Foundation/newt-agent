@@ -2211,11 +2211,9 @@ pub(super) fn dispatch_error_result(error: agent_bridle::ToolError) -> (String, 
         if let Some(cause) = reason.strip_prefix("worker executable is invalid: ") {
             return (
                 format!(
-                    "error: Newt cannot start the shell worker. The Newt executable is \
-                    unavailable. No command ran. Do not retry or request permissions. \
-                    Use file tools and ask the operator to restart Newt.\n\
-                    Newt could not resolve its executable path. {cause}. \
-                    Restart from an available build."
+                    "error: Newt cannot start the shell worker. No command ran. \
+                    Do not retry or request access. Use file tools and ask the operator \
+                    to restart Newt. Newt executable — {cause}"
                 ),
                 ExecOutcome::Unavailable,
             );
