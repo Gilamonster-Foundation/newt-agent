@@ -24,6 +24,7 @@ mod revoke;
 #[path = "permission_workflow.rs"]
 mod workflow;
 pub(crate) use newt_policy::PermissionAction as PromptChoice;
+#[cfg(any(test, feature = "rich-tui"))]
 pub(crate) use revoke::kinds_of as revoke_kinds;
 pub(crate) use workflow::{load_session_grants, PermissionWorkflow};
 // D0 (#1878): the legacy form is not named here at all any more. C0a moved

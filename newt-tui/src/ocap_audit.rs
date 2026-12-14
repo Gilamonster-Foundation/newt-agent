@@ -6,7 +6,6 @@
 use crate::permissions::PermissionPromptState;
 use newt_core::ocap_store::{CapabilityClass, PolicyFile};
 use newt_policy::DenialKind;
-use std::path::Path;
 
 /// One removable approval.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,6 +98,7 @@ impl AuditRow {
         note
     }
 
+    #[cfg(any(test, feature = "rich-tui"))]
     /// The grants this row stands for.
     fn grants(&self) -> Vec<(DenialKind, String)> {
         match self {
@@ -215,7 +215,7 @@ pub(crate) fn listing(state: &PermissionPromptState) -> (Vec<AuditRow>, String, 
 #[cfg(any(test, feature = "rich-tui"))]
 /// Where a removal is recorded: the permission log and the conversation.
 pub(crate) struct Journal<'a> {
-    pub path: Option<&'a Path>,
+    pub path: Option<&'a std::path::Path>,
     pub conversation: &'a str,
 }
 

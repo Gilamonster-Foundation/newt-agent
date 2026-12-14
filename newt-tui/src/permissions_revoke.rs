@@ -9,10 +9,12 @@ use super::PermissionPromptState;
 use newt_core::ocap_store::{CapabilityClass, Verdict};
 use newt_policy::DenialKind;
 
+#[cfg(any(test, feature = "rich-tui"))]
 fn is_fs(kind: DenialKind) -> bool {
     matches!(kind, DenialKind::FsRead | DenialKind::FsWrite)
 }
 
+#[cfg(any(test, feature = "rich-tui"))]
 /// Whether two grant targets name one thing: the approve file holds fs paths
 /// normalized, a session grant holds the raw request target.
 fn same_target(kind: DenialKind, a: &str, b: &str) -> bool {
@@ -27,6 +29,7 @@ fn same_target(kind: DenialKind, a: &str, b: &str) -> bool {
             ))
 }
 
+#[cfg(any(test, feature = "rich-tui"))]
 /// The recalled grants an `approve.toml` entry produces.
 pub(crate) fn kinds_of(class: CapabilityClass, write: bool) -> &'static [DenialKind] {
     match class {
