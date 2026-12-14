@@ -7,7 +7,7 @@ use super::workflow::review_session_grants;
 use super::*;
 use crate::ocap_audit::{self, AuditRow};
 use newt_core::ocap_store::{load_store, sign_approves, PolicyFile};
-use newt_policy::caveats::{Caveats, CountBound, Scope};
+use newt_policy::caveats::{Caveats, CaveatsExt as _, CountBound, Scope};
 use newt_policy::{DenialKind, PermissionGate as _, PermissionRequest};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -346,6 +346,14 @@ fn duplicate_fs_entries_withdraw_only_what_no_remaining_entry_grants() {
         0,
         "the surviving read-only entry still grants read"
     );
+    // The recalled caveats (what a spawned MCP server inherits) keep read too.
+    let base = Caveats {
+        fs_read: Scope::only(Vec::<String>::new()),
+        fs_write: Scope::only(Vec::<String>::new()),
+        ..Caveats::top()
+    };
+    let recalled = state.recalled_caveats(&base, None).unwrap();
+    assert!(recalled.permits_fs_read("/srv/data") && !recalled.permits_fs_write("/srv/data"));
     let after = rows(&state, &config);
     assert!(
         matches!(after[0], AuditRow::Durable { active: true, .. }),
