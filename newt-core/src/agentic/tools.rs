@@ -50,7 +50,7 @@ pub use output_budget::{
 mod build_shell;
 mod catalog;
 mod config_edit;
-mod conflict_markers;
+pub(crate) mod conflict_markers;
 mod dependency_fetch;
 mod dispatch;
 pub(super) mod file_capture;

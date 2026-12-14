@@ -1,4 +1,4 @@
-//! Names unresolved conflict hunks in a file tool's result (#3679).
+//! Names conflict hunks in a file tool's result (#3679).
 //!
 //! Advice only: it reads the bytes the tool already holds, never refuses,
 //! never spawns, and is the same for every file type and every git operation
@@ -6,6 +6,9 @@
 
 /// Hunk lines listed before the rest are only counted.
 const MAX_LISTED: usize = 8;
+
+/// How every note begins; [`split_note`] finds it by this.
+const LEAD: &str = "\nconflict markers: this file holds ";
 
 /// The marker character if `line` starts with exactly seven of `<`, `|`, `=`
 /// or `>` followed by a space or the line end.
@@ -37,7 +40,7 @@ fn hunks(text: &str) -> Vec<usize> {
 
 /// Note line (starting with a newline) naming the conflict hunks in `text`,
 /// or "" when it has none. Covers the whole file, not one page of it.
-pub(super) fn note(text: &str) -> String {
+pub(crate) fn note(text: &str) -> String {
     let found = hunks(text);
     let n = found.len();
     if n == 0 {
@@ -57,11 +60,19 @@ pub(super) fn note(text: &str) -> String {
     } else {
         ("hunks", "lines")
     };
+    // States what was seen: docs and tests show full hunks on purpose.
     format!(
-        "\nconflict markers: this file has {n} unresolved conflict {hunk} \
-         (`<<<<<<<` at {line} {}{more}, whole file). Resolve every hunk before building.",
+        "{LEAD}{n} conflict {hunk} (`<<<<<<<` at {line} {}{more}, whole file).",
         lines.join(", ")
     )
+}
+
+/// `(rest, note)` when `content` ends with a note shaped like [`note`]'s, else
+/// `None`. Shape only: the caller decides whether the note is really ours.
+pub(crate) fn split_note(content: &str) -> Option<(&str, &str)> {
+    let at = content.rfind(LEAD)?;
+    let note = &content[at..];
+    (!note[1..].contains('\n')).then(|| (&content[..at], note))
 }
 
 #[cfg(test)]
@@ -75,7 +86,7 @@ mod tests {
         let text = format!("a\nb\n{HUNK}c\n{HUNK}");
         assert_eq!(hunks(&text), [3, 9]);
         let note = note(&text);
-        assert!(note.contains("2 unresolved conflict hunks"), "{note}");
+        assert!(note.contains("2 conflict hunks"), "{note}");
         assert!(note.contains("at lines 3, 9, whole file"), "{note}");
     }
 
@@ -83,7 +94,7 @@ mod tests {
     fn a_diff3_base_section_is_allowed() {
         let text = "<<<<<<< ours\na\n||||||| base\nb\n=======\nc\n>>>>>>> theirs\n";
         assert_eq!(hunks(text), [1]);
-        assert!(note(text).contains("1 unresolved conflict hunk (`<<<<<<<` at line 1,"));
+        assert!(note(text).contains("1 conflict hunk (`<<<<<<<` at line 1,"));
     }
 
     #[test]
@@ -108,7 +119,7 @@ mod tests {
     fn many_hunks_are_counted_not_all_listed() {
         let text = HUNK.repeat(300);
         let note = note(&text);
-        assert!(note.contains("300 unresolved conflict hunks"), "{note}");
+        assert!(note.contains("300 conflict hunks"), "{note}");
         assert!(
             note.contains("at lines 1, 6, 11, 16, 21, 26, 31, 36, and 292 more"),
             "{note}"

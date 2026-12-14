@@ -20,7 +20,7 @@ async fn run(ws: &std::path::Path, name: &str, args: serde_json::Value) -> Strin
     model
 }
 
-const NAMED: &str = "2 unresolved conflict hunks (`<<<<<<<` at lines 3, 50, whole file)";
+const NAMED: &str = "2 conflict hunks (`<<<<<<<` at lines 3, 50, whole file)";
 
 #[tokio::test]
 async fn read_file_names_every_hunk_not_only_those_on_the_page() {
