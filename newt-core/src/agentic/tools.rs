@@ -50,6 +50,7 @@ pub use output_budget::{
 mod build_shell;
 mod catalog;
 mod config_edit;
+mod conflict_markers;
 mod dependency_fetch;
 mod dispatch;
 pub(super) mod file_capture;
@@ -5955,6 +5956,8 @@ async fn execute_authorized_tool(
                         Some(history) => history.read(path, &contents, offset, limit, char_offset, tool_offload),
                         None => read_file_page(path, &contents, offset, limit, char_offset, tool_offload),
                     };
+                    // #3679: the note covers the whole file, not this page.
+                    let page = page + &conflict_markers::note(&contents);
                     if runbook_read {
                         // #3644: a runbook read reroutes onto read_file, and a
                         // runbook is written from untrusted pane/tool text, so
@@ -6235,7 +6238,9 @@ async fn execute_authorized_tool(
                         let check = build_check_cmd
                             .map(|cmd| run_build_check(cmd, build_workspace, caveats))
                             .unwrap_or_default();
-                        let check = format!("{}{check}", parse_check::advice(path, content));
+                        // #3679: the conflict note comes first; a conflicted .rs file fails
+                        // to parse because of its markers, so it names the cause.
+                        let check = format!("{}{}{check}", conflict_markers::note(content), parse_check::advice(path, content));
                         receipt.present_success(format!("wrote {path} ({line_count} lines)"), &format!("{artifact}{check}{}", super::publish_early::bounded_move_hint(line_count)), presentation)
                     }
                     Err(tool_output) => receipt.present(file_capture::failure(tool_output.render(workspace, &caveats.fs_read), ""), "", presentation),
@@ -6577,7 +6582,7 @@ async fn execute_authorized_tool(
                     let check = build_check_cmd
                         .map(|cmd| run_build_check(cmd, build_workspace, caveats))
                         .unwrap_or_default();
-                    let check = format!("{}{check}", parse_check::advice(path, &updated));
+                    let check = format!("{}{}{check}", conflict_markers::note(&updated), parse_check::advice(path, &updated));
                     let escape_warning = literal_newline_escape_warning(old_string, new_string)
                         .map(|w| format!("\n{w}"))
                         .unwrap_or_default();
