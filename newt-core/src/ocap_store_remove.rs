@@ -9,11 +9,29 @@ use anyhow::{Context, Result};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
+/// What each refusal says: the caller names its own recovery (`newt doctor
+/// --fix` and `/ocap audit` do not share one).
+pub struct Wording<'a> {
+    pub unavailable: &'a str,
+    pub changed: &'a str,
+    pub backup: &'a str,
+}
+
+impl Wording<'static> {
+    /// `newt doctor --fix`'s own text, unchanged by the move.
+    pub const DOCTOR: Self = Self {
+        unavailable: DOCTOR_UNAVAILABLE,
+        changed:
+            "approve.toml changed during confirmation; nothing pruned, rerun newt doctor --fix",
+        backup: "backup could not be durably published; nothing pruned",
+    };
+}
+
+const DOCTOR_UNAVAILABLE: &str = "durable-grant --fix is report-only on Windows: owner-only backup access is not supported; nothing changed";
+
 /// Why durable removal is unavailable on this platform, if it is.
 pub fn removal_unavailable_reason() -> Option<&'static str> {
-    cfg!(windows).then_some(
-        "durable-grant --fix is report-only on Windows: owner-only backup access is not supported; nothing changed",
-    )
+    cfg!(windows).then_some(DOCTOR_UNAVAILABLE)
 }
 
 /// Retain exact prior operator bytes, privately and durably, before replacement.
@@ -61,19 +79,25 @@ pub fn remove_approve_entries(
     selected: &[(CapabilityClass, usize)],
     recheck: impl Fn(CapabilityClass, &str) -> Result<()>,
     sync_backup: impl FnOnce(&Path) -> Result<()>,
+    words: &Wording<'_>,
 ) -> Result<PathBuf> {
-    if let Some(reason) = removal_unavailable_reason() {
-        anyhow::bail!(reason);
+    if removal_unavailable_reason().is_some() {
+        anyhow::bail!("{}", words.unavailable);
     }
     let (destination, _lock) = ocap_store::lock_approve_file(config_path)?;
     let current = std::fs::read_to_string(destination.as_path())?;
-    anyhow::ensure!(
-        current == expected,
-        "approve.toml changed during confirmation; nothing removed, review it again"
-    );
+    anyhow::ensure!(current == expected, "{}", words.changed);
     let mut file = PolicyFile::parse(&current).map_err(anyhow::Error::msg)?;
     // Remove from the back of each original array so a prior removal cannot
-    // silently select its neighbor.
+    // silently select its neighbor; a repeated index removes one entry once.
+    let mut selected = selected.to_vec();
+    let rank = |class: CapabilityClass| match class {
+        CapabilityClass::Fs => 0,
+        CapabilityClass::Exec => 1,
+        CapabilityClass::Net => 2,
+    };
+    selected.sort_by_key(|&(class, index)| (rank(class), index));
+    selected.dedup();
     for &(class, index) in selected.iter().rev() {
         let target = match class {
             CapabilityClass::Fs => &file.fs.get(index).context("filesystem entry changed")?.path,
@@ -95,7 +119,7 @@ pub fn remove_approve_entries(
     }
     let rewritten = file.to_toml().map_err(anyhow::Error::msg)?;
     let backup = save_backup(destination.as_path(), &current, sync_backup)
-        .context("backup could not be durably published; nothing removed")?;
+        .with_context(|| words.backup.to_owned())?;
     destination.atomic_write(rewritten.as_bytes())?;
     Ok(backup)
 }
@@ -139,6 +163,7 @@ mod tests {
             &[(CapabilityClass::Exec, 1)],
             |_, _| Ok(()),
             |_| Ok(()),
+            &Wording::DOCTOR,
         )
         .unwrap();
         let left = PolicyFile::parse(&std::fs::read_to_string(&store).unwrap()).unwrap();
@@ -168,6 +193,7 @@ mod tests {
             &[(CapabilityClass::Exec, 0)],
             |_, _| anyhow::bail!("vetoed"),
             |_| Ok(()),
+            &Wording::DOCTOR,
         );
         assert!(veto.unwrap_err().to_string().contains("vetoed"));
         let stale = remove_approve_entries(
@@ -176,11 +202,12 @@ mod tests {
             &[(CapabilityClass::Exec, 0)],
             |_, _| Ok(()),
             |_| Ok(()),
+            &Wording::DOCTOR,
         );
         assert!(stale
             .unwrap_err()
             .to_string()
-            .contains("changed during confirmation"));
+            .contains("rerun newt doctor --fix"));
         assert_eq!(std::fs::read_to_string(store).unwrap(), original);
     }
 }

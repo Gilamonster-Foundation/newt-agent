@@ -163,6 +163,7 @@ fn prune_with_backup_sync(
             Ok(())
         },
         sync_backup,
+        &ocap_store_remove::Wording::DOCTOR,
     )
 }
 
