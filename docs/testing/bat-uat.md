@@ -132,6 +132,17 @@ be enabled in the unit tier; grounds must use `#[ignore]`. The entry count may
 only go up. When a live run shows a regression, fix it, write both tests, add
 the entry (and its source to `SOURCES` if new), and raise `REGISTERED`.
 
+The native grep interrupt regression (#3676) has an opt-in filesystem test.
+It interrupts a long read, checks that the walker leaves the second file
+untouched, then runs another search. Run it from the repository root.
+
+```bash
+bash .github/scripts/cargo-test-nonempty.sh \
+  --require-test grep_interrupt_stops_the_walk_and_discards_partial_hits \
+  -p newt-core --lib grep_interrupt_stops_the_walk_and_discards_partial_hits \
+  -- --ignored --test-threads=1
+```
+
 The registered Git/HTTP and tmux grounds run single-threaded in the existing
 `mcp-import-real.yml` weekly/release workflow, using `--ignored --test-threads=1`.
 That lane also runs the hostile-PATH Git approval ground. The cockpit's broader

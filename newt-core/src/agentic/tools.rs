@@ -3999,6 +3999,7 @@ async fn execute_authorized_tool(
         command_budget,
         read_progress: _read_progress,
         interrupted_output: _interrupted_output,
+        cancel,
         #[cfg(test)]
         command_probe,
         shell_dialect,
@@ -6781,6 +6782,7 @@ async fn execute_authorized_tool(
                 return WORKSPACE_ONLY.to_string();
             }
             let opts = grep_tool::GrepOpts {
+                cancel,
                 pattern: args["pattern"].as_str().unwrap_or(""),
                 glob,
                 ignore_case,
