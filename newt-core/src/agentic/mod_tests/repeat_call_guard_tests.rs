@@ -2514,3 +2514,52 @@ fn an_operator_denial_is_not_steered_as_an_error_to_correct() {
     );
     assert!(g.repeat_steer("herdr_panes", &args).is_some());
 }
+
+/// #3680: a failure is named as a repeat by what it printed and the tree it
+/// left, not by the command that reached it.
+#[test]
+fn the_same_failure_from_another_command_is_named_only_on_the_same_tree() {
+    let tree = |b: &[u8]| {
+        Some(ProgressSnapshot::Tree(
+            content_addressable::ContentId::from_canonical_bytes(b),
+        ))
+    };
+    let run = |c: &str| serde_json::json!({ "command": c });
+    let out = "error: command exited 1\nCONFLICT (content): Merge conflict in f\n";
+    let mut guard = RepeatCallGuard::default();
+    assert_eq!(
+        guard.same_failure_note(
+            "run_command",
+            &run("git rebase main"),
+            false,
+            out,
+            tree(b"a")
+        ),
+        ""
+    );
+    let note = guard.same_failure_note(
+        "run_command",
+        &run("git rebase upstream"),
+        false,
+        out,
+        tree(b"a"),
+    );
+    assert!(note.contains("same failure as `git rebase main`"), "{note}");
+    // Same output on a changed tree, a bare exit code, a success, an
+    // unobserved tree, or another tool: no note.
+    for (name, ok, result, after) in [
+        ("run_command", false, out, tree(b"b")),
+        ("run_command", false, "error: command exited 1", tree(b"a")),
+        ("run_command", true, out, tree(b"a")),
+        ("run_command", false, out, None),
+        ("lifecycle", false, out, tree(b"a")),
+    ] {
+        let mut guard = RepeatCallGuard::default();
+        guard.same_failure_note(name, &run("x"), ok, result, tree(b"a"));
+        assert_eq!(
+            guard.same_failure_note(name, &run("y"), ok, result, after),
+            "",
+            "{name} {ok} {result:?}"
+        );
+    }
+}
