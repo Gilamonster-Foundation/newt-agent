@@ -53,25 +53,8 @@ fn first_error(
     text: &str,
     budget: std::time::Duration,
 ) -> Result<Option<(usize, usize, String)>, String> {
-    let mut parser = tree_sitter::Parser::new();
-    parser
-        .set_language(&tree_sitter_rust::LANGUAGE.into())
-        .map_err(|e| e.to_string())?;
     let start = std::time::Instant::now();
-    let mut over = |_: &tree_sitter::ParseState| {
-        if start.elapsed() > budget {
-            std::ops::ControlFlow::Break(())
-        } else {
-            std::ops::ControlFlow::Continue(())
-        }
-    };
-    let bytes = text.as_bytes();
-    let tree = parser
-        .parse_with_options(
-            &mut |at, _| &bytes[at.min(bytes.len())..],
-            None,
-            Some(tree_sitter::ParseOptions::new().progress_callback(&mut over)),
-        )
+    let tree = parse(text, start, budget)
         .ok_or_else(|| format!("parse exceeded {} ms", budget.as_millis()))?;
     let root = tree.root_node();
     if !root.has_error() {
@@ -92,7 +75,31 @@ fn first_error(
         }
         break;
     }
-    let at = node.start_position();
+    // The token walk shares the budget; past it, report the node's start.
+    if let Some(tokens) = node
+        .is_error()
+        .then(|| leaves(node, start, budget))
+        .flatten()
+    {
+        if let Some(open) = unclosed(&tokens) {
+            // A `(` in comment prose counts as an opener inside a root error
+            // node; say "never closed" only when closing it parses clean.
+            let closer = match open.kind() {
+                "{" => "}",
+                "(" => ")",
+                _ => "]",
+            };
+            let closed = format!("{text}\n{closer}\n");
+            if parse(&closed, start, budget).is_some_and(|t| !t.root_node().has_error()) {
+                return Ok(Some(located(
+                    text,
+                    open,
+                    format!("`{}` is never closed", open.kind()),
+                )));
+            }
+        }
+        node = restart(node, &tokens).unwrap_or(node);
+    }
     let what = if node.is_missing() {
         format!("missing `{}`", node.kind())
     } else {
@@ -103,10 +110,107 @@ fn first_error(
             .collect();
         format!("unexpected `{}`", snippet.trim_end())
     };
-    // Column counts bytes in tree-sitter; report characters.
+    Ok(Some(located(text, node, what)))
+}
+
+/// Parse `text`, or `None` once `budget` from `start` is spent; one budget
+/// covers every parse of one check.
+#[cfg(feature = "ast")]
+fn parse(
+    text: &str,
+    start: std::time::Instant,
+    budget: std::time::Duration,
+) -> Option<tree_sitter::Tree> {
+    let mut parser = tree_sitter::Parser::new();
+    parser
+        .set_language(&tree_sitter_rust::LANGUAGE.into())
+        .ok()?;
+    let mut over = |_: &tree_sitter::ParseState| {
+        if start.elapsed() > budget {
+            std::ops::ControlFlow::Break(())
+        } else {
+            std::ops::ControlFlow::Continue(())
+        }
+    };
+    let bytes = text.as_bytes();
+    parser.parse_with_options(
+        &mut |at, _| &bytes[at.min(bytes.len())..],
+        None,
+        Some(tree_sitter::ParseOptions::new().progress_callback(&mut over)),
+    )
+}
+
+/// The leaf tokens of `node`, in order, without comments (a nested error
+/// node is an extra too, but its tokens count); `None` once `budget` from
+/// `start` is spent (a root error node near the size cap is millions).
+#[cfg(feature = "ast")]
+fn leaves(
+    node: tree_sitter::Node<'_>,
+    start: std::time::Instant,
+    budget: std::time::Duration,
+) -> Option<Vec<tree_sitter::Node<'_>>> {
+    let mut out = Vec::new();
+    let mut stack = vec![node];
+    while let Some(n) = stack.pop() {
+        if out.len() % 4096 == 0 && start.elapsed() > budget {
+            return None;
+        }
+        if n.is_extra() && !n.is_error() {
+            continue;
+        }
+        if n.child_count() == 0 {
+            out.push(n);
+        }
+        let mut cursor = n.walk();
+        let kids: Vec<_> = n.children(&mut cursor).collect();
+        stack.extend(kids.into_iter().rev());
+    }
+    Some(out)
+}
+
+/// An opening delimiter among an error node's `tokens` that nothing closes
+/// (#3678). For an unclosed `{` tree-sitter makes the whole file the error
+/// node, so its start is no location at all; the opener is. A candidate
+/// only: the caller proves it before saying so.
+#[cfg(feature = "ast")]
+fn unclosed<'t>(tokens: &[tree_sitter::Node<'t>]) -> Option<tree_sitter::Node<'t>> {
+    let mut open = Vec::new();
+    for &leaf in tokens {
+        match leaf.kind() {
+            "{" | "(" | "[" => open.push(leaf),
+            "}" | ")" | "]" => {
+                open.pop();
+            }
+            _ => {}
+        }
+    }
+    open.pop()
+}
+
+/// The first token in an error node the parser did not reach from the token
+/// before it, where its recovery began, when that is on a later line than
+/// the node's start: a node can start lines before the text stopped fitting
+/// (`use crate::{` for a bad item inside the list). On the start's own line
+/// the start is the better report.
+#[cfg(feature = "ast")]
+fn restart<'t>(
+    node: tree_sitter::Node<'t>,
+    tokens: &[tree_sitter::Node<'t>],
+) -> Option<tree_sitter::Node<'t>> {
+    tokens
+        .windows(2)
+        .find(|w| w[1].parse_state() != w[0].next_parse_state())
+        .map(|w| w[1])
+        .filter(|n| n.start_position().row > node.start_position().row)
+}
+
+/// `(line, column, what)` at `node`'s start, 1-based; the column counts
+/// characters (tree-sitter counts bytes).
+#[cfg(feature = "ast")]
+fn located(text: &str, node: tree_sitter::Node<'_>, what: String) -> (usize, usize, String) {
     let line_start = text[..node.start_byte()].rfind('\n').map_or(0, |i| i + 1);
     let col = text[line_start..node.start_byte()].chars().count() + 1;
-    Ok(Some((at.row + 1, col, what)))
+    (node.start_position().row + 1, col, what)
 }
 
 #[cfg(test)]
@@ -141,6 +245,69 @@ mod tests {
         let src = "fn a() {}\n".repeat(50_000);
         let r = first_error(&src, std::time::Duration::ZERO);
         assert!(r.is_err(), "{r:?}");
+    }
+
+    /// #3678: an unclosed `{` made the root itself the error node, so the
+    /// advice named line 1, column 1, a valid doc comment.
+    #[cfg(feature = "ast")]
+    #[test]
+    fn an_unclosed_delimiter_is_not_blamed_on_line_one() {
+        let src = "//! Doc.\n\nfn a() {\n    let x = 1;\n\nfn b() {}\n";
+        let out = advice("a.rs", src);
+        assert!(out.contains("no longer parses"), "{out}");
+        assert!(
+            out.contains("line 3, column 8: `{` is never closed"),
+            "{out}"
+        );
+    }
+
+    /// #3678, milder form: a conflict marker inside a `use` list (line 5) was
+    /// reported at the `use` line (3), the start of the enclosing error node.
+    #[cfg(feature = "ast")]
+    #[test]
+    fn an_error_inside_a_use_list_is_named_where_it_is() {
+        let src = "//! Doc.\n\nuse crate::{\n    a,\n<<<<<<< HEAD\n    b,\n=======\n    c,\n>>>>>>> theirs\n};\n\nfn main() {}\n";
+        let out = advice("a.rs", src);
+        assert!(out.contains("line 5, column 1"), "{out}");
+    }
+
+    /// Review of #3678's fix: a `(` in doc-comment prose counted as an
+    /// opener inside a root error node, so a conflicted file whose delimiters
+    /// balance was told "`(` is never closed" at line 12. The fault is the
+    /// marker on line 2.
+    #[cfg(feature = "ast")]
+    #[test]
+    fn a_balanced_conflicted_file_is_not_told_a_delimiter_is_unclosed() {
+        let src = "pub trait ShellExtensions: Clone + Default + Send + Sync + 'static {\n\
+<<<<<<< HEAD\n\
+}\n\
+=======\n\
+>>>>>>> theirs\n\
+pub trait ErrorFormatter: Clone + Default + Send + Sync + 'static {\n\
+    fn format_error(\n\
+    ) -> String {\n\
+    }\n\
+}\n\
+/// Trait for intercepting potentially-sensitive shell operations so an\n\
+/// embedding host can apply capability confinement (object-capability style\n";
+        let out = advice("a.rs", src);
+        assert!(out.contains("no longer parses"), "{out}");
+        assert!(!out.contains("never closed"), "{out}");
+    }
+
+    /// Guards for #3678's rules: where the error node's own start is right
+    /// (a conflict marker between items, a doc line that lost its `///`),
+    /// the report stays there.
+    #[cfg(feature = "ast")]
+    #[test]
+    fn an_error_whose_node_start_is_right_is_named_there() {
+        let marker =
+            "fn a() {}\n<<<<<<< HEAD\nfn b() {}\n=======\nfn c() {}\n>>>>>>> x\nfn d() {}\n";
+        let out = advice("a.rs", marker);
+        assert!(out.contains("line 2, column 1"), "{out}");
+        let doc = "trait T {\n    /// Doc.\n    lost its slashes here\n    fn f(&self);\n}\n";
+        let out = advice("a.rs", doc);
+        assert!(out.contains("line 3, column 5"), "{out}");
     }
 
     /// Run 6 leftover (#3383): the model moved a block out of a large file and
