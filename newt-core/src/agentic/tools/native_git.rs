@@ -2349,17 +2349,26 @@ mod tests {
 
     #[test]
     fn review_git_loop_accepts_basename_only_as_a_directory_label() {
-        let source =
+        let fixture =
             include_str!("../../../tests/native_git_broker_pipeline/worktree_basename.txt");
+        // A slash without a drive is rooted but not absolute on Windows.
+        let cwd = if cfg!(windows) {
+            "C:/workspace"
+        } else {
+            "/workspace"
+        };
+        let source = fixture.replace("/workspace", cwd);
         for variant in [
-            source.to_string(),
-            source.replace("/workspace/", ""),
-            source.replace("/workspace/", r#""/workspace"/"#),
+            source.clone(),
+            source.replace(&format!("{cwd}/"), ""),
+            source.replace(cwd, &format!(r#""{cwd}""#)),
             source.replace(r#"$(basename "$d")"#, "$d"),
             source.replace(r#"basename "$d""#, r#"basename -- "${d}""#),
         ] {
-            assert!(read_loop::recognizes(&variant), "{variant}");
+            assert!(read_loop::recognizes_in(&variant, cwd), "{variant}");
         }
+        #[cfg(windows)]
+        assert!(!read_loop::recognizes_in(fixture, "/workspace"));
         for (from, to) in [
             ("/workspace/", "/other/"),
             ("/workspace/", "/workspace/../"),
@@ -2377,7 +2386,7 @@ mod tests {
         ] {
             let changed = source.replace(from, to);
             assert_ne!(source, changed);
-            assert!(!read_loop::recognizes(&changed), "{changed}");
+            assert!(!read_loop::recognizes_in(&changed, cwd), "{changed}");
         }
     }
 
