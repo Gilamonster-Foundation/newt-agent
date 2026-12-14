@@ -1,7 +1,8 @@
 //! Inspect signed approvals and prune only individually confirmed stale entries.
 use anyhow::{Context, Result};
 use newt_core::ocap_store::{self, CapabilityClass, PolicyFile};
-use std::io::{IsTerminal as _, Write as _};
+use newt_core::ocap_store_remove;
+use std::io::IsTerminal as _;
 use std::path::{Path, PathBuf};
 
 pub(super) fn diagnose(config: Option<&newt_core::Config>, fix: bool) {
@@ -64,7 +65,7 @@ fn inspect(config: Option<&newt_core::Config>, fix: bool) -> Result<()> {
                 .map(|(index, entry)| (CapabilityClass::Exec, index, entry.target.as_str())),
         );
     let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
-    let unavailable = repair_unavailable_reason();
+    let unavailable = ocap_store_remove::removal_unavailable_reason();
     if fix {
         if let Some(reason) = unavailable {
             println!("  {reason}");
@@ -120,12 +121,6 @@ fn stale_target(kind: CapabilityClass, target: &str) -> Option<(String, bool)> {
     }
 }
 
-fn repair_unavailable_reason() -> Option<&'static str> {
-    cfg!(windows).then_some(
-        "durable-grant --fix is report-only on Windows: owner-only backup access is not supported; nothing changed",
-    )
-}
-
 fn confirm(target: &str) -> bool {
     let form = newt_core::interaction_form::confirm(
         format!("Prune stale durable grant {target:?}?"),
@@ -154,83 +149,21 @@ fn prune_with_backup_sync(
     selected: &[(CapabilityClass, usize)],
     sync_backup: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<PathBuf> {
-    if let Some(reason) = repair_unavailable_reason() {
-        anyhow::bail!(reason);
-    }
-    let (destination, _lock) = ocap_store::lock_approve_file(config)?;
-    let current = std::fs::read_to_string(destination.as_path())?;
-    anyhow::ensure!(
-        current == expected,
-        "approve.toml changed during confirmation; nothing pruned, rerun newt doctor --fix"
-    );
-    let mut file = PolicyFile::parse(&current).map_err(anyhow::Error::msg)?;
-    // Remove from the back of each original array so a prior removal cannot
-    // silently select its neighbor. Recheck target staleness under the lock.
-    for &(kind, index) in selected.iter().rev() {
-        let target = match kind {
-            CapabilityClass::Fs => &file.fs.get(index).context("filesystem entry changed")?.path,
-            CapabilityClass::Exec => {
-                &file
-                    .exec
-                    .get(index)
-                    .context("executable entry changed")?
-                    .target
-            }
-            _ => anyhow::bail!("only filesystem and executable targets can be pruned"),
-        };
-        anyhow::ensure!(
-            stale_target(kind, target).is_some_and(|(_, repairable)| repairable),
-            "target is no longer stale; nothing pruned"
-        );
-        match kind {
-            CapabilityClass::Fs => {
-                file.fs.remove(index);
-            }
-            CapabilityClass::Exec => {
-                file.exec.remove(index);
-            }
-            _ => unreachable!(),
-        }
-    }
-    let repaired = file.to_toml().map_err(anyhow::Error::msg)?;
-    let backup = save_backup(destination.as_path(), &current, sync_backup)
-        .context("backup could not be durably published; nothing pruned")?;
-    destination.atomic_write(repaired.as_bytes())?;
-    Ok(backup)
-}
-
-/// Retain exact prior operator bytes, privately and durably, before replacement.
-/// The date is only a backup locator; content identities decide what was approved.
-pub(super) fn save_backup(
-    destination: &Path,
-    current: &str,
-    sync_backup: impl FnOnce(&Path) -> Result<()>,
-) -> Result<PathBuf> {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)?
-        .as_nanos();
-    let backup = destination.with_file_name(format!(
-        "{}.backup-{}-{now}",
-        destination
-            .file_name()
-            .context("backup destination has no file name")?
-            .to_string_lossy(),
-        newt_tui::probe::today_local_date()
-    ));
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    let mut saved = options.open(&backup)?;
-    saved.write_all(current.as_bytes())?;
-    saved.sync_all()?;
-    // Persist the backup's name before replacement can commit the new policy.
-    // The injected operation is the same parent-sync primitive used by atomic_fs.
-    sync_backup(&backup)?;
-    Ok(backup)
+    // The shared remover owns the lock, compare, backup and atomic write;
+    // doctor only vetoes an entry that is no longer stale under that lock.
+    ocap_store_remove::remove_approve_entries(
+        config,
+        expected,
+        selected,
+        |kind, target| {
+            anyhow::ensure!(
+                stale_target(kind, target).is_some_and(|(_, repairable)| repairable),
+                "target is no longer stale; nothing pruned"
+            );
+            Ok(())
+        },
+        sync_backup,
+    )
 }
 
 #[cfg(test)]
