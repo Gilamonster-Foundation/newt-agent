@@ -12,20 +12,26 @@ pub(crate) struct OcapAuditPanel {
     rows: Vec<AuditRow>,
     cursor: ListCursor,
     picked: Option<usize>,
+    /// Status lines above the rows (last result, problems, saved grants).
+    lines: Vec<String>,
+    holders: Option<String>,
 }
 
 impl OcapAuditPanel {
-    pub(crate) fn new(rows: Vec<AuditRow>) -> Self {
+    pub(crate) fn new(rows: Vec<AuditRow>, lines: Vec<String>, holders: Option<String>) -> Self {
         let mut panel = Self {
             rows: Vec::new(),
             cursor: ListCursor::new(0, VISIBLE, 0),
             picked: None,
+            lines: Vec::new(),
+            holders,
         };
-        panel.refresh(rows);
+        panel.refresh(rows, lines);
         panel
     }
 
-    pub(crate) fn refresh(&mut self, rows: Vec<AuditRow>) {
+    pub(crate) fn refresh(&mut self, rows: Vec<AuditRow>, lines: Vec<String>) {
+        self.lines = lines;
         self.cursor = ListCursor::new(rows.len(), VISIBLE, self.cursor.at());
         self.rows = rows;
         self.picked = None;
@@ -37,25 +43,29 @@ impl OcapAuditPanel {
     }
 
     fn views(&self) -> Vec<RowView> {
-        if self.rows.is_empty() {
-            return vec![RowView {
-                label: "",
-                value: "No session allows and no approve.toml entries".into(),
-                provenance: String::new(),
-                selected: false,
-                editable: false,
-            }];
-        }
-        self.rows
-            .iter()
-            .enumerate()
-            .map(|(at, row)| RowView {
+        let status = self.lines.iter().map(|line| RowView {
+            label: "",
+            value: line.clone(),
+            provenance: String::new(),
+            selected: false,
+            editable: false,
+        });
+        let empty = self.rows.is_empty().then(|| RowView {
+            label: "",
+            value: "No session allows and no approve.toml entries".into(),
+            provenance: String::new(),
+            selected: false,
+            editable: false,
+        });
+        status
+            .chain(empty)
+            .chain(self.rows.iter().enumerate().map(|(at, row)| RowView {
                 label: "",
                 value: row.label(),
-                provenance: row.note(),
+                provenance: row.note(self.holders.as_deref()),
                 selected: self.cursor.at() == at,
                 editable: false,
-            })
+            }))
             .collect()
     }
 }
@@ -115,7 +125,7 @@ mod tests {
 
     #[test]
     fn enter_returns_the_selected_row_once_and_esc_returns_nothing() {
-        let mut panel = OcapAuditPanel::new(vec![row("a"), row("b")]);
+        let mut panel = OcapAuditPanel::new(vec![row("a"), row("b")], Vec::new(), None);
         panel.key(Key::Down);
         assert_eq!(panel.key(Key::Enter), Flow::Close(true));
         assert_eq!(panel.take_pick(), Some(row("b")));
@@ -127,8 +137,43 @@ mod tests {
 
     #[test]
     fn an_empty_panel_has_nothing_to_pick() {
-        let mut panel = OcapAuditPanel::new(Vec::new());
+        let mut panel = OcapAuditPanel::new(Vec::new(), Vec::new(), None);
         assert_eq!(panel.key(Key::Enter), Flow::Stay);
         assert_eq!(panel.take_pick(), None);
+    }
+
+    /// One screen as plain text: status lines above the rows, each row with
+    /// its note (review r1 P3-2, P3-6).
+    #[test]
+    fn draw_shows_the_status_lines_and_each_rows_note() {
+        let mut panel = OcapAuditPanel::new(
+            vec![row("jq")],
+            vec!["Removed session allow: x. The next request prompts.".into()],
+            Some("a running /flock member keeps the authority".into()),
+        );
+        panel.key(Key::Down);
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 14)).unwrap();
+        terminal.draw(|frame| panel.draw(frame)).unwrap();
+        let screen: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .chunks(140)
+            .map(|line| {
+                line.iter()
+                    .map(|c| c.symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_owned()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        eprintln!("{screen}");
+        assert!(screen.contains("Removed session allow"), "{screen}");
+        assert!(
+            screen.contains("session  exec     jq") && screen.contains("/flock member"),
+            "{screen}"
+        );
     }
 }

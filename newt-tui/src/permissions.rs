@@ -24,6 +24,7 @@ mod revoke;
 #[path = "permission_workflow.rs"]
 mod workflow;
 pub(crate) use newt_policy::PermissionAction as PromptChoice;
+pub(crate) use revoke::kinds_of as revoke_kinds;
 pub(crate) use workflow::{load_session_grants, PermissionWorkflow};
 // D0 (#1878): the legacy form is not named here at all any more. C0a moved
 // rendering off it; C3c removed the web card's reconstruction; D0 moved the
@@ -947,6 +948,12 @@ pub(crate) struct PermissionPromptState {
     refusal_cause: Option<&'static str>,
     /// Durable approve/deny policy, read-only during the session.
     pub(crate) ocap_policy: newt_core::ocap_store::PolicySet,
+    /// The config path `ocap_policy` was last loaded from: `/ocap audit` reads
+    /// and rewrites the `approve.toml` beside it, the file actually in force.
+    pub(crate) ocap_policy_config: Option<std::path::PathBuf>,
+    /// The grants `/permissions save` stored (`session-grants.age`) that this
+    /// session recalled. They share `durable_grants` with `approve.toml` ones.
+    pub(crate) saved_grants: newt_core::durable_grants::GrantSet,
 }
 
 /// Normalize legacy denials only; executable approvals stay exact.
@@ -2928,6 +2935,8 @@ impl<F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> PromptPermiss
                                         let (policy, warnings) =
                                             newt_core::ocap_store::load_store(config_path, root_vk);
                                         self.state.ocap_policy = policy;
+                                        self.state.ocap_policy_config =
+                                            Some(config_path.to_path_buf());
                                         for w in &warnings {
                                             self.notice(
                                                 window.as_ref(),
@@ -2984,9 +2993,17 @@ impl<F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> PromptPermiss
                         }
                     };
                     self.record(Some(req), "allow", persistent_scope, None);
-                    self.state
-                        .session_grants
-                        .insert((req.kind, req.target.clone()));
+                    if persistent_scope == "permanent" {
+                        // The signed entry now in `ocap_policy` and
+                        // `durable_grants` is the grant: a second copy in
+                        // `session_grants` would outlive its removal from
+                        // `/ocap audit` and be re-saved by `/permissions save`.
+                        once_grants.push((req.kind, req.target.clone()));
+                    } else {
+                        self.state
+                            .session_grants
+                            .insert((req.kind, req.target.clone()));
+                    }
                 }
                 PromptChoice::Deny => {
                     return Err(PermissionRefusal::new(
@@ -3076,6 +3093,10 @@ mod ocap_grant_fold;
 #[cfg(test)]
 #[path = "permissions_tests/ocap_audit.rs"]
 mod ocap_audit_tests;
+
+#[cfg(test)]
+#[path = "permissions_tests/ocap_audit_gate.rs"]
+mod ocap_audit_gate;
 
 #[cfg(test)]
 #[path = "permissions_tests/permanent_grant_writer.rs"]

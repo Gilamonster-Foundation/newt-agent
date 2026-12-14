@@ -3060,6 +3060,7 @@ fn session_body(
     // #904: the user config file that `[A]llow permanently` appends a net host to.
     let mut permission_state =
         PermissionPromptState::with_persistent_denials(permission_denials_path.as_deref());
+    permission_state.saved_grants = durable_grants.clone();
     permission_state.durable_grants = durable_grants;
     permission_state.prompt_default = cfg
         .tui
@@ -3094,6 +3095,7 @@ fn session_body(
             print_newt(&format!("warning: OCAP policy: {w}"), color, verbose);
         }
         permission_state.ocap_policy = policy;
+        permission_state.ocap_policy_config = Some(config_path.to_path_buf());
         // #2524 item 1: fold the just-verified approve-store entries into the
         // recalled durable grants so a signed `[[fs]]`/`[[exec]]`/`[[net]]`
         // grant reaches `recalled_caveats` (and hence `startup_caveats` below,
@@ -5697,27 +5699,25 @@ fn session_body(
                         let save = match crate::parse_ocap_command(slash_body) {
                             Some(crate::OcapCommand::Propose { save }) => save,
                             Some(crate::OcapCommand::Audit) => {
-                                #[cfg(feature = "rich-tui")]
-                                let lines = if interactive
-                                    && std::io::IsTerminal::is_terminal(&std::io::stdout())
-                                {
-                                    crate::ocap_audit::run_panel(
-                                        &mut permission_state,
-                                        permission_config_path.as_deref(),
-                                        &ask_surface,
-                                        |height| surface.open_panel(PanelMode::Inline(height)),
-                                    )
-                                } else {
-                                    crate::ocap_audit::list_lines(
-                                        &permission_state,
-                                        permission_config_path.as_deref(),
-                                    )
-                                };
-                                #[cfg(not(feature = "rich-tui"))]
-                                let lines = crate::ocap_audit::list_lines(
-                                    &permission_state,
-                                    permission_config_path.as_deref(),
+                                let holders = crate::ocap_audit::holders(
+                                    mcp.has_stdio_server(),
+                                    flock.as_ref().is_some_and(|f| !f.list().is_empty()),
                                 );
+                                #[cfg(feature = "rich-tui")]
+                                let lines = crate::ocap_audit::lines(
+                                    &mut permission_state,
+                                    &crate::ocap_audit::Journal {
+                                        path: permission_log_path.as_deref(),
+                                        conversation: &active_conversation_id,
+                                    },
+                                    holders.as_deref(),
+                                    interactive,
+                                    &ask_surface,
+                                    |height| surface.open_panel(PanelMode::Inline(height)),
+                                );
+                                #[cfg(not(feature = "rich-tui"))]
+                                let lines =
+                                    crate::ocap_audit::lines(&permission_state, holders.as_deref());
                                 for line in lines {
                                     print_newt(&line, color, verbose);
                                 }

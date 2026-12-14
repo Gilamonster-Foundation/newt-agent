@@ -852,6 +852,12 @@ fn apply_transport_security(
 }
 
 impl Mcp {
+    /// Whether a spawned stdio server is running: it keeps the authority it
+    /// was started with until it is reconnected.
+    pub(crate) fn has_stdio_server(&self) -> bool {
+        self.servers.iter().any(|s| s.http.is_none())
+    }
+
     pub(crate) fn status_for_entry(&self, entry: &McpServerEntry) -> Option<&McpStatus> {
         let current = self.status_entries.get(&entry.name)?;
         if current.transport != entry.transport || current.url != entry.url {

@@ -56,6 +56,7 @@ fn session_with_store(
     assert!(warnings.is_empty(), "{warnings:?}");
     let mut state = PermissionPromptState {
         ocap_policy: policy,
+        ocap_policy_config: Some(config.clone()),
         ..Default::default()
     };
     assert_eq!(state.fold_ocap_approvals(), targets.len());
@@ -72,7 +73,7 @@ fn session_with_store(
 #[test]
 fn removing_a_mistaken_approval_makes_the_next_request_prompt_again() {
     let temp = tempfile::tempdir().unwrap();
-    let (mut state, config, text) = session_with_store(temp.path(), &["rm", "cargo"]);
+    let (mut state, _config, text) = session_with_store(temp.path(), &["rm", "cargo"]);
     state
         .session_grants
         .insert((DenialKind::Exec, "curl".into()));
@@ -85,11 +86,11 @@ fn removing_a_mistaken_approval_makes_the_next_request_prompt_again() {
             .unwrap()
             .clone()
     };
-    let msg = ocap_audit::remove(&mut state, Some(&config), &text, &pick(" curl")).unwrap();
+    let msg = ocap_audit::remove(&mut state, &text, &pick(" curl"), None).unwrap();
     assert!(msg.contains("curl"), "{msg}");
     assert!(!covered(&state, "curl"), "session allow still covers");
 
-    ocap_audit::remove(&mut state, Some(&config), &text, &pick(" rm")).unwrap();
+    ocap_audit::remove(&mut state, &text, &pick(" rm"), None).unwrap();
     assert!(!covered(&state, "rm"), "durable approval still covers");
     assert!(
         covered(&state, "cargo"),
@@ -135,6 +136,6 @@ fn rows_list_session_allows_then_durable_entries_with_a_live_note() {
             ..
         }
     ));
-    assert!(rows[0].note().contains("MCP servers already connected"));
-    assert!(rows[1].note().contains("next request prompts") || cfg!(windows));
+    assert!(rows[0].note(None).contains("MCP servers already connected"));
+    assert!(rows[1].note(None).contains("next request prompts") || cfg!(windows));
 }
