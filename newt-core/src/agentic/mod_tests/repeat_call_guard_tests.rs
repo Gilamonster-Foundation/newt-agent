@@ -2514,3 +2514,71 @@ fn an_operator_denial_is_not_steered_as_an_error_to_correct() {
     );
     assert!(g.repeat_steer("herdr_panes", &args).is_some());
 }
+
+/// #3680: a failure is named as a repeat by what it printed and the tree it
+/// left, not by the command that reached it.
+#[test]
+fn the_same_failure_from_another_command_is_named_only_on_the_same_tree() {
+    let tree = |b: &[u8]| {
+        Some(ProgressSnapshot::Tree(
+            content_addressable::ContentId::from_canonical_bytes(b),
+        ))
+    };
+    let run = |c: &str| serde_json::json!({ "command": c });
+    let out = "error: command exited 1\nCONFLICT (content): Merge conflict in f\n";
+    let failed = Some(crate::ExecOutcome::Failed);
+    let mut guard = RepeatCallGuard::default();
+    let first = guard.same_failure_note(
+        "run_command",
+        &run("git rebase main"),
+        false,
+        out,
+        failed,
+        tree(b"a"),
+    );
+    assert_eq!(first, "");
+    let note = guard.same_failure_note(
+        "run_command",
+        &run("git rebase upstream"),
+        false,
+        out,
+        failed,
+        tree(b"a"),
+    );
+    assert!(note.contains("same failure as `git rebase main`"), "{note}");
+    // #3686 review: it states what was seen, no claim of lost work or a fix.
+    assert!(
+        note.ends_with("A different command did not change the outcome."),
+        "{note}"
+    );
+    // Same output on a changed tree, a bare exit code, a success, an
+    // unobserved tree, another tool, a call that never ran, or a denial: no note.
+    let denial = "error: command exited 1\nsh: f: Permission denied\n";
+    for (name, ok, result, execution, after) in [
+        ("run_command", false, out, failed, tree(b"b")),
+        (
+            "run_command",
+            false,
+            "error: command exited 1",
+            failed,
+            tree(b"a"),
+        ),
+        ("run_command", true, out, failed, tree(b"a")),
+        ("run_command", false, out, failed, None),
+        ("lifecycle", false, out, failed, tree(b"a")),
+        ("run_command", false, out, None, tree(b"a")),
+        (
+            "run_command",
+            false,
+            out,
+            Some(crate::ExecOutcome::Denied),
+            tree(b"a"),
+        ),
+        ("run_command", false, denial, failed, tree(b"a")),
+    ] {
+        let mut guard = RepeatCallGuard::default();
+        guard.same_failure_note(name, &run("x"), ok, result, execution, tree(b"a"));
+        let note = guard.same_failure_note(name, &run("y"), ok, result, execution, after);
+        assert_eq!(note, "", "{name} {ok} {result:?} {execution:?}");
+    }
+}

@@ -3472,6 +3472,16 @@ pub async fn chat_complete_with_prompt_and_artifacts(
                 ReadScope { workspace, caveats },
             );
             repeat_calls.permit_authorized_retry(name, &args, &retry_authorized);
+            // #3680: the same failure reached by a different command.
+            let note = repeat_calls.same_failure_note(
+                name,
+                &args,
+                ok,
+                &result,
+                execution.get().copied(),
+                after_change,
+            );
+            let result = result + &note;
             append_clean_build_warning(
                 if batch.is_some() {
                     &mut tool_warnings
@@ -3834,9 +3844,72 @@ struct RepeatCallGuard {
     /// `name` → how many times it has failed this run (any args).
     fails_by_tool: std::collections::HashMap<String, usize>,
     publication_refusal: Option<PublicationRefusal>,
+    /// #3680: failed-command fingerprint → the command that first failed so.
+    failure_states: std::collections::HashMap<content_addressable::ContentId, String>,
 }
 
 impl RepeatCallGuard {
+    /// #3680: a note when this failed `run_command` printed exactly what an
+    /// earlier failure printed AND left the workspace tree byte-identical to
+    /// how that failure left it, whatever the command. It is said after the
+    /// command ran; nothing is blocked. A real change to the files since then
+    /// gives a different tree, so no note. A failure that printed nothing but
+    /// its exit code is too thin to call the same. Only a command that ran and
+    /// exited nonzero counts: a refusal or denial is a policy answer, not a
+    /// fault to fix, so it gets no note (as an operator denial leaves no
+    /// failure memo, #3570).
+    fn same_failure_note(
+        &mut self,
+        name: &str,
+        args: &serde_json::Value,
+        ok: bool,
+        result: &str,
+        execution: Option<crate::ExecOutcome>,
+        after: Option<ProgressSnapshot>,
+    ) -> String {
+        let (
+            false,
+            "run_command",
+            Some(crate::ExecOutcome::Failed),
+            Some(ProgressSnapshot::Tree(tree)),
+        ) = (ok, name, execution, after)
+        else {
+            return String::new();
+        };
+        if !result.trim_end().contains('\n') || run_command_result_is_denial(name, ok, result) {
+            return String::new();
+        }
+        let output = content_addressable::RawContentId::from_content(result.as_bytes());
+        let Ok(bytes) = content_addressable::canonical::to_canonical_dagcbor(&(output, tree))
+        else {
+            return String::new();
+        };
+        let command: String = args["command"]
+            .as_str()
+            .unwrap_or("")
+            .chars()
+            .take(120)
+            .collect();
+        match self
+            .failure_states
+            .entry(content_addressable::ContentId::from_canonical_bytes(&bytes))
+        {
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(command);
+                String::new()
+            }
+            // Value-filtered like `repeat_steer`: the command is model text.
+            std::collections::hash_map::Entry::Occupied(first) => {
+                crate::ocap::redact_session_ingress(&format!(
+                "\nrepeat: this is the same failure as `{}` earlier this turn: the same output, \
+                 and the workspace files are the same as after it. A different command did \
+                 not change the outcome.",
+                first.get()
+            ))
+            }
+        }
+    }
+
     fn record_publication(
         &mut self,
         args: &serde_json::Value,
@@ -8500,6 +8573,16 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                 ReadScope { workspace, caveats },
             );
             repeat_calls.permit_authorized_retry(name, &args, &retry_authorized);
+            // #3680: the same failure reached by a different command.
+            let note = repeat_calls.same_failure_note(
+                name,
+                &args,
+                ok,
+                &result,
+                execution.get().copied(),
+                after_change,
+            );
+            let result = result + &note;
             append_clean_build_warning(
                 if batch.is_some() {
                     &mut tool_warnings
@@ -11396,6 +11479,16 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                 ReadScope { workspace, caveats },
             );
             repeat_calls.permit_authorized_retry(name, &args, &retry_authorized);
+            // #3680: the same failure reached by a different command.
+            let note = repeat_calls.same_failure_note(
+                name,
+                &args,
+                ok,
+                &result,
+                execution.get().copied(),
+                after_change,
+            );
+            let result = result + &note;
             append_clean_build_warning(
                 if batch.is_some() {
                     &mut tool_warnings
@@ -13475,6 +13568,16 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
                 ReadScope { workspace, caveats },
             );
             repeat_calls.permit_authorized_retry(name, &args, &retry_authorized);
+            // #3680: the same failure reached by a different command.
+            let note = repeat_calls.same_failure_note(
+                name,
+                &args,
+                ok,
+                &result,
+                execution.get().copied(),
+                after_change,
+            );
+            let result = result + &note;
             append_clean_build_warning(
                 if batch.is_some() {
                     &mut tool_warnings

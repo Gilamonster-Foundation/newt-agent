@@ -424,6 +424,11 @@ mod verification;
 #[path = "http_verification_outcomes.rs"]
 mod verification_outcomes;
 
+// Runs real git through the real shell, so Unix-gated like the module above.
+#[cfg(all(test, unix))]
+#[path = "http_repeat_failure.rs"]
+mod repeat_failure;
+
 #[cfg(test)]
 #[path = "http_spill_retrieval.rs"]
 mod spill_retrieval;
