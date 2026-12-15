@@ -3104,12 +3104,12 @@ mod ocap_audit_gate;
 mod ocap_audit_live;
 
 #[cfg(test)]
-#[path = "permissions_tests/ocap_audit_r4.rs"]
-mod ocap_audit_r4;
+#[path = "permissions_tests/ocap_audit_identity.rs"]
+mod ocap_audit_identity;
 
 #[cfg(test)]
-#[path = "permissions_tests/ocap_audit_r5.rs"]
-mod ocap_audit_r5;
+#[path = "permissions_tests/ocap_audit_carry.rs"]
+mod ocap_audit_carry;
 
 #[cfg(test)]
 #[path = "permissions_tests/permanent_grant_writer.rs"]

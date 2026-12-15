@@ -155,8 +155,8 @@ impl PermissionPromptState {
 
     #[cfg(any(test, feature = "rich-tui"))]
     /// Drop one durable approval row. `in_force` says a verified live entry
-    /// matched the row, and the entry with the row's target AND signature goes; a row that grants nothing here
-    /// (unsigned, invalid) has no live entry to drop.
+    /// matched the row, and the entry with the row's target AND signature goes; a
+    /// row that grants nothing here (unsigned, invalid) has no live entry to drop.
     pub(crate) fn revoke_durable(
         &mut self,
         class: CapabilityClass,

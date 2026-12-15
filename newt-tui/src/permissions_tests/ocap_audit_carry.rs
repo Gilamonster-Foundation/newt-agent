@@ -1,13 +1,13 @@
-//! `/ocap audit`, round five (#3684, review r4): a removal test that order
-//! cannot fool, a carry that treats spellings as one entry, and result lines
-//! that promise nothing the next turn does not.
+//! `/ocap audit` spellings and the reload carry (#3684): removal in either row
+//! order, a carry that treats spellings of one path as one entry, and result
+//! lines that promise nothing the next turn does not.
 
 #[cfg(unix)]
 use super::ocap_audit_gate::{next, remove, row_with, rows};
 #[cfg(unix)]
-use super::ocap_audit_live::{key_and_config, signed, start};
+use super::ocap_audit_identity::{approve_file, permanent, restarted};
 #[cfg(unix)]
-use super::ocap_audit_r4::{approve_file, permanent, restarted};
+use super::ocap_audit_live::{key_and_config, signed, start};
 #[cfg(unix)]
 use super::*;
 #[cfg(unix)]
@@ -26,12 +26,11 @@ fn file_row(state: &PermissionPromptState, config: &std::path::Path, i: usize) -
         .unwrap()
 }
 
-/// #3684 (review r4 P3-3, RV1a/RV1b): two VERIFIED fs entries name one path in
+/// #3684: two VERIFIED fs entries name one path in
 /// two spellings. Removing either row first takes that row's entry only, and
 /// the other row stays active. Then the other goes, and `/srv/data` prompts
 /// now, after a reload and at the next start. The first-row-first order is what
-/// a removal that takes the last match gets wrong. Both orders pass at
-/// `03bd4d6e0`; the test kills mutant V1.
+/// a removal that takes the last match gets wrong.
 #[cfg(unix)]
 #[test]
 fn spelling_twins_leave_the_other_row_active_in_either_order() {
@@ -86,7 +85,7 @@ fn spelling_twins_leave_the_other_row_active_in_either_order() {
     }
 }
 
-/// #3684 (review r4 P3-2, RV5): a named coverer beside a parent entry. The
+/// #3684: a named coverer beside a parent entry. The
 /// first line names what covers and promises nothing about removing it; the
 /// second, after that entry goes, names the parent. "Until that is removed
 /// too" was false there.
@@ -128,7 +127,7 @@ fn a_still_covered_line_ends_after_the_coverers() {
     );
 }
 
-/// #3684 (review r4 P3-5, RV2): the file re-spells a path the session loaded
+/// #3684: the file re-spells a path the session loaded
 /// (`/srv/data` to `/srv/./data`, re-signed). A reload then lists one row, the
 /// file's, and no orphan "not in approve.toml any more" beside it.
 #[cfg(unix)]
@@ -164,11 +163,10 @@ fn a_reload_after_the_file_re_spells_a_path_lists_no_orphan() {
     );
 }
 
-/// #3684 (review r5 P2-2, mutant W1: the carry normalizes only the reloaded
-/// side). Passes at `43f4ff497`; it kills W1, it did not fail first. A session
-/// that loaded a raw fs spelling (`/srv/./data`, blessed
-/// as written) reloads an unchanged file. The entry is listed once, active, and
-/// not marked as kept from before the reload.
+/// #3684: the carry compares spellings on both sides. A session that loaded a
+/// raw fs spelling (`/srv/./data`, blessed as written) reloads an unchanged
+/// file. The entry is listed once, active, and not marked as kept from before
+/// the reload.
 #[cfg(unix)]
 #[test]
 fn a_reload_of_a_raw_spelled_entry_lists_it_once_unmarked() {
@@ -182,7 +180,6 @@ fn a_reload_of_a_raw_spelled_entry_lists_it_once_unmarked() {
     assert!(warnings.is_empty(), "{warnings:?}");
     permanent(&mut state, &config, &key_path, "wc");
     let listed = rows(&state, &config);
-    println!("ROWS after reload: {listed:#?}");
     assert_eq!(listed.len(), 2, "{listed:?}");
     let fs = row_with(&listed, "fs rw");
     assert!(
@@ -204,10 +201,10 @@ fn a_reload_of_a_raw_spelled_entry_lists_it_once_unmarked() {
     );
 }
 
-/// #3684 (review r5 P2-2, mutant W2: the carry ignores `write`). Passes at
-/// `43f4ff497`; it kills W2, it did not fail first. Another writer narrows `/srv/data` rw to ro (re-signed). After a
-/// reload the rw entry is still in force here, so it must keep a row: removing
-/// every listed row must leave write AND read prompting.
+/// #3684: the carry keeps the write bit. Another writer narrows `/srv/data` rw
+/// to ro (re-signed). After a reload the rw entry is still in force here, so it
+/// must keep a row: removing every listed row must leave write AND read
+/// prompting.
 #[cfg(unix)]
 #[test]
 fn a_reload_after_the_file_drops_write_keeps_the_rw_entry_listed() {
@@ -225,7 +222,6 @@ fn a_reload_after_the_file_drops_write_keeps_the_rw_entry_listed() {
     .unwrap();
     permanent(&mut state, &config, &key_path, "wc");
     let listed = rows(&state, &config);
-    println!("ROWS after reload: {listed:#?}");
     assert!(
         listed.iter().any(|r| matches!(
             r,
@@ -247,8 +243,7 @@ fn a_reload_after_the_file_drops_write_keeps_the_rw_entry_listed() {
         else {
             break;
         };
-        let line = remove(&mut state, &config, &r);
-        println!("REMOVED {}: {line}", r.label());
+        remove(&mut state, &config, &r);
     }
     assert!(
         !rows(&state, &config)

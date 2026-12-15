@@ -1,4 +1,4 @@
-//! `/ocap audit` through the REAL gate (#3684, review r1): every test answers
+//! `/ocap audit` through the REAL gate (#3684): every test answers
 //! a real prompt with a scripted choice, removes a row through the audit, asks
 //! again and counts the prompts. A removal that leaves authority in force shows
 //! as zero prompts, whatever a helper predicate says.
@@ -346,7 +346,7 @@ pub(super) fn signed_session(
     (state, config, key_path, key)
 }
 
-/// #3684 (review r1 M11): removing a non-first entry must take THAT entry, in
+/// #3684: removing a non-first entry must take THAT entry, in
 /// the file and in the session, and leave the others in force.
 #[cfg(unix)]
 #[test]
@@ -371,7 +371,7 @@ fn removing_the_middle_entry_narrows_only_that_entry() {
     assert_eq!(file_targets(&config), ["tool-alpha", "tool-charlie"]);
 }
 
-/// #3684 (review r1 P2-3): a read-only and a read-write entry for one path.
+/// #3684: a read-only and a read-write entry for one path.
 /// Removing the rw row withdraws write only; the ro entry still grants read.
 /// Removing the ro row afterwards withdraws read.
 #[cfg(unix)]
@@ -415,7 +415,7 @@ fn duplicate_fs_entries_withdraw_only_what_no_remaining_entry_grants() {
     );
 }
 
-/// #3684 (review r1 M7): an unspent `request_permissions` once-grant for a
+/// #3684: an unspent `request_permissions` once-grant for a
 /// removed session allow must go with it.
 #[test]
 fn removing_a_session_allow_also_drops_its_unspent_once_grant() {
@@ -438,7 +438,7 @@ pub(super) fn save(state: &mut PermissionPromptState, kind: DenialKind, target: 
     state.saved_grants.insert(grant);
 }
 
-/// #3684 (review r1 P2-1): a removed target that is also saved says it returns
+/// #3684: a removed target that is also saved says it returns
 /// at the next start, and the panel counts the saved grants it cannot list.
 #[cfg(unix)]
 #[test]
@@ -461,7 +461,7 @@ fn a_removal_names_the_saved_grant_that_returns_and_the_panel_counts_it() {
     assert!(message.contains("returns at the next start"), "{message}");
 }
 
-/// #3684 (review r1 P1-1, item 3): when a session row is removed but an
+/// #3684: when a session row is removed but an
 /// `approve.toml` entry still covers the target, the result line says so
 /// instead of "the next request prompts".
 #[cfg(unix)]
@@ -479,7 +479,7 @@ fn a_removal_names_what_still_covers_the_target() {
     assert_eq!(next(&mut state, &config, &key, DenialKind::Exec, "jq"), 0);
 }
 
-/// #3684 (review r1 P2-2): the audit lists the live policy, not just the file.
+/// #3684: the audit lists the live policy, not just the file.
 /// An entry gone from the file mid-session is still in force; it gets a row
 /// that says so, and removing it narrows the session without touching the file.
 #[cfg(unix)]
@@ -500,7 +500,7 @@ fn an_entry_missing_from_the_file_is_listed_and_removable_for_this_session() {
     assert_eq!(backups, 1, "no backup: the file was not rewritten");
 }
 
-/// #3684 (review r1 P2-2): the audit reads the file the policy was loaded
+/// #3684: the audit reads the file the policy was loaded
 /// from, which `ocap_policy_config` records.
 #[test]
 fn the_audit_reads_the_file_the_policy_was_loaded_from() {
@@ -513,7 +513,7 @@ fn the_audit_reads_the_file_the_policy_was_loaded_from() {
     assert_eq!(ocap_audit::read_approve(&state).unwrap(), "# here\n");
 }
 
-/// #3684 (review r1 P2-3): an entry that is not verified is "inactive"; the
+/// #3684: an entry that is not verified is "inactive"; the
 /// audit does not claim it was checked for a signature.
 #[cfg(unix)]
 #[test]
@@ -532,7 +532,7 @@ fn an_unverified_entry_reads_inactive() {
     );
 }
 
-/// #3684 (review r1 P2-4, r2 P2-4): with a stdio MCP server or a `/flock`
+/// #3684: with a stdio MCP server or a `/flock`
 /// member running, every row names it; a net row names the member (the MCP
 /// half is its standing text).
 #[test]
@@ -576,7 +576,7 @@ fn every_row_names_running_children_that_keep_the_authority() {
     assert!(ocap_audit::holders(false, false).is_none());
 }
 
-/// #3684 (review r1 P3-5): a malformed `approve.toml` costs its own rows only.
+/// #3684: a malformed `approve.toml` costs its own rows only.
 #[test]
 fn a_malformed_file_still_lists_the_session_allows() {
     let dir = tempfile::tempdir().unwrap();
@@ -595,7 +595,7 @@ fn a_malformed_file_still_lists_the_session_allows() {
         .any(|l| l.contains("jq")));
 }
 
-/// #3684 (review r1 P3-7, P3-10, M8): a removal appends a `revoke` record to
+/// #3684: a removal appends a `revoke` record to
 /// the permission log, warns that comments are not kept and leaves an
 /// owner-only backup.
 #[cfg(unix)]
@@ -630,7 +630,7 @@ fn a_removal_is_journaled_warns_about_comments_and_backs_up_privately() {
     );
 }
 
-/// #3684 (review r1 P3-4): the audit's refusal names its own recovery, not
+/// #3684: the audit's refusal names its own recovery, not
 /// doctor's flag.
 #[cfg(unix)]
 #[test]

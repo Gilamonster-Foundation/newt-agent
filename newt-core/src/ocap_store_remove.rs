@@ -217,7 +217,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(store).unwrap(), original);
     }
 
-    /// #3684 review r1 P3-11: a repeated or unsorted selection removes each
+    /// #3684: a repeated or unsorted selection removes each
     /// named entry once, not its neighbour.
     #[cfg(unix)]
     #[test]

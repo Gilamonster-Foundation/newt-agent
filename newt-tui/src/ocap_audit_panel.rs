@@ -143,7 +143,7 @@ mod tests {
     }
 
     /// One screen as plain text: status lines above the rows, each row with
-    /// its note (review r1 P3-2, P3-6).
+    /// its note.
     #[test]
     fn draw_shows_the_status_lines_and_each_rows_note() {
         let mut panel = OcapAuditPanel::new(
@@ -169,7 +169,6 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        eprintln!("{screen}");
         assert!(screen.contains("Removed session allow"), "{screen}");
         assert!(
             screen.contains("session  exec     jq") && screen.contains("/flock member"),

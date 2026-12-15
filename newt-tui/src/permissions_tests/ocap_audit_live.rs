@@ -1,4 +1,4 @@
-//! `/ocap audit` after a reload, beside twins and overlaps (#3684, review r2).
+//! `/ocap audit` after a reload, beside twins and overlaps (#3684).
 //! Every test drives the real gate and the real listing: a removal is judged by
 //! the prompts the next request raises, and by what the result line says.
 
@@ -107,7 +107,7 @@ fn removed_entry_stays_removed(
     );
 }
 
-/// #3684 (review r2 P2-1): an unsigned entry ahead of its signed twin took the
+/// #3684: an unsigned entry ahead of its signed twin took the
 /// "active" mark, so removing "the active row" left the signed entry in the
 /// file to grant again at the next start and after any reload.
 #[cfg(unix)]
@@ -125,7 +125,7 @@ fn an_unsigned_twin_ahead_of_the_signed_entry_does_not_take_the_active_mark() {
     removed_entry_stays_removed(&key, &config, &key_path, state);
 }
 
-/// #3684 (review r2 P2-1): the same, with a twin signed by another key (a
+/// #3684: the same, with a twin signed by another key (a
 /// rotation) ahead of the entry this session verified.
 #[cfg(unix)]
 #[test]
@@ -141,7 +141,7 @@ fn a_stale_key_twin_ahead_of_the_signed_entry_does_not_take_the_active_mark() {
     removed_entry_stays_removed(&key, &config, &key_path, state);
 }
 
-/// #3684 (review r2 P2-2): another writer removes `jq` from the file, then this
+/// #3684: another writer removes `jq` from the file, then this
 /// session answers "Allow permanently" to something else. The gate reloads the
 /// policy; `jq` stays in force, so it must stay listed and removable.
 #[cfg(unix)]
@@ -173,7 +173,7 @@ fn a_reload_after_another_writer_removed_an_entry_keeps_it_listed() {
     );
 }
 
-/// #3684 (review r2 P2-2): `$NEWT_CONFIG` names another config, so the gate
+/// #3684: `$NEWT_CONFIG` names another config, so the gate
 /// reloads beside it. The start-up grants stay in force and must stay listed.
 #[cfg(unix)]
 #[test]
@@ -220,7 +220,7 @@ pub(super) fn signed_state(
     (dir, state, config, key_path)
 }
 
-/// #3684 (review r2 P2-3): `/srv` rw stays beside `/srv/data` rw. The next
+/// #3684: `/srv` rw stays beside `/srv/data` rw. The next
 /// turn permits `/srv/data` by prefix, so the result line must not say the
 /// next request prompts.
 #[cfg(unix)]
@@ -237,7 +237,7 @@ fn an_overlapping_parent_entry_still_covers_the_removed_child() {
     );
 }
 
-/// #3684 (review r2 P2-3): `/srv/data` ro and rw. Removing the rw row withdraws
+/// #3684: `/srv/data` ro and rw. Removing the rw row withdraws
 /// write only, and the line must say which kind still runs.
 #[cfg(unix)]
 #[test]
@@ -263,7 +263,7 @@ fn removing_write_beside_read_names_the_kind_that_is_still_covered() {
     );
 }
 
-/// #3684 (review r2 P2-4): with a stdio MCP server and a `/flock` member
+/// #3684: with a stdio MCP server and a `/flock` member
 /// running, the result line (the record of what was done) names both.
 #[test]
 fn the_result_line_names_running_children() {
@@ -281,7 +281,7 @@ fn the_result_line_names_running_children() {
     );
 }
 
-/// #3684 (review r2 P2-4): a `/flock` member holds the session's net authority
+/// #3684: a `/flock` member holds the session's net authority
 /// too; the row and the result line name it, and name the MCP servers always.
 #[test]
 fn a_net_row_and_its_result_line_name_a_running_flock_member() {
@@ -309,7 +309,7 @@ fn a_net_row_and_its_result_line_name_a_running_flock_member() {
     );
 }
 
-/// #3684 (review r2 P2-5): "Allow permanently" on a path the writer normalizes
+/// #3684: "Allow permanently" on a path the writer normalizes
 /// (`/srv/data/` is stored as `/srv/data`) prompted again for the same request
 /// in the same turn.
 #[cfg(unix)]
@@ -332,7 +332,7 @@ fn allow_permanently_a_non_normalized_fs_path_then_the_same_request_runs() {
     }
 }
 
-/// #3684 (review r2 P2-5): each durable pre-answer matches the normalized
+/// #3684: each durable pre-answer matches the normalized
 /// spelling on its own. A verified entry in the policy answers `/srv/data/`
 /// with no recalled grant, and a recalled grant answers it with no entry.
 #[cfg(unix)]
@@ -408,7 +408,7 @@ fn permanent_live_effect_net() {
     permanent_live_effect(DenialKind::Net, "example.org");
 }
 
-/// #3684 (review r2 P3-1): a file that does not parse still holds its entries;
+/// #3684: a file that does not parse still holds its entries;
 /// the live ones are not "gone from approve.toml".
 #[cfg(unix)]
 #[test]
@@ -430,7 +430,7 @@ fn a_malformed_file_does_not_say_the_live_entries_left_it() {
     );
 }
 
-/// #3684 (review r2 P3-2): a saved grant a row lists is not "cannot be listed".
+/// #3684: a saved grant a row lists is not "cannot be listed".
 #[cfg(unix)]
 #[test]
 fn the_saved_count_leaves_out_the_grants_a_row_lists() {
@@ -448,7 +448,7 @@ fn the_saved_count_leaves_out_the_grants_a_row_lists() {
     assert!(lines.iter().any(|l| l.starts_with("1 grant ")), "{lines:?}");
 }
 
-/// #3684 (review r2 P3-2, mutant R2): a save adds this session's snapshot to
+/// #3684: a save adds this session's snapshot to
 /// the recalled grants and nothing else from the store.
 #[test]
 fn a_save_adds_only_this_sessions_snapshot() {
@@ -470,7 +470,7 @@ fn a_save_adds_only_this_sessions_snapshot() {
         .contains(&(DenialKind::Exec, "other-session".into())));
 }
 
-/// #3684 (review r2 P3-3, mutant R3): a saved fs grant spelled `/srv/./data`
+/// #3684: a saved fs grant spelled `/srv/./data`
 /// is withdrawn by the `/srv/data` row, and the line says it returns.
 #[cfg(unix)]
 #[test]
@@ -486,7 +486,7 @@ fn a_saved_fs_grant_in_another_spelling_is_withdrawn_and_named() {
         .contains(&(DenialKind::FsWrite, "/srv/./data".into())));
 }
 
-/// #3684 (review r2 P3-5): a failed journal write is on the result line.
+/// #3684: a failed journal write is on the result line.
 #[test]
 fn a_failed_journal_write_is_on_the_result_line() {
     let (dir, config, _key) = fixture();

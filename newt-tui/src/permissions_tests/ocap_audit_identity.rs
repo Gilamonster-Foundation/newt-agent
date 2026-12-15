@@ -1,6 +1,7 @@
-//! `/ocap audit`, round four (#3684, review r3): removal names the entry the
-//! row names, and the result lines and notes say only what is true. Every test
-//! drives the real gate and the real listing.
+//! `/ocap audit` entry identity (#3684): removal names the entry the row names
+//! (by target and signature, across re-signs and rotations), and the result
+//! lines and notes say only what is true. Every test drives the real gate and
+//! the real listing.
 
 #[cfg(unix)]
 use super::ocap_audit_gate::{ask, next, remove_via, request, row_with, save};
@@ -57,7 +58,7 @@ pub(super) fn restarted(config: &std::path::Path, key: &Key) -> PermissionPrompt
     state
 }
 
-/// #3684 (review r3 P2-1, R3-A). Rotate the root key and re-sign the file
+/// #3684. Rotate the root key and re-sign the file
 /// while the session runs, then answer one "Allow permanently". The reload
 /// holds `jq` under the new key; the carry used to add the stale `jq` beside
 /// it, and removing that orphan row dropped the live entry. Now `jq` is listed
@@ -134,7 +135,7 @@ fn pair_state() -> PermissionPromptState {
     state
 }
 
-/// #3684 (review r3 P2-1, r4 P3-3): removal takes the entry whose target AND
+/// #3684: removal takes the entry whose target AND
 /// signature match the row, whatever the in-memory order: the second entry
 /// and the first, from a fresh state each time, for exec, fs and net alike.
 #[test]
@@ -159,7 +160,7 @@ fn revoke_durable_removes_only_the_entry_with_the_rows_signature() {
     }
 }
 
-/// #3684 (review r3 P3-1, R3-C and R3-G): whether the next request prompts,
+/// #3684: whether the next request prompts,
 /// is refused or runs depends on the gate's mode, which the line cannot see.
 #[test]
 fn the_line_and_the_row_do_not_promise_a_prompt() {
@@ -178,7 +179,7 @@ fn fs_state(toml: &str) -> (tempfile::TempDir, PermissionPromptState, std::path:
     (dir, state, config)
 }
 
-/// #3684 (review r3 P3-3, R3-D): the clause for the session's own authority
+/// #3684: the clause for the session's own authority
 /// is said only when no earlier predicate matched. `/srv/data` ro beside rw:
 /// the read is covered by the two durable predicates and by nothing else.
 #[cfg(unix)]
@@ -212,7 +213,7 @@ fn a_parent_entry_alone_is_named_as_the_sessions_own_authority() {
     );
 }
 
-/// #3684 (review r3 P3-5): the ceiling narrows what the next turn recalls, so
+/// #3684: the ceiling narrows what the next turn recalls, so
 /// the same removal reads differently with a ceiling than without one.
 #[test]
 fn a_ceiling_with_a_value_narrows_the_sessions_own_authority() {
@@ -238,7 +239,7 @@ fn a_ceiling_with_a_value_narrows_the_sessions_own_authority() {
     assert!(line(Some(&narrow)).ends_with("No longer pre-approved."));
 }
 
-/// #3684 (review r3 P3-3): `/flock` has no restart; the way out is `stop`.
+/// #3684: `/flock` has no restart; the way out is `stop`.
 #[test]
 fn a_flock_member_is_stopped_not_restarted() {
     let (_dir, config, _key) = fixture();
@@ -259,7 +260,7 @@ fn a_flock_member_is_stopped_not_restarted() {
     );
 }
 
-/// #3684 (review r3 P3-3, R3-F): with approve.toml malformed the orphan row
+/// #3684: with approve.toml malformed the orphan row
 /// says it could not be read; the result line must not say "not in approve.toml".
 #[cfg(unix)]
 #[test]
@@ -278,7 +279,7 @@ fn a_malformed_file_removal_does_not_say_not_in_approve_toml() {
     );
 }
 
-/// #3684 (review r3 P3-4, R3-E): a rotation without a re-sign. The reload
+/// #3684: a rotation without a re-sign. The reload
 /// drops `jq` for its signature, the carry keeps it in force, and its row says so.
 #[cfg(unix)]
 #[test]
@@ -303,7 +304,7 @@ fn an_entry_the_reload_dropped_for_its_signature_is_marked_as_kept() {
     );
 }
 
-/// #3684 (review r3 P3-5, mutant R5): a reload of a file that still holds every
+/// #3684: a reload of a file that still holds every
 /// entry lists each once, with no orphan twin.
 #[cfg(unix)]
 #[test]
@@ -331,7 +332,7 @@ fn a_reload_of_entries_the_file_still_holds_lists_each_once() {
     );
 }
 
-/// #3684 (review r3 P3-5, mutant R6): a saved grant in a raw spelling
+/// #3684: a saved grant in a raw spelling
 /// answers its own spelling at the gate.
 #[cfg(unix)]
 #[test]
@@ -364,11 +365,6 @@ fn the_screen_before_and_after_a_removal() {
     let line = remove(&mut state, &config, &row)
         .replace(&config.parent().unwrap().display().to_string(), "<tmp>");
     let after = ocap_audit::list_lines(&state, None);
-    println!(
-        "SCREEN before:\n{}\nRESULT: {line}\nSCREEN after:\n{}",
-        before.join("\n"),
-        after.join("\n")
-    );
     assert_eq!(before.len(), after.len() + 1);
     // The notes the plain listing exists to say.
     assert!(
