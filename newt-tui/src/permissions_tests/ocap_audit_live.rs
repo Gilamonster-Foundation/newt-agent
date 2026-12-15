@@ -322,6 +322,44 @@ fn allow_permanently_a_non_normalized_fs_path_then_the_same_request_runs() {
     }
 }
 
+/// #3684 (review r2 P2-5): each durable pre-answer matches the normalized
+/// spelling on its own. A verified entry in the policy answers `/srv/data/`
+/// with no recalled grant, and a recalled grant answers it with no entry.
+#[cfg(unix)]
+#[test]
+fn each_durable_pre_answer_matches_the_normalized_fs_spelling() {
+    let dir = tempfile::tempdir().unwrap();
+    let (key, config, key_path) = key_and_config(dir.path());
+    let text = signed(&key, "[[fs]]\npath = \"/srv/data\"\nwrite = true\n");
+    std::fs::write(config.with_file_name("ocap").join("approve.toml"), text).unwrap();
+    let (policy, _) = load_store(&config, Some(key.public().as_bytes()));
+    let mut entry_only = PermissionPromptState {
+        ocap_policy: policy,
+        ..Default::default()
+    };
+    let spelled = request(DenialKind::FsWrite, "/srv/data/");
+    let (asked, allowed) = ask(
+        &mut entry_only,
+        &config,
+        &key_path,
+        PromptChoice::Deny,
+        &spelled,
+    );
+    assert_eq!((asked, allowed), (0, true), "the policy entry alone");
+    let mut grant_only = PermissionPromptState::default();
+    grant_only
+        .durable_grants
+        .insert((DenialKind::FsWrite, "/srv/data".into()));
+    let (asked, allowed) = ask(
+        &mut grant_only,
+        &config,
+        &key_path,
+        PromptChoice::Deny,
+        &spelled,
+    );
+    assert_eq!((asked, allowed), (0, true), "the recalled grant alone");
+}
+
 /// The permanent case's live effect, without the row count: remove the durable
 /// row and ask again.
 fn permanent_live_effect(kind: DenialKind, target: &str) {
