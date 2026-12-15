@@ -331,3 +331,28 @@ fn a_saved_grant_in_a_raw_spelling_answers_its_own_spelling() {
     );
     assert_eq!((asked, allowed), (0, true));
 }
+
+/// The plain screen `/ocap audit` prints, before and after one removal, with
+/// the removal's result line. `--nocapture` shows it; the asserts pin the shape.
+#[cfg(unix)]
+#[test]
+fn the_screen_before_and_after_a_removal() {
+    let (_dir, mut state, config, _key) =
+        signed_state("[[exec]]\ntarget = \"jq\"\n\n[[fs]]\npath = \"/srv/data\"\nwrite = true\n");
+    state
+        .session_grants
+        .insert((DenialKind::Net, "example.org".into()));
+    let before = ocap_audit::list_lines(&state, None);
+    let row = row_with(&rows(&state, &config), "jq");
+    let line = remove(&mut state, &config, &row)
+        .replace(&config.parent().unwrap().display().to_string(), "<tmp>");
+    let after = ocap_audit::list_lines(&state, None);
+    println!(
+        "SCREEN before:\n{}\nRESULT: {line}\nSCREEN after:\n{}",
+        before.join("\n"),
+        after.join("\n")
+    );
+    assert_eq!(before.len(), after.len() + 1);
+    assert!(line.contains("No longer pre-approved."), "{line}");
+    assert!(!after.iter().any(|l| l.contains("jq")));
+}
