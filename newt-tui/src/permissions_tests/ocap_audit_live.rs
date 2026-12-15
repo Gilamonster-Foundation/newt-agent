@@ -210,7 +210,14 @@ fn a_reload_beside_a_pinned_config_keeps_the_startup_grants_listed() {
     );
     let wc = row_with(&listed, "wc");
     assert!(
-        matches!(wc, AuditRow::Durable { index: Some(0), .. }),
+        matches!(
+            wc,
+            AuditRow::Durable {
+                index: Some(0),
+                active: true,
+                ..
+            }
+        ),
         "the audit must read the file the gate reloaded from: {wc:?}"
     );
     remove(&mut state, &pinned, &jq);
