@@ -127,7 +127,6 @@ async fn a_real_change_to_the_conflicted_file_between_failures_is_not_named() {
         "git rebase upstream",
     ])
     .await;
-    eprintln!("RESULTS {results:#?}");
     assert_eq!(results.len(), 4, "{results:#?}");
     assert!(results[3].contains("CONFLICT"), "{results:#?}");
     assert!(!results[3].contains("same failure as"), "{results:#?}");
