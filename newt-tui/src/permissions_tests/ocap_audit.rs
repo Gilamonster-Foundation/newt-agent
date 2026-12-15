@@ -6,6 +6,10 @@ use newt_core::ocap_store::{load_store, sign_approves, CapabilityClass, PolicyFi
 use newt_policy::caveats::{Caveats, CaveatsExt as _, Scope};
 use newt_policy::DenialKind;
 
+fn remove(state: &mut PermissionPromptState, text: &str, row: &AuditRow) -> Result<String, String> {
+    super::ocap_audit_gate::remove_via(state, text, row, None, None)
+}
+
 fn base() -> Caveats {
     Caveats {
         exec: Scope::only(Vec::<String>::new()),
@@ -39,7 +43,12 @@ fn covered(state: &PermissionPromptState, cmd: &str) -> bool {
 fn session_with_store(
     dir: &std::path::Path,
     targets: &[&str],
-) -> (PermissionPromptState, std::path::PathBuf, String) {
+) -> (
+    PermissionPromptState,
+    std::path::PathBuf,
+    String,
+    agent_mesh_protocol::UserKey,
+) {
     let key = agent_mesh_protocol::UserKey::generate();
     let toml: String = targets
         .iter()
@@ -60,7 +69,7 @@ fn session_with_store(
         ..Default::default()
     };
     assert_eq!(state.fold_ocap_approvals(), targets.len());
-    (state, config, text)
+    (state, config, text, key)
 }
 
 /// #3684: the operator answered "Session allow" or "Allow permanently" to a
@@ -73,7 +82,7 @@ fn session_with_store(
 #[test]
 fn removing_a_mistaken_approval_makes_the_next_request_prompt_again() {
     let temp = tempfile::tempdir().unwrap();
-    let (mut state, _config, text) = session_with_store(temp.path(), &["rm", "cargo"]);
+    let (mut state, config, text, key) = session_with_store(temp.path(), &["rm", "cargo"]);
     state
         .session_grants
         .insert((DenialKind::Exec, "curl".into()));
@@ -86,11 +95,11 @@ fn removing_a_mistaken_approval_makes_the_next_request_prompt_again() {
             .unwrap()
             .clone()
     };
-    let msg = ocap_audit::remove(&mut state, &text, &pick(" curl"), None).unwrap();
+    let msg = remove(&mut state, &text, &pick(" curl")).unwrap();
     assert!(msg.contains("curl"), "{msg}");
     assert!(!covered(&state, "curl"), "session allow still covers");
 
-    ocap_audit::remove(&mut state, &text, &pick(" rm"), None).unwrap();
+    remove(&mut state, &text, &pick(" rm")).unwrap();
     assert!(!covered(&state, "rm"), "durable approval still covers");
     assert!(
         covered(&state, "cargo"),
@@ -114,15 +123,20 @@ fn removing_a_mistaken_approval_makes_the_next_request_prompt_again() {
         .collect();
     assert_eq!(backups.len(), 1);
     assert_eq!(std::fs::read_to_string(backups[0].path()).unwrap(), text);
-    // Reloading is the proof the survivor's signature was untouched.
-    let key_ok = PolicyFile::parse(&text).unwrap().exec[1].sig == file.exec[0].sig;
-    assert!(key_ok, "surviving entry lost its signature");
+    // Reloading is the proof the survivor's signature was untouched: it
+    // verifies against the key, with no warning, and still grants.
+    let (reloaded, warnings) = load_store(&config, Some(key.public().as_bytes()));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(
+        newt_core::ocap_store::approved_grants(&reloaded),
+        [(DenialKind::Exec, "cargo".to_string())]
+    );
 }
 
 #[test]
 fn rows_list_session_allows_then_durable_entries_with_a_live_note() {
     let temp = tempfile::tempdir().unwrap();
-    let (mut state, _config, text) = session_with_store(temp.path(), &["cargo"]);
+    let (mut state, _config, text, _key) = session_with_store(temp.path(), &["cargo"]);
     state
         .session_grants
         .insert((DenialKind::Net, "example.org".into()));

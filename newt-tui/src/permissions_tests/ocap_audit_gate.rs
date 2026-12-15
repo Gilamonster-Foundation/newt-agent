@@ -12,7 +12,7 @@ use newt_policy::{DenialKind, PermissionGate as _, PermissionRequest};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 
-fn open_caveats() -> Caveats {
+pub(super) fn open_caveats() -> Caveats {
     Caveats {
         fs_read: Scope::All,
         fs_write: Scope::All,
@@ -24,7 +24,7 @@ fn open_caveats() -> Caveats {
 }
 
 /// `(temp dir, config.toml path, root key path)`; never `~/.newt`.
-fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
+pub(super) fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
     let dir = tempfile::TempDir::new().unwrap();
     let config = dir.path().join("config.toml");
     let key_path = dir.path().join("identity.pem");
@@ -34,7 +34,7 @@ fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
     (dir, config, key_path)
 }
 
-fn request(kind: DenialKind, target: &str) -> PermissionRequest {
+pub(super) fn request(kind: DenialKind, target: &str) -> PermissionRequest {
     PermissionRequest {
         tool: match kind {
             DenialKind::Exec => "run_command",
@@ -51,7 +51,7 @@ fn request(kind: DenialKind, target: &str) -> PermissionRequest {
 }
 
 /// Ask once, answering any prompt with `choice`; returns `(prompts, allowed)`.
-fn ask(
+pub(super) fn ask(
     state: &mut PermissionPromptState,
     config: &Path,
     key_path: &Path,
@@ -94,7 +94,7 @@ fn ask(
 }
 
 /// The next request after a removal: a prompt is answered Deny.
-fn next(
+pub(super) fn next(
     state: &mut PermissionPromptState,
     config: &Path,
     key: &Path,
@@ -111,12 +111,12 @@ fn next(
     .0
 }
 
-fn approve_text(config: &Path) -> String {
+pub(super) fn approve_text(config: &Path) -> String {
     std::fs::read_to_string(config.with_file_name("ocap").join("approve.toml")).unwrap_or_default()
 }
 
 /// Every target left in the file (not a substring search: signatures are base64).
-fn file_targets(config: &Path) -> Vec<String> {
+pub(super) fn file_targets(config: &Path) -> Vec<String> {
     let file = PolicyFile::parse(&approve_text(config)).unwrap();
     let exec = file.exec.iter().map(|e| e.target.clone());
     let fs = file.fs.iter().map(|e| e.path.clone());
@@ -125,23 +125,64 @@ fn file_targets(config: &Path) -> Vec<String> {
         .collect()
 }
 
-fn rows(state: &PermissionPromptState, config: &Path) -> Vec<AuditRow> {
+pub(super) fn rows(state: &PermissionPromptState, config: &Path) -> Vec<AuditRow> {
     ocap_audit::rows(state, &approve_text(config)).unwrap()
 }
 
-fn remove(state: &mut PermissionPromptState, config: &Path, row: &AuditRow) -> String {
-    state.ocap_policy_config = Some(config.to_path_buf());
-    ocap_audit::remove(state, &approve_text(config), row, None).unwrap()
+pub(super) fn remove(state: &mut PermissionPromptState, config: &Path, row: &AuditRow) -> String {
+    remove_running(state, config, row, (false, false))
 }
 
-fn row_with(rows: &[AuditRow], label: &str) -> AuditRow {
+/// Remove `row` while `(stdio MCP server, /flock member)` are running, the way
+/// chat's `/ocap audit` does, over a session base that grants nothing.
+pub(super) fn remove_running(
+    state: &mut PermissionPromptState,
+    config: &Path,
+    row: &AuditRow,
+    (mcp_stdio, flock): (bool, bool),
+) -> String {
+    state.ocap_policy_config = Some(config.to_path_buf());
+    remove_via(
+        state,
+        &approve_text(config),
+        row,
+        None,
+        ocap_audit::holders(mcp_stdio, flock),
+    )
+    .unwrap()
+}
+
+/// `ocap_audit::remove` over a session base that grants nothing.
+pub(super) fn remove_via(
+    state: &mut PermissionPromptState,
+    reviewed: &str,
+    row: &AuditRow,
+    journal: Option<&ocap_audit::Journal<'_>>,
+    holders: Option<ocap_audit::Holders>,
+) -> Result<String, String> {
+    let base = Caveats {
+        fs_read: Scope::only(Vec::<String>::new()),
+        fs_write: Scope::only(Vec::<String>::new()),
+        exec: Scope::only(Vec::<String>::new()),
+        net: Scope::only(Vec::<String>::new()),
+        ..Caveats::top()
+    };
+    let session = ocap_audit::Session {
+        holders,
+        base: &base,
+        ceiling: None,
+    };
+    ocap_audit::remove(state, reviewed, row, journal, &session)
+}
+
+pub(super) fn row_with(rows: &[AuditRow], label: &str) -> AuditRow {
     rows.iter()
         .find(|r| r.label().contains(label))
         .unwrap_or_else(|| panic!("no row {label:?} in {rows:?}"))
         .clone()
 }
 
-fn durable_row(rows: &[AuditRow]) -> AuditRow {
+pub(super) fn durable_row(rows: &[AuditRow]) -> AuditRow {
     rows.iter()
         .find(|r| matches!(r, AuditRow::Durable { .. }))
         .unwrap_or_else(|| panic!("no durable row in {rows:?}"))
@@ -269,7 +310,7 @@ fn session_allow_saved_then_remove_the_session_net_row_prompts_again() {
 }
 
 /// A signed `approve.toml` from `toml`, loaded the way a session loads it.
-fn signed_session(
+pub(super) fn signed_session(
     dir: &Path,
     toml: &str,
 ) -> (
@@ -383,7 +424,7 @@ fn removing_a_session_allow_also_drops_its_unspent_once_grant() {
 
 /// A saved grant (`session-grants.age`) is in `durable_grants` and in
 /// `saved_grants`, like a restart or `/permissions save` leaves it.
-fn save(state: &mut PermissionPromptState, kind: DenialKind, target: &str) {
+pub(super) fn save(state: &mut PermissionPromptState, kind: DenialKind, target: &str) {
     let grant = (kind, target.to_string());
     state.durable_grants.insert(grant.clone());
     state.saved_grants.insert(grant);
@@ -404,7 +445,7 @@ fn a_removal_names_the_saved_grant_that_returns_and_the_panel_counts_it() {
         .find(|l| l.contains("saved with /permissions save"))
         .unwrap();
     assert!(
-        line.starts_with("2 grants") && line.contains("session-grants.age"),
+        line.starts_with("1 grant ") && line.contains("session-grants.age"),
         "{line}"
     );
     let listed = rows(&state, &config);
@@ -483,8 +524,9 @@ fn an_unverified_entry_reads_inactive() {
     );
 }
 
-/// #3684 (review r1 P2-4): with a stdio MCP server or a `/flock` member
-/// running, every row says it keeps the authority until reconnect or restart.
+/// #3684 (review r1 P2-4, r2 P2-4): with a stdio MCP server or a `/flock`
+/// member running, every row names it; a net row names the member (the MCP
+/// half is its standing text).
 #[test]
 fn every_row_names_running_children_that_keep_the_authority() {
     let holders = ocap_audit::holders(true, true).unwrap();
@@ -513,11 +555,14 @@ fn every_row_names_running_children_that_keep_the_authority() {
     ] {
         let note = row.note(Some(&holders));
         assert!(
-            net || (note.contains("stdio MCP server")
-                && note.contains("/flock member")
-                && note.contains("/mcp reconnect")),
+            note.contains("/flock member") && note.contains("MCP server"),
             "{note}"
         );
+        assert!(
+            net || (note.contains("stdio MCP server") && note.contains("Reconnect in /mcp")),
+            "{note}"
+        );
+        assert!(!note.contains("/mcp reconnect"), "{note}");
         assert!(!row.note(None).contains("/flock"));
     }
     assert!(ocap_audit::holders(false, false).is_none());
@@ -559,7 +604,7 @@ fn a_removal_is_journaled_warns_about_comments_and_backs_up_privately() {
         conversation: "c1",
     };
     let row = row_with(&rows(&state, &config), "jq");
-    let message = ocap_audit::remove(&mut state, &with_comment, &row, Some(&journal)).unwrap();
+    let message = remove_via(&mut state, &with_comment, &row, Some(&journal), None).unwrap();
     assert!(message.contains("comments were not kept"), "{message}");
     let logged = std::fs::read_to_string(&log).unwrap();
     assert!(
@@ -585,7 +630,7 @@ fn a_changed_file_is_refused_in_the_audits_own_words() {
     let dir = tempfile::tempdir().unwrap();
     let (mut state, config, _key, _k) = signed_session(dir.path(), "[[exec]]\ntarget = \"jq\"\n");
     let row = row_with(&rows(&state, &config), "jq");
-    let error = ocap_audit::remove(&mut state, "# stale\n", &row, None).unwrap_err();
+    let error = remove_via(&mut state, "# stale\n", &row, None, None).unwrap_err();
     assert!(
         error.contains("review it again") && !error.contains("doctor"),
         "{error}"

@@ -5710,14 +5710,18 @@ fn session_body(
                                         path: permission_log_path.as_deref(),
                                         conversation: &active_conversation_id,
                                     },
-                                    holders.as_deref(),
+                                    &crate::ocap_audit::Session {
+                                        holders,
+                                        base: cap.caveats(),
+                                        ceiling: cap.delegation().map(|d| d.caveats()),
+                                    },
                                     interactive,
                                     &ask_surface,
                                     |height| surface.open_panel(PanelMode::Inline(height)),
                                 );
                                 #[cfg(not(feature = "rich-tui"))]
                                 let lines =
-                                    crate::ocap_audit::lines(&permission_state, holders.as_deref());
+                                    crate::ocap_audit::lines(&permission_state, holders.as_ref());
                                 for line in lines {
                                     print_newt(&line, color, verbose);
                                 }

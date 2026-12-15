@@ -24,8 +24,8 @@ mod revoke;
 #[path = "permission_workflow.rs"]
 mod workflow;
 pub(crate) use newt_policy::PermissionAction as PromptChoice;
-#[cfg(any(test, feature = "rich-tui"))]
 pub(crate) use revoke::kinds_of as revoke_kinds;
+pub(crate) use revoke::same_target;
 pub(crate) use workflow::{load_session_grants, PermissionWorkflow};
 // D0 (#1878): the legacy form is not named here at all any more. C0a moved
 // rendering off it; C3c removed the web card's reconstruction; D0 moved the
@@ -2700,10 +2700,9 @@ impl<F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> PromptPermiss
                 continue;
             }
             if !operation_only
-                && self
-                    .state
-                    .durable_grants
-                    .contains(&(req.kind, req.target.clone()))
+                && self.state.durable_grants.iter().any(|(kind, target)| {
+                    *kind == req.kind && same_target(req.kind, target, &req.target)
+                })
                 && self.danger.classify(req.kind, &req.target) != danger::DangerTier::High
             {
                 self.record(Some(req), "allow", "encrypted-permanent", None);
@@ -2714,7 +2713,7 @@ impl<F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> PromptPermiss
                 && newt_core::ocap_store::evaluate_request(
                     &self.state.ocap_policy,
                     req.kind,
-                    &req.target,
+                    &revoke::canonical_target(req.kind, &req.target),
                 ) == Some(newt_core::ocap_store::Verdict::Approve)
                 && self.danger.classify(req.kind, &req.target) != danger::DangerTier::High
             {
@@ -2935,9 +2934,7 @@ impl<F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> PromptPermiss
                                         let root_vk = Some(root.public().as_bytes());
                                         let (policy, warnings) =
                                             newt_core::ocap_store::load_store(config_path, root_vk);
-                                        self.state.ocap_policy = policy;
-                                        self.state.ocap_policy_config =
-                                            Some(config_path.to_path_buf());
+                                        self.state.adopt_reloaded_policy(policy, config_path);
                                         for w in &warnings {
                                             self.notice(
                                                 window.as_ref(),
@@ -3098,6 +3095,10 @@ mod ocap_audit_tests;
 #[cfg(test)]
 #[path = "permissions_tests/ocap_audit_gate.rs"]
 mod ocap_audit_gate;
+
+#[cfg(test)]
+#[path = "permissions_tests/ocap_audit_live.rs"]
+mod ocap_audit_live;
 
 #[cfg(test)]
 #[path = "permissions_tests/permanent_grant_writer.rs"]

@@ -9,15 +9,16 @@ use super::PermissionPromptState;
 use newt_core::ocap_store::{CapabilityClass, Verdict};
 use newt_policy::DenialKind;
 
-#[cfg(any(test, feature = "rich-tui"))]
+/// A verified `approve.toml` entry in force: `(class, target, write, sig)`.
+pub(crate) type LiveApproval = (CapabilityClass, String, bool, Option<String>);
+
 fn is_fs(kind: DenialKind) -> bool {
     matches!(kind, DenialKind::FsRead | DenialKind::FsWrite)
 }
 
-#[cfg(any(test, feature = "rich-tui"))]
 /// Whether two grant targets name one thing: the approve file holds fs paths
 /// normalized, a session grant holds the raw request target.
-fn same_target(kind: DenialKind, a: &str, b: &str) -> bool {
+pub(crate) fn same_target(kind: DenialKind, a: &str, b: &str) -> bool {
     a == b
         || (is_fs(kind)
             && matches!(
@@ -29,7 +30,17 @@ fn same_target(kind: DenialKind, a: &str, b: &str) -> bool {
             ))
 }
 
-#[cfg(any(test, feature = "rich-tui"))]
+/// The spelling the approve store keeps a target in: fs paths normalized, as
+/// `persist_approve` writes them. The gate's durable pre-answers match on it.
+pub(super) fn canonical_target(kind: DenialKind, target: &str) -> String {
+    if is_fs(kind) {
+        if let Ok(path) = newt_core::ocap_store::normalize_fs_path(target) {
+            return path;
+        }
+    }
+    target.to_owned()
+}
+
 /// The recalled grants an `approve.toml` entry produces.
 pub(crate) fn kinds_of(class: CapabilityClass, write: bool) -> &'static [DenialKind] {
     match class {
@@ -46,31 +57,81 @@ impl PermissionPromptState {
         self.session_grants.iter().cloned().collect()
     }
 
-    /// The verified `approve.toml` entries in force: `(class, target, write)`.
-    pub(crate) fn live_approvals(&self) -> Vec<(CapabilityClass, String, bool)> {
+    /// The verified `approve.toml` entries in force: `(class, target, write,
+    /// sig)`. The signature tells a verified entry from an unsigned or
+    /// stale-key twin of it that the file also holds.
+    pub(crate) fn live_approvals(&self) -> Vec<LiveApproval> {
         let Some(a) = self.ocap_policy.files.get(&Verdict::Approve) else {
             return Vec::new();
         };
-        let exec = a
-            .exec
-            .iter()
-            .map(|e| (CapabilityClass::Exec, e.target.clone(), false));
+        let exec = a.exec.iter().map(|e| {
+            (
+                CapabilityClass::Exec,
+                e.target.clone(),
+                false,
+                e.sig.clone(),
+            )
+        });
         let fs =
             a.fs.iter()
-                .map(|e| (CapabilityClass::Fs, e.path.clone(), e.write));
+                .map(|e| (CapabilityClass::Fs, e.path.clone(), e.write, e.sig.clone()));
         let net = a
             .net
             .iter()
-            .map(|e| (CapabilityClass::Net, e.host.clone(), false));
+            .map(|e| (CapabilityClass::Net, e.host.clone(), false, e.sig.clone()));
         exec.chain(fs).chain(net).collect()
     }
 
-    /// How many grants saved with `/permissions save` are in force. The panel
-    /// cannot list or remove them (they live in `session-grants.age`).
-    pub(crate) fn saved_in_force(&self) -> usize {
+    /// Adopt a policy the gate reloaded from `config`. The reload only ever
+    /// extends `durable_grants`, so the verified approve entries the session
+    /// already holds are carried into the new policy: whatever the file no
+    /// longer holds stays listed (and removable) for as long as it is in force.
+    /// This grants nothing `durable_grants` does not already hold.
+    pub(crate) fn adopt_reloaded_policy(
+        &mut self,
+        mut policy: newt_core::ocap_store::PolicySet,
+        config: &std::path::Path,
+    ) {
+        if let Some(old) = self.ocap_policy.files.get(&Verdict::Approve) {
+            let new = policy.files.entry(Verdict::Approve).or_default();
+            for e in &old.exec {
+                let have =
+                    |n: &newt_core::ocap_store::ExecEntry| n.target == e.target && n.sig == e.sig;
+                if !new.exec.iter().any(have) {
+                    new.exec.push(e.clone());
+                }
+            }
+            for e in &old.fs {
+                let have = |n: &newt_core::ocap_store::FsEntry| {
+                    n.path == e.path && n.write == e.write && n.sig == e.sig
+                };
+                if !new.fs.iter().any(have) {
+                    new.fs.push(e.clone());
+                }
+            }
+            for e in &old.net {
+                let have = |n: &newt_core::ocap_store::NetEntry| n.host == e.host && n.sig == e.sig;
+                if !new.net.iter().any(have) {
+                    new.net.push(e.clone());
+                }
+            }
+        }
+        self.ocap_policy = policy;
+        self.ocap_policy_config = Some(config.to_path_buf());
+    }
+
+    /// How many grants saved with `/permissions save` are in force and listed
+    /// by no row. The panel cannot list or remove those (they live in
+    /// `session-grants.age`); a saved grant a row lists is removed by its row.
+    pub(crate) fn saved_in_force(&self, listed: &[(DenialKind, String)]) -> usize {
         self.saved_grants
             .iter()
             .filter(|g| self.durable_grants.contains(g))
+            .filter(|(k, t)| {
+                !listed
+                    .iter()
+                    .any(|(lk, lt)| lk == k && same_target(*k, lt, t))
+            })
             .count()
     }
 
@@ -135,9 +196,17 @@ impl PermissionPromptState {
 
     #[cfg(any(test, feature = "rich-tui"))]
     /// What still lets a request for `(kind, target)` through without a
-    /// prompt, by the gate's own predicates (`session_grant_covers`, the
-    /// recalled `durable_grants`, the `approve.toml` pre-answer).
-    pub(crate) fn still_covered_by(&self, kind: DenialKind, target: &str) -> Vec<&'static str> {
+    /// prompt: the gate's own predicates (`session_grant_covers`, the recalled
+    /// `durable_grants`, the `approve.toml` pre-answer) and the caveats the
+    /// next turn recalls over `base`, which also cover a path by prefix and
+    /// carry CLI and config grants.
+    pub(crate) fn still_covered_by(
+        &self,
+        kind: DenialKind,
+        target: &str,
+        base: &newt_core::Caveats,
+        ceiling: Option<&newt_core::Caveats>,
+    ) -> Vec<&'static str> {
         let req = newt_policy::PermissionRequest {
             tool: "ocap_audit".into(),
             kind,
@@ -164,6 +233,20 @@ impl PermissionPromptState {
                 == Some(Verdict::Approve)
         {
             by.push("an approve.toml entry in force");
+        }
+        if let Ok(next) = self.peek_recalled_caveats(base, ceiling) {
+            use newt_policy::caveats::{permits_path, CaveatsExt as _};
+            let target = target.to_owned();
+            let permits = match kind {
+                DenialKind::FsRead => permits_path(&next.fs_read, &target),
+                DenialKind::FsWrite => permits_path(&next.fs_write, &target),
+                DenialKind::Exec => next.permits_exec(&target),
+                DenialKind::Net => next.permits_net(&target),
+                _ => false,
+            };
+            if permits {
+                by.push("the session's own authority (a parent entry, or a CLI or config grant)");
+            }
         }
         by
     }

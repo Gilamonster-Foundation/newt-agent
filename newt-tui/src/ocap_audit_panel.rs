@@ -3,7 +3,7 @@
 
 use crate::config_panel::{hint_line, render_panel, RowView};
 use crate::list_cursor::ListCursor;
-use crate::ocap_audit::AuditRow;
+use crate::ocap_audit::{AuditRow, Holders};
 use crate::panel::{Flow, Key, Screen};
 
 const VISIBLE: usize = 12;
@@ -14,11 +14,11 @@ pub(crate) struct OcapAuditPanel {
     picked: Option<usize>,
     /// Status lines above the rows (last result, problems, saved grants).
     lines: Vec<String>,
-    holders: Option<String>,
+    holders: Option<Holders>,
 }
 
 impl OcapAuditPanel {
-    pub(crate) fn new(rows: Vec<AuditRow>, lines: Vec<String>, holders: Option<String>) -> Self {
+    pub(crate) fn new(rows: Vec<AuditRow>, lines: Vec<String>, holders: Option<Holders>) -> Self {
         let mut panel = Self {
             rows: Vec::new(),
             cursor: ListCursor::new(0, VISIBLE, 0),
@@ -62,7 +62,7 @@ impl OcapAuditPanel {
             .chain(self.rows.iter().enumerate().map(|(at, row)| RowView {
                 label: "",
                 value: row.label(),
-                provenance: row.note(self.holders.as_deref()),
+                provenance: row.note(self.holders.as_ref()),
                 selected: self.cursor.at() == at,
                 editable: false,
             }))
@@ -149,7 +149,7 @@ mod tests {
         let mut panel = OcapAuditPanel::new(
             vec![row("jq")],
             vec!["Removed session allow: x. The next request prompts.".into()],
-            Some("a running /flock member keeps the authority".into()),
+            crate::ocap_audit::holders(false, true),
         );
         panel.key(Key::Down);
         let mut terminal =
