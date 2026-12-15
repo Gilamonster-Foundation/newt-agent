@@ -1,5 +1,6 @@
 //! `/ocap audit` entry identity (#3684): removal names the entry the row names
-//! (by target and signature, across re-signs and rotations), and the result
+//! (by signature, among entries that share its target, across re-signs and
+//! rotations), and the result
 //! lines and notes say only what is true. Some tests drive the real gate; the
 //! others check the listing, the result lines and notes, or `revoke_durable`,
 //! directly.

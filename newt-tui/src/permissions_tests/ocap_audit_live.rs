@@ -208,6 +208,11 @@ fn a_reload_beside_a_pinned_config_keeps_the_startup_grants_listed() {
         matches!(jq, AuditRow::Durable { index: None, .. }),
         "the audit must read the file the gate reloaded from: {jq:?}"
     );
+    let wc = row_with(&listed, "wc");
+    assert!(
+        matches!(wc, AuditRow::Durable { index: Some(0), .. }),
+        "the audit must read the file the gate reloaded from: {wc:?}"
+    );
     remove(&mut state, &pinned, &jq);
     assert_eq!(
         next(&mut state, &pinned, &key_path, DenialKind::Exec, "jq"),
