@@ -43,12 +43,22 @@ fn conflicted_repo() -> tempfile::TempDir {
     dir
 }
 
-/// Drive the OpenAI loop through `commands`, one `run_command` per round, and
-/// return the tool result each command produced, in order.
+/// [`run_commands_as`] with full access, as the live session ran.
 async fn run_commands(commands: &[&str]) -> Vec<String> {
+    run_commands_as(commands, true).await
+}
+
+/// Drive the OpenAI loop through `commands`, one `run_command` per round, and
+/// return the tool result each command produced, in order. Confined, the
+/// native broker refuses `git rebase` before it runs.
+async fn run_commands_as(commands: &[&str], full_access: bool) -> Vec<String> {
     let _settings = default_loop_settings();
     let _lock = env_lock().await;
-    let _full_access = EnvVar::set("NEWT_DISABLE_OCAP", "1");
+    let _ocap = if full_access {
+        EnvVar::set("NEWT_DISABLE_OCAP", "1")
+    } else {
+        EnvVar::unset("NEWT_DISABLE_OCAP")
+    };
     let repo = conflicted_repo();
     let workspace = repo.path().to_string_lossy().into_owned();
     let server = MockServer::start().await;
@@ -117,7 +127,43 @@ async fn a_real_change_to_the_conflicted_file_between_failures_is_not_named() {
         "git rebase upstream",
     ])
     .await;
+    eprintln!("RESULTS {results:#?}");
     assert_eq!(results.len(), 4, "{results:#?}");
     assert!(results[3].contains("CONFLICT"), "{results:#?}");
     assert!(!results[3].contains("same failure as"), "{results:#?}");
+}
+
+/// #3686 review: a refusal is a policy answer, not a fault to fix. Confined,
+/// the broker refuses both rebases in the same words, and two different
+/// commands that run and are denied a read print the same output and change no
+/// files. Neither pair gets a note.
+#[tokio::test]
+#[serial_test::serial(anthropic_loop_env)]
+async fn a_refused_command_reached_twice_by_different_commands_is_not_named() {
+    use std::os::unix::fs::PermissionsExt;
+    // Outside the workspace, so the tree observer never has to read it.
+    let outside = tempfile::TempDir::new().unwrap();
+    let locked = outside.path().join("locked");
+    std::fs::write(&locked, "secret\n").unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let locked = locked.display();
+    let (read_a, read_b) = (
+        format!("cat {locked} && true"),
+        format!("true && cat {locked}"),
+    );
+    let results = run_commands_as(
+        &["git rebase main", "git rebase upstream", &read_a, &read_b],
+        false,
+    )
+    .await;
+    assert_eq!(results.len(), 4, "{results:#?}");
+    assert!(results[1].contains("No command ran"), "{results:#?}");
+    assert_eq!(
+        results[2],
+        results[3].split("\nrepeat:").next().unwrap(),
+        "{results:#?}"
+    );
+    for result in &results {
+        assert!(!result.contains("same failure as"), "{results:#?}");
+    }
 }
