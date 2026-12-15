@@ -6,8 +6,11 @@
 use super::workflow::review_session_grants;
 use super::*;
 use crate::ocap_audit::{self, AuditRow};
+#[cfg(unix)]
 use newt_core::ocap_store::{load_store, sign_approves, PolicyFile};
-use newt_policy::caveats::{Caveats, CaveatsExt as _, CountBound, Scope};
+#[cfg(unix)]
+use newt_policy::caveats::CaveatsExt as _;
+use newt_policy::caveats::{Caveats, CountBound, Scope};
 use newt_policy::{DenialKind, PermissionGate as _, PermissionRequest};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -116,6 +119,7 @@ pub(super) fn approve_text(config: &Path) -> String {
 }
 
 /// Every target left in the file (not a substring search: signatures are base64).
+#[cfg(unix)]
 pub(super) fn file_targets(config: &Path) -> Vec<String> {
     let file = PolicyFile::parse(&approve_text(config)).unwrap();
     let exec = file.exec.iter().map(|e| e.target.clone());
@@ -182,6 +186,7 @@ pub(super) fn row_with(rows: &[AuditRow], label: &str) -> AuditRow {
         .clone()
 }
 
+#[cfg(unix)]
 pub(super) fn durable_row(rows: &[AuditRow]) -> AuditRow {
     rows.iter()
         .find(|r| matches!(r, AuditRow::Durable { .. }))
@@ -191,6 +196,7 @@ pub(super) fn durable_row(rows: &[AuditRow]) -> AuditRow {
 
 /// #3684 (the issue's own case): "Allow permanently" answered in THIS session,
 /// then the durable row removed. The next request must prompt exactly once.
+#[cfg(unix)]
 fn permanent_then_remove(kind: DenialKind, target: &str) {
     let (_dir, config, key) = fixture();
     let mut state = PermissionPromptState::default();
@@ -310,6 +316,7 @@ fn session_allow_saved_then_remove_the_session_net_row_prompts_again() {
 }
 
 /// A signed `approve.toml` from `toml`, loaded the way a session loads it.
+#[cfg(unix)]
 pub(super) fn signed_session(
     dir: &Path,
     toml: &str,
@@ -424,6 +431,7 @@ fn removing_a_session_allow_also_drops_its_unspent_once_grant() {
 
 /// A saved grant (`session-grants.age`) is in `durable_grants` and in
 /// `saved_grants`, like a restart or `/permissions save` leaves it.
+#[cfg(unix)]
 pub(super) fn save(state: &mut PermissionPromptState, kind: DenialKind, target: &str) {
     let grant = (kind, target.to_string());
     state.durable_grants.insert(grant.clone());

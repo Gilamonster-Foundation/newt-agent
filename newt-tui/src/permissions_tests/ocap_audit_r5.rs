@@ -2,14 +2,23 @@
 //! cannot fool, a carry that treats spellings as one entry, and result lines
 //! that promise nothing the next turn does not.
 
+#[cfg(unix)]
 use super::ocap_audit_gate::{next, remove, row_with, rows};
+#[cfg(unix)]
 use super::ocap_audit_live::{key_and_config, signed, start};
+#[cfg(unix)]
 use super::ocap_audit_r4::{approve_file, permanent, restarted};
+#[cfg(unix)]
 use super::*;
+#[cfg(unix)]
 use crate::ocap_audit::AuditRow;
+#[cfg(unix)]
+use newt_core::ocap_store::CapabilityClass;
+#[cfg(unix)]
 use newt_policy::DenialKind;
 
 /// The file row with this index.
+#[cfg(unix)]
 fn file_row(state: &PermissionPromptState, config: &std::path::Path, i: usize) -> AuditRow {
     rows(state, config)
         .into_iter()
@@ -152,5 +161,118 @@ fn a_reload_after_the_file_re_spells_a_path_lists_no_orphan() {
     assert!(
         matches!(fs[..], [AuditRow::Durable { active: true, .. }]),
         "{listed:?}"
+    );
+}
+
+/// #3684 (review r5 P2-2, mutant W1: the carry normalizes only the reloaded
+/// side). Passes at `43f4ff497`; it kills W1, it did not fail first. A session
+/// that loaded a raw fs spelling (`/srv/./data`, blessed
+/// as written) reloads an unchanged file. The entry is listed once, active, and
+/// not marked as kept from before the reload.
+#[cfg(unix)]
+#[test]
+fn a_reload_of_a_raw_spelled_entry_lists_it_once_unmarked() {
+    let dir = tempfile::tempdir().unwrap();
+    let (key, config, key_path) = key_and_config(dir.path());
+    let (mut state, warnings) = start(
+        &key,
+        &config,
+        &signed(&key, "[[fs]]\npath = \"/srv/./data\"\nwrite = true\n"),
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    permanent(&mut state, &config, &key_path, "wc");
+    let listed = rows(&state, &config);
+    println!("ROWS after reload: {listed:#?}");
+    assert_eq!(listed.len(), 2, "{listed:?}");
+    let fs = row_with(&listed, "fs rw");
+    assert!(
+        matches!(
+            fs,
+            AuditRow::Durable {
+                index: Some(0),
+                active: true,
+                unverified: false,
+                ..
+            }
+        ),
+        "{fs:?}"
+    );
+    assert!(
+        !fs.note(None).contains("kept from before"),
+        "{}",
+        fs.note(None)
+    );
+}
+
+/// #3684 (review r5 P2-2, mutant W2: the carry ignores `write`). Passes at
+/// `43f4ff497`; it kills W2, it did not fail first. Another writer narrows `/srv/data` rw to ro (re-signed). After a
+/// reload the rw entry is still in force here, so it must keep a row: removing
+/// every listed row must leave write AND read prompting.
+#[cfg(unix)]
+#[test]
+fn a_reload_after_the_file_drops_write_keeps_the_rw_entry_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (key, config, key_path) = key_and_config(dir.path());
+    let (mut state, _) = start(
+        &key,
+        &config,
+        &signed(&key, "[[fs]]\npath = \"/srv/data\"\nwrite = true\n"),
+    );
+    std::fs::write(
+        approve_file(&config),
+        signed(&key, "[[fs]]\npath = \"/srv/data\"\n"),
+    )
+    .unwrap();
+    permanent(&mut state, &config, &key_path, "wc");
+    let listed = rows(&state, &config);
+    println!("ROWS after reload: {listed:#?}");
+    assert!(
+        listed.iter().any(|r| matches!(
+            r,
+            AuditRow::Durable {
+                class: CapabilityClass::Fs,
+                index: None,
+                write: true,
+                active: true,
+                ..
+            }
+        )),
+        "the rw entry in force has no row: {listed:?}"
+    );
+    // Remove every fs row, re-listing each time.
+    for _ in 0..4 {
+        let Some(r) = rows(&state, &config)
+            .into_iter()
+            .find(|r| r.label().contains("/srv/data"))
+        else {
+            break;
+        };
+        let line = remove(&mut state, &config, &r);
+        println!("REMOVED {}: {line}", r.label());
+    }
+    assert!(
+        !rows(&state, &config)
+            .iter()
+            .any(|r| r.label().contains("/srv/data")),
+        "a row would not go"
+    );
+    let w = next(
+        &mut state,
+        &config,
+        &key_path,
+        DenialKind::FsWrite,
+        "/srv/data",
+    );
+    let rd = next(
+        &mut state,
+        &config,
+        &key_path,
+        DenialKind::FsRead,
+        "/srv/data",
+    );
+    assert_eq!(
+        (w, rd),
+        (1, 1),
+        "write/read still in force with no row left"
     );
 }

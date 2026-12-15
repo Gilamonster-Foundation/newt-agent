@@ -3,13 +3,16 @@
 use super::*;
 use crate::ocap_audit::{self, AuditRow};
 use newt_core::ocap_store::{load_store, sign_approves, CapabilityClass, PolicyFile};
+#[cfg(unix)]
 use newt_policy::caveats::{Caveats, CaveatsExt as _, Scope};
 use newt_policy::DenialKind;
 
+#[cfg(unix)]
 fn remove(state: &mut PermissionPromptState, text: &str, row: &AuditRow) -> Result<String, String> {
     super::ocap_audit_gate::remove_via(state, text, row, None, None)
 }
 
+#[cfg(unix)]
 fn base() -> Caveats {
     Caveats {
         exec: Scope::only(Vec::<String>::new()),
@@ -19,6 +22,7 @@ fn base() -> Caveats {
 
 /// Everything that lets `cmd` run without a prompt: the session allows, the
 /// recalled durable grants, the prompt-time pre-answer and the minted caveats.
+#[cfg(unix)]
 fn covered(state: &PermissionPromptState, cmd: &str) -> bool {
     let req = newt_policy::PermissionRequest {
         tool: "run_command".into(),

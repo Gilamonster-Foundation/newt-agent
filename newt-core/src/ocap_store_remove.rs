@@ -1,8 +1,10 @@
 //! The one way an `approve.toml` entry is removed: under the file's lock,
-//! after a dated owner-only backup, every other entry untouched (so every
-//! other signature still verifies). Removal only narrows authority, so it
-//! needs no signature. `newt doctor --fix` (stale pruning) and `/ocap audit`
-//! (operator-picked removal) both call [`remove_approve_entries`].
+//! after a dated owner-only backup, every other entry kept with its fields and
+//! signature (so every other signature still verifies). The file is rewritten,
+//! so hand formatting and comments are not kept; the backup has them. Removal
+//! only narrows authority, so it needs no signature. `newt doctor --fix`
+//! (stale pruning) and `/ocap audit` (operator-picked removal) both call
+//! [`remove_approve_entries`].
 
 use crate::ocap_store::{self, CapabilityClass, PolicyFile};
 use anyhow::{Context, Result};
@@ -126,9 +128,12 @@ pub fn remove_approve_entries(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use super::*;
+    #[cfg(unix)]
     use crate::ocap_store::ExecEntry;
 
+    #[cfg(unix)]
     fn file(targets: &[&str]) -> String {
         let mut file = PolicyFile::default();
         for (n, target) in targets.iter().enumerate() {
@@ -143,6 +148,7 @@ mod tests {
         file.to_toml().unwrap()
     }
 
+    #[cfg(unix)]
     fn setup(text: &str) -> (tempfile::TempDir, PathBuf, PathBuf) {
         let temp = tempfile::tempdir().unwrap();
         let config = temp.path().join("config.toml");
@@ -154,7 +160,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn removal_keeps_other_entries_byte_for_byte_and_backs_up_the_old_file() {
+    fn removal_keeps_other_entries_and_their_signatures_and_backs_up_the_old_file() {
         let original = file(&["cargo", "ls", "git"]);
         let (_temp, config, store) = setup(&original);
         let backup = remove_approve_entries(

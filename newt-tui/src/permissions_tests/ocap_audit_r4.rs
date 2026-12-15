@@ -2,24 +2,31 @@
 //! row names, and the result lines and notes say only what is true. Every test
 //! drives the real gate and the real listing.
 
-use super::ocap_audit_gate::{
-    ask, fixture, next, open_caveats, remove, remove_running, remove_via, request, row_with, rows,
-    save,
-};
+#[cfg(unix)]
+use super::ocap_audit_gate::{ask, next, remove_via, request, row_with, save};
+use super::ocap_audit_gate::{fixture, open_caveats, remove, remove_running, rows};
+#[cfg(unix)]
 use super::ocap_audit_live::{key_and_config, signed, signed_state, start};
 use super::*;
-use crate::ocap_audit::{self, AuditRow};
-use newt_core::ocap_store::{load_store, CapabilityClass, ExecEntry, FsEntry, NetEntry, Verdict};
+#[cfg(unix)]
+use crate::ocap_audit::AuditRow;
+use crate::ocap_audit::{self};
+#[cfg(unix)]
+use newt_core::ocap_store::load_store;
+use newt_core::ocap_store::{CapabilityClass, ExecEntry, FsEntry, NetEntry, Verdict};
 use newt_policy::caveats::Scope;
 use newt_policy::DenialKind;
 
+#[cfg(unix)]
 type Key = agent_mesh_protocol::UserKey;
 
+#[cfg(unix)]
 pub(super) fn approve_file(config: &std::path::Path) -> std::path::PathBuf {
     config.with_file_name("ocap").join("approve.toml")
 }
 
 /// Swap the root key for a new one, as a rotation does.
+#[cfg(unix)]
 pub(super) fn rotate(key_path: &std::path::Path) -> Key {
     let k2 = Key::generate();
     std::fs::remove_file(key_path).unwrap();
@@ -27,6 +34,7 @@ pub(super) fn rotate(key_path: &std::path::Path) -> Key {
     k2
 }
 
+#[cfg(unix)]
 pub(super) fn permanent(
     state: &mut PermissionPromptState,
     config: &std::path::Path,
@@ -38,6 +46,7 @@ pub(super) fn permanent(
     assert!(asked == 1 && allowed);
 }
 
+#[cfg(unix)]
 pub(super) fn restarted(config: &std::path::Path, key: &Key) -> PermissionPromptState {
     let (policy, _) = load_store(config, Some(key.public().as_bytes()));
     let mut state = PermissionPromptState {
@@ -163,6 +172,7 @@ fn the_line_and_the_row_do_not_promise_a_prompt() {
     assert!(message.ends_with("No longer pre-approved."), "{message}");
 }
 
+#[cfg(unix)]
 fn fs_state(toml: &str) -> (tempfile::TempDir, PermissionPromptState, std::path::PathBuf) {
     let (dir, state, config, _key) = signed_state(toml);
     (dir, state, config)

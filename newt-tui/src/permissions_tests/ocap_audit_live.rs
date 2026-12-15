@@ -2,20 +2,23 @@
 //! Every test drives the real gate and the real listing: a removal is judged by
 //! the prompts the next request raises, and by what the result line says.
 
-use super::ocap_audit_gate::{
-    ask, durable_row, fixture, next, remove, remove_running, remove_via, request, row_with, rows,
-    save,
-};
+#[cfg(unix)]
+use super::ocap_audit_gate::{ask, durable_row, next, remove, request, row_with, save};
+use super::ocap_audit_gate::{fixture, remove_running, remove_via, rows};
 use super::workflow::review_session_grants;
 use super::*;
 use crate::ocap_audit::{self, AuditRow};
+#[cfg(unix)]
 use newt_core::ocap_store::{load_store, sign_approves, PolicyFile};
 use newt_policy::DenialKind;
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
 
+#[cfg(unix)]
 type Key = agent_mesh_protocol::UserKey;
 
 /// `(key, config.toml, identity.pem)` in `dir`, with an empty `ocap/` beside it.
+#[cfg(unix)]
 pub(super) fn key_and_config(dir: &Path) -> (Key, PathBuf, PathBuf) {
     let key = Key::generate();
     let key_path = dir.join("identity.pem");
@@ -24,6 +27,7 @@ pub(super) fn key_and_config(dir: &Path) -> (Key, PathBuf, PathBuf) {
     (key, dir.join("config.toml"), key_path)
 }
 
+#[cfg(unix)]
 pub(super) fn signed(key: &Key, toml: &str) -> String {
     let mut file = PolicyFile::parse(toml).unwrap();
     let (n, refused) = sign_approves(&mut file, |_, _| false, |p| key.sign(p).to_bytes());
@@ -32,6 +36,7 @@ pub(super) fn signed(key: &Key, toml: &str) -> String {
 }
 
 /// A session started over `text`, loaded the way chat start-up loads it.
+#[cfg(unix)]
 pub(super) fn start(key: &Key, config: &Path, text: &str) -> (PermissionPromptState, Vec<String>) {
     std::fs::write(config.with_file_name("ocap").join("approve.toml"), text).unwrap();
     let (policy, warnings) = load_store(config, Some(key.public().as_bytes()));
@@ -44,6 +49,7 @@ pub(super) fn start(key: &Key, config: &Path, text: &str) -> (PermissionPromptSt
     (state, warnings)
 }
 
+#[cfg(unix)]
 fn durable_indexes(rows: &[AuditRow], active: bool) -> Vec<Option<usize>> {
     rows.iter()
         .filter_map(|r| match r {
@@ -58,6 +64,7 @@ fn durable_indexes(rows: &[AuditRow], active: bool) -> Vec<Option<usize>> {
 /// Remove the row marked active, then check the entry cannot come back: not in
 /// this session, not at the next start, not after an unrelated "Allow
 /// permanently" (which reloads the file).
+#[cfg(unix)]
 fn removed_entry_stays_removed(
     key: &Key,
     config: &Path,
@@ -202,6 +209,7 @@ fn a_reload_beside_a_pinned_config_keeps_the_startup_grants_listed() {
     );
 }
 
+#[cfg(unix)]
 pub(super) fn signed_state(
     toml: &str,
 ) -> (tempfile::TempDir, PermissionPromptState, PathBuf, PathBuf) {
@@ -364,6 +372,7 @@ fn each_durable_pre_answer_matches_the_normalized_fs_spelling() {
 
 /// The permanent case's live effect, without the row count: remove the durable
 /// row and ask again.
+#[cfg(unix)]
 fn permanent_live_effect(kind: DenialKind, target: &str) {
     let (_dir, config, key) = fixture();
     let mut state = PermissionPromptState::default();
