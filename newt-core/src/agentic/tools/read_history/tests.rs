@@ -236,3 +236,70 @@ async fn native_dispatch_maps_only_authorized_reads() {
         }
     }
 }
+
+/// A file shaped like the one in #1761: long enough that a plain read is cut
+/// by the char cap, with a blank line where an explicit page ends.
+fn blank_line_ending_page_file() -> String {
+    (1..=731)
+        .map(|n| {
+            if n % 10 == 9 {
+                "\n".to_owned()
+            } else {
+                format!("    let value_{n:03} = compute_the_value_for_line({n:03}); // pad\n")
+            }
+        })
+        .collect()
+}
+
+/// #1761 slice A: the argument shapes from the session ledger, in order. Read
+/// 5 (`offset=10 limit=140`) ends on a blank line; its own footer was rejected,
+/// so the history marked the whole file served and the next plain read said
+/// "All file pages already served" while lines past the first page were never
+/// shown.
+#[test]
+fn a_page_ending_on_a_blank_line_does_not_mark_the_file_served() {
+    let source = blank_line_ending_page_file();
+    assert_eq!(source.lines().nth(148), Some(""), "line 149 must be blank");
+    let path = "notes.txt";
+    let mut history = ReadHistory::default();
+    let first = history.read(path, &source, None, None, None, true);
+    assert!(first.contains("payload truncated"), "{first}");
+    for (offset, limit) in [(10, 70), (80, 100), (10, 60), (10, 140)] {
+        history.read(path, &source, Some(offset), Some(limit), None, true);
+    }
+    let next = history.read(path, &source, None, Some(100), None, true);
+    assert!(!next.starts_with("All file pages"), "{next}");
+    let unread = crate::prune::read_page_continuation(&first, path, 1, 0)
+        .unwrap()
+        .0;
+    assert!(
+        next.starts_with(&format!("    let value_{unread:03}")),
+        "{next}"
+    );
+}
+
+/// #1761 slice A: when every line has been served, the reply names the size,
+/// the served ranges, and an exact call to reread a span.
+#[test]
+fn all_served_reply_names_the_ranges_and_a_reread_call() {
+    let source = (1..=2105)
+        .map(|n| format!("line {n}\n"))
+        .collect::<String>();
+    let mut history = ReadHistory::default();
+    history.read("large.txt", &source, None, None, None, false);
+    history.read("large.txt", &source, None, None, None, false);
+    let done = history.read("large.txt", &source, None, None, None, false);
+    assert!(
+        done.starts_with("All file pages already served this turn"),
+        "{done}"
+    );
+    assert!(
+        done.contains("2105 lines") && done.contains("1-2105"),
+        "{done}"
+    );
+    assert!(done.contains("offset=1 limit=200"), "{done}");
+    assert!(
+        !done.contains("line 1\n"),
+        "a bare repeat must not hand back page 1"
+    );
+}
