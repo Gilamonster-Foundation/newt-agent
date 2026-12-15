@@ -210,4 +210,29 @@ mod tests {
             .contains("rerun newt doctor --fix"));
         assert_eq!(std::fs::read_to_string(store).unwrap(), original);
     }
+
+    /// #3684 review r1 P3-11: a repeated or unsorted selection removes each
+    /// named entry once, not its neighbour.
+    #[cfg(unix)]
+    #[test]
+    fn a_repeated_selection_removes_one_entry_once() {
+        let original = file(&["cargo", "ls", "git"]);
+        let (_temp, config, store) = setup(&original);
+        remove_approve_entries(
+            &config,
+            &original,
+            &[
+                (CapabilityClass::Exec, 1),
+                (CapabilityClass::Exec, 1),
+                (CapabilityClass::Exec, 0),
+            ],
+            |_, _| Ok(()),
+            |_| Ok(()),
+            &Wording::DOCTOR,
+        )
+        .unwrap();
+        let left = PolicyFile::parse(&std::fs::read_to_string(&store).unwrap()).unwrap();
+        let targets: Vec<_> = left.exec.iter().map(|e| e.target.as_str()).collect();
+        assert_eq!(targets, ["git"]);
+    }
 }
