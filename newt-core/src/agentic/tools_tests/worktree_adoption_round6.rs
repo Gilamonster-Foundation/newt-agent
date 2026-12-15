@@ -60,8 +60,8 @@ fn worktree_adoption_round6_injected_trust_and_engine_matrix() {
 }
 
 /// #2733 round 6: ground injected rejection in the real resolver + dispatch.
-/// A controlled writable Git image must cause the standalone refusal before
-/// any execution, even though bare branch --show-current is a valid sibling.
+/// A controlled writable Git image must cause the refusal, naming Git (#3690),
+/// before any execution, even though bare branch --show-current is a valid sibling.
 #[cfg(unix)]
 #[tokio::test]
 async fn worktree_adoption_round6_untrusted_host_git_refuses_dispatch() {
@@ -89,13 +89,13 @@ async fn worktree_adoption_round6_untrusted_host_git_refuses_dispatch() {
         &caveats,
         Path::new("/fixture/git")
     )
-    .is_some());
+    .is_ok());
     let session = crate::worktree_adoption::WorktreeSession::default();
     std::fs::write(root.join("sentinel"), "unchanged").unwrap();
     let (text, outcome) =
         super::round2_tests::dispatch(args, &root, &caveats, &session, None).await;
     assert_eq!(outcome, Some(crate::ExecOutcome::Denied), "{text}");
-    assert!(text.contains("standalone"), "{text}");
+    assert!(text.contains("Git could not be authenticated"), "{text}");
     assert!(session.snapshot().is_none());
     assert!(!temp.path().join("fresh").exists());
     assert_eq!(
@@ -328,3 +328,59 @@ fn readonly_git_redirect_boundary() {
 #[cfg(target_os = "linux")]
 #[path = "worktree_readonly_config.rs"]
 mod hostile_config;
+
+/// #3690: a refusal names its cause. A repository nested under the session's
+/// own is a different repository, and no other form of the command fixes that,
+/// so its text must not send the model back to the standalone form.
+#[cfg(unix)]
+#[test]
+fn worktree_3690_admission_names_why_it_refused() {
+    let (temp, _, _) = crate::worktree_adoption::tests::fixture(false);
+    let root = temp.path().join("main");
+    let nested = root.join("nested/.git");
+    std::fs::create_dir_all(nested.join("objects")).unwrap();
+    std::fs::write(nested.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::create_dir_all(temp.path().join("held/.git")).unwrap();
+    let admit = |workspace: &Path, command: &str, trusted: bool| {
+        creation_admission(
+            false,
+            "run_command",
+            &serde_json::json!({"command": command}),
+            workspace.to_str().unwrap(),
+            &read_caveats(&[temp.path()]),
+            crate::ShellEngine::Brush,
+            |_| trusted.then(|| PathBuf::from("/fixture/git")).ok_or(()),
+        )
+        .err()
+    };
+    use Unverified::{Batch, Destination, Git, OtherRepository};
+    for (command, trusted, cause) in [
+        (
+            "git -C nested worktree add -b t ../../fresh",
+            true,
+            OtherRepository,
+        ),
+        (
+            "cd nested && git worktree add -b t ../../fresh",
+            true,
+            OtherRepository,
+        ),
+        ("git worktree add -b t ../held", true, Destination),
+        ("git worktree add -b t ../fresh && touch f", true, Batch),
+        ("git worktree add -b t ../fresh", false, Git),
+    ] {
+        assert_eq!(admit(&root, command, trusted), Some(cause), "{command}");
+    }
+    // A session started above the repository has no original of its own.
+    let above = admit(temp.path(), "git -C main worktree add -b t ../fresh", true);
+    assert_eq!(above, Some(OtherRepository));
+    assert_eq!(admit(&root, "git worktree add -b t ../fresh", true), None);
+
+    let advice = "standalone literal command";
+    assert!(Batch.refusal(false).contains(advice));
+    for cause in [Git, OtherRepository, Destination] {
+        let text = cause.refusal(false);
+        assert!(text.starts_with(&Batch.refusal(false)[..55]), "{text}");
+        assert!(!text.contains(advice), "{text}");
+    }
+}
