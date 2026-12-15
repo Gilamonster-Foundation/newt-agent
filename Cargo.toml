@@ -106,9 +106,18 @@ agent-bridle-fdguard = { path = "vendor/agent-bridle-fdguard" }
 # explicit query writer (#3014), and retained mio readiness events (#3128).
 # The fork owns these dependency regressions; terminal_exit_pty tests the consumer.
 # One patched copy serves both direct callers and ratatui. This workspace-only
-# override is ignored by crates.io installs; published dependencies stay registry
-# requirements until an upstream release or a published fork carries the fixes.
-crossterm = { git = "https://github.com/hartsock/crossterm", rev = "76069c65405f84f0688e1d61ccc729baeee17b71" }
+# override is ignored by crates.io installs, which build stock crossterm: the fork
+# declares itself through `links`, and newt-tui calls `position_to` only when it
+# builds the fork (newt-tui/build.rs).
+crossterm = { git = "https://github.com/hartsock/crossterm", rev = "129014d64a449646a09b6da1cc6e05af69bd4cb4" }
+
+# Patched packages whose published crates may build the crates.io release
+# instead, each with the reason that is acceptable (#3163). The release
+# preflight (scripts/check_publish_order.py --crates-io) still holds the uploads
+# of source unless the published crates that build one compile without its
+# patch. A patched package missing here always holds them.
+[workspace.metadata.newt.publish-unpatched]
+crossterm = "Stock crossterm has no cursor::position_to, so newt-tui keeps its arithmetic block-top guess (#3014). It also lacks the fork's cursor-query deadline (#2644) and retained readiness events (#3128)."
 
 [workspace.package]
 # Semver — 0.7.1 (see the version block above); 0.6.8 was: the honest, measurable, family-aware harness — verify oracle

@@ -191,8 +191,18 @@ impl PtyCapture {
     /// waiting for the lock would deadlock both. The reply is read from stdin by
     /// crossterm's own reader, so no event is stolen. Blocks for crossterm's own bound when
     /// the terminal never answers.
+    ///
+    /// Only newt's crossterm fork has `position_to` (`build.rs`). A crates.io build gets
+    /// stock crossterm and answers `Unsupported`, so the presenter keeps its guess.
     pub(crate) fn query_cursor(&self) -> io::Result<(u16, u16)> {
-        crossterm::cursor::position_to(&mut &self.tty)
+        #[cfg(crossterm_position_to)]
+        {
+            crossterm::cursor::position_to(&mut &self.tty)
+        }
+        #[cfg(not(crossterm_position_to))]
+        {
+            Err(io::ErrorKind::Unsupported.into())
+        }
     }
 
     /// Tell the pty the terminal's new size, so a child's `ioctl(1,

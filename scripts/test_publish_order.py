@@ -3,6 +3,7 @@
 import io
 import json
 from pathlib import Path
+import tempfile
 import unittest
 from unittest import mock
 import urllib.error
@@ -17,6 +18,7 @@ from check_publish_order import (
     RELEASE_GATES,
     SOURCE_UPLOADS,
     check,
+    compiles_unpatched,
     crates_io_preflight,
     crates_io_versions,
     gate_errors,
@@ -26,6 +28,7 @@ from check_publish_order import (
     registry_gaps,
     req_matches,
     topological_order,
+    without_patches,
 )
 
 
@@ -584,14 +587,72 @@ class PatchedBuilds(unittest.TestCase):
         })
         self.assertEqual(patched_builds(metadata, ["newt-core"], self.MANIFEST), {})
 
-    def preflight(self, metadata, manifest):
-        """(exit status, recorded verdict, printed text) of one preflight run."""
+    def preflight(self, metadata, manifest, compiles=None):
+        """(exit status, recorded verdict, printed text) of one preflight run.
+
+        `compiles` stands in for the unpatched build. Unless a test passes one,
+        no build may run."""
+
+        def unexpected(*_):
+            raise AssertionError("a patch the manifest does not accept was built unpatched")
+
         out, recorded = io.StringIO(), {}
         with mock.patch("sys.stdout", out):
             code = crates_io_preflight(
-                metadata, ["newt-core"], load=lambda _: manifest, record=recorded.__setitem__
+                metadata,
+                ["newt-core"],
+                load=lambda _: manifest,
+                record=recorded.__setitem__,
+                compiles=compiles or unexpected,
             )
         return code, recorded, out.getvalue()
+
+    ACCEPTED = {
+        "patch": {
+            "crates-io": {"term": {"git": "https://example.invalid/term", "package": "crossterm"}}
+        },
+        "workspace": {"metadata": {"newt": {"publish-unpatched": {"crossterm": "it falls back"}}}},
+    }
+
+    def test_an_accepted_patch_ships_once_its_crates_compile_without_it(self):
+        """crossterm: newt's fork adds `cursor::position_to`, and newt-tui calls it
+        only when it builds the fork. The manifest records that crates.io users may
+        get stock crossterm; the release still proves they can compile with it."""
+        metadata = self.metadata({"newt-core": [("crossterm", None)]})
+        calls = []
+
+        def compiles(root, packages, crates):
+            calls.append((root, packages, crates))
+            return True
+
+        code, recorded, out = self.preflight(metadata, self.ACCEPTED, compiles)
+        self.assertEqual((code, recorded), (0, {"source_release": "true"}))
+        self.assertEqual(calls, [("/ws", {"crossterm"}, ["newt-core"])])
+        self.assertIn(
+            "::notice::crates.io: 'crossterm' ships without its [patch]: it falls back", out
+        )
+        self.assertNotIn("::warning::", out)
+
+    def test_an_accepted_patch_holds_while_its_crates_need_it(self):
+        """Acceptance is the decision, the build is the proof: neither alone ships."""
+        metadata = self.metadata({"newt-core": [("crossterm", None)]})
+        code, recorded, out = self.preflight(metadata, self.ACCEPTED, lambda *_: False)
+        self.assertEqual((code, recorded), (0, {"source_release": "false"}))
+        self.assertIn(
+            "::warning::crates.io: 'crossterm' may ship without its [patch], but these "
+            "crates do not compile without it: newt-core (#3163)",
+            out,
+        )
+
+        def unremovable(*_):
+            raise ValueError("no one-line [patch] entry")
+
+        code, recorded, out = self.preflight(metadata, self.ACCEPTED, unremovable)
+        self.assertEqual(recorded, {"source_release": "false"})
+        self.assertIn("but its entry cannot be removed to check: no one-line [patch] entry", out)
+        # Without the acceptance, nothing is built: `preflight` fails the test if it is.
+        unaccepted = {"patch": self.ACCEPTED["patch"]}
+        self.assertEqual(self.preflight(metadata, unaccepted)[1], {"source_release": "false"})
 
     def test_the_preflight_holds_the_uploads_of_source_and_names_why(self):
         """A hold is a warning: the release run stays green and ships the rest."""
@@ -619,6 +680,65 @@ class PatchedBuilds(unittest.TestCase):
         # A git patch nothing reaches is fetched, not missing.
         manifest = {"patch": {"crates-io": {"term": {"git": "https://example.invalid/term"}}}}
         self.assertEqual(self.preflight(metadata, manifest)[1], {"source_release": "true"})
+
+
+class UnpatchedBuild(unittest.TestCase):
+    """The build behind an accepted patch: without its `[patch]` line (#3163)."""
+
+    TEXT = (
+        "[workspace.dependencies]\n"
+        'crossterm = "0.28"\n'
+        "\n"
+        "[patch.crates-io]\n"
+        'agent-bridle-core = { path = "vendor/agent-bridle-core" }\n'
+        'term = { git = "https://example.invalid/term", package = "crossterm" }\n'
+        "\n"
+        "[[bin]]\n"
+        'name = "term"\n'
+    )
+    TERM = 'term = { git = "https://example.invalid/term", package = "crossterm" }\n'
+
+    def test_only_the_patch_entries_for_the_package_go(self):
+        """A dependency, a renamed entry and a `[[bin]]` key share the name."""
+        self.assertEqual(
+            without_patches(self.TEXT, {"crossterm"}), self.TEXT.replace(self.TERM, "")
+        )
+
+    def test_an_entry_it_cannot_remove_whole_is_an_error(self):
+        table = self.TEXT.replace(
+            self.TERM,
+            '[patch.crates-io.term]\ngit = "https://example.invalid/term"\npackage = "crossterm"\n',
+        )
+        with self.assertRaisesRegex(ValueError, "no one-line"):
+            without_patches(table, {"crossterm"})
+
+    def test_the_build_runs_without_the_patch_and_both_files_come_back(self):
+        with tempfile.TemporaryDirectory() as root:
+            manifest, lock = Path(root, "Cargo.toml"), Path(root, "Cargo.lock")
+            manifest.write_text(self.TEXT)
+            lock.write_text("locked\n")
+            builds = []
+
+            def run(args, cwd, code):
+                builds.append((args, cwd, manifest.read_text()))
+                lock.write_text("re-resolved\n")  # cargo drops the patched source
+                return mock.Mock(returncode=code)
+
+            for code, compiled in ((0, True), (101, False)):
+                self.assertEqual(
+                    compiles_unpatched(
+                        root,
+                        {"crossterm"},
+                        ["newt-core", "newt-tui"],
+                        run=lambda args, cwd: run(args, cwd, code),
+                    ),
+                    compiled,
+                )
+                self.assertEqual((manifest.read_text(), lock.read_text()), (self.TEXT, "locked\n"))
+        self.assertEqual(
+            builds[0][:2], (["cargo", "check", "-p", "newt-core", "-p", "newt-tui"], root)
+        )
+        self.assertEqual(builds[0][2], self.TEXT.replace(self.TERM, ""))
 
 
 class CombinedMain(unittest.TestCase):
