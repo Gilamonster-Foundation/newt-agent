@@ -853,9 +853,12 @@ fn apply_transport_security(
 
 impl Mcp {
     /// Whether a spawned stdio server is running: it keeps the authority it
-    /// was started with until it is reconnected.
+    /// was started with until it is reconnected. A remote server (no sandbox
+    /// posture) is not one, whether or not it can reconnect.
     pub(crate) fn has_stdio_server(&self) -> bool {
-        self.servers.iter().any(|s| s.http.is_none())
+        self.servers
+            .iter()
+            .any(|s| Confinement::from_sandbox(s.live.sandbox_kind) != Confinement::Remote)
     }
 
     pub(crate) fn status_for_entry(&self, entry: &McpServerEntry) -> Option<&McpStatus> {
