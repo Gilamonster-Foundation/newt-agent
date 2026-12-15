@@ -1,7 +1,8 @@
 //! `/ocap audit` entry identity (#3684): removal names the entry the row names
 //! (by target and signature, across re-signs and rotations), and the result
-//! lines and notes say only what is true. Every test drives the real gate and
-//! the real listing.
+//! lines and notes say only what is true. Some tests drive the real gate; the
+//! others check the listing, the result lines and notes, or `revoke_durable`,
+//! directly.
 
 #[cfg(unix)]
 use super::ocap_audit_gate::{ask, next, remove_via, request, row_with, save};
@@ -351,7 +352,7 @@ fn a_saved_grant_in_a_raw_spelling_answers_its_own_spelling() {
 }
 
 /// The plain screen `/ocap audit` prints, before and after one removal, with
-/// the removal's result line. `--nocapture` shows it; the asserts pin the shape.
+/// the removal's result line; the asserts pin its shape.
 #[cfg(unix)]
 #[test]
 fn the_screen_before_and_after_a_removal() {

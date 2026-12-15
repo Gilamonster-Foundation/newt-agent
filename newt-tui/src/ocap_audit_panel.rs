@@ -142,8 +142,7 @@ mod tests {
         assert_eq!(panel.take_pick(), None);
     }
 
-    /// One screen as plain text: status lines above the rows, each row with
-    /// its note.
+    /// One screen as plain text: the status lines and each row with its note.
     #[test]
     fn draw_shows_the_status_lines_and_each_rows_note() {
         let mut panel = OcapAuditPanel::new(

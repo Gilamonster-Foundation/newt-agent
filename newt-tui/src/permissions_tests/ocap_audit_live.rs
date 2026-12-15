@@ -1,6 +1,7 @@
 //! `/ocap audit` after a reload, beside twins and overlaps (#3684).
-//! Every test drives the real gate and the real listing: a removal is judged by
-//! the prompts the next request raises, and by what the result line says.
+//! Most tests drive the real gate and judge what is in force by the prompts the
+//! next request raises. The rest check the listing, the result line or the
+//! saved set directly.
 
 #[cfg(unix)]
 use super::ocap_audit_gate::{ask, durable_row, next, remove, request, row_with, save};

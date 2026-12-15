@@ -1,7 +1,9 @@
-//! `/ocap audit` through the REAL gate (#3684): every test answers
-//! a real prompt with a scripted choice, removes a row through the audit, asks
-//! again and counts the prompts. A removal that leaves authority in force shows
-//! as zero prompts, whatever a helper predicate says.
+//! `/ocap audit` through the REAL gate (#3684): most tests answer a real
+//! prompt with a scripted choice, remove a row through the audit, ask again
+//! and count the prompts. A removal that leaves authority in force shows as
+//! zero prompts, whatever a helper predicate says. The rest check the audit's
+//! other parts directly: the listing, notes and result lines, the file it
+//! reads, its journal and backup, and its refusals.
 
 use super::workflow::review_session_grants;
 use super::*;
