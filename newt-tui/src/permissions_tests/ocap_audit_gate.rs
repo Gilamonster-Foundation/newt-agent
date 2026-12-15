@@ -1,9 +1,9 @@
-//! `/ocap audit` through the REAL gate (#3684): most tests answer a real
-//! prompt with a scripted choice, remove a row through the audit, ask again
-//! and count the prompts. A removal that leaves authority in force shows as
-//! zero prompts, whatever a helper predicate says. The rest check the audit's
-//! other parts directly: the listing, notes and result lines, the file it
-//! reads, its journal and backup, and its refusals.
+//! `/ocap audit` through the REAL gate (#3684): most tests remove a row
+//! through the audit, then ask the real gate, answering any prompt with a
+//! scripted choice, and count the prompts. A removal that leaves authority in
+//! force shows as zero prompts, whatever a helper predicate says. The rest
+//! check the audit's other parts directly: the listing, notes and result
+//! lines, the file it reads, its journal and backup, and its refusals.
 
 use super::workflow::review_session_grants;
 use super::*;
@@ -539,41 +539,42 @@ fn an_unverified_entry_reads_inactive() {
 /// half is its standing text).
 #[test]
 fn every_row_names_running_children_that_keep_the_authority() {
-    let holders = ocap_audit::holders(true, true).unwrap();
-    for (row, net) in [
-        (
-            AuditRow::Session {
-                kind: DenialKind::Exec,
-                target: "jq".into(),
-            },
-            false,
-        ),
-        (
-            AuditRow::Session {
-                kind: DenialKind::FsWrite,
-                target: "/srv".into(),
-            },
-            false,
-        ),
-        (
-            AuditRow::Session {
-                kind: DenialKind::Net,
-                target: "h".into(),
-            },
-            true,
-        ),
-    ] {
-        let note = row.note(Some(&holders));
-        assert!(
-            note.contains("/flock member") && note.contains("MCP server"),
-            "{note}"
-        );
-        assert!(
-            net || (note.contains("stdio MCP server") && note.contains("Reconnect in /mcp")),
-            "{note}"
-        );
-        assert!(!note.contains("/mcp reconnect"), "{note}");
-        assert!(!row.note(None).contains("/flock"));
+    for (mcp, flock) in [(true, false), (false, true), (true, true)] {
+        let holders = ocap_audit::holders(mcp, flock).unwrap();
+        for (row, net) in [
+            (
+                AuditRow::Session {
+                    kind: DenialKind::Exec,
+                    target: "jq".into(),
+                },
+                false,
+            ),
+            (
+                AuditRow::Session {
+                    kind: DenialKind::FsWrite,
+                    target: "/srv".into(),
+                },
+                false,
+            ),
+            (
+                AuditRow::Session {
+                    kind: DenialKind::Net,
+                    target: "h".into(),
+                },
+                true,
+            ),
+        ] {
+            let note = row.note(Some(&holders));
+            let mcp_text = note.contains("stdio MCP server") && note.contains("Reconnect in /mcp");
+            assert_eq!(note.contains("/flock member"), flock, "{note}");
+            assert!(net || mcp_text == mcp, "{note}");
+            assert!(
+                !net || note.contains("MCP servers already connected"),
+                "{note}"
+            );
+            assert!(!note.contains("/mcp reconnect"), "{note}");
+            assert!(!row.note(None).contains("/flock"));
+        }
     }
     assert!(ocap_audit::holders(false, false).is_none());
 }

@@ -293,13 +293,19 @@ fn a_net_row_and_its_result_line_name_a_running_flock_member() {
     };
     assert!(row.note(Some(&holders)).contains("/flock member"));
     assert!(!row.note(None).contains("/flock"));
+    for note in [row.note(Some(&holders)), row.note(None)] {
+        assert!(note.contains("MCP servers already connected"), "{note}");
+    }
     let (_dir, config, _key) = fixture();
     let mut state = PermissionPromptState::default();
     state
         .session_grants
         .insert((DenialKind::Net, "example.org".into()));
     let message = remove_running(&mut state, &config, &row, (false, true));
-    assert!(message.contains("/flock member"), "{message}");
+    assert!(
+        message.contains("/flock member") && message.contains("MCP servers already connected"),
+        "{message}"
+    );
     state
         .session_grants
         .insert((DenialKind::Net, "example.org".into()));
