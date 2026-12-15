@@ -15,19 +15,19 @@ use newt_policy::DenialKind;
 
 type Key = agent_mesh_protocol::UserKey;
 
-fn approve_file(config: &std::path::Path) -> std::path::PathBuf {
+pub(super) fn approve_file(config: &std::path::Path) -> std::path::PathBuf {
     config.with_file_name("ocap").join("approve.toml")
 }
 
 /// Swap the root key for a new one, as a rotation does.
-fn rotate(key_path: &std::path::Path) -> Key {
+pub(super) fn rotate(key_path: &std::path::Path) -> Key {
     let k2 = Key::generate();
     std::fs::remove_file(key_path).unwrap();
     k2.save(key_path).unwrap();
     k2
 }
 
-fn permanent(
+pub(super) fn permanent(
     state: &mut PermissionPromptState,
     config: &std::path::Path,
     key_path: &std::path::Path,
@@ -38,7 +38,7 @@ fn permanent(
     assert!(asked == 1 && allowed);
 }
 
-fn restarted(config: &std::path::Path, key: &Key) -> PermissionPromptState {
+pub(super) fn restarted(config: &std::path::Path, key: &Key) -> PermissionPromptState {
     let (policy, _) = load_store(config, Some(key.public().as_bytes()));
     let mut state = PermissionPromptState {
         ocap_policy: policy,
@@ -102,10 +102,9 @@ fn exec(target: &str, sig: &str) -> ExecEntry {
     }
 }
 
-/// #3684 (review r3 P2-1): removal takes the entry whose target AND signature
-/// match the row, whatever the in-memory order, for exec, fs and net alike.
-#[test]
-fn revoke_durable_removes_only_the_entry_with_the_rows_signature() {
+/// Two in-memory entries per class that share a target and differ only in
+/// their signature, `a` first.
+fn pair_state() -> PermissionPromptState {
     let mut state = PermissionPromptState::default();
     let file = state.ocap_policy.files.entry(Verdict::Approve).or_default();
     file.exec = vec![exec("jq", "a"), exec("jq", "b")];
@@ -123,24 +122,32 @@ fn revoke_durable_removes_only_the_entry_with_the_rows_signature() {
             ..Default::default()
         })
         .to_vec();
-    let b = Some("b".to_owned());
-    state.revoke_durable(CapabilityClass::Exec, "jq", false, &b, true);
-    state.revoke_durable(CapabilityClass::Fs, "/srv/data", false, &b, true);
-    state.revoke_durable(CapabilityClass::Net, "h.example", false, &b, true);
-    let a = state.ocap_policy.files.get(&Verdict::Approve).unwrap();
-    let sigs = |v: Vec<Option<String>>| v;
-    assert_eq!(
-        sigs(a.exec.iter().map(|e| e.sig.clone()).collect()),
-        vec![Some("a".into())]
-    );
-    assert_eq!(
-        a.fs.iter().map(|e| e.sig.clone()).collect::<Vec<_>>(),
-        vec![Some("a".into())]
-    );
-    assert_eq!(
-        a.net.iter().map(|e| e.sig.clone()).collect::<Vec<_>>(),
-        vec![Some("a".into())]
-    );
+    state
+}
+
+/// #3684 (review r3 P2-1, r4 P3-3): removal takes the entry whose target AND
+/// signature match the row, whatever the in-memory order: the second entry
+/// and the first, from a fresh state each time, for exec, fs and net alike.
+#[test]
+fn revoke_durable_removes_only_the_entry_with_the_rows_signature() {
+    for (gone, left) in [("b", "a"), ("a", "b")] {
+        let mut state = pair_state();
+        let gone = Some(gone.to_owned());
+        state.revoke_durable(CapabilityClass::Exec, "jq", false, &gone, true);
+        state.revoke_durable(CapabilityClass::Fs, "/srv/data", false, &gone, true);
+        state.revoke_durable(CapabilityClass::Net, "h.example", false, &gone, true);
+        let a = state.ocap_policy.files.get(&Verdict::Approve).unwrap();
+        let left = vec![Some(left.to_owned())];
+        assert_eq!(
+            a.exec.iter().map(|e| e.sig.clone()).collect::<Vec<_>>(),
+            left
+        );
+        assert_eq!(a.fs.iter().map(|e| e.sig.clone()).collect::<Vec<_>>(), left);
+        assert_eq!(
+            a.net.iter().map(|e| e.sig.clone()).collect::<Vec<_>>(),
+            left
+        );
+    }
 }
 
 /// #3684 (review r3 P3-1, R3-C and R3-G): whether the next request prompts,
@@ -190,7 +197,7 @@ fn a_parent_entry_alone_is_named_as_the_sessions_own_authority() {
     let child = row_with(&rows(&state, &config), "/srv/data");
     let message = remove(&mut state, &config, &child);
     assert!(
-        message.contains("Still covered by the session's own authority (a parent entry, or a CLI or config grant):"),
+        message.contains("Still covered by the session's own authority (a parent entry, or a CLI or config grant)."),
         "{message}"
     );
 }
@@ -265,7 +272,7 @@ fn a_malformed_file_removal_does_not_say_not_in_approve_toml() {
 /// drops `jq` for its signature, the carry keeps it in force, and its row says so.
 #[cfg(unix)]
 #[test]
-fn an_entry_the_reload_dropped_for_its_signature_says_it_is_in_force_until_restart() {
+fn an_entry_the_reload_dropped_for_its_signature_is_marked_as_kept() {
     let dir = tempfile::tempdir().unwrap();
     let (k1, config, key_path) = key_and_config(dir.path());
     let (mut state, _) = start(&k1, &config, &signed(&k1, "[[exec]]\ntarget = \"jq\"\n"));
@@ -277,7 +284,7 @@ fn an_entry_the_reload_dropped_for_its_signature_says_it_is_in_force_until_resta
     let listed = rows(&state, &config);
     let note = row_with(&listed, "jq").note(None);
     assert!(
-        note.contains("signature no longer verifies: in force until restart"),
+        note.contains("kept from before the last reload, which did not verify it"),
         "{note}"
     );
     assert!(
@@ -353,6 +360,18 @@ fn the_screen_before_and_after_a_removal() {
         after.join("\n")
     );
     assert_eq!(before.len(), after.len() + 1);
+    // The notes the plain listing exists to say.
+    assert!(
+        before.contains(&"durable  fs rw    /srv/data   [removed at once]".to_owned()),
+        "{before:?}"
+    );
+    assert!(
+        before.contains(
+            &"session  net      example.org   [MCP servers already connected keep this host until restarted]"
+                .to_owned()
+        ),
+        "{before:?}"
+    );
     assert!(line.contains("No longer pre-approved."), "{line}");
     assert!(!after.iter().any(|l| l.contains("jq")));
 }

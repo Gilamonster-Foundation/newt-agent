@@ -24,8 +24,8 @@ pub(crate) enum AuditRow {
         sig: Option<String>,
         active: bool,
         unread: bool,
-        /// In force only because the reload carried it: the file still holds
-        /// the entry but its signature no longer verifies.
+        /// In force only because the last reload carried it over: that reload
+        /// did not verify the entry (a snapshot; nothing re-checks it here).
         unverified: bool,
     },
 }
@@ -131,7 +131,7 @@ impl AuditRow {
             }
             Self::Durable {
                 unverified: true, ..
-            } => "signature no longer verifies: in force until restart; ".into(),
+            } => "kept from before the last reload, which did not verify it; ".into(),
             Self::Durable { active: false, .. } => {
                 "inactive: grants nothing in this session; ".into()
             }
@@ -456,10 +456,7 @@ fn after(
         let mut left: Vec<&str> = covered.iter().flat_map(|(_, by)| by.clone()).collect();
         left.sort_unstable();
         left.dedup();
-        format!(
-            "Still covered by {}: the next request will not prompt until that is removed too.",
-            left.join(" and ")
-        )
+        format!("Still covered by {}.", left.join(" and "))
     } else {
         let gone: Vec<&str> = covered
             .iter()

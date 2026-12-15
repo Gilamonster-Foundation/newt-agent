@@ -111,8 +111,9 @@ impl PermissionPromptState {
                 }
             }
             for e in &old.fs {
-                let have =
-                    |n: &newt_core::ocap_store::FsEntry| n.path == e.path && n.write == e.write;
+                let have = |n: &newt_core::ocap_store::FsEntry| {
+                    same_target(DenialKind::FsRead, &n.path, &e.path) && n.write == e.write
+                };
                 if !new.fs.iter().any(have) {
                     new.fs.push(e.clone());
                     carried.push((CapabilityClass::Fs, e.path.clone(), e.write, e.sig.clone()));

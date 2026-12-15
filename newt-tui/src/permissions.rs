@@ -953,7 +953,7 @@ pub(crate) struct PermissionPromptState {
     /// and rewrites the `approve.toml` beside it, the file actually in force.
     pub(crate) ocap_policy_config: Option<std::path::PathBuf>,
     /// Entries the last reload carried in from the session's own policy because
-    /// the reloaded file no longer verifies them (`/ocap audit` marks their rows).
+    /// the last reload did not verify them (`/ocap audit` marks their rows).
     pub(crate) carried_approvals: Vec<revoke::LiveApproval>,
     /// The grants `/permissions save` stored (`session-grants.age`) that this
     /// session recalled. They share `durable_grants` with `approve.toml` ones.
@@ -3106,6 +3106,10 @@ mod ocap_audit_live;
 #[cfg(test)]
 #[path = "permissions_tests/ocap_audit_r4.rs"]
 mod ocap_audit_r4;
+
+#[cfg(test)]
+#[path = "permissions_tests/ocap_audit_r5.rs"]
+mod ocap_audit_r5;
 
 #[cfg(test)]
 #[path = "permissions_tests/permanent_grant_writer.rs"]
