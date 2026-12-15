@@ -1,5 +1,6 @@
 //! `/ocap audit` panel: draws the approvals and returns the row the operator
-//! picked. No I/O; chat confirms, removes and redraws (same split as `/mcp`).
+//! picked. It neither reads nor writes approvals; chat confirms, removes and
+//! redraws (same split as `/mcp`).
 
 use crate::config_panel::{hint_line, render_panel, RowView};
 use crate::list_cursor::ListCursor;

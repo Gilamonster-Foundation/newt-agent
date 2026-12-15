@@ -136,8 +136,8 @@ fn pair_state() -> PermissionPromptState {
     state
 }
 
-/// #3684: removal takes the entry whose target AND
-/// signature match the row, whatever the in-memory order: the second entry
+/// #3684: of two entries that share the row's target, removal takes the one
+/// with the row's signature, whatever the in-memory order: the second entry
 /// and the first, from a fresh state each time, for exec, fs and net alike.
 #[test]
 fn revoke_durable_removes_only_the_entry_with_the_rows_signature() {
@@ -272,6 +272,12 @@ fn a_malformed_file_removal_does_not_say_not_in_approve_toml() {
     let (mut state, _) = start(&key, &config, &good);
     std::fs::write(approve_file(&config), format!("{good}\n[[exec\n")).unwrap();
     let (listed, reviewed, _) = ocap_audit::listing(&state);
+    assert!(
+        listed[0]
+            .note(None)
+            .contains("approve.toml could not be read"),
+        "{listed:?}"
+    );
     let message = remove_via(&mut state, &reviewed, &listed[0], None, None).unwrap();
     assert!(
         message.contains("(approve.toml could not be read)")

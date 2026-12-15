@@ -502,8 +502,10 @@ fn an_entry_missing_from_the_file_is_listed_and_removable_for_this_session() {
     assert_eq!(backups, 1, "no backup: the file was not rewritten");
 }
 
-/// #3684: the audit reads the file the policy was loaded
-/// from, which `ocap_policy_config` records.
+/// #3684: the audit reads `ocap/approve.toml` beside the config that
+/// `ocap_policy_config` names, and reads nothing while it names none. Live
+/// `a_reload_beside_a_pinned_config_keeps_the_startup_grants_listed` checks
+/// that after a reload the audit reads the file the gate reloaded from.
 #[test]
 fn the_audit_reads_the_file_the_policy_was_loaded_from() {
     let dir = tempfile::tempdir().unwrap();
@@ -567,7 +569,7 @@ fn every_row_names_running_children_that_keep_the_authority() {
             let note = row.note(Some(&holders));
             let mcp_text = note.contains("stdio MCP server") && note.contains("Reconnect in /mcp");
             assert_eq!(note.contains("/flock member"), flock, "{note}");
-            assert!(net || mcp_text == mcp, "{note}");
+            assert_eq!(mcp_text, mcp && !net, "{note}");
             assert!(
                 !net || note.contains("MCP servers already connected"),
                 "{note}"

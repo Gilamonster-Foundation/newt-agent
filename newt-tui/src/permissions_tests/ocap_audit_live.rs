@@ -175,7 +175,8 @@ fn a_reload_after_another_writer_removed_an_entry_keeps_it_listed() {
 }
 
 /// #3684: `$NEWT_CONFIG` names another config, so the gate
-/// reloads beside it. The start-up grants stay in force and must stay listed.
+/// reloads beside it. The start-up grants stay in force and must stay listed,
+/// and the audit must read the file the gate reloaded from.
 #[cfg(unix)]
 #[test]
 fn a_reload_beside_a_pinned_config_keeps_the_startup_grants_listed() {
@@ -203,6 +204,10 @@ fn a_reload_beside_a_pinned_config_keeps_the_startup_grants_listed() {
         "jq is in force with no row: {listed:?} {lines:?}"
     );
     let jq = row_with(&listed, "jq");
+    assert!(
+        matches!(jq, AuditRow::Durable { index: None, .. }),
+        "the audit must read the file the gate reloaded from: {jq:?}"
+    );
     remove(&mut state, &pinned, &jq);
     assert_eq!(
         next(&mut state, &pinned, &key_path, DenialKind::Exec, "jq"),
