@@ -33,13 +33,5 @@ anyhow = "1"
 rusqlite = { version = "0.41", features = ["bundled"] }
 blake3 = "1"
 
-# Cargo applies patches only from the active workspace root. Keep these aligned
-# with the repository root until the Bridle integration is published; see
-# ../../../../../vendor/agent-bridle-tool-shell/NEWT_PATCHES.md for provenance.
-[patch.crates-io]
-agent-bridle-tool-shell = { path = "../../../../../vendor/agent-bridle-tool-shell" }
-agent-bridle-core = { path = "../../../../../vendor/agent-bridle-core" }
-agent-bridle-fdguard = { path = "../../../../../vendor/agent-bridle-fdguard" }
-
 [profile.release]
 debug = false

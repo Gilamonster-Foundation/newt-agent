@@ -4,7 +4,8 @@
 private build routes require the PID namespace and private procfs; the staging
 switch is gone. The owner took every decision in section 5 as recommended.
 Line references are to the tree the design was written against and drift as
-the stages land.
+the stages land. Its `agent-bridle-*` paths were then newt's vendored copy,
+retired for agent-bridle's own crates in #3163.
 
 Grades used below: *measured-here* was run on the design host (Linux 6.8,
 Landlock ABI 4) while writing this document; *measured-prior* was run for the
@@ -14,7 +15,7 @@ measurement in section 9.
 
 ## 1. Summary
 
-Confined builds get a private PID namespace by extending the one existing pre-exec hook (`vendor/agent-bridle-fdguard/src/build_isolation.rs::confine`), so both build routes get it through the single spawn funnel with no second spawn path. The hook's process (std's direct child) stays in the host PID namespace as a tiny **relay**; it forks an **init** (PID 1: non-dumpable, signal-default, fd-less, blocked on a lifeline pipe, `SIGCHLD` ignored so the kernel auto-reaps orphans) and then the **payload** (PID 2), which finishes the existing hook (private `/proc` mount, Landlock grant, seccomp, Landlock) and returns to std to exec the unmodified command. The relay is the payload's real parent, so it mirrors the exact wait status; killing the relay by any means kills init, and the kernel then kills every namespace member, including ones that changed session. `spawn()` returns when the payload execs, exactly as today, so timeouts start on time. `/proc` is mounted `subset=pid`, read-only, and granted by a Landlock rule bound to the new mount object. The one affected test passes because the product stops reading `/proc/stat` and derives boot time from `clock_gettime`. Peer authentication is re-founded on kernel credentials in host numbering, on the kernel's own `NSpid` translation, and on a pidfd for the one claim about a third process. Any failure before the fence is installed takes the existing fresh-child deny-all retry.
+Confined builds get a private PID namespace by extending the one existing pre-exec hook (`agent-bridle-fdguard/src/build_isolation.rs::confine`), so both build routes get it through the single spawn funnel with no second spawn path. The hook's process (std's direct child) stays in the host PID namespace as a tiny **relay**; it forks an **init** (PID 1: non-dumpable, signal-default, fd-less, blocked on a lifeline pipe, `SIGCHLD` ignored so the kernel auto-reaps orphans) and then the **payload** (PID 2), which finishes the existing hook (private `/proc` mount, Landlock grant, seccomp, Landlock) and returns to std to exec the unmodified command. The relay is the payload's real parent, so it mirrors the exact wait status; killing the relay by any means kills init, and the kernel then kills every namespace member, including ones that changed session. `spawn()` returns when the payload execs, exactly as today, so timeouts start on time. `/proc` is mounted `subset=pid`, read-only, and granted by a Landlock rule bound to the new mount object. The one affected test passes because the product stops reading `/proc/stat` and derives boot time from `clock_gettime`. Peer authentication is re-founded on kernel credentials in host numbering, on the kernel's own `NSpid` translation, and on a pidfd for the one claim about a third process. Any failure before the fence is installed takes the existing fresh-child deny-all retry.
 
 ## 2. Evidence base
 
@@ -35,10 +36,10 @@ Confined builds get a private PID namespace by extending the one existing pre-ex
 | `/proc/stat` btime equals `floor(CLOCK_REALTIME - CLOCK_BOOTTIME)` | measured-here (one sample) | `{"btime_minus_clock_derived_s": -0.48}` |
 | A process in a child user namespace may signal its same-uid parent outside it | measured-here | `{"parent_outside_userns": "signal_permitted"}` |
 | Inside the namespace the peer credential of an outside process is 0; the outside sees the host PID | measured-prior | Unix-socket peer-credential probe across a PID namespace |
-| Supervision only ever sends SIGSTOP/SIGKILL to groups; nothing sends SIGTERM | read | `newt-core/src/confined_exec.rs:530`, `vendor/agent-bridle-tool-shell/src/lib.rs:107`, `brush_shell.rs:694` |
+| Supervision only ever sends SIGSTOP/SIGKILL to groups; nothing sends SIGTERM | read | `newt-core/src/confined_exec.rs:530`, `agent-bridle-tool-shell/src/lib.rs:107`, `brush_shell.rs:694` |
 | Callers consume `status.code()` / `success()` only | read | `executor.rs:267-268`, `supervisor.rs:54` |
 | Host has `CONFIG_PROC_CHILDREN=y`, `CONFIG_CHECKPOINT_RESTORE=y`, `pid_max` 4194304 | measured-here | the running kernel's build configuration and `pid_max` |
-| Landlock denies `mount(2)` to any restricted process (so nested inner builds already fall back) | read | comment and test name at `vendor/agent-bridle-core/src/spawn.rs:1353-1355` |
+| Landlock denies `mount(2)` to any restricted process (so nested inner builds already fall back) | read | comment and test name at `agent-bridle-core/src/spawn.rs:1353-1355` |
 | Everything marked "believed" below | believed | each has a measurement in section 9 |
 
 ## 3. Topology
@@ -96,7 +97,7 @@ Causal edges, none of them a clock:
 
 **What PID 1 is.** A forked, never-exec'd child of the hook, about 40 lines of raw syscalls in `build_isolation.rs`. Not a binary and not a re-exec entrypoint. Reasons:
 
-- A re-exec'd init needs an executable the vendored funnel can always run. There is none: the current executable is only dispatch-capable when the embedder's `main` calls `maybe_dispatch` (`vendor/agent-bridle-tool-shell/src/coreutils_dispatch.rs:136`), which libtest harnesses do not; `newt-net-guard` exists only on the argv route and lives in newt, not the vendored crates. Supplying an init image would add embedder-facing API, a Landlock execute grant, two dispatch sites and an exec-failure protocol.
+- A re-exec'd init needs an executable the vendored funnel can always run. There is none: the current executable is only dispatch-capable when the embedder's `main` calls `maybe_dispatch` (`agent-bridle-tool-shell/src/coreutils_dispatch.rs:136`), which libtest harnesses do not; `newt-net-guard` exists only on the argv route and lives in newt, not the vendored crates. Supplying an init image would add embedder-facing API, a Landlock execute grant, two dispatch sites and an exec-failure protocol.
 - Because init is a sibling with no duties, there is nothing a "real" init would do that this one does not.
 
 It is kept auditable by being one function with a fixed sequence and no branches on untrusted input:
@@ -154,7 +155,7 @@ if private:
 seccomp(filter); landlock_restrict_self(ruleset); write(2, mode line); Ok(())   (existing, now in the payload)
 ```
 
-**Both routes, one path.** Both routes reach `agent_bridle_fdguard::build_isolation::confine` through `LandlockSandbox::apply_rules` (`vendor/agent-bridle-core/src/sandbox.rs:2167-2186`), called from `ConfinedCommand::spawn_authorized` (`spawn.rs:1055-1061`). The argv route arrives from `ConstrainedExecutor::run_until_cancelled` (`newt-core/src/confined_exec/executor.rs:175-199`); the Brush route from `SandboxedWorker::spawn_supported` (`spawn.rs:1331-1358`), with the control socket as stdin. The Brush worker's `/proc/self/fd/N` exec operand (`spawn/worker_image.rs:74`) resolves through the new procfs because the payload is a member of the namespace (believed; M9).
+**Both routes, one path.** Both routes reach `agent_bridle_fdguard::build_isolation::confine` through `LandlockSandbox::apply_rules` (`agent-bridle-core/src/sandbox.rs:2167-2186`), called from `ConfinedCommand::spawn_authorized` (`spawn.rs:1055-1061`). The argv route arrives from `ConstrainedExecutor::run_until_cancelled` (`newt-core/src/confined_exec/executor.rs:175-199`); the Brush route from `SandboxedWorker::spawn_supported` (`spawn.rs:1331-1358`), with the control socket as stdin. The Brush worker's `/proc/self/fd/N` exec operand (`spawn/worker_image.rs:74`) resolves through the new procfs because the payload is a member of the namespace (believed; M9).
 
 **Async-signal-safety.** The hook runs in a fork child of a multithreaded process. Allowed and used: `unshare`, `mount`, `open`, `pipe2`, `read`, `write`, `close_range`, `prctl`, `rt_sigaction`, `setpgid`, `getpgid`, `wait4`, `kill`, `setrlimit`, `capset`, `_exit`, the Landlock syscalls, and `seccompiler::apply_filter` (already used there). Rules:
 
@@ -179,7 +180,7 @@ seccomp(filter); landlock_restrict_self(ruleset); write(2, mode line); Ok(())   
 
 ### 4.3 Signals, timeout, cancellation
 
-- **What the harness sends today** (read): SIGSTOP then SIGKILL to the child's process group, then `child.kill()` (`vendor/agent-bridle-tool-shell/src/lib.rs:107-115`), or `killpg(SIGKILL)` plus optional `cgroup.kill` (`executor.rs:234-259`). No SIGTERM anywhere.
+- **What the harness sends today** (read): SIGSTOP then SIGKILL to the child's process group, then `child.kill()` (`agent-bridle-tool-shell/src/lib.rs:107-115`), or `killpg(SIGKILL)` plus optional `cgroup.kill` (`executor.rs:234-259`). No SIGTERM anywhere.
 - **Reach.** The relay is the group leader (std applies `process_group(0)` before hooks) and init stays in that group. Any of group SIGKILL, `child.kill()`, kill-on-drop (`spawn.rs:1861-1872`, `brush_shell.rs:638-643`) or an OOM kill of the relay ends the relay; init then dies by PDEATHSIG or lifeline EOF, and the kernel SIGKILLs every namespace member and blocks new forks. This covers setsid and double-fork descendants on both routes without cgroups. The STOP-then-KILL ordering that exists to stop a shell from running its next command is subsumed: namespace teardown kills all members and fails new forks.
 - **cgroup path** (argv route): `cgroup.kill` hits the payload subtree; the relay sees the payload die by SIGKILL, tears down, and mirrors SIGKILL. `newt-net-guard` writes `std::process::id()` (now 2) to `cgroup.procs`; the kernel interprets it in the writer's namespace (believed; M7).
 - **SIGTERM.** Not forwarded, because nothing sends it. A fatal signal delivered to the relay is a hard stop of the build. If a graceful path is ever wanted, the relay gets a ten-line forwarding handler; do not add it speculatively.
@@ -282,7 +283,7 @@ Rules, then each check.
 
 ### 4.8 Other platforms
 
-- All topology code is in `build_isolation.rs`, already `#[cfg(target_os = "linux")] pub mod build_isolation` (`vendor/agent-bridle-fdguard/src/lib.rs:353`). macOS (Seatbelt) and Windows (AppContainer) never call it.
+- All topology code is in `build_isolation.rs`, already `#[cfg(target_os = "linux")] pub mod build_isolation` (`agent-bridle-fdguard/src/lib.rs:353`). macOS (Seatbelt) and Windows (AppContainer) never call it.
 - `BuildIsolation` is a plain enum compiled everywhere, so call sites need no `cfg`; non-Linux always yields `None`.
 - `nspid_innermost(pid)` and the pidfd attachment are `#[cfg(target_os = "linux")]`; the macOS arms of `read_broker_peer` and the snapshots are untouched, and macOS registers the child PID as today. Use the existing `let _ = ...;` stubs where a parameter is Linux-only.
 - musl: raw `syscall(SYS_clone3, ...)`, `SYS_close_range` (as the existing guard does), `SYS_capset`, local structs for `clone_args` and the capability header, so nothing depends on glibc-only wrappers.
@@ -292,12 +293,12 @@ Rules, then each check.
 
 | Crate | What goes there | Why |
 |---|---|---|
-| `vendor/agent-bridle-fdguard` | The PID step, relay, init, proc mount and grant, and startup report socketpair in `build_isolation.rs`; namespace-safe rights receipt in `lib.rs` | It is the single unsafe seam; the PID setup stays together and descriptor receipt uses the existing leaf |
-| `vendor/agent-bridle-core` | `BuildIsolation` and `BuildNamespace` on the child structs; kernel-credential hello in `TrustedWorkerControl::send_with_channel`; a descriptor-generic send and `receive_process_handle` beside `receive_control_endpoint` in `delegated_control.rs`; a pass-through in `sandbox.rs` | Funnel outputs and the control protocol already live here; core stays `forbid(unsafe_code)` (rustix plus the safe fdguard rights receiver; see PR 5 As built) |
-| `vendor/agent-bridle-tool-shell` | Check 2 in `private_control.rs`; checks 3 and 5 in `broker_transport.rs`; checks 4 and 6 in `broker_runtime.rs`; plumbing in `brush_shell.rs`; socket stdio for the worker | The checks live here today |
+| `agent-bridle-fdguard` | The PID step, relay, init, proc mount and grant, and startup report socketpair in `build_isolation.rs`; namespace-safe rights receipt in `lib.rs` | It is the single unsafe seam; the PID setup stays together and descriptor receipt uses the existing leaf |
+| `agent-bridle-core` | `BuildIsolation` and `BuildNamespace` on the child structs; kernel-credential hello in `TrustedWorkerControl::send_with_channel`; a descriptor-generic send and `receive_process_handle` beside `receive_control_endpoint` in `delegated_control.rs`; a pass-through in `sandbox.rs` | Funnel outputs and the control protocol already live here; core stays `forbid(unsafe_code)` (rustix plus the safe fdguard rights receiver; see PR 5 As built) |
+| `agent-bridle-tool-shell` | Check 2 in `private_control.rs`; checks 3 and 5 in `broker_transport.rs`; checks 4 and 6 in `broker_runtime.rs`; plumbing in `brush_shell.rs`; socket stdio for the worker | The checks live here today |
 | `newt-core` | `liveness.rs` (boot time, namespace coordinate); the staging switch in `ExecRequest::sandbox_policy`; description text; probes in `tests/brush_build_pipeline.rs`; `docs/security/ocap-deviations.md` | Product and policy, not mechanism |
 
-The authentication changes are generalisations that are no-ops without a namespace, so they can be upstreamed independently of the PID step as "namespace-agnostic peer identity". Each vendored change gets its paragraph in that crate's `NEWT_PATCHES.md`.
+The authentication changes are generalisations that are no-ops without a namespace, so they can be upstreamed independently of the PID step as "namespace-agnostic peer identity". They ship upstream since agent-bridle 0.8.0-rc.9 (#3163).
 
 ## 5. Owner decisions
 
@@ -359,7 +360,7 @@ All seven were taken as recommended.
 
 Baseline, measured-prior at `4ff638ac`: `9927 tests run: 9919 passed (2 slow), 8 failed, 293 skipped`, eight named tests. The expectations below are derived, not measured. For every PR: the same failing names unless stated; passed and skipped counts rise by the tests that PR adds; any other name appearing or disappearing must be explained before merge. Sizes are estimates of changed lines including tests.
 
-Each PR updates the relevant `NEWT_PATCHES.md` and, where behaviour changes, `docs/security/ocap-deviations.md` (the Build-only exception paragraph). Branch names `fix/3321-<slug>`; bodies carry "What this PR does", "Test plan", "Out of scope".
+Where behaviour changes, each PR updates `docs/security/ocap-deviations.md` (the Build-only exception paragraph). Branch names `fix/3321-<slug>`; bodies carry "What this PR does", "Test plan", "Out of scope".
 
 **PR 1. fdguard: private PID namespace topology, opt-in (about 500 lines).**
 - Change: the PID step, relay and init in `build_isolation.rs`; `SandboxPolicy::private_pid_namespace` (serde default false, a staging switch removed in PR 9); `BuildIsolation` on `ConfinedChild` and `SandboxedWorkerChild`.

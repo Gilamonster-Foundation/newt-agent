@@ -10,7 +10,7 @@
 #                 docs/, LICENSE, site/, the Pages workflow): no cargo
 #                 gate is needed for this ref range.
 #   ALL         — a workspace-wide file changed (Cargo.toml, Cargo.lock,
-#                 rust-toolchain*, .cargo/**, vendor/**, build.rs) or a
+#                 rust-toolchain*, .cargo/**, build.rs) or a
 #                 changed file could not be attributed to any crate: test
 #                 everything.
 #   <crate> ... — the space-separated set of crates that OWN a changed
@@ -65,7 +65,7 @@ changed="$(printf '%s\n' "$changed" | sed '/^$/d' | sort -u)"
 # Any workspace-wide file forces ALL — these can change what every crate builds against.
 while IFS= read -r f; do
     case "$f" in
-        Cargo.toml|Cargo.lock|rust-toolchain|rust-toolchain.toml|.cargo/*|vendor/*|build.rs)
+        Cargo.toml|Cargo.lock|rust-toolchain|rust-toolchain.toml|.cargo/*|build.rs)
             echo ALL
             exit 0
             ;;

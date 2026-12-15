@@ -62,23 +62,23 @@ jobs:
           set -o pipefail
           nice -n 10 cargo test --locked -p newt-core --test native_git_broker_pipeline \
             -- --confined-contract 2>&1 | tee macos-native-contract.log
-      - name: Native commit with regular and absent file read grants
+      - name: Native commit with regular and absent file read grants refuses (no macOS broker)
         # HOOK PARITY: explicit Seatbelt regression is CI-only in .githooks/pre-push.
         run: cargo test --locked -p newt-core --test native_git_broker_pipeline -- --file-read-root
-      - name: Governed pre-push hooks in main and linked worktrees (Seatbelt)
+      - name: Governed pre-push hook refuses (no macOS broker)
         run: cargo test --locked -p newt-core --test native_git_broker_pipeline -- --confined-contract --pre-push
-      # The real-Git commit proof (#3156): ordinary `git commit` through the
-      # command interface, signed and attributed, including the Apple locator-stub
-      # transition for an absolute `/usr/bin/git`. CI-only in .githooks/pre-push:
+      # The real-Git commit proof (#3156). agent-bridle refuses brokered commands
+      # on macOS until it can attribute each broker message to its sender, so on
+      # macOS each of these steps asserts that refusal. CI-only in .githooks/pre-push:
       # the binary answers nextest's listing pass as an ignored test.
-      - name: Real native Git commit proof (Seatbelt)
+      - name: Real native Git commit refuses (no macOS broker)
         shell: bash
         run: |
           set -o pipefail
           nice -n 10 cargo test --locked -p newt-git --test native_git_commit \
             -- --ignored 2>&1 | tee macos-native-git-commit.log
-      # Required production publication proof after integrating PR #2818.
-      - name: Governed commit and task-ref publication
+      # Required publication proof (PR #2818): on macOS, that nothing is published.
+      - name: Governed commit and task-ref publication refuse (no macOS broker)
         id: publication
         shell: bash
         run: |
@@ -90,7 +90,7 @@ jobs:
         env:
           PUBLICATION_OUTCOME: ${{ steps.publication.outcome }}
         run: |
-          echo "Governed commit/task-ref publication (required): $PUBLICATION_OUTCOME" >> "$GITHUB_STEP_SUMMARY"
+          echo "Governed commit/task-ref publication refusal (required): $PUBLICATION_OUTCOME" >> "$GITHUB_STEP_SUMMARY"
       - name: Preserve per-row evidence
         if: always()
         uses: actions/upload-artifact@v4

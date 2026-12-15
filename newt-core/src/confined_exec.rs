@@ -629,7 +629,7 @@ pub(crate) struct WindowsJob {
 #[cfg(target_os = "windows")]
 impl WindowsJob {
     #[cfg(feature = "confine")]
-    fn for_child(child: &std::process::Child) -> Option<Self> {
+    fn for_child(child: &agent_bridle::ConfinedProcess) -> Option<Self> {
         use std::os::windows::io::AsRawHandle;
         Self::for_process(child.as_raw_handle())
     }

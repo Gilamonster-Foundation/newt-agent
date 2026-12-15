@@ -63,9 +63,9 @@ dependencies = [
 
 [[package]]
 name = "agent-bridle"
-version = "0.8.0-rc.7"
+version = "0.8.0-rc.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e262fe5f9607b374bb0b606f2408d162adfc44ea3b1e1d3eb43d6c88ffb6fcd0"
+checksum = "2f27faa912617f157cbecd4195a042a205e9ce0a959dfaaaec0232e937b2067e"
 dependencies = [
  "agent-bridle-core",
  "agent-bridle-tool-shell",
@@ -74,7 +74,9 @@ dependencies = [
 
 [[package]]
 name = "agent-bridle-core"
-version = "0.8.0-rc.7"
+version = "0.8.0-rc.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2f693ec499ecb255063c1daa255a181335943a6cb623f2288aed6bf9027a0e2f"
 dependencies = [
  "agent-bridle-fdguard",
  "agent-mesh-protocol 0.7.1",
@@ -94,7 +96,9 @@ dependencies = [
 
 [[package]]
 name = "agent-bridle-fdguard"
-version = "0.8.0-rc.7"
+version = "0.8.0-rc.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5a6e8446c9c6683444503e5bba6f024e1a61d439e54f784fa69821f910934a3b"
 dependencies = [
  "libc",
  "linux-raw-sys 0.12.1",
@@ -103,7 +107,9 @@ dependencies = [
 
 [[package]]
 name = "agent-bridle-tool-shell"
-version = "0.8.0-rc.7"
+version = "0.8.0-rc.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9a7042b758d2f6996e2d486087d6ae82ed794644d69003aa064d6a0c7a7e376d"
 dependencies = [
  "agent-bridle-core",
  "agent-bridle-fdguard",
@@ -126,9 +132,9 @@ dependencies = [
 
 [[package]]
 name = "agent-bridle-tool-web"
-version = "0.8.0-rc.7"
+version = "0.8.0-rc.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f00af8b75de7e1d3cb128ef524c1de57b9053b25682c0825924523418434e2df"
+checksum = "0dbcd8dd18fa3e27b1eb1cb665cdd6434965e41191fd14a0b379d62af4b31d1d"
 dependencies = [
  "agent-bridle-core",
  "anyhow",

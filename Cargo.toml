@@ -92,16 +92,9 @@ default-members = [
 exclude = [
     "newt-mesh",
     "newt-web",
-    "vendor/agent-bridle-tool-shell",
-    "vendor/agent-bridle-core",
-    "vendor/agent-bridle-fdguard",
 ]
 
-# Temporary, reproducible integration patch; see vendor/agent-bridle-tool-shell/NEWT_PATCHES.md.
 [patch.crates-io]
-agent-bridle-tool-shell = { path = "vendor/agent-bridle-tool-shell" }
-agent-bridle-core = { path = "vendor/agent-bridle-core" }
-agent-bridle-fdguard = { path = "vendor/agent-bridle-fdguard" }
 # Pinned crossterm 0.28.1 fork: cursor-query error/deadline fix (#2644),
 # explicit query writer (#3014), and retained mio readiness events (#3128).
 # In this workspace the fork owns these dependency regressions, and
@@ -441,7 +434,7 @@ newt-core         = { path = "newt-core",         version = "=0.9.0" }
 newt-policy       = { path = "newt-policy",       version = "=0.9.0" }
 newt-router       = { path = "newt-router",       version = "=0.9.0" }
 newt-data         = { path = "newt-data",         version = "=0.9.0" }
-agent-bridle-fdguard = "=0.8.0-rc.7"
+agent-bridle-fdguard = "=0.8.0-rc.9"
 newt-flock        = { path = "newt-flock",        version = "=0.9.0" }
 newt-git          = { path = "newt-git",          version = "=0.9.0" }
 newt-inference    = { path = "newt-inference",    version = "=0.9.0" }

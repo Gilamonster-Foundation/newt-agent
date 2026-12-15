@@ -170,12 +170,9 @@ libc `extra_traits` remains. These dependency/source observations are not a
 TLS, ANSI-rendering or cryptographic runtime experiment. The feature matrix
 and library runs check the selected callers.
 
-The workspace's three bridle patches remain necessary for Newt-specific APIs.
-Making dependencies optional does not repair published-crate compilation
-(#3181/#3163), publish those patches, change `macos_private_ptys` or ApplyToken,
-or publish the removed descriptor-guard copy. That copy has no crates.io release;
-the shared leaf remains resolved through the existing vendor patch. Its former
-differential tests now use literal behavior expectations, real filesystem
+Newt resolves every bridle crate, the shared descriptor-guard leaf included,
+from crates.io with no patches (#3181/#3163). The removed descriptor-guard
+copy's former differential tests now use literal behavior expectations, real filesystem
 observations and an unguarded child control. The identical hostile-descriptor
 suite runs once in the shared crate; there is no byte-identity twin to maintain.
 Consumer closure proofs use normal/build edges, while metadata rejects hidden

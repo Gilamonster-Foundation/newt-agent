@@ -17,7 +17,6 @@ on:
       - "newt-core/**"
       - "newt-policy/**"
       - "newt-router/**"
-      - "vendor/agent-bridle-fdguard/**"
       - "newt-mesh/**"
       - ".github/workflows/newt-web.yml"
   push:
@@ -27,7 +26,6 @@ on:
       - "newt-core/**"
       - "newt-policy/**"
       - "newt-router/**"
-      - "vendor/agent-bridle-fdguard/**"
       - "newt-mesh/**"
       - ".github/workflows/newt-web.yml"
   workflow_dispatch:

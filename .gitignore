@@ -115,6 +115,4 @@ target-cursor-tests/
 formal/.lake/
 formal/tla/states/
 
-# Build output from building a vendored crate standalone.
-vendor/*/target/
 !site/*.js
