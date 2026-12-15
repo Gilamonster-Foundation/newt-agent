@@ -151,5 +151,6 @@ fn rows_list_session_allows_then_durable_entries_with_a_live_note() {
         }
     ));
     assert!(rows[0].note(None).contains("MCP servers already connected"));
-    assert!(rows[1].note(None).contains("next request prompts") || cfg!(windows));
+    assert!(rows[1].note(None).contains("removed at once") || cfg!(windows));
+    assert!(!rows[1].note(None).contains("prompts"));
 }

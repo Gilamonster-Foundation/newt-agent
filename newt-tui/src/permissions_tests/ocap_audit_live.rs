@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 type Key = agent_mesh_protocol::UserKey;
 
 /// `(key, config.toml, identity.pem)` in `dir`, with an empty `ocap/` beside it.
-fn key_and_config(dir: &Path) -> (Key, PathBuf, PathBuf) {
+pub(super) fn key_and_config(dir: &Path) -> (Key, PathBuf, PathBuf) {
     let key = Key::generate();
     let key_path = dir.join("identity.pem");
     key.save(&key_path).unwrap();
@@ -24,7 +24,7 @@ fn key_and_config(dir: &Path) -> (Key, PathBuf, PathBuf) {
     (key, dir.join("config.toml"), key_path)
 }
 
-fn signed(key: &Key, toml: &str) -> String {
+pub(super) fn signed(key: &Key, toml: &str) -> String {
     let mut file = PolicyFile::parse(toml).unwrap();
     let (n, refused) = sign_approves(&mut file, |_, _| false, |p| key.sign(p).to_bytes());
     assert!(refused.is_empty() && n > 0, "{refused:?}");
@@ -32,7 +32,7 @@ fn signed(key: &Key, toml: &str) -> String {
 }
 
 /// A session started over `text`, loaded the way chat start-up loads it.
-fn start(key: &Key, config: &Path, text: &str) -> (PermissionPromptState, Vec<String>) {
+pub(super) fn start(key: &Key, config: &Path, text: &str) -> (PermissionPromptState, Vec<String>) {
     std::fs::write(config.with_file_name("ocap").join("approve.toml"), text).unwrap();
     let (policy, warnings) = load_store(config, Some(key.public().as_bytes()));
     let mut state = PermissionPromptState {
@@ -202,7 +202,9 @@ fn a_reload_beside_a_pinned_config_keeps_the_startup_grants_listed() {
     );
 }
 
-fn signed_state(toml: &str) -> (tempfile::TempDir, PermissionPromptState, PathBuf, PathBuf) {
+pub(super) fn signed_state(
+    toml: &str,
+) -> (tempfile::TempDir, PermissionPromptState, PathBuf, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let (key, config, key_path) = key_and_config(dir.path());
     let (state, warnings) = start(&key, &config, &signed(&key, toml));

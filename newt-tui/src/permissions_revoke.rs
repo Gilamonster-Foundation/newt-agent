@@ -92,30 +92,41 @@ impl PermissionPromptState {
         mut policy: newt_core::ocap_store::PolicySet,
         config: &std::path::Path,
     ) {
+        let mut carried = Vec::new();
         if let Some(old) = self.ocap_policy.files.get(&Verdict::Approve) {
             let new = policy.files.entry(Verdict::Approve).or_default();
+            // Keyed on what the entry grants, not its signature: a re-signed
+            // entry the reload verified is the same entry, and its stale twin
+            // is not carried beside it.
             for e in &old.exec {
-                let have =
-                    |n: &newt_core::ocap_store::ExecEntry| n.target == e.target && n.sig == e.sig;
+                let have = |n: &newt_core::ocap_store::ExecEntry| n.target == e.target;
                 if !new.exec.iter().any(have) {
                     new.exec.push(e.clone());
+                    carried.push((
+                        CapabilityClass::Exec,
+                        e.target.clone(),
+                        false,
+                        e.sig.clone(),
+                    ));
                 }
             }
             for e in &old.fs {
-                let have = |n: &newt_core::ocap_store::FsEntry| {
-                    n.path == e.path && n.write == e.write && n.sig == e.sig
-                };
+                let have =
+                    |n: &newt_core::ocap_store::FsEntry| n.path == e.path && n.write == e.write;
                 if !new.fs.iter().any(have) {
                     new.fs.push(e.clone());
+                    carried.push((CapabilityClass::Fs, e.path.clone(), e.write, e.sig.clone()));
                 }
             }
             for e in &old.net {
-                let have = |n: &newt_core::ocap_store::NetEntry| n.host == e.host && n.sig == e.sig;
+                let have = |n: &newt_core::ocap_store::NetEntry| n.host == e.host;
                 if !new.net.iter().any(have) {
                     new.net.push(e.clone());
+                    carried.push((CapabilityClass::Net, e.host.clone(), false, e.sig.clone()));
                 }
             }
         }
+        self.carried_approvals = carried;
         self.ocap_policy = policy;
         self.ocap_policy_config = Some(config.to_path_buf());
     }
@@ -143,13 +154,14 @@ impl PermissionPromptState {
 
     #[cfg(any(test, feature = "rich-tui"))]
     /// Drop one durable approval row. `in_force` says a verified live entry
-    /// matched the row, and that entry goes; a row that grants nothing here
+    /// matched the row, and the entry with the row's target AND signature goes; a row that grants nothing here
     /// (unsigned, invalid) has no live entry to drop.
     pub(crate) fn revoke_durable(
         &mut self,
         class: CapabilityClass,
         target: &str,
         write: bool,
+        sig: &Option<String>,
         in_force: bool,
     ) {
         if in_force {
@@ -160,18 +172,18 @@ impl PermissionPromptState {
                     CapabilityClass::Exec => {
                         a.exec
                             .iter()
-                            .position(|e| e.target == target)
+                            .position(|e| e.target == target && e.sig == *sig)
                             .map(|i| a.exec.remove(i));
                     }
                     CapabilityClass::Fs => {
                         a.fs.iter()
-                            .position(|e| fs_eq(&e.path) && e.write == write)
+                            .position(|e| fs_eq(&e.path) && e.write == write && e.sig == *sig)
                             .map(|i| a.fs.remove(i));
                     }
                     CapabilityClass::Net => {
                         a.net
                             .iter()
-                            .position(|e| e.host == target)
+                            .position(|e| e.host == target && e.sig == *sig)
                             .map(|i| a.net.remove(i));
                     }
                 }
@@ -244,7 +256,7 @@ impl PermissionPromptState {
                 DenialKind::Net => next.permits_net(&target),
                 _ => false,
             };
-            if permits {
+            if permits && by.is_empty() {
                 by.push("the session's own authority (a parent entry, or a CLI or config grant)");
             }
         }

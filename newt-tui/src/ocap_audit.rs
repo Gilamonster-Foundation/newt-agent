@@ -21,8 +21,12 @@ pub(crate) enum AuditRow {
         index: Option<usize>,
         target: String,
         write: bool,
+        sig: Option<String>,
         active: bool,
         unread: bool,
+        /// In force only because the reload carried it: the file still holds
+        /// the entry but its signature no longer verifies.
+        unverified: bool,
     },
 }
 
@@ -48,10 +52,13 @@ impl Holders {
         let (who, how) = match (self.mcp_stdio && !net, self.flock) {
             (false, false) => return None,
             (true, false) => ("a running stdio MCP server keeps", "Reconnect in /mcp"),
-            (false, true) => ("a running /flock member keeps", "restart the member"),
+            (false, true) => (
+                "a running /flock member keeps",
+                "stop it with /flock stop <name>",
+            ),
             (true, true) => (
                 "a running stdio MCP server and /flock member keep",
-                "Reconnect in /mcp or restart the member",
+                "Reconnect in /mcp or stop it with /flock stop <name>",
             ),
         };
         Some(format!(
@@ -122,13 +129,16 @@ impl AuditRow {
             Self::Durable { index: None, .. } => {
                 "not in approve.toml any more; removing it narrows this session only; ".into()
             }
+            Self::Durable {
+                unverified: true, ..
+            } => "signature no longer verifies: in force until restart; ".into(),
             Self::Durable { active: false, .. } => {
                 "inactive: grants nothing in this session; ".into()
             }
             _ => String::new(),
         };
         if !self.is_net() {
-            note.push_str("removed at once; the next request prompts");
+            note.push_str("removed at once");
         }
         if let Some(keeps) = self.keeps(holders) {
             if !self.is_net() {
@@ -172,8 +182,10 @@ pub(crate) fn rows(
     let mut live = state.live_approvals();
     // Paired on the signature too: an unsigned or stale-key twin of a verified
     // entry is not the entry in force.
+    let carried = &state.carried_approvals;
     let mut durable = |class, index, target: &str, write, sig: &Option<String>| {
         let key = (class, target.to_owned(), write, sig.clone());
+        let unverified = carried.contains(&key);
         let active = live
             .iter()
             .position(|l| *l == key)
@@ -182,9 +194,11 @@ pub(crate) fn rows(
             class,
             index: Some(index),
             write,
+            sig: sig.clone(),
             active: active.is_some(),
             target: target.to_owned(),
             unread: false,
+            unverified: active.is_some() && unverified,
         }
     };
     let mut listed: Vec<AuditRow> = Vec::new();
@@ -209,13 +223,15 @@ pub(crate) fn rows(
     rows.extend(listed);
     rows.extend(
         live.into_iter()
-            .map(|(class, target, write, _)| AuditRow::Durable {
+            .map(|(class, target, write, sig)| AuditRow::Durable {
                 class,
                 index: None,
                 target,
                 write,
+                sig,
                 active: true,
                 unread: false,
+                unverified: false,
             }),
     );
     Ok(rows)
@@ -315,14 +331,18 @@ pub(crate) fn remove(
             index: None,
             target,
             write,
+            sig,
+            unread,
             ..
         } => {
-            state.revoke_durable(*class, target, *write, true);
+            state.revoke_durable(*class, target, *write, sig, true);
+            let why = if *unread {
+                "approve.toml could not be read"
+            } else {
+                "not in approve.toml"
+            };
             (
-                format!(
-                    "Removed from this session only: {} (not in approve.toml)",
-                    row.label()
-                ),
+                format!("Removed from this session only: {} ({why})", row.label()),
                 "durable-session-only",
             )
         }
@@ -331,6 +351,7 @@ pub(crate) fn remove(
             index: Some(index),
             target,
             write,
+            sig,
             active,
             ..
         } => {
@@ -347,7 +368,7 @@ pub(crate) fn remove(
                 &WORDING,
             )
             .map_err(|e| format!("{e:#}"))?;
-            state.revoke_durable(*class, target, *write, *active);
+            state.revoke_durable(*class, target, *write, sig, *active);
             let comments = reviewed.lines().any(|l| l.trim_start().starts_with('#'));
             let kept = if comments {
                 "; hand-written comments were not kept (the backup has them)"
@@ -430,7 +451,7 @@ fn after(
         other => other.as_str(),
     };
     let mut out = if covered.iter().all(|(_, by)| by.is_empty()) {
-        "No longer pre-approved: the next request is asked again.".to_owned()
+        "No longer pre-approved.".to_owned()
     } else if covered.iter().all(|(_, by)| !by.is_empty()) {
         let mut left: Vec<&str> = covered.iter().flat_map(|(_, by)| by.clone()).collect();
         left.sort_unstable();
