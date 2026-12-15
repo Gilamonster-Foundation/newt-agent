@@ -507,6 +507,7 @@ fn line_counts_and_grep_reads_do_not_cross_a_symlink_out_of_the_workspace() {
         &ws.join("dirlink"),
         &ws,
         &grep_tool::GrepOpts {
+            cancel: None,
             pattern: "SCOPE_SECRET_2980",
             glob: None,
             ignore_case: false,

@@ -38,6 +38,8 @@ pub(crate) struct ToolCollaborators<'a, 'gate> {
         Option<&'a std::sync::OnceLock<Option<content_addressable::RawContentId>>>,
     /// Latest completed read, retained if dispatch is interrupted mid-wait.
     pub(crate) interrupted_output: Option<std::sync::Arc<std::sync::Mutex<Option<String>>>>,
+    /// Dispatch lends synchronous file searches the same latch its async wait polls.
+    pub(crate) cancel: Option<&'a std::sync::atomic::AtomicBool>,
     /// Empty in legacy fixtures: use the default POSIX guidance.
     pub(crate) shell_dialect: &'static str,
     /// Turn-local pages observed after successful read authorization.
@@ -374,7 +376,7 @@ pub async fn execute_tool_quiet(
 /// before the cancel-first race begins; an already-set interrupt therefore
 /// closes a complete audit block without ever polling the tool body.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn execute_tool_with_collaborators(
+pub(crate) async fn execute_tool_with_collaborators<'a>(
     name: &str,
     args: &serde_json::Value,
     workspace: &str,
@@ -382,10 +384,10 @@ pub(crate) async fn execute_tool_with_collaborators(
     tool_output_lines: usize,
     caveats: &newt_policy::caveats::Caveats,
     mcp: &mut dyn McpTools,
-    collab: ToolCollaborators<'_, '_>,
+    collab: ToolCollaborators<'a, '_>,
     tool_offload: bool,
     disposition: PromptDisposition,
-    cancel: Option<&std::sync::atomic::AtomicBool>,
+    cancel: Option<&'a std::sync::atomic::AtomicBool>,
 ) -> anyhow::Result<Option<String>> {
     let mut display = ToolDisplay::new(
         std::io::stdout(),
@@ -427,7 +429,7 @@ async fn wait_for_tool_cancellation(cancel: Option<&std::sync::atomic::AtomicBoo
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn execute_tool_with_display_cancellable<W: std::io::Write + Send>(
+pub(super) async fn execute_tool_with_display_cancellable<'a, W: std::io::Write + Send>(
     display: &mut ToolDisplay<W>,
     name: &str,
     args: &serde_json::Value,
@@ -436,10 +438,10 @@ pub(super) async fn execute_tool_with_display_cancellable<W: std::io::Write + Se
     tool_output_lines: usize,
     caveats: &newt_policy::caveats::Caveats,
     mcp: &mut dyn McpTools,
-    collab: ToolCollaborators<'_, '_>,
+    collab: ToolCollaborators<'a, '_>,
     tool_offload: bool,
     disposition: PromptDisposition,
-    cancel: Option<&std::sync::atomic::AtomicBool>,
+    cancel: Option<&'a std::sync::atomic::AtomicBool>,
 ) -> anyhow::Result<Option<String>> {
     // Prediction and execution share the same call-local cwd projection; the
     // original model arguments still reach the invocation/audit boundary.
@@ -465,6 +467,7 @@ pub(super) async fn execute_tool_with_display_cancellable<W: std::io::Write + Se
     let interrupted_output = std::sync::Arc::new(std::sync::Mutex::new(None));
     let read_progress = collab.read_progress;
     let mut collab = ToolCollaborators {
+        cancel,
         interrupted_output: Some(interrupted_output.clone()),
         execution,
         ..collab
@@ -520,7 +523,16 @@ pub(super) async fn execute_tool_with_display_cancellable<W: std::io::Write + Se
                     format!("{last}\nWait interrupted; showing the last observed checks.")
                 })
             },
-            result = &mut execution => Some(result),
+            // A synchronous search can observe the interrupt and return in the
+            // same poll, before the timer above is polled again. Close the
+            // interrupted block without recording a partial result as success.
+            result = &mut execution => {
+                if name == "grep" && agentic::is_cancelled(cancel) {
+                    None
+                } else {
+                    Some(result)
+                }
+            },
         }
     };
     match result {

@@ -8,6 +8,54 @@ async fn run_grep(args: serde_json::Value, ws: &std::path::Path) -> String {
     run_tool("grep", args, ws, &caveats_rw(ws), None).await
 }
 
+/// Grounds grep_stops_reading_after_interrupt with real files and the same
+/// cancellation latch the TUI sets. Interrupt after the first read, with a
+/// partial hit, a long nonmatching tail and a second file still to search.
+#[tokio::test]
+#[ignore = "real filesystem and cancellable tool dispatch"]
+async fn grep_interrupt_stops_the_walk_and_discards_partial_hits() {
+    use std::sync::atomic::Ordering;
+    use std::sync::Arc;
+
+    let ws = tempfile::tempdir().unwrap();
+    std::fs::write(
+        ws.path().join("a.txt"),
+        format!("x\n{}", "y".repeat(256 * 1024)),
+    )
+    .unwrap();
+    touch(ws.path(), "b.txt");
+    let args = serde_json::json!({"pattern":"x"});
+    let mut display = crate::agentic::display::ToolDisplay::new(Vec::new(), false, 80, 3, false);
+    let probe = Arc::new(grep_tool::InterruptProbe::default());
+    let out = grep_tool::INTERRUPT_AFTER_READ
+        .scope(
+            probe.clone(),
+            execute_tool_with_display_cancellable(
+                &mut display,
+                "grep",
+                &args,
+                ws.path().to_str().unwrap(),
+                false,
+                20,
+                &caveats_rw(ws.path()),
+                &mut NoMcp,
+                ToolCollaborators::default(),
+                false,
+                PromptDisposition::Act,
+                Some(&probe.cancel),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(probe.reads.load(Ordering::Relaxed), 1);
+    assert_eq!(probe.files.load(Ordering::Relaxed), 1);
+    assert!(out.is_none(), "unexpected tool result: {out:?}");
+    let rendered = String::from_utf8(display.into_inner()).unwrap();
+    assert_eq!(rendered.matches("error: grep interrupted").count(), 1);
+    assert!(!rendered.contains("a.txt") && !rendered.contains("no matches"));
+    assert_eq!(run_grep(args, ws.path()).await, "a.txt:1:x\nb.txt:1:x");
+}
+
 /// The embedded `grep` must locate text across files WITHOUT a shell or
 /// subprocess. Returns one line per hit as `relative/path:LINE:matching-text`
 /// (Fails before this tool existed: `unknown tool: grep`).

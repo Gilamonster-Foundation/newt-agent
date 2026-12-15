@@ -96,3 +96,12 @@ listed its keys twice (a note in the body and the legend), and showed the \
 question on the tool-call line as well as in the dialog."""
 guard = { file = "newt-tui/src/interaction_view.rs", test = "a_boxed_question_says_each_thing_once" }
 ground = { file = "newt-tui/src/cockpit/presenter_terminal_acceptance.rs", test = "the_cockpit_owns_the_terminal_correctly_and_gives_it_back" }
+
+[[regression]]
+id = "interrupt-native-grep"
+seen = "2026-12-14"
+symptom = """
+Esc and Ctrl-C changed the spinner, but a native grep kept scanning for
+minutes and delivered a successful result after cancellation (#3676)."""
+guard = { file = "newt-core/src/agentic/tools/grep_tool.rs", test = "grep_stops_reading_after_interrupt" }
+ground = { file = "newt-core/src/agentic/tools_tests/execute_grep.rs", test = "grep_interrupt_stops_the_walk_and_discards_partial_hits" }

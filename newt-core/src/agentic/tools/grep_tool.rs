@@ -8,13 +8,30 @@
 //! (`workspace_walker`); the execution arm in `tools.rs` reuses `find`'s
 //! permission checks.
 
+use crate::agentic::is_cancelled;
 use grep_regex::{RegexMatcher, RegexMatcherBuilder};
 use grep_searcher::{
     BinaryDetection, Searcher, SearcherBuilder, Sink, SinkContext, SinkContextKind, SinkMatch,
 };
+use std::io::{self, Read};
+use std::sync::atomic::AtomicBool;
+
+#[cfg(test)]
+#[derive(Default)]
+pub(super) struct InterruptProbe {
+    pub files: std::sync::atomic::AtomicUsize,
+    pub reads: std::sync::atomic::AtomicUsize,
+    pub cancel: AtomicBool,
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    pub(super) static INTERRUPT_AFTER_READ: std::sync::Arc<InterruptProbe>;
+}
 
 /// Options parsed from the tool's JSON args.
 pub(crate) struct GrepOpts<'a> {
+    pub cancel: Option<&'a AtomicBool>,
     pub pattern: &'a str,
     pub glob: Option<&'a str>,
     pub ignore_case: bool,
@@ -36,8 +53,8 @@ pub(crate) struct GrepOutput {
     pub skipped: usize,
 }
 
-/// Search every file under `root` that the workspace walk yields. `Err` only
-/// for an invalid pattern or glob; an unreadable file is skipped, like `find`.
+/// Search files under `root`. An invalid pattern, invalid glob or interrupt
+/// aborts the search. An unreadable file is skipped, like `find`.
 pub(crate) fn grep_search(
     root: &std::path::Path,
     workspace_root: &std::path::Path,
@@ -78,6 +95,9 @@ pub(crate) fn grep_search(
     let mut walker = super::workspace_walker(root, true, None);
     walker.sort_by_file_name(|a, b| a.cmp(b));
     for entry in walker.build() {
+        if is_cancelled(opts.cancel) {
+            return Err("grep interrupted".into());
+        }
         let Ok(entry) = entry else {
             sink.out.skipped += 1;
             continue;
@@ -101,7 +121,17 @@ pub(crate) fn grep_search(
             workspace_root,
             entry.path(),
             &mut sink,
+            opts.cancel,
         );
+        #[cfg(test)]
+        let _ = INTERRUPT_AFTER_READ.try_with(|probe| {
+            probe
+                .files
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        });
+        if is_cancelled(opts.cancel) {
+            return Err("grep interrupted".into());
+        }
         if sink.out.truncated {
             break;
         }
@@ -118,6 +148,7 @@ fn search_one(
     workspace_root: &std::path::Path,
     path: &std::path::Path,
     sink: &mut Collect,
+    cancel: Option<&AtomicBool>,
 ) {
     let (lines, hits, truncated) = (sink.out.lines.len(), sink.hits, sink.out.truncated);
     // One handle opened beneath the workspace without following a final link:
@@ -127,15 +158,64 @@ fn search_one(
         .map_err(|_| ())
         .and_then(|file| {
             searcher
-                .search_file(matcher, &file, &mut *sink)
+                .search_reader(
+                    matcher,
+                    Interruptible {
+                        reader: file,
+                        cancel,
+                    },
+                    &mut *sink,
+                )
                 .map_err(|_| ())
         });
-    if searched.is_err() {
+    if searched.is_err() && !is_cancelled(cancel) {
         sink.out.lines.truncate(lines);
         sink.hits = hits;
         sink.out.truncated = truncated;
         sink.out.skipped += 1;
     }
+}
+
+/// Poll even when a file has no matches or a single very long line. Use the
+/// already authorized handle. An Interrupted I/O error can be retried by readers.
+struct Interruptible<'a, R> {
+    reader: R,
+    cancel: Option<&'a AtomicBool>,
+}
+
+impl<R: Read> Read for Interruptible<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if is_cancelled(self.cancel) {
+            return Err(io::Error::other("grep interrupted"));
+        }
+        let limit = buf.len().min(64 * 1024);
+        let read = self.reader.read(&mut buf[..limit])?;
+        #[cfg(test)]
+        let _ = INTERRUPT_AFTER_READ.try_with(|probe| {
+            use std::sync::atomic::Ordering;
+            probe.reads.fetch_add(1, Ordering::Relaxed);
+            probe.cancel.store(true, Ordering::Relaxed);
+        });
+        Ok(read)
+    }
+}
+
+#[test]
+fn grep_stops_reading_after_interrupt() {
+    let cancel = AtomicBool::new(false);
+    let mut data = io::repeat(b'x').take(256 * 1024);
+    let mut reader = Interruptible {
+        reader: &mut data,
+        cancel: Some(&cancel),
+    };
+    let mut buf = vec![0; 128 * 1024];
+    assert_eq!(reader.read(&mut buf).unwrap(), 64 * 1024);
+    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(
+        reader.read(&mut buf).unwrap_err().kind(),
+        io::ErrorKind::Other
+    );
+    assert_eq!(data.limit(), 192 * 1024);
 }
 
 struct Collect {
