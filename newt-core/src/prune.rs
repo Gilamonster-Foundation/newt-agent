@@ -531,6 +531,30 @@ fn strip_read_footer<'a>(
     first_line: usize,
     char_offset_in: usize,
 ) -> (&'a str, Option<ReadFooter>) {
+    use crate::agentic::tools::conflict_markers;
+    // #3679: `read_file` appends its conflict note after the footer. Strip it
+    // only when it is provably the tool's: a trusted footer precedes it, or,
+    // with no footer, the body is the whole file and recomputes the same note.
+    if let Some((page, note)) = conflict_markers::split_note(content) {
+        let (body, footer) = strip_page_footer(page, path, first_line, char_offset_in);
+        let ours = match &footer {
+            Some(footer) => footer.trusted,
+            None => first_line == 1 && conflict_markers::note(body) == note,
+        };
+        if ours {
+            return (body, footer);
+        }
+    }
+    strip_page_footer(content, path, first_line, char_offset_in)
+}
+
+/// [`strip_read_footer`] without the conflict note.
+fn strip_page_footer<'a>(
+    content: &'a str,
+    path: &str,
+    first_line: usize,
+    char_offset_in: usize,
+) -> (&'a str, Option<ReadFooter>) {
     match content.rsplit_once("\n\n[") {
         Some((body, tail)) => match tail.strip_suffix(']') {
             Some(f) if !f.contains('\n') => match parse_read_footer(f) {
@@ -1659,6 +1683,44 @@ fn third(z: u32) -> u32 {
             !line.contains("— outline"),
             "must not produce an outline: {line}"
         );
+    }
+
+    /// #3679 review: the conflict note follows the read footer, so the footer
+    /// was no longer the last line; a pruned page of lines 1-398 was mapped as
+    /// 1-401. A whole-file read counted the note as source too.
+    #[test]
+    fn a_pruned_read_of_a_conflicted_file_keeps_its_true_last_line() {
+        use crate::agentic::tools::conflict_markers::note;
+        let path = "shell.txt";
+        let hunk = "<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> topic\n";
+        let contents = format!("{}\n{hunk}{}", text_lines(430), text_lines(296));
+        assert_eq!(contents.lines().count(), 731);
+        let page = crate::agentic::tools::output_budget::paginate_read_from(
+            path,
+            &contents,
+            Some(1),
+            Some(398),
+            0,
+            None,
+        ) + &note(&contents);
+        let line = summarize_one("read_file", json!({"path": path, "limit": 398}), &page);
+        assert!(line.contains("lines 1-398 (page map"), "{line}");
+        let whole = contents.clone() + &note(&contents);
+        let line = summarize_one("read_file", json!({"path": path}), &whole);
+        let last = contents.lines().count();
+        assert!(
+            line.contains(&format!("lines 1-{last} (page map")),
+            "{line}"
+        );
+    }
+
+    /// A source file whose last line only looks like the note is still source.
+    #[test]
+    fn a_note_lookalike_at_the_end_of_a_source_file_is_counted() {
+        let mut content = text_lines(900);
+        content.push_str("\nconflict markers: this file holds 1 conflict hunk (made up).");
+        let line = summarize_one("read_file", json!({"path": "notes.md"}), &content);
+        assert!(line.contains("lines 1-901 (page map"), "{line}");
     }
 
     /// #2638, page-map fallback: a non-Rust path has no outline engine, so

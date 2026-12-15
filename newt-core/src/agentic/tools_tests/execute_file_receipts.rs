@@ -1032,3 +1032,7 @@ async fn write_file_of_broken_rust_is_flagged_and_clean_or_non_rust_is_not() {
         assert_eq!(model.contains("parse check:"), flagged, "{path}: {model}");
     }
 }
+
+#[cfg(test)]
+#[path = "execute_conflict_markers.rs"]
+mod conflict_markers;
