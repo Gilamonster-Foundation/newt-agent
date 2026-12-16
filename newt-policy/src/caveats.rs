@@ -152,7 +152,7 @@ pub fn canonical_grant_root(root: &str) -> String {
     if !path.is_absolute() {
         return root.to_owned();
     }
-    match path.canonicalize() {
+    match dunce::canonicalize(path) {
         Ok(target) => target
             .into_os_string()
             .into_string()
@@ -487,7 +487,7 @@ mod tests {
     #[test]
     fn lock_fs_to_workspace_keeps_missing_roots_verbatim() {
         let temp = tempfile::tempdir().unwrap();
-        let workspace = temp.path().canonicalize().unwrap();
+        let workspace = dunce::canonicalize(temp.path()).unwrap();
         let existing = temp.path().join("subdir");
         std::fs::create_dir(&existing).unwrap();
         let spelled = existing.join("..");
@@ -503,6 +503,17 @@ mod tests {
         let expected = Scope::only([workspace.to_str().unwrap().to_owned(), missing]);
         assert_eq!(caveats.fs_read, expected);
         assert_eq!(caveats.fs_write, expected);
+    }
+
+    /// Ground the lexical containment check in the spelling of a real Windows directory.
+    #[cfg(windows)]
+    #[test]
+    fn canonical_grant_root_uses_an_ordinary_windows_drive_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let verbatim = temp.path().canonicalize().unwrap();
+        let root = canonical_grant_root(verbatim.to_str().unwrap());
+        assert!(!root.starts_with(r"\\?\"), "{root}");
+        assert_eq!(std::path::Path::new(&root), dunce::simplified(&verbatim));
     }
 
     /// Ground the fixed-alias rewrite in the spelling stored for a missing grant.
