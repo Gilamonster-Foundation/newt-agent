@@ -720,6 +720,8 @@ pub(crate) const COMMANDS: &[SlashCommand] = &[
         Receipt::Missing,
     ),
     cmd(
+        // #3684: `/ocap audit` lists this session's allows and the approve.toml
+        // approvals in force and removes the ones the operator picks.
         // #2679: fold THIS session's flight-recorder capture into a reviewable
         // approve.toml proposal. Keep — it PERFORMS (it reads the capture, it
         // proposes, optionally saves candidates). Session-scoped: the global

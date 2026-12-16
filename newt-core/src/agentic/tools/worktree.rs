@@ -184,6 +184,34 @@ fn possible_creation(source: &str) -> bool {
     }
 }
 
+/// Why a possible worktree creation was not admitted. One text for every cause
+/// told the model to rerun the command it had just run (#3254, #3690).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unverified {
+    /// Siblings or syntax the verifier cannot project: the standalone form fixes it.
+    Batch,
+    Git,
+    OtherRepository,
+    Destination,
+}
+
+impl Unverified {
+    fn refusal(self, bypass: bool) -> String {
+        const HEAD: &str = "capability denied: cannot verify this worktree creation";
+        let protection = if bypass {
+            "; OCAP is disabled, so automatic worktree protection will not be armed"
+        } else {
+            " so it can become read-only before other mutations run"
+        };
+        match self {
+            Self::Batch => format!("{HEAD} and its surrounding commands; run `git worktree add -b <new-branch> <path> [<start>]` as a standalone literal command in the original checkout{protection}. Do not create the branch in the original checkout first; -b creates it for the new worktree"),
+            Self::Git => format!("{HEAD}: Git could not be authenticated for this session. Another form of the command will not help; ask the operator to run `newt doctor`"),
+            Self::OtherRepository => format!("{HEAD}: it targets a repository other than this session's own, and a session can make a task worktree only of the repository it was started in. Another path or flag will not help; ask the operator to start newt inside that repository"),
+            Self::Destination => format!("{HEAD}: the destination already holds a checkout, or it or this repository's Git metadata cannot be read with this session's permissions. Choose a destination beside the original checkout that does not exist yet"),
+        }
+    }
+}
+
 /// Keep absence distinct from an unresolved attempt. Once creation appears,
 /// neither an ambiguous sibling nor failed candidate resolution may fall open.
 fn creation_admission(
@@ -194,7 +222,7 @@ fn creation_admission(
     caveats: &Caveats,
     engine: crate::ShellEngine,
     trusted_git: impl FnOnce(&Caveats) -> Result<PathBuf, ()>,
-) -> Result<Option<(Creation, String)>, ()> {
+) -> Result<Option<(Creation, String)>, Unverified> {
     // Creation verification exists to arm confinement, which ambient execution
     // deliberately disables. Do not probe metadata or pin Git in that mode.
     if bypass
@@ -207,14 +235,17 @@ fn creation_admission(
         return Ok(None);
     }
     if !creation_batch_is_read_only_after_add(args, engine, None) {
-        return Err(());
+        return Err(Unverified::Batch);
     }
-    let git = trusted_git(caveats)?;
+    let git = trusted_git(caveats).map_err(|()| Unverified::Git)?;
     if !creation_batch_is_read_only_after_add(args, engine, Some(&git)) {
-        return Err(());
+        return Err(Unverified::Batch);
     }
-    let candidate = creation(name, args, workspace, caveats, &git).ok_or(())?;
-    let source = git_identity::pin(args["command"].as_str().ok_or(())?, &git, caveats)?;
+    let candidate = creation(name, args, workspace, caveats, &git)?;
+    let source = args["command"]
+        .as_str()
+        .and_then(|command| git_identity::pin(command, &git, caveats).ok())
+        .ok_or(Unverified::Batch)?;
     Ok(Some((candidate, source)))
 }
 
@@ -224,45 +255,48 @@ fn creation(
     workspace: &str,
     caveats: &Caveats,
     git: &Path,
-) -> Option<Creation> {
+) -> Result<Creation, Unverified> {
+    use Unverified::{Batch, Destination, OtherRepository};
     if name != "run_command" {
-        return None;
+        return Err(Batch);
     }
-    let (cd, cmd) = split_leading_cd(args.get("command")?.as_str()?);
+    let command = args.get("command").and_then(|v| v.as_str());
+    let (cd, cmd) = split_leading_cd(command.ok_or(Batch)?);
     let cwd = resolve_exec_cwd(workspace, args.get("cwd").and_then(|v| v.as_str()));
     let cwd = resolve_exec_cwd(&cwd, cd.as_deref());
-    let inspection = crate::shell_inspect::inspect_shell(&cmd).ok()?;
+    let inspection = crate::shell_inspect::inspect_shell(&cmd).map_err(|_| Batch)?;
     for command in inspection.commands {
         if command.program.as_deref() == Some("cd") {
-            return None;
+            return Err(Batch);
         }
-        if !git_identity::matches(command.program.as_deref()?, git) {
+        if !git_identity::matches(command.program.as_deref().ok_or(Batch)?, git) {
             continue;
         }
         let words = command
             .argv
             .iter()
             .map(|s| git_identity::argument(s))
-            .collect::<Option<Vec<_>>>()?;
+            .collect::<Option<Vec<_>>>()
+            .ok_or(Batch)?;
         let Some(add_args) = worktree_add_args(&words) else {
             continue;
         };
         let mut args = words.iter().skip(1);
         let mut git_cwd = PathBuf::from(&cwd);
-        let mut word = args.next()?;
+        let mut word = args.next().ok_or(Batch)?;
         while word == "-C" {
-            git_cwd = git_cwd.join(args.next()?);
-            word = args.next()?;
+            git_cwd = git_cwd.join(args.next().ok_or(Batch)?);
+            word = args.next().ok_or(Batch)?;
         }
         if word != "worktree" {
-            return None; // Only the supported -C selector may change Git's cwd.
+            return Err(Batch); // Only the supported -C selector may change Git's cwd.
         }
         let mut args = add_args.iter();
         let mut destination = None;
         while let Some(word) = args.next() {
             match word.as_str() {
                 "-b" | "-B" | "--reason" => {
-                    args.next()?;
+                    args.next().ok_or(Batch)?;
                 }
                 "--" => {
                     destination = args.next();
@@ -270,7 +304,7 @@ fn creation(
                 }
                 "-f" | "--force" | "-d" | "--detach" | "--checkout" | "--no-checkout"
                 | "--lock" | "-q" | "--quiet" => {}
-                flag if flag.starts_with('-') => return None,
+                flag if flag.starts_with('-') => return Err(Batch),
                 _ => {
                     destination = Some(word);
                     break;
@@ -278,16 +312,20 @@ fn creation(
             }
         }
         // The actual creation repository must also be this session's original.
-        let candidate =
-            Creation::before(Path::new(workspace), &git_cwd.join(destination?), caveats)?;
-        if !candidate.matches_source(&git_cwd) {
-            return None;
-        }
-        // Once found, the whole batch must pass the mutation check below.
-        // A later cd/dynamic command must not erase this execution boundary.
-        return Some(candidate);
+        let destination = git_cwd.join(destination.ok_or(Batch)?);
+        let candidate = Creation::before(Path::new(workspace), &destination, caveats);
+        return match candidate {
+            // Once found, the whole batch must pass the mutation check below.
+            // A later cd/dynamic command must not erase this execution boundary.
+            Some(candidate) if candidate.matches_source(&git_cwd) => Ok(candidate),
+            // A session started outside any repository has no original to match.
+            None if crate::worktree_adoption::common_git_dir(Path::new(workspace)).is_some() => {
+                Err(Destination)
+            }
+            _ => Err(OtherRepository),
+        };
     }
-    None
+    Err(Batch)
 }
 
 // SafeSubset spawns these names externally; only actual shell builtins qualify.
@@ -714,19 +752,17 @@ pub(super) async fn execute(
             git_identity::resolve,
         )
     });
-    let Ok(candidate) = admission else {
-        if let Some(invocation) = collab.invocation {
-            invocation.host();
+    let candidate = match admission {
+        Ok(candidate) => candidate,
+        Err(cause) => {
+            if let Some(invocation) = collab.invocation {
+                invocation.host();
+            }
+            if let Some(slot) = collab.execution {
+                let _ = slot.set(crate::ExecOutcome::Denied);
+            }
+            return cause.refusal(bypass);
         }
-        if let Some(slot) = collab.execution {
-            let _ = slot.set(crate::ExecOutcome::Denied);
-        }
-        let protection = if bypass {
-            "; OCAP is disabled, so automatic worktree protection will not be armed"
-        } else {
-            " so it can become read-only before other mutations run"
-        };
-        return format!("capability denied: cannot verify this worktree creation and its surrounding commands; run `git worktree add -b <new-branch> <path> [<start>]` as a standalone literal command in the original checkout{protection}. Do not create the branch in the original checkout first; -b creates it for the new worktree");
     };
     if candidate
         .as_ref()

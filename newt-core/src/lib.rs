@@ -119,6 +119,7 @@ mod ocap_policy_parity_tests;
 mod ocap_policy_tests;
 pub mod ocap_propose;
 pub mod ocap_store;
+pub mod ocap_store_remove;
 pub mod operating_mode;
 pub mod plan;
 pub mod pricing;

@@ -783,7 +783,7 @@ fn plan_governed_push(
         ))
         .with_reason("worktree read permission is missing; grant read access before retrying"));
     }
-    if !caveats.permits_exec("git") {
+    if !exec_granted(caveats, gate, "git") {
         return Err(
             staging::Refusal::from("refused: no exec authority for 'git'".to_string()).with_reason(
                 "git execution permission is missing; grant git execution before retrying",
@@ -1211,7 +1211,7 @@ fn plan_governed_pr_create(
             "worktree read authority is missing; grant read access before retrying",
         ));
     }
-    if !caveats.permits_exec("gh") {
+    if !exec_granted(caveats, gate, "gh") {
         return Err(syntax_refusal(
             "no exec authority for gh; grant gh execution before retrying",
         ));
@@ -1308,6 +1308,37 @@ fn plan_governed_pr_create(
         title: request.title,
         body,
         tools,
+    })
+}
+
+/// The exec authority a confined `name` would have run under (finding 6): the
+/// bare name, or the binary this broker selects, which is how a saved approval
+/// names it. A grant made earlier in the turn is held by the gate and not by the
+/// turn's caveats, so the gate is asked before refusing (#3688).
+fn exec_granted(caveats: &Caveats, gate: &mut Option<&mut dyn PermissionGate>, name: &str) -> bool {
+    let path = std::env::var_os("PATH");
+    let selected =
+        crate::git_hardening::resolve_trusted_program(Path::new("."), path.as_deref(), name).ok();
+    let held = |caveats: &Caveats| {
+        caveats.permits_exec(name)
+            || selected
+                .as_deref()
+                .and_then(Path::to_str)
+                .is_some_and(|program| caveats.permits_exec(program))
+    };
+    if held(caveats) {
+        return true;
+    }
+    let request = PermissionRequest {
+        tool: "run_command".to_string(),
+        kind: DenialKind::Exec,
+        target: name.to_string(),
+        reason: format!("publishing runs {name} outside the confined shell"),
+        harness_bound: false,
+    };
+    // As for a host: only a returned authority that covers the program is a yes.
+    gate.as_deref_mut().is_some_and(|gate| {
+        matches!(gate.ask(std::slice::from_ref(&request)), PermissionDecision::Allow(granted) if held(&granted))
     })
 }
 
@@ -4202,6 +4233,86 @@ mod governed_push_tests {
         )
         .unwrap_err();
         assert!(err.contains("default branch"), "{err}");
+    }
+
+    /// #3688: the brokers accept the exec authority a confined `git` would have
+    /// run under. A saved approval names the selected binary, and a grant made
+    /// earlier in the turn is held by the gate, not by the turn's caveats.
+    #[test]
+    fn exec_authority_is_the_name_the_selected_binary_or_the_gate() {
+        struct Answer(Option<Caveats>, Vec<PermissionRequest>);
+        impl PermissionGate for Answer {
+            fn ask_dependency_fetch(
+                &mut self,
+                _: &Caveats,
+                _: &PermissionRequest,
+            ) -> PermissionDecision {
+                PermissionDecision::Deny
+            }
+            fn ask(&mut self, requests: &[PermissionRequest]) -> PermissionDecision {
+                self.1.extend_from_slice(requests);
+                self.0
+                    .clone()
+                    .map_or(PermissionDecision::Deny, PermissionDecision::Allow)
+            }
+            fn ask_question(&mut self, _: &str) -> newt_policy::permissions::HumanQuestionOutcome {
+                newt_policy::permissions::HumanQuestionOutcome::Unavailable
+            }
+        }
+        let _env = BrokerEnv::new();
+        let exec = |grants: &[&str]| Caveats {
+            exec: Scope::only(grants.iter().map(ToString::to_string)),
+            ..Caveats::top()
+        };
+        let path = std::env::var_os("PATH");
+        let git = crate::git_hardening::trusted_git_program(path.as_deref()).unwrap();
+        let git = git.to_str().unwrap();
+
+        assert!(exec_granted(&exec(&["git"]), &mut None, "git"));
+        assert!(exec_granted(&exec(&[git]), &mut None, "git"));
+        assert!(!exec_granted(&exec(&[git]), &mut None, "gh"));
+        assert!(!exec_granted(&exec(&["/elsewhere/git"]), &mut None, "git"));
+
+        let mut held = Answer(Some(exec(&["git"])), vec![]);
+        assert!(exec_granted(&exec(&[]), &mut Some(&mut held), "git"));
+        assert_eq!(held.1[0].kind, DenialKind::Exec);
+        assert_eq!(held.1[0].target, "git");
+        let mut other = Answer(Some(exec(&["gh"])), vec![]);
+        assert!(!exec_granted(&exec(&[]), &mut Some(&mut other), "git"));
+        assert!(!exec_granted(
+            &exec(&[]),
+            &mut Some(&mut Answer(None, vec![])),
+            "git"
+        ));
+    }
+
+    /// #3688: with only the selected binaries granted, both plans get past the
+    /// exec check and stop at the remote, which is not github.com.
+    #[test]
+    fn a_saved_grant_for_the_selected_binary_admits_push_and_pr_create() {
+        let _env = BrokerEnv::new();
+        let repo = repo_on_feature_branch();
+        let url = "https://gitlab.example.com/o/r.git";
+        git(repo.path(), &["remote", "set-url", "origin", url]);
+        let path = std::env::var_os("PATH");
+        let selected = [
+            crate::git_hardening::trusted_git_program(path.as_deref()).unwrap(),
+            crate::git_hardening::trusted_gh_program(path.as_deref()).unwrap(),
+        ];
+        let caveats = Caveats {
+            exec: Scope::only(selected.map(|program| program.to_string_lossy().into_owned())),
+            ..read_only(&[repo.path()])
+        };
+        let push = plan_push_test("git push", repo.path(), &caveats, &mut None).unwrap_err();
+        assert!(push.contains("github.com"), "{push}");
+        let pr = plan_pr_create_test(
+            "gh pr create --title t --body b",
+            repo.path(),
+            &caveats,
+            &mut None,
+        )
+        .unwrap_err();
+        assert!(pr.contains("github.com"), "{pr}");
     }
 
     #[test]
