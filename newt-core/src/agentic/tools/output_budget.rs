@@ -399,7 +399,9 @@ pub(crate) fn paginate_read_from(
         match body[..cut].rfind('\n') {
             Some(newline) => {
                 body.truncate(newline);
-                whole_through = Some(start0 + body.lines().count());
+                // `split` counts a kept blank last line, matching the footer
+                // check in `prune` (#1761).
+                whole_through = Some(start0 + body.split('\n').count());
             }
             None => {
                 let emitted_chars = body[..cut].chars().count();

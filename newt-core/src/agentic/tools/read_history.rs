@@ -8,6 +8,18 @@ mod file_map;
 
 type Cursor = (usize, usize);
 
+/// A served range as the model would ask for it again.
+fn span(range: &Range<Cursor>) -> String {
+    if range.start.1 == 0 && range.end.1 == 0 {
+        format!("{}-{}", range.start.0, range.end.0 - 1)
+    } else {
+        format!(
+            "{}:{}..{}:{} (line:char, end exclusive)",
+            range.start.0, range.start.1, range.end.0, range.end.1
+        )
+    }
+}
+
 struct FileRead {
     content_id: RawContentId,
     plain_read: bool,
@@ -95,7 +107,14 @@ impl ReadHistory {
             }
             start = state.next_unread();
             if start >= eof {
-                return "All file pages already served this turn; use an explicit offset to reread.".into();
+                let served: Vec<String> = state.served.iter().map(span).collect();
+                return format!(
+                    "All file pages already served this turn: {path} has {} lines, and lines {} \
+                     were served. To reread a span, call read_file with path=\"{path}\" \
+                     offset=1 limit=200, changing offset and limit to the span you need.",
+                    eof.0 - 1,
+                    served.join(", ")
+                );
             }
             page = read_file_page(
                 path,

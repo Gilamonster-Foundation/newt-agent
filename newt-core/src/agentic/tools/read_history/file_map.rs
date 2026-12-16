@@ -25,14 +25,7 @@ pub(super) fn render(
         };
         let mut heading = format!("Whole-file outline ({} lines). Read this path with the offset shown.\nPages already served: ", contents.lines().count());
         for (i, range) in served.iter().enumerate() {
-            let span = if range.start.1 == 0 && range.end.1 == 0 {
-                format!("{}-{}", range.start.0, range.end.0 - 1)
-            } else {
-                format!(
-                    "{}:{}..{}:{} (line:char, end exclusive)",
-                    range.start.0, range.start.1, range.end.0, range.end.1
-                )
-            };
+            let span = super::span(range);
             if heading.len() + span.len() + 80 > budget / 2 {
                 heading.push_str(&format!("; {} more served ranges", served.len() - i));
                 break;

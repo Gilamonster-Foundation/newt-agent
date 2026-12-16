@@ -464,7 +464,7 @@ fn rust_outline_summary(path: &str, args: Option<&Value>, content: &str) -> Opti
     if entries.is_empty() {
         return None;
     }
-    let last_line = first_line + source.lines().count().saturating_sub(1);
+    let last_line = page_last_line(first_line, source, footer.as_ref());
     let mut body = crate::ast_outline::render_outline(&entries);
     // The page may have been cut mid-definition; error recovery can still
     // tag a partial node ending at the page's last line, which is NOT the
@@ -656,8 +656,20 @@ fn parse_read_footer(f: &str) -> Option<ReadFooter> {
 /// footer always names the SAME line `body`'s single (partial) line is —
 /// see `output_budget::paginate_read_from`'s `whole_through`/`mid_line`
 /// arithmetic, which this mirrors.
+/// The last line a read page shows. A trusted footer names it exactly, even
+/// when that line is blank and `str::lines` would drop it (#1761).
+fn page_last_line(first_line: usize, source: &str, footer: Option<&ReadFooter>) -> usize {
+    match footer {
+        Some(f) if f.next_char_offset.is_some() => f.next_offset,
+        Some(f) => f.next_offset - 1,
+        None => first_line + source.lines().count().saturating_sub(1),
+    }
+}
+
 fn footer_matches_body(footer: &ReadFooter, first_line: usize, body: &str) -> bool {
-    let body_lines = body.lines().count();
+    // `split`, not `lines`: a page ending on a blank line ends with `\n`, and
+    // `lines` drops that line, rejecting the producer's own footer (#1761).
+    let body_lines = body.split('\n').count();
     let expected = if footer.next_char_offset.is_some() {
         first_line + body_lines.saturating_sub(1)
     } else {
@@ -688,11 +700,10 @@ fn read_file_page_map(path: &str, args: Option<&Value>, content: &str) -> Option
     if footer.as_ref().is_some_and(|f| !f.trusted) {
         return None;
     }
-    let total_lines = source.lines().count();
-    if total_lines == 0 {
+    if source.is_empty() {
         return None;
     }
-    let last_line = first_line + total_lines - 1;
+    let last_line = page_last_line(first_line, source, footer.as_ref());
     let spans = (first_line..=last_line)
         .step_by(CHUNK)
         .map(|start| {
@@ -1712,6 +1723,26 @@ fn third(z: u32) -> u32 {
             line.contains(&format!("lines 1-{last} (page map")),
             "{line}"
         );
+    }
+
+    /// #1761 slice A: a pruned page that ends on a blank line keeps that line
+    /// in its range instead of reporting one line short.
+    #[test]
+    fn a_pruned_page_ending_on_a_blank_line_keeps_its_true_last_line() {
+        let path = "notes.txt";
+        let contents = format!("{}\n\n{}", text_lines(148), text_lines(300));
+        assert_eq!(contents.lines().nth(148), Some(""));
+        let page = crate::agentic::tools::output_budget::paginate_read_from(
+            path,
+            &contents,
+            Some(10),
+            Some(140),
+            0,
+            None,
+        );
+        let args = json!({"path": path, "offset": 10, "limit": 140});
+        let line = summarize_one("read_file", args, &page);
+        assert!(line.contains("lines 10-149 (page map"), "{line}");
     }
 
     /// A source file whose last line only looks like the note is still source.
@@ -2812,6 +2843,44 @@ fn third(z: u32) -> u32 {
         assert_eq!(
             o("[read_file] a.rs lines 1-9 (page map; re-read any span with offset/limit): 1 -> error, 3"),
             None
+        );
+    }
+
+    /// #1761 slice A: a page whose last line is blank ends its body with
+    /// `\n`, and `str::lines` drops that trailing empty line. The footer's own
+    /// cursor must still be accepted, or the turn's read history takes the
+    /// page as running to the end of the file.
+    #[test]
+    fn a_page_ending_on_a_blank_line_keeps_its_continuation() {
+        use crate::agentic::tools::output_budget::paginate_read_from;
+        let source = "a\nb\n\nc\nd\n";
+        let page = paginate_read_from("f.txt", source, Some(1), Some(3), 0, None);
+        assert!(page.contains("showing lines 1-3 of 5"), "{page}");
+        assert_eq!(read_page_continuation(&page, "f.txt", 1, 0), Some((4, 0)));
+        let blank = paginate_read_from("f.txt", source, Some(3), Some(1), 0, None);
+        assert_eq!(read_page_continuation(&blank, "f.txt", 3, 0), Some((4, 0)));
+    }
+
+    /// #1761 slice A: a char-cap cut that keeps a blank last line names the
+    /// line after it, so the blank line is neither lost nor served twice and a
+    /// page that is only that blank line cannot point back at itself.
+    #[test]
+    fn a_char_cap_cut_after_a_blank_line_names_the_next_line() {
+        use crate::agentic::tools::output_budget::paginate_read_from;
+        let long = "x".repeat(10_000);
+        let source = format!("a\n\n{long}\n");
+        let page = paginate_read_from("f.txt", &source, None, None, 10, None);
+        assert!(
+            page.contains("at line 2 of 3; call read_file with offset=3"),
+            "{page}"
+        );
+        assert_eq!(read_page_continuation(&page, "f.txt", 1, 0), Some((3, 0)));
+        let source = format!("\n{long}\n");
+        let page = paginate_read_from("f.txt", &source, None, None, 10, None);
+        assert_eq!(
+            read_page_continuation(&page, "f.txt", 1, 0),
+            Some((2, 0)),
+            "{page}"
         );
     }
 }
