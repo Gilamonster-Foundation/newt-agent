@@ -23,7 +23,6 @@ pub(crate) fn runtime_sandbox_policy() -> agent_bridle::SandboxPolicy {
     // run_command lane (see its doc comment).
     let policy = agent_bridle::SandboxPolicy {
         child_network: agent_bridle::ChildNetworkPolicy::DenyDirect,
-        macos_private_ptys: cfg!(target_os = "macos"),
         ..agent_bridle::SandboxPolicy::default()
     };
     #[cfg(target_os = "macos")]

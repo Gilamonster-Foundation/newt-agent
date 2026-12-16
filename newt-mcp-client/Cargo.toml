@@ -38,7 +38,7 @@ reqwest.workspace = true
 # stdio servers spawn advisory and HTTP uses the DNS-pinned client alone.
 # One line, `version` first: scripts/build_agent_stack.py and
 # scripts/relax_agent_stack_versions.py rewrite the version by regex.
-agent-bridle = { version = "0.8.0-rc.7", features = ["spawn-tokio", "os-sandbox"], optional = true }
+agent-bridle = { version = "=0.8.0-rc.9", features = ["spawn-tokio", "os-sandbox"], optional = true }
 # The throwaway `Tool` used to mint the spawn `ToolContext` through the gate (`confine` only).
 async-trait = { workspace = true, optional = true }
 

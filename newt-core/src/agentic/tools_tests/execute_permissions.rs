@@ -496,7 +496,7 @@ fn assert_one_precise_request(out: &str, axis: &str, target: &str) {
 }
 
 /// The leash's recorded reason for a refused `open`: `ToolError`'s Display
-/// prefix + the `check_path` message (vendored `context.rs`; a live capture is
+/// prefix + the `check_path` message (agent-bridle-core's `context.rs`; a live capture is
 /// in docs/findings/2026-08-exec-mcp-interrupt-audit.md). `op` is the verb the
 /// leash writes — `read` or `write` — which is the only place the axis lives.
 fn open_reason(op: &str, target: &str) -> String {
@@ -522,7 +522,7 @@ fn outside_path(relative: &str) -> String {
 }
 
 /// #2629: agent-bridle's structured denial kinds are `exec` / `open` / `net`
-/// (vendored `envelope.rs`), so a refused shell write — the `echo x > path`
+/// (agent-bridle-core's `envelope.rs`), so a refused shell write — the `echo x > path`
 /// probe a model uses to discover what is writable — arrives as kind `open`
 /// and used to be dropped as "No actionable capability grant is identified".
 /// That is what sent the lab model probing with touch/mkdir. The LEASH's own

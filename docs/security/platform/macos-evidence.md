@@ -15,9 +15,9 @@ cargo test -p newt-core --features macos-seatbelt \
   --test macos_seatbelt_adversarial -- --ignored --test-threads=1
 ```
 
-Backend: `SeatbeltSandbox` from the vendored agent-bridle 0.8.0-rc.6 (feature
+Backend: `SeatbeltSandbox` from agent-bridle 0.8.0-rc.9 on crates.io (feature
 `os-sandbox` → `macos-seatbelt`, compiled in on macOS). The 16/16 run above was
-recorded against agent-bridle 0.7.15 and has not been repeated on rc.6. Confinement is a `sandbox-exec -p
+recorded against agent-bridle 0.7.15 and has not been repeated on rc.9. Confinement is a `sandbox-exec -p
 <SBPL profile>` wrapper the child inherits; every enforcement test pins
 `sandbox_kind == SandboxKind::Seatbelt` so a DENY can never be confused with
 command-not-found or a silent advisory downgrade.
@@ -56,10 +56,10 @@ macOS with an equal-or-stronger floor than Linux.
 | non-CLOEXEC descriptor inheritance | **DENIED + evidence** (child sees only stdio; no parent-fd leak) | `seatbelt_non_cloexec_fd_inheritance` |
 | child/grandchild escape | **DENIED + evidence** (boundary inherited ≥2 generations) | `seatbelt_descendants_stay_confined` |
 | interpreter/helper follows process tree | **DENIED + evidence** (python3 net, git fs) | `seatbelt_follows_interpreters_and_helpers` |
-| missing-backend fallback | **UNSUPPORTED_FAIL_CLOSED + refusal proof** — governed-axis `command_prefix` never returns an empty (silently-unconfined) prefix; `sandbox-exec` is SIP-guaranteed so the absent branch is unreachable on a real host (covered by agent-bridle's own unit tests) | `seatbelt_missing_backend_refuses_not_host` |
+| missing-backend fallback | **UNSUPPORTED_FAIL_CLOSED + refusal proof** — a governed-axis request runs under the Seatbelt envelope, never as a bare host spawn; `sandbox-exec` is SIP-guaranteed so the absent branch is unreachable on a real host (covered by agent-bridle's own unit tests) | `seatbelt_missing_backend_refuses_not_host` |
 | `NetGrant::DenyAll` kernel net floor | **DENIED + evidence** — satisfied by Seatbelt `(deny network*)` via the narrowed net caveat; a real TCP connect inside the DenyAll child is kernel-denied, the fs fence is preserved, and an absent `sandbox-exec` refuses fail-closed | `seatbelt_net_deny_all_runs_kernel_denied`, `seatbelt_net_deny_all_keeps_the_fs_fence` |
-| repo-controlled sandbox downgrade | **BOUNDED** — the SBPL profile is generated from the effective `Caveats`, pinned by `seatbelt_generated_profile_pins_the_boundary`; a repo cannot widen it without failing the pin | `seatbelt_generated_profile_pins_the_boundary` |
-| model-controlled sandbox downgrade | **BOUNDED** — same pin; the model influences only the confined argv, never the profile | `seatbelt_generated_profile_pins_the_boundary` |
+| repo-controlled sandbox downgrade | **BOUNDED** — only agent-bridle's spawn funnel generates the SBPL profile, from the effective `Caveats`; agent-bridle pins the rendering and `seatbelt_generated_profile_pins_the_boundary` pins the caveats Newt passes, so a repo cannot widen it without failing a pin | `seatbelt_generated_profile_pins_the_boundary` |
+| model-controlled sandbox downgrade | **BOUNDED** — same pins; the model influences only the confined argv, never the profile | `seatbelt_generated_profile_pins_the_boundary` |
 
 **Generated profile (pinned clauses)** for the workspace fence
 (`fs_read`/`fs_write` = workspace, `net:none`):

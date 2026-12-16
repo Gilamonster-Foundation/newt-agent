@@ -56,7 +56,7 @@ agent-mesh-protocol.workspace = true
 # Keep this direct consumer on the same reviewed source as newt-core, so there is one
 # bridle type universe. One line, `version` first: scripts/build_agent_stack.py and
 # scripts/relax_agent_stack_versions.py rewrite the version by regex.
-agent-bridle = { version = "0.8.0-rc.7", features = ["shell", "web", "host-shell", "os-sandbox", "brush", "carried-coreutils"], optional = true }
+agent-bridle = { version = "=0.8.0-rc.9", features = ["shell", "web", "host-shell", "os-sandbox", "brush", "carried-coreutils"], optional = true }
 
 # Optional PyO3 bindings — opt in only via the umbrella `newt-agent-py`
 # crate; default builds stay Python-free.

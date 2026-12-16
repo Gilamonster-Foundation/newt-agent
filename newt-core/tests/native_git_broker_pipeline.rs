@@ -75,7 +75,7 @@
 //! (unrestricted exec), which is the widening this round's rules forbid
 //! outright. The fix is a PER-AXIS floor in `NativeGitBroker`'s own
 //! `ExecOrigin` choice (or a new origin variant), mirroring the existing,
-//! already-tracked deviation for the build-shell lane — vendor/production
+//! already-tracked deviation for the build-shell lane — agent-bridle/production
 //! security-relevant code with its own review history, out of scope for
 //! this test file. Recorded here as the answer, not re-deferred as a
 //! question.
@@ -207,6 +207,12 @@ fn fixture_git() -> i32 {
 #[cfg(target_os = "linux")]
 #[path = "native_git_broker_pipeline/cancellation.rs"]
 mod cancellation;
+
+/// agent-bridle refuses a brokered command on macOS until it can attribute each
+/// broker message to its sender, so native Git fails closed there.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const MACOS_BROKER_REFUSAL: &str =
+    "denied: authenticated native command broker is unavailable on this platform";
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "native_git_broker_pipeline/contract.rs"]
@@ -434,10 +440,10 @@ mod native {
             .unwrap();
         rt.block_on(async {
             governed_commit_with_read_root(false, false, Some(&config)).await;
-            println!("PASS absent_file_read_root_commit_with_attribution");
+            println!("PASS absent_file_read_root_commit");
             std::fs::write(&config, "[fixture]\n  present = true\n").unwrap();
             governed_commit_with_read_root(false, false, Some(&config)).await;
-            println!("PASS regular_file_read_root_commit_with_attribution");
+            println!("PASS regular_file_read_root_commit");
         });
         println!("NATIVE_GIT_FILE_READ_ROOT_CONFIRMED");
     }
@@ -687,6 +693,11 @@ mod native {
         )
         .await;
 
+        if cfg!(target_os = "macos") {
+            assert!(out.contains(crate::MACOS_BROKER_REFUSAL), "{out}");
+            assert_eq!(real_git_output(&wt, &["rev-parse", "HEAD"]), old_tip);
+            return;
+        }
         assert!(
             !out.contains(KNOWN_KERNEL_INTERCEPTOR_MISMATCH),
             "the native commit broker refused the governed commit on the Kernel/Interceptor \

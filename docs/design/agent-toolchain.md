@@ -83,9 +83,8 @@ Existing OS confinement remains necessary for external descendants.
 
 Keep Bridle's worker supervision, cancellation, resource lifetime, and result
 protocol in its adapter. Newt consumes those contracts instead of recreating
-shell behavior or interpreting error strings. The temporary vendored Bridle
-adapter is an integration patch to upstream and remove after a compatible
-release; these wrapper fixes do not require a second Brush filter mechanism.
+shell behavior or interpreting error strings. Newt uses Bridle's adapter from
+crates.io; these wrapper fixes do not require a second Brush filter mechanism.
 
 ## Git contract
 
@@ -292,17 +291,19 @@ This boundary covers supported native `git commit` invocations, including
 ordinary compositions. Directory authority also permits changing `.git`
 with other programs. This implementation does **not** claim those arbitrary
 writes, dynamically invoked descendant Git, or arbitrary aliases are brokered
-commits. It does not establish complete Git mutation parity. The native macOS
-process/fence fixture passes against the published Brush packages. Native Linux
-still needs that actual-effect validation, and the authenticated helper
-transport is unavailable on native Windows, whose implementation remains a
-parity requirement.
+commits. It does not establish complete Git mutation parity. **On macOS, native
+commits are refused.** agent-bridle refuses a brokered command there until it can
+attribute each broker message to its sender (agent-bridle#591), so Brush, the brokered worker spawn
+and the broker server each fail closed, and the macOS fixtures assert that
+refusal. The authenticated helper transport is unavailable on native Windows,
+whose implementation remains a parity requirement.
 
-The passing native macOS acceptance fixture checks the Knowledge compound,
+The native acceptance fixture runs on Linux. It checks the Knowledge compound,
 literal `-m --`, refusal to publish when signing is disabled, preserved author intent,
 repository-hook attempts to unlink a protected helper or inherit its endpoint,
-the absolute Apple Git shim, refusal of unprotectable global write scope,
-the existing default-branch policy, relative hook paths, and `post-index-change`.
+refusal of unprotectable global write scope, the existing default-branch policy,
+relative hook paths, and `post-index-change`. Its absolute Apple Git shim check
+returns with the macOS broker.
 Default-branch decisions share the embedded adapter's canonical rule; native
 repository observations use the admitted read scope. Each prepared command
 freezes its contributor cursor. The session observes confirmed native commits
@@ -357,22 +358,15 @@ approval; allocation happens only after admission. Per-run leases retain it
 until execution and cancelled descendants finish, then remove owned storage.
 The operator's existing build-scratch override still takes precedence.
 
-On macOS, Newt explicitly enables Bridle's `macos_private_ptys` runtime option
-(Bridle defaults it off). Seatbelt permits the PTY allocator and slave devices
-carrying the kernel's `com.apple.sandbox.pty` extension. An ambient `/dev` read
-base does not grant other slave terminals; explicit operator read grants still
-apply. The real Build fixture checks new-terminal I/O, an unrelated host
-terminal's read/write denial, and the disabled-policy control. No network or
-exec scope is widened. This is a declared private-device runtime exception,
-not an improvement to Seatbelt's existing partial resolved-authority model.
-The existing fence CID does not include `SandboxPolicy` or the complete SBPL
-ruleset, so it does not attest this option; build identity and native evidence
-must accompany this mechanism's audit.
+On macOS, Seatbelt has no private-terminal rule, so a confined build cannot
+allocate a PTY, and the real Build fixture `build_tests_can_use_a_private_pty`
+fails there.
 
-That proof is specific to macOS. Linux requires separate private-devpts or
-equivalent device isolation; Windows requires ConPTY/handle evidence. Neither
-is established by this change. Inherited terminal descriptors and `/dev/tty`
-remain separate surfaces; this does not claim universal terminal isolation.
+On Linux, a private build mounts its own devpts, and
+`native-git-broker-real.yml` requires `build_tests_can_use_a_private_pty` in
+that mode; the deny-all fallback has no private PTYs. Windows still needs
+ConPTY/handle evidence. Inherited terminal descriptors and `/dev/tty` remain
+separate surfaces; this does not claim universal terminal isolation.
 
 ## Provenance boundary
 

@@ -92,7 +92,7 @@ fn replaced_canonical_root_refuses_the_planning_read_and_the_copy() {
 }
 
 /// `held_read_roots` itself refuses a root swapped after `bind`, even with
-/// no call to `verify_identities` in between: `HeldReadRoot::bind` (vendor
+/// no call to `verify_identities` in between: `HeldReadRoot::bind` (upstream
 /// crate) performs its own `fstat`/`stat` identity check at construction,
 /// so there is no path through this crate that can produce a held root
 /// whose label and descriptor disagree about which object they name.

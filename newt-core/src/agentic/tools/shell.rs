@@ -3349,7 +3349,7 @@ pub(super) fn worktree_denial_notice(
 /// refusal makes the batch ungrantable; never guess an axis or join targets.
 ///
 /// #2629: agent-bridle's structured kinds are `exec` / `open` / `net`
-/// (`DenialKind`, vendored `envelope.rs`) — there is no `fs_write` kind on the
+/// (`DenialKind`, agent-bridle-core's `envelope.rs`) — there is no `fs_write` kind on the
 /// wire. A refused shell redirect or `source` arrives as `open`, and dropping
 /// it as ungrantable left the model with no target to ask for, so it probed
 /// (the touch/mkdir loops of #2631). The axis is read from the LEASH's own
@@ -3397,13 +3397,13 @@ pub(super) fn denial_recovery_hints(envelope: &serde_json::Value) -> Option<Vec<
 
 /// The fs axis an `open` denial refused on, as the leash itself states it.
 /// The recorded reason is `ToolError`'s Display, `denied: ` + the message
-/// `ToolContext::check_path` (vendored `context.rs`) wrote: `"{op} of {path}
+/// `ToolContext::check_path` (agent-bridle-core's `context.rs`) wrote: `"{op} of {path}
 /// (resolved {canon}) is not within the granted fs_{op} scope"`, or `"{op} of
 /// {path:?} denied: cannot canonicalize (…)"` when no ancestor resolves; `op`
 /// is `read` or `write`. This is the leash's structured `reason` field, not
 /// child stderr — but it IS text matching on a library-generated string, not
 /// a typed field: bridle's `Denial` is `{kind, target, reason}` and carries no
-/// axis for `open` (vendored `envelope.rs`). Kept as narrow as that string
+/// axis for `open` (agent-bridle-core's `envelope.rs`). Kept as narrow as that string
 /// allows: the VERB decides, because it precedes the model's own path text;
 /// the suffix, when present, must agree (a path spelled `…/fs_write…` in a
 /// read refusal must not steer the axis). Anything else (`/dev/fd`

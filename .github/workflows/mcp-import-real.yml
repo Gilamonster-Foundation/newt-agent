@@ -403,25 +403,6 @@ jobs:
           -p newt-tui --features rich-tui --lib cockpit::presenter::tests::a_real_terminal_
           -- --ignored --test-threads=1
 
-      # Shared descriptor-guard real-resource tests (files, descriptors and child
-      # processes), including the former differential suite's independent controls.
-      # One run per test binary, each required to list a named test. A sweep
-      # fixture that finds no free descriptor above the table skips with an
-      # `ok`; BRIDLE_REQUIRE_FD_FIXTURES turns that skip into a failure.
-      - name: Run shared fdguard real-resource tests
-        if: runner.os != 'Windows'
-        shell: bash
-        env:
-          BRIDLE_REQUIRE_FD_FIXTURES: "1"
-        run: |
-          nonempty=.github/scripts/cargo-test-nonempty.sh
-          bash "$nonempty" --require-test the_enumeration_leg_sees_a_descriptor_high_in_the_table \
-            --manifest-path vendor/agent-bridle-fdguard/Cargo.toml --lib -- --include-ignored --test-threads=1
-          bash "$nonempty" --require-test deny_inherited_fds_matches_the_unguarded_control \
-            --manifest-path vendor/agent-bridle-fdguard/Cargo.toml --test bridle_differential -- --include-ignored --test-threads=1
-          bash "$nonempty" --require-test an_ambient_file_descriptor_is_closed_in_the_confined_child \
-            --manifest-path vendor/agent-bridle-fdguard/Cargo.toml --test hostile_fds -- --include-ignored --test-threads=1
-
       # PR #3108: keep host-wide AppContainer preparation last so the preceding
       # Windows grounds retain their unprepared host and run even if launcher
       # acquisition fails. Use the same bounded preparation as ordinary CI.

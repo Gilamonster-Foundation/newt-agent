@@ -123,7 +123,7 @@ Strip trailing ` (*)`, deduplicate, and count. Measurements on 2026-11-27:
 
 The default and markdown-only ceilings remain 530 and 430; a ceiling may only go down.
 
-The vendored Linux `build_isolation` module stays available without a new Cargo
+`agent-bridle-fdguard`'s Linux `build_isolation` module stays available without a new Cargo
 feature. Its `seccompiler` and `linux-raw-sys` package versions already occur in
 the off closure through `newt-policy` and `rustix`; sharing it adds no dependency
 package beyond replacing the descriptor guard itself. A new feature would not
@@ -170,12 +170,9 @@ libc `extra_traits` remains. These dependency/source observations are not a
 TLS, ANSI-rendering or cryptographic runtime experiment. The feature matrix
 and library runs check the selected callers.
 
-The workspace's three bridle patches remain necessary for Newt-specific APIs.
-Making dependencies optional does not repair published-crate compilation
-(#3181/#3163), publish those patches, change `macos_private_ptys` or ApplyToken,
-or publish the removed descriptor-guard copy. That copy has no crates.io release;
-the shared leaf remains resolved through the existing vendor patch. Its former
-differential tests now use literal behavior expectations, real filesystem
+Newt resolves every bridle crate, the shared descriptor-guard leaf included,
+from crates.io with no patches (#3181/#3163). The removed descriptor-guard
+copy's former differential tests now use literal behavior expectations, real filesystem
 observations and an unguarded child control. The identical hostile-descriptor
 suite runs once in the shared crate; there is no byte-identity twin to maintain.
 Consumer closure proofs use normal/build edges, while metadata rejects hidden

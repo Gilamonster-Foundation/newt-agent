@@ -29,6 +29,9 @@ name: Native Git broker real tier (#2693)
 # unprivileged user namespaces on the runner and requires private mode; the
 # explicit deny-all fallback variants run as well. See the matching CI-only
 # entry in .githooks/pre-push.
+# Also runs newt-git's native commit acceptance fixture (#3156). macOS refuses
+# brokered commands since agent-bridle 0.8.0-rc.9, so this is the lane that
+# runs its scenarios.
 
 on:
   schedule:
@@ -41,9 +44,9 @@ on:
     branches: [main]
     paths:
       - "newt-core/**"
+      - "newt-git/**"
       - "newt-policy/**"
       - "agent-toolchain/**"
-      - "vendor/agent-bridle*/**"
       - "Cargo.lock"
       - ".github/workflows/native-git-broker-real.yml"
   workflow_dispatch: {}
@@ -95,6 +98,9 @@ jobs:
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           unshare --user --map-root-user --net --mount true
+
+      - name: Run the native Git commit acceptance fixture
+        run: cargo test -p newt-git --test native_git_commit -- --ignored
 
       - name: Run brush_build_pipeline Linux real-resource tests
         run: |

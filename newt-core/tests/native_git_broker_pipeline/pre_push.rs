@@ -82,6 +82,20 @@ pub(super) async fn run() {
     .clone();
     build.net = caveats.net.clone();
     let out = dispatch(&session, &main, &build, "git push origin task").await;
+    if cfg!(target_os = "macos") {
+        // The hook runs through the broker, so it fails closed before it builds.
+        assert!(
+            out.contains(crate::MACOS_BROKER_REFUSAL),
+            "build hook: {out}"
+        );
+        assert!(out.contains("no push was staged"), "build hook: {out}");
+        assert!(
+            !main.join("target/hook-built").exists(),
+            "build hook: {out}"
+        );
+        println!("GOVERNED_PRE_PUSH_REFUSED_ON_MACOS");
+        return;
+    }
     assert!(
         out.contains("trusted staging checks failed"),
         "build hook: {out}"
