@@ -598,6 +598,21 @@ mod tests {
         drop(cap);
     }
 
+    /// The workspace builds crossterm through newt's fork, so `query_cursor` must reach
+    /// `position_to`. A fork rev without the `links` signal (`build.rs`) would turn it into
+    /// `Unsupported` with every other test still green, as rev 76069c65 did (#3691 review).
+    /// Asked through a function, because clippy rejects `assert!(cfg!(..))` as constant.
+    #[test]
+    fn workspace_builds_query_the_cursor_through_the_fork() {
+        fn fork() -> bool {
+            cfg!(crossterm_position_to)
+        }
+        assert!(
+            fork(),
+            "the crossterm [patch] no longer declares position_to (newt-tui/build.rs)"
+        );
+    }
+
     /// #3014 review P1: `query_cursor` must not depend on the captured stdout. A session
     /// thread can hold Rust's stdout lock while its write blocks on the full capture pty,
     /// and the presenter, the only thread that drains that pty, is the one asking. If the

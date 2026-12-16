@@ -453,6 +453,42 @@ def path_patches(manifest):
 PUBLISH_UNPATCHED = ("workspace", "metadata", "newt", "publish-unpatched")
 
 
+def unpatched_acceptances(manifest, names):
+    """({package: reason}, {package: why it does not count}) for `names` (#3163).
+
+    An acceptance is a `[workspace.metadata.newt.publish-unpatched.<package>]`
+    table with a non-empty `reason` and the `rev` of the `[patch]` it was decided
+    for. A `[patch]` on another rev may carry a fix that decision never weighed,
+    so its acceptance does not count until it is made again for that rev.
+    """
+    table = manifest
+    for key in PUBLISH_UNPATCHED:
+        table = table.get(key, {})
+    accepted, refused = {}, {}
+    for name in names:
+        if name not in table:
+            continue
+        entry = table[name]
+        if not isinstance(entry, dict):
+            refused[name] = "its acceptance is not a table with a rev and a reason"
+            continue
+        reason, rev = entry.get("reason"), entry.get("rev")
+        revs = [
+            patch.get("rev")
+            for patches in manifest.get("patch", {}).values()
+            for key, patch in patches.items()
+            if patch.get("package", key) == name
+        ]
+        if not isinstance(reason, str) or not reason.strip():
+            refused[name] = "its acceptance gives no reason"
+        elif not isinstance(rev, str) or revs != [rev]:
+            named = ", ".join(f"rev {r}" if r else "no rev" for r in revs)
+            refused[name] = f"it was accepted for rev {rev}, but its [patch] names {named}"
+        else:
+            accepted[name] = " ".join(reason.split())
+    return accepted, refused
+
+
 def without_patches(text, packages):
     """`Cargo.toml` text without the `[patch]` entries that replace `packages`.
 
@@ -524,18 +560,16 @@ def crates_io_preflight(
     ship from a green run.
 
     A patched package stops holding only when the root manifest accepts its
-    absence, under `[workspace.metadata.newt.publish-unpatched]`, AND the
-    published crates that build it compile without the patch. The acceptance is
-    the decision: a patch that carries a security fix compiles without it too.
-    The build is the proof that crates.io users can compile at all.
+    absence for the patched rev (`unpatched_acceptances`), AND the published
+    crates that build it compile without the patch. The acceptance is the
+    decision: a patch that carries a security fix compiles without it too. The
+    build is the proof that crates.io users can compile at all.
     """
     root = metadata.get("workspace_root", ".")
     manifest = load(os.path.join(root, "Cargo.toml"))
     found = patched_builds(metadata, matrix, manifest)
     paths = path_patches(manifest)
-    accepted = manifest
-    for key in PUBLISH_UNPATCHED:
-        accepted = accepted.get(key, {})
+    accepted, refused = unpatched_acceptances(manifest, found)
     trial = {name: crates for name, crates in found.items() if name in accepted}
     shipped, why = set(), ""
     if trial:
@@ -553,6 +587,11 @@ def crates_io_preflight(
                 f"::warning::crates.io: '{name}' may ship without its [patch], but "
                 + (why or f"these crates do not compile without it: {', '.join(crates)}")
                 + " (#3163)"
+            )
+        elif name in refused:
+            print(
+                f"::warning::crates.io: '{name}' may not ship without its [patch]: "
+                f"{refused[name]} (#3163)"
             )
         else:
             print(

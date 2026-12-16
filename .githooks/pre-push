@@ -48,9 +48,9 @@
 # (.github/workflows/release.yml) remain CI-only. So does the release's
 # source preflight (#3163, `check_publish_order.py --crates-io`): it holds the
 # crates.io upload and the sdist while a published crate builds through a
-# [patch] the root manifest does not accept, or cannot compile without one it
-# does, or while a [patch] names a path. Its build runs in CI only; its unit
-# tests run here.
+# [patch] the root manifest does not accept at its rev, or cannot compile
+# without one it does, or while a [patch] names a path. Its build runs in CI
+# only; its unit tests run here.
 #
 # CI-ONLY (never run here -- too slow, or needs infrastructure a dev box
 # lacks; each of these is named so CRAFT-14's "scoped in the hook or named
