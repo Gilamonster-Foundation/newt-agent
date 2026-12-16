@@ -685,15 +685,16 @@ class PatchedBuilds(unittest.TestCase):
             f"it was accepted for rev {FORK}, but its [patch] names rev {LATER} (#3163)",
             out,
         )
-        for reason in ("", "  ", None, False):
+        for reason in ("", "  ", None, False, 42):
             code, recorded, out = self.preflight(metadata, accepted(reason=reason))
             self.assertEqual(recorded, {"source_release": "false"}, reason)
             self.assertIn("its acceptance gives no reason (#3163)", out)
-        bare = accepted()
-        bare["workspace"]["metadata"]["newt"]["publish-unpatched"]["crossterm"] = "it falls back"
-        code, recorded, out = self.preflight(metadata, bare)
-        self.assertEqual(recorded, {"source_release": "false"})
-        self.assertIn("its acceptance is not a table with a rev and a reason (#3163)", out)
+        for entry in ("it falls back", ["it falls back"]):
+            bare = accepted()
+            bare["workspace"]["metadata"]["newt"]["publish-unpatched"]["crossterm"] = entry
+            code, recorded, out = self.preflight(metadata, bare)
+            self.assertEqual(recorded, {"source_release": "false"})
+            self.assertIn("its acceptance is not a table with a rev and a reason (#3163)", out)
 
     def test_an_acceptance_covers_one_patch_entry_from_any_source(self):
         metadata = self.metadata({"newt-core": [("crossterm", None)]})
@@ -722,14 +723,26 @@ class PatchedBuilds(unittest.TestCase):
                 self.assertIn("its acceptance names no rev (#3163)", out)
 
     def test_an_acceptance_counts_only_for_a_full_commit_id(self):
-        """cargo also takes a ref as a rev, and a branch moves."""
+        """cargo also takes a ref as a rev, and a branch moves. An uppercase id
+        is refused too, so that one spelling counts."""
         metadata = self.metadata({"newt-core": [("crossterm", None)]})
-        for rev in ("refs/heads/main", FORK[:7]):
+        for rev in (
+            "refs/heads/main",
+            "refs/heads/" + "b" * 29,
+            FORK[:7],
+            FORK[:39],
+            FORK + "0",
+            FORK.upper(),
+        ):
             with self.subTest(rev=rev):
                 pin = {"git": "https://example.invalid/term", "rev": rev, "package": "crossterm"}
                 code, recorded, out = self.preflight(metadata, accepted(rev=rev, patch=pin))
                 self.assertEqual(recorded, {"source_release": "false"})
-                self.assertIn(f"its acceptance names rev {rev}, not a full commit id (#3163)", out)
+                self.assertIn(
+                    f"its acceptance names rev {rev}, not a full commit id in lowercase hex"
+                    " (#3163)",
+                    out,
+                )
 
     def test_a_malformed_acceptance_table_holds_and_names_it(self):
         """A hold warns and exits 0, so a table that is not one must not crash the job."""
@@ -739,6 +752,7 @@ class PatchedBuilds(unittest.TestCase):
             (newt + ("publish-unpatched",), "crossterm"),
             (newt + ("publish-unpatched",), ["crossterm"]),
             (newt, "crossterm"),
+            (newt + ("publish-unpatched",), 5),
         ):
             with self.subTest(key=".".join(path), value=value):
                 manifest = accepted()
@@ -749,6 +763,28 @@ class PatchedBuilds(unittest.TestCase):
                 code, recorded, out = self.preflight(metadata, manifest)
                 self.assertEqual((code, recorded), (0, {"source_release": "false"}))
                 self.assertIn(f"[{'.'.join(path)}] is not a table (#3163)", out)
+
+    def test_a_manifest_value_cannot_start_a_workflow_command(self):
+        """A rev can hold a newline. Unescaped, it would end the warning and start
+        a line that the runner reads as a command of its own."""
+        metadata = self.metadata({"newt-core": [("crossterm", None)]})
+        rev = "x\n::error::injected"
+        pin = {"git": "https://example.invalid/term", "rev": rev, "package": "crossterm"}
+        code, recorded, out = self.preflight(metadata, accepted(rev=rev, patch=pin))
+        self.assertEqual(recorded, {"source_release": "false"})
+        self.assertNotIn("\n::error::", "\n" + out)
+        self.assertIn("names rev x%0A::error::injected, not a full commit id", out)
+
+    def test_a_bare_version_patch_entry_holds_without_a_crash(self):
+        """cargo takes `name = "=<version>"` in the [patch] of a git source, and
+        fetches that version from crates.io. It names no rev, so an acceptance
+        cannot count for it."""
+        metadata = self.metadata({"newt-core": [("crossterm", None)]})
+        manifest = accepted()
+        manifest["patch"] = {"https://example.invalid/term": {"crossterm": "=0.28.1"}}
+        code, recorded, out = self.preflight(metadata, manifest)
+        self.assertEqual((code, recorded), (0, {"source_release": "false"}))
+        self.assertIn(f"it was accepted for rev {FORK}, but its [patch] names no rev (#3163)", out)
 
     def test_a_path_patch_holds_whatever_the_acceptance_says(self):
         """The sdist never carries a patch path, and a path names no rev,
@@ -825,6 +861,12 @@ class UnpatchedBuild(unittest.TestCase):
         self.assertEqual(
             without_patches(self.TEXT, {"crossterm"}), self.TEXT.replace(self.TERM, "")
         )
+
+    def test_a_bare_version_entry_is_removed_like_a_table(self):
+        bare = 'crossterm = "=0.28.1"\n'
+        table = '\n[patch."https://example.invalid/term"]\n' + bare
+        text = self.TEXT.replace(self.TERM, "") + table
+        self.assertEqual(without_patches(text, {"crossterm"}), text.replace(bare, ""))
 
     def test_an_entry_it_cannot_remove_whole_is_an_error(self):
         table = self.TEXT.replace(
