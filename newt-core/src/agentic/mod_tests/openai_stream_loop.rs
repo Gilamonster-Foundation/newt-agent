@@ -950,6 +950,9 @@ async fn run_streamed(
     Vec<serde_json::Value>,
     Vec<crate::ToolEvent>,
 ) {
+    // #3527: hold the settings guard for the whole turn, under the default
+    // policy, so a sibling test's short no-progress brake cannot stop it.
+    let _settings = crate::agentic::http_loop_tests::default_loop_settings();
     let server = MockServer::start().await;
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     Mock::given(method("POST"))
@@ -1051,4 +1054,29 @@ async fn a_decoded_idless_streamed_call_is_never_dispatched() {
         "no tool may run for an id-less call: {events:?}"
     );
     assert!(events.iter().all(|e| e.tool != "read_file"));
+}
+
+/// #3527: a sibling test installs a short no-progress brake while it holds
+/// the shared settings guard. A streamed turn must run under the default
+/// policy, not that brake, and give the caller its brake back. Without the
+/// guard in `run_streamed`, the re-ask round below counts as no progress and
+/// the turn stops with an empty reply.
+#[tokio::test]
+async fn a_streamed_turn_isolates_and_restores_a_foreign_no_progress_budget() {
+    let _settings = crate::test_guard::GlobalSettingsGuard::acquire();
+    let foreign = crate::initiative::InitiativeConfig {
+        no_progress: crate::initiative::NoProgressRounds {
+            steer_after: 0,
+            stop_after: 1,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    crate::initiative::set_initiative_config(foreign.clone());
+    let (result, _, _) = run_streamed(vec![sse_tool_call(""), sse_answer()]).await;
+    assert_eq!(
+        crate::agentic::model_explanation(&(result.expect("re-asked, then answered"))),
+        "all done"
+    );
+    assert_eq!(crate::initiative::initiative_config(), Some(foreign));
 }
