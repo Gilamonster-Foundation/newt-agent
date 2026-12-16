@@ -1465,6 +1465,27 @@ pub(super) fn declared_filesystem_requests(
     Ok(requests)
 }
 
+/// The read request for a command directory outside `caveats.fs_read`, named
+/// as the shell resolves it (a grant of a symlink's own name would not cover
+/// the retry). `None` when either spelling is already readable, or the
+/// directory does not resolve: that is the shell's error to report.
+fn command_directory_request(
+    cmd: &str,
+    cwd: &str,
+    caveats: &newt_policy::caveats::Caveats,
+) -> Option<PermissionRequest> {
+    let resolved = std::fs::canonicalize(cwd).ok()?;
+    let target = resolved.to_str()?;
+    let readable = |path| newt_policy::caveats::permits_path(&caveats.fs_read, path);
+    (!readable(cwd) && !readable(target)).then(|| PermissionRequest {
+        tool: "run_command".into(),
+        kind: DenialKind::FsRead,
+        target: target.into(),
+        reason: format!("command {cmd:?} starts in this directory"),
+        harness_bound: false,
+    })
+}
+
 pub(super) fn permits_filesystem_request(
     caveats: &newt_policy::caveats::Caveats,
     request: &PermissionRequest,
@@ -1892,7 +1913,20 @@ async fn exec_bridled(
     });
     let caveats = bound.as_ref().unwrap_or(caveats);
 
-    let missing: Vec<_> = filesystem_requests
+    // #3693: the directory a command starts in is read authority it needs
+    // before anything runs. Past this point the shell refuses it with an error
+    // that names no grantable target, so the operator was never asked. Only an
+    // interactive session asks; without a gate the shell's refusal stands.
+    let needed: Vec<_> = filesystem_requests
+        .iter()
+        .cloned()
+        .chain(
+            permission_gate
+                .as_ref()
+                .and_then(|_| command_directory_request(cmd, cwd, caveats)),
+        )
+        .collect();
+    let missing: Vec<_> = needed
         .iter()
         .filter(|request| !permits_filesystem_request(caveats, request))
         .cloned()
@@ -1905,7 +1939,7 @@ async fn exec_bridled(
             .map(|gate| gate.ask_with_caveats(caveats, &missing));
         match decision {
             Some(PermissionDecision::Allow(allowed))
-                if filesystem_requests
+                if needed
                     .iter()
                     .all(|request| permits_filesystem_request(&allowed, request)) =>
             {
