@@ -324,9 +324,15 @@ impl AdoptedWorktree {
         let mut out = base.clone();
         if self.relocate_workspace_access {
             for scope in [&mut out.fs_read, &mut out.fs_write] {
-                if newt_policy::caveats::permits_path(scope, &self.original.to_string_lossy()) {
+                // A worktree a held root already covers needs no root of its
+                // own; nested under a writable one it is refused (#3692).
+                let task = self.worktree.to_string_lossy();
+                let permits = |scope: &Scope<String>, path: &Path| {
+                    newt_policy::caveats::permits_path(scope, &path.to_string_lossy())
+                };
+                if permits(scope, &self.original) && !permits(scope, &self.worktree) {
                     if let Scope::Only(roots) = scope {
-                        roots.insert(self.worktree.to_string_lossy().into_owned());
+                        roots.insert(task.into_owned());
                     }
                 }
             }
@@ -402,9 +408,14 @@ impl AdoptedWorktree {
         // Split broad authority at only the task checkout and its required Git
         // admin/object roots. Each retained root must already be writable;
         // adoption never adds authority to deny-all or unrelated-only callers.
+        // A root a retained grant already covers is not split out again (#3692).
+        let retained = Scope::only(roots.iter().cloned());
         for root in [&self.worktree, &self.admin, &self.common.join("objects")] {
-            if newt_policy::caveats::permits_path(&authority.fs_write, &root.to_string_lossy()) {
-                roots.insert(root.to_string_lossy().into_owned());
+            let root = root.to_string_lossy();
+            if newt_policy::caveats::permits_path(&authority.fs_write, &root)
+                && !newt_policy::caveats::permits_path(&retained, &root)
+            {
+                roots.insert(root.into_owned());
             }
         }
         out.fs_write = Scope::only(roots);
