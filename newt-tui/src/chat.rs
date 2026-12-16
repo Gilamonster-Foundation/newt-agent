@@ -2928,10 +2928,7 @@ fn session_body(
     // $NEWT_PROVIDER/default_backend naming something unknown, unroutable,
     // or a provider) — at startup that is a hard error, never a silent run
     // of some other backend.
-    let mut choice = resolve_backend_choice(&cfg).map_err(|e| anyhow::anyhow!(e))?;
-    // The typed choice ACCEPTED — the session's process-global settings
-    // publish here, and only here, at startup.
-    cfg.publish_runtime_settings();
+    let mut choice = accept_backend_choice(&cfg).map_err(|e| anyhow::anyhow!(e))?;
     // #1126 C1b: the server dictates — adopt what the endpoint actually
     // serves (bounded ~1s; offline keeps the file hint + says so). The
     // adoption lines already include the card-layer transitions from the
@@ -11261,6 +11258,7 @@ fn session_body(
                                         action_nudges: !nudges_off,
                                         prompt_disposition: turn_disposition,
                                         prompt_intake: Some(&prompt_intake),
+                                        no_progress: choice.no_progress,
                                         workflow_grace_rounds: eff_workflow_grace_rounds,
                                         tool_output_lines: tool_output_lines(&cfg),
                                         debug: debug_mode(&cfg),

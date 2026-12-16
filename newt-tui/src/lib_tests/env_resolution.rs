@@ -561,6 +561,53 @@ fn backend_choice_carries_chat_generation_capabilities() {
 }
 
 #[test]
+fn accepted_and_refreshed_backend_choices_carry_the_configured_brake() {
+    use newt_core::initiative::{InitiativeConfig, NoProgressRounds};
+
+    let _settings = newt_core::test_guard::GlobalSettingsGuard::acquire();
+    let config = |no_progress| {
+        newt_core::ResolvedConfig::unrequested(newt_core::Config {
+            initiative: Some(InitiativeConfig {
+                no_progress,
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+    };
+    let initial = NoProgressRounds {
+        steer_after: 2,
+        stop_after: 5,
+        evidence_only_stop_after: 9,
+    };
+    let updated = NoProgressRounds {
+        steer_after: 0,
+        stop_after: 3,
+        evidence_only_stop_after: 7,
+    };
+    let _config_path = crate::disable_ocap_session_tests::EnvVar::unset("NEWT_CONFIG");
+    newt_core::process_env::set_var("NEWT_PROVIDER", "ollama");
+    let mut choice = accept_backend_choice(&config(initial)).expect("accepted backend");
+    assert_eq!(choice.no_progress, initial);
+
+    // Keep the live route so refreshing the brake requires no endpoint probe.
+    let mut url = choice.url.clone();
+    let mut model = choice.active_model.clone().unwrap_or_default();
+    let mut kind = choice.kind;
+    refresh_backend(
+        &config(updated),
+        &mut choice,
+        &mut url,
+        &mut model,
+        &mut kind,
+        &mut None,
+        &mut None,
+        false,
+        false,
+    );
+    assert_eq!(choice.no_progress, updated);
+}
+
+#[test]
 fn resolve_backend_choice_honors_named_provider() {
     let cfg = newt_core::ResolvedConfig::unrequested(newt_core::Config {
         backends: vec![

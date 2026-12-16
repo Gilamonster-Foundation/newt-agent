@@ -163,6 +163,8 @@ pub struct TurnDriverConfig {
     /// Initial tool-call round allowance; recent concrete progress may renew it.
     /// Explicit inference budgets and cancellation remain binding.
     pub max_tool_rounds: usize,
+    /// No-progress thresholds shared by this driver's turns.
+    pub no_progress: crate::initiative::NoProgressRounds,
     /// Max narrate-then-stop rescue nudges per turn (see
     /// `[tui] narration_nudge_cap`); cowork default 1 keeps the historical
     /// one-shot rescue.
@@ -263,6 +265,7 @@ impl TurnDriverConfig {
             member_verdict: false,
             exposure: Default::default(),
             max_tool_rounds: 40,
+            no_progress: Default::default(),
             narration_nudge_cap: 1,
             workflow_grace_rounds: 5,
             tool_output_lines: 20,
@@ -848,6 +851,7 @@ async fn run_one_turn(
         reasoning_replay_scope: config.reasoning_replay_scope,
         emits_leading_reasoning: config.emits_leading_reasoning,
         max_tool_rounds: config.max_tool_rounds,
+        no_progress: config.no_progress,
         narration_nudge_cap: config.narration_nudge_cap,
         workflow_grace_rounds: config.workflow_grace_rounds,
         tool_output_lines: config.tool_output_lines,
