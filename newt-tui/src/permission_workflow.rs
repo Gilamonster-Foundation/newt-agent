@@ -90,7 +90,7 @@ pub(super) fn review_session_grants(
         .join("\n");
     let interaction = SurfaceInteraction::blocking(newt_core::interaction_form::confirm(
         format!("Are you sure? Make all {} session allows permanent for this workspace?\n\n{list}\n\nOnly these session allows will be saved, signed and encrypted. Allow-once, CLI and config grants are excluded.", snapshot.len()),
-        "Cancel is the default. PgUp/PgDn scroll the full list. Revocation takes effect after restart.",
+        "Cancel is the default. PgUp/PgDn scroll the full list. A saved grant is revoked by deleting ocap/session-grants.age and restarting, which drops every workspace's saved grants; /ocap audit narrows only this session.",
         "Make permanent", "Cancel (default)",
     )).with_default_option(OptionId::new(newt_core::interaction_form::NO).expect("constant option id"));
     let confirmed = match ask(&interaction) {
@@ -103,7 +103,16 @@ pub(super) fn review_session_grants(
     if !confirmed {
         return Ok(0);
     }
-    state.durable_grants = save(&snapshot)?;
+    let saved = save(&snapshot)?;
+    // Extend, never replace: `saved` is the workspace's whole store, and a
+    // grant `/ocap audit` removed this session must not come back with it.
+    state.durable_grants.extend(
+        snapshot
+            .iter()
+            .filter(|grant| saved.contains(grant))
+            .cloned(),
+    );
+    state.saved_grants = saved;
     Ok(snapshot.len())
 }
 

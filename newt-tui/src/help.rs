@@ -882,6 +882,7 @@ pub(crate) fn help_lines_for(in_herdr: bool) -> &'static [&'static str] {
         "  /permissions             - prompted decisions + active permission posture",
         "  /ocap propose            - show this session's grant candidates from its flight-recorder capture",
         "  /ocap propose save       - also write them, unsigned, to approve.toml (existing entries kept)",
+        "  /ocap audit              - list this session's allows and approve.toml entries; remove the ones you pick (backup kept)",
         "  /workspace               - review and save workspace access for the next process launch",
         "  /settings workspaces     - open the same operator workspace editor",
         "  /settings tools [all|pi|none|a,b,c] - which tools the model sees; bare opens the checklist on a rich TTY",

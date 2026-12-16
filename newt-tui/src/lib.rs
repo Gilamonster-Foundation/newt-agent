@@ -244,6 +244,9 @@ mod prefix;
 // `/settings` as a chooser (slash_registry's `Disposition::Panel`), over the
 // same driver and the same chrome as /psyche and /backends. The typed form
 // stays for every surface that has no region to draw in.
+mod ocap_audit;
+#[cfg(feature = "rich-tui")]
+mod ocap_audit_panel;
 #[cfg(feature = "rich-tui")]
 mod permissions_panel;
 #[cfg(feature = "rich-tui")]
@@ -2414,15 +2417,23 @@ reviewable proposal."
 }
 
 /// Usage line for a malformed `/ocap` command.
-pub(crate) const OCAP_USAGE: &str = "usage: /ocap propose        show this session's grant candidates\n       /ocap propose save   also write them, unsigned, to approve.toml";
+pub(crate) const OCAP_USAGE: &str = "usage: /ocap propose        show this session's grant candidates\n       /ocap propose save   also write them, unsigned, to approve.toml\n       /ocap audit          list this session's allows and approve.toml entries; remove the ones you pick";
 
-/// Parse `/ocap propose [save]` (the slash body, without the leading `/`).
-/// `Some(save)` for the two accepted forms; `None` for anything else.
-pub(crate) fn parse_ocap_command(slash_body: &str) -> Option<bool> {
+/// A parsed `/ocap` command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OcapCommand {
+    Propose { save: bool },
+    Audit,
+}
+
+/// Parse `/ocap propose [save]` and `/ocap audit` (the slash body, without the
+/// leading `/`); `None` for anything else.
+pub(crate) fn parse_ocap_command(slash_body: &str) -> Option<OcapCommand> {
     let words: Vec<&str> = slash_body.split_whitespace().collect();
     match words.as_slice() {
-        ["ocap", "propose"] => Some(false),
-        ["ocap", "propose", "save"] => Some(true),
+        ["ocap", "propose"] => Some(OcapCommand::Propose { save: false }),
+        ["ocap", "propose", "save"] => Some(OcapCommand::Propose { save: true }),
+        ["ocap", "audit"] => Some(OcapCommand::Audit),
         _ => None,
     }
 }

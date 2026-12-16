@@ -851,7 +851,22 @@ fn apply_transport_security(
     (token.filter(|_| allowed), insecure_authorization_allowed)
 }
 
+/// Whether a connection with this achieved sandbox kind runs a local process:
+/// `None` is a remote server, every stdio connect sets `Some`.
+fn spawns_a_process(kind: Option<newt_mcp_client::SandboxKind>) -> bool {
+    Confinement::from_sandbox(kind) != Confinement::Remote
+}
+
 impl Mcp {
+    /// Whether a spawned stdio server is running: it keeps the authority it
+    /// was started with until it is reconnected. A remote server (no sandbox
+    /// posture) is not one, whether or not it can reconnect.
+    pub(crate) fn has_stdio_server(&self) -> bool {
+        self.servers
+            .iter()
+            .any(|s| spawns_a_process(s.live.sandbox_kind))
+    }
+
     pub(crate) fn status_for_entry(&self, entry: &McpServerEntry) -> Option<&McpStatus> {
         let current = self.status_entries.get(&entry.name)?;
         if current.transport != entry.transport || current.url != entry.url {
@@ -2260,6 +2275,16 @@ mod tests {
         assert!(mcp.mute("x"));
         mcp.drop_server("x");
         assert!(!mcp.is_muted("x"));
+    }
+
+    /// #3684: `/ocap audit` names a running stdio server by this predicate; a
+    /// remote server holds no process, an unsandboxed spawn still does.
+    #[test]
+    fn only_a_spawned_process_counts_as_a_stdio_server() {
+        use newt_mcp_client::SandboxKind;
+        assert!(!spawns_a_process(None));
+        assert!(spawns_a_process(Some(SandboxKind::None)));
+        assert!(spawns_a_process(Some(SandboxKind::Landlock)));
     }
 
     #[test]
