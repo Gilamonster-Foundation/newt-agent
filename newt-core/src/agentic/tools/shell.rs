@@ -1468,7 +1468,10 @@ pub(super) fn declared_filesystem_requests(
 /// The read request for a command directory outside `caveats.fs_read`, named
 /// as the shell resolves it (a grant of a symlink's own name would not cover
 /// the retry). `None` when either spelling is already readable, or the
-/// directory does not resolve: that is the shell's error to report.
+/// directory does not resolve: that is the shell's error to report. Grant
+/// roots are resolved too, so one spelled through a symlink or a Windows 8.3
+/// short name still covers the directory.
+#[cfg(feature = "confine")]
 fn command_directory_request(
     cmd: &str,
     cwd: &str,
@@ -1477,7 +1480,14 @@ fn command_directory_request(
     let resolved = std::fs::canonicalize(cwd).ok()?;
     let target = resolved.to_str()?;
     let readable = |path| newt_policy::caveats::permits_path(&caveats.fs_read, path);
-    (!readable(cwd) && !readable(target)).then(|| PermissionRequest {
+    let under_alias = || match &caveats.fs_read {
+        crate::Scope::Only(roots) => roots
+            .iter()
+            .filter_map(|root| std::fs::canonicalize(root).ok())
+            .any(|root| resolved.starts_with(root)),
+        _ => false,
+    };
+    (!readable(cwd) && !readable(target) && !under_alias()).then(|| PermissionRequest {
         tool: "run_command".into(),
         kind: DenialKind::FsRead,
         target: target.into(),
