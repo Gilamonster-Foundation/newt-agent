@@ -33,8 +33,8 @@ pub(in crate::agentic::tools) fn hermetic_git_env(
     .collect()
 }
 
-/// Mirror of the vendored core's test-private `hermetic_git_command`
-/// (`vendor/agent-bridle-core/src/sandbox.rs`, bridle PR #407): `env_clear()`
+/// Mirror of agent-bridle-core's test-private `hermetic_git_command`
+/// (`agent-bridle-core/src/sandbox.rs`, bridle PR #407): `env_clear()`
 /// rather than a denylist, so an inherited `GIT_DIR`, `GIT_WORK_TREE`,
 /// `GIT_CEILING_DIRECTORIES`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR`,
 /// `GIT_OBJECT_DIRECTORY` or any other ambient git knob cannot leak in,

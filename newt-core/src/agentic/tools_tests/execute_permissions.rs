@@ -240,6 +240,86 @@ async fn denied_cwd_reports_workspace_and_retains_empty_write_scope() {
     assert_eq!(serde_json::to_value(&caveats).unwrap(), before);
 }
 
+/// #3693: a command directory outside the read scope is asked for before the
+/// command runs. It used to reach the shell, whose refusal named nothing the
+/// operator could grant, so a session needed a restart to enter the directory.
+#[cfg(unix)]
+#[tokio::test]
+#[cfg(feature = "confine")]
+async fn a_command_directory_outside_the_read_scope_is_asked_for() {
+    let _lock = super::disable_ocap_tests::env_lock().await;
+    let _engine = super::disable_ocap_tests::EnvVar::set("NEWT_SHELL_ENGINE", "safe-subset");
+    let _ocap = super::disable_ocap_tests::EnvVar::unset("NEWT_DISABLE_OCAP");
+    let parent = tempfile::tempdir().unwrap();
+    let parent = parent.path().canonicalize().unwrap();
+    let (workspace, other) = (parent.join("ws"), parent.join("other"));
+    std::fs::create_dir(&workspace).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    let caveats = Caveats {
+        fs_read: Scope::only([workspace.to_string_lossy().into_owned()]),
+        fs_write: Scope::none(),
+        ..Caveats::top()
+    };
+    for (command, allow) in [
+        (
+            serde_json::json!({"command": "printf RAN", "cwd": other}),
+            true,
+        ),
+        (
+            serde_json::json!({"command": format!("cd {} && printf RAN", other.display())}),
+            true,
+        ),
+        (
+            serde_json::json!({"command": "printf RAN", "cwd": other}),
+            false,
+        ),
+        // Inside the scope there is nothing to ask.
+        (
+            serde_json::json!({"command": "printf RAN", "cwd": workspace}),
+            true,
+        ),
+    ] {
+        let mut gate = MockGate::new(allow, &caveats);
+        let execution = std::sync::OnceLock::new();
+        let result = execute_tool_with_collaborators(
+            "run_command",
+            &command,
+            &workspace.to_string_lossy(),
+            false,
+            20,
+            &caveats,
+            &mut NoMcp,
+            ToolCollaborators {
+                permission_gate: Some(&mut gate as &mut dyn PermissionGate),
+                execution: Some(&execution),
+                ..Default::default()
+            },
+            false,
+            PromptDisposition::Act,
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let asked = if command["cwd"] == serde_json::json!(workspace) {
+            vec![]
+        } else {
+            vec![(
+                "run_command".to_string(),
+                format!("fs_read:{}", other.display()),
+            )]
+        };
+        assert_eq!(gate.asks, asked, "{command}: {result}");
+        assert_eq!(result.contains("RAN"), allow, "{command}: {result}");
+        let outcome = if allow {
+            ExecOutcome::Passed
+        } else {
+            ExecOutcome::Denied
+        };
+        assert_eq!(execution.get(), Some(&outcome), "{command}: {result}");
+    }
+}
+
 #[test]
 fn denial_context_quotes_paths_and_bounds_scope_details() {
     let caveats = Caveats {
@@ -496,7 +576,7 @@ fn assert_one_precise_request(out: &str, axis: &str, target: &str) {
 }
 
 /// The leash's recorded reason for a refused `open`: `ToolError`'s Display
-/// prefix + the `check_path` message (vendored `context.rs`; a live capture is
+/// prefix + the `check_path` message (agent-bridle-core's `context.rs`; a live capture is
 /// in docs/findings/2026-08-exec-mcp-interrupt-audit.md). `op` is the verb the
 /// leash writes — `read` or `write` — which is the only place the axis lives.
 fn open_reason(op: &str, target: &str) -> String {
@@ -522,7 +602,7 @@ fn outside_path(relative: &str) -> String {
 }
 
 /// #2629: agent-bridle's structured denial kinds are `exec` / `open` / `net`
-/// (vendored `envelope.rs`), so a refused shell write — the `echo x > path`
+/// (agent-bridle-core's `envelope.rs`), so a refused shell write — the `echo x > path`
 /// probe a model uses to discover what is writable — arrives as kind `open`
 /// and used to be dropped as "No actionable capability grant is identified".
 /// That is what sent the lab model probing with touch/mkdir. The LEASH's own

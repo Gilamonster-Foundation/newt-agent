@@ -26,8 +26,9 @@
 //! * Distinguish DENIED-BY-SEATBELT from command-not-found: every enforcement
 //!   assertion pins `sandbox_kind == SandboxKind::Seatbelt` (the honest envelope)
 //!   AND a permission failure — never "the command happened not to work".
-//! * The generated SBPL profile is PINNED (`seatbelt_generated_profile_pins_the_
-//!   boundary`) so a future profile edit cannot silently widen authority.
+//! * The generated SBPL profile is PINNED in two halves so a future edit cannot
+//!   silently widen authority: agent-bridle pins the rendering, and
+//!   `seatbelt_generated_profile_pins_the_boundary` pins the caveats Newt passes.
 //! * Where Seatbelt cannot enforce an axis Newt requests, it is modelled as a
 //!   named residual (see `docs/security/platform/macos-evidence.md`), never a
 //!   pretended Landlock/seccomp equivalence.
@@ -36,7 +37,7 @@
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 
-use agent_bridle::{seatbelt_is_supported, Caveats, Sandbox, Scope, SeatbeltSandbox};
+use agent_bridle::{seatbelt_is_supported, Caveats, Scope};
 use newt_core::confined_exec::{
     workspace_confined_caveats, ConfinedOutput, ConstrainedExecutor, ExecOrigin, ExecRefused,
     ExecRequest, NetGrant,
@@ -380,41 +381,20 @@ fn seatbelt_pathname_af_unix_deputy() {
 
 #[test]
 #[serial]
-#[ignore = "profile inspection: Mach/XPC zero floor (agent-bridle#405/#406)"]
+#[ignore = "fence shape: Mach/XPC zero floor (agent-bridle#405/#406)"]
 fn seatbelt_mach_xpc_deputy_surface() {
-    // UPDATED by newt-agent#2673 / agent-bridle#406+#405 (ADR 0015 amendments
-    // E5/E6): `workspace_confined_caveats` uses `net: none` (a `net_direct_denied`
-    // shape), and the vendored profile generator now installs the ZERO
-    // Mach-lookup floor for exactly that family of shapes (deny-all, `unix:`-
-    // only, `mach:`-only, or a mixture of only those) — `(deny mach-lookup)`
-    // with no ambient re-allow, backed by agent-bridle's own native evidence
-    // (docs/security/platform/macos-evidence.md in agent-bridle, ADR 0015 E4-E6:
-    // every reachable ambient IPC route this zero-floor shape could expose is
-    // shown closed or correctly placed out of the net-egress threat model).
-    // This test now PINS THE OPPOSITE of its old assertion: the register entry
-    // (docs/security/ocap-deviations.md, `mach-xpc-ambient-deputy`) is updated
-    // to match — narrowed to this shape, not fully closed (a loopback or
-    // network-granted caveat still installs NO Mach floor at all; see that
-    // entry for the residual that remains).
-    if !seatbelt_is_supported() {
-        return;
-    }
+    // newt-agent#2673 / agent-bridle#406+#405 (ADR 0015 amendments E5/E6):
+    // Seatbelt installs the ZERO Mach-lookup floor, `(deny mach-lookup)` with no
+    // ambient re-allow, for the `net_direct_denied` family of shapes. The
+    // register entry (docs/security/ocap-deviations.md,
+    // `mach-xpc-ambient-deputy`) is narrowed to that family; a loopback or
+    // network-granted caveat still installs no Mach floor.
+    // Only agent-bridle's spawn funnel renders the profile, so the pin has two
+    // halves. agent-bridle's `net_none_profile_installs_the_zero_mach_floor`
+    // pins the rendering of `net: none`. This test pins Newt's half: the
+    // workspace fence is that shape. If it fails, re-derive the register entry.
     let ws = tempdir().unwrap();
-    let profile = rendered_profile(ws.path());
-    assert!(
-        profile.contains("(deny mach-lookup)"),
-        "the zero Mach floor must be installed for this net:none shape — if this fails, either \
-         the vendored profile generator regressed or workspace_confined_caveats no longer uses a \
-         net_direct_denied shape; re-derive the register entry either way. profile:\n{profile}",
-    );
-    // The floor is zero, not an ambient re-allow: no default compatibility
-    // list is baked in (an operator grant would show as an explicit
-    // `(allow mach-lookup (global-name …))` line, absent here).
-    assert!(
-        !profile.contains("(allow mach-lookup"),
-        "a build-tool request grants no mach: services; the floor must not ambiently re-open any. \
-         profile:\n{profile}",
-    );
+    assert_eq!(workspace_confined_caveats(ws.path()).net, Scope::none());
 }
 
 // ── Descriptor / handle hygiene ─────────────────────────────────────────────
@@ -530,31 +510,22 @@ fn seatbelt_follows_interpreters_and_helpers() {
 #[serial]
 #[ignore = "contract: fail-closed on a governed axis"]
 fn seatbelt_missing_backend_refuses_not_host() {
-    // The fail-closed contract lives in `SeatbeltSandbox::command_prefix`: for a
-    // restricted (governed) axis it returns the `sandbox-exec` wrapper when the
-    // backend is present, and DENIES (never an empty, silently-unconfined prefix)
-    // when `/usr/bin/sandbox-exec` is absent. `/usr/bin/sandbox-exec` is a SIP
-    // system binary that cannot be removed on a real macOS host, so the *absent*
-    // branch is unreachable here — but we can prove the present branch never
-    // yields an empty prefix for a governed axis (an empty prefix is exactly the
-    // silent-unconfined bug this guards). The absent branch is covered by
-    // agent-bridle's own unit tests.
+    // A governed-axis request runs under the Seatbelt envelope or not at all:
+    // never as a bare host spawn. Only agent-bridle's spawn funnel can build the
+    // `sandbox-exec` wrapper (its `ApplyToken`), so this is checked at Newt's
+    // seam. `/usr/bin/sandbox-exec` is a SIP system binary, so the absent-backend
+    // branch is unreachable on a real host; agent-bridle's unit tests cover it.
     if !seatbelt_is_supported() {
         return;
     }
     let ws = tempdir().unwrap();
-    let prefix = SeatbeltSandbox::new()
-        .command_prefix(&workspace_confined_caveats(ws.path()))
-        .expect("a governed-axis caveat with sandbox-exec present must yield a wrapper");
+    let out = run(&confined(ws.path(), "/usr/bin/true", &[]))
+        .expect("a governed-axis request with sandbox-exec present must run confined");
+    assert_seatbelt(&out);
     assert!(
-        !prefix.is_empty(),
-        "a governed-axis (fenced fs + net:none) request produced an EMPTY prefix — that is a \
-         silent-unconfined run, the fallback this contract forbids",
-    );
-    assert_eq!(
-        prefix.first().map(String::as_str),
-        Some("/usr/bin/sandbox-exec"),
-        "the confinement wrapper must be sandbox-exec, not a bare host spawn: {prefix:?}",
+        out.success,
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
     );
 }
 
@@ -628,52 +599,24 @@ fn seatbelt_net_deny_all_keeps_the_fs_fence() {
 
 // ── Profile pinning (a profile change cannot silently widen authority) ───────
 
-/// Render the SBPL profile the workspace fence produces for `ws`, via the public
-/// `Sandbox::command_prefix` (`["/usr/bin/sandbox-exec", "-p", <profile>]`).
-fn rendered_profile(ws: &Path) -> String {
-    let prefix = SeatbeltSandbox::new()
-        .command_prefix(&workspace_confined_caveats(ws))
-        .expect("command_prefix");
-    assert_eq!(
-        prefix.first().map(String::as_str),
-        Some("/usr/bin/sandbox-exec")
-    );
-    prefix.get(2).cloned().unwrap_or_default()
-}
-
 #[test]
 #[serial]
-#[ignore = "profile inspection: pin the boundary clauses"]
+#[ignore = "fence shape: pin the boundary"]
 fn seatbelt_generated_profile_pins_the_boundary() {
-    // Pin the meaningful clauses so a future profile edit cannot silently widen
-    // authority. These are the exact denials the adversarial tests above rely on.
-    if !seatbelt_is_supported() {
-        return;
-    }
+    // A repo or the model reaches the profile only through these caveats. Only
+    // agent-bridle's spawn funnel renders it, and agent-bridle pins the
+    // rendering: `restricted_read_includes_loader_base_and_root_entry`
+    // (`(deny file-read*)`), `write_confined_profile_allows_the_device_sinks`
+    // (`(deny file-write*)`) and `net_none_profile_installs_the_zero_mach_floor`
+    // (`(deny network*)`). This test pins Newt's half: the fence reads and
+    // writes only the workspace and reaches no network. The tests above check
+    // the resulting denials on a real host.
     let ws = tempdir().unwrap();
-    let profile = rendered_profile(ws.path());
-    for needle in [
-        "(deny file-write*)", // out-of-fence writes denied
-        "(deny file-read*)",  // out-of-fence content reads denied
-        "(deny network*)",    // all off-box egress denied under net:none
-    ] {
-        assert!(
-            profile.contains(needle),
-            "the generated profile is missing `{needle}` — the boundary widened. profile:\n{profile}",
-        );
-    }
-    // The fence re-allows exactly the workspace root for writes (canonicalized).
-    let canon = std::fs::canonicalize(ws.path()).unwrap();
-    assert!(
-        profile.contains(&format!("(subpath \"{}\")", canon.display())),
-        "the workspace write-root re-allow is missing; profile:\n{profile}",
-    );
-    // net:none must NOT carry a loopback re-allow (that belongs to a loopback-only
-    // grant, not the deny-all workspace fence).
-    assert!(
-        !profile.contains("(allow network*"),
-        "net:none unexpectedly re-allows a network scope — egress widened. profile:\n{profile}",
-    );
+    let root = ws.path().to_string_lossy().into_owned();
+    let caveats = workspace_confined_caveats(ws.path());
+    assert_eq!(caveats.fs_read, Scope::only([root.clone()]));
+    assert_eq!(caveats.fs_write, Scope::only([root]));
+    assert_eq!(caveats.net, Scope::none());
 }
 
 /// Grounds the calibrated build request's environment/fence unit tests with the

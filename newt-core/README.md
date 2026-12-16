@@ -265,7 +265,7 @@ override still narrows a build shell to the requested, capped budget.
 are independent of time-budget selection.
 
 The pure shell inspector projects one literal `timeout` wrapper using a
-[bounded GNU coreutils 9.4 grammar](../vendor/agent-bridle-tool-shell/README.md):
+[bounded GNU coreutils 9.4 grammar](https://github.com/Gilamonster-Foundation/agent-bridle/blob/main/agent-bridle-tool-shell/README.md):
 recognized options precede a finite, nonnegative duration and a static child
 program. `--` is supported before the duration; a child program beginning with
 `-` is refused even when quoted or escaped. Unsupported `-f`/`-p` options and

@@ -47,7 +47,7 @@
 //!   flag (sed), `-exec`/`-delete`/`-ok` (find), and `--compress-program=PROG`
 //!   (sort — #2660 round 3, item 1) each run another program, and that
 //!   descendant does not reliably re-enter Brush's exec interceptor
-//!   (`vendor/agent-bridle-tool-shell/src/brush_shell.rs`). The production
+//!   (`agent-bridle-tool-shell/src/brush_shell.rs`). The production
 //!   danger table has no opinion on any of these three — they are ordinary
 //!   low-danger text tools to it — so the ONLY thing keeping them from being
 //!   signed is never offering them in the first place. newt's native `grep`

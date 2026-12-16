@@ -266,7 +266,14 @@ impl ConstrainedExecutor {
         // Drain stdout/stderr on their own threads so a child that fills a pipe
         // buffer cannot deadlock the wait (matches `wait_with_output`).
         let out_pipe = child.child.stdout.take();
-        let err_pipe = child.child.stderr.take();
+        // agent-bridle hands back the build-mode diagnostic for the caller to
+        // present; it leads stderr, as in agent-bridle's own executor.
+        let banner = std::mem::take(&mut child.build_banner);
+        let err_pipe = child
+            .child
+            .stderr
+            .take()
+            .map(|err| std::io::Cursor::new(banner).chain(err));
         let keep = req.output_tail;
         let out_thread = std::thread::spawn(move || drain_pipe(out_pipe, keep));
         let err_thread = std::thread::spawn(move || drain_pipe(err_pipe, keep));
@@ -722,7 +729,11 @@ fn drain_pipe(pipe: Option<impl Read>, keep: Option<usize>) -> Vec<u8> {
 }
 
 #[cfg(target_os = "windows")]
-fn kill_child_tree(child: &mut std::process::Child, _pgid: u32, job: Option<&WindowsJob>) {
+fn kill_child_tree(
+    child: &mut agent_bridle::ConfinedProcess,
+    _pgid: u32,
+    job: Option<&WindowsJob>,
+) {
     if let Some(job) = job {
         job.terminate();
     }
@@ -732,7 +743,7 @@ fn kill_child_tree(child: &mut std::process::Child, _pgid: u32, job: Option<&Win
 }
 
 #[cfg(not(target_os = "windows"))]
-fn kill_child_tree(_child: &mut std::process::Child, pgid: u32) {
+fn kill_child_tree(_child: &mut agent_bridle::ConfinedProcess, pgid: u32) {
     #[cfg(unix)]
     kill_process_group(pgid);
     #[cfg(not(unix))]

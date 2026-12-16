@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tomllib
 import urllib.error
@@ -394,6 +395,19 @@ def crates_io_versions(name, urlopen=urllib.request.urlopen):
 CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
 
 
+def patch_entries(manifest):
+    """Each `[patch]` entry as (source, key, table).
+
+    cargo also takes a bare version requirement as an entry, which reads here as
+    `{"version": requirement}`, so that every reader sees a table.
+    """
+    return [
+        (source, key, entry if isinstance(entry, dict) else {"version": entry})
+        for source, table in manifest.get("patch", {}).items()
+        for key, entry in table.items()
+    ]
+
+
 def patched_builds(metadata, matrix, manifest):
     """{patched package: [published crates that build it]} (#3163).
 
@@ -404,11 +418,7 @@ def patched_builds(metadata, matrix, manifest):
     optional feature counts too. A dev-dependency is never built for a crates.io
     user, so dev edges are not followed.
     """
-    names = {
-        entry.get("package", name)
-        for table in manifest.get("patch", {}).values()
-        for name, entry in table.items()
-    }
+    names = {entry.get("package", key) for _, key, entry in patch_entries(manifest)}
     packages = {p["id"]: p for p in metadata["packages"]}
     deps = {
         node["id"]: [
@@ -439,12 +449,112 @@ def path_patches(manifest):
     and cargo refuses a missing patch path even when nothing uses it, so any one
     of them breaks the sdist build.
     """
-    return sorted(
-        name
-        for table in manifest.get("patch", {}).values()
-        for name, entry in table.items()
-        if "path" in entry
-    )
+    return sorted(key for _, key, entry in patch_entries(manifest) if "path" in entry)
+
+
+# Where the root manifest names each patched package that may reach crates.io
+# users without its `[patch]`, with the reason that is acceptable (#3163).
+PUBLISH_UNPATCHED = ("workspace", "metadata", "newt", "publish-unpatched")
+
+
+def unpatched_acceptances(manifest, names):
+    """({package: reason}, {package: why it does not count}) for `names` (#3163).
+
+    An acceptance is a `[workspace.metadata.newt.publish-unpatched.<package>]`
+    table with a non-empty `reason` and the `rev` of the one `[patch]` it was
+    decided for. A `[patch]` on another rev may carry a fix that decision never
+    weighed, so its acceptance does not count until it is made again for that
+    rev. The rev must be a full commit id, because cargo also takes a ref, and a
+    branch moves.
+    """
+    table, accepted, refused = manifest, {}, {}
+    for depth, key in enumerate(PUBLISH_UNPATCHED, 1):
+        table = table.get(key, {})
+        if not isinstance(table, dict):
+            where = ".".join(PUBLISH_UNPATCHED[:depth])
+            return accepted, {name: f"[{where}] is not a table" for name in names}
+    for name in names:
+        if name not in table:
+            continue
+        entry = table[name]
+        if not isinstance(entry, dict):
+            refused[name] = "its acceptance is not a table with a rev and a reason"
+            continue
+        reason, rev = entry.get("reason"), entry.get("rev")
+        revs = [
+            patch.get("rev")
+            for _, key, patch in patch_entries(manifest)
+            if patch.get("package", key) == name
+        ]
+        if not isinstance(reason, str) or not reason.strip():
+            refused[name] = "its acceptance gives no reason"
+        elif not isinstance(rev, str) or not rev:
+            refused[name] = "its acceptance names no rev"
+        elif not re.fullmatch(r"[0-9a-f]{40}", rev):
+            refused[name] = (
+                f"its acceptance names rev {rev}, not a full commit id in lowercase hex"
+            )
+        elif len(revs) != 1:
+            refused[name] = f"its [patch] has {len(revs)} entries, and an acceptance covers one"
+        elif revs != [rev]:
+            named = f"rev {revs[0]}" if revs[0] else "no rev"
+            refused[name] = f"it was accepted for rev {rev}, but its [patch] names {named}"
+        else:
+            accepted[name] = " ".join(reason.split())
+    return accepted, refused
+
+
+def without_patches(text, packages):
+    """`Cargo.toml` text without the `[patch]` entries that replace `packages`.
+
+    Each entry must be one line of its `[patch.<source>]` table, so removing the
+    line removes the whole entry. Raises ValueError when one is not.
+    """
+    wanted = {
+        (source, key)
+        for source, key, entry in patch_entries(tomllib.loads(text))
+        if entry.get("package", key) in packages
+    }
+    kept, removed, table = [], set(), ""
+    for line in text.splitlines(keepends=True):
+        if header := re.match(r"\s*\[\[?([^\[\]]+)\]", line):
+            table = header.group(1).strip()
+        key = re.match(r'\s*"?([\w.-]+)"?\s*=', line)
+        if key and table.startswith("patch.") and line.count("{") == line.count("}"):
+            entry = (table.removeprefix("patch.").strip('"'), key.group(1))
+            if entry in wanted:
+                removed.add(entry)
+                continue
+        kept.append(line)
+    if missing := wanted - removed:
+        raise ValueError(f"no one-line [patch] entry for {sorted(missing)}")
+    return "".join(kept)
+
+
+def compiles_unpatched(root, packages, crates, run=subprocess.run):
+    """Whether `crates` compile once the `[patch]` entries for `packages` are gone.
+
+    It rewrites `Cargo.toml` in place, and cargo then rewrites `Cargo.lock`, so it
+    runs in the release preflight's throwaway checkout; it restores both files.
+    The crates build with their default features, as `cargo install` builds
+    them: CI proves no `--all-features` build (`embedded-cuda` needs CUDA).
+    """
+    manifest, lock = Path(root, "Cargo.toml"), Path(root, "Cargo.lock")
+    text = manifest.read_text()
+    locked = lock.read_text() if lock.exists() else None
+    unpatched = without_patches(text, packages)
+    try:
+        manifest.write_text(unpatched)
+        args = ["cargo", "check"]
+        for crate in crates:
+            args += ["-p", crate]
+        return run(args, cwd=root).returncode == 0
+    finally:
+        manifest.write_text(text)
+        if locked is None:
+            lock.unlink(missing_ok=True)
+        else:
+            lock.write_text(locked)
 
 
 def _record_output(key, value):
@@ -454,34 +564,81 @@ def _record_output(key, value):
             output.write(f"{key}={value}\n")
 
 
-def crates_io_preflight(metadata, matrix, load=_load_toml, record=_record_output):
+def _command(kind, message):
+    """Print a workflow command, its message escaped as GitHub's toolkit does.
+
+    A manifest value can hold a newline. Unescaped, it would end this command and
+    start a line that the runner reads as a command of its own.
+    """
+    for raw, escaped in (("%", "%25"), ("\r", "%0D"), ("\n", "%0A")):
+        message = message.replace(raw, escaped)
+    print(f"::{kind}::{message}")
+
+
+def crates_io_preflight(
+    metadata, matrix, load=_load_toml, record=_record_output, compiles=compiles_unpatched
+):
     """Record whether the uploads of source can ship (#3163).
 
     The verdict is the job's `source_release` output, which each upload of source
     requires. A hold warns and exits 0, so the binaries, npm packages and wheels
     ship from a green run.
+
+    A patched package stops holding only when the root manifest accepts its
+    absence for the patched rev (`unpatched_acceptances`), AND the published
+    crates that build it compile without the patch. The acceptance is the
+    decision: a patch that carries a security fix compiles without it too. The
+    build is the proof that crates.io users can compile at all.
     """
-    manifest = load(os.path.join(metadata.get("workspace_root", "."), "Cargo.toml"))
+    root = metadata.get("workspace_root", ".")
+    manifest = load(os.path.join(root, "Cargo.toml"))
     found = patched_builds(metadata, matrix, manifest)
     paths = path_patches(manifest)
+    accepted, refused = unpatched_acceptances(manifest, found)
+    trial = {name: crates for name, crates in found.items() if name in accepted}
+    shipped, why = set(), ""
+    if trial:
+        crates = sorted({crate for crates in trial.values() for crate in crates})
+        try:
+            if compiles(root, set(trial), crates):
+                shipped = set(trial)
+        except ValueError as error:
+            why = f"its entry cannot be removed to check: {error}"
     for name, crates in found.items():
-        print(
-            f"::warning::crates.io: '{name}' comes from this workspace's [patch], which "
-            f"crates.io users do not get, and {len(crates)} published crates build it: "
-            f"{', '.join(crates)}. Release the patched code upstream and remove the "
-            "patch (#3163)"
-        )
+        if name in shipped:
+            _command("notice", f"crates.io: '{name}' ships without its [patch]: {accepted[name]}")
+        elif name in accepted:
+            _command(
+                "warning",
+                f"crates.io: '{name}' may ship without its [patch], but "
+                + (why or f"these crates do not compile without it: {', '.join(crates)}")
+                + " (#3163)",
+            )
+        elif name in refused:
+            _command(
+                "warning",
+                f"crates.io: '{name}' may not ship without its [patch]: {refused[name]} (#3163)",
+            )
+        else:
+            _command(
+                "warning",
+                f"crates.io: '{name}' comes from this workspace's [patch], which "
+                f"crates.io users do not get, and {len(crates)} published crates build it: "
+                f"{', '.join(crates)}. Release the patched code upstream and remove the "
+                "patch (#3163)",
+            )
     for name in paths:
-        print(
-            f"::warning::sdist: [patch] '{name}' names a local path, which the sdist "
-            "does not carry, so pip cannot build it. Remove the path patch (#3163)"
+        _command(
+            "warning",
+            f"sdist: [patch] '{name}' names a local path, which the sdist "
+            "does not carry, so pip cannot build it. Remove the path patch (#3163)",
         )
-    held = bool(found or paths)
+    held = bool(set(found) - shipped or paths)
     record(SOURCE_RELEASE, "false" if held else "true")
     if held:
-        print("::notice::Holding the crates.io upload and the PyPI sdist (#3163)")
+        _command("notice", "Holding the crates.io upload and the PyPI sdist (#3163)")
     else:
-        print(f"source preflight OK: none of {len(matrix)} crates builds a [patch]ed package")
+        print(f"source preflight OK: none of {len(matrix)} crates needs a [patch] to compile")
     return 0
 
 
@@ -531,7 +688,7 @@ def main():
         crates_io_versions,
     )
     for error in errors:
-        print(f"::error::publish matrix: {error}")
+        _command("error", f"publish matrix: {error}")
     if errors:
         try:
             order = topological_order(metadata["packages"])
@@ -539,7 +696,7 @@ def main():
             for name in order:
                 print(f"          - {name}")
         except ValueError as error:
-            print(f"::error::{error}")
+            _command("error", str(error))
         return 1
     print(f"publish matrix OK: {len(matrix)} crates in topological order")
     return 0

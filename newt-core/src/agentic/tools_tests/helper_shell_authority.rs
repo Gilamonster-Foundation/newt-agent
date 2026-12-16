@@ -665,7 +665,10 @@ fn non_ambient_postures_keep_bash_dash_c() {
         assert_eq!(program, "bash");
         assert_eq!(args.len(), 2);
         assert_eq!(args[0], "-c");
-        assert!(args[1].ends_with("\necho hi"), "{args:?}");
+        assert_eq!(
+            args[1],
+            crate::ambient_shell::with_posix_command_discovery("echo hi")
+        );
         let (program, args) = host_argv(true);
         assert_eq!((program.as_str(), args[0].as_str()), ("sh", "-c"));
         drop(pin);
@@ -697,7 +700,10 @@ fn the_ambient_posture_runs_the_operators_login_shell() {
         let (program, args) = host_argv(false);
         assert_eq!(program, shell);
         assert_eq!(args[..flags.len()], flags[..], "{shell}");
-        assert!(args.last().unwrap().ends_with("\necho hi"), "{args:?}");
+        assert_eq!(
+            *args.last().unwrap(),
+            crate::ambient_shell::with_posix_command_discovery("echo hi")
+        );
     }
     // fish (or any non-POSIX shell) is not run: `/bin/sh -c`, like the POSIX guidance says.
     let fish = stand_in("fish");

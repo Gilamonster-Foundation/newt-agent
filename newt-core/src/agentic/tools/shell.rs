@@ -1465,6 +1465,28 @@ pub(super) fn declared_filesystem_requests(
     Ok(requests)
 }
 
+/// The read request for a command directory outside `caveats.fs_read`, named
+/// as the shell resolves it (a grant of a symlink's own name would not cover
+/// the retry). `None` when either spelling is already readable, or the
+/// directory does not resolve: that is the shell's error to report.
+#[cfg(feature = "confine")]
+fn command_directory_request(
+    cmd: &str,
+    cwd: &str,
+    caveats: &newt_policy::caveats::Caveats,
+) -> Option<PermissionRequest> {
+    let resolved = std::fs::canonicalize(cwd).ok()?;
+    let target = resolved.to_str()?;
+    let readable = |path| newt_policy::caveats::permits_path(&caveats.fs_read, path);
+    (!readable(cwd) && !readable(target)).then(|| PermissionRequest {
+        tool: "run_command".into(),
+        kind: DenialKind::FsRead,
+        target: target.into(),
+        reason: format!("command {cmd:?} starts in this directory"),
+        harness_bound: false,
+    })
+}
+
 pub(super) fn permits_filesystem_request(
     caveats: &newt_policy::caveats::Caveats,
     request: &PermissionRequest,
@@ -1892,7 +1914,20 @@ async fn exec_bridled(
     });
     let caveats = bound.as_ref().unwrap_or(caveats);
 
-    let missing: Vec<_> = filesystem_requests
+    // #3693: the directory a command starts in is read authority it needs
+    // before anything runs. Past this point the shell refuses it with an error
+    // that names no grantable target, so the operator was never asked. Only an
+    // interactive session asks; without a gate the shell's refusal stands.
+    let needed: Vec<_> = filesystem_requests
+        .iter()
+        .cloned()
+        .chain(
+            permission_gate
+                .as_ref()
+                .and_then(|_| command_directory_request(cmd, cwd, caveats)),
+        )
+        .collect();
+    let missing: Vec<_> = needed
         .iter()
         .filter(|request| !permits_filesystem_request(caveats, request))
         .cloned()
@@ -1905,7 +1940,7 @@ async fn exec_bridled(
             .map(|gate| gate.ask_with_caveats(caveats, &missing));
         match decision {
             Some(PermissionDecision::Allow(allowed))
-                if filesystem_requests
+                if needed
                     .iter()
                     .all(|request| permits_filesystem_request(&allowed, request)) =>
             {
@@ -3349,7 +3384,7 @@ pub(super) fn worktree_denial_notice(
 /// refusal makes the batch ungrantable; never guess an axis or join targets.
 ///
 /// #2629: agent-bridle's structured kinds are `exec` / `open` / `net`
-/// (`DenialKind`, vendored `envelope.rs`) — there is no `fs_write` kind on the
+/// (`DenialKind`, agent-bridle-core's `envelope.rs`) — there is no `fs_write` kind on the
 /// wire. A refused shell redirect or `source` arrives as `open`, and dropping
 /// it as ungrantable left the model with no target to ask for, so it probed
 /// (the touch/mkdir loops of #2631). The axis is read from the LEASH's own
@@ -3397,13 +3432,13 @@ pub(super) fn denial_recovery_hints(envelope: &serde_json::Value) -> Option<Vec<
 
 /// The fs axis an `open` denial refused on, as the leash itself states it.
 /// The recorded reason is `ToolError`'s Display, `denied: ` + the message
-/// `ToolContext::check_path` (vendored `context.rs`) wrote: `"{op} of {path}
+/// `ToolContext::check_path` (agent-bridle-core's `context.rs`) wrote: `"{op} of {path}
 /// (resolved {canon}) is not within the granted fs_{op} scope"`, or `"{op} of
 /// {path:?} denied: cannot canonicalize (…)"` when no ancestor resolves; `op`
 /// is `read` or `write`. This is the leash's structured `reason` field, not
 /// child stderr — but it IS text matching on a library-generated string, not
 /// a typed field: bridle's `Denial` is `{kind, target, reason}` and carries no
-/// axis for `open` (vendored `envelope.rs`). Kept as narrow as that string
+/// axis for `open` (agent-bridle-core's `envelope.rs`). Kept as narrow as that string
 /// allows: the VERB decides, because it precedes the model's own path text;
 /// the suffix, when present, must agree (a path spelled `…/fs_write…` in a
 /// read refusal must not steer the axis). Anything else (`/dev/fd`

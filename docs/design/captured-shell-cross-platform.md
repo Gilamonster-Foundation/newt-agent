@@ -90,8 +90,8 @@ which is the honest current state.
 
 Landlock's filesystem boundary does not require disabling user namespaces:
 an fs-confined thread cannot mount, including inside a new user namespace.
-The vendored [agent-bridle#527 backport](../../vendor/agent-bridle-core/NEWT_PATCHES.md#brush-user-namespace-refusal-backport-agent-bridle527-2026-11-26)
-removes the old Brush refusal and carries upstream's positive-control proof.
+[agent-bridle#527](https://github.com/Gilamonster-Foundation/agent-bridle/pull/527)
+removed the old Brush refusal and carries the positive-control proof.
 
 **Binding rule (amends `captured-shell-ocap.md` §5.1):** "do not seed a live
 token until B1 is a fail-closed precondition" means **the host platform's B1**.

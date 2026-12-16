@@ -19,9 +19,11 @@ use std::path::{Path, PathBuf};
 /// shell's own `command -v`, including its current `PATH`. Apply only at a POSIX
 /// interpreter boundary, after inspecting the user command. Copied from agent-bridle's
 /// tool-shell so the host route needs no confinement backend (#3160, the `confine` feature);
-/// `the_which_shim_is_the_one_bridle_supplies` keeps the two equal.
+/// `the_which_shim_is_the_one_bridle_supplies` keeps the two equal. The prelude shares the
+/// first source line and adds no lines: diagnostic columns on the first line include the
+/// prefix, and columns on later lines are unchanged.
 pub(crate) fn with_posix_command_discovery(command: &str) -> String {
-    format!("which() {{ command -v -- \"$@\"; }}\n{command}")
+    format!("which() {{ command -v -- \"$@\"; }}; {command}")
 }
 
 /// The login shells `--ambient` runs: POSIX-compatible ones only, so the POSIX guidance the

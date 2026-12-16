@@ -48,8 +48,9 @@
 # (.github/workflows/release.yml) remain CI-only. So does the release's
 # source preflight (#3163, `check_publish_order.py --crates-io`): it holds the
 # crates.io upload and the sdist while a published crate builds through a
-# [patch] or a [patch] names a path, which main does until the agent-bridle
-# fork retires. Its unit tests run here.
+# [patch] the root manifest does not accept at its rev, or cannot compile
+# without one it does, or while a [patch] names a path. Its build runs in CI
+# only; its unit tests run here.
 #
 # CI-ONLY (never run here -- too slow, or needs infrastructure a dev box
 # lacks; each of these is named so CRAFT-14's "scoped in the hook or named
@@ -89,10 +90,6 @@
 #     under the macOS kernel sandbox), the macOS Seatbelt adversarial suite
 #     (newt-core --features macos-seatbelt --test macos_seatbelt_adversarial), and
 #     #2730's host-scoped build ground (--test build_network_macos).
-#   - shared fdguard real-resource tests, mcp-import-real.yml (weekly + release,
-#     Linux/macOS): the vendored suite and bridle_differential.rs's independent
-#     controls, --include-ignored --test-threads=1. The hermetic differential
-#     contract runs in ci.yml via the vendored manifest on every PR.
 #   - newt-mcp-client's confine-off stdio grounds, mcp-import-real.yml (weekly + release,
 #     Linux/macOS, #3160): `env_isolation_tests::` under --no-default-features with
 #     --ignored --test-threads=1: the advisory spawn scrubs the environment
@@ -157,8 +154,6 @@
 #     and .github/workflows/macos-confined-contract.yml: native_git_broker_pipeline
 #     --file-read-root injects regular/absent system-gitconfig grants. CI-only real
 #     Git/kernel tier; portable HeldRoots tests run in the scoped Rust gate.
-#     ci.yml also runs agent-bridle-core held_regular_file_root with linux-landlock
-#     via its standalone vendor manifest: real inode/sibling-denial proof, CI-only.
 #   - .github/workflows/setup-acceptance.yml library suites use --lib so name
 #     filters never accidentally launch unrelated harness=false integration tests;
 #     ignored filesystem/process acceptance remains a declared CI-only tier.
@@ -596,20 +591,14 @@ cargo fmt --all -- --check
 #                               private mode when available, forced fallbacks);
 #                               macos-confined-contract.yml (linked-worktree row)
 #   macos_exec_basenames        newt-tui-pty.yml (root-owned gh copy)
-#   native_git_commit           macos-confined-contract.yml (Seatbelt; the only lane
-#                               that runs its real body, #3156)
+#   native_git_commit           native-git-broker-real.yml (Linux; its scenarios,
+#                               #3156); macos-confined-contract.yml (asserts that
+#                               macOS refuses brokered commands)
 # newt-harness::writer_inheritance is a different shape and stays excluded: it
 # ignores argv entirely and always runs its fork-based test
 # (tests/writer_inheritance.rs), which then hits a broken pipe when nextest
 # closes the child's stdout after the list request it never asked for. CI's
 # plain `cargo test --workspace` DOES run it, so it is covered there.
-#
-# The three vendored agent-bridle-tool-shell real-shell binaries (brush_real,
-# carried_coreutils, named_host_root_real) need `required-features =
-# ["brush"]` / `["carried-coreutils"]` this hook never enables, so they are
-# never compiled here and must NOT be named in this filter -- nextest's
-# `binary_id()` predicate hard-errors ("no binary IDs matched") on a name with
-# zero matches in the discovered set, unlike `package()`.
 #
 # The nine newt-agent binaries are the real-`newt`-session / real-PTY tier;
 # newt-eval::mock_e2e (whole binary) and the two named newt-tui tests are the

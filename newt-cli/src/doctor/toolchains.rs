@@ -81,7 +81,7 @@ pub(crate) fn sign(proposed: Option<&str>) -> Result<()> {
     let backup = current
         .as_deref()
         .map(|current| {
-            super::durable_grants::save_backup(
+            newt_core::ocap_store_remove::save_backup(
                 destination.as_path(),
                 current,
                 newt_core::atomic_fs::sync_parent,

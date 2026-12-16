@@ -381,7 +381,7 @@ fn effective_uid() -> u32 {
 mod held_root;
 
 /// The session's read roots, bound ONCE per broker call as held file or directory
-/// handles (INV-BENEATH, `vendor/agent-bridle-fdguard/src/beneath.rs`): the handle
+/// handles (INV-BENEATH, `agent-bridle-fdguard/src/beneath.rs`): the handle
 /// is the authority, the canonical path is its provenance. Every planning
 /// read opens beneath a held handle, and the confined copy's roots are
 /// admitted only after each handle's identity is re-verified against the

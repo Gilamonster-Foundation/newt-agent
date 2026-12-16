@@ -884,6 +884,16 @@ async fn governed_publication() {
         "git add payload && git commit -m contract && printf 'CONTRACT_COMMIT_COMPLETED\\n'",
     )
     .await;
+    if cfg!(target_os = "macos") {
+        assert!(out.contains(crate::MACOS_BROKER_REFUSAL), "{out}");
+        assert_eq!(real_git_output(&task, &["rev-parse", "HEAD"]), old);
+        assert_eq!(
+            real_git_output(&main, &["rev-parse", "refs/heads/task"]),
+            old
+        );
+        println!("PASS governed_publication_refused_on_macos");
+        return;
+    }
     let new = real_git_output(&task, &["rev-parse", "HEAD"]);
     assert_ne!(old, new, "governed commit/publication failed: {out}");
     assert!(

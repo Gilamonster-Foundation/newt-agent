@@ -123,15 +123,15 @@ async fn confined_shell_git_add_succeeds_in_a_linked_worktree_on_a_non_default_b
 /// `Execute` allow-list denied because only the granted `git` binary itself
 /// was on it. Fixed upstream in agent-bridle#407 (`landlock_impl::
 /// resolve_exec_paths` folds in `<exec-path>/git` when it is the same image
-/// as a root-owned, trusted-dir `git`), backported into the vendored core.
+/// as a root-owned, trusted-dir `git`).
 ///
-/// Confirmed red on the pre-backport vendored copy: exit 255,
+/// Confirmed red before that fix: exit 255,
 /// `fatal: cannot exec 'branch': Permission denied`.
 ///
 /// Real-resource proof (real `/usr/bin/git`, real Landlock), placed beside
 /// the existing kernel-confined `git add` proof above rather than in the
 /// weekly tier: like it, this skips (never fails) without Landlock or
-/// `/usr/bin/git`, and it is the ground truth for the vendored
+/// `/usr/bin/git`, and it is the ground truth for agent-bridle's
 /// `git_exec_path_tests`, which only check the in-process allow-list and
 /// never ask the kernel. No `/etc/gitconfig` read grant is needed: the
 /// confined dispatch carries [`hermetic_git_env`], whose

@@ -5,10 +5,11 @@ name: Release
 # The same check holds every other job to both acceptance tiers unless it
 # lists the job as publishing nothing, and keeps the repository write token
 # away from those exempt jobs. Binary/wheel/npm assembly and publication are
-# CI-only, and so is the source preflight (#3163): on main it holds the
-# crates.io upload and the sdist, with a warning, because main builds through
-# a [patch] until the agent-bridle fork retires. Its unit tests run in the
-# hook with the other publish-order tests.
+# CI-only, and so is the source preflight (#3163): it holds the crates.io
+# upload and the sdist, with a warning, while a published crate builds through
+# a [patch] the root manifest does not accept at its rev, or cannot compile
+# without one it does, or while a [patch] names a path. Its unit tests run in
+# the hook with the other publish-order tests.
 
 # Patterned on agent-mesh's release.yml: a single PyO3 cdylib wheel
 # (`newt-agent-py`) for two OSes (Linux + macOS — Windows fails on
@@ -485,10 +486,14 @@ jobs:
   # carried, and did not compile. The sdist keeps the [patch] table but not
   # the paths it names. This job holds the uploads of source while any
   # published crate builds a patched package, under any feature, or any
-  # [patch] names a path. A hold warns and sets source_release=false; only
-  # publish-crates and publish-pypi-sdist require it to be true. The run stays
-  # green, and the binaries, npm packages and wheels still ship the patched
-  # build that was tested here. check_publish_order.py enforces this wiring.
+  # [patch] names a path. A patched package the root manifest accepts under
+  # [workspace.metadata.newt.publish-unpatched], for the rev its [patch] pins,
+  # does not hold them once the published crates that build it compile
+  # without its patch: this job checks that with a build. A hold warns and
+  # sets source_release=false; only publish-crates and publish-pypi-sdist
+  # require it to be true. The run stays green, and the binaries, npm
+  # packages and wheels still ship the patched build that was tested here.
+  # check_publish_order.py enforces this wiring.
   crates-io-preflight:
     name: Hold the uploads of source while they would not build
     runs-on: ubuntu-latest
@@ -508,7 +513,9 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/') && needs.crates-io-preflight.outputs.source_release == 'true'
     # #2873: no crate uploads until every gate job has passed. A gate job
     # going red holds this job; a registry-side failure elsewhere does not.
-    # #3163: crates-io-preflight holds it while a crate builds through [patch].
+    # #3163: crates-io-preflight holds it while a crate builds through a [patch]
+    # the root manifest does not accept, or cannot compile without, or while a
+    # [patch] names a path.
     needs: [setup-acceptance, mcp-import-acceptance, build-binaries, build-wheels, build-sdist, check-publish-order, npm-preflight, crates-io-preflight]
     runs-on: ubuntu-latest
     strategy:

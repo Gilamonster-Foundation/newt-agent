@@ -1663,6 +1663,8 @@ mod native {
                     Some(agent_bridle::BuildIsolation::DenyAllFallback),
                     "covered inputs select fallback before any retry"
                 );
+                // A raw funnel caller presents the mode line itself.
+                let banner = String::from_utf8_lossy(&output.build_banner).into_owned();
                 let output = output.child.wait_with_output().unwrap();
                 assert!(
                     output.status.success(),
@@ -1670,7 +1672,7 @@ mod native {
                     String::from_utf8_lossy(&output.stderr)
                 );
                 format!(
-                    "{}\n{}",
+                    "{}\n{banner}{}",
                     String::from_utf8_lossy(&output.stdout),
                     String::from_utf8_lossy(&output.stderr)
                 )
@@ -2059,7 +2061,7 @@ mod native {
                 assert!(diagnostic.contains("deny-all fallback"), "{diagnostic}");
             } else if own_stat {
                 assert!(
-                    diagnostic.contains("private process IDs and /proc"),
+                    diagnostic.contains(agent_bridle_fdguard::build_isolation::PRIVATE),
                     "{diagnostic}"
                 );
             } else if name == "build_tests_loopback_roundtrip" {
@@ -2100,7 +2102,8 @@ mod native {
         if let Some((host, path, device)) = host_pty {
             // The production routes use ABI 3. Exercise the configurable ABI 5
             // mask too: private terminal ioctls need IOCTL_DEV there. An older
-            // kernel must fall back when the raw post-mount rule is unsupported.
+            // kernel keeps the private PTY: agent-bridle grants only the rights the
+            // kernel handles (agent-bridle#562), and ABI < 5 does not gate ioctls.
             let abi = unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, 0, 0, 1) };
             assert!(abi >= 3);
             let mut caveats = build_tool_caveats(&workspace);
@@ -2151,12 +2154,10 @@ mod native {
                         output.contains(marker) || output.contains("BUILD_PTY_DENIED_FALLBACK"),
                         "{output}"
                     );
-                    if abi < 5 {
-                        assert!(output.contains("BUILD_PTY_DENIED_FALLBACK"), "{output}");
-                    } else if std::env::args().any(|arg| arg == "--require-build-netns") {
+                    if std::env::args().any(|arg| arg == "--require-build-netns") {
                         assert!(
                             output.contains(marker),
-                            "ABI 5 must not fall back: {output}"
+                            "a private build must not fall back: {output}"
                         );
                     }
                     eprintln!(
@@ -2429,9 +2430,11 @@ mod native {
 
         // argv funnel, normal exit: the relay mirrors the payload's status.
         let confined = command(std::slice::from_ref(&probe)).spawn(&cx).unwrap();
+        // A raw funnel caller presents the mode line itself.
+        let banner = String::from_utf8_lossy(&confined.build_banner).into_owned();
         let output = confined.child.wait_with_output().unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stderr = format!("{banner}{}", String::from_utf8_lossy(&output.stderr));
         assert!(output.status.success(), "{stdout}\n{stderr}");
         let isolation = expect(confined.build_isolation, &stdout, &stderr);
         assert_eq!(
@@ -2552,7 +2555,8 @@ mod native {
             rustix::fs::fcntl_setfl(stdout.get_ref(), rustix::fs::OFlags::NONBLOCK).unwrap();
         }
         stdout.read_to_string(&mut reported).unwrap();
-        let mut stderr = String::new();
+        // A raw funnel caller presents the mode line itself.
+        let mut stderr = String::from_utf8_lossy(&confined.build_banner).into_owned();
         confined
             .child
             .stderr
@@ -2622,9 +2626,10 @@ mod native {
         if authenticated.is_err() {
             let _ = worker.child.kill();
         }
+        let banner = String::from_utf8_lossy(&worker.build_banner).into_owned();
         let output = worker.child.wait_with_output().unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stderr = format!("{banner}{}", String::from_utf8_lossy(&output.stderr));
         assert!(
             authenticated.is_ok() && output.status.success(),
             "{isolation:?}: {authenticated:?}\n{stdout}\n{stderr}"
@@ -2860,35 +2865,6 @@ mod native {
             .unwrap();
         assert!(named.status.success());
         let other_path = String::from_utf8(named.stdout).unwrap();
-        #[cfg(target_os = "macos")]
-        {
-            use agent_bridle::Sandbox;
-            let mut caveats = newt_core::confined_exec::build_tool_caveats(&workspace);
-            caveats.net = Scope::All;
-            let executable = std::env::current_exe().unwrap();
-            if let Scope::Only(paths) = &mut caveats.fs_read {
-                paths.insert(executable.to_string_lossy().into_owned());
-            }
-            // The Bridle default stays closed. Newt explicitly opts its
-            // runtime into private PTYs; absence of that choice remains red.
-            let prefix = agent_bridle::SeatbeltSandbox::new()
-                .command_prefix(&caveats)
-                .unwrap();
-            assert!(!prefix[2].contains("com.apple.sandbox.pty"));
-            let denied = std::process::Command::new(&prefix[0])
-                .args(&prefix[1..])
-                .arg(&executable)
-                .arg("--build-pty-probe")
-                .current_dir(&workspace)
-                .output()
-                .unwrap();
-            let error = String::from_utf8_lossy(&denied.stderr);
-            assert!(!denied.status.success(), "default policy admitted a PTY");
-            assert!(
-                error.contains("posix_openpt failed: Operation not permitted"),
-                "{error}"
-            );
-        }
         let mut gate = CachedBuildGate {
             workspace: workspace.to_string_lossy().into_owned(),
             allow: true,

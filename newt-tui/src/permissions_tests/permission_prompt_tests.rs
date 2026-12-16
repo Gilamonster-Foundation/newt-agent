@@ -2393,8 +2393,11 @@ fn allow_permanently_grants_now_and_persists_host_to_approve_toml() {
                 }
             }
         }
+        // One answer, one grant: the signed entry, not a session copy
+        // (#3684: a copy would outlive its removal from `/ocap audit`).
+        assert!(state.session_grants.is_empty());
         assert!(state
-            .session_grants
+            .durable_grants
             .contains(&(DenialKind::Net, "github.com".to_string())));
         assert_eq!(state.decisions[0].scope, "permanent");
 

@@ -1,6 +1,6 @@
 # Decision: how newt publishes while agent-bridle depends on unreleased brush
 
-**Status:** options costed, recommendation made — awaiting operator pick
+**Status:** superseded (#3163): newt resolves every agent-bridle crate from crates.io, with no agent-bridle `[patch]`.
 **Date:** 2026-06-12
 **Owner:** Claude (steward); operator decides
 **Refs:** Gilamonster-Foundation/agent-bridle#20, reubeno/brush#1184,

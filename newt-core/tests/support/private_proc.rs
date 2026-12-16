@@ -138,12 +138,17 @@ pub fn run(root: &Path) {
     let host = std::process::id();
     let mut outcomes = Vec::new();
     for worker in [false, true] {
-        let (isolation, namespace, child) = if worker {
+        let (isolation, namespace, child, banner) = if worker {
             let worker = SandboxedWorker::brush()
                 .sandbox_policy(policy.clone())
                 .spawn(&cx, &format!("build-proc-probe:{host}"), &workspace)
                 .unwrap();
-            (worker.build_isolation, worker.build_namespace, worker.child)
+            (
+                worker.build_isolation,
+                worker.build_namespace,
+                worker.child,
+                worker.build_banner,
+            )
         } else {
             let child = ConfinedCommand::new(executable.to_str().unwrap())
                 .arg(format!("--build-proc-probe={host}"))
@@ -155,12 +160,22 @@ pub fn run(root: &Path) {
                 .stderr(ConfinedStdio::Piped)
                 .spawn(&cx)
                 .unwrap();
-            (child.build_isolation, child.build_namespace, child.child)
+            (
+                child.build_isolation,
+                child.build_namespace,
+                child.child,
+                child.build_banner,
+            )
         };
         let output = child.wait_with_output().unwrap();
         drop(namespace);
         let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        // A raw funnel caller presents the mode line itself.
+        let stderr = format!(
+            "{}{}",
+            String::from_utf8_lossy(&banner),
+            String::from_utf8_lossy(&output.stderr)
+        );
         let route = if worker { "Brush worker" } else { "argv" };
         // Run both routes even when the first is red, so the evidence names both.
         let expected = if std::env::args().any(|arg| arg.starts_with("--deny-build-")) {
@@ -173,9 +188,12 @@ pub fn run(root: &Path) {
         let (marker, mode) = match expected {
             BuildIsolation::Private => (
                 "BUILD_PRIVATE_PROCFS_CONFIRMED",
-                "private process IDs and /proc (this build's processes only)",
+                agent_bridle_fdguard::build_isolation::PRIVATE,
             ),
-            BuildIsolation::DenyAllFallback => ("BUILD_PROC_DENIED_FALLBACK", "deny-all fallback"),
+            BuildIsolation::DenyAllFallback => (
+                "BUILD_PROC_DENIED_FALLBACK",
+                agent_bridle_fdguard::build_isolation::FALLBACK,
+            ),
         };
         let ok = output.status.success()
             && isolation == Some(expected)

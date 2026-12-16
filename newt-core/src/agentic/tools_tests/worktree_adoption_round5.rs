@@ -234,6 +234,6 @@ fn worktree_adoption_round5_candidate_rejects_path_qualified_git() {
             &Caveats::top(),
             Path::new("/fixture/git")
         )
-        .is_none());
+        .is_err());
     }
 }
