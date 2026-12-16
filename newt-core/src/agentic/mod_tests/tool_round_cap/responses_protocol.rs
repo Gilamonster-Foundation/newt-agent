@@ -239,7 +239,7 @@ async fn responses_missing_call_id_aborts_after_the_reask_budget() {
     // dispatches reached the server.
     // #3527: hold the settings guard, so a parallel test's no-progress brake
     // (installed process-wide under this guard) cannot stop this turn early.
-    let _settings = crate::test_guard::GlobalSettingsGuard::acquire();
+    let _settings = crate::agentic::http_loop_tests::default_loop_settings();
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/v1/responses"))
@@ -276,7 +276,7 @@ async fn responses_duplicate_call_ids_abort_after_the_reask_budget() {
     // the third such batch (P0 U3).
     // #3527: hold the settings guard, so a parallel test's no-progress brake
     // (installed process-wide under this guard) cannot stop this turn early.
-    let _settings = crate::test_guard::GlobalSettingsGuard::acquire();
+    let _settings = crate::agentic::http_loop_tests::default_loop_settings();
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/v1/responses"))
@@ -833,7 +833,7 @@ async fn responses_idless_call_is_re_asked_then_recovers() {
     }
     // #3527: hold the settings guard, so a parallel test's no-progress brake
     // (installed process-wide under this guard) cannot stop this turn early.
-    let _settings = crate::test_guard::GlobalSettingsGuard::acquire();
+    let _settings = crate::agentic::http_loop_tests::default_loop_settings();
     let server = MockServer::start().await;
     let bodies = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     Mock::given(method("POST"))
