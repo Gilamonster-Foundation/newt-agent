@@ -1,6 +1,6 @@
 //! Publish one operator-approved issue to the task worktree's GitHub origin.
 use super::{broker_available, ensure_net_granted, gh_merge, publication_stage};
-use super::{Caveats, CaveatsExt, GovernedCommand, Path, PermissionGate};
+use super::{Caveats, GovernedCommand, Path, PermissionGate};
 use crate::git_staging::{self as staging, HeldRoots, TrustContext, TrustedTools};
 use crate::worktree_adoption::WorktreeSession;
 use crate::ExecOutcome;
@@ -151,7 +151,7 @@ pub(in crate::agentic::tools) async fn execute(
         Err(reason) => return (format!("refused: {reason}. {USAGE}"), ExecOutcome::Denied),
     };
     let result = async {
-        if !caveats.permits_exec("gh") {
+        if !super::exec_granted(caveats, gate, "gh") {
             return Err(("gh execution authority is required", ExecOutcome::Denied));
         }
         broker_available(caveats).map_err(|_| {

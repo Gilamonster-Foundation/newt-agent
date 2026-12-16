@@ -1316,16 +1316,7 @@ fn plan_governed_pr_create(
 /// names it. A grant made earlier in the turn is held by the gate and not by the
 /// turn's caveats, so the gate is asked before refusing (#3688).
 fn exec_granted(caveats: &Caveats, gate: &mut Option<&mut dyn PermissionGate>, name: &str) -> bool {
-    let path = std::env::var_os("PATH");
-    let selected =
-        crate::git_hardening::resolve_trusted_program(Path::new("."), path.as_deref(), name).ok();
-    let held = |caveats: &Caveats| {
-        caveats.permits_exec(name)
-            || selected
-                .as_deref()
-                .and_then(Path::to_str)
-                .is_some_and(|program| caveats.permits_exec(program))
-    };
+    let held = |caveats: &Caveats| crate::git_hardening::exec_held(caveats, name);
     if held(caveats) {
         return true;
     }
@@ -1333,7 +1324,7 @@ fn exec_granted(caveats: &Caveats, gate: &mut Option<&mut dyn PermissionGate>, n
         tool: "run_command".to_string(),
         kind: DenialKind::Exec,
         target: name.to_string(),
-        reason: format!("publishing runs {name} outside the confined shell"),
+        reason: format!("this command runs {name} outside the confined shell"),
         harness_bound: false,
     };
     // As for a host: only a returned authority that covers the program is a yes.
@@ -4284,6 +4275,35 @@ mod governed_push_tests {
             &mut Some(&mut Answer(None, vec![])),
             "git"
         ));
+    }
+
+    /// #3698: six more brokers repeated the bare-name test that #3688 fixed in
+    /// two, so a saved approval for the selected binary never satisfied them.
+    /// Only the shared check may test a bare `git` or `gh`.
+    #[test]
+    fn no_broker_tests_a_bare_git_or_gh_exec_grant() {
+        fn scan(path: &Path, found: &mut Vec<String>) {
+            if path.is_dir() {
+                for entry in std::fs::read_dir(path).unwrap() {
+                    scan(&entry.unwrap().path(), found);
+                }
+            } else if let Ok(text) = std::fs::read_to_string(path) {
+                for name in ["git", "gh"] {
+                    let needle = format!("permits_exec(\"{name}\")");
+                    found.extend(
+                        text.lines()
+                            .enumerate()
+                            .filter(|(_, line)| line.contains(&needle))
+                            .map(|(n, _)| format!("{}:{}", path.display(), n + 1)),
+                    );
+                }
+            }
+        }
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut found = Vec::new();
+        scan(&src.join("agentic/tools"), &mut found);
+        scan(&src.join("native_git_broker.rs"), &mut found);
+        assert!(found.is_empty(), "use git_hardening::exec_held: {found:?}");
     }
 
     /// #3688: with only the selected binaries granted, both plans get past the

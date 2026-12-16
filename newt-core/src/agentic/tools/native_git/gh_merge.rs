@@ -1,5 +1,5 @@
 //! Fixed, one-shot publication of a session-owned PR. No model argv reaches gh.
-use super::{ensure_net_granted, Caveats, CaveatsExt, Path, PermissionGate};
+use super::{ensure_net_granted, Caveats, Path, PermissionGate};
 use crate::agentic::PublicationRefusal;
 use crate::git_staging::{self as staging, MergeReceipt, Outcome};
 use crate::worktree_adoption::WorktreeSession;
@@ -56,7 +56,7 @@ pub(in crate::agentic::tools) async fn execute(
             return Err(tests::fixture_refusal(fixture).await);
         }
         let (session, task) = task_at(session, workspace, cwd).ok_or(UNOWNED)?;
-        if !caveats.permits_exec("gh") {
+        if !super::exec_granted(caveats, gate, "gh") {
             return Err("gh execution authority is required");
         }
         super::broker_available(caveats).map_err(|_| "governed gh staging is unavailable")?;

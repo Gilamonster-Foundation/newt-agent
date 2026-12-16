@@ -30,7 +30,7 @@ use super::super::governed_command::GovernedCommand;
 use super::{ensure_net_granted, invocation, is_git, PermissionGate};
 use crate::git_staging as staging;
 use agent_mesh_protocol::caveats::Scope;
-use newt_policy::caveats::{permits_path, Caveats, CaveatsExt};
+use newt_policy::caveats::{permits_path, Caveats};
 use std::path::Path;
 
 /// What the model's `git fetch` asked for. Only these shapes are brokered.
@@ -160,7 +160,9 @@ pub(super) fn execute_with(
     let command = GovernedCommand::parse(source).ok()?;
     let fetch = parse(&command.argv)?;
     super::broker_available(caveats).ok()?;
-    if !permits_path(&caveats.fs_read, &cwd.to_string_lossy()) || !caveats.permits_exec("git") {
+    if !permits_path(&caveats.fs_read, &cwd.to_string_lossy())
+        || !crate::git_hardening::exec_held(caveats, "git")
+    {
         return None;
     }
     let held = staging::HeldRoots::bind(&caveats.fs_read).ok()?;
