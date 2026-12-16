@@ -534,7 +534,9 @@ async fn shell_task_cwd_2780_build_routes_keep_authority() {
         let caveats = Caveats {
             exec: crate::Scope::none(),
             fs_write: crate::Scope::only([policy.worktree.to_string_lossy().into_owned()]),
-            ..read_caveats(&[temp.path()])
+            // Canonical: admission compares grants lexically, and on Windows
+            // the temp path can be an 8.3 name.
+            ..read_caveats(&[&temp.path().canonicalize().unwrap()])
         };
         for (name, args) in [
             ("run_command", serde_json::json!({"command":"cargo check"})),

@@ -320,13 +320,13 @@ async fn a_command_directory_outside_the_read_scope_is_asked_for() {
     }
 }
 
-/// Regression for #3697: the read scope was compared with the command
-/// directory lexically, so a grant spelled through an alias (a symlink here,
-/// an 8.3 short name on Windows) asked for a directory it already covered.
+/// #3693: admission compares read grants lexically, so a grant spelled through
+/// an alias does not cover the resolved directory. Skipping the ask would leave
+/// the spawn to a refusal that names nothing grantable.
 #[cfg(unix)]
 #[tokio::test]
 #[cfg(feature = "confine")]
-async fn a_command_directory_under_an_aliased_read_grant_is_not_asked_for() {
+async fn a_command_directory_under_an_aliased_read_grant_is_still_asked_for() {
     let _lock = super::disable_ocap_tests::env_lock().await;
     let _engine = super::disable_ocap_tests::EnvVar::set("NEWT_SHELL_ENGINE", "safe-subset");
     let _ocap = super::disable_ocap_tests::EnvVar::unset("NEWT_DISABLE_OCAP");
@@ -360,10 +360,13 @@ async fn a_command_directory_under_an_aliased_read_grant_is_not_asked_for() {
     .await
     .unwrap()
     .unwrap();
-    assert!(
-        !gate.asks.iter().any(|(_, ask)| ask.starts_with("fs_read:")),
-        "{:?}: {result}",
-        gate.asks
+    assert_eq!(
+        gate.asks,
+        vec![(
+            "run_command".to_string(),
+            format!("fs_read:{}", workspace.display())
+        )],
+        "{result}"
     );
 }
 
