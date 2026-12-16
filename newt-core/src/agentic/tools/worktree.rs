@@ -390,14 +390,15 @@ fn creation_batch_is_read_only_after_add(
                     c.redirects.is_empty() && git_identity::read_only(&args)
                 }
             }
-            // #2810: bounded stdin-only tail is read-only, but its basename
+            // #2810: a stdin-only tail or head is read-only, but its basename
             // is not identity. pin() authenticates and pins its executable
             // before the batch may run with creation authority.
-            Some("tail") => {
+            Some("tail" | "head") => {
                 // #2810: stdin must remain the pipeline, not a file or a
                 // replacement descriptor. Git's 2>&1 is on the Git stage.
                 c.redirects.is_empty()
-                    && super::super::routing::parse_trim_spec(&words.join(" ")).is_some()
+                    && (words.len() == 1
+                        || super::super::routing::parse_trim_spec(&words.join(" ")).is_some())
             }
             // Only actual shell builtins have an intrinsic implementation.
             Some(program) => c.redirects.is_empty() && display_builtin(program, engine),
