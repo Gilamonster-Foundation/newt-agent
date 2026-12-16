@@ -175,6 +175,7 @@ pub struct ExecRequest {
     args: Vec<String>,
     cwd: PathBuf,
     caveats: Caveats,
+    fs_bindings: crate::launch_authority::LaunchFsBindings,
     env: Vec<(String, String)>,
     /// The kernel network floor (see [`NetGrant`]).
     net_grant: NetGrant,
@@ -217,12 +218,15 @@ impl ExecRequest {
         cwd: impl Into<PathBuf>,
         caveats: Caveats,
     ) -> Self {
+        let mut fs_bindings = crate::launch_authority::LaunchFsBindings::current();
+        fs_bindings.retain(&caveats);
         Self {
             origin,
             program: program.into(),
             args: args.into_iter().map(Into::into).collect(),
             cwd: cwd.into(),
             caveats,
+            fs_bindings,
             env: Vec::new(),
             timeout: None,
             output_tail: None,

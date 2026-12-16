@@ -442,16 +442,20 @@ fn resolve_workspace_relative_dir(
     if !canonical_dir.is_dir() || !canonical_dir.starts_with(&canonical_workspace) {
         return None;
     }
-    // #2551 round 3 nit: the fence was granted against the (possibly
-    // symlinked) WORKSPACE string, e.g. macOS `/tmp/ws` for a canonical
-    // `/private/tmp/ws`. Checking `canonical_dir` against the un-canonicalized
-    // `read_scope` then fails for every `<dir>`, including `.` — canonicalize
-    // the scope's own roots the same way before checking the canonical side,
-    // so a symlinked workspace root still folds `cd`s.
-    if !newt_policy::caveats::permits_path(
-        &canonicalize_scope(read_scope),
-        &canonical_dir.to_string_lossy(),
-    ) {
+    // The physical half of the fence compares like spellings. Resolve only
+    // unbound names here, as the router did before launch bindings.
+    let bindings = crate::launch_authority::LaunchFsBindings::current();
+    if !bindings.permits_read_directory(read_scope, &canonical_dir, |unbound| {
+        let newt_policy::caveats::Scope::Only(roots) = unbound else {
+            return true;
+        };
+        let resolved = newt_policy::caveats::Scope::only(roots.iter().map(|root| {
+            std::fs::canonicalize(root)
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_else(|_| root.clone())
+        }));
+        newt_policy::caveats::permits_path(&resolved, &canonical_dir.to_string_lossy())
+    }) {
         return None;
     }
     let relative = canonical_dir.strip_prefix(&canonical_workspace).ok()?;
@@ -460,26 +464,6 @@ fn resolve_workspace_relative_dir(
     } else {
         relative.to_string_lossy().into_owned()
     })
-}
-
-/// Canonicalize each root in a read-fence scope, for comparing against an
-/// already-canonicalized candidate path. A root that fails to canonicalize
-/// (does not exist, dangling symlink) is kept as-is — it simply will not
-/// match a canonical candidate, which is fail-closed, not a widening.
-fn canonicalize_scope(
-    scope: &newt_policy::caveats::Scope<String>,
-) -> newt_policy::caveats::Scope<String> {
-    match scope {
-        newt_policy::caveats::Scope::All => newt_policy::caveats::Scope::All,
-        newt_policy::caveats::Scope::Only(set) => {
-            newt_policy::caveats::Scope::only(set.iter().map(|root| {
-                std::fs::canonicalize(root)
-                    .ok()
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| root.clone())
-            }))
-        }
-    }
 }
 
 /// Insert a resolved `cwd` into a route's args — the one seam both
@@ -2184,13 +2168,17 @@ mod tests {
         std::os::unix::fs::symlink(&real_root, &link).expect("symlink workspace root");
         let scope = newt_policy::caveats::Scope::only([link.to_string_lossy().into_owned()]);
         let call = json!({ "command": "cd sub && cargo test" });
-        assert_eq!(
-            RouteTable::builtin().classify_call(&call, &link, &scope),
-            RouteDecision::Route {
-                tool: "build_exec",
-                args: json!({ "argv": ["cargo", "test"], "cwd": "sub" }),
-            }
-        );
+        let bindings = crate::launch_authority::LaunchFsBindings::bind(&crate::Caveats {
+            fs_read: scope.clone(),
+            ..crate::Caveats::top()
+        });
+        let classify = || RouteTable::builtin().classify_call(&call, &link, &scope);
+        let expected = RouteDecision::Route {
+            tool: "build_exec",
+            args: json!({ "argv": ["cargo", "test"], "cwd": "sub" }),
+        };
+        assert_eq!(bindings.scope_sync(classify), expected);
+        assert_eq!(classify(), expected);
         std::fs::remove_file(&link).ok();
     }
 

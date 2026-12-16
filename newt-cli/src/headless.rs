@@ -706,6 +706,9 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
         // Fold AFTER the lane's own fence (and any smart-lane narrowing +
         // explicit CLI grants) is in place, so a durable grant widens the
         // final fence rather than one a later step immediately re-narrows.
+        if args.member_caveats.is_none() {
+            dc.fs_bindings = newt_core::launch_authority::LaunchFsBindings::bind(&dc.caveats);
+        }
         ocap_admitted_grants = fold_ocap_grants(&mut dc.caveats, &ocap_store);
     }
     // #3370: a shepherd member runs at `lane ⊓ what its shepherd handed it`.

@@ -116,7 +116,7 @@ impl Mcp {
         self.servers.retain(|server| server.live.name != entry.name);
         self.track_entry(entry.clone());
         let mut policy = (caveats.clone(), explicit_hosts.to_vec());
-        let result = connect_entry(
+        let connect = connect_entry(
             entry,
             caveats,
             &mut policy,
@@ -124,8 +124,8 @@ impl Mcp {
             &mut grant_net,
             self.protection.as_deref(),
             None,
-        )
-        .await;
+        );
+        let result = self.fs_bindings.scope(connect).await;
         synchronize_http_reconnect_policy(&mut self.servers, &policy);
         match result {
             Ok(connected) => {

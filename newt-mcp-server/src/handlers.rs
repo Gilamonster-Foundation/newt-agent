@@ -269,7 +269,10 @@ fn register_tools_call(
     // `max_calls` budget on every dispatch instead of accounting it
     // cross-call, as the session's single `granted` leash always did.
     #[cfg(feature = "confine")]
-    let grant = Arc::new(bridle.mint_grant((*granted).clone()));
+    let grant = {
+        let bindings = newt_core::launch_authority::LaunchFsBindings::bind(&granted);
+        Arc::new(bridle.mint_grant(bindings.for_spawn((*granted).clone())))
+    };
     let workspace: Arc<str> = workspace.to_string_lossy().into();
     server.register("tools/call", move |params| {
         // Move clones into the async block so each invocation owns its

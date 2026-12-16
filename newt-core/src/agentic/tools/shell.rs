@@ -1379,7 +1379,9 @@ pub(super) async fn dispatch_bridled_shell_with_floor(
         execution_lease.clone(),
         command_broker,
     );
-    let grant = registry.mint_grant(dispatch_caveats);
+    let mut bindings = crate::launch_authority::LaunchFsBindings::current();
+    bindings.retain(caveats);
+    let grant = registry.mint_grant(bindings.for_spawn(dispatch_caveats));
     // The selected budget is engine configuration, not an extra model field in
     // Brush/Host's private shell schema. SafeSubset uses the same configured default.
     if let Some(args) = args.as_object_mut() {
@@ -1467,7 +1469,8 @@ pub(super) fn declared_filesystem_requests(
 
 /// The read request for a command directory outside `caveats.fs_read`, named
 /// as the shell resolves it (a grant of a symlink's own name would not cover
-/// the retry). `None` when either spelling is already readable, or the
+/// the retry). Unbound grants may cover either spelling. A launch grant
+/// must cover the resolved target. Returns `None` when covered or the
 /// directory does not resolve: that is the shell's error to report.
 #[cfg(feature = "confine")]
 fn command_directory_request(
@@ -1477,8 +1480,17 @@ fn command_directory_request(
 ) -> Option<PermissionRequest> {
     let resolved = std::fs::canonicalize(cwd).ok()?;
     let target = resolved.to_str()?;
-    let readable = |path| newt_policy::caveats::permits_path(&caveats.fs_read, path);
-    (!readable(cwd) && !readable(target)).then(|| PermissionRequest {
+    let bindings = crate::launch_authority::LaunchFsBindings::current();
+    let readable = bindings.permits_read_directory(&caveats.fs_read, &resolved, |unbound| {
+        newt_policy::caveats::permits_path(unbound, cwd)
+            || newt_policy::caveats::permits_path(unbound, target)
+    });
+    let target = if bindings.is_empty() {
+        target
+    } else {
+        dunce::simplified(&resolved).to_str()?
+    };
+    (!readable).then(|| PermissionRequest {
         tool: "run_command".into(),
         kind: DenialKind::FsRead,
         target: target.into(),
