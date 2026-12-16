@@ -320,56 +320,6 @@ async fn a_command_directory_outside_the_read_scope_is_asked_for() {
     }
 }
 
-/// #3693: admission compares read grants lexically, so a grant spelled through
-/// an alias does not cover the resolved directory. Skipping the ask would leave
-/// the spawn to a refusal that names nothing grantable.
-#[cfg(unix)]
-#[tokio::test]
-#[cfg(feature = "confine")]
-async fn a_command_directory_under_an_aliased_read_grant_is_still_asked_for() {
-    let _lock = super::disable_ocap_tests::env_lock().await;
-    let _engine = super::disable_ocap_tests::EnvVar::set("NEWT_SHELL_ENGINE", "safe-subset");
-    let _ocap = super::disable_ocap_tests::EnvVar::unset("NEWT_DISABLE_OCAP");
-    let parent = tempfile::tempdir().unwrap();
-    let parent = parent.path().canonicalize().unwrap();
-    let (workspace, alias) = (parent.join("ws"), parent.join("alias"));
-    std::fs::create_dir(&workspace).unwrap();
-    std::os::unix::fs::symlink(&workspace, &alias).unwrap();
-    let caveats = Caveats {
-        fs_read: Scope::only([alias.to_string_lossy().into_owned()]),
-        fs_write: Scope::none(),
-        ..Caveats::top()
-    };
-    let mut gate = MockGate::new(false, &caveats);
-    let result = execute_tool_with_collaborators(
-        "run_command",
-        &serde_json::json!({"command": "printf RAN", "cwd": workspace}),
-        &workspace.to_string_lossy(),
-        false,
-        20,
-        &caveats,
-        &mut NoMcp,
-        ToolCollaborators {
-            permission_gate: Some(&mut gate as &mut dyn PermissionGate),
-            ..Default::default()
-        },
-        false,
-        PromptDisposition::Act,
-        None,
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert_eq!(
-        gate.asks,
-        vec![(
-            "run_command".to_string(),
-            format!("fs_read:{}", workspace.display())
-        )],
-        "{result}"
-    );
-}
-
 #[test]
 fn denial_context_quotes_paths_and_bounds_scope_details() {
     let caveats = Caveats {

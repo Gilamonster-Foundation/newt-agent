@@ -534,8 +534,8 @@ async fn shell_task_cwd_2780_build_routes_keep_authority() {
         let caveats = Caveats {
             exec: crate::Scope::none(),
             fs_write: crate::Scope::only([policy.worktree.to_string_lossy().into_owned()]),
-            // Canonical: admission compares grants lexically, and on Windows
-            // the temp path can be an 8.3 name.
+            // Canonical, like the fixture's other paths. The read check before
+            // dispatch is lexical, and on Windows the temp path can be an 8.3 name.
             ..read_caveats(&[&temp.path().canonicalize().unwrap()])
         };
         for (name, args) in [

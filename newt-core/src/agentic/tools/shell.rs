@@ -1469,8 +1469,6 @@ pub(super) fn declared_filesystem_requests(
 /// as the shell resolves it (a grant of a symlink's own name would not cover
 /// the retry). `None` when either spelling is already readable, or the
 /// directory does not resolve: that is the shell's error to report.
-/// Grant roots are deliberately not resolved: admission compares them
-/// lexically, so a grant spelled through an alias must still be asked for.
 #[cfg(feature = "confine")]
 fn command_directory_request(
     cmd: &str,
