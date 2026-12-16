@@ -197,6 +197,8 @@ impl<W: Write> Backend for AnchoredBackend<W> {
         // so the call here is synchronous
         // again and crossterm's own raw-mode enable/disable cleanup runs
         // uninterrupted, exactly as ratatui's `CrosstermBackend` expects.
+        // crates.io builds get stock crossterm without that fix, so there this
+        // call can still hang (the root manifest's publish-unpatched, #3163).
         match crossterm::cursor::position().map(|(x, y)| Position { x, y }) {
             Ok(position) => Ok(position),
             Err(err) => {

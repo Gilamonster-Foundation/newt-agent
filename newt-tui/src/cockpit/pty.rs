@@ -191,8 +191,18 @@ impl PtyCapture {
     /// waiting for the lock would deadlock both. The reply is read from stdin by
     /// crossterm's own reader, so no event is stolen. Blocks for crossterm's own bound when
     /// the terminal never answers.
+    ///
+    /// Only newt's crossterm fork has `position_to` (`build.rs`). A crates.io build gets
+    /// stock crossterm and answers `Unsupported`, so the presenter keeps its guess.
     pub(crate) fn query_cursor(&self) -> io::Result<(u16, u16)> {
-        crossterm::cursor::position_to(&mut &self.tty)
+        #[cfg(crossterm_position_to)]
+        {
+            crossterm::cursor::position_to(&mut &self.tty)
+        }
+        #[cfg(not(crossterm_position_to))]
+        {
+            Err(io::ErrorKind::Unsupported.into())
+        }
     }
 
     /// Tell the pty the terminal's new size, so a child's `ioctl(1,
@@ -586,6 +596,21 @@ mod tests {
             "the drainer saw {seen} of {want} bytes — the writer starved or the pty dropped output"
         );
         drop(cap);
+    }
+
+    /// The workspace builds crossterm through newt's fork, so `query_cursor` must reach
+    /// `position_to`. A fork rev without the `links` signal (`build.rs`) would turn it into
+    /// `Unsupported` with every other test still green, as rev 76069c65 did (#3691 review).
+    /// Asked through a function, because clippy rejects `assert!(cfg!(..))` as constant.
+    #[test]
+    fn workspace_builds_query_the_cursor_through_the_fork() {
+        fn fork() -> bool {
+            cfg!(crossterm_position_to)
+        }
+        assert!(
+            fork(),
+            "the crossterm [patch] no longer declares position_to (newt-tui/build.rs)"
+        );
     }
 
     /// #3014 review P1: `query_cursor` must not depend on the captured stdout. A session

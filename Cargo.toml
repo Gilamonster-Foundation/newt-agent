@@ -104,11 +104,30 @@ agent-bridle-core = { path = "vendor/agent-bridle-core" }
 agent-bridle-fdguard = { path = "vendor/agent-bridle-fdguard" }
 # Pinned crossterm 0.28.1 fork: cursor-query error/deadline fix (#2644),
 # explicit query writer (#3014), and retained mio readiness events (#3128).
-# The fork owns these dependency regressions; terminal_exit_pty tests the consumer.
-# One patched copy serves both direct callers and ratatui. This workspace-only
-# override is ignored by crates.io installs; published dependencies stay registry
-# requirements until an upstream release or a published fork carries the fixes.
-crossterm = { git = "https://github.com/hartsock/crossterm", rev = "76069c65405f84f0688e1d61ccc729baeee17b71" }
+# In this workspace the fork owns these dependency regressions, and
+# terminal_exit_pty tests the consumer. One patched copy serves both direct
+# callers and ratatui. crates.io installs ignore this override and build stock
+# crossterm without these fixes, as publish-unpatched below records. The fork
+# declares itself through `links`, and newt-tui calls `position_to` only when it
+# builds the fork (newt-tui/build.rs).
+crossterm = { git = "https://github.com/hartsock/crossterm", rev = "129014d64a449646a09b6da1cc6e05af69bd4cb4" }
+
+# Patched packages whose published crates may build the crates.io release
+# instead (#3163). Each names the rev of its [patch] that it was decided for,
+# and why that is acceptable. The release preflight
+# (scripts/check_publish_order.py --crates-io) still holds the uploads of source
+# unless the published crates that build one compile without its patch. A
+# patched package missing here, or patched at another rev, always holds them.
+[workspace.metadata.newt.publish-unpatched.crossterm]
+rev = "129014d64a449646a09b6da1cc6e05af69bd4cb4"
+reason = """
+crates.io builds use stock crossterm 0.28.1. Its cursor query can retry
+forever while the terminal's input keeps failing, and newt-core's arbiter
+and newt-tui's inline surfaces call it synchronously, so newt can hang at
+start-up or when a panel opens, as it did under vhs's ttyd (#2644). It can
+strand one of two events that arrive together, a resize or a keystroke,
+until more input arrives (#3128). It has no cursor::position_to, so newt-tui
+keeps its arithmetic block-top guess (#3014)."""
 
 [workspace.package]
 # Semver — 0.7.1 (see the version block above); 0.6.8 was: the honest, measurable, family-aware harness — verify oracle
