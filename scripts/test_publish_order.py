@@ -766,14 +766,14 @@ class PatchedBuilds(unittest.TestCase):
 
     def test_a_manifest_value_cannot_start_a_workflow_command(self):
         """A rev can hold a newline. Unescaped, it would end the warning and start
-        a line that the runner reads as a command of its own."""
+        a line that the runner reads as a command of its own. `%` is escaped first,
+        as GitHub's toolkit does."""
         metadata = self.metadata({"newt-core": [("crossterm", None)]})
-        rev = "x\n::error::injected"
-        pin = {"git": "https://example.invalid/term", "rev": rev, "package": "crossterm"}
-        code, recorded, out = self.preflight(metadata, accepted(rev=rev, patch=pin))
+        rev = "x%y\r::error::cr\n::error::lf"
+        code, recorded, out = self.preflight(metadata, accepted(rev=rev))
         self.assertEqual(recorded, {"source_release": "false"})
         self.assertNotIn("\n::error::", "\n" + out)
-        self.assertIn("names rev x%0A::error::injected, not a full commit id", out)
+        self.assertIn("names rev x%25y%0D::error::cr%0A::error::lf, not a full commit id", out)
 
     def test_a_bare_version_patch_entry_holds_without_a_crash(self):
         """cargo takes `name = "=<version>"` in the [patch] of a git source, and
