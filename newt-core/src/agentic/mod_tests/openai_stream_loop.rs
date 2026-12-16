@@ -973,6 +973,9 @@ async fn run_streamed(
 
 #[tokio::test]
 async fn streamed_idless_tool_call_is_re_asked_and_the_turn_completes() {
+    // #3527: hold the settings guard, so a parallel test's no-progress brake
+    // (installed process-wide under this guard) cannot stop this turn early.
+    let _settings = crate::test_guard::GlobalSettingsGuard::acquire();
     let (result, bodies, events) = run_streamed(vec![
         sse_tool_call(""),
         sse_tool_call(r#""id":"call_1","#),
@@ -997,6 +1000,9 @@ async fn streamed_idless_tool_call_is_re_asked_and_the_turn_completes() {
 /// Three id-less streamed batches abort, with the shared helper's error.
 #[tokio::test]
 async fn three_streamed_idless_batches_abort_with_the_shared_error() {
+    // #3527: hold the settings guard, so a parallel test's no-progress brake
+    // (installed process-wide under this guard) cannot stop this turn early.
+    let _settings = crate::test_guard::GlobalSettingsGuard::acquire();
     let (result, bodies, _) = run_streamed(vec![sse_tool_call("")]).await;
     let err = result.expect_err("the budget is spent");
     assert!(
@@ -1039,6 +1045,9 @@ async fn streamed_duplicate_ids_reach_the_shared_validator() {
 /// DISPATCHED (not merely decoded). The tool result is what would have run.
 #[tokio::test]
 async fn a_decoded_idless_streamed_call_is_never_dispatched() {
+    // #3527: hold the settings guard, so a parallel test's no-progress brake
+    // (installed process-wide under this guard) cannot stop this turn early.
+    let _settings = crate::test_guard::GlobalSettingsGuard::acquire();
     let (result, _, events) = run_streamed(vec![sse_tool_call(""), sse_answer()]).await;
     assert_eq!(
         crate::agentic::model_explanation(&(result.expect("re-asked, then answered"))),

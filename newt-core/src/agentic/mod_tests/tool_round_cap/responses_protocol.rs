@@ -237,6 +237,9 @@ async fn responses_missing_call_id_aborts_after_the_reask_budget() {
     // output. No fabricated id: the batch is re-asked (P0 U3) and the turn
     // ABORTS on the third id-less batch. `.expect(3)` proves exactly that many
     // dispatches reached the server.
+    // #3527: hold the settings guard, so a parallel test's no-progress brake
+    // (installed process-wide under this guard) cannot stop this turn early.
+    let _settings = crate::test_guard::GlobalSettingsGuard::acquire();
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/v1/responses"))
@@ -271,6 +274,9 @@ async fn responses_missing_call_id_aborts_after_the_reask_budget() {
 async fn responses_duplicate_call_ids_abort_after_the_reask_budget() {
     // RR2: duplicate `call_id`s mis-route results — re-asked, then abort on
     // the third such batch (P0 U3).
+    // #3527: hold the settings guard, so a parallel test's no-progress brake
+    // (installed process-wide under this guard) cannot stop this turn early.
+    let _settings = crate::test_guard::GlobalSettingsGuard::acquire();
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/v1/responses"))
@@ -825,6 +831,9 @@ async fn responses_idless_call_is_re_asked_then_recovers() {
                 .set_body_json(serde_json::json!({"status": "completed", "output": output}))
         }
     }
+    // #3527: hold the settings guard, so a parallel test's no-progress brake
+    // (installed process-wide under this guard) cannot stop this turn early.
+    let _settings = crate::test_guard::GlobalSettingsGuard::acquire();
     let server = MockServer::start().await;
     let bodies = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     Mock::given(method("POST"))
