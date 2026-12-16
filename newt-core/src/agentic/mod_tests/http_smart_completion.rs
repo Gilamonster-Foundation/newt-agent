@@ -1064,15 +1064,6 @@ async fn brake_under_smart_harness(
     Vec<String>,
 ) {
     let _launch = ConfinedLaunch::new();
-    let _settings = crate::test_guard::GlobalSettingsGuard::acquire();
-    crate::initiative::set_initiative_config(crate::initiative::InitiativeConfig {
-        no_progress: crate::initiative::NoProgressRounds {
-            steer_after: 0,
-            stop_after,
-            ..Default::default()
-        },
-        ..Default::default()
-    });
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .respond_with(WriteThenIdle {
@@ -1098,6 +1089,11 @@ async fn brake_under_smart_harness(
     let uri = server.uri();
     let current = msgs();
     let mut context = ctx(&uri, &current, &caveats);
+    context.no_progress = crate::initiative::NoProgressRounds {
+        steer_after: 0,
+        stop_after,
+        ..Default::default()
+    };
     context.workspace = workspace.path().to_str().unwrap();
     context.smart_harness = Some(&harness);
     context.end_reason = Some(&mut reason);
@@ -1320,15 +1316,6 @@ async fn progress_workspace_state_snapshots_a_real_shell_redirect_as_a_change() 
 #[cfg(feature = "confine")]
 async fn run_command_shell_writes_do_not_trip_the_no_progress_brake() {
     let _launch = ConfinedLaunch::new();
-    let _settings = crate::test_guard::GlobalSettingsGuard::acquire();
-    crate::initiative::set_initiative_config(crate::initiative::InitiativeConfig {
-        no_progress: crate::initiative::NoProgressRounds {
-            steer_after: 0,
-            stop_after: 12,
-            ..Default::default()
-        },
-        ..Default::default()
-    });
     let server = MockServer::start().await;
     let rounds = 12;
     let workspace = tempfile::tempdir().unwrap();
@@ -1346,6 +1333,11 @@ async fn run_command_shell_writes_do_not_trip_the_no_progress_brake() {
     let mut permission = AllowEverything(caveats.clone());
     let mut reason = None;
     let mut context = ctx(&uri, &current, &caveats);
+    context.no_progress = crate::initiative::NoProgressRounds {
+        steer_after: 0,
+        stop_after: 12,
+        ..Default::default()
+    };
     context.workspace = workspace.path().to_str().unwrap();
     context.permission_gate = Some(&mut permission);
     context.end_reason = Some(&mut reason);

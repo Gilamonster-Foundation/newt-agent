@@ -6,6 +6,12 @@ use std::sync::{Arc, Mutex};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
+const DISABLED_BRAKE: crate::initiative::NoProgressRounds = crate::initiative::NoProgressRounds {
+    steer_after: 0,
+    stop_after: 0,
+    evidence_only_stop_after: 0,
+};
+
 const TASK: &str =
     "ACTIVE TASK GAUNTLET-7f3d9c: read big.txt until told to stop, then restate this marker";
 const CANNED_SUMMARY: &str =
@@ -177,8 +183,6 @@ impl Respond for GauntletResponder {
 /// request — summarized, not discarded.
 #[tokio::test]
 async fn active_task_survives_compression() {
-    let _settings = crate::test_guard::GlobalSettingsGuard::acquire();
-    crate::initiative::set_initiative_config(Default::default());
     let server = MockServer::start().await;
     let log = Arc::new(Mutex::new(Vec::new()));
     let task_in_marker = Arc::new(AtomicBool::new(false));
@@ -411,8 +415,6 @@ async fn first_turn_over_num_ctx_ceiling_compresses_before_dispatch() {
 /// instead and the turn still completes (never aborts).
 #[tokio::test]
 async fn summarizer_500_degrades_to_static_marker_and_turn_completes() {
-    let _settings = crate::test_guard::GlobalSettingsGuard::acquire();
-    crate::initiative::set_initiative_config(Default::default());
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/summarize"))
@@ -883,18 +885,6 @@ async fn run_long_haul(
     file: &'static str,
     content: &str,
 ) -> (Vec<(usize, Option<String>)>, usize, String, bool) {
-    // Repeated identical reads are intentional compression pressure here.
-    // Exercise the configured round cap, independently of the stagnation
-    // policy (covered by the progress and no-progress loop fixtures).
-    let _settings = crate::test_guard::GlobalSettingsGuard::acquire();
-    crate::initiative::set_initiative_config(crate::initiative::InitiativeConfig {
-        no_progress: crate::initiative::NoProgressRounds {
-            steer_after: 0,
-            stop_after: 0,
-            evidence_only_stop_after: 0,
-        },
-        ..Default::default()
-    });
     let server = MockServer::start().await;
     let log = Arc::new(Mutex::new(Vec::new()));
     Mock::given(method("POST"))
@@ -914,6 +904,8 @@ async fn run_long_haul(
     let summarizer = canned_summarizer(prompts.clone());
     let mut compress_state = CompressState::new();
     let mut c = ctx(&uri, &mem_messages, &caveats, &workspace);
+    // Repeated reads here exercise compression through the configured round cap.
+    c.no_progress = DISABLED_BRAKE;
     c.max_tool_rounds = rounds;
     c.mid_loop_trim_threshold = threshold;
     c.mid_loop_trim_tokens = None; // count-only: the F1/F2 regime
@@ -1067,15 +1059,6 @@ async fn compaction_release_forces_a_real_read_not_a_cache_hit() {
     let file = "big.txt";
     let rounds = 40;
 
-    let _settings = crate::test_guard::GlobalSettingsGuard::acquire();
-    crate::initiative::set_initiative_config(crate::initiative::InitiativeConfig {
-        no_progress: crate::initiative::NoProgressRounds {
-            steer_after: 0,
-            stop_after: 0,
-            evidence_only_stop_after: 0,
-        },
-        ..Default::default()
-    });
     let server = MockServer::start().await;
     let log = Arc::new(Mutex::new(Vec::new()));
     let prompts = Arc::new(Mutex::new(Vec::new()));
@@ -1097,6 +1080,7 @@ async fn compaction_release_forces_a_real_read_not_a_cache_hit() {
     let mut compress_state = CompressState::new();
     let mut events: Vec<crate::ToolEvent> = Vec::new();
     let mut c = ctx(&uri, &mem_messages, &caveats, &workspace);
+    c.no_progress = DISABLED_BRAKE;
     c.max_tool_rounds = rounds;
     c.mid_loop_trim_threshold = threshold;
     c.mid_loop_trim_tokens = None;
@@ -1726,14 +1710,6 @@ async fn lone_hwm_budget_fails_open_and_does_not_bail() {
 async fn compaction_2799_releases_skill_reuse_in_real_loop() {
     use crate::agentic::tools::disable_ocap_tests::EnvVar;
     let _settings = crate::test_guard::GlobalSettingsGuard::acquire();
-    crate::initiative::set_initiative_config(crate::initiative::InitiativeConfig {
-        no_progress: crate::initiative::NoProgressRounds {
-            steer_after: 0,
-            stop_after: 0,
-            evidence_only_stop_after: 0,
-        },
-        ..Default::default()
-    });
     let ws = tempfile::tempdir().unwrap();
     let skill = ws.path().join("skills/compaction-fixture-2799");
     std::fs::create_dir_all(&skill).unwrap();
@@ -1781,6 +1757,7 @@ async fn compaction_2799_releases_skill_reuse_in_real_loop() {
     let mut state = CompressState::new();
     let mut events = Vec::new();
     let mut c = ctx(&uri, &messages, &caveats, &workspace);
+    c.no_progress = DISABLED_BRAKE;
     c.max_tool_rounds = 30;
     c.mid_loop_trim_threshold = 15;
     c.mid_loop_trim_tokens = None;
