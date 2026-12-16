@@ -1469,6 +1469,7 @@ pub(super) fn declared_filesystem_requests(
 /// as the shell resolves it (a grant of a symlink's own name would not cover
 /// the retry). `None` when either spelling is already readable, or the
 /// directory does not resolve: that is the shell's error to report.
+#[cfg(feature = "confine")]
 fn command_directory_request(
     cmd: &str,
     cwd: &str,
