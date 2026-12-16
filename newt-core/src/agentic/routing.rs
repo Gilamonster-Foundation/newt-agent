@@ -462,23 +462,17 @@ fn resolve_workspace_relative_dir(
     })
 }
 
-/// Canonicalize each root in a read-fence scope, for comparing against an
-/// already-canonicalized candidate path. A root that fails to canonicalize
-/// (does not exist, dangling symlink) is kept as-is — it simply will not
-/// match a canonical candidate, which is fail-closed, not a widening.
+/// Compare a canonical candidate against roots in the same spelling used by
+/// session grants, including their platform-specific fallback for missing paths.
 fn canonicalize_scope(
     scope: &newt_policy::caveats::Scope<String>,
 ) -> newt_policy::caveats::Scope<String> {
     match scope {
         newt_policy::caveats::Scope::All => newt_policy::caveats::Scope::All,
-        newt_policy::caveats::Scope::Only(set) => {
-            newt_policy::caveats::Scope::only(set.iter().map(|root| {
-                std::fs::canonicalize(root)
-                    .ok()
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| root.clone())
-            }))
-        }
+        newt_policy::caveats::Scope::Only(set) => newt_policy::caveats::Scope::only(
+            set.iter()
+                .map(|root| newt_policy::caveats::canonical_grant_root(root)),
+        ),
     }
 }
 

@@ -240,6 +240,48 @@ async fn denied_cwd_reports_workspace_and_retains_empty_write_scope() {
     assert_eq!(serde_json::to_value(&caveats).unwrap(), before);
 }
 
+/// Ground the mock gate's no-ask decision in a real symlinked session grant.
+#[cfg(all(unix, feature = "confine"))]
+#[tokio::test]
+async fn command_under_symlinked_read_grant_runs_without_asking() {
+    let _lock = super::disable_ocap_tests::env_lock().await;
+    let _engine = super::disable_ocap_tests::EnvVar::set("NEWT_SHELL_ENGINE", "safe-subset");
+    let _ocap = super::disable_ocap_tests::EnvVar::unset("NEWT_DISABLE_OCAP");
+    let ws = tempfile::tempdir().unwrap();
+    let workspace = ws.path().canonicalize().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let target = outside.path().canonicalize().unwrap();
+    let child = target.join("child");
+    std::fs::create_dir(&child).unwrap();
+    let alias = workspace.join("alias");
+    std::os::unix::fs::symlink(&target, &alias).unwrap();
+    let mut caveats = Caveats {
+        fs_write: Scope::none(),
+        ..Caveats::top()
+    };
+    newt_policy::caveats::lock_fs_to_workspace(
+        &mut caveats,
+        workspace.to_str().unwrap(),
+        &[alias.to_str().unwrap().into()],
+        &[],
+    );
+    let mut gate = MockGate::new(false, &caveats);
+    let result = run_tool_gated(
+        "run_command",
+        serde_json::json!({"command": "printf RAN", "cwd": child}),
+        &workspace,
+        &caveats,
+        &mut gate,
+    )
+    .await;
+    assert!(gate.asks.is_empty(), "{:?}: {result}", gate.asks);
+    assert!(result.lines().any(|line| line == "RAN"), "{result}");
+    assert_eq!(
+        caveats.fs_read,
+        Scope::only([workspace, target].map(|p| p.to_str().unwrap().to_owned()))
+    );
+}
+
 /// #3693: a command directory outside the read scope is asked for before the
 /// command runs. It used to reach the shell, whose refusal named nothing the
 /// operator could grant, so a session needed a restart to enter the directory.
@@ -255,6 +297,8 @@ async fn a_command_directory_outside_the_read_scope_is_asked_for() {
     let (workspace, other) = (parent.join("ws"), parent.join("other"));
     std::fs::create_dir(&workspace).unwrap();
     std::fs::create_dir(&other).unwrap();
+    let alias = parent.join("other-alias");
+    std::os::unix::fs::symlink(&other, &alias).unwrap();
     let caveats = Caveats {
         fs_read: Scope::only([workspace.to_string_lossy().into_owned()]),
         fs_write: Scope::none(),
@@ -267,6 +311,11 @@ async fn a_command_directory_outside_the_read_scope_is_asked_for() {
         ),
         (
             serde_json::json!({"command": format!("cd {} && printf RAN", other.display())}),
+            true,
+        ),
+        // Runtime grants go to the gate under the same resolved name.
+        (
+            serde_json::json!({"command": "printf RAN", "cwd": alias}),
             true,
         ),
         (

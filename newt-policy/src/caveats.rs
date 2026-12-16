@@ -126,14 +126,41 @@ pub fn lock_fs_to_workspace(
         }
         Scope::Only(set) => Scope::only(set.iter().cloned().chain(write_grants.iter().cloned())),
     };
-    #[cfg(target_os = "macos")]
+    // Resolve a spelling shared by both axes once, so a write and its implied
+    // read name the same target even if the alias changes during setup.
+    let mut resolved = std::collections::BTreeMap::new();
     for scope in [&mut caveats.fs_read, &mut caveats.fs_write] {
         if let Scope::Only(roots) = scope {
-            *roots = roots
-                .iter()
-                .map(|root| crate::fs_aliases::rewrite(root).into_owned())
+            *roots = std::mem::take(roots)
+                .into_iter()
+                .map(|root| {
+                    resolved
+                        .entry(root)
+                        .or_insert_with_key(|r| canonical_grant_root(r))
+                        .clone()
+                })
                 .collect();
         }
+    }
+}
+
+/// Resolve an absolute grant to its existing target. On resolution failure,
+/// macOS rewrites authenticated system aliases and other platforms keep the
+/// input. A target that cannot be represented in UTF-8 keeps the input spelling.
+pub fn canonical_grant_root(root: &str) -> String {
+    let path = std::path::Path::new(root);
+    if !path.is_absolute() {
+        return root.to_owned();
+    }
+    match path.canonicalize() {
+        Ok(target) => target
+            .into_os_string()
+            .into_string()
+            .unwrap_or_else(|_| root.to_owned()),
+        #[cfg(target_os = "macos")]
+        Err(_) => crate::fs_aliases::rewrite(root).into_owned(),
+        #[cfg(not(target_os = "macos"))]
+        Err(_) => root.to_owned(),
     }
 }
 
@@ -152,11 +179,10 @@ pub struct OwnGitGrant {
     pub write: Vec<String>,
 }
 
-/// `path` in the one spelling a containment test compares: on macOS the fixed
-/// aliases (`/var` for `/private/var`) rewritten, as `lock_fs_to_workspace` stores
-/// them; on Windows a `\\?\` verbatim prefix simplified to the ordinary drive path,
-/// since `Path::starts_with` takes the two prefixes for different locations; unchanged
-/// elsewhere.
+/// The spelling used for lexical containment. On macOS, authenticated aliases
+/// such as `/var` use their `/private/var` spelling even for missing roots,
+/// matching [`canonical_grant_root`]. Windows simplifies verbatim prefixes
+/// when the ordinary path is equivalent. Other platforms use the input.
 #[cfg(target_os = "macos")]
 fn comparable_spelling(path: &str) -> std::borrow::Cow<'_, str> {
     crate::fs_aliases::rewrite(path)
@@ -455,6 +481,40 @@ mod tests {
         assert_eq!(c.fs_read, Scope::Only(s(&["/ws", "/ext/ro", "/ext/rw"])));
         // writes = ws + write grant only (the read grant is NOT writable)
         assert_eq!(c.fs_write, Scope::Only(s(&["/ws", "/ext/rw"])));
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn lock_fs_to_workspace_keeps_missing_roots_verbatim() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path().canonicalize().unwrap();
+        let existing = temp.path().join("subdir");
+        std::fs::create_dir(&existing).unwrap();
+        let spelled = existing.join("..");
+        let missing = spelled.join("missing");
+        let missing = missing.to_str().unwrap().to_owned();
+        let mut caveats = Caveats::top();
+        lock_fs_to_workspace(
+            &mut caveats,
+            spelled.to_str().unwrap(),
+            &[],
+            std::slice::from_ref(&missing),
+        );
+        let expected = Scope::only([workspace.to_str().unwrap().to_owned(), missing]);
+        assert_eq!(caveats.fs_read, expected);
+        assert_eq!(caveats.fs_write, expected);
+    }
+
+    /// Ground the fixed-alias rewrite in the spelling stored for a missing grant.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn missing_grant_under_tmp_uses_its_private_spelling() {
+        let temp = tempfile::tempdir_in("/tmp").unwrap();
+        let missing = temp.path().join("missing");
+        let missing = missing.to_str().unwrap();
+        let private = format!("/private{missing}");
+        assert_eq!(canonical_grant_root(missing), private);
+        assert_eq!(canonical_grant_root(&private), private);
     }
 
     #[test]

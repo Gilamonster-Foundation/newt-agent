@@ -1,8 +1,6 @@
 //! #2780: task cwd routing through the actual dispatch boundary, portable to Windows.
 use super::*;
 use crate::agentic::tools::disable_ocap_tests::{env_lock, EnvVar};
-#[cfg(feature = "confine")]
-use crate::agentic::tools::git_fixture::read_caveats;
 use crate::worktree_adoption::{AdoptedWorktree, WorktreeSession};
 
 #[derive(Default)]
@@ -531,13 +529,19 @@ async fn shell_task_cwd_2780_build_routes_keep_authority() {
         if bypass == "0" && cfg!(unix) {
             session.adopt(policy.clone());
         }
-        let caveats = Caveats {
+        let mut caveats = Caveats {
             exec: crate::Scope::none(),
             fs_write: crate::Scope::only([policy.worktree.to_string_lossy().into_owned()]),
-            // Canonical, like the fixture's other paths. The read check before
-            // dispatch is lexical, and on Windows the temp path can be an 8.3 name.
-            ..read_caveats(&[&temp.path().canonicalize().unwrap()])
+            ..Caveats::top()
         };
+        // Exercise session setup with the temp directory as supplied, including
+        // an 8.3 name on Windows hosts that use one.
+        newt_policy::caveats::lock_fs_to_workspace(
+            &mut caveats,
+            temp.path().to_str().unwrap(),
+            &[],
+            &[],
+        );
         for (name, args) in [
             ("run_command", serde_json::json!({"command":"cargo check"})),
             (
