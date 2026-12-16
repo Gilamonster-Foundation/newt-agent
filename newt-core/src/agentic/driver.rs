@@ -151,6 +151,8 @@ pub struct TurnDriverConfig {
     pub workspace: String,
     /// Permission caveats enforced for this turn's tool calls.
     pub caveats: newt_policy::caveats::Caveats,
+    /// Launch roots captured before durable or one-shot grants enter the fence.
+    pub fs_bindings: crate::launch_authority::LaunchFsBindings,
     /// Exact human-approved acceptance command for a shepherd member.
     pub member_build_grant: Option<super::shepherd::MemberBuildGrant>,
     /// A shepherd reviewer's turn: offered `submit_verdict`. Each turn keeps
@@ -259,6 +261,7 @@ impl TurnDriverConfig {
             emits_leading_reasoning: false,
             workspace: workspace.into(),
             caveats: newt_policy::caveats::Caveats::top(),
+            fs_bindings: Default::default(),
             member_build_grant: None,
             member_verdict: false,
             exposure: Default::default(),
@@ -921,7 +924,7 @@ async fn run_one_turn(
     // branch that called `openai_chat_complete` directly, bypassing the
     // responses check — which is exactly why a responses-only model like
     // gpt-5.6-sol was mis-routed to /v1/chat/completions.)
-    let dispatch = chat_complete(ctx, &mut mcp).await;
+    let dispatch = config.fs_bindings.scope(chat_complete(ctx, &mut mcp)).await;
     let (attempts, attempt_lines) = {
         let ledger = attempt_ledger
             .lock()

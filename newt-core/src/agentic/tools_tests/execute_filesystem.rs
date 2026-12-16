@@ -534,6 +534,44 @@ async fn approved_external_write_retains_shrink_guard() {
     assert_eq!(std::fs::read_to_string(path).unwrap(), original);
 }
 
+/// Ground the lexical workspace grant in file operations through the same alias.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn aliased_workspace_reads_and_writes_without_asking() {
+    let temp = tempfile::tempdir().unwrap();
+    let real = temp.path().join("real");
+    let alias = temp.path().join("alias");
+    std::fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &alias).unwrap();
+    std::fs::write(real.join("a.txt"), "hello").unwrap();
+    let mut caveats = Caveats::top();
+    newt_policy::caveats::lock_fs_to_workspace(&mut caveats, alias.to_str().unwrap(), &[], &[]);
+    let mut gate = MockGate::new(false, &caveats);
+    let read = run_tool_gated(
+        "read_file",
+        serde_json::json!({"path": "a.txt"}),
+        &alias,
+        &caveats,
+        &mut gate,
+    )
+    .await;
+    let write = run_tool_gated(
+        "write_file",
+        serde_json::json!({"path": "b.txt", "content": "written"}),
+        &alias,
+        &caveats,
+        &mut gate,
+    )
+    .await;
+    assert!(gate.asks.is_empty(), "{:?}: {read}; {write}", gate.asks);
+    assert_eq!(read, "hello");
+    assert!(write.starts_with("wrote "), "{write}");
+    assert_eq!(
+        std::fs::read_to_string(real.join("b.txt")).unwrap(),
+        "written"
+    );
+}
+
 /// Real filesystem grounding for `cli_fs_grants_widen_read_and_write_scopes`:
 /// the CLI's exact-file scope must permit the actual read, without granting
 /// sibling files or following a replacement link through the permitted name.

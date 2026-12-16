@@ -126,25 +126,18 @@ pub fn lock_fs_to_workspace(
         }
         Scope::Only(set) => Scope::only(set.iter().cloned().chain(write_grants.iter().cloned())),
     };
-    // Resolve a spelling shared by both axes once, so a write and its implied
-    // read name the same target even if the alias changes during setup.
-    let mut resolved = std::collections::BTreeMap::new();
+    #[cfg(target_os = "macos")]
     for scope in [&mut caveats.fs_read, &mut caveats.fs_write] {
         if let Scope::Only(roots) = scope {
-            *roots = std::mem::take(roots)
-                .into_iter()
-                .map(|root| {
-                    resolved
-                        .entry(root)
-                        .or_insert_with_key(|r| canonical_grant_root(r))
-                        .clone()
-                })
+            *roots = roots
+                .iter()
+                .map(|root| crate::fs_aliases::rewrite(root).into_owned())
                 .collect();
         }
     }
 }
 
-/// Resolve an absolute grant to its existing target. On resolution failure,
+/// Resolve an absolute grant's lexical root to its existing target. On resolution failure,
 /// macOS rewrites authenticated system aliases and other platforms keep the
 /// input. A target that cannot be represented in UTF-8 keeps the input spelling.
 pub fn canonical_grant_root(root: &str) -> String {
@@ -152,7 +145,7 @@ pub fn canonical_grant_root(root: &str) -> String {
     if !path.is_absolute() {
         return root.to_owned();
     }
-    match dunce::canonicalize(path) {
+    match dunce::canonicalize(lexically_normalize(root)) {
         Ok(target) => target
             .into_os_string()
             .into_string()
@@ -487,7 +480,6 @@ mod tests {
     #[test]
     fn lock_fs_to_workspace_keeps_missing_roots_verbatim() {
         let temp = tempfile::tempdir().unwrap();
-        let workspace = dunce::canonicalize(temp.path()).unwrap();
         let existing = temp.path().join("subdir");
         std::fs::create_dir(&existing).unwrap();
         let spelled = existing.join("..");
@@ -500,9 +492,28 @@ mod tests {
             &[],
             std::slice::from_ref(&missing),
         );
-        let expected = Scope::only([workspace.to_str().unwrap().to_owned(), missing]);
+        assert_eq!(canonical_grant_root(&missing), missing);
+        let expected = Scope::only([spelled.to_str().unwrap().to_owned(), missing]);
         assert_eq!(caveats.fs_read, expected);
         assert_eq!(caveats.fs_write, expected);
+    }
+
+    /// Ground lexical parent traversal in a grant whose intermediate symlink
+    /// would lead to a different parent if the filesystem resolved it first.
+    #[cfg(unix)]
+    #[test]
+    fn grant_root_collapses_parent_components_before_resolving_links() {
+        let temp = tempfile::tempdir().unwrap();
+        let granted = temp.path().join("granted");
+        let other = temp.path().join("other").join("child");
+        std::fs::create_dir(&granted).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let link = granted.join("link");
+        std::os::unix::fs::symlink(other, &link).unwrap();
+        assert_eq!(
+            canonical_grant_root(link.join("..").to_str().unwrap()),
+            dunce::canonicalize(granted).unwrap().to_str().unwrap()
+        );
     }
 
     /// Ground the lexical containment check in the spelling of a real Windows directory.

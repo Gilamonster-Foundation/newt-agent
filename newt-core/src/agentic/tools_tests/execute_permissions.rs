@@ -265,21 +265,72 @@ async fn command_under_symlinked_read_grant_runs_without_asking() {
         &[alias.to_str().unwrap().into()],
         &[],
     );
+    let bindings = crate::launch_authority::LaunchFsBindings::bind(&caveats);
     let mut gate = MockGate::new(false, &caveats);
-    let result = run_tool_gated(
+    let run = run_tool_gated(
+        "run_command",
+        serde_json::json!({"command": "printf RAN", "cwd": alias.join("child")}),
+        &workspace,
+        &caveats,
+        &mut gate,
+    );
+    let result = bindings.scope(run).await;
+    assert!(gate.asks.is_empty(), "{:?}: {result}", gate.asks);
+    assert!(result.lines().any(|line| line == "RAN"), "{result}");
+    // The child should still run under the original target after the alias moves.
+    let replacement = tempfile::tempdir().unwrap();
+    std::fs::remove_file(&alias).unwrap();
+    std::os::unix::fs::symlink(replacement.path(), &alias).unwrap();
+    let projected = bindings.for_spawn(caveats.clone());
+    assert_eq!(
+        projected.fs_read,
+        Scope::only([&workspace, &target].map(|p| p.to_str().unwrap().to_owned()))
+    );
+    assert_eq!(projected.fs_write, Scope::none());
+    let run = run_tool_gated(
         "run_command",
         serde_json::json!({"command": "printf RAN", "cwd": child}),
         &workspace,
         &caveats,
         &mut gate,
-    )
-    .await;
+    );
+    let result = bindings.scope(run).await;
     assert!(gate.asks.is_empty(), "{:?}: {result}", gate.asks);
     assert!(result.lines().any(|line| line == "RAN"), "{result}");
     assert_eq!(
         caveats.fs_read,
-        Scope::only([workspace, target].map(|p| p.to_str().unwrap().to_owned()))
+        Scope::only([workspace, alias].map(|p| p.to_str().unwrap().to_owned()))
     );
+}
+
+/// Ground the bridle grant projection in a real alias shared by a launch read
+/// and a later write approval. Only the launch axis has a binding.
+#[cfg(unix)]
+#[test]
+fn recalled_filesystem_roots_reach_bridle_unchanged() {
+    let temp = tempfile::tempdir().unwrap();
+    let alias = temp.path().join("alias");
+    let target = temp.path().join("target");
+    std::fs::create_dir(&target).unwrap();
+    std::os::unix::fs::symlink(&target, &alias).unwrap();
+    let named = alias.to_str().unwrap().to_owned();
+    let launch = Caveats {
+        fs_read: Scope::only([named.clone()]),
+        fs_write: Scope::none(),
+        ..Caveats::top()
+    };
+    let bindings = crate::launch_authority::LaunchFsBindings::bind(&launch);
+    let recalled = newt_policy::widen_caveats(&launch, &[(DenialKind::FsWrite, named.clone())]);
+    let grant = bindings.for_spawn(recalled);
+    assert_eq!(
+        grant.fs_read,
+        Scope::only([dunce::canonicalize(target)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .into()])
+    );
+    assert_eq!(grant.fs_write, Scope::only([named]));
 }
 
 /// #3693: a command directory outside the read scope is asked for before the
@@ -297,7 +348,7 @@ async fn a_command_directory_outside_the_read_scope_is_asked_for() {
     let (workspace, other) = (parent.join("ws"), parent.join("other"));
     std::fs::create_dir(&workspace).unwrap();
     std::fs::create_dir(&other).unwrap();
-    let alias = parent.join("other-alias");
+    let alias = workspace.join("other-alias");
     std::os::unix::fs::symlink(&other, &alias).unwrap();
     let caveats = Caveats {
         fs_read: Scope::only([workspace.to_string_lossy().into_owned()]),
@@ -313,7 +364,7 @@ async fn a_command_directory_outside_the_read_scope_is_asked_for() {
             serde_json::json!({"command": format!("cd {} && printf RAN", other.display())}),
             true,
         ),
-        // Runtime grants go to the gate under the same resolved name.
+        // A link inside the workspace still needs a grant for its external target.
         (
             serde_json::json!({"command": "printf RAN", "cwd": alias}),
             true,

@@ -3133,7 +3133,8 @@ fn session_body(
     if let Some(notice) = cap.take_exec_notice() {
         print_newt(&notice, color, verbose);
     }
-    workspace_settings.protect(cap.caveats())?;
+    cap.fs_bindings
+        .scope_sync(|| workspace_settings.protect(cap.caveats()))?;
     if let Some(notice) = workspace_settings.unprotected_notice() {
         print_newt(&notice, color, verbose);
     }
@@ -3463,6 +3464,7 @@ fn session_body(
             // spawned stdio MCP server is confined to the session's authority.
             crate::mcp::McpLaunchAuthority {
                 caveats: &connect_caveats,
+                fs_bindings: &cap.fs_bindings,
                 protection: workspace_settings.protection.clone(),
                 session: Some(lifecycle_session.as_str()),
                 // Only the RichTUI has the picker that grants model access.
@@ -9757,6 +9759,7 @@ fn session_body(
                             verbose,
                         );
                     }
+                    mcp.fs_bindings = cap.fs_bindings.clone();
                     // A `/vi` / `/emacs` switch set NEWT_EDIT_MODE; rebuild the
                     // surface from fresh config so the next read uses the new
                     // mode, then keep is_vi in sync for the next prompt.
@@ -11144,7 +11147,7 @@ fn session_body(
                         spill_input,
                         || {
                             tokio::task::block_in_place(|| {
-                                rt.block_on(chat_complete_with_prompt_and_artifacts(
+                                let turn = chat_complete_with_prompt_and_artifacts(
                                     ChatCtx {
                                         shell_dialect,
                                         command_budget,
@@ -11152,7 +11155,8 @@ fn session_body(
                                         // constructed above, shared with the
                                         // summarizer.
                                         run_allowance: run_allowance.as_deref(),
-                                        verify_outcomes: newt_core::agentic::verify_outcomes_requested(),
+                                        verify_outcomes:
+                                            newt_core::agentic::verify_outcomes_requested(),
                                         round_cap_hit: Some(&mut turn_round_cap_hit),
                                         smart_harness: turn_smart_harness.as_deref(),
                                         rewrites_history: turn_rewrites_history,
@@ -11165,8 +11169,9 @@ fn session_body(
                                         workspace,
                                         // Preserve root read routing; only a distinct operator cwd
                                         // changes the default for commands in this turn.
-                                        default_command_cwd: (session_cwd != std::path::Path::new(workspace))
-                                            .then_some(session_cwd.as_path()),
+                                        default_command_cwd: (session_cwd
+                                            != std::path::Path::new(workspace))
+                                        .then_some(session_cwd.as_path()),
                                         worktree_session: Some(&worktree_session),
                                         color,
                                         // Step 25.4 (#568): `[tui].markdown` ∧
@@ -11225,8 +11230,9 @@ fn session_body(
                                             // `[prompt] components`: `card` off (config load
                                             // checked its tools are hidden).
                                             omit_card: !turn_components.is_on_id("card"),
-                                            ..newt_core::ExposureSettings::from(cfg.tool_exposure()).for_operating_mode(active_operating_mode)
-                                            .with_runbook(active_operating_mode, &runbook)
+                                            ..newt_core::ExposureSettings::from(cfg.tool_exposure())
+                                                .for_operating_mode(active_operating_mode)
+                                                .with_runbook(active_operating_mode, &runbook)
                                         },
                                         // Step 26.6a (#585): the experiential store
                                         // for record/recall — Some only when on.
@@ -11243,7 +11249,8 @@ fn session_body(
                                         caveats: &turn_caveats,
                                         persona_tools,
                                         cognition,
-                                        chat_completions_capability: turn_capabilities.chat_completions(),
+                                        chat_completions_capability: turn_capabilities
+                                            .chat_completions(),
                                         responses_capability: turn_capabilities.responses(),
                                         openai_api: turn_api,
                                         output_allowance: model_tune
@@ -11252,8 +11259,10 @@ fn session_body(
                                             .and_then(|t| t.overflow_retry)
                                             .unwrap_or_default(),
                                         attempt_ledger: Some(&turn_attempts),
-                                        reasoning_replay_scope: turn_capabilities.reasoning_replay_scope(),
-                                        emits_leading_reasoning: turn_capabilities.emits_leading_reasoning(),
+                                        reasoning_replay_scope: turn_capabilities
+                                            .reasoning_replay_scope(),
+                                        emits_leading_reasoning: turn_capabilities
+                                            .emits_leading_reasoning(),
                                         max_tool_rounds: eff_max_tool_rounds,
                                         narration_nudge_cap: eff_narration_nudge_cap,
                                         // #1162: the /nudge dial — env set by the
@@ -11375,7 +11384,10 @@ fn session_body(
                                         } else {
                                             None
                                         },
-                                        #[cfg(not(all(feature = "rich-tui", feature = "live-spill")))]
+                                        #[cfg(not(all(
+                                            feature = "rich-tui",
+                                            feature = "live-spill"
+                                        )))]
                                         completed_spill_renderer: None,
                                         // PR4 (#461): the embedded git tool, now
                                         // always advertised (carries `init` for a
@@ -11408,16 +11420,15 @@ fn session_body(
                                         // editor stays live (the cockpit slice).
                                         steering: None,
                                         report_sink: Some(&*report_sink),
-                                        reader_source: Some(
-                                            &newt_core::commit_review::HostReaders,
-                                        ),
+                                        reader_source: Some(&newt_core::commit_review::HostReaders),
                                     },
                                     active_prompt_context.as_ref(),
                                     prompt_source,
                                     artifact_source,
                                     artifact_sink,
                                     &mut mcp,
-                                ))
+                                );
+                                rt.block_on(cap.fs_bindings.scope(turn))
                             })
                         },
                     );

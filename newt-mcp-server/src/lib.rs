@@ -109,9 +109,10 @@ async fn connect_persona(
         .as_ref()
         .map(|t| t.permissions.net.as_slice())
         .unwrap_or_default();
-    let toolset =
-        newt_mcp_client::McpToolset::connect(&ws, &cfg.mcp_servers, true, &caveats, explicit_hosts)
-            .await;
+    let bindings = newt_core::launch_authority::LaunchFsBindings::bind(&caveats);
+    let connect =
+        newt_mcp_client::McpToolset::connect(&ws, &cfg.mcp_servers, true, &caveats, explicit_hosts);
+    let toolset = bindings.scope(connect).await;
     tracing::info!(
         persona = name,
         connected_servers = toolset.summary().len(),

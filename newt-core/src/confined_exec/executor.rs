@@ -220,7 +220,7 @@ impl ConstrainedExecutor {
         // cannot be established (never a weaker net floor).
         let (program, args, caveats) =
             Self::resolve_net_floor(req, caveats, cgroup_procs.as_deref())?;
-        let cx = mint_context(req.origin, &caveats)?;
+        let cx = mint_context(req.origin, &req.fs_bindings.for_spawn(caveats))?;
 
         let mut cmd = ConfinedCommand::new(&program)
             .private_build_scratch(private_scratch)
@@ -361,7 +361,11 @@ impl ConstrainedExecutor {
         args: &[&str],
         caveats: &Caveats,
     ) -> Result<agent_bridle::ConfinedTokioChild, ExecRefused> {
-        let cx = mint_context(ExecOrigin::BrokerMediated, caveats)?;
+        let bindings = crate::launch_authority::LaunchFsBindings::current();
+        let cx = mint_context(
+            ExecOrigin::BrokerMediated,
+            &bindings.for_spawn(caveats.clone()),
+        )?;
         ConfinedCommand::new(program)
             .args(args)
             .sandbox_policy(std::sync::Arc::new(super::runtime_sandbox_policy()))
