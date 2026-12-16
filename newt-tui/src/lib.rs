@@ -4029,6 +4029,8 @@ async fn retry_revert(
 /// overlaid.
 #[derive(Debug)]
 pub(crate) struct BackendChoice {
+    /// Session brake captured when the configuration for this route was accepted.
+    no_progress: newt_core::initiative::NoProgressRounds,
     /// The configured backend's name ("" for env-synthesized/legacy choices) —
     /// feeds cap_key (instance keying) and honest status lines.
     pub(crate) name: String,
@@ -4116,6 +4118,7 @@ impl BackendChoice {
         Self {
             name: name.to_string(),
             url,
+            no_progress: Default::default(),
             declared_model: None,
             requested_model: None,
             declared_serving: None,
@@ -5028,6 +5031,15 @@ pub(crate) fn backends_list_items(
         .collect()
 }
 
+/// Publish only after the route validates. Keep this session's brake on the
+/// accepted choice so an unpublished or refused refresh cannot retune a turn.
+fn accept_backend_choice(resolved: &newt_core::ResolvedConfig) -> Result<BackendChoice, String> {
+    let mut choice = resolve_backend_choice(resolved)?;
+    resolved.publish_runtime_settings();
+    choice.no_progress = resolved.no_progress_rounds();
+    Ok(choice)
+}
+
 pub(crate) fn resolve_backend_choice(
     resolved: &newt_core::ResolvedConfig,
 ) -> Result<BackendChoice, String> {
@@ -5098,6 +5110,7 @@ pub(crate) fn resolve_backend_choice(
                 .then_some(newt_core::Serving::Instance)
         });
         Ok(BackendChoice {
+            no_progress: Default::default(),
             name: b.name.clone(),
             url: b.endpoint.clone(),
             // Immutable intent, from the receipt's DECLARATION layer.
@@ -5378,7 +5391,7 @@ pub(crate) fn refresh_backend(
     // The typed selection contract can REFUSE (unknown/unroutable/provider
     // explicit selector): print the refusal and keep the current choice — a
     // live session never silently reroutes, and never crashes mid-flight.
-    let mut next = match resolve_backend_choice(resolved) {
+    let mut next = match accept_backend_choice(resolved) {
         Ok(next) => next,
         Err(refusal) => {
             // Typed refusal: keep the current choice AND the current
@@ -5387,9 +5400,6 @@ pub(crate) fn refresh_backend(
             return false;
         }
     };
-    // The route validated — THIS is the accepted-session boundary where the
-    // re-resolved configuration's process-global settings publish.
-    resolved.publish_runtime_settings();
     // Fold the fresh resolution over the previous choice: on a same-intent
     // no-op the established route/probe results carry; fresh capabilities
     // and resolution errors always stand; display history always survives.

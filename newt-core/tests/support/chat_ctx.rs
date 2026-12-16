@@ -50,6 +50,7 @@ pub(crate) fn chat_ctx<'a>(
         reasoning_replay_scope: newt_core::model_card::ReasoningReplayScope::Never,
         emits_leading_reasoning: false,
         max_tool_rounds: 8,
+        no_progress: Default::default(),
         narration_nudge_cap: 1,
         action_nudges: true,
         prompt_disposition: PromptDisposition::Act,

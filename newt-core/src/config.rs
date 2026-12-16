@@ -1976,6 +1976,14 @@ impl Config {
             .unwrap_or_else(default_max_output_tokens)
     }
 
+    /// The turn's brake from `[initiative.no_progress]`, including its defaults.
+    pub fn no_progress_rounds(&self) -> crate::initiative::NoProgressRounds {
+        self.initiative
+            .as_ref()
+            .map(|config| config.no_progress)
+            .unwrap_or_default()
+    }
+
     /// The resolved `[runbook]` policy: no tools when the section is absent.
     pub fn runbook(&self) -> RunbookConfig {
         self.runbook.clone().unwrap_or_default()

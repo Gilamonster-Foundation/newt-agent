@@ -328,9 +328,7 @@ impl Respond for ReadOnlyNudgeResponder {
 
 #[tokio::test]
 async fn read_only_nudge_injected_after_three_rounds() {
-    // This fixture asserts the Measured/default thresholds. Other loop tests
-    // deliberately install a two-round no-progress stop, so reading globals
-    // without the shared guard can stop this turn before its action nudge.
+    // Pin the Measured initiative level and its configured action-nudge threshold.
     let _settings = crate::test_guard::GlobalSettingsGuard::acquire();
     crate::initiative::set_initiative_config(Default::default());
     crate::initiative::set_cli_initiative(crate::initiative::Initiative::Measured);
@@ -406,15 +404,6 @@ async fn run_brake_loop(
     steer_at: Option<usize>,
     steer: &str,
 ) -> (usize, Option<crate::TurnEndReason>, Vec<String>) {
-    let _settings = crate::test_guard::GlobalSettingsGuard::acquire();
-    crate::initiative::set_initiative_config(crate::initiative::InitiativeConfig {
-        no_progress: crate::initiative::NoProgressRounds {
-            steer_after: 0,
-            stop_after: 2,
-            ..Default::default()
-        },
-        ..Default::default()
-    });
     let server = MockServer::start().await;
     let inbox = std::sync::Arc::new(SessionSteeringInbox::new());
     Mock::given(method("POST"))
@@ -441,6 +430,11 @@ async fn run_brake_loop(
         "write out.txt",
         BackendKind::Ollama,
     );
+    ctx.no_progress = crate::initiative::NoProgressRounds {
+        steer_after: 0,
+        stop_after: 2,
+        ..Default::default()
+    };
     ctx.model = "test-model";
     ctx.safe_context = None;
     ctx.max_tool_rounds = 20;

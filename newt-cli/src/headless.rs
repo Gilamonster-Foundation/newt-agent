@@ -627,6 +627,7 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
 
     // 5. Drive one full turn (== a complete multi-round agentic turn).
     let mut dc = TurnDriverConfig::new(&url, &model, kind, &workspace);
+    dc.no_progress = cfg.no_progress_rounds();
     apply_context_config(&mut dc, cfg.context.as_ref());
     // #2932: the same `[tool_exposure]` policy the TUI resolves, so a headless
     // four-tool run is the configured surface and not the full catalog.
