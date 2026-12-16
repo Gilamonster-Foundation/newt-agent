@@ -155,3 +155,7 @@ mod tool_events;
 #[cfg(test)]
 #[path = "tool_round_cap/misc.rs"]
 mod misc;
+
+#[cfg(test)]
+#[path = "tool_round_cap/read_page_budget.rs"]
+mod read_page_budget;

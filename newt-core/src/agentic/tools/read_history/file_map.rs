@@ -6,7 +6,7 @@ pub(super) fn render(
     path: &str,
     contents: &str,
     served: &[Range<Cursor>],
-    tool_offload: bool,
+    budget: super::super::output_budget::PageBudget,
 ) -> Option<String> {
     #[cfg(feature = "ast")]
     {
@@ -17,7 +17,9 @@ pub(super) fn render(
         if entries.is_empty() {
             return None;
         }
-        let tokens = super::super::output_budget::read_page_tokens(tool_offload);
+        // #1761: the map is sized like the page it stands in for.
+        let page_budget = budget;
+        let tokens = page_budget.tokens();
         let budget = if tokens == 0 {
             usize::MAX
         } else {
@@ -39,6 +41,7 @@ pub(super) fn render(
         // Sample across the WHOLE file when its item index cannot fit; never
         // emit just its head and pretend the remaining definitions don't exist.
         let mut stride = 1;
+        let mut cut = false;
         loop {
             let mut map = heading.clone();
             if stride > 1 {
@@ -54,8 +57,13 @@ pub(super) fn render(
                     entry.start_line, entry.end_line, entry.start_line, header
                 ));
             }
+            // #1761: today's map is served whole when it fits the room; a
+            // map that has to be cut must fit with the loop's reserve.
             if map.len() <= budget {
-                return Some(map);
+                if (!cut && page_budget.fits(&map)) || page_budget.fits_cut(&map) {
+                    return Some(map);
+                }
+                cut = true;
             }
             if stride >= entries.len() {
                 // Tiny operator budgets may not fit even two index entries.
@@ -64,14 +72,21 @@ pub(super) fn render(
                     end -= 1;
                 }
                 map.truncate(end);
-                return Some(map);
+                while !page_budget.fits_cut(&map) {
+                    let mut end = map.len() * 9 / 10;
+                    while !map.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    map.truncate(end);
+                }
+                return (!map.is_empty()).then_some(map);
             }
             stride = stride.saturating_mul(2);
         }
     }
     #[cfg(not(feature = "ast"))]
     {
-        let _ = (path, contents, served, tool_offload);
+        let _ = (path, contents, served, budget);
         None
     }
 }

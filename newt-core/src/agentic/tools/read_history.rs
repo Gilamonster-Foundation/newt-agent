@@ -72,9 +72,10 @@ impl ReadHistory {
         offset: Option<usize>,
         limit: Option<usize>,
         char_offset: Option<usize>,
-        tool_offload: bool,
+        budget: impl Into<super::output_budget::PageBudget>,
     ) -> String {
-        use super::output_budget::read_file_page;
+        use super::output_budget::fit_read_page;
+        let budget = budget.into();
         let content_id = RawContentId::from_content(contents.as_bytes());
         let state = self.0.entry(path.to_owned()).or_insert_with(|| FileRead {
             content_id,
@@ -96,11 +97,15 @@ impl ReadHistory {
             char_offset.unwrap_or(0),
         );
         let eof = (contents.lines().count() + 1, 0);
-        let mut page = read_file_page(path, contents, offset, limit, char_offset, tool_offload);
+        // #1761: a page the request cannot carry is a notice, never served source.
+        let mut page = match fit_read_page(path, contents, offset, limit, char_offset, budget) {
+            Ok(page) => page,
+            Err(notice) => return notice,
+        };
         let mut next = crate::prune::read_page_continuation(&page, path, start.0, start.1);
         if plain && state.plain_read && next.is_some() {
             if !state.map_served {
-                if let Some(map) = file_map::render(path, contents, &state.served, tool_offload) {
+                if let Some(map) = file_map::render(path, contents, &state.served, budget) {
                     state.map_served = true;
                     return map;
                 }
@@ -116,14 +121,11 @@ impl ReadHistory {
                     served.join(", ")
                 );
             }
-            page = read_file_page(
-                path,
-                contents,
-                Some(start.0),
-                limit,
-                Some(start.1),
-                tool_offload,
-            );
+            page = match fit_read_page(path, contents, Some(start.0), limit, Some(start.1), budget)
+            {
+                Ok(page) => page,
+                Err(notice) => return notice,
+            };
             next = crate::prune::read_page_continuation(&page, path, start.0, start.1);
         }
         state.plain_read |= plain;

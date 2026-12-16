@@ -2067,6 +2067,15 @@ fn reread_breadcrumb(middle: &[Value], pinned: Option<&str>) -> Option<String> {
     ))
 }
 
+/// The longest static-fallback compaction message: the summary wrapper around
+/// a digest at [`DIGEST_TOTAL_CAP`] (#1761 prices tool results against it).
+pub(crate) fn largest_fallback_marker() -> String {
+    summary_message(&"x".repeat(DIGEST_TOTAL_CAP))["content"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
 fn summary_message(body: &str) -> Value {
     serde_json::json!({
         "role": "user",

@@ -73,16 +73,10 @@ pub(super) fn preflight_irreducible_request(
     let Some(budget) = authoritative_budget else {
         return Ok(());
     };
-    let head = protected_prompt_head_len(messages, prompt_read::ACTIVE_PROMPT_PREFIX);
-    let newest_live_user = messages[head..]
-        .iter()
-        .rev()
-        .find(|message| message["role"].as_str() == Some("user"));
-    let estimated = estimate_request_tokens(&messages[..head], tools, estimation)
-        + newest_live_user
-            .map(|message| estimate_value_tokens(message, estimation))
-            .unwrap_or(0);
-    let required = calibrate_up(estimated, calibration);
+    let required = calibrate_up(
+        irreducible_request_tokens(messages, tools, estimation),
+        calibration,
+    );
     if required > budget {
         anyhow::bail!(
             "the exact active prompt, live user presentation, and required request scaffolding \
@@ -93,6 +87,45 @@ pub(super) fn preflight_irreducible_request(
         );
     }
     Ok(())
+}
+
+/// Estimated tokens no compaction can take out of a Chat-style request: the
+/// protected prompt head, the advertised tool schemas and the newest live
+/// user message. Priced exactly as [`preflight_irreducible_request`] prices it.
+fn irreducible_request_tokens(
+    messages: &[serde_json::Value],
+    tools: Option<&serde_json::Value>,
+    estimation: crate::tokens::TokenEstimation,
+) -> usize {
+    let head = protected_prompt_head_len(messages, prompt_read::ACTIVE_PROMPT_PREFIX);
+    let newest_live_user = messages[head..]
+        .iter()
+        .rev()
+        .find(|message| message["role"].as_str() == Some("user"));
+    estimate_request_tokens(&messages[..head], tools, estimation)
+        + newest_live_user
+            .map(|message| estimate_value_tokens(message, estimation))
+            .unwrap_or(0)
+}
+
+/// #1761: the part of a Chat-style request a tool result in this round must
+/// share the budget with. The irreducible request, plus the current round (the
+/// last assistant or tool-call message, as the backend sent it, and every
+/// result pushed after it), so two reads in
+/// one round never each take the whole budget. Older rounds are left out on
+/// purpose: compaction can age them out, and a page sized against them would
+/// shrink below today's size at an ordinary window (#1761 check 1).
+pub(super) fn committed_request_tokens(
+    messages: &[serde_json::Value],
+    tools: Option<&serde_json::Value>,
+    estimation: crate::tokens::TokenEstimation,
+) -> usize {
+    let round = messages
+        .iter()
+        .rposition(|m| m["role"].as_str() == Some("assistant") || m.get("tool_calls").is_some())
+        .unwrap_or(messages.len());
+    irreducible_request_tokens(messages, tools, estimation)
+        + estimate_request_tokens(&messages[round..], None, estimation)
 }
 
 /// Refuse any Chat-style dispatch when its complete dynamic message list plus
@@ -149,6 +182,58 @@ pub(super) fn preflight_full_message_request(
         );
     }
     Ok(())
+}
+
+/// #1761: [`committed_request_tokens`] for a Responses request. The head of
+/// leading system items, the newest user message and this round's items (from
+/// `round_start`, where the loop echoed the round's calls), priced the way the
+/// Responses preflight prices a request.
+pub(super) fn committed_responses_tokens(
+    instructions: Option<&str>,
+    input: &[serde_json::Value],
+    round_start: usize,
+    tools: Option<&[serde_json::Value]>,
+    estimation: crate::tokens::TokenEstimation,
+) -> usize {
+    let round_start = round_start.min(input.len());
+    let head = input
+        .iter()
+        .take_while(|item| item["role"].as_str() == Some("system"))
+        .count()
+        .min(round_start);
+    let newest_user = input[head..round_start]
+        .iter()
+        .rev()
+        .find(|item| item["role"].as_str() == Some("user"));
+    let committed: Vec<serde_json::Value> = input[..head]
+        .iter()
+        .chain(newest_user)
+        .chain(&input[round_start..])
+        .cloned()
+        .collect();
+    estimate_responses_request_tokens(instructions, &committed, tools, estimation)
+}
+
+/// #1761: the room a request has left for one more tool result, in the gate's
+/// own (uncalibrated) estimate tokens. `committed` is what compaction cannot
+/// take out ([`committed_request_tokens`]), `loop_added` what the loop may add
+/// before the next send. Today's page is served when it fits the room; a page
+/// that has to be cut is cut to leave `loop_added` free as well, so its next
+/// send fits once compaction has aged out older rounds.
+/// `None` when the budget is not authoritative.
+pub(super) fn tool_result_room(
+    authoritative_budget: Option<usize>,
+    committed: usize,
+    loop_added: usize,
+    calibration: f32,
+    estimation: crate::tokens::TokenEstimation,
+) -> Option<super::tools::ReadRoom> {
+    let budget = calibrate_down(authoritative_budget?, calibration);
+    Some(super::tools::ReadRoom {
+        tokens: budget.saturating_sub(committed),
+        reserve: loop_added,
+        estimation,
+    })
 }
 
 /// #1528: the ONE token-shape estimate of a Responses request — the

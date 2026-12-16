@@ -487,6 +487,85 @@ pub(crate) fn paginate_read_from(
 pub(crate) const REPLAY_DISAMBIGUATOR: &str =
     "\n[end of file: the bracketed line above is part of the file]";
 
+/// #1761: what one `read_file` page may cost. Today's size always bounds it;
+/// when the loop knows the input budget still free in the request, `room`
+/// bounds it too, priced the way the pre-send gate prices the request.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PageBudget {
+    pub(crate) tool_offload: bool,
+    pub(crate) room: Option<ReadRoom>,
+}
+
+/// Input budget left for one more tool result, in the gate's estimate tokens
+/// (already calibrated down), and the estimator the gate prices with.
+/// `reserve` is what the loop may add before the next send; it is charged only
+/// to a page that has to be cut (#1761).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ReadRoom {
+    pub(crate) tokens: usize,
+    pub(crate) reserve: usize,
+    pub(crate) estimation: crate::tokens::TokenEstimation,
+}
+
+impl From<bool> for PageBudget {
+    fn from(tool_offload: bool) -> Self {
+        Self {
+            tool_offload,
+            room: None,
+        }
+    }
+}
+
+/// Chars a tool message adds around its content (`{"role":"tool","content":…}`
+/// plus a call id on the OpenAI wires).
+const TOOL_MESSAGE_CHARS: usize = 128;
+
+/// Below this many output-cap tokens a page is not worth serving: its footer
+/// would outweigh its content (#1761).
+const MIN_PAGE_TOKENS: usize = 64;
+
+impl ReadRoom {
+    /// What `text` costs the gate as one tool message.
+    pub(crate) fn cost(&self, text: &str) -> usize {
+        let json = serde_json::Value::from(text).to_string().chars().count();
+        self.estimation.tokens_for_chars(json + TOOL_MESSAGE_CHARS)
+    }
+}
+
+impl PageBudget {
+    /// Today's page size, in output-cap tokens (`0` = uncapped).
+    pub(crate) fn tokens(self) -> usize {
+        read_page_tokens(self.tool_offload)
+    }
+
+    /// Does today's `text` fit the room the request has left? Then it is
+    /// served unchanged, with main's behaviour and main's risk.
+    pub(crate) fn fits(self, text: &str) -> bool {
+        self.room.is_none_or(|room| room.cost(text) <= room.tokens)
+    }
+
+    /// Does a cut `text` fit the room with the loop's reserve held back? A
+    /// page that has to be cut is cut to this, so the next send fits with
+    /// everything the loop can add.
+    pub(crate) fn fits_cut(self, text: &str) -> bool {
+        self.room
+            .is_none_or(|room| room.cost(text) <= room.tokens.saturating_sub(room.reserve))
+    }
+
+    /// The notice returned instead of a page when the room cannot hold a
+    /// useful one. It has no footer, so it is never taken as served source.
+    fn too_small(self, path: &str) -> String {
+        let left = self
+            .room
+            .map_or(0, |room| room.tokens.saturating_sub(room.reserve));
+        format!(
+            "read_file did not read {path}: this request has ~{left} tokens of input budget \
+             left, too few for a useful page. Answer with what you have, or read {path} \
+             again after the conversation has been compacted."
+        )
+    }
+}
+
 /// The page `read_file` returns. With content offload on, a page over the
 /// spill cap is replaced by a teaser + `spill:` handle — the model asked for
 /// text and got a handle to redeem — so the page is held under that cap and
@@ -497,16 +576,46 @@ pub(super) fn read_file_page(
     offset: Option<usize>,
     limit: Option<usize>,
     char_offset: Option<usize>,
-    tool_offload: bool,
+    budget: impl Into<PageBudget>,
 ) -> String {
-    paginate_read_from(
-        path,
-        contents,
-        offset,
-        limit,
-        read_page_tokens(tool_offload),
-        char_offset,
-    )
+    fit_read_page(path, contents, offset, limit, char_offset, budget.into()).unwrap_or_else(|n| n)
+}
+
+/// [`read_file_page`], or `Err(notice)` when the room left in the request
+/// cannot hold a page that makes progress (#1761). Today's page is returned
+/// byte for byte when it fits the room; otherwise it is cut shorter until the
+/// gate's own price of it fits the room less the loop's reserve.
+pub(super) fn fit_read_page(
+    path: &str,
+    contents: &str,
+    offset: Option<usize>,
+    limit: Option<usize>,
+    char_offset: Option<usize>,
+    budget: PageBudget,
+) -> Result<String, String> {
+    let mut tokens = budget.tokens();
+    let page = paginate_read_from(path, contents, offset, limit, tokens, char_offset);
+    let (false, Some(room)) = (budget.fits(&page), budget.room) else {
+        return Ok(page);
+    };
+    if tokens == 0 {
+        tokens = cap_estimator().tokens_for_chars(page.chars().count());
+    }
+    let target = room.tokens.saturating_sub(room.reserve);
+    let mut cost = room.cost(&page);
+    loop {
+        // Scale by the overshoot, and always step down so the loop ends.
+        let scaled = (tokens as u128 * target as u128 / cost.max(1) as u128) as usize;
+        tokens = scaled.min(tokens.saturating_sub(1));
+        if tokens < MIN_PAGE_TOKENS {
+            return Err(budget.too_small(path));
+        }
+        let page = paginate_read_from(path, contents, offset, limit, tokens, char_offset);
+        if budget.fits_cut(&page) {
+            return Ok(page);
+        }
+        cost = room.cost(&page);
+    }
 }
 
 /// [`paginate_read`] held under the model-facing spill cap, for a payload read
@@ -549,6 +658,110 @@ pub(super) fn read_page_tokens(tool_offload: bool) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn room(tokens: usize) -> PageBudget {
+        PageBudget {
+            tool_offload: false,
+            room: Some(ReadRoom {
+                tokens,
+                reserve: 0,
+                estimation: crate::tokens::TokenEstimation::default(),
+            }),
+        }
+    }
+
+    fn numbered(lines: usize) -> String {
+        (1..=lines)
+            .map(|n| format!("L{n:04} the quick brown fox\n"))
+            .collect()
+    }
+
+    /// #1761: with room to spare a page is byte-identical to today's, with
+    /// offload off and on.
+    #[test]
+    fn a_page_with_room_to_spare_is_todays_page() {
+        let body = numbered(5_000);
+        for tool_offload in [false, true] {
+            let spare = PageBudget {
+                tool_offload,
+                ..room(usize::MAX)
+            };
+            assert_eq!(
+                fit_read_page("big.txt", &body, None, None, None, spare),
+                Ok(read_file_page(
+                    "big.txt",
+                    &body,
+                    None,
+                    None,
+                    None,
+                    tool_offload
+                )),
+            );
+        }
+    }
+
+    /// #1761: a tight room gets a shorter page that the gate's own price fits,
+    /// and its footer moves the read forward.
+    #[test]
+    fn a_tight_room_gets_a_shorter_page_that_fits_and_continues() {
+        let body = numbered(5_000);
+        let budget = room(500);
+        let page = fit_read_page("big.txt", &body, None, None, None, budget).unwrap();
+        assert!(budget.room.unwrap().cost(&page) <= 500);
+        assert!(page.starts_with("L0001 "), "{page}");
+        assert!(page.contains("call read_file with offset="), "{page}");
+    }
+
+    /// #1761: today's page is served unchanged when it fits the room, even
+    /// when the loop's reserve is larger than what is left. Only a page that
+    /// must be cut is charged the reserve.
+    #[test]
+    fn the_reserve_charges_only_a_page_that_has_to_be_cut() {
+        let small = numbered(20);
+        let whole = read_file_page("small.txt", &small, None, None, None, false);
+        let tight = PageBudget {
+            room: Some(ReadRoom {
+                reserve: 10_000,
+                ..room(1_000).room.unwrap()
+            }),
+            ..room(0)
+        };
+        assert_eq!(
+            fit_read_page("small.txt", &small, None, None, None, tight),
+            Ok(whole)
+        );
+
+        let big = numbered(5_000);
+        let cut = PageBudget {
+            room: Some(ReadRoom {
+                reserve: 400,
+                ..room(1_000).room.unwrap()
+            }),
+            ..room(0)
+        };
+        let page = fit_read_page("big.txt", &big, None, None, None, cut).unwrap();
+        assert!(
+            cut.room.unwrap().cost(&page) <= 600,
+            "a cut page leaves the reserve free"
+        );
+        assert!(page.contains("call read_file with offset="), "{page}");
+    }
+
+    /// #1761 condition 3: below a useful page the read returns a notice, never
+    /// an empty page or a footer that makes no progress.
+    #[test]
+    fn a_room_below_a_useful_page_gets_a_notice_not_a_page() {
+        let notice =
+            fit_read_page("big.txt", &numbered(5_000), None, None, None, room(40)).unwrap_err();
+        assert!(
+            notice.starts_with("read_file did not read big.txt"),
+            "{notice}"
+        );
+        assert!(
+            !notice.contains("offset="),
+            "a notice must not read as a page: {notice}"
+        );
+    }
 
     #[test]
     fn spill_gate_uses_the_conservative_cap_ratio_not_the_estimate() {

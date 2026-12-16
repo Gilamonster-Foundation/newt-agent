@@ -81,6 +81,7 @@ pub(super) mod native_git;
 pub(crate) mod output_budget;
 mod publication;
 mod read_history;
+pub(crate) use output_budget::ReadRoom;
 pub(crate) use read_history::ReadHistory;
 #[cfg(feature = "confine")]
 mod script_review;
@@ -4004,6 +4005,7 @@ async fn execute_authorized_tool(
         command_probe,
         shell_dialect,
         read_history,
+        read_room,
         default_command_cwd,
         worktree_session,
         invocation,
@@ -5952,9 +5954,10 @@ async fn execute_authorized_tool(
                         Ok(v) => v,
                         Err(e) => return format!("error: read_file: {e}"),
                     };
+                    let budget = output_budget::PageBudget { tool_offload, room: read_room };
                     let page = match read_history {
-                        Some(history) => history.read(path, &contents, offset, limit, char_offset, tool_offload),
-                        None => read_file_page(path, &contents, offset, limit, char_offset, tool_offload),
+                        Some(history) => history.read(path, &contents, offset, limit, char_offset, budget),
+                        None => read_file_page(path, &contents, offset, limit, char_offset, budget),
                     };
                     // #3679: the note covers the whole file, not this page.
                     let page = page + &conflict_markers::note(&contents);

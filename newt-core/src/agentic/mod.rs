@@ -3370,6 +3370,32 @@ pub async fn chat_complete_with_prompt_and_artifacts(
                         command_budget,
                         shell_dialect,
                         read_history: Some(&mut read_history),
+                        read_room: send_budget::tool_result_room(
+                            authoritative_request_budget(
+                                send_budget,
+                                send_budget_authoritative,
+                                mid_loop_trim_tokens,
+                            ),
+                            send_budget::committed_request_tokens(
+                                &messages,
+                                tools_supported.then_some(&tools),
+                                estimation,
+                            ),
+                            loop_added_tokens(
+                                step_ledger,
+                                workflow_steerer
+                                    .delegate_hint(
+                                        &workflow_classifier_text(&messages, ""),
+                                        advertise_team,
+                                    )
+                                    .as_deref(),
+                                &exposure,
+                                prompt_disposition,
+                                estimation,
+                            ),
+                            cal,
+                            estimation,
+                        ),
                         default_command_cwd,
                         worktree_session,
                         invocation: invocation.as_ref(),
@@ -4523,14 +4549,19 @@ impl WorkflowRuntimeState {
         if steer_allowed && cfg.steer_after > 0 && n >= cfg.steer_after && !self.no_progress_steered
         {
             self.no_progress_steered = true;
-            return NoProgress::Steer(format!(
-                "No progress: {n} rounds produced no new evidence, workspace change, or newly \
-                 verified check. Stop repeating the same observations. Stop varying \
-                 the command. Say what is done and what is not done, then stop.{}",
-                Self::way_forward(disposition)
-            ));
+            return NoProgress::Steer(Self::no_progress_steer(n, disposition));
         }
         NoProgress::Continue
+    }
+
+    /// The one steer the brake sends for a stall of `n` rounds.
+    fn no_progress_steer(n: usize, disposition: PromptDisposition) -> String {
+        format!(
+            "No progress: {n} rounds produced no new evidence, workspace change, or newly \
+             verified check. Stop repeating the same observations. Stop varying \
+             the command. Say what is done and what is not done, then stop.{}",
+            Self::way_forward(disposition)
+        )
     }
 
     /// The one exit a Plan turn has: it has no shell and no write tool.
@@ -5584,6 +5615,45 @@ fn pending_plan_completion_nudge(
             exposure,
         ))
     }
+}
+
+/// #1761: estimated tokens a provider loop can add to the request between a
+/// tool round and its next send, priced from the code that writes them: the
+/// no-progress steer, the read-only nudge, the plan re-seat pointer and the
+/// largest static compaction marker. These can all be present at once, so a
+/// tool result is sized to leave room for their sum. An LLM-written summary
+/// has no bound here; the compressor's own fit pass holds it.
+fn loop_added_tokens(
+    step_ledger: Option<&dyn scheduled::StepLedger>,
+    delegate_hint: Option<&str>,
+    exposure: &tools::ExposureSettings,
+    disposition: PromptDisposition,
+    estimation: crate::tokens::TokenEstimation,
+) -> usize {
+    let added = [
+        WorkflowRuntimeState::no_progress_steer(usize::MAX, disposition),
+        read_only_action_nudge(
+            usize::MAX,
+            Some(usize::MAX),
+            step_ledger,
+            delegate_hint,
+            exposure,
+        ),
+        step_ledger
+            .and_then(|ledger| plan_reseat_pointer(ledger, exposure))
+            .unwrap_or_default(),
+        compress::largest_fallback_marker(),
+    ];
+    added
+        .iter()
+        .map(|text| {
+            estimate_request_tokens(
+                &[serde_json::json!({"role": "user", "content": text})],
+                None,
+                estimation,
+            )
+        })
+        .sum()
 }
 
 fn read_only_action_nudge(
@@ -8464,6 +8534,29 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                         command_budget,
                         shell_dialect,
                         read_history: Some(&mut read_history),
+                        read_room: openai_chat_wire_messages(&messages).ok().and_then(|wire| {
+                            send_budget::tool_result_room(
+                                authoritative_request_budget(
+                                    send_budget,
+                                    send_budget_authoritative,
+                                    mid_loop_trim_tokens,
+                                ),
+                                send_budget::committed_request_tokens(
+                                    &wire,
+                                    tools_supported.then_some(&tools),
+                                    estimation,
+                                ),
+                                loop_added_tokens(
+                                    step_ledger,
+                                    None,
+                                    &exposure,
+                                    prompt_disposition,
+                                    estimation,
+                                ),
+                                cal,
+                                estimation,
+                            )
+                        }),
                         default_command_cwd,
                         worktree_session,
                         invocation: invocation.as_ref(),
@@ -11378,6 +11471,31 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                         command_budget,
                         shell_dialect,
                         read_history: Some(&mut read_history),
+                        read_room: anthropic_wire::anthropic_wire_messages(&messages)
+                            .ok()
+                            .and_then(|(_, wire)| {
+                                send_budget::tool_result_room(
+                                    authoritative_request_budget(
+                                        send_budget,
+                                        send_budget_authoritative,
+                                        mid_loop_trim_tokens,
+                                    ),
+                                    send_budget::committed_request_tokens(
+                                        &wire,
+                                        tools_supported.then_some(&tools),
+                                        estimation,
+                                    ),
+                                    loop_added_tokens(
+                                        step_ledger,
+                                        None,
+                                        &exposure,
+                                        prompt_disposition,
+                                        estimation,
+                                    ),
+                                    cal,
+                                    estimation,
+                                )
+                            }),
                         default_command_cwd,
                         worktree_session,
                         invocation: invocation.as_ref(),
@@ -13286,6 +13404,8 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
         };
         // Every call is valid: echo the reasoning + function_call items (in output
         // order, so each call keeps its required reasoning item), then execute.
+        // #1761: this round's items start here; a read shares the budget with them.
+        let round_start = input.len();
         for item in &echo {
             input.push(item.clone());
         }
@@ -13463,6 +13583,25 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
                         command_budget,
                         shell_dialect,
                         read_history: Some(&mut read_history),
+                        read_room: send_budget::tool_result_room(
+                            budget_state.actionable_input_budget(),
+                            send_budget::committed_responses_tokens(
+                                instructions.as_deref(),
+                                &input,
+                                round_start,
+                                tools_supported.then_some(tools.as_slice()),
+                                estimation,
+                            ),
+                            loop_added_tokens(
+                                step_ledger,
+                                None,
+                                &exposure,
+                                prompt_disposition,
+                                estimation,
+                            ),
+                            cal,
+                            estimation,
+                        ),
                         default_command_cwd,
                         worktree_session,
                         invocation: invocation.as_ref(),

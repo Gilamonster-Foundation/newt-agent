@@ -1,0 +1,336 @@
+//! #1761 slice B: one plain `read_file` at a small declared window.
+use super::*;
+use newt_policy::caveats::{CountBound, Scope};
+
+/// Scripted model: round 1 writes `out.md`, then it reads `big.txt` from the
+/// top and follows each page's `offset=` footer until a page has none, then
+/// answers in plain text. Anything else in the last tool result (a notice
+/// that the read did not fit) stops it with "stuck".
+struct PageThroughResponder {
+    last_line: String,
+}
+
+fn next_offset(tool_result: &str) -> Option<u64> {
+    let rest = &tool_result[tool_result.find("call read_file with offset=")? + 27..];
+    rest[..rest.find(|c: char| !c.is_ascii_digit())?]
+        .parse()
+        .ok()
+}
+
+impl Respond for PageThroughResponder {
+    fn respond(&self, req: &Request) -> ResponseTemplate {
+        let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+        let tools: Vec<&str> = body["messages"]
+            .as_array()
+            .map(|m| {
+                m.iter()
+                    .filter(|m| m["role"] == "tool")
+                    .map(|m| m["content"].as_str().unwrap_or(""))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let call = |name: &str, args: serde_json::Value| {
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "message": {"role": "assistant", "content": "", "tool_calls": [{
+                    "function": {"name": name, "arguments": args}
+                }]}
+            }))
+        };
+        let text = |t: &str| {
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"message": {"role": "assistant", "content": t}}))
+        };
+        // Branch on what the last result says, never on how many results are
+        // left: compaction removes earlier ones.
+        match tools.last() {
+            None => call(
+                "write_file",
+                serde_json::json!({"path": "out.md", "content": "partial work\n"}),
+            ),
+            Some(last) if last.starts_with("wrote out.md") => {
+                call("read_file", serde_json::json!({"path": "big.txt"}))
+            }
+            Some(last) => match next_offset(last) {
+                Some(offset) => call(
+                    "read_file",
+                    serde_json::json!({"path": "big.txt", "offset": offset}),
+                ),
+                None if last.contains(&self.last_line) => text("done"),
+                None => text("stuck"),
+            },
+        }
+    }
+}
+
+/// What a page-through turn did, for the #1761 reports.
+#[derive(Debug)]
+struct PageThrough {
+    result: Result<String, String>,
+    end_reason: Option<crate::TurnEndReason>,
+    dispatches: usize,
+    /// Request-to-request drops in message count: the compactions that removed messages.
+    compactions: usize,
+    reached_end: bool,
+    last_tool_result: String,
+}
+
+/// Write `out.md`, then read a `lines`-line file from the top, following each
+/// page's footer, at `num_ctx`.
+async fn page_through(num_ctx: u32, lines: usize) -> PageThrough {
+    let ws = tempfile::TempDir::new().unwrap();
+    let body: String = (1..=lines)
+        .map(|n| format!("L{n:04} the quick brown fox jumps over the lazy dog, again\n"))
+        .collect();
+    std::fs::write(ws.path().join("big.txt"), body).unwrap();
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/chat"))
+        .respond_with(PageThroughResponder {
+            last_line: format!("L{lines:04} "),
+        })
+        .mount(&server)
+        .await;
+    let messages = giant_prompt_messages("summarize big.txt");
+    let caveats = Caveats {
+        fs_read: Scope::All,
+        fs_write: Scope::only([ws.path().to_str().unwrap().to_string()]),
+        exec: Scope::none(),
+        net: Scope::none(),
+        max_calls: CountBound::Unlimited,
+        valid_for_generation: Scope::All,
+    };
+    let uri = server.uri();
+    let workspace = ws.path().to_str().unwrap();
+    let mut end_reason = None;
+    let ctx = ChatCtx {
+        workspace,
+        max_tool_rounds: 300,
+        num_ctx: Some(num_ctx),
+        end_reason: Some(&mut end_reason),
+        ..hard_budget_ctx(
+            &uri,
+            &messages,
+            &caveats,
+            "summarize big.txt",
+            BackendKind::Ollama,
+        )
+    };
+    let ctx = ChatCtx {
+        safe_context: None,
+        ..ctx
+    };
+    let result = chat_complete(ctx, &mut NoMcp).await;
+    let bodies: Vec<serde_json::Value> = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter_map(|r| serde_json::from_slice(&r.body).ok())
+        .collect();
+    let counts: Vec<usize> = bodies
+        .iter()
+        .map(|b| b["messages"].as_array().map_or(0, Vec::len))
+        .collect();
+    let tool_results: Vec<String> = bodies
+        .iter()
+        .filter_map(|b| {
+            b["messages"]
+                .as_array()?
+                .iter()
+                .rev()
+                .find(|m| m["role"] == "tool")
+                .map(|m| m["content"].as_str().unwrap_or("").to_string())
+        })
+        .collect();
+    assert!(
+        ws.path().join("out.md").exists(),
+        "the write before the reads must survive"
+    );
+    PageThrough {
+        result: result.map(|r| r.0).map_err(|e| format!("{e:#}")),
+        end_reason,
+        dispatches: bodies.len(),
+        compactions: counts.windows(2).filter(|w| w[1] < w[0]).count(),
+        reached_end: tool_results
+            .iter()
+            .any(|t| t.contains(&format!("L{lines:04} "))),
+        last_tool_result: tool_results
+            .last()
+            .cloned()
+            .unwrap_or_default()
+            .chars()
+            .take(300)
+            .collect(),
+    }
+}
+
+fn assert_no_refusal(report: &PageThrough) {
+    let err = report.result.as_ref().err().map_or("", String::as_str);
+    assert!(
+        !err.contains("refusing before inference dispatch"),
+        "#1761: a read caused a refusal: {report:#?}"
+    );
+}
+
+/// #1761 condition 4 (a): at the smallest window where a page is still useful
+/// (9216 here: base request plus what the loop can add leaves room), a plain
+/// read pages a file through to its last line and the turn finishes.
+#[tokio::test]
+async fn a_plain_read_pages_to_the_end_at_the_smallest_useful_window() {
+    let report = page_through(9_216, 300).await;
+    eprintln!("9216/300: {report:#?}");
+    assert_no_refusal(&report);
+    assert!(report.reached_end, "{report:#?}");
+    assert_eq!(report.result.as_deref(), Ok("done"), "{report:#?}");
+    assert_eq!(report.end_reason, Some(crate::TurnEndReason::Completed));
+}
+
+/// #1761 check 1 (b): at an ordinary window, a file five times the input
+/// budget pages exactly as on main: 12 dispatches, 3 compactions.
+#[tokio::test]
+async fn an_ordinary_window_pages_exactly_as_before() {
+    let report = page_through(32_768, 5_000).await;
+    eprintln!("32768/5000: {report:#?}");
+    assert_no_refusal(&report);
+    assert!(
+        report.reached_end && report.result.as_deref() == Ok("done"),
+        "{report:#?}"
+    );
+    assert_eq!(
+        (report.dispatches, report.compactions),
+        (12, 3),
+        "main pages this in 12 dispatches and 3 compactions"
+    );
+}
+
+/// #1761 (c): at 8192 the base request plus what the loop can add before the
+/// next send leaves less than a useful page. The read returns the notice, the
+/// turn ends normally, and the write before it survives. On main this read
+/// made the next request ~13284 tokens and the turn was refused.
+#[tokio::test]
+async fn below_a_useful_page_the_read_returns_the_notice() {
+    let report = page_through(8_192, 1_000).await;
+    eprintln!("8192/1000: {report:#?}");
+    assert_no_refusal(&report);
+    assert!(
+        report
+            .last_tool_result
+            .starts_with("read_file did not read big.txt"),
+        "{report:#?}"
+    );
+    assert_eq!(report.result.as_deref(), Ok("stuck"));
+    assert_eq!(report.end_reason, Some(crate::TurnEndReason::Completed));
+}
+
+/// #1761: a file that fits whole is read whole, exactly as on main, even at
+/// a window where a page that had to be cut would leave no room.
+#[tokio::test]
+async fn a_small_file_at_a_small_window_is_read_whole() {
+    let report = page_through(8_192, 20).await;
+    eprintln!("8192/20: {report:#?}");
+    assert_no_refusal(&report);
+    assert!(report.reached_end, "{report:#?}");
+    assert_eq!(report.result.as_deref(), Ok("done"), "{report:#?}");
+    assert_eq!(report.dispatches, 3, "write, one whole read, answer");
+}
+
+/// Scripted model: round 1 asks for two whole-file reads in ONE response;
+/// after that it answers in plain text.
+struct TwoReadsOneRoundResponder;
+
+impl Respond for TwoReadsOneRoundResponder {
+    fn respond(&self, req: &Request) -> ResponseTemplate {
+        let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+        let answered = body["messages"]
+            .as_array()
+            .is_some_and(|m| m.iter().any(|m| m["role"] == "tool"));
+        if answered {
+            return ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({"message": {"role": "assistant", "content": "done"}}),
+            );
+        }
+        let read = |path: &str| serde_json::json!({"function": {"name": "read_file", "arguments": {"path": path}}});
+        ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "message": {"role": "assistant", "content": "", "tool_calls": [read("a.txt"), read("b.txt")]}
+        }))
+    }
+}
+
+/// #1761 condition 2: two reads in one round share the free budget. The
+/// second read is priced against what the first one left, so the request
+/// after the round still passes its own preflight.
+#[tokio::test]
+async fn two_reads_in_one_round_share_the_free_budget() {
+    let ws = tempfile::TempDir::new().unwrap();
+    let body: String = (1..=1_000)
+        .map(|n| format!("L{n:04} the quick brown fox jumps over the lazy dog, again\n"))
+        .collect();
+    std::fs::write(ws.path().join("a.txt"), &body).unwrap();
+    std::fs::write(ws.path().join("b.txt"), &body).unwrap();
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/chat"))
+        .respond_with(TwoReadsOneRoundResponder)
+        .mount(&server)
+        .await;
+    let messages = giant_prompt_messages("compare a.txt and b.txt");
+    let caveats = Caveats {
+        fs_read: Scope::All,
+        fs_write: Scope::none(),
+        exec: Scope::none(),
+        net: Scope::none(),
+        max_calls: CountBound::Unlimited,
+        valid_for_generation: Scope::All,
+    };
+    let uri = server.uri();
+    let workspace = ws.path().to_str().unwrap();
+    let mut end_reason = None;
+    let ctx = ChatCtx {
+        workspace,
+        max_tool_rounds: 4,
+        num_ctx: Some(12_288),
+        end_reason: Some(&mut end_reason),
+        ..hard_budget_ctx(
+            &uri,
+            &messages,
+            &caveats,
+            "compare a.txt and b.txt",
+            BackendKind::Ollama,
+        )
+    };
+    let ctx = ChatCtx {
+        safe_context: None,
+        ..ctx
+    };
+    let result = chat_complete(ctx, &mut NoMcp).await;
+    let requests = server.received_requests().await.unwrap();
+    let last: serde_json::Value = serde_json::from_slice(&requests.last().unwrap().body).unwrap();
+    let results: Vec<String> = last["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "tool")
+        .map(|m| m["content"].as_str().unwrap_or("").to_string())
+        .collect();
+    let lens: Vec<usize> = results.iter().map(String::len).collect();
+    eprintln!(
+        "RESULT: {:?} END_REASON: {end_reason:?} TOOL_RESULT_LENS: {lens:?}",
+        result.as_ref().map(|r| r.0.clone())
+    );
+    assert_eq!(
+        result.as_ref().map(|r| r.0.as_str()).ok(),
+        Some("done"),
+        "{:?}",
+        result.as_ref().err()
+    );
+    assert_eq!(results.len(), 2, "both reads must answer");
+    assert!(
+        results[0].contains("call read_file with offset="),
+        "the first read is a page: {}",
+        results[0]
+    );
+    assert!(
+        results[0].len() + results[1].len() < 2 * results[0].len(),
+        "the second read must not take the whole free budget again: {lens:?}"
+    );
+}
