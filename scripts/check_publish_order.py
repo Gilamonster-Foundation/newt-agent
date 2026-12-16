@@ -457,14 +457,18 @@ def unpatched_acceptances(manifest, names):
     """({package: reason}, {package: why it does not count}) for `names` (#3163).
 
     An acceptance is a `[workspace.metadata.newt.publish-unpatched.<package>]`
-    table with a non-empty `reason` and the `rev` of the `[patch]` it was decided
-    for. A `[patch]` on another rev may carry a fix that decision never weighed,
-    so its acceptance does not count until it is made again for that rev.
+    table with a non-empty `reason` and the `rev` of the one `[patch]` it was
+    decided for. A `[patch]` on another rev may carry a fix that decision never
+    weighed, so its acceptance does not count until it is made again for that
+    rev. The rev must be a full commit id, because cargo also takes a ref, and a
+    branch moves.
     """
-    table = manifest
-    for key in PUBLISH_UNPATCHED:
+    table, accepted, refused = manifest, {}, {}
+    for depth, key in enumerate(PUBLISH_UNPATCHED, 1):
         table = table.get(key, {})
-    accepted, refused = {}, {}
+        if not isinstance(table, dict):
+            where = ".".join(PUBLISH_UNPATCHED[:depth])
+            return accepted, {name: f"[{where}] is not a table" for name in names}
     for name in names:
         if name not in table:
             continue
@@ -481,8 +485,14 @@ def unpatched_acceptances(manifest, names):
         ]
         if not isinstance(reason, str) or not reason.strip():
             refused[name] = "its acceptance gives no reason"
-        elif not isinstance(rev, str) or revs != [rev]:
-            named = ", ".join(f"rev {r}" if r else "no rev" for r in revs)
+        elif not isinstance(rev, str) or not rev:
+            refused[name] = "its acceptance names no rev"
+        elif not re.fullmatch(r"[0-9a-f]{40}", rev):
+            refused[name] = f"its acceptance names rev {rev}, not a full commit id"
+        elif len(revs) != 1:
+            refused[name] = f"its [patch] has {len(revs)} entries, and an acceptance covers one"
+        elif revs != [rev]:
+            named = f"rev {revs[0]}" if revs[0] else "no rev"
             refused[name] = f"it was accepted for rev {rev}, but its [patch] names {named}"
         else:
             accepted[name] = " ".join(reason.split())
