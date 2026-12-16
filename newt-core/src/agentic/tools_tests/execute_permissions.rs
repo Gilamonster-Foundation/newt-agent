@@ -303,6 +303,44 @@ async fn command_under_symlinked_read_grant_runs_without_asking() {
     );
 }
 
+/// Ground the lexical cwd precheck and grant projection in the same Linux
+/// shell invocation with and without a session binding.
+#[cfg(all(target_os = "linux", feature = "confine"))]
+#[tokio::test]
+async fn command_in_an_aliased_workspace_requires_its_launch_binding() {
+    let _lock = super::disable_ocap_tests::env_lock().await;
+    let _engine = super::disable_ocap_tests::EnvVar::set("NEWT_SHELL_ENGINE", "safe-subset");
+    let _ocap = super::disable_ocap_tests::EnvVar::unset("NEWT_DISABLE_OCAP");
+    let temp = tempfile::tempdir().unwrap();
+    let real = temp.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    let alias = temp.path().join("alias");
+    std::os::unix::fs::symlink(&real, &alias).unwrap();
+    let mut caveats = Caveats::top();
+    newt_policy::caveats::lock_fs_to_workspace(&mut caveats, alias.to_str().unwrap(), &[], &[]);
+    let bindings = crate::launch_authority::LaunchFsBindings::bind(&caveats);
+    for scoped in [false, true] {
+        let mut gate = MockGate::new(false, &caveats);
+        let run = run_tool_gated(
+            "run_command",
+            serde_json::json!({"command": "printf RAN"}),
+            &alias,
+            &caveats,
+            &mut gate,
+        );
+        let result = if scoped {
+            bindings.scope(run).await
+        } else {
+            run.await
+        };
+        assert_eq!(result.lines().any(|line| line == "RAN"), scoped, "{result}");
+        assert!(gate.asks.is_empty(), "{:?}: {result}", gate.asks);
+        if !scoped {
+            assert!(result.starts_with("capability denied:"), "{result}");
+        }
+    }
+}
+
 /// Ground the bridle grant projection in a real alias shared by a launch read
 /// and a later write approval. Only the launch axis has a binding.
 #[cfg(unix)]
@@ -321,6 +359,8 @@ fn recalled_filesystem_roots_reach_bridle_unchanged() {
     };
     let bindings = crate::launch_authority::LaunchFsBindings::bind(&launch);
     let recalled = newt_policy::widen_caveats(&launch, &[(DenialKind::FsWrite, named.clone())]);
+    #[cfg(target_os = "macos")]
+    let named = newt_policy::fs_aliases::rewrite(&named).into_owned();
     let grant = bindings.for_spawn(recalled);
     assert_eq!(
         grant.fs_read,
@@ -355,6 +395,7 @@ async fn a_command_directory_outside_the_read_scope_is_asked_for() {
         fs_write: Scope::none(),
         ..Caveats::top()
     };
+    let bindings = crate::launch_authority::LaunchFsBindings::bind(&caveats);
     for (command, allow) in [
         (
             serde_json::json!({"command": "printf RAN", "cwd": other}),
@@ -381,14 +422,15 @@ async fn a_command_directory_outside_the_read_scope_is_asked_for() {
     ] {
         let mut gate = MockGate::new(allow, &caveats);
         let execution = std::sync::OnceLock::new();
-        let result = execute_tool_with_collaborators(
+        let mut mcp = NoMcp;
+        let run = execute_tool_with_collaborators(
             "run_command",
             &command,
-            &workspace.to_string_lossy(),
+            workspace.to_str().unwrap(),
             false,
             20,
             &caveats,
-            &mut NoMcp,
+            &mut mcp,
             ToolCollaborators {
                 permission_gate: Some(&mut gate as &mut dyn PermissionGate),
                 execution: Some(&execution),
@@ -397,10 +439,8 @@ async fn a_command_directory_outside_the_read_scope_is_asked_for() {
             false,
             PromptDisposition::Act,
             None,
-        )
-        .await
-        .unwrap()
-        .unwrap();
+        );
+        let result = bindings.scope(run).await.unwrap().unwrap();
         let asked = if command["cwd"] == serde_json::json!(workspace) {
             vec![]
         } else {

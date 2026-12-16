@@ -437,14 +437,25 @@ fn resolve_workspace_relative_dir(
     if !newt_policy::caveats::permits_path(read_scope, &lexical.to_string_lossy()) {
         return None;
     }
-    let canonical_workspace = dunce::canonicalize(workspace).ok()?;
-    let canonical_dir = dunce::canonicalize(lexical).ok()?;
+    let canonical_workspace = workspace.canonicalize().ok()?;
+    let canonical_dir = lexical.canonicalize().ok()?;
     if !canonical_dir.is_dir() || !canonical_dir.starts_with(&canonical_workspace) {
         return None;
     }
-    // Use the launch binding for the physical half of the dual fence check.
+    // The physical half of the fence compares like spellings. Resolve only
+    // unbound names here, as the router did before launch bindings.
     let bindings = crate::launch_authority::LaunchFsBindings::current();
-    if !bindings.permits_resolved_read(read_scope, canonical_dir.to_str()?) {
+    if !bindings.permits_read_directory(read_scope, &canonical_dir, |unbound| {
+        let newt_policy::caveats::Scope::Only(roots) = unbound else {
+            return true;
+        };
+        let resolved = newt_policy::caveats::Scope::only(roots.iter().map(|root| {
+            std::fs::canonicalize(root)
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_else(|_| root.clone())
+        }));
+        newt_policy::caveats::permits_path(&resolved, &canonical_dir.to_string_lossy())
+    }) {
         return None;
     }
     let relative = canonical_dir.strip_prefix(&canonical_workspace).ok()?;
@@ -2143,9 +2154,9 @@ mod tests {
     /// canonicalize the tempdir path up front (unlike `CdFixture::new`),
     /// so the workspace root passed to `classify_call` is itself the
     /// symlinked string this test is about.
-    #[tokio::test]
+    #[test]
     #[cfg(not(windows))]
-    async fn a_symlinked_workspace_root_still_folds_a_cd() {
+    fn a_symlinked_workspace_root_still_folds_a_cd() {
         let real = tempfile::TempDir::new().expect("tempdir");
         let real_root = real.path().canonicalize().expect("canonicalize tempdir");
         std::fs::create_dir(real_root.join("sub")).expect("mkdir sub");
@@ -2161,15 +2172,13 @@ mod tests {
             fs_read: scope.clone(),
             ..crate::Caveats::top()
         });
-        assert_eq!(
-            bindings
-                .scope(async { RouteTable::builtin().classify_call(&call, &link, &scope) })
-                .await,
-            RouteDecision::Route {
-                tool: "build_exec",
-                args: json!({ "argv": ["cargo", "test"], "cwd": "sub" }),
-            }
-        );
+        let classify = || RouteTable::builtin().classify_call(&call, &link, &scope);
+        let expected = RouteDecision::Route {
+            tool: "build_exec",
+            args: json!({ "argv": ["cargo", "test"], "cwd": "sub" }),
+        };
+        assert_eq!(bindings.scope_sync(classify), expected);
+        assert_eq!(classify(), expected);
         std::fs::remove_file(&link).ok();
     }
 

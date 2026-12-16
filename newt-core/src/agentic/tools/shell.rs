@@ -1469,7 +1469,8 @@ pub(super) fn declared_filesystem_requests(
 
 /// The read request for a command directory outside `caveats.fs_read`, named
 /// as the shell resolves it (a grant of a symlink's own name would not cover
-/// the retry). `None` when the target is already readable, or the
+/// the retry). Unbound grants may cover either spelling. A launch grant
+/// must cover the resolved target. Returns `None` when covered or the
 /// directory does not resolve: that is the shell's error to report.
 #[cfg(feature = "confine")]
 fn command_directory_request(
@@ -1477,10 +1478,19 @@ fn command_directory_request(
     cwd: &str,
     caveats: &newt_policy::caveats::Caveats,
 ) -> Option<PermissionRequest> {
-    let resolved = dunce::canonicalize(cwd).ok()?;
+    let resolved = std::fs::canonicalize(cwd).ok()?;
     let target = resolved.to_str()?;
     let bindings = crate::launch_authority::LaunchFsBindings::current();
-    (!bindings.permits_resolved_read(&caveats.fs_read, target)).then(|| PermissionRequest {
+    let readable = bindings.permits_read_directory(&caveats.fs_read, &resolved, |unbound| {
+        newt_policy::caveats::permits_path(unbound, cwd)
+            || newt_policy::caveats::permits_path(unbound, target)
+    });
+    let target = if bindings.is_empty() {
+        target
+    } else {
+        dunce::simplified(&resolved).to_str()?
+    };
+    (!readable).then(|| PermissionRequest {
         tool: "run_command".into(),
         kind: DenialKind::FsRead,
         target: target.into(),

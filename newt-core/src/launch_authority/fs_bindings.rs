@@ -35,9 +35,10 @@ impl LaunchFsBindings {
                 })
                 .collect()
         }
-        let mut read = resolve(&launch.fs_read, &Targets::new());
+        // Even an unchanged read spelling has a captured target. Directory
+        // checks must distinguish it from a later, unbound approval.
+        let read = resolve(&launch.fs_read, &Targets::new());
         let mut write = resolve(&launch.fs_write, &read);
-        read.retain(|name, target| name != target);
         write.retain(|name, target| name != target);
         Self { read, write }
     }
@@ -85,13 +86,30 @@ impl LaunchFsBindings {
         }
     }
 
-    pub(crate) fn permits_resolved_read(&self, scope: &Scope<String>, target: &str) -> bool {
+    /// Compare captured read targets physically. For the remaining names the
+    /// caller applies its original directory check (command start or cd fold).
+    pub(crate) fn permits_read_directory(
+        &self,
+        scope: &Scope<String>,
+        target: &std::path::Path,
+        unbound: impl FnOnce(&Scope<String>) -> bool,
+    ) -> bool {
         if self.read.is_empty() {
-            return newt_policy::caveats::covers_path(scope, target);
+            return unbound(scope);
         }
-        let mut projected = scope.clone();
-        Self::project(&mut projected, &self.read);
-        newt_policy::caveats::covers_path(&projected, target)
+        let Scope::Only(roots) = scope else {
+            return true;
+        };
+        let bound = Scope::only(roots.iter().filter_map(|name| self.read.get(name).cloned()));
+        target
+            .to_str()
+            .is_some_and(|path| newt_policy::caveats::covers_path(&bound, path))
+            || unbound(&Scope::only(
+                roots
+                    .iter()
+                    .filter(|name| !self.read.contains_key(*name))
+                    .cloned(),
+            ))
     }
 
     /// Project only exact members of the effective grant, on their own axis.

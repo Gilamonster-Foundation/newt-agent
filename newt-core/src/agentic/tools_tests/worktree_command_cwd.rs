@@ -542,6 +542,7 @@ async fn shell_task_cwd_2780_build_routes_keep_authority() {
             &[],
             &[],
         );
+        let bindings = crate::launch_authority::LaunchFsBindings::bind(&caveats);
         for (name, args) in [
             ("run_command", serde_json::json!({"command":"cargo check"})),
             (
@@ -560,27 +561,28 @@ async fn shell_task_cwd_2780_build_routes_keep_authority() {
             let mut gate = Gate::default();
             let execution = std::sync::OnceLock::new();
             let directory = std::sync::OnceLock::new();
-            let result = execute(
-                &mut Notices::default(),
-                name,
-                &args,
-                original.to_str().unwrap(),
-                false,
-                40,
-                &caveats,
-                &mut crate::agentic::NoMcp,
-                ToolCollaborators {
-                    worktree_session: Some(&session),
-                    command_directory: Some(&directory),
-                    exec_floor: Some(&caveats.exec),
-                    permission_gate: Some(&mut gate),
-                    execution: Some(&execution),
-                    ..Default::default()
-                },
-                false,
-                PromptDisposition::Act,
-            )
-            .await;
+            let result = bindings
+                .scope(execute(
+                    &mut Notices::default(),
+                    name,
+                    &args,
+                    original.to_str().unwrap(),
+                    false,
+                    40,
+                    &caveats,
+                    &mut crate::agentic::NoMcp,
+                    ToolCollaborators {
+                        worktree_session: Some(&session),
+                        command_directory: Some(&directory),
+                        exec_floor: Some(&caveats.exec),
+                        permission_gate: Some(&mut gate),
+                        execution: Some(&execution),
+                        ..Default::default()
+                    },
+                    false,
+                    PromptDisposition::Act,
+                ))
+                .await;
             assert_eq!(
                 execution.get(),
                 Some(&crate::ExecOutcome::Denied),
