@@ -820,12 +820,16 @@ fn plan_governed_push(
     // The LITERAL `remote.<name>.url` (never `git remote get-url`, which
     // applies insteadOf): what the operator approves is what staging dials.
     let url = staging::literal_remote_url(&common_dir, &request.remote, held)?;
-    let host = crate::git_hardening::push_url_host(&url)?;
+    // The detail names the URL, so only this fixed reason reaches the model.
+    let unsupported = |detail: String| {
+        staging::Refusal::from(detail)
+            .with_reason("a governed push supports only an https or ssh remote on github.com")
+    };
+    let host = crate::git_hardening::push_url_host(&url).map_err(unsupported)?;
     let Some((owner, name)) = crate::git_hardening::github_owner_repo(&url) else {
-        return Err(format!(
+        return Err(unsupported(format!(
             "refused: a governed push is only supported for a github.com remote (got {url})"
-        )
-        .into());
+        )));
     };
 
     // F3: pin the commit at PLAN time; it is carried to the dial unchanged.
@@ -5892,6 +5896,31 @@ mod governed_push_tests {
         )
         .unwrap_err();
         assert!(err.contains("unsupported"), "{err}");
+    }
+
+    /// #3721: a remote the broker cannot push to is refused for that
+    /// reason. The result used to blame tool ownership and read authority,
+    /// because the refusal carried no reason safe to show.
+    #[test]
+    fn an_unsupported_remote_is_refused_for_what_it_is() {
+        if !fence() {
+            return;
+        }
+        let _env = BrokerEnv::new();
+        for url in ["https://gitlab.example.com/o/r.git", "/srv/git/r.git"] {
+            let repo = repo_on_feature_branch();
+            git(repo.path(), &["remote", "set-url", "origin", url]);
+            let caveats = read_only(&[repo.path()]);
+            let output = execute_governed_push("git push", repo.path(), &caveats, &mut None, None);
+            assert!(
+                output.contains("only an https or ssh remote on github.com"),
+                "{output}"
+            );
+            assert!(
+                !output.contains("ownership") && !output.contains(url),
+                "{output}"
+            );
+        }
     }
 
     #[test]
