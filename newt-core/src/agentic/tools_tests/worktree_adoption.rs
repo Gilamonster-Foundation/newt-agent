@@ -71,7 +71,7 @@ fn worktree_adoption_creation_requires_the_command_and_verified_metadata() {
         &read_caveats(&[temp.path()]),
         Path::new("/fixture/git")
     )
-    .is_none());
+    .is_err());
     for cmd in [
         "echo 'git worktree add /tmp/fake'",
         "git worktree list",
@@ -86,7 +86,7 @@ fn worktree_adoption_creation_requires_the_command_and_verified_metadata() {
                 &read_caveats(&[temp.path()]),
                 Path::new("/fixture/git")
             )
-            .is_none(),
+            .is_err(),
             "{cmd}"
         );
     }

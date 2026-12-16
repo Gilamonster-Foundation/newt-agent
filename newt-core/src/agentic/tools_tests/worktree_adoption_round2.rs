@@ -375,7 +375,7 @@ fn worktree_adoption_round2_siblings_cannot_hide_creation() {
                 &read_caveats(&[temp.path()]),
                 Path::new("/fixture/git")
             )
-            .is_some(),
+            .is_ok(),
             cfg!(unix),
             "{suffix}: {:?}",
             crate::shell_inspect::inspect_shell(args["command"].as_str().unwrap())
