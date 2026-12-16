@@ -794,10 +794,20 @@ async fn denied_parent_keeps_child_authority(
         gate.refreshes, 1,
         "only the existing dispatch refresh is allowed"
     );
-    assert!(
-        gate.requests.is_empty(),
-        "cwd refusal must not invent an approval"
+    // #3693: the directory is asked for once, as a read, and nothing else.
+    assert_eq!(
+        gate.requests,
+        vec![(
+            newt_policy::DenialKind::FsRead,
+            parent
+                .canonicalize()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        )],
+        "{denied}"
     );
+    gate.requests.clear();
 
     for capability in ["fs_read", "fs_write"] {
         let refreshes = gate.refreshes;
