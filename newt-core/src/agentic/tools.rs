@@ -477,8 +477,7 @@ pub(crate) fn validate_tool_call_batch(
 /// confined shell route return Unavailable. This does not assert the runtime
 /// bypass: host admission still requires it, no broker/lease, and a permitting
 /// execution floor. Full access alone is insufficient. See
-/// `docs/decisions/confine_feature.md`. Workspace bridle patches still provide
-/// Newt-specific APIs; this feature does not repair the published-crate defect.
+/// `docs/decisions/confine_feature.md`.
 ///
 /// `web_fetch` is not bypassed: `crate::web_fetch` is the owned leash-enforcing
 /// implementation. File tools keep the newt-native workspace fence. Removing

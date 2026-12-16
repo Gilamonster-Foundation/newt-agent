@@ -123,7 +123,7 @@ Strip trailing ` (*)`, deduplicate, and count. Measurements on 2026-11-27:
 
 The default and markdown-only ceilings remain 530 and 430; a ceiling may only go down.
 
-The vendored Linux `build_isolation` module stays available without a new Cargo
+`agent-bridle-fdguard`'s Linux `build_isolation` module stays available without a new Cargo
 feature. Its `seccompiler` and `linux-raw-sys` package versions already occur in
 the off closure through `newt-policy` and `rustix`; sharing it adds no dependency
 package beyond replacing the descriptor guard itself. A new feature would not

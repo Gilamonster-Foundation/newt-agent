@@ -1756,7 +1756,7 @@ fn the_real_workspace_root_set_is_unchanged() {
          router extracted from newt-core (#2234); 31 -> 32 adds `newt-policy`, the policy layer \
          extracted from newt-core (#3160); 32 -> 33 adds `newt-mcp-config`, the MCP \
          configuration crate extracted from newt-core. The temporary descriptor-guard copy is \
-         removed in favor of the shared vendored leaf. All production laws also scan \
+         removed in favor of the shared `agent-bridle-fdguard` leaf. All production laws also scan \
          these new crates; their existing baselines do not increase"
     );
     for member in [
