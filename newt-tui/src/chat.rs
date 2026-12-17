@@ -3382,7 +3382,6 @@ fn session_body(
     // Claude Code config). Failures are logged + skipped; their tools are added
     // to the agent's tool set, namespaced `server__tool`. `newt doctor` shows
     // the same discovery if a server is missing.
-    let cfg_mcp_servers = cfg.mcp_servers.clone();
     let sanitize_mcp = cfg
         .tui
         .as_ref()
@@ -3403,7 +3402,7 @@ fn session_body(
     explicit_net_hosts.dedup();
     let startup_caveats =
         permission_state.recalled_caveats(cap.caveats(), cap.delegation().map(|d| d.caveats()))?;
-    let startup_cancel = std::sync::atomic::AtomicBool::new(false);
+    let startup_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let startup_exit = std::sync::atomic::AtomicBool::new(false);
     permission_state.mcp_net_prompt_default = cfg
         .tui
@@ -3452,24 +3451,79 @@ fn session_body(
             }
             permission_gate.as_mut()?.ask_mcp_net_grant(request)
         };
-        Ok(rt.block_on(Mcp::connect(
-            workspace,
-            &cfg_mcp_servers,
-            sanitize_mcp,
-            &allow_insecure_hosts,
-            // #1243 Leg 3: the full session leash (not just its net axis) so a
-            // spawned stdio MCP server is confined to the session's authority.
-            crate::mcp::McpLaunchAuthority {
-                caveats: &connect_caveats,
-                fs_bindings: &cap.fs_bindings,
-                protection: workspace_settings.protection.clone(),
-                session: Some(lifecycle_session.as_str()),
-                // Only the RichTUI has the picker that grants model access.
-                grant_required: surface_is_rich,
-            },
-            &explicit_net_hosts,
-            Some((&mut grant_net, &startup_cancel)),
-        )))
+        let entries = Mcp::discover(workspace, &cfg.mcp_servers, sanitize_mcp);
+        let total = entries.iter().filter(|e| e.enabled).count();
+        let watching = interactive && total != 0;
+        if watching {
+            surface.turn_started(startup_cancel.clone());
+        }
+        let spinner = (watching && !terminal_owns_turn)
+            .then(|| {
+                newt_core::tty::Spinner::start(
+                    "Connecting MCP servers",
+                    newt_core::tty::Sink::Stdout,
+                    color,
+                )
+            })
+            .flatten();
+        let pending = std::cell::RefCell::new(Vec::<String>::new());
+        let completed = std::cell::Cell::new(0);
+        let mcp =
+            crate::with_interrupt_watch(watching && !terminal_owns_turn, &startup_cancel, || {
+                rt.block_on(Mcp::connect(
+                    entries,
+                    sanitize_mcp,
+                    &allow_insecure_hosts,
+                    // #1243 Leg 3: the full session leash (not just its net axis) so a
+                    // spawned stdio MCP server is confined to the session's authority.
+                    crate::mcp::McpLaunchAuthority {
+                        caveats: &connect_caveats,
+                        fs_bindings: &cap.fs_bindings,
+                        protection: workspace_settings.protection.clone(),
+                        session: Some(lifecycle_session.as_str()),
+                        // Only the RichTUI has the picker that grants model access.
+                        grant_required: surface_is_rich,
+                    },
+                    &explicit_net_hosts,
+                    (
+                        interactive
+                            .then_some(&mut grant_net as &mut crate::mcp::McpNetGrantPrompt<'_>),
+                        &startup_cancel,
+                    ),
+                    |name, starting| {
+                        let name = name.escape_debug().to_string();
+                        let mut pending = pending.borrow_mut();
+                        if starting {
+                            pending.push(name);
+                        } else {
+                            pending.retain(|running| running != &name);
+                            completed.set(completed.get() + 1);
+                        }
+                        if pending.is_empty() {
+                            return;
+                        }
+                        let control = if watching && (terminal_owns_turn || cfg!(unix)) {
+                            " · Ctrl-C cancels"
+                        } else {
+                            ""
+                        };
+                        let label = format!(
+                            "MCP {}/{total} finished · connecting {}{control}",
+                            completed.get(),
+                            pending.join(", ")
+                        );
+                        if let Some(spinner) = &spinner {
+                            spinner.set_label(&label);
+                        } else {
+                            print_newt(&label, color, verbose);
+                        }
+                    },
+                ))
+            });
+        if watching {
+            surface.turn_ended();
+        }
+        Ok(mcp)
     })?;
     if startup_exit.load(std::sync::atomic::Ordering::Relaxed) {
         return Ok(());
@@ -3480,12 +3534,8 @@ fn session_body(
     if std::env::var("NEWT_WEB_DECISIONS").is_ok() {
         permission_state.web_store = conversation_store.clone();
     }
-    if !mcp.is_empty() {
-        print_newt(
-            &format!("MCP: {}", mcp.summary().join(", ")),
-            color,
-            verbose,
-        );
+    if let Some(summary) = mcp.summary() {
+        print_newt(&format!("MCP: {summary}"), color, verbose);
     }
     println!();
 

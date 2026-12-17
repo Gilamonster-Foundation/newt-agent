@@ -47,6 +47,7 @@ newtui = { workspace = true, optional = true }
 async-trait.workspace = true
 libc.workspace = true
 tokio.workspace = true
+futures-util = "0.3"
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true

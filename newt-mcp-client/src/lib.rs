@@ -1793,23 +1793,13 @@ impl HttpTransport {
         admitted: &newt_mcp_config::mcp::AdmittedServer<'_>,
         caveats: &Caveats,
     ) -> Result<Self> {
-        Self::connect_with_runtime_bearer(admitted, caveats, None, false, &[])
-    }
-
-    fn connect_with_runtime_bearer(
-        admitted: &newt_mcp_config::mcp::AdmittedServer<'_>,
-        caveats: &Caveats,
-        runtime_bearer: Option<&str>,
-        allow_insecure_authorization: bool,
-        explicit_net_hosts: &[String],
-    ) -> Result<Self> {
         Self::connect_with_runtime_bearer_and_resolver(
             admitted,
             caveats,
-            runtime_bearer,
-            allow_insecure_authorization,
+            None,
+            false,
             &system_resolver,
-            explicit_net_hosts,
+            &[],
         )
     }
 
@@ -1821,6 +1811,27 @@ impl HttpTransport {
         resolver: &impl Fn(&str, u16) -> std::io::Result<Vec<std::net::SocketAddr>>,
         explicit_net_hosts: &[String],
     ) -> Result<Self> {
+        let (url, headers) = Self::prepare_http(
+            admitted,
+            caveats,
+            runtime_bearer,
+            allow_insecure_authorization,
+        )?;
+        let origin = resolve_origin(&url, resolver).with_context(|| {
+            format!(
+                "MCP server `{}`: resolving HTTP origin",
+                admitted.entry().name
+            )
+        })?;
+        Self::from_origin(admitted, caveats, explicit_net_hosts, url, headers, origin)
+    }
+
+    fn prepare_http(
+        admitted: &newt_mcp_config::mcp::AdmittedServer<'_>,
+        caveats: &Caveats,
+        runtime_bearer: Option<&str>,
+        allow_insecure_authorization: bool,
+    ) -> Result<(reqwest::Url, reqwest::header::HeaderMap)> {
         // Admission is a compile-time precondition of a dial (see stdio `spawn`).
         let entry = admitted.entry();
         let raw_url = entry
@@ -1919,12 +1930,22 @@ impl HttpTransport {
             }
             .into());
         }
-        let origin = resolve_origin(&parsed_url, resolver)
-            .with_context(|| format!("MCP server `{}`: resolving HTTP origin", entry.name))?;
+        Ok((parsed_url, headers))
+    }
+
+    fn from_origin(
+        admitted: &newt_mcp_config::mcp::AdmittedServer<'_>,
+        caveats: &Caveats,
+        explicit_net_hosts: &[String],
+        url: reqwest::Url,
+        headers: reqwest::header::HeaderMap,
+        origin: ResolvedOrigin,
+    ) -> Result<Self> {
+        let entry = admitted.entry();
         let exact_private_approval =
             HttpNetworkPolicy::with_explicit_hosts(&caveats.net, explicit_net_hosts)
-                .explicitly_grants_host(&canonical.host);
-        let loopback_origin = host_is_loopback(&canonical.host);
+                .explicitly_grants_host(&origin.host);
+        let loopback_origin = host_is_loopback(&origin.host);
         if loopback_origin
             && origin
                 .addresses
@@ -1934,11 +1955,11 @@ impl HttpTransport {
             return Err(anyhow!(
                 "MCP server `{}`: loopback development host `{}` resolved outside loopback",
                 entry.name,
-                canonical.host
+                origin.host
             ));
         }
         screen_resolved_addresses(
-            &canonical.host,
+            &origin.host,
             &origin.addresses,
             exact_private_approval || loopback_origin,
         )?;
@@ -1963,7 +1984,7 @@ impl HttpTransport {
         };
         Ok(Self {
             client,
-            url,
+            url: url.into(),
             headers,
             session_id: None,
             protocol_version: None,
@@ -2382,13 +2403,16 @@ pub async fn connect_http_with_runtime_bearer(
             entry.name
         ));
     }
-    let transport = HttpTransport::connect_with_runtime_bearer(
-        admitted,
-        caveats,
-        bearer,
-        allow_insecure_authorization,
-        explicit_net_hosts,
-    )?;
+    let (url, headers) =
+        HttpTransport::prepare_http(admitted, caveats, bearer, allow_insecure_authorization)?;
+    // Only DNS can outlive a cancelled lookup. Screening, dialing and sending
+    // credentials stay on the owning future, after the bounded resolver returns.
+    let lookup = url.clone();
+    let origin = tokio::task::spawn_blocking(move || resolve_origin(&lookup, &system_resolver))
+        .await?
+        .with_context(|| format!("MCP server `{}`: resolving HTTP origin", entry.name))?;
+    let transport =
+        HttpTransport::from_origin(admitted, caveats, explicit_net_hosts, url, headers, origin)?;
     let net = net_posture(
         caveats,
         transport.egress_proxied(),

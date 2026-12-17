@@ -210,6 +210,7 @@ mod tests {
                 &stdio,
                 None,
                 Some(McpStatus::Skipped {
+                    cause: crate::mcp::StartupCause::Connection,
                     reason: "generic connection failure".into(),
                     operator_stdio_detail: Some(
                         "exit status 2 · stderr: configuration missing".into(),

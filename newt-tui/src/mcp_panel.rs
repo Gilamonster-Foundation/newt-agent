@@ -674,6 +674,7 @@ mod tests {
         fixture.entry.transport = newt_core::mcp::TransportKind::Stdio;
         fixture.entry.url = None;
         fixture.status = Some(McpStatus::Skipped {
+            cause: crate::mcp::StartupCause::Connection,
             reason: "server closed during initialize".into(),
             operator_stdio_detail: Some("exit status 2 · stderr: configuration missing".into()),
             http_status: None,
