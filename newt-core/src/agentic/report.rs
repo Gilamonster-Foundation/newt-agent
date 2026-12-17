@@ -168,6 +168,61 @@ pub fn render_report_tool_definition() -> serde_json::Value {
 }
 
 // ---------------------------------------------------------------------------
+// HTML in a body (#3694)
+// ---------------------------------------------------------------------------
+
+/// Inline tags a model reaches for, and the Markdown that says the same. Any
+/// other inline tag stays literal: `Vec<T>` in prose parses as one.
+#[cfg(feature = "markdown")]
+const INLINE_TAGS: &[(&[&str], &str)] = &[
+    (&["<b>", "</b>", "<strong>", "</strong>"], "**"),
+    (&["<i>", "</i>", "<em>", "</em>"], "*"),
+    (&["<code>", "</code>"], "`"),
+    (&["<br>", "<br/>", "<br />"], "  \n"),
+];
+
+/// A model sometimes writes a report body in HTML although the schema asks for
+/// Markdown (#3694). The dialect shows raw HTML as literal tags by design, so
+/// it is turned into Markdown here, at the tool boundary, before the dialect
+/// sees it: an HTML block through the converter `web_fetch` already uses, and
+/// the inline tags in [`INLINE_TAGS`] by name. Everything else is untouched.
+#[cfg(feature = "markdown")]
+fn html_as_markdown(body: &str) -> std::borrow::Cow<'_, str> {
+    use pulldown_cmark::{Event, Tag};
+    let (mut out, mut done) = (String::new(), 0);
+    for (event, range) in crate::markup::dialect::parse(body).into_offset_iter() {
+        let markdown = match event {
+            // A block the converter makes nothing of is not a document
+            // fragment (a lone `<T>` on a line), so it stays as written.
+            Event::Start(Tag::HtmlBlock) => htmd::convert(&body[range.clone()])
+                .ok()
+                .filter(|markdown| !markdown.trim().is_empty())
+                .map(|markdown| format!("{markdown}\n\n")),
+            Event::InlineHtml(tag) => INLINE_TAGS
+                .iter()
+                .find(|(tags, _)| tags.contains(&tag.to_ascii_lowercase().as_str()))
+                .map(|(_, markdown)| (*markdown).to_string()),
+            _ => None,
+        };
+        if let Some(markdown) = markdown.filter(|_| range.start >= done) {
+            out.push_str(&body[done..range.start]);
+            out.push_str(&markdown);
+            done = range.end;
+        }
+    }
+    if done == 0 {
+        return body.into();
+    }
+    out.push_str(&body[done..]);
+    out.into()
+}
+
+#[cfg(not(feature = "markdown"))]
+fn html_as_markdown(body: &str) -> std::borrow::Cow<'_, str> {
+    body.into()
+}
+
+// ---------------------------------------------------------------------------
 // Compose (pure) — split from I/O so the unit tier stays fs/term-free
 // ---------------------------------------------------------------------------
 
@@ -218,7 +273,7 @@ fn compose_document(args: &serde_json::Value) -> Result<(String, String), String
 
     // Optional intro/summary body.
     if let Some(body) = args["body"].as_str() {
-        let body = body.trim();
+        let body = html_as_markdown(body.trim());
         if !body.is_empty() {
             let _ = writeln!(md, "\n{body}");
         }
@@ -241,7 +296,7 @@ fn compose_document(args: &serde_json::Value) -> Result<(String, String), String
                     )
                 })?,
             };
-            let sbody = section["body"].as_str().unwrap_or("").trim();
+            let sbody = html_as_markdown(section["body"].as_str().unwrap_or("").trim());
             let smarker = sstatus.marker();
             if smarker.is_empty() {
                 let _ = writeln!(md, "\n## {heading}");
@@ -447,6 +502,36 @@ mod tests {
         let def = render_report_tool_definition();
         assert_eq!(def["function"]["name"], "render_report");
         assert_eq!(def["function"]["parameters"]["required"], json!(["title"]));
+    }
+
+    /// #3694: a body written in HTML reaches the dialect as Markdown. It used
+    /// to be shown as literal `<table><tr><td>` text.
+    #[cfg(feature = "markdown")]
+    #[test]
+    fn html_in_a_body_becomes_markdown() {
+        let (md, _) = compose(json!({
+            "title": "Split",
+            "body": "<b>Blocker 1:</b> the fence<br><br><b>Blocker 2:</b> `Vec<T>` and Vec<T>",
+            "sections": [{"heading": "Pieces", "body": "Before.\n\n<table>\n<tr><th>Piece</th><th>Move\nto</th></tr>\n<tr><td><code>WorktreeWorkspace</code> (struct +\nimpl)</td><td>core</td></tr>\n</table>\n\nAfter **this**.\n\n<T>\n"}]
+        }))
+        .unwrap();
+        assert!(md.contains("**Blocker 1:** the fence"), "{md}");
+        assert!(md.contains("**Blocker 2:** `Vec<T>` and Vec<T>"), "{md}");
+        assert!(
+            md.contains("| Piece ") && md.contains("| Move to |"),
+            "{md}"
+        );
+        assert!(
+            md.contains("| `WorktreeWorkspace` (struct + impl) | core "),
+            "{md}"
+        );
+        assert!(
+            md.contains("Before.\n") && md.contains("\nAfter **this**.\n\n<T>"),
+            "{md}"
+        );
+        for tag in ["<table", "<tr", "<td", "<b>", "<br", "<code"] {
+            assert!(!md.contains(tag), "{tag} survived: {md}");
+        }
     }
 
     #[test]
