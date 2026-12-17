@@ -252,7 +252,7 @@ pub(super) fn tool_result_room(
     let budget = calibrate_down(authoritative_budget?, calibration);
     Some(super::tools::ReadRoom {
         tokens: budget.saturating_sub(committed.tokens),
-        round: committed.round,
+        next_step: budget.saturating_sub(committed.tokens.saturating_sub(committed.round)),
         reserve: loop_added,
         estimation,
     })

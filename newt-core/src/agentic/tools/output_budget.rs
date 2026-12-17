@@ -503,9 +503,10 @@ pub(crate) struct PageBudget {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ReadRoom {
     pub(crate) tokens: usize,
-    /// The part of the request this round's other results take. The next
-    /// step gives it back, so a read refused for it can be retried there.
-    pub(crate) round: usize,
+    /// The room the next step has: the budget less the irreducible part,
+    /// without this round's results. A read refused for want of room can be
+    /// retried there only if this, less the reserve, holds a useful page.
+    pub(crate) next_step: usize,
     pub(crate) reserve: usize,
     pub(crate) estimation: crate::tokens::TokenEstimation,
 }
@@ -564,13 +565,12 @@ impl PageBudget {
             return String::new();
         };
         let left = room.tokens.saturating_sub(room.reserve);
-        let next_step = (room.tokens + room.round).saturating_sub(room.reserve);
+        let next_step = room.next_step.saturating_sub(room.reserve);
         let floor = "x".repeat(cap_estimator().chars_for_tokens(MIN_PAGE_TOKENS));
         if next_step >= room.cost(&floor) {
             format!(
                 "read_file did not read {path}: the other results in this step used the input \
-                 budget (~{left} tokens left). Read {path} again in your next step, when a page \
-                 will fit."
+                 budget (~{left} tokens left). Read {path} again in your next step."
             )
         } else {
             format!(
@@ -680,7 +680,7 @@ mod tests {
             tool_offload: false,
             room: Some(ReadRoom {
                 tokens,
-                round: 0,
+                next_step: tokens,
                 reserve: 0,
                 estimation: crate::tokens::TokenEstimation::default(),
             }),
@@ -772,7 +772,7 @@ mod tests {
         let body = numbered(5_000);
         let round_used = PageBudget {
             room: Some(ReadRoom {
-                round: 2_000,
+                next_step: 2_040,
                 ..room(40).room.unwrap()
             }),
             ..room(0)
@@ -789,6 +789,37 @@ mod tests {
             "{never}"
         );
         assert!(!never.contains("again in your next step"), "{never}");
+    }
+
+    /// #1761 review: a round already past the budget leaves `tokens` at zero.
+    /// The next step's room is the budget less the irreducible part, not this
+    /// round's results, so the notice must not promise a retry it cannot keep.
+    /// Budget 6553, irreducible 6000, 3000 tokens of earlier results this round.
+    #[test]
+    fn a_round_past_the_budget_does_not_promise_the_next_step() {
+        let committed = crate::agentic::send_budget::Committed {
+            tokens: 9_000,
+            round: 3_000,
+        };
+        let room = crate::agentic::send_budget::tool_result_room(
+            Some(6_553),
+            committed,
+            983,
+            1.0,
+            crate::tokens::TokenEstimation::default(),
+        )
+        .unwrap();
+        assert_eq!((room.tokens, room.next_step), (0, 553));
+        let budget = PageBudget {
+            tool_offload: false,
+            room: Some(room),
+        };
+        let notice =
+            fit_read_page("big.txt", &numbered(5_000), None, None, None, budget).unwrap_err();
+        assert!(
+            notice.contains("reading again will not change that"),
+            "{notice}"
+        );
     }
 
     /// #1761 condition 3: below a useful page the read returns a notice, never

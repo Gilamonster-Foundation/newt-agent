@@ -316,7 +316,7 @@ fn map_render_ends_when_the_room_is_below_the_reserve() {
         tool_offload: false,
         room: Some(super::super::output_budget::ReadRoom {
             tokens: 40,
-            round: 0,
+            next_step: 40,
             reserve: 1_000,
             estimation: crate::tokens::TokenEstimation::default(),
         }),
