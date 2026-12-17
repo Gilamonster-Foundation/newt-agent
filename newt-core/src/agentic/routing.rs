@@ -236,8 +236,8 @@ impl WrappedCargo {
                 .iter()
                 .find(|(key, _)| key.eq_ignore_ascii_case(name));
             match (name.as_str(), value, pinned) {
-                (_, None, None)
-                | ("RUSTC_WRAPPER" | "RUSTC_WORKSPACE_WRAPPER", None, Some(_)) => (),
+                ("RUSTC_WRAPPER" | "RUSTC_WORKSPACE_WRAPPER", None, _) => (),
+                (_, None, None) if !matches!(name.as_str(), "PATH" | "HOME" | "CARGO_HOME") => (),
                 (_, Some(value), Some((key, old))) if name == key && old == value => (),
                 (_, Some(value), None) => {
                     request = request.env(name, value);
@@ -291,7 +291,9 @@ impl RouteTable {
             env.insert(name.to_owned(), Some(value.to_owned()));
             cargo = word(cargo).1;
         }
-        let first = word(cargo).0;
+        // Let the existing timeout grammar identify the executable. Keep the
+        // wrapper in `cargo` so the build route also retains its time limit.
+        let first = word(strip_leading_timeout(cargo).map_or(cargo, |(_, rest)| rest)).0;
         if first != "cargo" {
             // Only the literal shape below may acquire authority. Use the
             // shell's existing inventory to refuse a build elsewhere in an
@@ -307,16 +309,14 @@ impl RouteTable {
             }
             return Ok(None);
         }
-        if !env.iter().all(|(key, value)| {
+        let build_env = env.iter().all(|(key, value)| {
             matches!(
                 (key.as_str(), value.as_deref()),
                 (_, None)
                     | ("CARGO_INCREMENTAL" | "CARGO_BUILD_JOBS", Some(_))
                     | ("RUSTC_WRAPPER" | "RUSTC_WORKSPACE_WRAPPER", Some(""))
             )
-        }) {
-            return Err("capability denied: build authority permits only build jobs, incremental compilation and empty compiler wrapper assignments; no command ran");
-        }
+        });
         let cwd = cd
             .map(|(dir, _)| {
                 let dir = crate::shell_inspect::literal_shell_word(dir)
@@ -342,8 +342,19 @@ impl RouteTable {
             args,
         } = self.classify_after_cd(cargo)
         else {
+            // A shell fallback evaluates its own env prefix. An unset needs
+            // the prepared request to check pins or preserve an empty wrapper.
+            if env.values().all(Option::is_some)
+                && !env.keys().any(|name| name.eq_ignore_ascii_case("PATH"))
+                && cargo_shell_fallback(cargo, build_env)
+            {
+                return Ok(None);
+            }
             return Err(WRAPPED_BUILD_REFUSAL);
         };
+        if !build_env {
+            return Err("capability denied: build authority permits only build jobs, incremental compilation and empty compiler wrapper assignments; no command ran");
+        }
         let build = WrappedCargo { cwd, args, env };
         if build.argv().any(|word| word.contains(['#', '{', '}'])) {
             return Err(WRAPPED_BUILD_REFUSAL);
@@ -599,6 +610,58 @@ impl RouteTable {
         let rest: Vec<&str> = tokens.collect();
         build_shell_route(route.tool, &rest)
     }
+}
+
+/// Keep literal Cargo commands on the existing shell path. The inspection
+/// inventory omits separators, so consume the source as well: only `&&`
+/// between Cargo stages and a trailing stderr duplication are supported.
+fn cargo_shell_fallback(source: &str, build_env: bool) -> bool {
+    let Ok(inspection) = crate::shell_inspect::inspect_shell(source) else {
+        return false;
+    };
+    let mut rest = source;
+    for (i, stage) in inspection.commands.iter().enumerate() {
+        if i != 0 {
+            let Some(next) = rest.strip_prefix("&&") else {
+                return false;
+            };
+            rest = next.trim_start();
+        }
+        let Some(next) = rest.strip_prefix(&stage.source) else {
+            return false;
+        };
+        rest = next.trim_start();
+        let Ok(argv) = stage.checked_argv(true) else {
+            return false;
+        };
+        let Some((program, args)) = argv.split_first() else {
+            return false;
+        };
+        if program != "cargo" {
+            return false;
+        }
+        let Ok(args) = args
+            .iter()
+            .map(|arg| crate::shell_inspect::literal_shell_word(arg))
+            .collect::<Result<Vec<_>, _>>()
+        else {
+            return false;
+        };
+        if args.iter().any(|arg| cargo_config_override(arg)) {
+            return false;
+        }
+        // A non-build subcommand may have its normal shell environment.
+        // Require the build allowlist for chains, probes without a subcommand,
+        // and build commands that fell through because of shell syntax.
+        let ordinary_subcommand = args.first().is_some_and(|sub| {
+            sub.starts_with(|c: char| c.is_ascii_alphabetic())
+                && !CARGO_BUILD_SUBCOMMANDS.contains(&sub.as_str())
+        });
+        if !build_env && (inspection.commands.len() != 1 || !ordinary_subcommand) {
+            return false;
+        }
+    }
+    !inspection.commands.is_empty() && rest.is_empty()
 }
 
 /// Join a call's selected cwd and a literal cd operand before checking the
@@ -1225,10 +1288,7 @@ fn cargo_build_route(rest: &[&str]) -> RouteDecision {
     if !CARGO_BUILD_SUBCOMMANDS.contains(sub) {
         return RouteDecision::Exec;
     }
-    if rest
-        .iter()
-        .any(|tok| *tok == "--config" || tok.starts_with("--config=") || tok.starts_with("-Z"))
-    {
+    if rest.iter().any(|tok| cargo_config_override(tok)) {
         return RouteDecision::Exec;
     }
     let mut argv = vec!["cargo".to_string()];
@@ -1239,6 +1299,10 @@ fn cargo_build_route(rest: &[&str]) -> RouteDecision {
         tool: "build_exec",
         args: json!({ "argv": argv }),
     }
+}
+
+fn cargo_config_override(word: &str) -> bool {
+    word == "--config" || word.starts_with("--config=") || word.starts_with("-Z")
 }
 
 /// Is `token` a valid cargo/rustup toolchain selector (`+stable`,
@@ -2552,11 +2616,16 @@ mod tests {
         let fx = CdFixture::new();
         let scope = fx.read_scope();
         assert_eq!(
-            classify_at(
-                "cd sub && timeout 300 cargo build -p newt-core",
-                &fx.root,
-                &scope,
-            ),
+            RouteTable::builtin()
+                .execution_route(
+                    &json!({"command": "cd sub && timeout 300 cargo build -p newt-core"}),
+                    &fx.root,
+                    &scope,
+                    true,
+                    true,
+                )
+                .unwrap()
+                .0,
             RouteDecision::Route {
                 tool: "build_exec",
                 args: json!({

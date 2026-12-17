@@ -1388,6 +1388,15 @@ fn lifecycle_build_route(cmd: &str) -> Result<Option<LifecycleBuild>, &'static s
         .then_some(LifecycleBuild::Configured))
 }
 
+/// A routed `timeout` can shorten the caller's build wall. GNU timeout's
+/// zero duration leaves the caller's limit in effect.
+fn routed_build_wall(timeout_secs: Option<u64>, limit: std::time::Duration) -> std::time::Duration {
+    match timeout_secs {
+        Some(secs) if secs > 0 => limit.min(std::time::Duration::from_secs(secs)),
+        _ => limit,
+    }
+}
+
 /// The explicit `{"phase":...,"action":"build"}` call to suggest — one JSON
 /// source shared by the timed-out/unavailable `action=run` coaching
 /// (`lifecycle_run_result`) and F12's `phase="build"` refusal below, which
@@ -5747,7 +5756,8 @@ async fn execute_authorized_tool(
                             spill_store,
                             None,
                             wrapped.and_then(|c| OutputTrim::from_json(c.args.get("trim"))),
-                            shell::LIFECYCLE_BUILD_TIMEOUT,
+                            wrapped.map_or(shell::LIFECYCLE_BUILD_TIMEOUT, |c|
+                                routed_build_wall(c.args["timeout_secs"].as_u64(), shell::LIFECYCLE_BUILD_TIMEOUT)),
                             presentation,
                         )
                         .await,
@@ -5863,18 +5873,9 @@ async fn execute_authorized_tool(
             // in place of the round-1 `timeout_dropped` flag that just threw
             // it away. `0` is GNU `timeout`'s own "no timeout" — treated as
             // "use the lane's own wall", never as an instant timeout.
-            let timeout_secs = args.get("timeout_secs").and_then(serde_json::Value::as_u64);
-            let wall = match timeout_secs {
-                Some(0) | None => shell::LIFECYCLE_BUILD_TIMEOUT,
-                Some(secs) => std::cmp::min(
-                    std::time::Duration::from_secs(secs),
-                    shell::LIFECYCLE_BUILD_TIMEOUT,
-                ),
-            };
-            let wall = match wrapped.as_ref().and_then(|_| raw_args["timeout_secs"].as_u64()) {
-                Some(secs) => shell::build_wall(Some(secs), command_budget),
-                None => wall,
-            };
+            let requested = wrapped.as_ref().and_then(|_| raw_args["timeout_secs"].as_u64());
+            let timeout_secs = args["timeout_secs"].as_u64();
+            let wall = routed_build_wall(timeout_secs, shell::build_wall(requested, command_budget));
             let (text, outcome) = run_confined_build_lane(
                 build_workspace,
                 &effective_dir,

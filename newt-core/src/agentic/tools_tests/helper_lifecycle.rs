@@ -774,6 +774,42 @@ fn issue_3675_wrapped_cargo_selects_build_authority() {
 }
 
 #[test]
+fn issue_3675_other_cargo_commands_keep_the_existing_execution_path() {
+    use crate::agentic::routing::{RouteDecision, RouteTable};
+    let missed: Vec<_> = [
+        "cd x && cargo fmt",
+        "cd x && cargo run",
+        "cd x && cargo doc",
+        "cd x && cargo metadata",
+        "env FOO=1 cargo run",
+        "env cargo doc --package 'example'",
+        "env cargo build && cargo test",
+        "env cargo test 2>&1",
+        "cd x && cargo build && cargo test",
+        "cd x && cargo test 2>&1",
+        "cd x && cargo fmt --check && cargo clippy",
+    ]
+    .into_iter()
+    .filter(|cmd| {
+        !matches!(
+            RouteTable::builtin().execution_route(
+                &serde_json::json!({"command": cmd}),
+                std::path::Path::new("."),
+                &crate::Scope::none(),
+                true,
+                true,
+            ),
+            Ok((RouteDecision::Exec, None))
+        ) || !matches!(lifecycle_build_route(cmd), Ok(None))
+    })
+    .collect();
+    assert!(
+        missed.is_empty(),
+        "expected shell fallthrough for {missed:?}"
+    );
+}
+
+#[test]
 fn issue_3675_no_build_authority_for_extra_programs() {
     for source in [
         "env cargo build; other-command",
@@ -784,6 +820,29 @@ fn issue_3675_no_build_authority_for_extra_programs() {
         "cd task || cargo test",
         "cd task && 'cargo' test && other-command",
         "env CARGO_INCREMENTAL=0\ncargo test",
+        "cd task && cargo test | sh",
+        "env cargo test $(extra)",
+        "cd task && cargo test `extra`",
+        "env cargo test > output",
+        "env cargo test &",
+        "cd task && cd other && cargo test",
+        "cd $(evil) && cargo test",
+        "cd - && cargo test",
+        "env -i cargo build",
+        "env -- cargo build",
+        "env -C task cargo build",
+        "env RUSTFLAGS=alternate cargo build",
+        "env CARGO_HOME=alternate cargo build",
+        "env RUSTC=alternate cargo build",
+        "env CARGO_BUILD_JOBS='$(x)' cargo build",
+        "env /tmp/cargo test",
+        "env \"cargo\" test",
+        "env PATH=alternate cargo",
+        "env PATH=alternate cargo run",
+        "env PATH=alternate cargo build && cargo test",
+        "env PATH=alternate cargo t'es't 2>&1",
+        "env cargo test --config alternate",
+        "env cargo test -Zunstable-options 2>&1",
     ] {
         for route_builtins in [false, true] {
             let refusal = crate::agentic::routing::RouteTable::builtin()
@@ -806,44 +865,67 @@ fn issue_3675_no_build_authority_for_extra_programs() {
 
 #[test]
 fn issue_3675_only_the_requested_argv_and_environment_reach_cargo() {
-    use crate::agentic::routing::RouteTable;
-    use crate::confined_exec::{ExecOrigin, ExecRequest};
-    let request = || {
-        ExecRequest::new(
-            ExecOrigin::AgentInfluenced,
-            "cargo",
-            ["test"],
-            "task",
-            crate::Caveats::top(),
-        )
-        .env("RUSTC_WRAPPER", "")
-        .env("RUSTC_WORKSPACE_WRAPPER", "")
+    use crate::agentic::routing::{RouteDecision, RouteTable};
+    let _env = crate::process_env::lock();
+    // A relative operator home is omitted by the real fence. Unsetting
+    // CARGO_HOME must still be refused on a host with no such grant.
+    let _cargo_home = super::super::disable_ocap_tests::EnvVar::set("CARGO_HOME", "relative");
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    std::fs::create_dir(root.join("task tree")).unwrap();
+    let prepare = |source: &str| {
+        let (route, wrapped) = RouteTable::builtin().execution_route(
+            &serde_json::json!({"command": source}),
+            root,
+            &crate::Scope::All,
+            true,
+            true,
+        )?;
+        let RouteDecision::Route {
+            tool: "build_exec",
+            args,
+        } = route
+        else {
+            panic!("{source}")
+        };
+        let build = wrapped.expect("wrapped Cargo");
+        let mut argv = build.argv();
+        let cwd = root.join(args["cwd"].as_str().unwrap_or("."));
+        let request = crate::confined_exec::build_tool_request(
+            root,
+            &cwd,
+            argv.next().unwrap(),
+            argv,
+            &crate::Scope::none(),
+        );
+        Ok::<_, String>((args, build.apply_env(request)?))
     };
-    let parse = |source| {
-        RouteTable::builtin()
-            .wrapped_cargo(source)
-            .unwrap()
-            .unwrap()
-    };
-    let build = parse("cd 'task tree' && env -u X RUSTC_WRAPPER= CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=3 cargo test --lib");
-    assert_eq!(build.cwd.as_deref(), Some("task tree"));
-    assert_eq!(build.argv().collect::<Vec<_>>(), ["cargo", "test", "--lib"]);
-    let configured = build.apply_env(request()).unwrap();
-    let vars: std::collections::BTreeMap<_, _> = configured.env_grants().iter().cloned().collect();
-    assert!(!vars.contains_key("X"));
-    assert_eq!(vars["CARGO_INCREMENTAL"], "0");
-    assert_eq!(vars["CARGO_BUILD_JOBS"], "3");
-    assert_eq!(vars["RUSTC_WRAPPER"], "");
-    for source in [
-        "cd task && env -u RUSTC_WRAPPER CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=3 cargo test",
-        "cd task && env -u RUSTC_WORKSPACE_WRAPPER CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=3 cargo test",
+    for env in [
+        "-u X RUSTC_WRAPPER=",
+        "-u RUSTC_WRAPPER",
+        "-u RUSTC_WORKSPACE_WRAPPER",
     ] {
-        let configured = parse(source).apply_env(request()).unwrap();
-        let vars: std::collections::BTreeMap<_, _> = configured.env_grants().iter().cloned().collect();
+        let source = format!(
+            "cd 'task tree' && env {env} CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=3 cargo test --lib"
+        );
+        let (args, configured) = prepare(&source).unwrap();
+        assert_eq!(args["cwd"], "task tree");
+        assert_eq!(args["argv"], serde_json::json!(["cargo", "test", "--lib"]));
+        let vars: std::collections::BTreeMap<_, _> =
+            configured.env_grants().iter().cloned().collect();
+        assert!(!vars.contains_key("X"));
+        assert!(!vars.contains_key("CARGO_HOME"));
         assert_eq!(vars["RUSTC_WRAPPER"], "");
         assert_eq!(vars["RUSTC_WORKSPACE_WRAPPER"], "");
         assert_eq!(vars["CARGO_INCREMENTAL"], "0");
         assert_eq!(vars["CARGO_BUILD_JOBS"], "3");
+    }
+    for name in ["PATH", "HOME", "CARGO_HOME", "CARGO_TARGET_DIR"] {
+        let source = format!("env -u {name} cargo test");
+        assert!(
+            prepare(&source).is_err_and(|why| why.contains("build authority")),
+            "{source}"
+        );
     }
 }
 

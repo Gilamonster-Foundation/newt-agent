@@ -58,19 +58,7 @@ impl GovernedCommand {
             remaining = remaining
                 .strip_prefix(&command.source)
                 .ok_or("command must be a foreground command without shell groups")?;
-            // Reconcile the source with ALL argv words: assignments, prefix
-            // redirects and other syntax absent from argv must not be discarded.
-            let mut words = command.source.as_str();
-            for word in &command.argv {
-                words = words
-                    .trim_start()
-                    .strip_prefix(word)
-                    .ok_or("environment assignments and prefix redirects are unsupported")?;
-            }
-            let redirect = words.trim();
-            if !(redirect.is_empty() || allow_wrappers && index == 0 && redirect == "2>&1") {
-                return Err("command wrappers may only redirect stderr to stdout (2>&1)");
-            }
+            command.checked_argv(allow_wrappers && index == 0)?;
             if index == 0 {
                 result.argv = command
                     .argv
