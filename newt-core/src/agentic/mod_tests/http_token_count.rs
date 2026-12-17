@@ -323,6 +323,61 @@ async fn exact_count_absent_endpoint_falls_back_to_anchored_admission() {
 }
 
 #[tokio::test]
+async fn forbidden_stops_dispatch_at_the_first_permitted_request() {
+    for (setting, expected_path) in [
+        (None, "/v1/chat/completions/input_tokens"),
+        (Some(true), "/v1/chat/completions/input_tokens"),
+        (Some(false), "/v1/chat/completions"),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(403))
+            .mount(&server)
+            .await;
+        let messages = msgs();
+        let caveats = Caveats::top();
+        let uri = server.uri();
+        let mut context = count_ctx(&uri, &messages, &caveats);
+        context.chat_completions_capability.server_token_count = setting;
+        let error = chat_complete(context, &mut NoMcp).await.unwrap_err();
+        assert!(format!("{error:#}").contains("403"), "{error:#}");
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].url.path(), expected_path);
+    }
+}
+
+#[tokio::test]
+async fn server_token_count_opt_out_skips_forbidden_counter_through_summary() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions/input_tokens"))
+        .respond_with(ResponseTemplate::new(403))
+        .mount(&server)
+        .await;
+    let trace = Trace::default();
+    mount_generation(&server, &trace, false, true).await;
+    let messages = msgs();
+    let caveats = Caveats::top();
+    let uri = server.uri();
+    let mut context = count_ctx(&uri, &messages, &caveats);
+    context.chat_completions_capability = toml::from_str("server_token_count = false").unwrap();
+    context.max_tool_rounds = 1;
+    let result = chat_complete(context, &mut NoMcp).await.unwrap();
+    assert_eq!(
+        crate::agentic::model_explanation(&result.0),
+        "measured answer"
+    );
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(requests
+        .iter()
+        .all(|r| r.url.path() == "/v1/chat/completions"));
+    assert!(body_json(&requests[0])["tools"].is_array());
+    assert!(body_json(&requests[1])["tools"].is_null());
+}
+
+#[tokio::test]
 async fn exact_count_rechecks_identical_turns() {
     let server = MockServer::start().await;
     let trace = Trace::default();

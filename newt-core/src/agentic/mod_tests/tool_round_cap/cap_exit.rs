@@ -271,6 +271,7 @@ async fn openai_cap_exit_preserves_the_full_current_turn_reasoning_tail() {
         chat_template_kwargs: Some(true),
         parallel_tool_calls: Some(false),
         bounded_reasoning_continuation: Some(true),
+        ..Default::default()
     };
 
     let (reply, _, _, _) = openai_chat_complete(context, &mut NoMcp)
@@ -425,7 +426,7 @@ async fn openai_cap_exit_preserves_progress_as_a_paused_handoff() {
 
     let client = reqwest::Client::new();
     let (reply, streamed, usage) = final_summary_openai(
-        (&client, &client),
+        (Some(&client), &client),
         &format!("{}/v1/chat/completions", server.uri()),
         "test-model",
         None,
@@ -575,7 +576,7 @@ async fn openai_cap_exit_refuses_giant_fresh_result_before_dispatch() {
     ];
     let client = reqwest::Client::new();
     let (reply, streamed, usage) = final_summary_openai(
-        (&client, &client),
+        (Some(&client), &client),
         &format!("{}/v1/chat/completions", server.uri()),
         "tiny-model",
         None,

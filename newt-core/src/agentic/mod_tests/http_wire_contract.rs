@@ -404,6 +404,7 @@ async fn openai_chat_projects_cognition_only_for_an_explicitly_capable_endpoint(
         chat_template_kwargs: Some(true),
         parallel_tool_calls: Some(false),
         bounded_reasoning_continuation: Some(true),
+        ..Default::default()
     };
 
     chat_complete(c, &mut NoMcp)
@@ -499,6 +500,7 @@ async fn capable_chat_bodies(
         chat_template_kwargs: Some(true),
         parallel_tool_calls: Some(false),
         bounded_reasoning_continuation: Some(true),
+        ..Default::default()
     };
     openai_chat_complete(c, &mut NoMcp)
         .await

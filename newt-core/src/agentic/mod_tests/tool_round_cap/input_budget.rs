@@ -231,6 +231,7 @@ async fn openai_chat_output_reserve_tightens_declared_window_before_dispatch() {
     ctx.safe_context = None;
     ctx.cognition = Some(crate::role_profile::Cognition::Meticulous);
     ctx.chat_completions_capability = crate::model_card::ChatCompletionsCapability {
+        server_token_count: Some(false),
         cognition: Some(true),
         ..Default::default()
     };

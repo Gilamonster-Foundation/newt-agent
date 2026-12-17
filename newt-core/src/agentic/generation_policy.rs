@@ -262,6 +262,7 @@ mod tests {
             chat_template_kwargs: Some(true),
             parallel_tool_calls: Some(false),
             bounded_reasoning_continuation: Some(true),
+            ..Default::default()
         }
     }
 
@@ -462,6 +463,7 @@ mod tests {
                 chat_template_kwargs: Some(true),
                 parallel_tool_calls: Some(false),
                 bounded_reasoning_continuation: Some(true),
+                ..Default::default()
             },
             ReasoningReplayScope::CurrentUserTurn,
         );

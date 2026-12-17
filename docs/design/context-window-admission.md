@@ -59,12 +59,27 @@ admission cannot guarantee that other clients leave room in a shared KV pool.
 
 ## Server token counting
 
-For a configured context bound, each OpenAI-compatible generation request is
+By default, with a configured context bound, each Chat Completions request is
 probed for a server count after its messages, tools, model, and template options
 are assembled. A measured primary request that exceeds the input allowance
 enters the bounded context-recovery path before generation is dispatched. The
 output allowance remains reserved separately. Optional display and summary
 requests retain the terminal-rejection behavior described above.
+
+If a gateway accepts chat but rejects counting, set the following on the
+affected `[[backends]]` entry.
+
+```toml
+[backends.capability.chat_completions]
+server_token_count = false
+```
+
+In a standalone backend file or model card, use
+`[capability.chat_completions]` instead. This skips all counting probes for
+chat, retries and the final summary. Newt still checks its calibrated local
+estimate against the input budget and reserves room for output. Local estimates
+can miss the server's actual prompt size. Generation errors still propagate.
+With counting enabled, a 403 from a counter still stops dispatch.
 
 Measured counts update the conservative session calibration against the
 original estimate of that same request, including accepted and refused optional
@@ -82,7 +97,7 @@ Exact counting is capability-based:
 | Older llama.cpp `/apply-template` and `/tokenize` | Require fresh model metadata proving completion-only preprocessing, render the complete chat request, then tokenize that prompt with `add_special: true` and `parse_special: true`. | Missing, ambiguous, multimodal, or unknown capability metadata retains the calibrated estimate. |
 | Legacy vLLM chat `/tokenize` without the full renderer | Retain the calibrated estimate. | This endpoint's chat preprocessing is not guaranteed to match generation; its count is not presented as an exact bound. |
 
-Capability discovery and counting repeat for every assembled candidate,
+With counting enabled, discovery and counting repeat for every assembled candidate,
 including a candidate rebuilt after context recovery. Counts and capabilities
 are not cached across turns. All probes carry the configured bearer credential.
 This can require multiple read-only round trips: one for direct llama counting,
@@ -262,3 +277,5 @@ without retyping), or split into cohesive extractions, one per publish cycle.
 These notes never refuse an edit. Missing, unauthorized, changed-during-read or
 out-of-range sources remain unmeasured; ambiguous multi-source steps are not
 guessed. Advisory work is bounded to eight ranges and four MiB per source.
+
+Model: GPT-6 | Harness: Codex | Operator: S Hartsock | Time: 13:59 EST | Date: 2026-12-17
