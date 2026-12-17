@@ -1559,7 +1559,7 @@ async fn try_refresh(
         anyhow::bail!("MCP OAuth client registration does not match the selected issuer");
     }
 
-    let http = fenced_client_for_url_with_policy(&token_endpoint, cfg!(test), policy)?;
+    let http = fenced_client_for_url_with_policy(&token_endpoint, cfg!(test), policy).await?;
 
     let mut form = refresh_form(refresh_token, meta.requested_resource());
     let request = apply_client_authentication(http.post(token_endpoint.clone())?, reg, &mut form)?;

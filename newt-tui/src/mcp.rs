@@ -35,6 +35,9 @@ mod login_jobs;
 #[path = "mcp_management.rs"]
 mod management;
 use management::connect_entry;
+#[path = "mcp_startup.rs"]
+mod startup;
+pub(crate) use startup::StartupCause;
 
 /// Per-server launch outcome for the `/mcp` surface (#1149).
 #[derive(Clone)]
@@ -49,6 +52,7 @@ pub(crate) enum McpStatus {
     /// Skipped at launch (timeout, spawn error, legacy SSE…).
     Skipped {
         reason: String,
+        cause: StartupCause,
         operator_stdio_detail: Option<String>,
         http_status: Option<u16>,
     },
@@ -102,11 +106,7 @@ pub(crate) fn closed_during_initialize(reason: &str) -> bool {
 
 impl McpStatus {
     pub(crate) fn skipped(reason: String) -> Self {
-        Self::Skipped {
-            reason,
-            operator_stdio_detail: None,
-            http_status: None,
-        }
+        StartupCause::Connection.skipped(reason)
     }
 
     /// The status a failed connection records. `Rejected` only on typed
@@ -131,6 +131,7 @@ impl McpStatus {
         } else {
             Self::Skipped {
                 reason,
+                cause: StartupCause::from_error(error),
                 operator_stdio_detail: newt_mcp_client::stdio_close_diagnostic(error),
                 http_status,
             }
@@ -1190,98 +1191,6 @@ impl Mcp {
         Self::from_launch(Vec::new(), Vec::new(), None, true, true, Vec::new())
     }
 
-    /// Discover (newt config + Claude Code config) and connect to every **stdio**
-    /// MCP server. A server that fails to spawn/initialize is logged and skipped
-    /// — one bad server never blocks the session or the others.
-    pub(crate) async fn connect(
-        workspace: &str,
-        cfg_servers: &[McpServerEntry],
-        sanitize_server_names: bool,
-        allow_insecure_hosts: &[String],
-        authority: McpLaunchAuthority<'_>,
-        explicit_net_hosts: &[String],
-        grant_net: Option<(&mut McpNetGrantPrompt<'_>, &std::sync::atomic::AtomicBool)>,
-    ) -> Self {
-        let McpLaunchAuthority {
-            caveats,
-            fs_bindings,
-            protection,
-            session,
-            grant_required,
-        } = authority;
-        let (mut grant_net, startup_cancel) = match grant_net {
-            Some((prompt, cancel)) => (Some(prompt), Some(cancel)),
-            None => (None, None),
-        };
-        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-        let mcp_toml = newt_core::Config::user_config_dir().map(|d| d.join("mcp.toml"));
-        let entries = newt_core::mcp::discover_with_namespace_mode(
-            cfg_servers,
-            mcp_toml.as_deref(),
-            home.as_deref(),
-            std::path::Path::new(workspace),
-            sanitize_server_names,
-        );
-        for warning in newt_core::mcp::missing_auth_warnings(&entries, &saved_oauth_usable) {
-            tracing::warn!("{warning}");
-        }
-        let mut servers = Vec::new();
-        let mut connected_prefixes = std::collections::BTreeSet::new();
-        let mut statuses: Vec<(String, McpStatus)> = Vec::new();
-        let mut http_startup = (caveats.clone(), explicit_net_hosts.to_vec());
-        for entry in startup_mcp_entries(&entries, startup_cancel) {
-            if !entry.enabled {
-                statuses.push((entry.name.clone(), McpStatus::Disabled));
-                continue;
-            }
-            let connect = connect_entry(
-                entry,
-                caveats,
-                &mut http_startup,
-                allow_insecure_hosts,
-                &mut grant_net,
-                protection.as_deref(),
-                session,
-            );
-            let result = fs_bindings.scope(connect).await;
-            match result {
-                Ok(connected) => {
-                    let prefix = server_prefix(&connected.live.name, sanitize_server_names);
-                    if !connected_prefixes.insert(prefix.clone()) {
-                        let reason = format!("emitted namespace `{prefix}` is already connected");
-                        tracing::warn!("MCP server `{}` skipped: {reason}", connected.live.name);
-                        statuses.push((entry.name.clone(), McpStatus::skipped(reason)));
-                        continue;
-                    }
-                    statuses.push((
-                        entry.name.clone(),
-                        McpStatus::Connected {
-                            tools: connected.live.tools.len(),
-                            confinement: Confinement::from_sandbox(connected.live.sandbox_kind),
-                            net: NetGate::from_posture(connected.live.net_posture),
-                        },
-                    ));
-                    servers.push(connected);
-                }
-                Err(e) => {
-                    tracing::warn!("MCP server `{}` skipped: {e:#}", entry.name);
-                    statuses.push((entry.name.clone(), McpStatus::from_error(&e)));
-                }
-            }
-        }
-        synchronize_http_reconnect_policy(&mut servers, &http_startup);
-        let mut mcp = Self::from_launch(
-            statuses,
-            servers,
-            protection,
-            sanitize_server_names,
-            grant_required,
-            entries,
-        );
-        mcp.fs_bindings = fs_bindings.clone();
-        mcp
-    }
-
     /// The state `connect` ends in: what startup connected, with model access
     /// seeded for every discovered registration (#3589). Split out so the
     /// seeding runs without a transport.
@@ -1314,25 +1223,9 @@ impl Mcp {
         mcp
     }
 
+    #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.servers.is_empty()
-    }
-
-    /// One ready-line entry per connected server: `name (tools)`, and a server
-    /// the model cannot use yet says so, by the same `is_muted` the `/mcp` table
-    /// reads, so the two cannot disagree about which servers are Off.
-    pub(crate) fn summary(&self) -> Vec<String> {
-        self.servers
-            .iter()
-            .map(|server| {
-                let (name, tools) = (&server.live.name, server.live.tools.len());
-                if self.is_muted(name) {
-                    format!("{name} ({tools}, model access off)")
-                } else {
-                    format!("{name} ({tools})")
-                }
-            })
-            .collect()
     }
 
     /// OpenAI-style function tool definitions for every remote tool, with names
@@ -1576,6 +1469,24 @@ fn format_result(result: &Value) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn startup_failed_server_appears_in_summary() {
+        let mut mcp = Mcp::empty();
+        mcp.statuses.push((
+            "login".into(),
+            McpStatus::Rejected {
+                reason: "credential rejected".into(),
+                invalid_grant: true,
+            },
+        ));
+        let summary = mcp.summary().unwrap();
+        assert!(
+            summary.contains("0 connected, 0 skipped, 1 failed"),
+            "summary: {summary:?}"
+        );
+        assert!(summary.contains("/mcp login-all"), "{summary}");
+    }
+
     /// Grounds manager lifecycle assertions against the real HTTP client and
     /// JSON-RPC codec. The fixture exposes metadata only: any tool invocation
     /// fails the test, including one accidentally issued while "testing".
@@ -1639,12 +1550,15 @@ mod tests {
             .unwrap();
         assert!(mcp.is_muted(&entry.name));
         assert_eq!(
-            mcp.summary().len(),
+            mcp.servers.len(),
             1,
             "reconnect replaces, never duplicates a server"
         );
         // The ready line and the `/mcp` table say the same thing about it.
-        assert_eq!(mcp.summary(), ["MaaS (1, model access off)"]);
+        assert_eq!(
+            mcp.summary().as_deref(),
+            Some("1 connected, 0 skipped, 0 failed: MaaS (1, model access off)")
+        );
         let table = |mcp: &Mcp| mcp.status_lines(|_| None).join("\n");
         assert!(
             table(&mcp).contains("muted this session"),
@@ -1652,7 +1566,10 @@ mod tests {
             table(&mcp)
         );
         mcp.unmute(&entry.name);
-        assert_eq!(mcp.summary(), ["MaaS (1)"]);
+        assert_eq!(
+            mcp.summary().as_deref(),
+            Some("1 connected, 0 skipped, 0 failed: MaaS (1)")
+        );
         assert!(table(&mcp).contains("✓ connected"), "{}", table(&mcp));
         let catalog = mcp.tool_defs();
         assert_eq!(catalog.len(), 1);
@@ -1685,7 +1602,7 @@ mod tests {
             assert!(mcp.model_access_on(&replacement));
             assert!(mcp.tool_defs().is_empty());
             assert!(
-                mcp.summary().is_empty(),
+                mcp.summary().is_none(),
                 "a new grant cannot unmute the old connection"
             );
             assert!(mcp.status_for_entry(&entry).is_none());
@@ -2871,6 +2788,7 @@ mod tests {
             "fixture".into(),
             McpStatus::Skipped {
                 reason: reason.into(),
+                cause: StartupCause::Connection,
                 operator_stdio_detail: Some(detail.into()),
                 http_status: None,
             },

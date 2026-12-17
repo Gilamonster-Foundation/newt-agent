@@ -2,9 +2,7 @@
 
 use super::*;
 
-/// Connect one entry and record its outcome in the flight recorder (#3037).
-/// `session` is the owning session when the caller knows it before the
-/// lifecycle cell is installed (startup); `None` uses the active session.
+/// The admitted transport path shared by startup and selected-server reconnect.
 pub(super) async fn connect_entry(
     entry: &McpServerEntry,
     caveats: &newt_core::Caveats,
@@ -12,49 +10,30 @@ pub(super) async fn connect_entry(
     allow_insecure_hosts: &[String],
     grant_net: &mut Option<&mut McpNetGrantPrompt<'_>>,
     protection: Option<&newt_core::workspace_protection::WorkspaceProtection>,
-    session: Option<&str>,
 ) -> anyhow::Result<ReconnectableServer> {
-    connect_entry_recorded(
-        entry,
-        caveats,
-        http_policy,
-        allow_insecure_hosts,
-        grant_net,
-        protection,
-        &mut |server, record| newt_core::flight_recorder::log_mcp_connect(server, record, session),
-    )
-    .await
+    anyhow::ensure!(entry.enabled, "server is disabled in configuration");
+    let admitted = newt_core::mcp::admit(entry).map_err(|denied| anyhow::anyhow!("{denied}"))?;
+    match entry.transport {
+        TransportKind::Stdio => connect_stdio_with_protection(&admitted, caveats, protection)
+            .await
+            .map(|live| ReconnectableServer { live, http: None }),
+        TransportKind::Http => {
+            anyhow::ensure!(!has_plaintext_authorization_header(entry),
+                    "plaintext Authorization credential in MCP config; replace it with an environment/file reference");
+            connect_http_with_net_prompt(&admitted, http_policy, allow_insecure_hosts, grant_net)
+                .await
+        }
+        TransportKind::Sse => anyhow::bail!("legacy SSE transport (use type = \"http\")"),
+    }
 }
 
-/// [`connect_entry`] with the recorder injected. Every outcome, including an
-/// admission or configuration refusal before any dial, reaches `record` once.
-async fn connect_entry_recorded(
+/// Record the final connection result, including cancellation.
+pub(super) async fn record_connect<T>(
     entry: &McpServerEntry,
-    caveats: &newt_core::Caveats,
-    http_policy: &mut (newt_core::Caveats, Vec<String>),
-    allow_insecure_hosts: &[String],
-    grant_net: &mut Option<&mut McpNetGrantPrompt<'_>>,
-    protection: Option<&newt_core::workspace_protection::WorkspaceProtection>,
-    record: &mut (dyn FnMut(&str, newt_core::flight_recorder::McpConnectRecord) + Send),
-) -> anyhow::Result<ReconnectableServer> {
-    let result = async {
-        anyhow::ensure!(entry.enabled, "server is disabled in configuration");
-        let admitted =
-            newt_core::mcp::admit(entry).map_err(|denied| anyhow::anyhow!("{denied}"))?;
-        match entry.transport {
-            TransportKind::Stdio => connect_stdio_with_protection(&admitted, caveats, protection)
-                .await
-                .map(|live| ReconnectableServer { live, http: None }),
-            TransportKind::Http => {
-                anyhow::ensure!(!has_plaintext_authorization_header(entry),
-                    "plaintext Authorization credential in MCP config; replace it with an environment/file reference");
-                connect_http_with_net_prompt(&admitted, http_policy, allow_insecure_hosts, grant_net)
-                    .await
-            }
-            TransportKind::Sse => anyhow::bail!("legacy SSE transport (use type = \"http\")"),
-        }
-    }
-    .await;
+    operation: impl std::future::Future<Output = anyhow::Result<T>>,
+    record: impl FnOnce(&str, newt_core::flight_recorder::McpConnectRecord),
+) -> anyhow::Result<T> {
+    let result = operation.await;
     record(
         &entry.name,
         connect_record(entry.transport, result.as_ref().err()),
@@ -123,9 +102,11 @@ impl Mcp {
             allow_insecure_hosts,
             &mut grant_net,
             self.protection.as_deref(),
-            None,
         );
-        let result = self.fs_bindings.scope(connect).await;
+        let result = record_connect(entry, self.fs_bindings.scope(connect), |name, record| {
+            newt_core::flight_recorder::log_mcp_connect(name, record, None);
+        })
+        .await;
         synchronize_http_reconnect_policy(&mut self.servers, &policy);
         match result {
             Ok(connected) => {
@@ -368,14 +349,17 @@ mod tests {
 
         let mut recorded = Vec::new();
         for entry in [&untrusted, &plaintext, &sse] {
-            let result = connect_entry_recorded(
+            let result = record_connect(
                 entry,
-                &newt_core::Caveats::top(),
-                &mut (newt_core::Caveats::top(), Vec::new()),
-                &[],
-                &mut None,
-                None,
-                &mut |server, record| recorded.push((server.to_string(), record)),
+                connect_entry(
+                    entry,
+                    &newt_core::Caveats::top(),
+                    &mut (newt_core::Caveats::top(), Vec::new()),
+                    &[],
+                    &mut None,
+                    None,
+                ),
+                |name, record| recorded.push((name.to_string(), record)),
             )
             .await;
             assert!(result.is_err(), "{} must be refused", entry.name);

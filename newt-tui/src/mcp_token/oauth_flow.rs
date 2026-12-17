@@ -85,16 +85,22 @@ fn exact_host_is_approved(url: &reqwest::Url, policy: &OAuthHopPolicy) -> bool {
         .is_some_and(|host| policy.explicitly_grants_host(host))
 }
 
-pub(super) fn fenced_client_for_url_with_policy(
+pub(super) async fn fenced_client_for_url_with_policy(
     url: &reqwest::Url,
     allow_test_loopback_http: bool,
     policy: &OAuthHopPolicy,
 ) -> anyhow::Result<newt_mcp_client::FencedHttpClient> {
-    newt_mcp_client::FencedHttpClient::for_url(
-        url,
-        std::time::Duration::from_secs(30),
-        (cfg!(test) && allow_test_loopback_http) || exact_host_is_approved(url, policy),
-    )
+    let allow_private =
+        (cfg!(test) && allow_test_loopback_http) || exact_host_is_approved(url, policy);
+    let url = url.clone();
+    tokio::task::spawn_blocking(move || {
+        newt_mcp_client::FencedHttpClient::for_url(
+            &url,
+            std::time::Duration::from_secs(30),
+            allow_private,
+        )
+    })
+    .await?
 }
 
 #[cfg(test)]
@@ -655,7 +661,7 @@ async fn fetch_protected_resource_meta(
         validate_discovery_hop_with_policy(resource.as_str(), "protected resource", false, policy)?;
     }
     let challenge_client =
-        fenced_client_for_url_with_policy(&resource, allow_test_loopback_http, policy)?;
+        fenced_client_for_url_with_policy(&resource, allow_test_loopback_http, policy).await?;
     let challenge = challenge_client
         .post(resource.clone())?
         .header(reqwest::header::CONTENT_TYPE, "application/json")
@@ -733,7 +739,7 @@ async fn fetch_protected_resource_meta(
             policy,
         )?;
         let metadata_client =
-            fenced_client_for_url_with_policy(&parsed, allow_test_loopback_http, policy)?;
+            fenced_client_for_url_with_policy(&parsed, allow_test_loopback_http, policy).await?;
         let response = metadata_client.get(parsed)?.send().await?;
         if !from_challenge
             && matches!(
@@ -810,7 +816,8 @@ async fn fetch_authorization_server_meta(
                 policy,
             )?;
             let metadata_client =
-                fenced_client_for_url_with_policy(&parsed, allow_test_loopback_http, policy)?;
+                fenced_client_for_url_with_policy(&parsed, allow_test_loopback_http, policy)
+                    .await?;
             let response = metadata_client.get(parsed)?.send().await?;
             if !response.status().is_success() {
                 anyhow::bail!("HTTP {}", response.status());
@@ -837,7 +844,8 @@ async fn fetch_authorization_server_meta(
                 &authorization_endpoint,
                 allow_test_loopback_http,
                 policy,
-            )?;
+            )
+            .await?;
             let token_endpoint = validate_discovery_hop_with_policy(
                 &metadata.token_endpoint,
                 "token endpoint",
@@ -848,7 +856,8 @@ async fn fetch_authorization_server_meta(
                 &token_endpoint,
                 allow_test_loopback_http,
                 policy,
-            )?;
+            )
+            .await?;
             if let Some(registration_endpoint) = metadata.registration_endpoint.as_deref() {
                 let registration_endpoint = validate_discovery_hop_with_policy(
                     registration_endpoint,
@@ -860,7 +869,8 @@ async fn fetch_authorization_server_meta(
                     &registration_endpoint,
                     allow_test_loopback_http,
                     policy,
-                )?;
+                )
+                .await?;
             }
             if !metadata
                 .code_challenge_methods_supported
@@ -1505,7 +1515,8 @@ async fn register_public_client(
         allow_test_loopback_http,
         policy,
     )?;
-    let client = fenced_client_for_url_with_policy(&endpoint, allow_test_loopback_http, policy)?;
+    let client =
+        fenced_client_for_url_with_policy(&endpoint, allow_test_loopback_http, policy).await?;
     let request = DynamicClientRegistrationRequest {
         redirect_uris: &redirect_uris,
         token_endpoint_auth_method: "none",
@@ -2460,7 +2471,7 @@ async fn prepare_login(
 
         let token_url =
             validate_discovery_hop_with_policy(&token_endpoint, "token endpoint", false, &policy)?;
-        let token_http = fenced_client_for_url_with_policy(&token_url, false, &policy)?;
+        let token_http = fenced_client_for_url_with_policy(&token_url, false, &policy).await?;
         let mut token_form = discovered.code_exchange_form(code, &redirect_uri, &pkce.verifier);
         let token_request = apply_client_authentication(
             token_http.post(token_url.clone())?,
