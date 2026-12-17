@@ -76,6 +76,14 @@ impl Config {
                 path.display()
             ))
         })?;
+        Self::update_resolved_file(&destination, update)
+    }
+
+    fn update_resolved_file(
+        destination: &crate::atomic_fs::ResolvedPath,
+        update: impl FnOnce(&str) -> Result<String>,
+    ) -> Result<()> {
+        let path = destination.as_path();
         let _lock = crate::atomic_fs::acquire_lock(&destination.lock_path())
             .map_err(|error| NewtError::Config(format!("lock {}: {error:#}", path.display())))?;
         let text = match std::fs::read_to_string(destination.as_path()) {
@@ -99,6 +107,121 @@ fn invalid(message: String) -> NewtError {
     NewtError::Config(message)
 }
 
+impl super::ResolvedBackend<'_> {
+    pub fn offer_local_token_count(
+        self,
+        explicit: Option<&Path>,
+        confirm: impl FnOnce(&Path) -> bool,
+    ) -> Result<bool> {
+        use crate::atomic_fs::{acquire_lock, ResolvedPath};
+        let backend = self.backend;
+        if self.receipt.request.is_some()
+            || backend.name.is_empty()
+            || backend.name.contains(['/', '\\', ':'])
+        {
+            return Err(unsafe_backend_edit());
+        }
+        let user = Config::user_config_path();
+        let dropin = user
+            .as_ref()
+            .filter(|_| explicit.is_none())
+            .map(|p| {
+                p.with_file_name("backends")
+                    .join(format!("{}.toml", backend.name))
+            })
+            .filter(|p| p.exists());
+        let path = if let Some(path) = &dropin {
+            if path.parent().is_none_or(Path::is_symlink) {
+                return Err(unsafe_backend_edit());
+            }
+            path.clone()
+        } else {
+            explicit
+                .map(Path::to_owned)
+                .or_else(Config::pinned_config_path)
+                .or_else(|| {
+                    user.clone()
+                        .filter(|p| Some(p) == Config::base_config_path().as_ref())
+                })
+                .ok_or_else(unsafe_backend_edit)?
+        };
+        let target = ResolvedPath::resolve_entry(&path).map_err(|_| unsafe_backend_edit())?;
+        let path = target.as_path();
+        if !path.symlink_metadata()?.is_file() {
+            return Err(unsafe_backend_edit());
+        }
+        let original = std::fs::read_to_string(path)?;
+        let updated = local_count_edit(&original, backend, dropin.is_some())?;
+        if !confirm(path) {
+            return Ok(false);
+        }
+        let _setup = if dropin.is_some() {
+            let root = ResolvedPath::resolve(&user.ok_or_else(unsafe_backend_edit)?)
+                .map_err(|_| unsafe_backend_edit())?;
+            Some(acquire_lock(&root.lock_path()).map_err(|_| unsafe_backend_edit())?)
+        } else {
+            None
+        };
+        Config::update_resolved_file(&target, |current| {
+            if current != original || path.is_symlink() {
+                return Err(unsafe_backend_edit());
+            }
+            Ok(updated)
+        })?;
+        Ok(true)
+    }
+}
+
+fn unsafe_backend_edit() -> NewtError {
+    invalid("Cannot identify a unique, unchanged operator backend file".into())
+}
+
+pub(super) fn local_count_edit(
+    original: &str,
+    backend: &super::BackendConfig,
+    dropin: bool,
+) -> Result<String> {
+    let mut doc = original
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|_| unsafe_backend_edit())?;
+    let (table, declared): (&mut dyn toml_edit::TableLike, _) = if dropin {
+        if super::classify_backend_dropin(original) != Ok(super::DropinOwnership::Operator) {
+            return Err(unsafe_backend_edit());
+        }
+        let mut declared: super::BackendConfig =
+            toml::from_str(original).map_err(|_| unsafe_backend_edit())?;
+        declared.name.clone_from(&backend.name);
+        (doc.as_table_mut(), declared)
+    } else {
+        let cfg: Config = toml::from_str(original).map_err(|_| unsafe_backend_edit())?;
+        let mut matches = cfg
+            .backends
+            .into_iter()
+            .enumerate()
+            .filter(|(_, b)| b.name == backend.name);
+        let (index, declared) = matches.next().ok_or_else(unsafe_backend_edit)?;
+        if matches.next().is_some() {
+            return Err(unsafe_backend_edit());
+        }
+        let table = doc
+            .get_mut("backends")
+            .and_then(|backends| backends.get_mut(index))
+            .and_then(toml_edit::Item::as_table_like_mut)
+            .ok_or_else(unsafe_backend_edit)?;
+        (table, declared)
+    };
+    if &declared != backend {
+        return Err(unsafe_backend_edit());
+    }
+    edit_table(
+        table,
+        &["capability", "chat_completions", "server_token_count"],
+        false.into(),
+        false,
+    )?;
+    Ok(doc.to_string())
+}
+
 /// Set or append `value` at `segments` in `text`. Errors carry no config text:
 /// a TOML diagnostic quotes the source, and the source can hold secrets.
 fn edit_document(
@@ -107,21 +230,30 @@ fn edit_document(
     value: toml_edit::Value,
     append: bool,
 ) -> Result<String> {
-    let key = segments.join(".");
-    let (last, parents) = segments.split_last().expect("split yields a segment");
     let mut doc = text
         .parse::<toml_edit::DocumentMut>()
         .map_err(|_| invalid("config is not valid TOML".into()))?;
-    let mut table: &mut dyn toml_edit::TableLike = doc.as_table_mut();
+    edit_table(doc.as_table_mut(), segments, value, append)?;
+    Ok(doc.to_string())
+}
+
+fn edit_table(
+    mut table: &mut dyn toml_edit::TableLike,
+    segments: &[&str],
+    value: toml_edit::Value,
+    append: bool,
+) -> Result<()> {
+    let key = segments.join(".");
+    let (last, parents) = segments.split_last().expect("split yields a segment");
     for segment in parents {
+        if !table.contains_key(segment) {
+            let mut created = toml_edit::Table::new();
+            created.set_implicit(true);
+            table.insert(segment, toml_edit::Item::Table(created));
+        }
         table = table
-            .entry(segment)
-            .or_insert_with(|| {
-                let mut created = toml_edit::Table::new();
-                created.set_implicit(true);
-                toml_edit::Item::Table(created)
-            })
-            .as_table_like_mut()
+            .get_mut(segment)
+            .and_then(toml_edit::Item::as_table_like_mut)
             .ok_or_else(|| invalid(format!("'{segment}' is not a table")))?;
     }
     match table.get_mut(last) {
@@ -152,7 +284,7 @@ fn edit_document(
             table.insert(last, toml_edit::Item::Value(value));
         }
     }
-    Ok(doc.to_string())
+    Ok(())
 }
 
 /// Write `<config>.bak` by staging a fresh file and renaming it over the

@@ -63,7 +63,7 @@ fn parse_shell_engine(
     Ok(engine)
 }
 
-// Model: GPT-5 | Harness: Codex | Operator: Shawn Hartsock | Time: 13:18 EDT | Date: 2026-08-12
+// Model: GPT-6 | Harness: Codex | Operator: S Hartsock | Time: 15:02 EST | Date: 2026-12-17
 
 /// Build a parser command graph with the shared `help` formatting applied to
 /// this command and all subcommands.
@@ -954,7 +954,8 @@ pub enum Command {
         #[arg(long, default_value_t = false, conflicts_with_all = ["goal", "locked_verify"])]
         shepherd: bool,
     },
-    /// Health-check local backends + provider plugins.
+    /// Check backends and providers. A forbidden token counter triggers a
+    /// short chat probe that may incur usage.
     Doctor {
         /// #1207: bless ~/.newt/ocap/approve.toml — sign every entry with your
         /// root key so it loads as a valid durable grant (unsigned entries drop
@@ -968,8 +969,8 @@ pub enum Command {
         /// backup first. Never creates a key or automatically approves a policy.
         #[arg(long = "sign-toolchains", conflicts_with_all = ["sign_ocap", "fix"])]
         sign_toolchains: bool,
-        /// Offer per-entry repair for stale durable grants and ambiguous backend
-        /// drop-ins. Requires a terminal and explicit confirmation; piped runs
+        /// Offer per-entry repair for blocked chat counters, stale durable
+        /// grants and ambiguous backend drop-ins. Requires confirmation. Piped runs
         /// report only. Grant pruning saves a dated backup and keeps signatures.
         /// Durable-grant repair is report-only on Windows until private backups
         /// are supported.

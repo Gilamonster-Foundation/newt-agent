@@ -231,7 +231,7 @@ pub struct BackendProvenance {
 
 /// filename stem is the `name`, so a drop-in omits it). `name` and `tiers`
 /// therefore default — a minimal drop-in is just `endpoint` + `model`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct BackendConfig {
     /// Backend name. For a per-file drop-in this is overwritten by the filename
     /// stem, so the file body may omit it.

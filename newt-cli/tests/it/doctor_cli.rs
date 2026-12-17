@@ -76,6 +76,237 @@ fn write_provider_probe_file(path: &PathBuf, exit_code: i32) {
     std::fs::set_permissions(path, permissions).unwrap();
 }
 
+async fn chat_gateway(chat_status: u16) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "data": [{"id": "test-model", "max_model_len": 131072}]
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions/input_tokens"))
+        .respond_with(ResponseTemplate::new(403).set_body_string("private-counter-body"))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(chat_status).set_body_json(serde_json::json!({
+                "choices": [{"message": {"content": "private-chat-body"}}]
+            })),
+        )
+        .mount(&server)
+        .await;
+    server
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn doctor_distinguishes_a_forbidden_counter_from_forbidden_chat() {
+    for chat_status in [200, 403, 500] {
+        let server = chat_gateway(chat_status).await;
+        let config = write_config(&format!(
+            r#"
+[[backends]]
+name = "gateway"
+endpoint = "{}"
+kind = "openai"
+api = "chat_completions"
+model = "test-model"
+api_key_env = "DOCTOR_TEST_KEY"
+tiers = ["FAST"]
+"#,
+            server.uri()
+        ));
+        let home = common::isolated_root();
+        let result = doctor(&config, &home)
+            .env("DOCTOR_TEST_KEY", "doctor-test-bearer")
+            .assert()
+            .success();
+        let out = String::from_utf8_lossy(&result.get_output().stdout);
+        assert!(
+            out.contains("Model \"test-model\"")
+                && out.contains("/v1/chat/completions/input_tokens")
+                && out.contains("403"),
+            "{out}"
+        );
+        assert_eq!(
+            out.contains("server_token_count = false"),
+            chat_status == 200,
+            "{out}"
+        );
+        assert!(!out.contains("private-") && !out.contains("doctor-test-bearer"));
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 3);
+        for req in &requests[1..] {
+            assert_eq!(req.headers["authorization"], "Bearer doctor-test-bearer");
+            assert_eq!(
+                req.body_json::<serde_json::Value>().unwrap()["model"],
+                "test-model"
+            );
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn doctor_in_chat_diagnoses_the_active_backend_without_editing() {
+    let server = chat_gateway(200).await;
+    let home = common::isolated_root();
+    let original = format!(
+        r#"default_backend = "gateway"
+[[backends]]
+name = "gateway"
+kind = "openai"
+api = "chat_completions"
+model = "test-model"
+endpoint = "{}"
+"#,
+        server.uri()
+    );
+    let config = write_config(&original);
+    let result = common::newt_at(home.path())
+        .env("NEWT_NO_MODEL_PULL", "1")
+        .args([
+            "--no-splash",
+            "--ephemeral",
+            "--no-prompt-for-permissions",
+            "--config",
+        ])
+        .arg(config.path())
+        .write_stdin("hello?\n/doctor\n/status doctor\n/exit\n")
+        .assert()
+        .success();
+    let out = String::from_utf8_lossy(&result.get_output().stdout);
+    assert!(out.contains("still pending"), "{out}");
+    assert_eq!(
+        out.matches("server_token_count = false").count(),
+        2,
+        "{out}"
+    );
+    assert!(out.contains("newt doctor --fix"), "{out}");
+    assert_eq!(std::fs::read_to_string(config.path()).unwrap(), original);
+    let requests = server.received_requests().await.unwrap();
+    let probes: Vec<_> = requests
+        .iter()
+        .filter(|r| r.url.path().starts_with("/v1/chat/completions"))
+        .collect();
+    assert_eq!(probes.len(), 5);
+    assert_eq!(probes[0].url.path(), "/v1/chat/completions/input_tokens");
+    for request in &probes[1..] {
+        let body = request.body_json::<serde_json::Value>().unwrap();
+        assert_eq!(
+            body["messages"],
+            serde_json::json!([{"role":"user", "content":"Reply with OK."}])
+        );
+        assert_eq!(body["max_tokens"], 8);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn doctor_skips_disabled_counting_and_responses() {
+    let server = chat_gateway(200).await;
+    let home = common::isolated_root();
+    let config = write_config(&format!(
+        r#"
+[[backends]]
+name = "local"
+endpoint = "{0}"
+kind = "openai"
+model = "test-model"
+[backends.capability.chat_completions]
+server_token_count = false
+[[backends]]
+name = "responses"
+endpoint = "{0}"
+kind = "openai"
+api = "responses"
+model = "test-model"
+"#,
+        server.uri()
+    ));
+    doctor(&config, &home)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Server counting is off"));
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(requests.iter().all(|r| r.url.path() == "/v1/models"));
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn doctor_repairs_only_a_confirmed_operator_dropin() {
+    use std::time::Duration;
+    let server = chat_gateway(200).await;
+    let home = common::isolated_root();
+    let root = home.path().join(".newt");
+    std::fs::create_dir_all(root.join("backends")).unwrap();
+    let path = root.join("backends/gateway.toml");
+    let original = format!(
+        r#"record = "operator_v1"
+kind = "openai"
+endpoint = "{}"
+model = "test-model"
+[capability.chat_completions]
+cognition = true
+server_token_count = true # keep
+"#,
+        server.uri()
+    );
+    std::fs::write(&path, &original).unwrap();
+    std::fs::write(root.join("config.toml"), "default_backend = 'gateway'\n").unwrap();
+    let mut piped = common::newt_at(home.path());
+    piped
+        .env("OLLAMA_HOST", "http://127.0.0.1:1")
+        .arg("--config-dir")
+        .arg(&root)
+        .args(["doctor", "--fix"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("--fix needs a terminal"));
+    for answer in ["n\n", "y\n"] {
+        let pty = tests_pty::Pty::open_with_cursor_reply(1, 1);
+        let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_newt"));
+        common::isolate(&mut cmd, home.path());
+        let child = cmd
+            .current_dir(home.path())
+            .arg("--config-dir")
+            .arg(&root)
+            .args(["doctor", "--fix"])
+            .env("OLLAMA_HOST", "http://127.0.0.1:1")
+            .env("TERM", "xterm-256color")
+            .kill_on_drop(true)
+            .stdin(pty.slave_stdio())
+            .stdout(pty.slave_stdio())
+            .stderr(pty.slave_stdio())
+            .spawn()
+            .unwrap();
+        drop(cmd);
+        assert!(
+            pty.wait_for_screen("Use local token estimates", Duration::from_secs(15)),
+            "{}",
+            pty.screen()
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        assert!(!path.with_extension("toml.bak").exists());
+        pty.type_in(answer);
+        let result = tokio::time::timeout(Duration::from_secs(20), child.wait_with_output())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(result.status.success(), "{}", pty.screen());
+    }
+    assert_eq!(
+        std::fs::read_to_string(path.with_extension("toml.bak")).unwrap(),
+        original
+    );
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        original.replace("true # keep", "false # keep")
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn doctor_reports_backend_and_provider_statuses() {
     let ok_server = MockServer::start().await;

@@ -24,7 +24,7 @@ use crate::config::{
 
 #[path = "backend_probe_token_count.rs"]
 mod token_count;
-pub use token_count::{count_chat_tokens, TokenCount};
+pub use token_count::{count_chat_tokens, diagnose_chat_counter, ChatCounterDiagnosis, TokenCount};
 
 /// HTTP status returned by a model-list probe. Keeping the status typed lets
 /// endpoint detection distinguish authentication and unsupported APIs from a

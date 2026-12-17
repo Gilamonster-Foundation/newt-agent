@@ -7,6 +7,117 @@
 use anyhow::Context;
 use serde_json::{json, Value};
 
+const CHAT_COUNTER: &str = "/v1/chat/completions/input_tokens";
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ChatCounterDiagnosis {
+    Local,
+    Available,
+    InvalidCount,
+    Unsupported,
+    Unreachable,
+    Failed(u16),
+    Forbidden(super::GenerationCheck),
+}
+
+impl ChatCounterDiagnosis {
+    #[must_use]
+    pub fn can_use_local_estimate(&self) -> bool {
+        matches!(
+            self,
+            Self::Forbidden(super::GenerationCheck::Accepted(Some(
+                crate::OpenAiApi::ChatCompletions
+            )))
+        )
+    }
+}
+
+impl std::fmt::Display for ChatCounterDiagnosis {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use super::GenerationCheck;
+        match self {
+            Self::Local => f.write_str("Local token estimates enabled. Server counting is off."),
+            Self::Available => write!(f, "{CHAT_COUNTER} accepted the probe."),
+            Self::InvalidCount => write!(
+                f,
+                "{CHAT_COUNTER} did not return a valid input token count."
+            ),
+            Self::Unsupported => write!(
+                f,
+                "{CHAT_COUNTER} unavailable. Newt can try other counters."
+            ),
+            Self::Unreachable => write!(f, "Could not reach {CHAT_COUNTER}."),
+            Self::Failed(code) => write!(f, "{CHAT_COUNTER} returned HTTP {code}."),
+            Self::Forbidden(check) => {
+                write!(f, "{CHAT_COUNTER} returned HTTP 403. ")?;
+                match check {
+                    GenerationCheck::Accepted(_) if self.can_use_local_estimate() => f.write_str(
+                        "Chat succeeded. To use local estimates, set server_token_count = false under \
+                         [capability.chat_completions] in this backend file or \
+                         [backends.capability.chat_completions] in its [[backends]] entry."
+                    ),
+                    GenerationCheck::Rejected(code) => write!(f, "Chat also returned HTTP {code}. Check credentials and model access."),
+                    GenerationCheck::Unverified(reason) => write!(f, "Could not verify chat ({reason})."),
+                    GenerationCheck::Accepted(_) => f.write_str("Chat Completions was not verified."),
+                }
+            }
+        }
+    }
+}
+
+pub async fn diagnose_chat_counter(
+    endpoint: &str,
+    model: &str,
+    api_key: Option<&str>,
+    capability: crate::model_card::ChatCompletionsCapability,
+) -> ChatCounterDiagnosis {
+    use ChatCounterDiagnosis as D;
+    if capability.server_token_count == Some(false) {
+        return D::Local;
+    }
+    let Ok(client) = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+    else {
+        return D::Unreachable;
+    };
+    let body = super::openai_chat_probe_body(model, false);
+    let Ok(response) = count_request(&client, endpoint, CHAT_COUNTER, api_key, &body)
+        .send()
+        .await
+    else {
+        return D::Unreachable;
+    };
+    match response.status().as_u16() {
+        200..=299 => {
+            let valid = super::read_generation_probe_body(response)
+                .await
+                .ok()
+                .and_then(|(_, bytes)| serde_json::from_slice::<Value>(&bytes).ok())
+                .is_some_and(|json| positive_count(&json, "input_tokens").is_ok());
+            if valid {
+                D::Available
+            } else {
+                D::InvalidCount
+            }
+        }
+        404 | 405 | 501 => D::Unsupported,
+        403 => D::Forbidden(
+            super::verify_generation(
+                &client,
+                crate::BackendKind::Openai,
+                Some(crate::OpenAiApi::ChatCompletions),
+                endpoint,
+                model,
+                api_key,
+            )
+            .await,
+        ),
+        code => D::Failed(code),
+    }
+}
+
 /// One server measurement and its exact observed source bytes.
 /// Hosts persist these bytes through their existing content-addressed store.
 #[derive(Debug, PartialEq, Eq)]
@@ -89,15 +200,7 @@ pub async fn count_chat_tokens(
     {
         return Ok(None);
     }
-    if let Some(count) = post_count_json(
-        client,
-        endpoint,
-        "/v1/chat/completions/input_tokens",
-        api_key,
-        body,
-    )
-    .await?
-    {
+    if let Some(count) = post_count_json(client, endpoint, CHAT_COUNTER, api_key, body).await? {
         let tokens = positive_count(&count.json, "input_tokens")?;
         return Ok(Some(count.measured(tokens, "llama_chat_input_tokens")));
     }
@@ -210,6 +313,21 @@ fn is_llama_text_model(value: &Value, model: &str) -> bool {
     })
 }
 
+fn count_request(
+    client: &reqwest::Client,
+    endpoint: &str,
+    path: &str,
+    api_key: Option<&str>,
+    body: &Value,
+) -> reqwest::RequestBuilder {
+    super::maybe_bearer(
+        client
+            .post(format!("{}{path}", endpoint.trim_end_matches('/')))
+            .json(body),
+        api_key,
+    )
+}
+
 async fn post_count_json(
     client: &reqwest::Client,
     endpoint: &str,
@@ -217,16 +335,7 @@ async fn post_count_json(
     api_key: Option<&str>,
     body: &Value,
 ) -> anyhow::Result<Option<ProbeResponse>> {
-    request_count_json(
-        super::maybe_bearer(
-            client
-                .post(format!("{}{path}", endpoint.trim_end_matches('/')))
-                .json(body),
-            api_key,
-        ),
-        path,
-    )
-    .await
+    request_count_json(count_request(client, endpoint, path, api_key, body), path).await
 }
 
 async fn request_count_json(

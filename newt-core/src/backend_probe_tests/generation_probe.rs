@@ -1,6 +1,32 @@
 use super::*;
 
 #[tokio::test]
+async fn doctor_validates_counts_and_only_checks_chat_after_a_counter_403() {
+    use ChatCounterDiagnosis as D;
+    for (status, body, expected) in [
+        (200, r#"{"input_tokens":3}"#, D::Available),
+        (200, r#"{"input_tokens":0}"#, D::InvalidCount),
+        (200, "private response", D::InvalidCount),
+        (401, "", D::Failed(401)),
+        (404, "", D::Unsupported),
+        (405, "", D::Unsupported),
+        (501, "", D::Unsupported),
+        (500, "", D::Failed(500)),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions/input_tokens"))
+            .respond_with(ResponseTemplate::new(status).set_body_string(body))
+            .mount(&server)
+            .await;
+        let result = diagnose_chat_counter(&server.uri(), "m", None, Default::default()).await;
+        assert_eq!(result, expected);
+        assert!(!result.can_use_local_estimate());
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
 async fn generation_probe_requires_an_authenticated_valid_chat_response() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))

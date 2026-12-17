@@ -5558,6 +5558,32 @@ fn session_body(
                         }
                     }
                     let slash_body = task.trim_start_matches('/');
+                    if slash_body == "doctor" {
+                        if inf_kind != newt_core::BackendKind::Openai
+                            || choice.api != newt_core::OpenAiApi::ChatCompletions
+                            || inf_model.trim().is_empty()
+                        {
+                            print_newt("No active Chat Completions model. Run newt doctor for all backends.", color, verbose);
+                        } else {
+                            let diagnosis =
+                                rt.block_on(newt_core::backend_probe::diagnose_chat_counter(
+                                    &inf_url,
+                                    &inf_model,
+                                    inf_key.as_deref(),
+                                    choice.capability_decision().chat_completions(),
+                                ));
+                            print_newt(&diagnosis.to_string(), color, verbose);
+                            if diagnosis.can_use_local_estimate() {
+                                print_newt(
+                                    "Run newt doctor --fix in a terminal to review this change.",
+                                    color,
+                                    verbose,
+                                );
+                            }
+                        }
+                        println!();
+                        continue;
+                    }
                     // #1030: `/status` / `/info` quick state surfaces.
                     if slash_body == "status" || slash_body == "info" {
                         let mut lines = vec![

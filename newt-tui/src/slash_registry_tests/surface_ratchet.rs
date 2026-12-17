@@ -226,6 +226,11 @@ use super::*;
 /// pointer row that no longer counts as typed. One command in, one out, so
 /// neither bound rises. Measured by regenerating the target-set doc: 35
 /// commands, 42 tokens, as on main before this change.
+///
+/// # 35/43: `/doctor` runs `/status doctor`
+///
+/// The shell command is `newt doctor`. Keep the familiar spelling available
+/// inside a broken chat session, sharing the read-only status handler.
 #[test]
 fn the_registered_surface_only_shrinks() {
     assert!(
@@ -235,8 +240,9 @@ fn the_registered_surface_only_shrinks() {
          /settings or a subcommand of an existing verb",
         slash_commands().count()
     );
+    assert_eq!(lookup("doctor").unwrap().name, "status");
     assert!(
-        slash_tokens().len() <= 42, // /auth took the surface to 60, /approve to 61; this cut takes it to 42.
+        slash_tokens().len() <= 43,
         "the slash surface GREW to {} tokens",
         slash_tokens().len()
     );
@@ -375,4 +381,4 @@ fn the_help_corpus_guard_can_tell_listed_from_unlisted() {
     );
 }
 
-// Model: GPT-6 | Harness: Codex | Operator: S Hartsock | Time: 18:28 EST | Date: 2026-12-08
+// Model: GPT-6 | Harness: Codex | Operator: S Hartsock | Time: 15:02 EST | Date: 2026-12-17

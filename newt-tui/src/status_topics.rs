@@ -1,4 +1,4 @@
-//! **`/status <topic>` — one read verb with eight topics** (#2009 PR3).
+//! **`/status <topic>` — one read verb with named topics** (#2009 PR3).
 //!
 //! Nine commands printed nine kinds of read-only state, each with its own
 //! top-level verb, its own help line and its own place in the operator's
@@ -44,7 +44,7 @@ pub(crate) struct Topic {
     pub(crate) routes_to: &'static str,
 }
 
-/// The eight topics. `info` is the default view and is reached by bare
+/// The status topics. `info` is the default view and is reached by bare
 /// `/status` as well as by name.
 pub(crate) const TOPICS: &[Topic] = &[
     Topic {
@@ -78,6 +78,10 @@ pub(crate) const TOPICS: &[Topic] = &[
     Topic {
         name: "models",
         routes_to: "models",
+    },
+    Topic {
+        name: "doctor",
+        routes_to: "doctor",
     },
 ];
 
@@ -478,6 +482,9 @@ mod tests {
             assert!(!topic.name.is_empty());
             assert!(!topic.routes_to.is_empty(), "{} routes nowhere", topic.name);
         }
-        assert_eq!(TOPICS.len(), 8, "the doc's fold is eight topics");
+        assert_eq!(TOPICS.len(), 9);
+        assert_eq!(route("/status doctor"), Route::Topic("/doctor".to_string()));
     }
 }
+
+// Model: GPT-6 | Harness: Codex | Operator: S Hartsock | Time: 15:02 EST | Date: 2026-12-17
