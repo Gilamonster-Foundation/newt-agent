@@ -5,17 +5,18 @@
 //! models below pulled. Creates a throwaway scratch dir; the crew's edits land
 //! there, and `run_test` runs a real python check.
 
-use newt_core::BackendKind;
+use newt_core::{BackendKind, Scope};
 use newt_router::Tier;
 use newt_scheduler::{
     run_team, BackendPool, CrewConfig, Edit, Health, LocalDispatcher, PoolBackend, StaticSource,
-    SubtaskStatus, TeamConfig, TeamStatus, Workspace, WorkspaceFactory,
+    SubtaskStatus, TeamConfig, TeamStatus, Workspace, WorkspaceFactory, WorkspaceFiles,
 };
 use std::path::PathBuf;
 use std::process::Command;
 
 /// A real filesystem workspace over a scratch dir; `run_test` shells out.
 struct FsWorkspace {
+    files: WorkspaceFiles,
     root: PathBuf,
     test_cmd: String,
 }
@@ -30,21 +31,15 @@ impl Workspace for FsWorkspace {
             .filter_map(|e| e.file_name().into_string().ok())
             .collect()
     }
-    fn read(&self, path: &str) -> Option<String> {
-        std::fs::read_to_string(self.root.join(path)).ok()
+    fn read(&self, scope: &Scope<String>, path: &str) -> Option<String> {
+        self.files.read(scope, path)
     }
-    fn apply(&mut self, edits: &[Edit]) -> Vec<String> {
-        edits
-            .iter()
-            .filter_map(|e| {
-                std::fs::write(self.root.join(&e.path), &e.new_content)
-                    .ok()
-                    .map(|()| {
-                        println!("    · wrote {}", e.path);
-                        e.path.clone()
-                    })
-            })
-            .collect()
+    fn apply(&mut self, scope: &Scope<String>, edits: &[Edit]) -> Vec<String> {
+        let written = self.files.apply(scope, edits);
+        for path in &written {
+            println!("    · wrote {path}");
+        }
+        written
     }
     fn run_test(&self) -> (bool, String) {
         let out = Command::new("sh")
@@ -80,6 +75,7 @@ impl WorkspaceFactory for FsFactory {
         let root = self.root.join(format!("leaf-{}", self.next));
         std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
         Ok(FsWorkspace {
+            files: WorkspaceFiles::open(&root).map_err(|error| error.to_string())?,
             root,
             test_cmd: self.test_cmd.clone(),
         })

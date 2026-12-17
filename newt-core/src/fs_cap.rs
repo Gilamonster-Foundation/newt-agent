@@ -50,7 +50,9 @@
 use std::fs::File;
 use std::io;
 use std::os::fd::OwnedFd;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
+
+use newt_policy::caveats::{authorizing_root, lexically_normalize, Scope};
 
 use rustix::fs::{mkdirat, open, unlinkat, AtFlags, Mode, OFlags};
 #[cfg(target_os = "linux")]
@@ -69,6 +71,86 @@ pub struct WorkspaceDir {
     /// capability: a `WorkspaceDir` can exist only for a directory that was
     /// actually opened, and every resolve is anchored to *this* fd.
     root: OwnedFd,
+}
+
+/// The `..`-free path of `full_path` relative to its authorising `root`. The
+/// gate matched `starts_with` on the normalised forms, so this strip succeeds;
+/// the result is what [`crate::fs_cap::WorkspaceDir`] resolves beneath the root fd.
+pub(crate) fn contained_relative(full_path: &str, root: &str) -> PathBuf {
+    let cand = lexically_normalize(full_path);
+    let nroot = lexically_normalize(root);
+    let rel = cand.strip_prefix(&nroot).unwrap_or(&cand);
+    // An empty relative path means the target *is* the root (e.g. `list_dir "."`);
+    // resolve `.` so `openat2` opens the root dir itself, not an empty path.
+    if rel.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        rel.to_path_buf()
+    }
+}
+
+/// A file name relative to the held directory that authorized the operation.
+pub struct GrantedFile {
+    directory: WorkspaceDir,
+    relative: PathBuf,
+    exact: bool,
+}
+
+impl GrantedFile {
+    fn bind(
+        root: &Path,
+        relative: &Path,
+        open_directory: impl FnOnce(&Path) -> io::Result<WorkspaceDir>,
+    ) -> io::Result<Self> {
+        let exact = relative == Path::new(".");
+        let (directory, relative) = if exact {
+            let name = root
+                .file_name()
+                .ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?;
+            let parent = root
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            (parent, Path::new(name))
+        } else {
+            (root, relative)
+        };
+        Ok(Self {
+            directory: open_directory(directory)?,
+            relative: relative.into(),
+            exact,
+        })
+    }
+
+    /// Open for reading. An exact-file grant never follows its final link.
+    pub fn open(&self, nofollow: bool) -> io::Result<File> {
+        self.directory
+            .open_regular(&self.relative, self.exact || nofollow)
+    }
+
+    /// Create parents beneath the grant and validate the opened file before truncation.
+    pub fn create(&self) -> io::Result<File> {
+        if let Some(parent) = self.relative.parent().filter(|p| !p.as_os_str().is_empty()) {
+            self.directory.create_dir_all(parent)?;
+        }
+        let mut flags = OFlags::WRONLY | OFlags::CREATE | OFlags::NONBLOCK;
+        if self.exact {
+            flags |= OFlags::NOFOLLOW;
+        }
+        let file = File::from(self.directory.resolve(
+            &self.relative,
+            flags,
+            Mode::from_raw_mode(0o644),
+        )?);
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "path is not a regular file",
+            ));
+        }
+        file.set_len(0)?;
+        Ok(file)
+    }
 }
 
 impl WorkspaceDir {
@@ -130,10 +212,21 @@ impl WorkspaceDir {
     /// flows through here, so the containment property has one owner.
     #[cfg(target_os = "linux")]
     fn resolve(&self, rel: &Path, oflags: OFlags, mode: Mode) -> io::Result<OwnedFd> {
+        self.resolve_beneath(rel, oflags, mode, ResolveFlags::empty())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn resolve_beneath(
+        &self,
+        rel: &Path,
+        oflags: OFlags,
+        mode: Mode,
+        extra: ResolveFlags,
+    ) -> io::Result<OwnedFd> {
         // Containment policy for every resolve: stay beneath the root fd (so `..`,
         // absolute paths, and escaping symlinks are refused), and reject magic
         // links. In-tree symlinks that stay beneath still resolve.
-        let resolve = ResolveFlags::BENEATH | ResolveFlags::NO_MAGICLINKS;
+        let resolve = ResolveFlags::BENEATH | ResolveFlags::NO_MAGICLINKS | extra;
         openat2(&self.root, rel, oflags | OFlags::CLOEXEC, mode, resolve).map_err(io::Error::from)
     }
 
@@ -230,51 +323,43 @@ impl WorkspaceDir {
     /// An exact grant exposes only its basename, never the parent capability;
     /// following a final link would grant a different object, even next door.
     pub(crate) fn open_granted_file(root: &Path, rel: &Path, nofollow: bool) -> io::Result<File> {
-        if rel == Path::new(".") {
-            let (parent, name) = Self::exact_file_parent(root)?;
-            parent.open_regular(&name, true)
-        } else {
-            Self::open_root(root)?.open_regular(rel, nofollow)
-        }
+        GrantedFile::bind(root, rel, Self::open_root)?.open(nofollow)
     }
 
     /// Create or replace the granted file without granting its siblings.
-    /// Exact-file parents must exist; truncation follows regular-file validation
-    /// on the opened descriptor, with no second pathname resolution.
     pub(crate) fn create_granted_file(root: &Path, rel: &Path) -> io::Result<File> {
-        if rel == Path::new(".") {
-            let (parent, name) = Self::exact_file_parent(root)?;
-            let file = File::from(parent.resolve(
-                &name,
-                OFlags::WRONLY | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::NONBLOCK,
-                Mode::from_raw_mode(0o644),
-            )?);
-            if !file.metadata()?.is_file() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "path is not a regular file",
-                ));
-            }
-            file.set_len(0)?;
-            Ok(file)
-        } else {
-            let directory = Self::open_root(root)?;
-            if let Some(parent) = rel.parent().filter(|path| !path.as_os_str().is_empty()) {
-                directory.create_dir_all(parent)?;
-            }
-            directory.create(rel)
-        }
+        GrantedFile::bind(root, rel, Self::open_root)?.create()
     }
 
-    fn exact_file_parent(path: &Path) -> io::Result<(Self, std::path::PathBuf)> {
-        let name = path
-            .file_name()
-            .ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?;
-        let parent = path
-            .parent()
-            .filter(|path| !path.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        Ok((Self::open_root(parent)?, Path::new(name).to_path_buf()))
+    /// Bind a workspace-relative request to its grant inside this held workspace.
+    /// A grant name comes from policy but its entries in the checkout may be links.
+    /// Acquire those components without following links before opening any descendant.
+    pub fn scoped_file(&self, scope: &Scope<String>, path: &str) -> io::Result<GrantedFile> {
+        let grant = authorizing_root(scope, path)
+            .ok_or(io::ErrorKind::PermissionDenied)?
+            .unwrap_or(".");
+        let root = lexically_normalize(grant);
+        let relative = contained_relative(path, grant);
+        GrantedFile::bind(&root, &relative, |directory| {
+            if directory.as_os_str().is_empty() || directory == Path::new(".") {
+                return Ok(Self {
+                    root: self.root.try_clone()?,
+                });
+            }
+            #[cfg(target_os = "linux")]
+            {
+                Ok(Self {
+                    root: self.resolve_beneath(
+                        directory,
+                        OFlags::RDONLY | OFlags::DIRECTORY,
+                        Mode::empty(),
+                        ResolveFlags::NO_SYMLINKS,
+                    )?,
+                })
+            }
+            #[cfg(target_os = "macos")]
+            self.open_dir(directory)
+        })
     }
 
     /// Create (or truncate) a file for writing, contained beneath the root.

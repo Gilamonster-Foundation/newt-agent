@@ -931,8 +931,8 @@ impl MemberHost for WorktreeHost {
         if let Some(workspace) = self.workspaces().remove(workspace) {
             if keep {
                 // A step that did not land keeps its worktree, so its partial
-                // work can be rescued. Skipping `Drop` is what keeps it.
-                std::mem::forget(workspace);
+                // work can be rescued.
+                workspace.keep();
             }
         }
     }

@@ -367,13 +367,26 @@ pub fn lexically_normalize(path: &str) -> std::path::PathBuf {
 /// which delegates here) and the headless coder apply path consult, so the two
 /// enforcement points can never drift on what "inside the fence" means.
 pub fn permits_path(scope: &Scope<String>, full_path: &str) -> bool {
+    authorizing_root(scope, full_path).is_some()
+}
+
+/// The root in `scope` that lexically authorises `full_path`, if any.
+///
+/// `Some(Some(root))` — permitted, and `root` is the granted file or directory
+/// that anchors the object-bound access. `Some(None)` — permitted
+/// with no containing root (`Scope::All`, e.g. `--full-access`), so there is no
+/// object fence. `None` — not permitted. Mirrors [`permits_path`]'s matching
+/// exactly (same normalisation + `starts_with`), so the object-bound read
+/// resolves beneath the very root the gate approved.
+pub fn authorizing_root<'a>(scope: &'a Scope<String>, full_path: &str) -> Option<Option<&'a str>> {
     match scope {
-        Scope::All => true,
-        Scope::Only(set) if set.is_empty() => false,
+        Scope::All => Some(None),
+        Scope::Only(set) if set.is_empty() => None,
         Scope::Only(set) => {
             let candidate = lexically_normalize(full_path);
             set.iter()
-                .any(|root| candidate.starts_with(lexically_normalize(root)))
+                .find(|root| candidate.starts_with(lexically_normalize(root)))
+                .map(|r| Some(r.as_str()))
         }
     }
 }

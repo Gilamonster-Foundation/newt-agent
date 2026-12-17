@@ -119,30 +119,114 @@ fn plan_preview_flags_deps_that_will_stall() {
 }
 
 #[test]
-fn worktree_path_guard_refuses_absolute_and_dotdot() {
-    // The structural worktree boundary (Path::join discards the base for an
-    // absolute path, so fs_write=All is not the boundary — this guard is).
-    assert!(is_safe_worktree_path("src/lib.rs"));
-    assert!(is_safe_worktree_path("a/b/c.txt"));
-    assert!(!is_safe_worktree_path("/etc/passwd"), "absolute escapes");
-    assert!(
-        !is_safe_worktree_path("../../../etc/cron.d/x"),
-        ".. escapes"
-    );
-    assert!(!is_safe_worktree_path("a/../../b"), "embedded .. escapes");
-}
-
-#[test]
 fn worktree_read_is_confined_to_the_worktree() {
     // #521: a crew read is fenced to the worktree — an absolute / `..` path
     // can't escape to the host, while a legitimate relative read still works.
     let repo = git_repo();
     let ws = WorktreeWorkspace::create(repo.path(), &worktree_id(), "HEAD", "true".into()).unwrap();
-    assert_eq!(ws.read("hello.txt").as_deref(), Some("world\n"));
-    assert!(ws.read("/etc/hostname").is_none(), "absolute read refused");
+    assert_eq!(
+        ws.read(&Scope::All, "hello.txt").as_deref(),
+        Some("world\n")
+    );
     assert!(
-        ws.read("../../../../etc/hostname").is_none(),
+        ws.read(&Scope::All, "/etc/hostname").is_none(),
+        "absolute read refused"
+    );
+    assert!(
+        ws.read(&Scope::All, "../../../../etc/hostname").is_none(),
         ".. read refused"
+    );
+}
+
+/// Grounds the scheduler's workspace mock: reads and edits use the directory
+/// acquired when the crew starts, even if its name subsequently moves.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+#[ignore = "real git worktree and held directory"]
+fn crew_file_io_uses_the_held_worktree() {
+    let repo = git_repo();
+    let mut ws = WorktreeWorkspace::create(repo.path(), "held", "HEAD", "true".into()).unwrap();
+    let moved = repo.path().join("moved");
+    std::fs::rename(ws.path(), &moved).unwrap();
+    let read = ws.read(&Scope::All, "hello.txt");
+    let written = ws.apply(
+        &Scope::All,
+        &[Edit {
+            path: "note".into(),
+            new_content: "updated".into(),
+        }],
+    );
+    assert_eq!(read.as_deref().map(str::trim_end), Some("world"));
+    assert_eq!(written, ["note"]);
+    assert_eq!(
+        std::fs::read_to_string(moved.join("note")).unwrap(),
+        "updated"
+    );
+}
+
+/// Grounds the scheduler's read and edit filters against an existing file
+/// outside the worktree, including creation through a linked parent.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+#[ignore = "real git worktree and symlinks"]
+fn crew_files_refuse_a_link_outside_the_worktree() {
+    let repo = git_repo();
+    let mut ws = WorktreeWorkspace::create(repo.path(), "links", "HEAD", "true".into()).unwrap();
+    std::os::unix::fs::symlink(repo.path(), ws.path().join("link")).unwrap();
+    let path = "link/hello.txt";
+    let read = ws.read(&Scope::All, path);
+    let edits = [path, "link/new/file"].map(|path| Edit {
+        path: path.into(),
+        new_content: "changed".into(),
+    });
+    let written = ws.apply(&Scope::All, &edits);
+    assert_eq!((read, written), (None, vec![]));
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("hello.txt")).unwrap(),
+        "world\n"
+    );
+    assert!(!repo.path().join("new").exists());
+}
+
+/// Grounds the scheduler's read/edit partitions in the real crew workspace.
+/// Even a sibling inside the worktree is outside the directory grant.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+#[ignore = "real git worktree and symlinks"]
+fn crew_files_use_the_directory_grant_for_each_open() {
+    let repo = git_repo();
+    let mut ws = WorktreeWorkspace::create(repo.path(), "docs", "HEAD", "true".into()).unwrap();
+    let docs = ws.path().join("docs");
+    std::fs::create_dir(&docs).unwrap();
+    let scope = Scope::only(["./docs".to_owned()]);
+    let path = "./docs/a/b.rs";
+    let edit = |path: &str| Edit {
+        path: path.into(),
+        new_content: "hello".into(),
+    };
+    assert_eq!(ws.apply(&scope, &[edit(path)]), [path]);
+    assert_eq!(ws.read(&scope, path).as_deref(), Some("hello"));
+    let file = Scope::only([path.to_owned()]);
+    assert_eq!(ws.read(&file, path).as_deref(), Some("hello"));
+    assert!(ws.apply(&file, &[edit("./docs/a/b.rs/child")]).is_empty());
+    assert!(ws.read(&file, "./docs/a/b.rs/child").is_none());
+    assert!(ws.read(&scope, "hello.txt").is_none());
+
+    std::os::unix::fs::symlink("..", docs.join("link")).unwrap();
+    for grant in [&scope, &Scope::only(["docs/link".to_owned()])] {
+        assert!(ws.read(grant, "docs/link/hello.txt").is_none());
+        assert!(ws.apply(grant, &[edit("docs/link/new/file")]).is_empty());
+    }
+    assert!(!ws.path().join("new").exists());
+
+    std::os::unix::fs::symlink("../hello.txt", docs.join("sibling")).unwrap();
+    assert!(ws.read(&scope, "docs/sibling").is_none());
+    assert!(ws.apply(&scope, &[edit("docs/sibling")]).is_empty());
+    assert_eq!(
+        ws.read(&Scope::All, "hello.txt")
+            .as_deref()
+            .map(str::trim_end),
+        Some("world")
     );
 }
 
@@ -774,10 +858,13 @@ fn crew_normalize_commands_come_from_tooling_packs() {
 fn commit_to_branch_lands_work_visible_to_base() {
     let repo = git_repo();
     let mut ws = WorktreeWorkspace::create(repo.path(), "land1", "HEAD", "true".into()).unwrap();
-    ws.apply(&[Edit {
-        path: "added.rs".into(),
-        new_content: "pub fn f() {}\n".into(),
-    }]);
+    ws.apply(
+        &Scope::All,
+        &[Edit {
+            path: "added.rs".into(),
+            new_content: "pub fn f() {}\n".into(),
+        }],
+    );
     let (branch, sha) = ws
         .commit_to_branch("crew/land1", "newt", "newt@bot", "land it")
         .unwrap();
@@ -808,23 +895,29 @@ fn leaf_chains_off_prior_landed_tip() {
 
     // Leaf A: edit a.txt off HEAD, land crew/a.
     let mut wsa = WorktreeWorkspace::create(repo.path(), "a", "HEAD", "true".into()).unwrap();
-    wsa.apply(&[Edit {
-        path: "a.txt".into(),
-        new_content: "A\n".into(),
-    }]);
+    wsa.apply(
+        &Scope::All,
+        &[Edit {
+            path: "a.txt".into(),
+            new_content: "A\n".into(),
+        }],
+    );
     let (_a, sha_a) = wsa.commit_to_branch("crew/a", "n", "n@b", "a").unwrap();
     drop(wsa);
 
     // Leaf B forks off A's landed sha — it MUST see a.txt (the chain).
     let mut wsb = WorktreeWorkspace::create(repo.path(), "b", &sha_a, "true".into()).unwrap();
     assert!(
-        wsb.read("a.txt").is_some(),
+        wsb.read(&Scope::All, "a.txt").is_some(),
         "leaf B forked off A's tip sees A's file"
     );
-    wsb.apply(&[Edit {
-        path: "b.txt".into(),
-        new_content: "B\n".into(),
-    }]);
+    wsb.apply(
+        &Scope::All,
+        &[Edit {
+            path: "b.txt".into(),
+            new_content: "B\n".into(),
+        }],
+    );
     wsb.commit_to_branch("crew/b", "n", "n@b", "b").unwrap();
     drop(wsb);
 
@@ -844,20 +937,26 @@ fn leaf_chains_off_prior_landed_tip() {
 fn same_head_siblings_consolidate_into_one_tip_containing_both() {
     let repo = git_repo();
     let mut a = WorktreeWorkspace::create(repo.path(), "sibling-a", "HEAD", "true".into()).unwrap();
-    a.apply(&[Edit {
-        path: "a.txt".into(),
-        new_content: "A\n".into(),
-    }]);
+    a.apply(
+        &Scope::All,
+        &[Edit {
+            path: "a.txt".into(),
+            new_content: "A\n".into(),
+        }],
+    );
     let (branch_a, _) = a
         .commit_to_branch("crew/sibling-a", "n", "n@b", "a")
         .unwrap();
     drop(a);
 
     let mut b = WorktreeWorkspace::create(repo.path(), "sibling-b", "HEAD", "true".into()).unwrap();
-    b.apply(&[Edit {
-        path: "b.txt".into(),
-        new_content: "B\n".into(),
-    }]);
+    b.apply(
+        &Scope::All,
+        &[Edit {
+            path: "b.txt".into(),
+            new_content: "B\n".into(),
+        }],
+    );
     let (branch_b, _) = b
         .commit_to_branch("crew/sibling-b", "n", "n@b", "b")
         .unwrap();
@@ -900,23 +999,29 @@ fn commit_to_branch_errs_with_no_changes() {
 fn a_snapshot_lands_as_its_own_tree_whatever_is_written_afterwards() {
     let repo = git_repo();
     let mut ws = WorktreeWorkspace::create(repo.path(), "pin1", "HEAD", "true".into()).unwrap();
-    ws.apply(&[Edit {
-        path: "judged.rs".into(),
-        new_content: "pub fn judged() {}\n".into(),
-    }]);
+    ws.apply(
+        &Scope::All,
+        &[Edit {
+            path: "judged.rs".into(),
+            new_content: "pub fn judged() {}\n".into(),
+        }],
+    );
     let (tree, diff) = ws.snapshot().unwrap();
     // After the snapshot: the judged file is rewritten and a file nobody
     // judged appears. Neither may reach the commit.
-    ws.apply(&[
-        Edit {
-            path: "judged.rs".into(),
-            new_content: "pub fn rewritten() {}\n".into(),
-        },
-        Edit {
-            path: "late.rs".into(),
-            new_content: "pub fn late() {}\n".into(),
-        },
-    ]);
+    ws.apply(
+        &Scope::All,
+        &[
+            Edit {
+                path: "judged.rs".into(),
+                new_content: "pub fn rewritten() {}\n".into(),
+            },
+            Edit {
+                path: "late.rs".into(),
+                new_content: "pub fn late() {}\n".into(),
+            },
+        ],
+    );
 
     let (branch, _) = ws
         .commit_tree(&tree, "crew/pin1", "n", "n@b", "land the judged tree")
@@ -943,10 +1048,13 @@ fn a_snapshot_lands_as_its_own_tree_whatever_is_written_afterwards() {
 fn a_snapshot_fails_when_staging_fails_and_does_not_answer_from_the_old_index() {
     let repo = git_repo();
     let mut ws = WorktreeWorkspace::create(repo.path(), "pin2", "HEAD", "true".into()).unwrap();
-    ws.apply(&[Edit {
-        path: "first.rs".into(),
-        new_content: "pub fn first() {}\n".into(),
-    }]);
+    ws.apply(
+        &Scope::All,
+        &[Edit {
+            path: "first.rs".into(),
+            new_content: "pub fn first() {}\n".into(),
+        }],
+    );
     let (_, first) = ws.snapshot().unwrap();
     assert!(first.contains("first.rs"), "{first}");
 
@@ -979,10 +1087,13 @@ fn a_rewritten_worktree_pointer_does_not_send_a_landing_to_the_operators_checkou
     let base = operator(&["rev-parse", "HEAD"]);
 
     let mut ws = WorktreeWorkspace::create(repo.path(), "pin3", "HEAD", "true".into()).unwrap();
-    ws.apply(&[Edit {
-        path: "step.rs".into(),
-        new_content: "pub fn step() {}\n".into(),
-    }]);
+    ws.apply(
+        &Scope::All,
+        &[Edit {
+            path: "step.rs".into(),
+            new_content: "pub fn step() {}\n".into(),
+        }],
+    );
     let git_dir = operator(&["rev-parse", "--absolute-git-dir"]);
     std::fs::write(ws.path().join(".git"), format!("gitdir: {git_dir}\n")).unwrap();
 
@@ -1011,18 +1122,26 @@ fn worktree_isolates_reads_and_writes() {
     // files() lists tracked files; read() reads them (line-ending-tolerant).
     assert!(ws.files().iter().any(|f| f == "hello.txt"));
     assert_eq!(
-        ws.read("hello.txt").as_deref().map(str::trim_end),
+        ws.read(&Scope::All, "hello.txt")
+            .as_deref()
+            .map(str::trim_end),
         Some("world")
     );
-    assert_eq!(ws.read("nope.txt"), None);
+    assert_eq!(ws.read(&Scope::All, "nope.txt"), None);
 
     // apply() writes into the WORKTREE, not the live tree.
-    let written = ws.apply(&[Edit {
-        path: "src/new.rs".into(),
-        new_content: "fn main() {}\n".into(),
-    }]);
+    let written = ws.apply(
+        &Scope::All,
+        &[Edit {
+            path: "src/new.rs".into(),
+            new_content: "fn main() {}\n".into(),
+        }],
+    );
     assert_eq!(written, vec!["src/new.rs".to_string()]);
-    assert_eq!(ws.read("src/new.rs").as_deref(), Some("fn main() {}\n"));
+    assert_eq!(
+        ws.read(&Scope::All, "src/new.rs").as_deref(),
+        Some("fn main() {}\n")
+    );
     assert!(
         !repo.path().join("src/new.rs").exists(),
         "edit must NOT touch the live tree"

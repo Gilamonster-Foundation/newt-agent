@@ -10,7 +10,8 @@
 use std::path::{Path, PathBuf};
 
 use newt_core::scope_grounding::{definition_grep_pattern, grep_terms, ground_scope};
-use newt_scheduler::{Edit, Workspace};
+use newt_policy::caveats::Scope;
+use newt_scheduler::{Edit, Workspace, WorkspaceFiles};
 
 /// Infer the verification command for a repo at `dir`, in priority order:
 /// a `justfile` → `just check`; a `Cargo.toml` → `cargo test`; a Python project
@@ -47,22 +48,6 @@ pub fn crew_normalize_commands(dir: &Path) -> Vec<String> {
             newt_core::tooling::resolved_phase_commands(dir, newt_core::tooling::Phase::Format)
         }
     }
-}
-
-/// Is `path` a safe in-worktree edit target — built only from `Normal` (and `.`)
-/// components, so no root/drive prefix and no `..` escape? `Path::join` discards
-/// the base for an absolute path, so this guard (not the `fs_write` caveat, which
-/// is `Scope::All` on the crew/plan path) is the real worktree boundary.
-///
-/// Checked by components, NOT `is_absolute()`: on Windows `/etc/passwd` is
-/// root-relative and `is_absolute()` is `false`, so an `is_absolute` guard would
-/// wrongly admit it. A `RootDir` / drive `Prefix` / `ParentDir` component is
-/// refused on every platform.
-fn is_safe_worktree_path(path: &str) -> bool {
-    use std::path::Component;
-    Path::new(path)
-        .components()
-        .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
 }
 
 /// Run a repo-configured build / test / format command **confined** inside the
@@ -238,6 +223,8 @@ pub(crate) fn def_sites_grep(repo_dir: &Path) -> impl Fn(&str) -> Vec<String> + 
 /// within the fs confinement). Edits land in the worktree, never the live tree;
 /// `run_test` shells the verification command there. `Drop` removes the worktree.
 pub struct WorktreeWorkspace {
+    files: WorkspaceFiles,
+    cleanup_on_drop: bool,
     /// The original repo (where `git worktree` commands run).
     base: PathBuf,
     /// The isolated worktree path.
@@ -280,6 +267,8 @@ impl WorktreeWorkspace {
         let git_dir = git(&worktree, &["rev-parse", "--absolute-git-dir"])?;
         let base_commit = git(&worktree, &["rev-parse", "HEAD"])?;
         Ok(Self {
+            files: WorkspaceFiles::open(&worktree)?,
+            cleanup_on_drop: true,
             base: base.to_path_buf(),
             worktree,
             git_dir,
@@ -304,7 +293,7 @@ impl WorktreeWorkspace {
             ws.git(&["checkout", "-q", branch])?;
         }
         let path = ws.worktree.clone();
-        std::mem::forget(ws);
+        ws.keep();
         Ok(path)
     }
 
@@ -538,6 +527,11 @@ impl WorktreeWorkspace {
         Ok((branch, sha))
     }
 
+    /// Retain the checkout while releasing its held descriptors.
+    pub(crate) fn keep(mut self) {
+        self.cleanup_on_drop = false;
+    }
+
     /// Remove the worktree (best-effort). Called by `Drop`; also callable early.
     pub fn cleanup(&self) {
         let _ = git(
@@ -554,7 +548,9 @@ impl WorktreeWorkspace {
 
 impl Drop for WorktreeWorkspace {
     fn drop(&mut self) {
-        self.cleanup();
+        if self.cleanup_on_drop {
+            self.cleanup();
+        }
     }
 }
 
@@ -571,38 +567,12 @@ impl Workspace for WorktreeWorkspace {
             .unwrap_or_default()
     }
 
-    fn read(&self, path: &str) -> Option<String> {
-        // Confine reads to the worktree (#521): refuse absolute / `..`-escaping
-        // paths — the same structural boundary as `apply` (#637). `Path::join`
-        // discards the base for an absolute path, so without this guard
-        // `read("/etc/passwd")` would escape the worktree and read the host.
-        if !is_safe_worktree_path(path) {
-            return None;
-        }
-        std::fs::read_to_string(self.worktree.join(path)).ok()
+    fn read(&self, scope: &Scope<String>, path: &str) -> Option<String> {
+        self.files.read(scope, path)
     }
 
-    fn apply(&mut self, edits: &[Edit]) -> Vec<String> {
-        let mut written = Vec::new();
-        for e in edits {
-            // STRUCTURAL worktree boundary: refuse an absolute or `..`-escaping
-            // edit path. `Path::join` silently discards the base for an absolute
-            // path (`worktree.join("/etc/passwd") == "/etc/passwd"`), so the
-            // fs_write caveat — often `Scope::All` on the crew/plan path — is NOT
-            // the boundary; this guard is. Closes the escape for `newt crew` and
-            // `newt plan` alike.
-            if !is_safe_worktree_path(&e.path) {
-                continue;
-            }
-            let full = self.worktree.join(&e.path);
-            if let Some(parent) = full.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            if std::fs::write(&full, &e.new_content).is_ok() {
-                written.push(e.path.clone());
-            }
-        }
-        written
+    fn apply(&mut self, scope: &Scope<String>, edits: &[Edit]) -> Vec<String> {
+        self.files.apply(scope, edits)
     }
 
     fn run_test(&self) -> (bool, String) {

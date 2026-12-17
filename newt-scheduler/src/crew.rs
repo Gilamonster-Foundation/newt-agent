@@ -23,7 +23,7 @@
 use crate::{BackendPool, ChatRequest, Dispatcher};
 use newt_core::lazy_emission::lazy_emission_reason;
 use newt_core::TokenUsage;
-use newt_policy::caveats::{Caveats, CaveatsExt, CountBoundExt};
+use newt_policy::caveats::{Caveats, CaveatsExt, CountBoundExt, Scope};
 use newt_router::Tier;
 use serde::Deserialize;
 
@@ -119,15 +119,108 @@ pub trait Workspace: Send {
     /// Candidate paths the navigator may consider.
     fn files(&self) -> Vec<String>;
     /// Read one file's content, or `None` if it does not exist.
-    fn read(&self, path: &str) -> Option<String>;
+    fn read(&self, scope: &Scope<String>, path: &str) -> Option<String>;
     /// Apply edits; returns the paths actually written.
-    fn apply(&mut self, edits: &[Edit]) -> Vec<String>;
+    fn apply(&mut self, scope: &Scope<String>, edits: &[Edit]) -> Vec<String>;
     /// Run the verification command: `(passed, captured_output)`.
     fn run_test(&self) -> (bool, String);
     /// Swap the verification command — used by the [team](crate::run_team) loop to
     /// give each subtask its **own** check (per-subtask verify). Default no-op, so
     /// a fixed-verification workspace (most mocks) is unaffected.
     fn set_test_command(&mut self, _cmd: &str) {}
+}
+
+/// Is `path` a safe in-worktree edit target — built only from `Normal` (and `.`)
+/// components, so no root/drive prefix and no `..` escape? `Path::join` discards
+/// the base for an absolute path, so this guard (not the `fs_write` caveat, which
+/// is `Scope::All` on the crew/plan path) is the real worktree boundary.
+///
+/// Checked by components, NOT `is_absolute()`: on Windows `/etc/passwd` is
+/// root-relative and `is_absolute()` is `false`, so an `is_absolute` guard would
+/// wrongly admit it. A `RootDir` / drive `Prefix` / `ParentDir` component is
+/// refused on every platform.
+fn is_safe_worktree_path(path: &str) -> bool {
+    use std::path::{Component, Path};
+    Path::new(path)
+        .components()
+        .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+}
+
+/// File I/O for a crew workspace. Crew paths are relative even when the process
+/// has unrestricted filesystem authority.
+pub struct WorkspaceFiles {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    root: newt_core::fs_cap::WorkspaceDir,
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    root: std::path::PathBuf,
+}
+
+impl WorkspaceFiles {
+    /// Hold the worktree directory from creation through the last file operation.
+    pub fn open(path: &std::path::Path) -> std::io::Result<Self> {
+        Ok(Self {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            root: newt_core::fs_cap::WorkspaceDir::open_root(path)?,
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            root: path.to_owned(),
+        })
+    }
+
+    /// Open or create a regular file using the selected filesystem axis.
+    fn file(
+        &self,
+        scope: &Scope<String>,
+        path: &str,
+        write: bool,
+    ) -> std::io::Result<std::fs::File> {
+        if !is_safe_worktree_path(path) {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            let target = self.root.scoped_file(scope, path)?;
+            if write {
+                target.create()
+            } else {
+                target.open(false)
+            }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            if !newt_policy::caveats::permits_path(scope, path) {
+                return Err(std::io::ErrorKind::PermissionDenied.into());
+            }
+            let full = self.root.join(path);
+            if write {
+                if let Some(parent) = full.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::File::create(full)
+            } else {
+                std::fs::File::open(full)
+            }
+        }
+    }
+
+    /// Read through the held grant, returning only complete UTF-8 contents.
+    pub fn read(&self, scope: &Scope<String>, path: &str) -> Option<String> {
+        std::io::read_to_string(self.file(scope, path, false).ok()?).ok()
+    }
+
+    /// Apply edits independently and report the paths successfully written.
+    pub fn apply(&self, scope: &Scope<String>, edits: &[Edit]) -> Vec<String> {
+        use std::io::Write;
+        edits
+            .iter()
+            .filter_map(|edit| {
+                self.file(scope, &edit.path, true)
+                    .ok()?
+                    .write_all(edit.new_content.as_bytes())
+                    .ok()?;
+                Some(edit.path.clone())
+            })
+            .collect()
+    }
 }
 
 /// Which model each role is pinned to (the [`BackendPool`] routes by these).
@@ -522,7 +615,11 @@ pub async fn run_crew(
         .partition(|f| caveats.permits_fs_read(f));
     let mut curated: String = readable
         .iter()
-        .filter_map(|f| workspace.read(f).map(|c| format!("=== {f} ===\n{c}")))
+        .filter_map(|f| {
+            workspace
+                .read(&caveats.fs_read, f)
+                .map(|c| format!("=== {f} ===\n{c}"))
+        })
         .collect::<Vec<_>>()
         .join("\n\n");
     if !denied_read.is_empty() {
@@ -647,7 +744,7 @@ pub async fn run_crew(
         let (clean, lazy): (Vec<Edit>, Vec<Edit>) = allowed
             .into_iter()
             .partition(|e| lazy_emission_reason(&e.new_content).is_none());
-        touched = workspace.apply(&clean);
+        touched = workspace.apply(&caveats.fs_write, &clean);
         if !lazy.is_empty() {
             let reasons: Vec<String> = lazy
                 .iter()
@@ -889,6 +986,20 @@ mod tests {
         assert_eq!(edits[0].new_content, "ok");
     }
 
+    #[test]
+    fn worktree_path_guard_refuses_absolute_and_dotdot() {
+        // The structural worktree boundary (Path::join discards the base for an
+        // absolute path, so fs_write=All is not the boundary — this guard is).
+        assert!(is_safe_worktree_path("src/lib.rs"));
+        assert!(is_safe_worktree_path("a/b/c.txt"));
+        assert!(!is_safe_worktree_path("/etc/passwd"), "absolute escapes");
+        assert!(
+            !is_safe_worktree_path("../../../etc/cron.d/x"),
+            ".. escapes"
+        );
+        assert!(!is_safe_worktree_path("a/../../b"), "embedded .. escapes");
+    }
+
     /// In-memory workspace. `run_test` passes iff `target.rs` contains "GOOD".
     struct MemWs {
         files: BTreeMap<String, String>,
@@ -913,10 +1024,10 @@ mod tests {
         fn files(&self) -> Vec<String> {
             self.files.keys().cloned().collect()
         }
-        fn read(&self, path: &str) -> Option<String> {
+        fn read(&self, _: &Scope<String>, path: &str) -> Option<String> {
             self.files.get(path).cloned()
         }
-        fn apply(&mut self, edits: &[Edit]) -> Vec<String> {
+        fn apply(&mut self, _: &Scope<String>, edits: &[Edit]) -> Vec<String> {
             edits
                 .iter()
                 .map(|e| {
@@ -1153,7 +1264,7 @@ mod tests {
         assert_eq!(out.status, CrewStatus::Passed);
         assert_eq!(out.attempts, 2);
         assert_eq!(out.touched, vec!["target.rs".to_string()]);
-        assert_eq!(ws.read("target.rs").as_deref(), Some("GOOD"));
+        assert_eq!(ws.read(&Scope::All, "target.rs").as_deref(), Some("GOOD"));
     }
 
     #[tokio::test]
@@ -1244,7 +1355,7 @@ mod tests {
         assert_eq!(out.status, CrewStatus::Passed);
         assert_eq!(out.touched, vec!["target.rs".to_string()]);
         assert_eq!(
-            ws.read("README.md").as_deref(),
+            ws.read(&Scope::All, "README.md").as_deref(),
             Some("docs"),
             "out-of-scope edit must be refused, not landed"
         );
@@ -1270,7 +1381,7 @@ mod tests {
         .await;
         assert_eq!(out.status, CrewStatus::Passed);
         assert_eq!(
-            ws.read("README.md").as_deref(),
+            ws.read(&Scope::All, "README.md").as_deref(),
             Some("hacked"),
             "no scope → no fence → the over-reach lands (today's behavior)"
         );
@@ -1337,7 +1448,11 @@ mod tests {
             vec!["README.md".to_string()],
             "the refusal is diagnosable from the outcome"
         );
-        assert_eq!(ws.read("README.md").as_deref(), Some("docs"), "untouched");
+        assert_eq!(
+            ws.read(&Scope::All, "README.md").as_deref(),
+            Some("docs"),
+            "untouched"
+        );
     }
 
     /// Dispatcher that RECORDS every prompt (model, full user content) while
@@ -1466,7 +1581,11 @@ mod tests {
             out.touched.is_empty(),
             "nothing may be written outside the leash"
         );
-        assert_eq!(ws.read("target.rs").as_deref(), Some("BAD"), "untouched");
+        assert_eq!(
+            ws.read(&Scope::All, "target.rs").as_deref(),
+            Some("BAD"),
+            "untouched"
+        );
     }
 
     /// Workspace that RECORDS every `read()` call, so a test can assert exactly
@@ -1480,11 +1599,11 @@ mod tests {
         fn files(&self) -> Vec<String> {
             self.files.keys().cloned().collect()
         }
-        fn read(&self, path: &str) -> Option<String> {
+        fn read(&self, _: &Scope<String>, path: &str) -> Option<String> {
             self.reads.borrow_mut().push(path.to_string());
             self.files.get(path).cloned()
         }
-        fn apply(&mut self, edits: &[Edit]) -> Vec<String> {
+        fn apply(&mut self, _: &Scope<String>, edits: &[Edit]) -> Vec<String> {
             edits
                 .iter()
                 .map(|e| {
@@ -1614,7 +1733,7 @@ mod tests {
         )
         .await;
         assert_eq!(
-            ws.read("target.rs").as_deref(),
+            ws.read(&Scope::All, "target.rs").as_deref(),
             Some("BAD"),
             "a lazy placeholder must never overwrite the real file"
         );
@@ -1718,7 +1837,7 @@ mod tests {
             vec!["target.rs".to_string()],
             "must land the edit after the re-prompt, not a no-op pass"
         );
-        assert_eq!(ws.read("target.rs").as_deref(), Some("GOOD"));
+        assert_eq!(ws.read(&Scope::All, "target.rs").as_deref(), Some("GOOD"));
     }
 
     /// Planner that NEVER emits an edit — proves the re-prompt is bounded.
