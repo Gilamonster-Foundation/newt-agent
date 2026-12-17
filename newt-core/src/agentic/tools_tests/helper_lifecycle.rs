@@ -1,5 +1,9 @@
 use super::*;
 
+fn lifecycle_run_routes_to_build_lane(cmd: &str) -> bool {
+    lifecycle_build_route(cmd).is_ok_and(|route| route.is_some())
+}
+
 /// The build lane's early backend check uses the executor's existing refusal renderer.
 #[test]
 fn build_lane_refusal_renders_as_unavailable_error() {
@@ -751,6 +755,258 @@ fn lifecycle_run_of_non_build_tool_does_not_route() {
     assert!(!lifecycle_run_routes_to_build_lane("ruff check ."));
     assert!(!lifecycle_run_routes_to_build_lane("black --check ."));
     assert!(!lifecycle_run_routes_to_build_lane("mypy src/"));
+}
+
+/// #3675: the build route owns wrapped Cargo, including any refusal. None of
+/// these commands should fall back to ordinary confined execution.
+#[test]
+fn issue_3675_wrapped_cargo_selects_build_authority() {
+    let missed: Vec<_> = [
+        "env -u X cargo test",
+        "CARGO_INCREMENTAL=0 cargo test",
+        "cd task && cargo test",
+        "cd task && env -u RUSTC_WRAPPER CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=3 cargo test",
+    ]
+    .into_iter()
+    .filter(|cmd| !lifecycle_run_routes_to_build_lane(cmd))
+    .collect();
+    assert!(missed.is_empty(), "missed build authority: {missed:?}");
+}
+
+#[test]
+fn issue_3675_other_cargo_commands_keep_the_existing_execution_path() {
+    use crate::agentic::routing::{RouteDecision, RouteTable};
+    let missed: Vec<_> = [
+        "cd x && cargo fmt",
+        "cd x && cargo run",
+        "cd x && cargo doc",
+        "cd x && cargo metadata",
+        "env CARGO_BUILD_JOBS=1 cargo run",
+        "cd x && timeout 5 cargo run",
+        "env -u X cargo run",
+        "env CARGO_BUILD_JOBS=2 cargo fmt",
+        "env RUSTC_WRAPPER= cargo metadata",
+        "env cargo doc --package 'example'",
+        "env cargo build && cargo test",
+        "env cargo test 2>&1",
+        "cd x && cargo build && cargo test",
+        "cd x && cargo test 2>&1",
+        "cd x && cargo fmt --check && cargo clippy",
+    ]
+    .into_iter()
+    .filter(|cmd| {
+        !matches!(
+            RouteTable::builtin().execution_route(
+                &serde_json::json!({"command": cmd}),
+                std::path::Path::new("."),
+                &crate::Scope::none(),
+                true,
+                true,
+            ),
+            Ok((RouteDecision::Exec, None))
+        ) || !matches!(lifecycle_build_route(cmd), Ok(None))
+    })
+    .collect();
+    assert!(
+        missed.is_empty(),
+        "expected shell fallthrough for {missed:?}"
+    );
+}
+
+#[test]
+fn issue_3675_no_build_authority_for_extra_programs() {
+    for source in [
+        "cd x && cargo run | sh",
+        "env cargo run $(evil)",
+        "cd x && cargo fmt; evil",
+        "cd x && cargo run > /etc/x",
+        "cd x && cargo run && evil",
+        "env cargo build; other-command",
+        "cd task && cargo test && other-command",
+        "env PATH=alternate cargo test",
+        "env -S 'cargo test'",
+        "cd\ttask && cargo test && other-command",
+        "cd task || cargo test",
+        "cd task && 'cargo' test && other-command",
+        "env CARGO_INCREMENTAL=0\ncargo test",
+        "cd task && cargo test | sh",
+        "env cargo test $(extra)",
+        "cd task && cargo test `extra`",
+        "env cargo test > output",
+        "env cargo test &",
+        "cd task && cd other && cargo test",
+        "cd $(evil) && cargo test",
+        "cd - && cargo test",
+        "env -i cargo build",
+        "env -- cargo build",
+        "env -C task cargo build",
+        "env RUSTFLAGS=alternate cargo build",
+        "env CARGO_HOME=alternate cargo build",
+        "env RUSTC=alternate cargo build",
+        "env CARGO_BUILD_JOBS='$(x)' cargo build",
+        "env /tmp/cargo test",
+        "env \"cargo\" test",
+        "env PATH=alternate cargo",
+        "env PATH=alternate cargo run",
+        "env PATH=alternate cargo build && cargo test",
+        "env PATH=alternate cargo t'es't 2>&1",
+        "env cargo test --config alternate",
+        "env cargo test -Zunstable-options 2>&1",
+        "env RUSTFLAGS=alternate cargo t",
+        "env RUSTC_WRAPPER=/x cargo b",
+        "cd x && CARGO_HOME=/x cargo c",
+        "RUSTFLAGS=alternate cargo t",
+        "env RUSTFMT=/ws/x cargo fmt",
+        "env RUSTC_WRAPPER=/ws/x cargo metadata",
+        "env CARGO_HOME=/x cargo tree",
+        "env RUSTDOC=/x cargo doc",
+        "env RUSTC=/x cargo metadata",
+        "RUSTFMT=/x cargo fmt",
+        "env RUSTC_WRAPPER=/x RUSTC_WRAPPER= cargo fmt",
+        "env FOO=1 cargo locate-project",
+        "env FOO=1 cargo pkgid",
+        "env FOO=1 cargo version",
+        "env FOO=1 cargo help",
+        "FOO=1 cargo run",
+        "env FOO=1 cargo run",
+        "env FOO=1 cargo r",
+        "env FOO=1 cargo doc",
+        "env FOO=1 cargo d",
+        "env FOO=1 cargo bench",
+        "env FOO=1 cargo install",
+        "env FOO=1 cargo rustc",
+        "env FOO=1 cargo rustdoc",
+        "env FOO=1 cargo fix",
+        "env FOO=1 cargo custom",
+        "env FOO=1 cargo fmt && cargo t",
+        "env FOO=1 timeout 5 cargo run",
+        "env -u RUSTC_WRAPPER cargo run",
+        "env -u CARGO_NET_OFFLINE cargo run",
+        "env -u PATH cargo fmt",
+        "env -u PATH cargo run",
+    ] {
+        for route_builtins in [false, true] {
+            let refusal = crate::agentic::routing::RouteTable::builtin()
+                .execution_route(
+                    &serde_json::json!({"command": source}),
+                    std::path::Path::new("."),
+                    &crate::Scope::none(),
+                    true,
+                    route_builtins,
+                )
+                .err();
+            assert!(
+                refusal.is_some_and(|reason| reason.contains("build authority")),
+                "{source}"
+            );
+        }
+        assert!(
+            lifecycle_build_route(source).is_err_and(|reason| reason.contains("build authority")),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn issue_3675_builtin_build_aliases_select_the_standard_cargo_command() {
+    use crate::agentic::routing::{is_build_work, RouteDecision, RouteTable};
+    for (alias, sub) in [("b", "build"), ("c", "check"), ("t", "test")] {
+        let argv = ["cargo", "+stable", alias, "--lib"].map(str::to_owned);
+        for prefix in ["", "env CARGO_INCREMENTAL=0 "] {
+            let command = format!("{prefix}{}", argv.join(" "));
+            let (decision, wrapped) = RouteTable::builtin()
+                .execution_route(
+                    &serde_json::json!({ "command": command }),
+                    std::path::Path::new("."),
+                    &crate::Scope::none(),
+                    true,
+                    true,
+                )
+                .unwrap();
+            assert_eq!(
+                decision,
+                RouteDecision::Route {
+                    tool: "build_exec",
+                    args: serde_json::json!({ "argv": ["cargo", "+stable", sub, "--lib"] }),
+                },
+                "{command}"
+            );
+            assert_eq!(wrapped.is_some(), !prefix.is_empty());
+        }
+        assert!(is_build_work("cargo", &argv));
+    }
+}
+
+#[test]
+fn issue_3675_only_the_requested_argv_and_environment_reach_cargo() {
+    use crate::agentic::routing::{RouteDecision, RouteTable};
+    let _env = crate::process_env::lock();
+    // A relative operator home is omitted by the real fence. Unsetting
+    // CARGO_HOME must still be refused on a host with no such grant.
+    let _cargo_home = super::super::disable_ocap_tests::EnvVar::set("CARGO_HOME", "relative");
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    std::fs::create_dir(root.join("task tree")).unwrap();
+    let prepare = |source: &str| {
+        let (route, wrapped) = RouteTable::builtin().execution_route(
+            &serde_json::json!({"command": source}),
+            root,
+            &crate::Scope::All,
+            true,
+            true,
+        )?;
+        let RouteDecision::Route {
+            tool: "build_exec",
+            args,
+        } = route
+        else {
+            panic!("{source}")
+        };
+        let build = wrapped.expect("wrapped Cargo");
+        let mut argv = build.argv();
+        let cwd = root.join(args["cwd"].as_str().unwrap_or("."));
+        let request = crate::confined_exec::build_tool_request(
+            root,
+            &cwd,
+            argv.next().unwrap(),
+            argv,
+            &crate::Scope::none(),
+        );
+        Ok::<_, String>((args, build.apply_env(request)?))
+    };
+    // Ground the shell unset check against the grants of a real build request.
+    let (_, request) = prepare("env cargo test").unwrap();
+    for (name, _) in request.env_grants() {
+        let source = format!("env -u {name} cargo run");
+        assert!(lifecycle_build_route(&source).is_err(), "{source}");
+    }
+    for env in [
+        "-u X RUSTC_WRAPPER=",
+        "-u RUSTC_WRAPPER",
+        "-u RUSTC_WORKSPACE_WRAPPER",
+    ] {
+        let source = format!(
+            "cd 'task tree' && env {env} CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=3 cargo test --lib"
+        );
+        let (args, configured) = prepare(&source).unwrap();
+        assert_eq!(args["cwd"], "task tree");
+        assert_eq!(args["argv"], serde_json::json!(["cargo", "test", "--lib"]));
+        let vars: std::collections::BTreeMap<_, _> =
+            configured.env_grants().iter().cloned().collect();
+        assert!(!vars.contains_key("X"));
+        assert!(!vars.contains_key("CARGO_HOME"));
+        assert_eq!(vars["RUSTC_WRAPPER"], "");
+        assert_eq!(vars["RUSTC_WORKSPACE_WRAPPER"], "");
+        assert_eq!(vars["CARGO_INCREMENTAL"], "0");
+        assert_eq!(vars["CARGO_BUILD_JOBS"], "3");
+    }
+    for name in ["PATH", "HOME", "CARGO_HOME", "CARGO_TARGET_DIR"] {
+        let source = format!("env -u {name} cargo test");
+        assert!(
+            prepare(&source).is_err_and(|why| why.contains("build authority")),
+            "{source}"
+        );
+    }
 }
 
 /// #2731: a recovery note must reach the terminal override as well as the

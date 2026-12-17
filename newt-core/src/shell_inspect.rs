@@ -120,6 +120,25 @@ pub struct InspectedCommand {
     pub descendant_execs: Vec<DescendantExec>,
 }
 
+impl InspectedCommand {
+    /// Check every argv word against the stage source, including syntax the
+    /// flattened inventory omits. Optionally accept a final stderr duplication.
+    pub(crate) fn checked_argv(&self, allow_stderr_dup: bool) -> Result<&[String], &'static str> {
+        let mut words = self.source.as_str();
+        for word in &self.argv {
+            words = words
+                .trim_start()
+                .strip_prefix(word)
+                .ok_or("environment assignments and prefix redirects are unsupported")?;
+        }
+        match words.trim() {
+            "" => Ok(&self.argv),
+            "2>&1" if allow_stderr_dup => Ok(&self.argv),
+            _ => Err("command wrappers may only redirect stderr to stdout (2>&1)"),
+        }
+    }
+}
+
 /// One redirection attached to a command.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct InspectedRedirect {

@@ -343,6 +343,39 @@ async fn call(
     (result, directory.into_inner(), notices.0)
 }
 
+/// Real directories and a symlink ground the wrapped route's cwd checks at dispatch.
+#[cfg(all(unix, feature = "confine"))]
+#[tokio::test]
+async fn issue_3675_wrapped_build_requires_an_existing_authorized_cwd() {
+    let _lock = env_lock().await;
+    let _ocap = EnvVar::unset("NEWT_DISABLE_OCAP");
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = temp.path().join("workspace");
+    let outside = temp.path().join("outside");
+    std::fs::create_dir(&workspace).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, workspace.join("link")).unwrap();
+    let session = WorktreeSession::default();
+    let caveats = Caveats {
+        fs_write: crate::Scope::only([workspace.to_string_lossy().into_owned()]),
+        exec: crate::Scope::none(),
+        ..Caveats::top()
+    };
+    for (dir, reason) in [
+        ("../outside", "build authority requires the directory"),
+        ("/", "build authority requires the directory"),
+        ("link", "build authority requires the directory"),
+        ("missing", "does not exist"),
+    ] {
+        let args = serde_json::json!({"command": format!("cd {dir} && cargo test")});
+        let (out, _, _) = call(&session, &workspace, "run_command", args, &caveats).await;
+        assert!(
+            out.contains(reason) && out.contains("no command ran"),
+            "{dir}: {out}"
+        );
+    }
+}
+
 /// #2780: plain Git runs in the bound task checkout; explicit selection wins,
 /// lift restores the original, and both operator/model see exactly one notice.
 #[tokio::test]
@@ -557,7 +590,14 @@ async fn shell_task_cwd_2780_build_routes_keep_authority() {
                 "lifecycle",
                 serde_json::json!({"phase":"test","action":"build"}),
             ),
-        ] {
+        ]
+        .into_iter()
+        .chain((bypass == "0").then(|| {
+            (
+                "run_command",
+                serde_json::json!({"command":"cd . && env -u RUSTC_WRAPPER CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=3 cargo test"}),
+            )
+        })) {
             let mut gate = Gate::default();
             let execution = std::sync::OnceLock::new();
             let directory = std::sync::OnceLock::new();
