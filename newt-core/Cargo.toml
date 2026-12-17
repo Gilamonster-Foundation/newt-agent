@@ -185,6 +185,7 @@ uuid.workspace = true
 #  - agent-bridle — the Caveats-confined `shell` tool that `execute_tool`
 #    routes `run_command` through (`web_fetch` is newt-core's own module, #3160).
 chrono.workspace = true
+httpdate = "1"
 crossterm.workspace = true
 newt-interaction.workspace = true
 newt-policy.workspace = true

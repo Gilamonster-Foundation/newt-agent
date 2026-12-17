@@ -4645,6 +4645,7 @@ dependencies = [
  "htmd",
  "http",
  "httparse",
+ "httpdate",
  "ignore",
  "libc",
  "markdown-table-formatter",

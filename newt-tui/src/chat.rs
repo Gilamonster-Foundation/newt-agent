@@ -1,7 +1,7 @@
 use super::*;
 #[cfg(feature = "rich-tui")]
 use crate::session_worker::PanelMode;
-use newt_core::agentic::chat_complete_with_prompt_and_artifacts;
+use newt_core::agentic::{chat_complete_routed, FailedRound};
 
 mod navigation_execution;
 mod smart_sessions;
@@ -263,6 +263,117 @@ fn session_smart_harness(
             || newt_inference::smart_harness::build(config, primary.0, primary.1),
         )
         .map(Some)
+}
+
+struct FallbackSession {
+    conversation: String,
+    primary: BackendChoice,
+    active: BackendChoice,
+    reset_at: Option<std::time::SystemTime>,
+}
+
+impl FallbackSession {
+    fn holds(
+        &self,
+        conversation: &str,
+        cfg: &newt_core::ResolvedConfig,
+        now: std::time::SystemTime,
+    ) -> bool {
+        self.conversation == conversation
+            && self.reset_at.is_some_and(|t| now < t)
+            && cfg.backends().any(|b| {
+                b.backend.name == self.primary.name
+                    && b.backend.fallback_policy == newt_core::config::FallbackPolicy::Fallback
+                    && b.backend.fallback.contains(&self.active.name)
+            })
+    }
+}
+
+fn route_pinned(
+    provider: Option<&str>,
+    model: Option<&str>,
+    store: Option<&newt_core::ConversationStore>,
+    conversation: &str,
+) -> bool {
+    provider.is_some()
+        || model.is_some()
+        || store.is_some_and(|store| {
+            store.preference_pin(conversation).map_or(true, |pin| {
+                pin.is_some_and(|p| p.backend.is_some() || p.model.is_some())
+            })
+        })
+}
+
+fn fallback_choice(cfg: &newt_core::ResolvedConfig, name: &str) -> anyhow::Result<BackendChoice> {
+    let rb = cfg
+        .backends()
+        .find(|b| b.backend.name == name)
+        .ok_or_else(|| anyhow::anyhow!("fallback backend `{name}` is no longer configured"))?;
+    let mut choice = configured_backend_choice(rb, None).map_err(anyhow::Error::msg)?;
+    choice.no_progress = cfg.no_progress_rounds();
+    let adopted = try_adopt_backend_choice(&mut choice, None);
+    if choice.active_model.is_none() {
+        adopted.map_err(|error| {
+            if error
+                .downcast_ref::<reqwest::Error>()
+                .is_some_and(|e| e.is_connect() || e.is_timeout())
+            {
+                anyhow::anyhow!("fallback backend `{name}` request failed: {error}")
+            } else {
+                error
+            }
+        })?;
+        anyhow::bail!("fallback backend `{name}` has no available model");
+    }
+    Ok(choice)
+}
+
+fn switch_notice(previous: &str, model: &str, next: &BackendChoice, reason: &str) -> String {
+    let next_model = next.display_model();
+    let changed = if model == next_model {
+        String::new()
+    } else {
+        format!(" (model {model} → {next_model})")
+    };
+    format!("{previous} → {}: {reason}{changed}", next.name).replace(['\r', '\n'], " ")
+}
+
+#[cfg(test)]
+mod fallback_tests {
+    use super::*;
+
+    #[test]
+    fn fallback_holds_only_until_reset_and_announces_model_changes() {
+        let cfg = toml::from_str("[[backends]]\nname='first'\nendpoint='https://example.invalid'\nmodel='one'\nfallback=['second']\nfallback_policy='fallback'\n[[backends]]\nname='second'\nendpoint='https://example.invalid'\nmodel='two'").unwrap();
+        let cfg = newt_core::ResolvedConfig::assemble_for_test(cfg, &[], None).unwrap();
+        let mut backends = cfg
+            .backends()
+            .map(|rb| configured_backend_choice(rb, None).unwrap());
+        let primary = backends.next().unwrap();
+        let active = backends.next().unwrap();
+        let reason = "out of credit (HTTP 429)";
+        assert_eq!(
+            switch_notice("first", "one", &active, reason),
+            "first → second: out of credit (HTTP 429) (model one → two)"
+        );
+        assert_eq!(
+            switch_notice("second", "two", &primary, "returning to the primary"),
+            "second → first: returning to the primary (model two → one)"
+        );
+        let now = std::time::UNIX_EPOCH;
+        let reset = now + std::time::Duration::from_secs(12);
+        let mut lease = FallbackSession {
+            conversation: "chat".into(),
+            primary,
+            active,
+            reset_at: Some(reset),
+        };
+        assert!(lease.holds("chat", &cfg, now));
+        assert!(!lease.holds("other", &cfg, now));
+        assert!(!lease.holds("chat", &cfg, reset));
+        lease.reset_at = None;
+        assert!(!lease.holds("chat", &cfg, now));
+    }
 }
 
 fn messages_with_plan(
@@ -2928,6 +3039,9 @@ fn session_body(
     // $NEWT_PROVIDER/default_backend naming something unknown, unroutable,
     // or a provider) — at startup that is a hard error, never a silent run
     // of some other backend.
+    let mut fallback_session: Option<FallbackSession> = None;
+    let mut parked_fallbacks = std::collections::HashMap::new();
+    let mut sovereign_pin = newt_core::inference_pin::InferencePolicy::discover_here().is_pinned();
     let mut choice = accept_backend_choice(&cfg).map_err(|e| anyhow::anyhow!(e))?;
     // #1126 C1b: the server dictates — adopt what the endpoint actually
     // serves (bounded ~1s; offline keeps the file hint + says so). The
@@ -4575,7 +4689,7 @@ fn session_body(
         }};
     }
     surface.set_waker(mcp.login_waker());
-    loop {
+    'session: loop {
         if mcp.login_work_ready() {
             manage_mcp!(crate::mcp_manager::finish_logins);
         }
@@ -5146,6 +5260,7 @@ fn session_body(
                     println!();
                     continue;
                 }
+                let accepted;
                 if model_input_origin.is_operator()
                     && task.starts_with('/')
                     && !line_answers_pending_clarification(&task, pending_clarification.is_some())
@@ -8929,7 +9044,10 @@ fn session_body(
                                     |body| crate::lines_panel::receipt_audit_lines(&body),
                                 );
                             match settings_panel::run(
-                                active_backend_name(&cfg),
+                                choice
+                                    .declared
+                                    .then(|| choice.name.clone())
+                                    .or_else(|| active_backend_name(&cfg)),
                                 models.clone(),
                                 current_model.clone(),
                                 audit_rows,
@@ -9762,6 +9880,8 @@ fn session_body(
                     // mode, then keep is_vi in sync for the next prompt.
                     surface.reload()?;
                     is_vi = resolve_edit_mode() == newt_core::EditMode::Vi;
+                    println!();
+                    continue;
                 } else if model_input_origin.is_operator()
                     && matches!(task.as_str(), "exit" | "quit")
                 {
@@ -9792,6 +9912,80 @@ fn session_body(
                     }
                     continue;
                 } else {
+                    if fallback_session
+                        .as_ref()
+                        .is_some_and(|lease| lease.conversation != active_conversation_id)
+                    {
+                        if let Some(lease) = fallback_session.take() {
+                            // A tab whose baseline matches may not have refreshed the live
+                            // choice. Restore it before applying the incoming tab's route.
+                            if same_intent(&choice, &lease.active) {
+                                choice =
+                                    resolve_backend_choice(&cfg).map_err(anyhow::Error::msg)?;
+                                adopt_backend_choice(&mut choice, None);
+                                publish_backend_route(
+                                    &choice,
+                                    &mut inf_url,
+                                    &mut inf_model,
+                                    &mut inf_kind,
+                                    &mut inf_key,
+                                    &mut inf_context_window,
+                                );
+                            }
+                            parked_fallbacks.insert(lease.conversation.clone(), lease);
+                        }
+                    }
+                    if fallback_session.is_none() {
+                        fallback_session = parked_fallbacks.remove(&active_conversation_id);
+                    }
+                    if let Some(lease) = fallback_session.take() {
+                        let selected = resolve_backend_choice(&cfg);
+                        let still_primary = selected
+                            .as_ref()
+                            .is_ok_and(|b| same_intent(b, &lease.primary));
+                        sovereign_pin |=
+                            newt_core::inference_pin::InferencePolicy::discover_here().is_pinned();
+                        let keep = lease.holds(
+                            &active_conversation_id,
+                            &cfg,
+                            std::time::SystemTime::now(),
+                        ) && still_primary
+                            && !sovereign_pin
+                            && !route_pinned(
+                                base_provider.as_deref(),
+                                base_model.as_deref(),
+                                conversation_store.as_ref(),
+                                &active_conversation_id,
+                            );
+                        if keep {
+                            if !same_intent(&choice, &lease.active) {
+                                choice = lease.active.clone();
+                            }
+                            fallback_session = Some(lease);
+                        } else if still_primary {
+                            print_newt(
+                                &switch_notice(
+                                    &lease.active.name,
+                                    lease.active.display_model(),
+                                    &lease.primary,
+                                    "returning to the primary",
+                                ),
+                                color,
+                                verbose,
+                            );
+                            choice = lease.primary;
+                        } else if choice.name == lease.active.name {
+                            choice = selected.map_err(anyhow::Error::msg)?;
+                        }
+                        publish_backend_route(
+                            &choice,
+                            &mut inf_url,
+                            &mut inf_model,
+                            &mut inf_kind,
+                            &mut inf_key,
+                            &mut inf_context_window,
+                        );
+                    }
                     // Past every interception (`!shell`, `/command`, help,
                     // `exit`): this line IS a model turn. Announce Working now
                     // — and only now — so commands never flip the pane state.
@@ -10175,13 +10369,68 @@ fn session_body(
                         pending_clarification = None;
                     }
 
-                    // Pin before deriving ANY cognition value for this accepted
-                    // turn. Context/retrieval setup may block while another tab
-                    // changes a dial; wire intent and nested readers must keep
-                    // the same capture. This guard drops on every later exit.
-                    let _turn_binding =
-                        crate::session_worker::bind_turn(tabs.active().session_id());
-                    let cognition = newt_core::cognition::effective_cognition();
+                    accepted = (
+                        turn_posture,
+                        prompt_intake,
+                        turn_operating_mode,
+                        is_clarification_answer,
+                    );
+                }
+                let (turn_posture, prompt_intake, turn_operating_mode, is_clarification_answer) =
+                    accepted;
+                // Pin before deriving ANY cognition value for this accepted
+                // turn. Context/retrieval setup may block while another tab
+                // changes a dial; wire intent and nested readers must keep
+                // the same capture. This guard drops on every later exit.
+                let _turn_binding = crate::session_worker::bind_turn(tabs.active().session_id());
+                let cognition = newt_core::cognition::effective_cognition();
+                // Per-turn tool-event recorder (Step 17.6, #246): the
+                // loop pushes one event per tool call; the save site
+                // persists them into the turn's `events` column.
+                let mut turn_tool_events: Vec<newt_core::ToolEvent> = Vec::new();
+                // Per-turn phantom-reach recorder (#717): sibling to
+                // `turn_tool_events`; the loop pushes one record per phantom
+                // tool/capability reach; the save site persists them into the
+                // turn's `phantom_reaches` column.
+                let mut turn_phantom_reaches: Vec<newt_core::PhantomReach> = Vec::new();
+                let mut turn_end_reason: Option<newt_core::TurnEndReason> = None;
+                let mut turn_round_cap_hit = false;
+                // #2313: one attempt ledger per turn; its totals price the turn.
+                let turn_attempts =
+                    std::sync::Mutex::new(newt_core::attempts::AttemptLedger::default());
+                let t0 = std::time::Instant::now();
+                let mut handoff = FailedRound::default();
+                let primary = fallback_session
+                    .as_ref()
+                    .map_or(choice.name.as_str(), |s| s.primary.name.as_str());
+                let primary = choice
+                    .declared
+                    .then(|| cfg.backends().find(|b| b.backend.name == primary))
+                    .flatten();
+                let mut chain =
+                    newt_core::retry::FallbackChain::new(primary.map(|b| b.backend), &choice.name);
+                let explicit_pin = (chain.enabled()
+                    && route_pinned(
+                        base_provider.as_deref(),
+                        base_model.as_deref(),
+                        conversation_store.as_ref(),
+                        &active_conversation_id,
+                    ))
+                    || primary.is_some_and(|b| b.receipt.request.is_some())
+                    || smart_config.is_some();
+                let mut before_first_attempt = None;
+                let mut turn_secrets =
+                    newt_core::ocap::session_disclosure_filter(inf_key.as_deref());
+                // Shared with the terminal thread under the cockpit, which
+                // trips them from Ctrl-C; the session reads them exactly as
+                // it always did.
+                let turn_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let turn_exit = std::sync::atomic::AtomicBool::new(false);
+                // Paired with `turn_ended` right after the blocking call
+                // below. A `?` between them ends the session, which ends
+                // the terminal's turn state with it, so no guard is needed.
+                surface.turn_started(turn_cancel.clone());
+                'dispatch: loop {
                     let turn_api = choice.api;
                     let turn_capabilities = choice.capability_decision();
 
@@ -10199,7 +10448,6 @@ fn session_body(
 
                     print_thinking(color);
                     newt_core::lifecycle::emit(newt_core::lifecycle::LifecycleEvent::Thinking);
-                    let t0 = std::time::Instant::now();
 
                     // The active route may have changed since the previous turn
                     // (`/model`, `/backend`, a persona switch — all of which
@@ -10764,17 +11012,6 @@ fn session_body(
                             run_allowance.clone(),
                         )
                     });
-                    // Per-turn tool-event recorder (Step 17.6, #246): the
-                    // loop pushes one event per tool call; the save site
-                    // persists them into the turn's `events` column.
-                    let mut turn_tool_events: Vec<newt_core::ToolEvent> = Vec::new();
-                    // Per-turn phantom-reach recorder (#717): sibling to
-                    // `turn_tool_events`; the loop pushes one record per phantom
-                    // tool/capability reach; the save site persists them into the
-                    // turn's `phantom_reaches` column.
-                    let mut turn_phantom_reaches: Vec<newt_core::PhantomReach> = Vec::new();
-                    let mut turn_end_reason: Option<newt_core::TurnEndReason> = None;
-                    let mut turn_round_cap_hit = false;
                     // Persona tools guide catalog order. They neither remove
                     // schemas nor grant or deny execution authority.
                     let persona_tools = active_persona
@@ -10827,16 +11064,6 @@ fn session_body(
                     // posture preset (meet-only), so `/posture` only tightens
                     // it when a permission floor is actually configured.
                     let exec_floor = exec_floor_from(&turn_caveats.exec, preset_clamp.is_some());
-                    // Shared with the terminal thread under the cockpit, which
-                    // trips them from Ctrl-C; the session reads them exactly as
-                    // it always did.
-                    let turn_cancel =
-                        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-                    let turn_exit = std::sync::atomic::AtomicBool::new(false);
-                    // Paired with `turn_ended` right after the blocking call
-                    // below. A `?` between them ends the session, which ends
-                    // the terminal's turn state with it, so no guard is needed.
-                    surface.turn_started(turn_cancel.clone());
                     // Build the gate whenever the session has a usable TTY — NOT
                     // only when authorization prompting is on. `ask_question`
                     // (request_user_input) needs a present operator; permission
@@ -10943,8 +11170,11 @@ fn session_body(
                     // Prompt artifacts observe repository identity for every
                     // inference turn, independent of roadmap binding. This is
                     // a read-only before/after fact, not an authorship claim.
-                    let artifact_head_before_turn =
-                        git_head_snapshot(session_git_tool.as_ref(), &turn_caveats);
+                    let artifact_head_before_turn = before_first_attempt
+                        .get_or_insert_with(|| {
+                            git_head_snapshot(session_git_tool.as_ref(), &turn_caveats)
+                        })
+                        .clone();
                     // #1062 auto-capture: snapshot HEAD before the turn so the
                     // after-turn hook can tell whether the model committed. Only
                     // when a roadmap is active (a possibly-bound turn) — otherwise
@@ -11112,8 +11342,10 @@ fn session_body(
                     // Session disclosure filter: register the live provider secret
                     // so a tool result or summary echoing it is value-redacted
                     // before it reaches the model. Outlives the ChatCtx below.
-                    let session_disclosure =
-                        newt_core::ocap::session_disclosure_filter(inf_key.as_deref());
+                    if let Some(key) = inf_key.as_ref() {
+                        turn_secrets.register(key.clone());
+                    }
+                    let session_disclosure = turn_secrets.clone();
                     // Also install it on this thread so the memory / observation /
                     // compaction / spill paths (via `redact_secrets`) value-filter
                     // against the same secret. The turn runs on this thread
@@ -11131,12 +11363,10 @@ fn session_body(
                         Ok(harness) => harness,
                         Err(error) => {
                             print_newt(&format!("smart harness: {error}"), color, verbose);
-                            continue;
+                            surface.turn_ended();
+                            continue 'session;
                         }
                     };
-                    // #2313: one attempt ledger per turn; its totals price the turn.
-                    let turn_attempts =
-                        std::sync::Mutex::new(newt_core::attempts::AttemptLedger::default());
                     let response = with_live_spill_watch(
                         interruptible,
                         &turn_cancel,
@@ -11144,7 +11374,7 @@ fn session_body(
                         spill_input,
                         || {
                             tokio::task::block_in_place(|| {
-                                let turn = chat_complete_with_prompt_and_artifacts(
+                                let turn = chat_complete_routed(
                                     ChatCtx {
                                         shell_dialect,
                                         command_budget,
@@ -11425,14 +11655,94 @@ fn session_body(
                                     artifact_source,
                                     artifact_sink,
                                     &mut mcp,
+                                    chain.enabled().then_some(&mut handoff),
                                 );
                                 rt.block_on(cap.fs_bindings.scope(turn))
                             })
                         },
                     );
-                    // #1669 cockpit: nothing cancellable remains past here.
+                    let response = match response {
+                        Err(error)
+                            if handoff.can_resume()
+                                && !turn_cancel.load(std::sync::atomic::Ordering::Relaxed)
+                                && !turn_exit.load(std::sync::atomic::Ordering::Relaxed) =>
+                        {
+                            sovereign_pin |=
+                                newt_core::inference_pin::InferencePolicy::discover_here()
+                                    .is_pinned();
+                            let mut failure = error;
+                            let mut endpoint = inf_url.as_str();
+                            let mut previous = choice.name.as_str();
+                            let mut previous_model = inf_model.as_str();
+                            let presets = newt_core::provider_preset::resolve_presets();
+                            loop {
+                                match chain.advance(
+                                    failure,
+                                    sovereign_pin || explicit_pin,
+                                    endpoint,
+                                    &presets,
+                                ) {
+                                    Ok((name, reason)) => match fallback_choice(&cfg, name) {
+                                        Ok(next) => {
+                                            print_newt(
+                                                &switch_notice(
+                                                    previous,
+                                                    previous_model,
+                                                    &next,
+                                                    &reason,
+                                                ),
+                                                color,
+                                                verbose,
+                                            );
+                                            let old = std::mem::replace(&mut choice, next);
+                                            publish_backend_route(
+                                                &choice,
+                                                &mut inf_url,
+                                                &mut inf_model,
+                                                &mut inf_kind,
+                                                &mut inf_key,
+                                                &mut inf_context_window,
+                                            );
+                                            let lease = fallback_session.get_or_insert_with(|| {
+                                                FallbackSession {
+                                                    primary: old,
+                                                    conversation: active_conversation_id.clone(),
+                                                    active: choice.clone(),
+                                                    reset_at: None,
+                                                }
+                                            });
+                                            lease.active.clone_from(&choice);
+                                            lease.reset_at = lease.reset_at.max(chain.reset_at);
+                                            continue 'dispatch;
+                                        }
+                                        Err(error) => {
+                                            if let Some(rb) =
+                                                cfg.backends().find(|rb| rb.backend.name == name)
+                                            {
+                                                print_newt(
+                                                    &format!("{previous} → {name}: {reason}")
+                                                        .replace(['\r', '\n'], " "),
+                                                    color,
+                                                    verbose,
+                                                );
+                                                endpoint = rb.backend.endpoint.as_str();
+                                                previous = name;
+                                                previous_model = rb
+                                                    .backend
+                                                    .model
+                                                    .as_deref()
+                                                    .unwrap_or("unavailable");
+                                            }
+                                            failure = error;
+                                        }
+                                    },
+                                    Err(error) => break Err(error),
+                                }
+                            }
+                        }
+                        other => other,
+                    };
                     surface.turn_ended();
-
                     let elapsed = t0.elapsed();
                     let turn_attempt_totals = turn_attempts
                         .lock()
@@ -11495,7 +11805,7 @@ fn session_body(
                     }
                     if turn_exit.load(std::sync::atomic::Ordering::Relaxed) {
                         clean_exit = true;
-                        break;
+                        break 'session;
                     } else if turn_cancel.load(std::sync::atomic::Ordering::Relaxed) {
                         newt_core::lifecycle::emit(
                             newt_core::lifecycle::LifecycleEvent::TurnCancelled,
@@ -12188,6 +12498,7 @@ fn session_body(
                             }
                         }
                     }
+                    break;
                 }
                 println!();
             }

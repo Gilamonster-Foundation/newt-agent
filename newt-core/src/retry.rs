@@ -136,6 +136,130 @@ fn status_at(text: &str) -> Option<u16> {
     (rest.is_empty() || rest.starts_with(':') || named).then_some(status.as_u16())
 }
 
+/// Absolute deadline carried alongside the original dispatch error. Reading the
+/// headers before consuming the body preserves the existing retry diagnostic.
+pub(crate) fn response_status(
+    response: &reqwest::Response,
+) -> (u16, Option<std::time::SystemTime>) {
+    let status = response.status().as_u16();
+    (
+        status,
+        (status == 429)
+            .then(|| quota_reset(response.headers(), std::time::SystemTime::now()))
+            .flatten(),
+    )
+}
+
+fn quota_reset(
+    headers: &reqwest::header::HeaderMap,
+    now: std::time::SystemTime,
+) -> Option<std::time::SystemTime> {
+    use std::time::{Duration, UNIX_EPOCH};
+    let retry = headers
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| {
+            s.parse::<u64>()
+                .ok()
+                .and_then(|seconds| now.checked_add(Duration::from_secs(seconds)))
+                .or_else(|| httpdate::parse_http_date(s).ok())
+        });
+    let reset = headers
+        .get("x-ratelimit-reset")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u64>().ok())
+        .and_then(|epoch| {
+            UNIX_EPOCH.checked_add(if epoch >= 1_000_000_000_000 {
+                Duration::from_millis(epoch)
+            } else {
+                Duration::from_secs(epoch)
+            })
+        });
+    retry
+        .into_iter()
+        .chain(reset)
+        .filter(|time| *time > now)
+        .max()
+}
+
+/// A single turn traverses only its original backend's operator-declared list.
+pub struct FallbackChain<'a> {
+    remaining: std::slice::Iter<'a, String>,
+    original: Option<anyhow::Error>,
+    pub reset_at: Option<std::time::SystemTime>,
+}
+
+impl<'a> FallbackChain<'a> {
+    pub fn new(primary: Option<&'a crate::BackendConfig>, active: &str) -> Self {
+        let chain = primary
+            .filter(|b| b.fallback_policy == crate::config::FallbackPolicy::Fallback)
+            .map(|b| b.fallback.as_slice())
+            .unwrap_or_default();
+        let start = chain
+            .iter()
+            .position(|name| name == active)
+            .map_or(0, |i| i + 1);
+        Self {
+            remaining: chain[start..].iter(),
+            original: None,
+            reset_at: None,
+        }
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.remaining.len() != 0 || self.original.is_some()
+    }
+
+    /// Check the effective pin before any contact with the next candidate.
+    pub fn advance(
+        &mut self,
+        error: anyhow::Error,
+        pinned: bool,
+        endpoint: &str,
+        presets: &[crate::provider_preset::ProviderPreset],
+    ) -> anyhow::Result<(&'a str, String)> {
+        let details = error
+            .downcast_ref::<crate::agentic::observability::DispatchError>()
+            .and_then(|e| e.response_status);
+        let status = details
+            .map(|d| d.0)
+            .or_else(|| status_code_in(&error.to_string()));
+        if classify(&error) != Retryability::Retry
+            || status.is_some_and(|s| (400..500).contains(&s) && !is_retryable_status(s))
+        {
+            return Err(error);
+        }
+        let Some(target) = self.remaining.next() else {
+            return Err(self.original.take().unwrap_or(error));
+        };
+        if pinned {
+            return Err(error.context("backend failover refused because this session is pinned"));
+        }
+        let reason = match status {
+            Some(429)
+                if crate::provider_preset::billing_refusal(
+                    presets,
+                    endpoint,
+                    &error.to_string(),
+                )
+                .is_some() =>
+            {
+                "out of credit (HTTP 429)".to_owned()
+            }
+            Some(code) => format!("HTTP {code} after retries"),
+            None if crate::agentic::observability::error_class(&error)
+                == Some(crate::agentic::observability::ErrorClass::Timeout) =>
+            {
+                "request timed out after retries".into()
+            }
+            None => "connection failed after retries".into(),
+        };
+        self.reset_at = self.reset_at.max(details.and_then(|d| d.1));
+        self.original.get_or_insert(error);
+        Ok((target, reason))
+    }
+}
+
 /// Read an HTTP body while retaining bytes observed before any read failure.
 /// Callers must inspect the error as well as the body: a server may report a
 /// capacity rejection and then disconnect before completing its HTTP frame.
@@ -753,6 +877,126 @@ mod tests {
         .await;
         assert!(result.is_err());
         assert_eq!(calls.get(), 1, "fatal error must not retry");
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_primary_continues_on_the_configured_fallback() {
+        let backend: crate::BackendConfig =
+            toml::from_str("name='primary'\nfallback=['secondary']\nfallback_policy='fallback'")
+                .unwrap();
+        let mut calls = Vec::new();
+        let mut send = |name: &str| {
+            calls.push(name.to_owned());
+            std::future::ready(if name == "secondary" {
+                Ok("reply")
+            } else {
+                Err(anyhow::anyhow!("request failed: connection refused"))
+            })
+        };
+        let mut chain = FallbackChain::new(Some(&backend), &backend.name);
+        let mut current = backend.name.as_str();
+        let result = loop {
+            match with_backoff(&RetryPolicy::immediate(1), || send(current)).await {
+                Ok(reply) => break Ok(reply),
+                Err(error) => match chain.advance(error, false, "", &[]) {
+                    Ok((next, _)) => current = next,
+                    Err(error) => break Err(error),
+                },
+            }
+        };
+        assert_eq!(
+            result.as_ref().ok(),
+            Some(&"reply"),
+            "{result:?}; calls={calls:?}"
+        );
+        assert_eq!(calls, ["primary", "primary", "secondary"]);
+    }
+
+    fn fallback_backend() -> crate::BackendConfig {
+        toml::from_str("name='first'\nfallback=['second','third']\nfallback_policy='fallback'")
+            .unwrap()
+    }
+
+    #[test]
+    fn fallback_policy_controls_credit_refusal() {
+        let mut backend = fallback_backend();
+        let credit = || anyhow::anyhow!("inference endpoint 429: insufficient_quota");
+        let endpoint = "https://api.openai.com";
+        let presets = crate::provider_preset::builtin_presets();
+        let mut chain = FallbackChain::new(Some(&backend), "first");
+        assert_eq!(
+            chain.advance(credit(), false, endpoint, &presets).unwrap(),
+            ("second", "out of credit (HTTP 429)".into())
+        );
+        backend.fallback_policy = Default::default();
+        let mut waiting = FallbackChain::new(Some(&backend), "first");
+        assert!(!waiting.enabled());
+        assert_eq!(
+            waiting
+                .advance(credit(), false, endpoint, &presets)
+                .unwrap_err()
+                .to_string(),
+            credit().to_string()
+        );
+        backend.fallback.clear();
+        backend.fallback_policy = crate::config::FallbackPolicy::Fallback;
+        assert!(!FallbackChain::new(Some(&backend), "first").enabled());
+    }
+
+    #[test]
+    fn fallback_only_for_exhausted_transients_and_never_across_a_pin() {
+        let backend = fallback_backend();
+        for status in [408, 429, 502, 503, 504] {
+            let mut chain = FallbackChain::new(Some(&backend), "first");
+            let error = || anyhow::anyhow!("inference endpoint {status}: unavailable");
+            assert_eq!(chain.advance(error(), false, "", &[]).unwrap().0, "second");
+            assert_eq!(chain.advance(error(), false, "", &[]).unwrap().0, "third");
+            assert_eq!(
+                chain
+                    .advance(anyhow::anyhow!("request failed: last"), false, "", &[])
+                    .unwrap_err()
+                    .to_string(),
+                error().to_string()
+            );
+            let mut pinned = FallbackChain::new(Some(&backend), "first");
+            assert!(pinned
+                .advance(error(), true, "", &[])
+                .unwrap_err()
+                .to_string()
+                .contains("pinned"));
+        }
+        let mut chain = FallbackChain::new(Some(&backend), "first");
+        for status in [400, 401, 403, 404] {
+            let error = format!("inference endpoint {status}: request failed");
+            assert_eq!(
+                chain
+                    .advance(anyhow::Error::msg(error.clone()), false, "", &[])
+                    .unwrap_err()
+                    .to_string(),
+                error
+            );
+        }
+    }
+
+    #[test]
+    fn fallback_deadline_uses_future_reset_headers() {
+        use std::time::{Duration, UNIX_EPOCH};
+        let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        for (header, value, seconds) in [
+            ("retry-after", "15", 15),
+            ("retry-after", "Tue, 14 Nov 2023 22:13:35 GMT", 15),
+            ("x-ratelimit-reset", "1700000030", 30),
+            ("x-ratelimit-reset", "1700000030000", 30),
+        ] {
+            let mut headers = reqwest::header::HeaderMap::new();
+            headers.insert(header, value.parse().unwrap());
+            assert_eq!(
+                quota_reset(&headers, now),
+                Some(now + Duration::from_secs(seconds))
+            );
+            headers.insert(header, "0".parse().unwrap());
+            assert!(quota_reset(&headers, now).is_none());
+        }
     }
 
     #[tokio::test]

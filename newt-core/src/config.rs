@@ -22,8 +22,8 @@ pub(crate) use backend::resolve_api_key_common;
 pub use backend::{
     derive_serving, set_cli_backend_override, BackendConfig, BackendDestination, BackendKind,
     BackendOverride, BackendProvenance, BackendRef, BackendRequest, BackendResolutionReceipt,
-    BackendSlots, BudgetMeter, DeclaredBackend, Engine, ManagedMode, MeterConfig, OpenAiApi,
-    RequestMeter, RequestMode, Serving,
+    BackendSlots, BudgetMeter, DeclaredBackend, Engine, FallbackPolicy, ManagedMode, MeterConfig,
+    OpenAiApi, RequestMeter, RequestMode, Serving,
 };
 pub use context::{
     compaction_trigger_is_session_pinned, context_index_enabled, input_percentage_ceiling,
@@ -1296,6 +1296,7 @@ impl ResolvedConfig {
         let default_backend = config.default_backend.clone();
         let _slot = assembly.apply_request(over.clone(), default_backend.as_deref())?;
         let (backends, receipts) = assembly.finish();
+        backend::validate_fallbacks(&backends)?;
         config.backends = backends;
         Ok(Self {
             config,
@@ -1574,6 +1575,17 @@ impl Config {
         held_locks: &[&crate::atomic_fs::LockGuard],
         report: &mut dyn FnMut(crate::tty::Notice<'static>),
     ) -> Result<Self> {
+        let cfg = Self::read_backend_base(path, held_locks, report)?;
+        backend::validate_fallbacks(&cfg.backends).map_err(NewtError::Config)?;
+        Ok(cfg)
+    }
+
+    // Layered resolution validates only after the operator drop-ins are merged.
+    fn read_backend_base(
+        path: &Path,
+        held_locks: &[&crate::atomic_fs::LockGuard],
+        report: &mut dyn FnMut(crate::tty::Notice<'static>),
+    ) -> Result<Self> {
         let text = Self::read_text_with_held_locks(path, held_locks, report)?;
         toml::from_str(&text).map_err(|e| NewtError::Config(e.to_string()))
     }
@@ -1719,7 +1731,7 @@ impl Config {
                         .try_into()
                         .map_err(|e| NewtError::Config(e.to_string()))?
                 } else {
-                    Self::load_with_held_locks(p, held_locks, report)?
+                    Self::read_backend_base(p, held_locks, report)?
                 }
             }
             (None, None) => Self::default(),
@@ -1863,6 +1875,7 @@ impl Config {
             cfg.backend_fallback = false;
         }
         let (backends, receipts) = assembly.finish();
+        backend::validate_fallbacks(&backends).map_err(NewtError::Config)?;
         cfg.backends = backends;
         pin_requested_selection(&mut cfg, over.as_ref(), requested_slot);
         Ok(ResolvedConfig {
@@ -1913,6 +1926,7 @@ impl Config {
             self.backend_fallback = false;
         }
         let (backends, receipts) = assembly.finish();
+        backend::validate_fallbacks(&backends).map_err(NewtError::Config)?;
         self.backends = backends;
         pin_requested_selection(&mut self, over.as_ref(), requested_slot);
         Ok(ResolvedConfig {

@@ -154,12 +154,24 @@ pub(super) fn execute<'a>(
     ))
 }
 
+#[cfg(test)]
+type MockSend = Box<dyn Fn(&reqwest::Request) -> reqwest::Response + Send + Sync>;
+
+#[cfg(test)]
+tokio::task_local! {
+    pub(super) static MOCK_SEND: MockSend;
+}
+
 async fn execute_with_duration(
     client: &reqwest::Client,
     request: reqwest::Request,
     failure: &str,
     duration: Duration,
 ) -> anyhow::Result<reqwest::Response> {
+    #[cfg(test)]
+    if let Ok(response) = MOCK_SEND.try_with(|send| send(&request)) {
+        return Ok(response);
+    }
     let bounded = request.url().path().ends_with("/chat/completions")
         || request.url().path().ends_with("/responses");
     let send = Box::pin(client.execute(request));

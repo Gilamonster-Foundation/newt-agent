@@ -408,3 +408,54 @@ fn backend_meter_unknown_budget_source_is_kept_as_data() {
         .expect("budget declared");
     assert_eq!(budget.source, "some-future-provider-key");
 }
+
+#[test]
+fn configured_fallback_chain_survives_loading() {
+    let backend: BackendConfig =
+        toml::from_str("name='primary'\nfallback=['secondary']\nfallback_policy='fallback'")
+            .unwrap();
+    let record = toml::Value::try_from(backend).unwrap();
+    assert_eq!(
+        record
+            .get("fallback")
+            .and_then(toml::Value::as_array)
+            .map(Vec::len),
+        Some(1)
+    );
+}
+
+#[test]
+fn fallback_validation_names_the_invalid_backend() {
+    fn assemble(
+        primary: &[&str],
+        second: &[&str],
+    ) -> std::result::Result<crate::ResolvedConfig, String> {
+        let mut config = crate::Config::default();
+        for (name, chain) in [
+            ("first", primary),
+            ("second", second),
+            ("third", &[][..]),
+            ("fourth", &[][..]),
+        ] {
+            let mut entry: BackendConfig =
+                toml::from_str("endpoint='https://example.invalid'").unwrap();
+            entry.name = name.into();
+            entry.fallback = chain.iter().map(|s| s.to_string()).collect();
+            config.backends.push(entry);
+        }
+        crate::ResolvedConfig::assemble_for_test(config, &[], None)
+    }
+    for (links, second, expected) in [
+        (&["first"][..], &[][..], "itself"),
+        (&["missing"], &[], "unknown"),
+        (&["second"], &["first"], "cycle"),
+        (&["second", "third", "fourth", "missing"], &[], "at most 3"),
+    ] {
+        let error = assemble(links, second).expect_err("invalid graph");
+        assert!(
+            error.contains("first") && error.contains(expected),
+            "{error}"
+        );
+    }
+    assert!(assemble(&["second", "third", "fourth"], &["third"]).is_ok());
+}
