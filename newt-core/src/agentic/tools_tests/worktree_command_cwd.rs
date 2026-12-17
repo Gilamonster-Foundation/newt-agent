@@ -484,7 +484,7 @@ async fn shell_task_cwd_2780_lifecycle_default() {
 #[tokio::test]
 async fn shell_task_cwd_2780_build_routes_keep_authority() {
     #[derive(Default)]
-    struct Gate(Vec<(Caveats, String)>);
+    struct Gate(Vec<(Caveats, DenialKind, String)>);
     impl PermissionGate for Gate {
         fn ask_dependency_fetch(
             &mut self,
@@ -504,7 +504,7 @@ async fn shell_task_cwd_2780_build_routes_keep_authority() {
             self.0.extend(
                 requests
                     .iter()
-                    .map(|request| (baseline.clone(), request.target.clone())),
+                    .map(|request| (baseline.clone(), request.kind, request.target.clone())),
             );
             PermissionDecision::Deny
         }
@@ -589,9 +589,10 @@ async fn shell_task_cwd_2780_build_routes_keep_authority() {
                 "{bypass} {name}: {result}"
             );
             assert_eq!(gate.0.len(), 1, "{bypass} {name}: {result}");
-            let (requested, target) = &gate.0[0];
+            let (requested, kind, target) = &gate.0[0];
             if bypass == "1" && name == "run_command" {
                 // Ordinary shell admission asks for exec, not a build fence.
+                assert_eq!(*kind, DenialKind::Exec, "{bypass} {name}: {result}");
                 assert_eq!(target, "cargo", "{result}");
                 assert_eq!(
                     directory.get().and_then(|cwd| cwd.canonicalize().ok()),
@@ -599,6 +600,7 @@ async fn shell_task_cwd_2780_build_routes_keep_authority() {
                     "host-mode commands retain the bound task cwd"
                 );
             } else {
+                assert_eq!(*kind, DenialKind::Build, "{bypass} {name}: {result}");
                 assert_eq!(
                     Path::new(target),
                     policy.worktree,
