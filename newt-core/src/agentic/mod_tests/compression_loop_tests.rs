@@ -130,6 +130,10 @@ struct GauntletResponder {
     summary_in_marker_request: Arc<AtomicBool>,
     old_placeholder_seen: Arc<AtomicBool>,
     static_marker_instead: bool,
+    /// #1761: search wide.txt with text_search, whose results are not sized
+    /// to the room, so a result as large as main's whole-file read stays in
+    /// the request.
+    search: bool,
 }
 
 impl Respond for GauntletResponder {
@@ -166,10 +170,13 @@ impl Respond for GauntletResponder {
             // #2637: a bare `read_file` repeat is NEVER refused — every
             // repeat gets the full content back (cached or fresh), so this
             // fixture's pre-compaction growth is unaffected by the guard.
+            let call = if self.search {
+                serde_json::json!({ "name": "text_search", "arguments": { "query": "newt", "path": "wide.txt" } })
+            } else {
+                serde_json::json!({ "name": "read_file", "arguments": { "path": "big.txt" } })
+            };
             ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "message": { "content": "", "tool_calls": [{
-                    "function": { "name": "read_file", "arguments": { "path": "big.txt" } }
-                }]}
+                "message": { "content": "", "tool_calls": [{ "function": call }]}
             }))
         } else {
             ResponseTemplate::new(200)
@@ -197,6 +204,7 @@ async fn active_task_survives_compression() {
             summary_in_marker_request: summary_in_marker.clone(),
             old_placeholder_seen: old_placeholder.clone(),
             static_marker_instead: false,
+            search: false,
         })
         .mount(&server)
         .await;
@@ -311,6 +319,7 @@ async fn first_turn_over_num_ctx_ceiling_compresses_before_dispatch() {
             summary_in_marker_request: summary_in_marker.clone(),
             old_placeholder_seen: old_placeholder.clone(),
             static_marker_instead: false,
+            search: false,
         })
         .mount(&server)
         .await;
@@ -434,6 +443,7 @@ async fn summarizer_500_degrades_to_static_marker_and_turn_completes() {
             summary_in_marker_request: static_in_marker.clone(),
             old_placeholder_seen: old_placeholder.clone(),
             static_marker_instead: true,
+            search: false,
         })
         .mount(&server)
         .await;
@@ -557,6 +567,7 @@ async fn optional_continuation_cannot_abort_a_fitting_static_fallback() {
             summary_in_marker_request: static_in_marker.clone(),
             old_placeholder_seen: Arc::new(AtomicBool::new(false)),
             static_marker_instead: true,
+            search: true,
         })
         .mount(&server)
         .await;
@@ -567,6 +578,9 @@ async fn optional_continuation_cannot_abort_a_fitting_static_fallback() {
         Box::pin(async { anyhow::bail!("fixture summarizer unavailable") })
     });
     let ws = gauntlet_workspace();
+    // One text_search page (25 matches) about the size of big.txt read whole.
+    let wide = "the quick brown newt compresses context without discarding it ".repeat(2);
+    std::fs::write(ws.path().join("wide.txt"), format!("{wide}\n").repeat(25)).unwrap();
     let workspace = ws.path().to_string_lossy().to_string();
     let messages = msgs();
     let caveats = Caveats::top();
@@ -1186,6 +1200,8 @@ type NudgedLog = Arc<Mutex<Vec<(usize, bool, Vec<usize>)>>>;
 /// assistant-with-`tool_calls`).
 struct NudgedHaulResponder {
     log: NudgedLog,
+    /// The three calls the model issues every round.
+    calls: serde_json::Value,
 }
 
 impl Respond for NudgedHaulResponder {
@@ -1213,17 +1229,21 @@ impl Respond for NudgedHaulResponder {
             // `role` present like a real Ollama reply — the loop appends
             // this object verbatim and the prune pairing reads the role.
             ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "message": { "role": "assistant", "content": "", "tool_calls": [
-                    { "function": { "name": "read_file", "arguments": { "path": "big1.txt" } } },
-                    { "function": { "name": "read_file", "arguments": { "path": "big2.txt" } } },
-                    { "function": { "name": "read_file", "arguments": { "path": "small.txt" } } }
-                ]}
+                "message": { "role": "assistant", "content": "", "tool_calls": self.calls.clone() }
             }))
         } else {
             ResponseTemplate::new(200)
                 .set_body_json(serde_json::json!({ "message": { "content": "nudged haul done" } }))
         }
     }
+}
+
+fn search_calls() -> serde_json::Value {
+    let search = |path: &str| {
+        serde_json::json!({ "function": { "name": "text_search",
+        "arguments": { "query": "fixture", "path": path } } })
+    };
+    serde_json::json!([search("big1.txt"), search("big2.txt"), search("small.txt")])
 }
 
 /// #270 e2e — the test the #267 re-verifier said was missing: a
@@ -1244,20 +1264,34 @@ async fn nudged_long_haul_keeps_fresh_group_results_intact() {
     let log: NudgedLog = Arc::new(Mutex::new(Vec::new()));
     Mock::given(method("POST"))
         .and(path("/api/chat"))
-        .respond_with(NudgedHaulResponder { log: log.clone() })
+        .respond_with(NudgedHaulResponder {
+            log: log.clone(),
+            calls: search_calls(),
+        })
         .mount(&server)
         .await;
     // Distinct contents per file: identical results would engage the
     // dedupe pass, which is not what this test pins.
     let ws = tempfile::TempDir::new().unwrap();
+    // #1761: the group comes from text_search, a read-only source that is not
+    // sized to the room (read_file is), so the compressor still meets an
+    // over-budget fresh group here. 25 hits of ~380-char lines per file, sized like the reads this test was written with.
     std::fs::write(
         ws.path().join("big1.txt"),
-        "the first big fixture keeps unseen results intact\n".repeat(200),
+        format!(
+            "{}\n",
+            "the first big fixture keeps unseen results intact ".repeat(7)
+        )
+        .repeat(25),
     )
     .unwrap();
     std::fs::write(
         ws.path().join("big2.txt"),
-        "the second big fixture must survive every nudge round\n".repeat(200),
+        format!(
+            "{}\n",
+            "the second big fixture must survive every nudge round ".repeat(7)
+        )
+        .repeat(25),
     )
     .unwrap();
     std::fs::write(
@@ -1337,6 +1371,92 @@ async fn nudged_long_haul_keeps_fresh_group_results_intact() {
     );
 }
 
+/// #1761: the same group and budget as
+/// [`nudged_long_haul_keeps_fresh_group_results_intact`], read with read_file.
+/// big2 does not fit the room left after big1 when it is read, so it is cut
+/// to a page with a footer, and the request after the round fits without the
+/// within-group reclaim: big1, the start of big2 and small all arrive. On
+/// main big2 was served whole and big1 one-lined afterwards.
+#[tokio::test]
+async fn a_read_file_group_that_overflows_cuts_the_later_read() {
+    let _settings = super::http_loop_tests::default_loop_settings();
+    let server = MockServer::start().await;
+    let log: NudgedLog = Arc::new(Mutex::new(Vec::new()));
+    let read = |path: &str| {
+        serde_json::json!({ "function": { "name": "read_file",
+        "arguments": { "path": path } } })
+    };
+    Mock::given(method("POST"))
+        .and(path("/api/chat"))
+        .respond_with(NudgedHaulResponder {
+            log: log.clone(),
+            calls: serde_json::json!([read("big1.txt"), read("big2.txt"), read("small.txt")]),
+        })
+        .mount(&server)
+        .await;
+    let ws = tempfile::TempDir::new().unwrap();
+    std::fs::write(
+        ws.path().join("big1.txt"),
+        "the first big fixture keeps unseen results intact\n".repeat(200),
+    )
+    .unwrap();
+    std::fs::write(
+        ws.path().join("big2.txt"),
+        "the second big fixture must survive every nudge round\n".repeat(200),
+    )
+    .unwrap();
+    std::fs::write(
+        ws.path().join("small.txt"),
+        "the small newest fixture stays whole\n".repeat(5),
+    )
+    .unwrap();
+    let workspace = ws.path().to_string_lossy().to_string();
+    let messages = msgs();
+    let caveats = Caveats::top();
+    let uri = server.uri();
+    let mut c = ctx(&uri, &messages, &caveats, &workspace);
+    c.max_tool_rounds = 2;
+    c.mid_loop_trim_tokens = Some(
+        builtin_catalog_tokens(PromptDisposition::Act)
+            + prompt_read::response_repository_policy_tokens()
+            + 4_600,
+    );
+    let (reply, _, _, _) = chat_complete(c, &mut NoMcp)
+        .await
+        .expect("#1761: the request after an overflowing read group must not be refused");
+    assert_eq!(
+        crate::agentic::model_explanation(&reply),
+        "nudged haul done"
+    );
+    let group = log.lock().unwrap()[1].2.clone();
+    println!("read_file group after round 1: {group:?}");
+    assert_eq!(group.len(), 3, "pairing intact");
+    assert!(
+        group[0] >= 10_000,
+        "big1 arrives whole, not one-lined: {group:?}"
+    );
+    assert!(
+        group[1] < 10_800 && group[1] > 150,
+        "big2 is a cut page: {group:?}"
+    );
+    assert!(group[2] >= 185, "small arrives whole: {group:?}");
+    let requests = server.received_requests().await.unwrap();
+    let after_round = body_json(&requests[1]);
+    let big2 = after_round["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "tool")
+        .nth(1)
+        .and_then(|m| m["content"].as_str())
+        .unwrap()
+        .to_string();
+    assert!(
+        big2.starts_with("the second big fixture") && big2.contains("call read_file with offset="),
+        "big2 is the start of the file with a footer naming the next offset: {big2}"
+    );
+}
+
 /// Per-request observations for the oversized-round haul: `(est message
 /// tokens, a one-lined, b one-lined, c payload intact, task present)`.
 type OversizedLog = Arc<Mutex<Vec<(usize, bool, bool, bool, bool)>>>;
@@ -1350,12 +1470,31 @@ struct OversizedRoundResponder {
 impl Respond for OversizedRoundResponder {
     fn respond(&self, req: &Request) -> ResponseTemplate {
         let body = body_json(req);
-        let a_onelined = messages_contain(&body, "[read_file] a.txt lines");
+        // #1761: the group comes from text_search (read_file is sized to the
+        // room now), whose one-liner does not name the file. A member counts
+        // as one-lined only when its tool message is present as that
+        // one-liner AND its own text is gone, so an empty or missing search
+        // result cannot pass for a reclaim.
+        let tools: Vec<&str> = body["messages"]
+            .as_array()
+            .map(|m| {
+                m.iter()
+                    .filter(|m| m["role"] == "tool")
+                    .filter_map(|m| m["content"].as_str())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let one_lined = |i: usize, text: &str| {
+            tools.len() == 3
+                && tools[i].starts_with("[text_search] result elided")
+                && !messages_contain(&body, text)
+        };
+        let a_onelined = one_lined(0, "fixture a arrives first");
         if !body["stream"].as_bool().unwrap_or(false) {
             self.log.lock().unwrap().push((
                 body_request_tokens(&body),
                 a_onelined,
-                messages_contain(&body, "[read_file] b.txt lines"),
+                one_lined(1, "fixture b arrives second"),
                 messages_contain(&body, "NEWEST-PAYLOAD-C-INTACT"),
                 messages_contain(&body, TASK),
             ));
@@ -1370,9 +1509,9 @@ impl Respond for OversizedRoundResponder {
             // pairing needs it to name the file in each one-liner.
             ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "message": { "role": "assistant", "content": "", "tool_calls": [
-                    { "function": { "name": "read_file", "arguments": { "path": "a.txt" } } },
-                    { "function": { "name": "read_file", "arguments": { "path": "b.txt" } } },
-                    { "function": { "name": "read_file", "arguments": { "path": "c.txt" } } }
+                    { "function": { "name": "text_search", "arguments": { "query": "fixture|NEWEST", "path": "a.txt" } } },
+                    { "function": { "name": "text_search", "arguments": { "query": "fixture|NEWEST", "path": "b.txt" } } },
+                    { "function": { "name": "text_search", "arguments": { "query": "fixture|NEWEST", "path": "c.txt" } } }
                 ]}
             }))
         } else {
@@ -1388,9 +1527,8 @@ impl Respond for OversizedRoundResponder {
 /// Pre-fix the F1c protection made the group unreclaimable: compression
 /// honestly reported "still over budget" and the dispatch shipped
 /// over-window into a silent backend truncation. Post-fix the dispatch
-/// fits the ceiling: a.txt / b.txt one-lined (each naming its file for
-/// re-read), c.txt — the newest — intact, the task still present, and
-/// the model returns the real answer.
+/// fits the ceiling: a.txt / b.txt one-lined, c.txt — the newest — intact,
+/// the task still present, and the model returns the real answer.
 #[tokio::test]
 async fn oversized_single_round_dispatches_within_the_window() {
     let _settings = super::http_loop_tests::default_loop_settings();
@@ -1413,21 +1551,24 @@ async fn oversized_single_round_dispatches_within_the_window() {
     let input_ceiling = catalog + prompt_read::response_repository_policy_tokens() + 3_200;
     let num_ctx = ((input_ceiling as f64) / 0.8).ceil() as u32;
     let ws = tempfile::TempDir::new().unwrap();
+    // #1761: text_search results (25 hits a page), not read_file, which is
+    // sized to the room; ~280-char lines keep each result near 7 KB.
+    let line = |text: &str| format!("{}\n", text.repeat(5));
     std::fs::write(
         ws.path().join("a.txt"),
-        "fixture a arrives first in the one giant trailing group\n".repeat(125),
+        line("fixture a arrives first in the one giant trailing group ").repeat(25),
     )
     .unwrap();
     std::fs::write(
         ws.path().join("b.txt"),
-        "fixture b arrives second and is older than the newest\n".repeat(130),
+        line("fixture b arrives second and is older than the newest ").repeat(25),
     )
     .unwrap();
     std::fs::write(
         ws.path().join("c.txt"),
         format!(
             "{}NEWEST-PAYLOAD-C-INTACT\n",
-            "fixture c arrives last and must reach the model whole\n".repeat(130)
+            line("fixture c arrives last and must reach the model whole ").repeat(24)
         ),
     )
     .unwrap();

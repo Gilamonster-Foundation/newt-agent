@@ -44,6 +44,9 @@ pub(crate) struct ToolCollaborators<'a, 'gate> {
     pub(crate) shell_dialect: &'static str,
     /// Turn-local pages observed after successful read authorization.
     pub(crate) read_history: Option<&'a mut super::ReadHistory>,
+    /// #1761: input budget the request still has for this call's result.
+    /// `None` keeps `read_file` pages at today's size.
+    pub(crate) read_room: Option<super::output_budget::ReadRoom>,
     /// Call-local command default supplied by the operator, without granting authority.
     pub(crate) default_command_cwd: Option<&'a std::path::Path>,
     pub(crate) worktree_session: Option<&'a crate::worktree_adoption::WorktreeSession>,

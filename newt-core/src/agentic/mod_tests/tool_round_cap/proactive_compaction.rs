@@ -343,13 +343,11 @@ async fn responses_proactive_no_progress_invokes_the_compactor_exactly_once() {
         .and(path("/v1/responses"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "model": "mock",
-            "output": [{"type": "function_call", "name": "read_file",
-                "arguments": "{\"path\":\"huge.txt\"}", "call_id": "c1"}]
+            "output": [{"type": "function_call", "name": "prompt_read",
+                "arguments": "{\"address\":\"previous\"}", "call_id": "c1"}]
         })))
         .mount(&server)
         .await;
-    let workspace = tempfile::TempDir::new().unwrap();
-    std::fs::write(workspace.path().join("huge.txt"), "x".repeat(64_000)).unwrap();
 
     let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let c = calls.clone();
@@ -358,7 +356,9 @@ async fn responses_proactive_no_progress_invokes_the_compactor_exactly_once() {
         Box::pin(async { Ok(("brief".to_string(), None)) })
     });
 
-    let task = "read the huge fixture then summarize";
+    // The oversized fresh output is an exact prompt_read result, which no
+    // budget may shorten (a plain read_file is sized to fit since #1761).
+    let task = "re-read the prior prompt then summarize";
     // A SMALL reducible history — round 0 fits, and it survives as a summarizable
     // MIDDLE on round 1 (after the giant tool output becomes the protected tail).
     let mut messages = vec![MemMessage::system("base policy")];
@@ -369,8 +369,14 @@ async fn responses_proactive_no_progress_invokes_the_compactor_exactly_once() {
     messages.push(MemMessage::user(task));
     let caveats = Caveats::top();
     let uri = server.uri();
+    let prompt_store = SessionPromptStore::default();
+    let turn = super::input_budget::giant_previous_prompt_context(
+        &prompt_store,
+        "responses-proactive-prompt-read",
+        task,
+    );
+    let source = prompt_store.source("responses-proactive-prompt-read");
     let mut ctx = hard_budget_ctx(&uri, &messages, &caveats, task, BackendKind::Openai);
-    ctx.workspace = workspace.path().to_str().unwrap();
     ctx.summarizer = Some(&*summ);
     // Round 0 must fit the catalog plus mandatory host planning/observation
     // guidance. The 64k-char fresh output (~16k tokens) still cannot fit in
@@ -381,7 +387,7 @@ async fn responses_proactive_no_progress_invokes_the_compactor_exactly_once() {
     ctx.recover_cw_400 = None;
     ctx.max_tool_rounds = 2;
 
-    let error = openai_responses_complete(ctx, &mut NoMcp)
+    let error = openai_responses_complete_with_prompt(ctx, Some(&turn), Some(&source), &mut NoMcp)
         .await
         .expect_err("the fresh giant tool output cannot be compacted → fail closed");
     let chain = format!("{error:#}");

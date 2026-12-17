@@ -381,7 +381,7 @@ impl Respond for GiantPromptReadResponder {
     }
 }
 
-fn giant_previous_prompt_context(
+pub(super) fn giant_previous_prompt_context(
     store: &SessionPromptStore,
     conversation_id: &str,
     task: &str,
@@ -487,26 +487,29 @@ async fn responses_refuses_giant_function_output_before_second_dispatch() {
             "output": [{
                 "type": "function_call",
                 "call_id": "call_huge",
-                "name": "read_file",
-                "arguments": "{\"path\":\"huge.txt\"}"
+                "name": "prompt_read",
+                "arguments": "{\"address\":\"previous\"}"
             }],
             "usage": {"input_tokens": 100, "output_tokens": 10}
         })))
         .mount(&server)
         .await;
 
-    let workspace = tempfile::TempDir::new().unwrap();
-    std::fs::write(workspace.path().join("huge.txt"), "x".repeat(64_000)).unwrap();
-    let task = "read the large fixture and report what it contains";
+    // The oversized output is an exact prompt_read result, which no budget may
+    // shorten. A plain read_file is sized to fit since #1761; see
+    // `responses_giant_read_file_is_sized_to_fit_before_second_dispatch`.
+    let task = "re-read the prior prompt, then report what it contains";
     let messages = giant_prompt_messages(task);
     let caveats = Caveats::top();
+    let prompt_store = SessionPromptStore::default();
+    let turn = giant_previous_prompt_context(&prompt_store, "responses-prompt-read", task);
+    let source = prompt_store.source("responses-prompt-read");
     let uri = server.uri();
     let mut ctx = hard_budget_ctx(&uri, &messages, &caveats, task, BackendKind::Openai);
-    ctx.workspace = workspace.path().to_str().unwrap();
     ctx.safe_context = Some(8_000);
     ctx.max_tool_rounds = 2;
 
-    let error = openai_responses_complete(ctx, &mut NoMcp)
+    let error = openai_responses_complete_with_prompt(ctx, Some(&turn), Some(&source), &mut NoMcp)
         .await
         .expect_err("giant function output must block the next request");
     // #1528 B3: the fresh giant tool output is the newest protected item, so the
@@ -533,6 +536,69 @@ async fn responses_refuses_giant_function_output_before_second_dispatch() {
         requests.len(),
         1,
         "the first tool call may dispatch, but its giant output must never be resent"
+    );
+}
+
+/// #1761: the 64K read_file that used to make the next Responses request
+/// unsendable is now sized to the room the request has left, so the turn
+/// goes on instead of refusing.
+#[tokio::test]
+async fn responses_giant_read_file_is_sized_to_fit_before_second_dispatch() {
+    struct ReadThenAnswer;
+    impl Respond for ReadThenAnswer {
+        fn respond(&self, req: &Request) -> ResponseTemplate {
+            let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+            let answered = body["input"]
+                .as_array()
+                .is_some_and(|items| items.iter().any(|i| i["type"] == "function_call_output"));
+            let output = if answered {
+                serde_json::json!([{"type": "message", "role": "assistant",
+                    "content": [{"type": "output_text", "text": "read it"}]}])
+            } else {
+                serde_json::json!([{"type": "function_call", "call_id": "call_huge",
+                    "name": "read_file", "arguments": "{\"path\":\"huge.txt\"}"}])
+            };
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "output": output,
+                "usage": {"input_tokens": 100, "output_tokens": 10}
+            }))
+        }
+    }
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/responses"))
+        .respond_with(ReadThenAnswer)
+        .mount(&server)
+        .await;
+    let workspace = tempfile::TempDir::new().unwrap();
+    std::fs::write(workspace.path().join("huge.txt"), "x".repeat(64_000)).unwrap();
+    let task = "read the large fixture and report what it contains";
+    let messages = giant_prompt_messages(task);
+    let caveats = Caveats::top();
+    let uri = server.uri();
+    let mut ctx = hard_budget_ctx(&uri, &messages, &caveats, task, BackendKind::Openai);
+    ctx.workspace = workspace.path().to_str().unwrap();
+    ctx.safe_context = Some(8_000);
+    ctx.max_tool_rounds = 2;
+
+    let (reply, ..) = openai_responses_complete(ctx, &mut NoMcp)
+        .await
+        .expect("#1761: a plain read must not make the next request unsendable");
+    assert_eq!(crate::agentic::model_explanation(&reply), "read it");
+    let requests = server.received_requests().await.expect("request journal");
+    let second: serde_json::Value = serde_json::from_slice(&requests[1].body).unwrap();
+    let output = second["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["type"] == "function_call_output")
+        .and_then(|i| i["output"].as_str())
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        output.len() < 64_000,
+        "the read was sized to the room, not served whole ({} chars)",
+        output.len()
     );
 }
 

@@ -6,7 +6,7 @@ pub(super) fn render(
     path: &str,
     contents: &str,
     served: &[Range<Cursor>],
-    tool_offload: bool,
+    budget: super::super::output_budget::PageBudget,
 ) -> Option<String> {
     #[cfg(feature = "ast")]
     {
@@ -17,7 +17,9 @@ pub(super) fn render(
         if entries.is_empty() {
             return None;
         }
-        let tokens = super::super::output_budget::read_page_tokens(tool_offload);
+        // #1761: the map is sized like the page it stands in for.
+        let page_budget = budget;
+        let tokens = page_budget.tokens();
         let budget = if tokens == 0 {
             usize::MAX
         } else {
@@ -54,7 +56,9 @@ pub(super) fn render(
                     entry.start_line, entry.end_line, entry.start_line, header
                 ));
             }
-            if map.len() <= budget {
+            // #1761: a map fits with the loop's reserve held back, so the
+            // next send fits with everything the loop can add.
+            if map.len() <= budget && page_budget.fits(&map) {
                 return Some(map);
             }
             if stride >= entries.len() {
@@ -64,14 +68,24 @@ pub(super) fn render(
                     end -= 1;
                 }
                 map.truncate(end);
-                return Some(map);
+                // #1761: cut further to fit with the loop's reserve, and stop
+                // at empty: a target below the cost of an empty message is
+                // never met, and an empty map falls back to a page.
+                while !map.is_empty() && !page_budget.fits(&map) {
+                    let mut end = map.len() * 9 / 10;
+                    while !map.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    map.truncate(end);
+                }
+                return (!map.is_empty()).then_some(map);
             }
             stride = stride.saturating_mul(2);
         }
     }
     #[cfg(not(feature = "ast"))]
     {
-        let _ = (path, contents, served, tool_offload);
+        let _ = (path, contents, served, budget);
         None
     }
 }

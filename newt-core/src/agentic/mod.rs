@@ -3370,6 +3370,59 @@ pub async fn chat_complete_with_prompt_and_artifacts(
                         command_budget,
                         shell_dialect,
                         read_history: Some(&mut read_history),
+                        read_room: send_budget::tool_result_room(
+                            authoritative_request_budget(
+                                send_budget,
+                                send_budget_authoritative,
+                                mid_loop_trim_tokens,
+                            ),
+                            send_budget::committed_request_tokens(
+                                &messages,
+                                tools_supported.then_some(&tools),
+                                estimation,
+                            ),
+                            loop_added_tokens(
+                                NextSend::after(&workflow_runtime, read_only_rounds, action_nudges),
+                                step_ledger,
+                                workflow_steerer
+                                    .delegate_hint(
+                                        &workflow_classifier_text(&messages, ""),
+                                        advertise_team,
+                                    )
+                                    .as_deref(),
+                                &exposure,
+                                prompt_disposition,
+                                estimation,
+                            ),
+                            send_budget::TriggerFit::new(
+                                full_message_request_pressure_tokens(
+                                    prompt_tracker.current(
+                                        &messages,
+                                        tools_supported.then_some(&tools),
+                                        cal,
+                                        estimation,
+                                    ),
+                                    &messages,
+                                    tools_supported.then_some(&tools),
+                                    cal,
+                                    estimation,
+                                ),
+                                messages.len(),
+                                [
+                                    authoritative_request_budget(
+                                        send_budget,
+                                        send_budget_authoritative,
+                                        mid_loop_trim_tokens,
+                                    ),
+                                    mid_loop_trim_tokens,
+                                    send_budget,
+                                ],
+                                compaction_trigger_policy,
+                                mid_loop_trim_threshold,
+                            ),
+                            cal,
+                            estimation,
+                        ),
                         default_command_cwd,
                         worktree_session,
                         invocation: invocation.as_ref(),
@@ -4530,14 +4583,29 @@ impl WorkflowRuntimeState {
         if steer_allowed && cfg.steer_after > 0 && n >= cfg.steer_after && !self.no_progress_steered
         {
             self.no_progress_steered = true;
-            return NoProgress::Steer(format!(
-                "No progress: {n} rounds produced no new evidence, workspace change, or newly \
-                 verified check. Stop repeating the same observations. Stop varying \
-                 the command. Say what is done and what is not done, then stop.{}",
-                Self::way_forward(disposition)
-            ));
+            return NoProgress::Steer(Self::no_progress_steer(n, disposition));
         }
         NoProgress::Continue
+    }
+
+    /// #1761: would the next round's gate send the steer if this round makes no
+    /// progress? The same test as [`Self::no_progress_verdict`], one round on.
+    fn steer_due_next(&self, steer_allowed: bool) -> bool {
+        let cfg = self.no_progress;
+        steer_allowed
+            && cfg.steer_after > 0
+            && self.rounds_without_change + 1 >= cfg.steer_after
+            && !self.no_progress_steered
+    }
+
+    /// The one steer the brake sends for a stall of `n` rounds.
+    fn no_progress_steer(n: usize, disposition: PromptDisposition) -> String {
+        format!(
+            "No progress: {n} rounds produced no new evidence, workspace change, or newly \
+             verified check. Stop repeating the same observations. Stop varying \
+             the command. Say what is done and what is not done, then stop.{}",
+            Self::way_forward(disposition)
+        )
     }
 
     /// The one exit a Plan turn has: it has no shell and no write tool.
@@ -5591,6 +5659,70 @@ fn pending_plan_completion_nudge(
             exposure,
         ))
     }
+}
+
+/// #1761: the loop-written messages the send after a tool round can carry.
+/// Each is set when its gate would fire should this round change nothing, the
+/// pricing that never under-charges.
+#[derive(Clone, Copy)]
+struct NextSend {
+    steer: bool,
+    nudge: bool,
+    pointer: bool,
+}
+
+impl NextSend {
+    /// The steer and the pointer as the next round's gate decides them, and a
+    /// read-only nudge gated on `read_only_rounds` (the loop's own counter).
+    fn after(runtime: &WorkflowRuntimeState, read_only_rounds: usize, action_nudges: bool) -> Self {
+        Self {
+            steer: runtime.steer_due_next(action_nudges),
+            nudge: action_nudges
+                && read_only_rounds + 1 >= runtime.initiative.read_only_nudge_after(),
+            pointer: action_nudges,
+        }
+    }
+}
+
+/// #1761: estimated tokens a provider loop adds to the request between a tool
+/// round and its next send, priced from the code that writes them: the
+/// no-progress steer, the read-only nudge and the plan re-seat pointer, each
+/// only when `next` says it can come. The compaction marker is priced by
+/// [`send_budget::tool_result_room`], which knows what compaction could drop.
+fn loop_added_tokens(
+    next: NextSend,
+    step_ledger: Option<&dyn scheduled::StepLedger>,
+    delegate_hint: Option<&str>,
+    exposure: &tools::ExposureSettings,
+    disposition: PromptDisposition,
+    estimation: crate::tokens::TokenEstimation,
+) -> usize {
+    let steer = next
+        .steer
+        .then(|| WorkflowRuntimeState::no_progress_steer(usize::MAX, disposition));
+    let nudge = next.nudge.then(|| {
+        read_only_action_nudge(
+            usize::MAX,
+            Some(usize::MAX),
+            step_ledger,
+            delegate_hint,
+            exposure,
+        )
+    });
+    let pointer = step_ledger
+        .filter(|_| next.pointer)
+        .and_then(|ledger| plan_reseat_pointer(ledger, exposure));
+    [steer, nudge, pointer]
+        .iter()
+        .flatten()
+        .map(|text| {
+            estimate_request_tokens(
+                &[serde_json::json!({"role": "user", "content": text})],
+                None,
+                estimation,
+            )
+        })
+        .sum()
 }
 
 fn read_only_action_nudge(
@@ -8471,6 +8603,60 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                         command_budget,
                         shell_dialect,
                         read_history: Some(&mut read_history),
+                        read_room: openai_chat_wire_messages(&messages).ok().and_then(|wire| {
+                            send_budget::tool_result_room(
+                                authoritative_request_budget(
+                                    send_budget,
+                                    send_budget_authoritative,
+                                    mid_loop_trim_tokens,
+                                ),
+                                send_budget::committed_request_tokens(
+                                    &wire,
+                                    tools_supported.then_some(&tools),
+                                    estimation,
+                                ),
+                                loop_added_tokens(
+                                    NextSend::after(
+                                        &workflow_runtime,
+                                        workflow_runtime.consecutive_read_only_rounds,
+                                        action_nudges,
+                                    ),
+                                    step_ledger,
+                                    None,
+                                    &exposure,
+                                    prompt_disposition,
+                                    estimation,
+                                ),
+                                send_budget::TriggerFit::new(
+                                    full_message_request_pressure_tokens(
+                                        prompt_tracker.current(
+                                            &messages,
+                                            tools_supported.then_some(&tools),
+                                            cal,
+                                            estimation,
+                                        ),
+                                        &messages,
+                                        tools_supported.then_some(&tools),
+                                        cal,
+                                        estimation,
+                                    ),
+                                    messages.len(),
+                                    [
+                                        authoritative_request_budget(
+                                            send_budget,
+                                            send_budget_authoritative,
+                                            mid_loop_trim_tokens,
+                                        ),
+                                        mid_loop_trim_tokens,
+                                        send_budget,
+                                    ],
+                                    compaction_trigger_policy,
+                                    mid_loop_trim_threshold,
+                                ),
+                                cal,
+                                estimation,
+                            )
+                        }),
                         default_command_cwd,
                         worktree_session,
                         invocation: invocation.as_ref(),
@@ -11385,6 +11571,62 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                         command_budget,
                         shell_dialect,
                         read_history: Some(&mut read_history),
+                        read_room: anthropic_wire::anthropic_wire_messages(&messages)
+                            .ok()
+                            .and_then(|(_, wire)| {
+                                send_budget::tool_result_room(
+                                    authoritative_request_budget(
+                                        send_budget,
+                                        send_budget_authoritative,
+                                        mid_loop_trim_tokens,
+                                    ),
+                                    send_budget::committed_request_tokens(
+                                        &wire,
+                                        tools_supported.then_some(&tools),
+                                        estimation,
+                                    ),
+                                    loop_added_tokens(
+                                        NextSend::after(
+                                            &workflow_runtime,
+                                            workflow_runtime.consecutive_read_only_rounds,
+                                            action_nudges,
+                                        ),
+                                        step_ledger,
+                                        None,
+                                        &exposure,
+                                        prompt_disposition,
+                                        estimation,
+                                    ),
+                                    send_budget::TriggerFit::new(
+                                        full_message_request_pressure_tokens(
+                                            prompt_tracker.current(
+                                                &messages,
+                                                tools_supported.then_some(&tools),
+                                                cal,
+                                                estimation,
+                                            ),
+                                            &messages,
+                                            tools_supported.then_some(&tools),
+                                            cal,
+                                            estimation,
+                                        ),
+                                        messages.len(),
+                                        [
+                                            authoritative_request_budget(
+                                                send_budget,
+                                                send_budget_authoritative,
+                                                mid_loop_trim_tokens,
+                                            ),
+                                            mid_loop_trim_tokens,
+                                            send_budget,
+                                        ],
+                                        compaction_trigger_policy,
+                                        mid_loop_trim_threshold,
+                                    ),
+                                    cal,
+                                    estimation,
+                                )
+                            }),
                         default_command_cwd,
                         worktree_session,
                         invocation: invocation.as_ref(),
@@ -13293,6 +13535,8 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
         };
         // Every call is valid: echo the reasoning + function_call items (in output
         // order, so each call keeps its required reasoning item), then execute.
+        // #1761: this round's items start here; a read shares the budget with them.
+        let round_start = input.len();
         for item in &echo {
             input.push(item.clone());
         }
@@ -13470,6 +13714,33 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
                         command_budget,
                         shell_dialect,
                         read_history: Some(&mut read_history),
+                        read_room: send_budget::tool_result_room(
+                            budget_state.actionable_input_budget(),
+                            send_budget::committed_responses_tokens(
+                                instructions.as_deref(),
+                                &input,
+                                round_start,
+                                tools_supported.then_some(tools.as_slice()),
+                                estimation,
+                            ),
+                            loop_added_tokens(
+                                // The Responses loop sends only the steer.
+                                NextSend {
+                                    nudge: false,
+                                    pointer: false,
+                                    ..NextSend::after(&workflow_runtime, 0, action_nudges)
+                                },
+                                step_ledger,
+                                None,
+                                &exposure,
+                                prompt_disposition,
+                                estimation,
+                            ),
+                            // Responses compacts on its own path: keep the marker reserve.
+                            None,
+                            cal,
+                            estimation,
+                        ),
                         default_command_cwd,
                         worktree_session,
                         invocation: invocation.as_ref(),
