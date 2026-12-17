@@ -141,7 +141,11 @@ pub(crate) async fn fetch_inner(
     // Extract the main content as markdown. Fetched bytes are DATA: we run
     // them through readability + HTML->markdown and return them in a
     // structured envelope, never as instructions.
-    let (title, markdown) = extract_markdown(&outcome.body, outcome.final_url.as_str());
+    let (title, markdown) = extract_markdown(
+        &outcome.body,
+        outcome.final_url.as_str(),
+        outcome.content_type.as_deref(),
+    );
 
     Ok(serde_json::json!({
         "url": original_url.as_str(),
@@ -228,6 +232,7 @@ impl FetchArgs {
 struct FetchOutcome {
     final_url: Url,
     status: u16,
+    content_type: Option<String>,
     body: String,
 }
 
@@ -338,10 +343,16 @@ async fn fetch_with_leashed_redirects(
         // Terminal response: read the body (capped) and return.
         let final_url = resp.url().clone();
         let status_code = status.as_u16();
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
         let body = read_capped(resp, max_bytes).await?;
         return Ok(FetchOutcome {
             final_url,
             status: status_code,
+            content_type,
             body,
         });
     }
@@ -416,8 +427,16 @@ async fn read_capped(mut resp: reqwest::Response, max_bytes: usize) -> FetchResu
 /// page), we fall back to converting the whole document; if even that fails,
 /// the markdown is the raw text. The caller always gets *some* data — the
 /// security guarantees are upstream (the net leash), not in the extractor.
-fn extract_markdown(html: &str, url: &str) -> (Option<String>, String) {
+///
+/// A body whose `content_type` names something other than HTML is returned as it
+/// is: the extractor looks for one article, and in JSON it finds the markup inside
+/// a string and drops the rest (#3752).
+fn extract_markdown(html: &str, url: &str, content_type: Option<&str>) -> (Option<String>, String) {
     use dom_smoothie::Readability;
+
+    if content_type.is_some_and(|t| !t.to_ascii_lowercase().contains("html")) {
+        return (None, html.to_string());
+    }
 
     // Readability first: pull the main article + a clean title.
     if let Ok(mut readability) = Readability::new(html, Some(url), None) {
@@ -546,9 +565,35 @@ mod tests {
     fn extract_markdown_converts_simple_html() {
         let html = "<html><head><title>Hi</title></head><body><h1>Heading</h1>\
             <p>Hello <b>world</b>.</p></body></html>";
-        let (_title, md) = extract_markdown(html, "http://example.com/");
+        let (_title, md) = extract_markdown(html, "http://example.com/", None);
         assert!(md.contains("Heading"), "markdown was {md:?}");
         assert!(md.contains("world"), "markdown was {md:?}");
+    }
+
+    /// #3752: a JSON reply went through the article extractor, which kept only the
+    /// markup inside one string field and dropped every record around it.
+    #[test]
+    fn a_body_that_is_not_html_is_returned_as_it_is() {
+        let json = r#"[{"number":1,"title":"first","body":"<h2>Changelog</h2><p>long text</p>"},{"number":2,"title":"second"}]"#;
+        let (title, md) = extract_markdown(
+            json,
+            "http://example.com/",
+            Some("application/json; charset=utf-8"),
+        );
+        assert_eq!((title, md.as_str()), (None, json));
+        // HTML, and a reply that names no type, still take the HTML path.
+        for html_type in [
+            Some("text/html; charset=utf-8"),
+            Some("application/xhtml+xml"),
+            None,
+        ] {
+            let (_, md) = extract_markdown(
+                "<p>Hello <b>world</b>.</p>",
+                "http://example.com/",
+                html_type,
+            );
+            assert!(!md.contains("<b>"), "{html_type:?} gave {md:?}");
+        }
     }
 
     #[test]
