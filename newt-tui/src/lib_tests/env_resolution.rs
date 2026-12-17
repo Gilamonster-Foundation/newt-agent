@@ -528,6 +528,7 @@ fn backend_choice_carries_chat_generation_capabilities() {
             chat_template_kwargs: Some(true),
             parallel_tool_calls: Some(false),
             bounded_reasoning_continuation: Some(true),
+            ..Default::default()
         }),
         ..Default::default()
     });

@@ -1040,7 +1040,7 @@ async fn final_summary_provider_contracts() {
                 }
                 "openai" => {
                     final_summary_openai(
-                        (&client, &client),
+                        (Some(&client), &client),
                         &url,
                         "test",
                         None,

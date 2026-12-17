@@ -204,12 +204,13 @@ pub enum ReasoningReplayScope {
     FullHistory,
 }
 
-/// Optional OpenAI Chat Completions extensions accepted by an endpoint.
-/// Every field is opt-in so strict or unknown compatible servers retain the
-/// historical request body.
+/// OpenAI Chat Completions capabilities. Unset fields preserve existing behavior.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChatCompletionsCapability {
+    /// Set to false to use local estimates without probing server token counters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_token_count: Option<bool>,
     /// Project the psyche cognition dial into local generation parameters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cognition: Option<bool>,
@@ -229,6 +230,7 @@ impl ChatCompletionsCapability {
     #[must_use]
     fn merge(self, o: Self) -> Self {
         Self {
+            server_token_count: o.server_token_count.or(self.server_token_count),
             cognition: o.cognition.or(self.cognition),
             chat_template_kwargs: o.chat_template_kwargs.or(self.chat_template_kwargs),
             parallel_tool_calls: o.parallel_tool_calls.or(self.parallel_tool_calls),
@@ -1164,13 +1166,13 @@ reasoning_replay_scope = "current_user_turn"
     fn chat_completions_capability_deep_merges_field_by_field() {
         let base: ModelCard = toml::from_str(
             "name = \"test\"\nbackend = \"llama_cpp\"\n\
-             [capability.chat_completions]\ncognition = true\n\
+             [capability.chat_completions]\ncognition = true\nserver_token_count = true\n\
              chat_template_kwargs = true\nparallel_tool_calls = false\n",
         )
         .unwrap();
         let overlay: ModelCard = toml::from_str(
             "name = \"test\"\nbackend = \"llama_cpp\"\n\
-             [capability.chat_completions]\nbounded_reasoning_continuation = true\n",
+             [capability.chat_completions]\nbounded_reasoning_continuation = true\nserver_token_count = false\n",
         )
         .unwrap();
 
@@ -1180,6 +1182,7 @@ reasoning_replay_scope = "current_user_turn"
             .and_then(|capability| capability.chat_completions)
             .expect("chat-completions capability survives the merge");
         assert_eq!(capability.cognition, Some(true));
+        assert_eq!(capability.server_token_count, Some(false));
         assert_eq!(capability.chat_template_kwargs, Some(true));
         assert_eq!(capability.parallel_tool_calls, Some(false));
         assert_eq!(capability.bounded_reasoning_continuation, Some(true));

@@ -6218,18 +6218,18 @@ fn sanitize_replayed_tool_call_arguments(assistant: &mut serde_json::Value) {
     }
 }
 
-/// Count the assembled Chat Completions body only when admission has a bound.
+/// Count only when the backend permits probes and admission has a bound.
 /// Every caller invokes this anew immediately before its generation attempt.
 async fn count_openai_request(
-    client: &reqwest::Client,
+    client: Option<&reqwest::Client>,
     chat_url: &str,
     api_key: Option<&str>,
     body: &serde_json::Value,
     budget: Option<usize>,
 ) -> anyhow::Result<Option<crate::backend_probe::TokenCount>> {
-    if budget.is_none() {
+    let (Some(client), Some(_)) = (client, budget) else {
         return Ok(None);
-    }
+    };
     let endpoint = chat_url
         .strip_suffix("/v1/chat/completions")
         .ok_or_else(|| anyhow::anyhow!("invalid Chat Completions endpoint for token admission"))?;
@@ -6268,7 +6268,7 @@ fn enforce_counted_budget(
 /// `accumulated` carries usage from the preceding tool-call rounds.
 #[allow(clippy::too_many_arguments)]
 async fn final_summary_openai(
-    clients: (&reqwest::Client, &reqwest::Client),
+    clients: (Option<&reqwest::Client>, &reqwest::Client),
     chat_url: &str,
     model: &str,
     api_key: Option<&str>,
@@ -6531,17 +6531,23 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
         Some(s) => s,
         None => &mut local_compress_state,
     };
-    let client = reqwest::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(connect_timeout_secs))
-        .timeout(std::time::Duration::from_secs(inference_timeout_secs))
-        .build()?;
+    let count_client = if chat_completions_capability.server_token_count == Some(false) {
+        None
+    } else {
+        Some(
+            reqwest::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(connect_timeout_secs))
+                .timeout(std::time::Duration::from_secs(inference_timeout_secs))
+                .build()?,
+        )
+    };
     // #643: streamed generations get their OWN client, because a
     // whole-request `.timeout()` bounds connect + headers + the ENTIRE body —
     // it aborts a slow-but-progressing token stream the instant total time
     // crosses the deadline (the DGX retry-storm wedge the Ollama path already
     // learned). An IDLE `read_timeout` caps the gap BETWEEN chunks and resets
     // on every token, so a stream runs as long as it keeps producing while a
-    // genuinely stalled connection still bails. Counting probes keep `client`;
+    // genuinely stalled connection still bails. Counting probes keep `count_client`;
     // every streamed generation uses `stream_client`.
     let stream_client = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(connect_timeout_secs))
@@ -7239,7 +7245,7 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                             req = req.bearer_auth(key);
                         }
                         let counted = count_openai_request(
-                            &client,
+                            count_client.as_ref(),
                             &chat_url,
                             api_key,
                             &body,
@@ -8977,7 +8983,7 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
         fell_back: Default::default(),
     };
     let summary = final_summary_openai(
-        (&client, &stream_client),
+        (count_client.as_ref(), &stream_client),
         &chat_url,
         model,
         api_key,
