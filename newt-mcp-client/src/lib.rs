@@ -1071,7 +1071,9 @@ impl StdioTransport {
             protection,
             Some(&SandboxRoots::from(&*sandbox_policy)),
         )?;
-        let cx = mint_spawn_context(&prepared).with_context(|| {
+        let projected =
+            newt_core::launch_authority::LaunchFsBindings::current().for_spawn(prepared);
+        let cx = mint_spawn_context(&projected).with_context(|| {
             format!("authorizing confined spawn of MCP server `{}`", entry.name)
         })?;
         let grants = resolve_env_grants(entry)?;

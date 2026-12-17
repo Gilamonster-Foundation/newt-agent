@@ -34,6 +34,9 @@
 //! may appear **only** in this file. Any other deep ambient authority read
 //! re-opens the deviation.
 
+mod fs_bindings;
+pub use fs_bindings::LaunchFsBindings;
+
 /// The ambient authority switches and typed workspace choice, as one immutable value. `Copy` so it
 /// is returned and threaded freely; the bits are private and there is
 /// deliberately no setter that *widens* — construction is via [`from_env`] (the

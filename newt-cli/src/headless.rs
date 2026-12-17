@@ -627,6 +627,7 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
 
     // 5. Drive one full turn (== a complete multi-round agentic turn).
     let mut dc = TurnDriverConfig::new(&url, &model, kind, &workspace);
+    dc.no_progress = cfg.no_progress_rounds();
     apply_context_config(&mut dc, cfg.context.as_ref());
     // #2932: the same `[tool_exposure]` policy the TUI resolves, so a headless
     // four-tool run is the configured surface and not the full catalog.
@@ -705,6 +706,9 @@ pub async fn run(args: HeadlessArgs) -> Result<i32> {
         // Fold AFTER the lane's own fence (and any smart-lane narrowing +
         // explicit CLI grants) is in place, so a durable grant widens the
         // final fence rather than one a later step immediately re-narrows.
+        if args.member_caveats.is_none() {
+            dc.fs_bindings = newt_core::launch_authority::LaunchFsBindings::bind(&dc.caveats);
+        }
         ocap_admitted_grants = fold_ocap_grants(&mut dc.caveats, &ocap_store);
     }
     // #3370: a shepherd member runs at `lane ⊓ what its shepherd handed it`.

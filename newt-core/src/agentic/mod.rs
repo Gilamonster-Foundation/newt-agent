@@ -625,6 +625,8 @@ pub struct ChatCtx<'a> {
     /// Initial tool-call allowance (from `[tui].max_tool_rounds`, default 40).
     /// Recent concrete progress may renew it when `workflow_grace_rounds > 0`.
     pub max_tool_rounds: usize,
+    /// This turn's thresholds from `[initiative.no_progress]`.
+    pub no_progress: crate::initiative::NoProgressRounds,
     /// Renewable progress-backed round increment, without continuation prompts.
     /// Each renewal requires fresh evidence. `0` makes the normal cap hard.
     pub workflow_grace_rounds: usize,
@@ -1124,6 +1126,7 @@ pub async fn chat_complete_with_prompt_and_artifacts(
         attempt_ledger,
         reasoning_replay_scope: _,
         max_tool_rounds,
+        no_progress,
         workflow_grace_rounds,
         narration_nudge_cap,
         action_nudges,
@@ -1454,7 +1457,7 @@ pub async fn chat_complete_with_prompt_and_artifacts(
     let workflow_steerer = crate::WorkflowSteerer::load_default();
     let mut workflow_runtime = WorkflowRuntimeState {
         initiative: crate::initiative::effective_initiative(),
-        no_progress: crate::initiative::installed_no_progress(),
+        no_progress,
         ..Default::default()
     };
     // The matching workflow's round-cap grace horizon override, resolved once
@@ -4302,7 +4305,14 @@ async fn progress_workspace_state(
         if !newt_policy::caveats::permits_path(&fs_read, &root.to_string_lossy()) {
             return None;
         }
-        self_verify::workspace_tree_state(&root).map(ProgressSnapshot::Tree)
+        // The tree skips `.git`, so on its own it counts a round that committed
+        // as one that changed nothing. Fold in the commit HEAD names.
+        let tree = self_verify::workspace_tree_state(&root)?;
+        let head = publish_early::checked_tree::head(&root, &fs_read);
+        let bytes = content_addressable::canonical::to_canonical_dagcbor(&(tree, head)).ok()?;
+        Some(ProgressSnapshot::Tree(
+            content_addressable::ContentId::from_canonical_bytes(&bytes),
+        ))
     })
     .await
     .ok()
@@ -6290,6 +6300,7 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
         openai_api: _,
         reasoning_replay_scope,
         max_tool_rounds,
+        no_progress,
         workflow_grace_rounds,
         narration_nudge_cap,
         action_nudges,
@@ -6614,7 +6625,7 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
     let workflow_steerer = crate::WorkflowSteerer::load_default();
     let mut workflow_runtime = WorkflowRuntimeState {
         initiative: crate::initiative::effective_initiative(),
-        no_progress: crate::initiative::installed_no_progress(),
+        no_progress,
         ..Default::default()
     };
     // See the Ollama path: a matching workflow's grace-horizon override.
@@ -9254,6 +9265,7 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
         openai_api: _,
         reasoning_replay_scope,
         max_tool_rounds,
+        no_progress,
         workflow_grace_rounds,
         narration_nudge_cap,
         action_nudges,
@@ -9612,7 +9624,7 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
     let workflow_steerer = crate::WorkflowSteerer::load_default();
     let mut workflow_runtime = WorkflowRuntimeState {
         initiative: crate::initiative::effective_initiative(),
-        no_progress: crate::initiative::installed_no_progress(),
+        no_progress,
         ..Default::default()
     };
     // See the OpenAI path: a matching workflow's grace-horizon override.
@@ -12037,6 +12049,7 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
         attempt_ledger,
         reasoning_replay_scope: _,
         max_tool_rounds,
+        no_progress,
         workflow_grace_rounds,
         narration_nudge_cap,
         action_nudges,
@@ -12393,7 +12406,7 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
     let mut turn_heartbeat = TurnHeartbeat::default();
     // The same progress tracker, cap renewal, and brake as the chat arms.
     let mut workflow_runtime = WorkflowRuntimeState {
-        no_progress: crate::initiative::installed_no_progress(),
+        no_progress,
         ..Default::default()
     };
     let mut uncorrelatable_batches: u32 = 0;

@@ -1064,15 +1064,6 @@ async fn brake_under_smart_harness(
     Vec<String>,
 ) {
     let _launch = ConfinedLaunch::new();
-    let _settings = crate::test_guard::GlobalSettingsGuard::acquire();
-    crate::initiative::set_initiative_config(crate::initiative::InitiativeConfig {
-        no_progress: crate::initiative::NoProgressRounds {
-            steer_after: 0,
-            stop_after,
-            ..Default::default()
-        },
-        ..Default::default()
-    });
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .respond_with(WriteThenIdle {
@@ -1098,6 +1089,11 @@ async fn brake_under_smart_harness(
     let uri = server.uri();
     let current = msgs();
     let mut context = ctx(&uri, &current, &caveats);
+    context.no_progress = crate::initiative::NoProgressRounds {
+        steer_after: 0,
+        stop_after,
+        ..Default::default()
+    };
     context.workspace = workspace.path().to_str().unwrap();
     context.smart_harness = Some(&harness);
     context.end_reason = Some(&mut reason);
@@ -1309,6 +1305,40 @@ async fn progress_workspace_state_snapshots_a_real_shell_redirect_as_a_change() 
     );
 }
 
+/// A commit is a workspace change. The tree observer skips `.git`, so
+/// a round that committed changed no observed file and was counted as
+/// read-only: after an edit, a stage and a commit, one more read drew "Stop
+/// AIMLESS exploring ... call edit_file". The Git metadata here is written by
+/// hand, so no Git runs.
+#[tokio::test]
+async fn progress_workspace_state_sees_a_commit_as_a_change() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path().canonicalize().unwrap();
+    let refs = root.join(".git/refs/heads");
+    std::fs::create_dir_all(&refs).unwrap();
+    std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/task\n").unwrap();
+    std::fs::write(root.join("note.md"), "decision\n").unwrap();
+    let commit = |oid: char| {
+        std::fs::write(
+            refs.join("task"),
+            format!("{}\n", oid.to_string().repeat(40)),
+        )
+    };
+    let args = serde_json::json!({"command": "git commit -m note"});
+    // A bounded grant, as a live session holds. An unbounded one hid that the
+    // first reader tried declines every Git read under a bounded grant.
+    let read = crate::Scope::only([root.to_string_lossy().into_owned()]);
+    let state =
+        || progress_workspace_state("run_command", &args, root.to_str().unwrap(), &read, None);
+    commit('a').unwrap();
+    let (before, unchanged) = (state().await, state().await);
+    commit('b').unwrap();
+    let after = state().await;
+    assert!(before.is_some() && after.is_some());
+    assert!(!WorkflowRuntimeState::default().record_workspace_change(before, unchanged));
+    assert!(WorkflowRuntimeState::default().record_workspace_change(before, after));
+}
+
 /// Regression for #2618: an arming `write_file`, then 12 rounds of
 /// `run_command` shell writes (never another `write_file`/`edit_file`), must
 /// NOT trip the no-progress brake. Before the fix, the brake sites judged the
@@ -1320,15 +1350,6 @@ async fn progress_workspace_state_snapshots_a_real_shell_redirect_as_a_change() 
 #[cfg(feature = "confine")]
 async fn run_command_shell_writes_do_not_trip_the_no_progress_brake() {
     let _launch = ConfinedLaunch::new();
-    let _settings = crate::test_guard::GlobalSettingsGuard::acquire();
-    crate::initiative::set_initiative_config(crate::initiative::InitiativeConfig {
-        no_progress: crate::initiative::NoProgressRounds {
-            steer_after: 0,
-            stop_after: 12,
-            ..Default::default()
-        },
-        ..Default::default()
-    });
     let server = MockServer::start().await;
     let rounds = 12;
     let workspace = tempfile::tempdir().unwrap();
@@ -1346,6 +1367,11 @@ async fn run_command_shell_writes_do_not_trip_the_no_progress_brake() {
     let mut permission = AllowEverything(caveats.clone());
     let mut reason = None;
     let mut context = ctx(&uri, &current, &caveats);
+    context.no_progress = crate::initiative::NoProgressRounds {
+        steer_after: 0,
+        stop_after: 12,
+        ..Default::default()
+    };
     context.workspace = workspace.path().to_str().unwrap();
     context.permission_gate = Some(&mut permission);
     context.end_reason = Some(&mut reason);

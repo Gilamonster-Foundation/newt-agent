@@ -1,8 +1,6 @@
 //! #2780: task cwd routing through the actual dispatch boundary, portable to Windows.
 use super::*;
 use crate::agentic::tools::disable_ocap_tests::{env_lock, EnvVar};
-#[cfg(feature = "confine")]
-use crate::agentic::tools::git_fixture::read_caveats;
 use crate::worktree_adoption::{AdoptedWorktree, WorktreeSession};
 
 #[derive(Default)]
@@ -486,7 +484,7 @@ async fn shell_task_cwd_2780_lifecycle_default() {
 #[tokio::test]
 async fn shell_task_cwd_2780_build_routes_keep_authority() {
     #[derive(Default)]
-    struct Gate(Vec<(Caveats, String)>);
+    struct Gate(Vec<(Caveats, DenialKind, String)>);
     impl PermissionGate for Gate {
         fn ask_dependency_fetch(
             &mut self,
@@ -506,7 +504,7 @@ async fn shell_task_cwd_2780_build_routes_keep_authority() {
             self.0.extend(
                 requests
                     .iter()
-                    .map(|request| (baseline.clone(), request.target.clone())),
+                    .map(|request| (baseline.clone(), request.kind, request.target.clone())),
             );
             PermissionDecision::Deny
         }
@@ -531,13 +529,20 @@ async fn shell_task_cwd_2780_build_routes_keep_authority() {
         if bypass == "0" && cfg!(unix) {
             session.adopt(policy.clone());
         }
-        let caveats = Caveats {
+        let mut caveats = Caveats {
             exec: crate::Scope::none(),
             fs_write: crate::Scope::only([policy.worktree.to_string_lossy().into_owned()]),
-            // Canonical, like the fixture's other paths. The read check before
-            // dispatch is lexical, and on Windows the temp path can be an 8.3 name.
-            ..read_caveats(&[&temp.path().canonicalize().unwrap()])
+            ..Caveats::top()
         };
+        // Exercise session setup with the temp directory as supplied, including
+        // an 8.3 name on Windows hosts that use one.
+        newt_policy::caveats::lock_fs_to_workspace(
+            &mut caveats,
+            temp.path().to_str().unwrap(),
+            &[],
+            &[],
+        );
+        let bindings = crate::launch_authority::LaunchFsBindings::bind(&caveats);
         for (name, args) in [
             ("run_command", serde_json::json!({"command":"cargo check"})),
             (
@@ -556,36 +561,38 @@ async fn shell_task_cwd_2780_build_routes_keep_authority() {
             let mut gate = Gate::default();
             let execution = std::sync::OnceLock::new();
             let directory = std::sync::OnceLock::new();
-            let result = execute(
-                &mut Notices::default(),
-                name,
-                &args,
-                original.to_str().unwrap(),
-                false,
-                40,
-                &caveats,
-                &mut crate::agentic::NoMcp,
-                ToolCollaborators {
-                    worktree_session: Some(&session),
-                    command_directory: Some(&directory),
-                    exec_floor: Some(&caveats.exec),
-                    permission_gate: Some(&mut gate),
-                    execution: Some(&execution),
-                    ..Default::default()
-                },
-                false,
-                PromptDisposition::Act,
-            )
-            .await;
+            let result = bindings
+                .scope(execute(
+                    &mut Notices::default(),
+                    name,
+                    &args,
+                    original.to_str().unwrap(),
+                    false,
+                    40,
+                    &caveats,
+                    &mut crate::agentic::NoMcp,
+                    ToolCollaborators {
+                        worktree_session: Some(&session),
+                        command_directory: Some(&directory),
+                        exec_floor: Some(&caveats.exec),
+                        permission_gate: Some(&mut gate),
+                        execution: Some(&execution),
+                        ..Default::default()
+                    },
+                    false,
+                    PromptDisposition::Act,
+                ))
+                .await;
             assert_eq!(
                 execution.get(),
                 Some(&crate::ExecOutcome::Denied),
                 "{bypass} {name}: {result}"
             );
             assert_eq!(gate.0.len(), 1, "{bypass} {name}: {result}");
-            let (requested, target) = &gate.0[0];
+            let (requested, kind, target) = &gate.0[0];
             if bypass == "1" && name == "run_command" {
                 // Ordinary shell admission asks for exec, not a build fence.
+                assert_eq!(*kind, DenialKind::Exec, "{bypass} {name}: {result}");
                 assert_eq!(target, "cargo", "{result}");
                 assert_eq!(
                     directory.get().and_then(|cwd| cwd.canonicalize().ok()),
@@ -593,6 +600,7 @@ async fn shell_task_cwd_2780_build_routes_keep_authority() {
                     "host-mode commands retain the bound task cwd"
                 );
             } else {
+                assert_eq!(*kind, DenialKind::Build, "{bypass} {name}: {result}");
                 assert_eq!(
                     Path::new(target),
                     policy.worktree,

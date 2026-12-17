@@ -27,6 +27,7 @@ pub(crate) struct SessionCapability {
     /// capability then degrades to a plain caveats floor (still narrowing-only).
     op: Option<newt_identity::AgentKey>,
     caveats: newt_policy::caveats::Caveats,
+    pub(crate) fs_bindings: newt_core::launch_authority::LaunchFsBindings,
     delegation: Option<newt_identity::VerifiedDelegation>,
     frozen_at_launch: bool,
     #[cfg(target_os = "macos")]
@@ -105,6 +106,7 @@ impl SessionCapability {
                 op: None,
                 caveats,
                 delegation: Some(d),
+                fs_bindings: Default::default(),
                 frozen_at_launch: false,
                 #[cfg(target_os = "macos")]
                 exec_pins: Default::default(),
@@ -123,6 +125,7 @@ impl SessionCapability {
             let notice = newt_core::exec_grants::session_exec_notice(&unresolved, &policy.exec);
             (policy, pins, notice)
         };
+        let fs_bindings = newt_core::launch_authority::LaunchFsBindings::bind(&policy);
         let op = key_path.and_then(|p| mint_operating_key(p, &policy).ok());
         let caveats = match &op {
             Some(k) => newt_identity::enforced_caveats(k).unwrap_or(policy),
@@ -131,6 +134,7 @@ impl SessionCapability {
         Self {
             op,
             caveats,
+            fs_bindings,
             delegation: None,
             frozen_at_launch: false,
             #[cfg(target_os = "macos")]
@@ -219,6 +223,7 @@ impl SessionCapability {
         } else {
             self.caveats = narrowed;
         }
+        self.fs_bindings.retain(&self.caveats);
         clamped
     }
 }

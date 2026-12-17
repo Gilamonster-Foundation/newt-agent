@@ -68,8 +68,19 @@ impl WorkspaceProtection {
         caveats: &Caveats,
         roots: &SandboxRoots,
     ) -> anyhow::Result<()> {
-        self.validate_policy(caveats, roots)
-            .map_err(|error| anyhow::anyhow!("{error:#}; {}", crate::ocap_store::REPAIR_HINT))
+        let validate = |policy: &Caveats| {
+            self.validate_policy(policy, roots)
+                .map_err(|error| anyhow::anyhow!("{error:#}; {}", crate::ocap_store::REPAIR_HINT))
+        };
+        validate(caveats)?;
+        let bindings = crate::launch_authority::LaunchFsBindings::current();
+        if !bindings.is_empty() {
+            let projected = bindings.for_spawn(caveats.clone());
+            if projected != *caveats {
+                validate(&projected)?;
+            }
+        }
+        Ok(())
     }
 
     fn validate_policy(&self, caveats: &Caveats, implicit: &SandboxRoots) -> anyhow::Result<()> {
@@ -498,6 +509,24 @@ mod tests {
         assert!(error.contains("or remove this grant"), "{error}");
         assert!(error.ends_with(crate::ocap_store::REPAIR_HINT), "{error}");
         assert_eq!(std::fs::read_link(&alias).unwrap(), public);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn protection_checks_the_bound_target_after_the_launch_alias_moves() {
+        let temp = tempfile::tempdir().unwrap();
+        let bound = temp.path().join("bound");
+        let other = temp.path().join("other");
+        let alias = temp.path().join("alias");
+        std::fs::create_dir(&bound).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        std::os::unix::fs::symlink(&bound, &alias).unwrap();
+        let policy = authority(&[&alias], &[]);
+        let bindings = crate::launch_authority::LaunchFsBindings::bind(&policy);
+        std::fs::remove_file(&alias).unwrap();
+        std::os::unix::fs::symlink(&other, &alias).unwrap();
+        let protection = WorkspaceProtection::new(&[], &[bound.join("private")]).unwrap();
+        bindings.scope_sync(|| assert!(protection.validate_caveats(&policy).is_err()));
     }
 
     #[cfg(unix)]

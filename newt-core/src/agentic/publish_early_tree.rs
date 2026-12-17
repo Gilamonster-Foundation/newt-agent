@@ -309,7 +309,14 @@ pub(in crate::agentic) fn changed_paths(
 
 pub(in crate::agentic) fn baseline(root: &Path, read: &crate::Scope<String>) -> Option<String> {
     crate::agentic::check_git_read_scope("metadata", read).ok()?;
+    head(root, read)
+}
+
+/// The commit HEAD names, by path-scoped fact reads alone. Unlike `baseline`
+/// it answers under a bounded read grant, which is what a live session holds.
+pub(in crate::agentic) fn head(root: &Path, read: &crate::Scope<String>) -> Option<String> {
     let admin = crate::workspace_key::discover_git_dir(root)?;
+    newt_policy::permits_path(read, admin.to_str()?).then_some(())?;
     let common = grit_lib::refs::common_dir(&admin).unwrap_or_else(|| admin.clone());
     Some(head::head_oid(&admin, &common, read)?.to_hex())
 }

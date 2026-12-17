@@ -240,6 +240,139 @@ async fn denied_cwd_reports_workspace_and_retains_empty_write_scope() {
     assert_eq!(serde_json::to_value(&caveats).unwrap(), before);
 }
 
+/// Ground the mock gate's no-ask decision in a real symlinked session grant.
+#[cfg(all(unix, feature = "confine"))]
+#[tokio::test]
+async fn command_under_symlinked_read_grant_runs_without_asking() {
+    let _lock = super::disable_ocap_tests::env_lock().await;
+    let _engine = super::disable_ocap_tests::EnvVar::set("NEWT_SHELL_ENGINE", "safe-subset");
+    let _ocap = super::disable_ocap_tests::EnvVar::unset("NEWT_DISABLE_OCAP");
+    let ws = tempfile::tempdir().unwrap();
+    let workspace = ws.path().canonicalize().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let target = outside.path().canonicalize().unwrap();
+    let child = target.join("child");
+    std::fs::create_dir(&child).unwrap();
+    let alias = workspace.join("alias");
+    std::os::unix::fs::symlink(&target, &alias).unwrap();
+    let mut caveats = Caveats {
+        fs_write: Scope::none(),
+        ..Caveats::top()
+    };
+    newt_policy::caveats::lock_fs_to_workspace(
+        &mut caveats,
+        workspace.to_str().unwrap(),
+        &[alias.to_str().unwrap().into()],
+        &[],
+    );
+    let bindings = crate::launch_authority::LaunchFsBindings::bind(&caveats);
+    let mut gate = MockGate::new(false, &caveats);
+    let run = run_tool_gated(
+        "run_command",
+        serde_json::json!({"command": "printf RAN", "cwd": alias.join("child")}),
+        &workspace,
+        &caveats,
+        &mut gate,
+    );
+    let result = bindings.scope(run).await;
+    assert!(gate.asks.is_empty(), "{:?}: {result}", gate.asks);
+    assert!(result.lines().any(|line| line == "RAN"), "{result}");
+    // The child should still run under the original target after the alias moves.
+    let replacement = tempfile::tempdir().unwrap();
+    std::fs::remove_file(&alias).unwrap();
+    std::os::unix::fs::symlink(replacement.path(), &alias).unwrap();
+    let projected = bindings.for_spawn(caveats.clone());
+    assert_eq!(
+        projected.fs_read,
+        Scope::only([&workspace, &target].map(|p| p.to_str().unwrap().to_owned()))
+    );
+    assert_eq!(projected.fs_write, Scope::none());
+    let run = run_tool_gated(
+        "run_command",
+        serde_json::json!({"command": "printf RAN", "cwd": child}),
+        &workspace,
+        &caveats,
+        &mut gate,
+    );
+    let result = bindings.scope(run).await;
+    assert!(gate.asks.is_empty(), "{:?}: {result}", gate.asks);
+    assert!(result.lines().any(|line| line == "RAN"), "{result}");
+    assert_eq!(
+        caveats.fs_read,
+        Scope::only([workspace, alias].map(|p| p.to_str().unwrap().to_owned()))
+    );
+}
+
+/// Ground the lexical cwd precheck and grant projection in the same Linux
+/// shell invocation with and without a session binding.
+#[cfg(all(target_os = "linux", feature = "confine"))]
+#[tokio::test]
+async fn command_in_an_aliased_workspace_requires_its_launch_binding() {
+    let _lock = super::disable_ocap_tests::env_lock().await;
+    let _engine = super::disable_ocap_tests::EnvVar::set("NEWT_SHELL_ENGINE", "safe-subset");
+    let _ocap = super::disable_ocap_tests::EnvVar::unset("NEWT_DISABLE_OCAP");
+    let temp = tempfile::tempdir().unwrap();
+    let real = temp.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    let alias = temp.path().join("alias");
+    std::os::unix::fs::symlink(&real, &alias).unwrap();
+    let mut caveats = Caveats::top();
+    newt_policy::caveats::lock_fs_to_workspace(&mut caveats, alias.to_str().unwrap(), &[], &[]);
+    let bindings = crate::launch_authority::LaunchFsBindings::bind(&caveats);
+    for scoped in [false, true] {
+        let mut gate = MockGate::new(false, &caveats);
+        let run = run_tool_gated(
+            "run_command",
+            serde_json::json!({"command": "printf RAN"}),
+            &alias,
+            &caveats,
+            &mut gate,
+        );
+        let result = if scoped {
+            bindings.scope(run).await
+        } else {
+            run.await
+        };
+        assert_eq!(result.lines().any(|line| line == "RAN"), scoped, "{result}");
+        assert!(gate.asks.is_empty(), "{:?}: {result}", gate.asks);
+        if !scoped {
+            assert!(result.starts_with("capability denied:"), "{result}");
+        }
+    }
+}
+
+/// Ground the bridle grant projection in a real alias shared by a launch read
+/// and a later write approval. Only the launch axis has a binding.
+#[cfg(unix)]
+#[test]
+fn recalled_filesystem_roots_reach_bridle_unchanged() {
+    let temp = tempfile::tempdir().unwrap();
+    let alias = temp.path().join("alias");
+    let target = temp.path().join("target");
+    std::fs::create_dir(&target).unwrap();
+    std::os::unix::fs::symlink(&target, &alias).unwrap();
+    let named = alias.to_str().unwrap().to_owned();
+    let launch = Caveats {
+        fs_read: Scope::only([named.clone()]),
+        fs_write: Scope::none(),
+        ..Caveats::top()
+    };
+    let bindings = crate::launch_authority::LaunchFsBindings::bind(&launch);
+    let recalled = newt_policy::widen_caveats(&launch, &[(DenialKind::FsWrite, named.clone())]);
+    #[cfg(target_os = "macos")]
+    let named = newt_policy::fs_aliases::rewrite(&named).into_owned();
+    let grant = bindings.for_spawn(recalled);
+    assert_eq!(
+        grant.fs_read,
+        Scope::only([dunce::canonicalize(target)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .into()])
+    );
+    assert_eq!(grant.fs_write, Scope::only([named]));
+}
+
 /// #3693: a command directory outside the read scope is asked for before the
 /// command runs. It used to reach the shell, whose refusal named nothing the
 /// operator could grant, so a session needed a restart to enter the directory.
@@ -255,11 +388,14 @@ async fn a_command_directory_outside_the_read_scope_is_asked_for() {
     let (workspace, other) = (parent.join("ws"), parent.join("other"));
     std::fs::create_dir(&workspace).unwrap();
     std::fs::create_dir(&other).unwrap();
+    let alias = workspace.join("other-alias");
+    std::os::unix::fs::symlink(&other, &alias).unwrap();
     let caveats = Caveats {
         fs_read: Scope::only([workspace.to_string_lossy().into_owned()]),
         fs_write: Scope::none(),
         ..Caveats::top()
     };
+    let bindings = crate::launch_authority::LaunchFsBindings::bind(&caveats);
     for (command, allow) in [
         (
             serde_json::json!({"command": "printf RAN", "cwd": other}),
@@ -267,6 +403,11 @@ async fn a_command_directory_outside_the_read_scope_is_asked_for() {
         ),
         (
             serde_json::json!({"command": format!("cd {} && printf RAN", other.display())}),
+            true,
+        ),
+        // A link inside the workspace still needs a grant for its external target.
+        (
+            serde_json::json!({"command": "printf RAN", "cwd": alias}),
             true,
         ),
         (
@@ -281,14 +422,15 @@ async fn a_command_directory_outside_the_read_scope_is_asked_for() {
     ] {
         let mut gate = MockGate::new(allow, &caveats);
         let execution = std::sync::OnceLock::new();
-        let result = execute_tool_with_collaborators(
+        let mut mcp = NoMcp;
+        let run = execute_tool_with_collaborators(
             "run_command",
             &command,
-            &workspace.to_string_lossy(),
+            workspace.to_str().unwrap(),
             false,
             20,
             &caveats,
-            &mut NoMcp,
+            &mut mcp,
             ToolCollaborators {
                 permission_gate: Some(&mut gate as &mut dyn PermissionGate),
                 execution: Some(&execution),
@@ -297,10 +439,8 @@ async fn a_command_directory_outside_the_read_scope_is_asked_for() {
             false,
             PromptDisposition::Act,
             None,
-        )
-        .await
-        .unwrap()
-        .unwrap();
+        );
+        let result = bindings.scope(run).await.unwrap().unwrap();
         let asked = if command["cwd"] == serde_json::json!(workspace) {
             vec![]
         } else {

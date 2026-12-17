@@ -224,6 +224,7 @@ struct ReconnectableServer<Live = ClientConnectedServer> {
 
 /// Session authority and its operator-resource boundary travel together at launch.
 pub(crate) struct McpLaunchAuthority<'a> {
+    pub(crate) fs_bindings: &'a newt_core::launch_authority::LaunchFsBindings,
     /// Full session leash for local children and HTTP network admission.
     pub(crate) caveats: &'a newt_core::Caveats,
     pub(crate) protection:
@@ -245,6 +246,7 @@ struct LastLogin {
 }
 
 pub(crate) struct Mcp {
+    pub(crate) fs_bindings: newt_core::launch_authority::LaunchFsBindings,
     /// Startup protection also applies when replacing or reconnecting servers.
     protection: Option<std::sync::Arc<newt_core::workspace_protection::WorkspaceProtection>>,
     /// (server name, launch outcome) for every DISCOVERED entry — the `/mcp`
@@ -1202,6 +1204,7 @@ impl Mcp {
     ) -> Self {
         let McpLaunchAuthority {
             caveats,
+            fs_bindings,
             protection,
             session,
             grant_required,
@@ -1231,7 +1234,7 @@ impl Mcp {
                 statuses.push((entry.name.clone(), McpStatus::Disabled));
                 continue;
             }
-            let result = connect_entry(
+            let connect = connect_entry(
                 entry,
                 caveats,
                 &mut http_startup,
@@ -1239,8 +1242,8 @@ impl Mcp {
                 &mut grant_net,
                 protection.as_deref(),
                 session,
-            )
-            .await;
+            );
+            let result = fs_bindings.scope(connect).await;
             match result {
                 Ok(connected) => {
                     let prefix = server_prefix(&connected.live.name, sanitize_server_names);
@@ -1267,14 +1270,16 @@ impl Mcp {
             }
         }
         synchronize_http_reconnect_policy(&mut servers, &http_startup);
-        Self::from_launch(
+        let mut mcp = Self::from_launch(
             statuses,
             servers,
             protection,
             sanitize_server_names,
             grant_required,
             entries,
-        )
+        );
+        mcp.fs_bindings = fs_bindings.clone();
+        mcp
     }
 
     /// The state `connect` ends in: what startup connected, with model access
@@ -1289,6 +1294,7 @@ impl Mcp {
         entries: Vec<McpServerEntry>,
     ) -> Self {
         let mut mcp = Self {
+            fs_bindings: Default::default(),
             statuses,
             status_entries: Default::default(),
             servers,

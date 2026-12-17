@@ -137,6 +137,26 @@ pub fn lock_fs_to_workspace(
     }
 }
 
+/// Resolve an absolute grant's lexical root to its existing target. On resolution failure,
+/// macOS rewrites authenticated system aliases and other platforms keep the
+/// input. A target that cannot be represented in UTF-8 keeps the input spelling.
+pub fn canonical_grant_root(root: &str) -> String {
+    let path = std::path::Path::new(root);
+    if !path.is_absolute() {
+        return root.to_owned();
+    }
+    match dunce::canonicalize(lexically_normalize(root)) {
+        Ok(target) => target
+            .into_os_string()
+            .into_string()
+            .unwrap_or_else(|_| root.to_owned()),
+        #[cfg(target_os = "macos")]
+        Err(_) => crate::fs_aliases::rewrite(root).into_owned(),
+        #[cfg(not(target_os = "macos"))]
+        Err(_) => root.to_owned(),
+    }
+}
+
 /// Filesystem grants for the session workspace's **own** git metadata (F32,
 /// #2537): the extra read/write roots that let the model commit and move the
 /// ref of the branch it has checked out, without needing to reach outside the
@@ -152,11 +172,10 @@ pub struct OwnGitGrant {
     pub write: Vec<String>,
 }
 
-/// `path` in the one spelling a containment test compares: on macOS the fixed
-/// aliases (`/var` for `/private/var`) rewritten, as `lock_fs_to_workspace` stores
-/// them; on Windows a `\\?\` verbatim prefix simplified to the ordinary drive path,
-/// since `Path::starts_with` takes the two prefixes for different locations; unchanged
-/// elsewhere.
+/// The spelling used for lexical containment. On macOS, authenticated aliases
+/// such as `/var` use their `/private/var` spelling even for missing roots,
+/// matching [`canonical_grant_root`]. Windows simplifies verbatim prefixes
+/// when the ordinary path is equivalent. Other platforms use the input.
 #[cfg(target_os = "macos")]
 fn comparable_spelling(path: &str) -> std::borrow::Cow<'_, str> {
     crate::fs_aliases::rewrite(path)
@@ -455,6 +474,69 @@ mod tests {
         assert_eq!(c.fs_read, Scope::Only(s(&["/ws", "/ext/ro", "/ext/rw"])));
         // writes = ws + write grant only (the read grant is NOT writable)
         assert_eq!(c.fs_write, Scope::Only(s(&["/ws", "/ext/rw"])));
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn lock_fs_to_workspace_keeps_missing_roots_verbatim() {
+        let temp = tempfile::tempdir().unwrap();
+        let existing = temp.path().join("subdir");
+        std::fs::create_dir(&existing).unwrap();
+        let spelled = existing.join("..");
+        let missing = spelled.join("missing");
+        let missing = missing.to_str().unwrap().to_owned();
+        let mut caveats = Caveats::top();
+        lock_fs_to_workspace(
+            &mut caveats,
+            spelled.to_str().unwrap(),
+            &[],
+            std::slice::from_ref(&missing),
+        );
+        assert_eq!(canonical_grant_root(&missing), missing);
+        let expected = Scope::only([spelled.to_str().unwrap().to_owned(), missing]);
+        assert_eq!(caveats.fs_read, expected);
+        assert_eq!(caveats.fs_write, expected);
+    }
+
+    /// Ground lexical parent traversal in a grant whose intermediate symlink
+    /// would lead to a different parent if the filesystem resolved it first.
+    #[cfg(unix)]
+    #[test]
+    fn grant_root_collapses_parent_components_before_resolving_links() {
+        let temp = tempfile::tempdir().unwrap();
+        let granted = temp.path().join("granted");
+        let other = temp.path().join("other").join("child");
+        std::fs::create_dir(&granted).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let link = granted.join("link");
+        std::os::unix::fs::symlink(other, &link).unwrap();
+        assert_eq!(
+            canonical_grant_root(link.join("..").to_str().unwrap()),
+            dunce::canonicalize(granted).unwrap().to_str().unwrap()
+        );
+    }
+
+    /// Ground the lexical containment check in the spelling of a real Windows directory.
+    #[cfg(windows)]
+    #[test]
+    fn canonical_grant_root_uses_an_ordinary_windows_drive_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let verbatim = temp.path().canonicalize().unwrap();
+        let root = canonical_grant_root(verbatim.to_str().unwrap());
+        assert!(!root.starts_with(r"\\?\"), "{root}");
+        assert_eq!(std::path::Path::new(&root), dunce::simplified(&verbatim));
+    }
+
+    /// Ground the fixed-alias rewrite in the spelling stored for a missing grant.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn missing_grant_under_tmp_uses_its_private_spelling() {
+        let temp = tempfile::tempdir_in("/tmp").unwrap();
+        let missing = temp.path().join("missing");
+        let missing = missing.to_str().unwrap();
+        let private = format!("/private{missing}");
+        assert_eq!(canonical_grant_root(missing), private);
+        assert_eq!(canonical_grant_root(&private), private);
     }
 
     #[test]

@@ -220,7 +220,7 @@ impl ConstrainedExecutor {
         // cannot be established (never a weaker net floor).
         let (program, args, caveats) =
             Self::resolve_net_floor(req, caveats, cgroup_procs.as_deref())?;
-        let cx = mint_context(req.origin, &caveats)?;
+        let cx = mint_context(req.origin, &req.fs_bindings.for_spawn(caveats))?;
 
         let mut cmd = ConfinedCommand::new(&program)
             .private_build_scratch(private_scratch)
@@ -361,7 +361,11 @@ impl ConstrainedExecutor {
         args: &[&str],
         caveats: &Caveats,
     ) -> Result<agent_bridle::ConfinedTokioChild, ExecRefused> {
-        let cx = mint_context(ExecOrigin::BrokerMediated, caveats)?;
+        let bindings = crate::launch_authority::LaunchFsBindings::current();
+        let cx = mint_context(
+            ExecOrigin::BrokerMediated,
+            &bindings.for_spawn(caveats.clone()),
+        )?;
         ConfinedCommand::new(program)
             .args(args)
             .sandbox_policy(std::sync::Arc::new(super::runtime_sandbox_policy()))
@@ -759,6 +763,69 @@ mod tests {
     #[cfg(unix)]
     use crate::confined_exec::build_tool_request;
     use crate::confined_exec::workspace_confined_caveats;
+
+    /// Ground the session projection at both real Landlock spawns. Construct
+    /// the blocking request inside the session, then execute it on its worker.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn executor_uses_the_launch_target_after_its_alias_moves() {
+        use tokio::io::AsyncReadExt;
+
+        if !kernel_fs_fence_available() {
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let original = temp.path().join("original");
+        let other = temp.path().join("other");
+        let alias = temp.path().join("alias");
+        std::fs::create_dir(&original).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        let file = original.join("fixture");
+        let replacement = other.join("fixture");
+        std::fs::write(&file, b"original").unwrap();
+        std::fs::write(&replacement, b"replacement").unwrap();
+        std::os::unix::fs::symlink(&original, &alias).unwrap();
+        let policy = workspace_confined_caveats(&alias);
+        let bindings = crate::launch_authority::LaunchFsBindings::bind(&policy);
+        let args = [file.to_str().unwrap(), replacement.to_str().unwrap()];
+        let request = || {
+            ExecRequest::new(
+                ExecOrigin::AgentInfluenced,
+                "cat",
+                args,
+                &original,
+                policy.clone(),
+            )
+        };
+        let piped = || ConstrainedExecutor::spawn_piped("cat", &args, &policy);
+        let scoped = bindings.scope_sync(request);
+        std::fs::remove_file(&alias).unwrap();
+        std::os::unix::fs::symlink(&other, &alias).unwrap();
+
+        let output = ConstrainedExecutor::run_async(scoped).await.unwrap();
+        // cat prints the granted file and fails to read the replacement.
+        assert!(!output.success);
+        assert_eq!(output.stdout, b"original");
+        let mut child = bindings.scope_sync(piped).unwrap();
+        let mut bytes = Vec::new();
+        child
+            .take_stdout()
+            .unwrap()
+            .read_to_end(&mut bytes)
+            .await
+            .unwrap();
+        assert_eq!(bytes, b"original");
+
+        for err in [
+            ConstrainedExecutor::run(&request()).unwrap_err(),
+            piped().unwrap_err(),
+        ] {
+            assert!(
+                matches!(err, ExecRefused::ConfinementUnenforceable(_)),
+                "{err}"
+            );
+        }
+    }
 
     #[test]
     fn already_cancelled_request_never_attempts_spawn() {
