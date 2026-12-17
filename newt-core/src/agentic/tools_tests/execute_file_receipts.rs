@@ -469,14 +469,7 @@ async fn a_failed_build_check_keeps_the_verified_tool_change() {
     )
     .await;
     assert!(output.contains("Modified (+1 -1)"), "{output}");
-    if cfg!(feature = "confine") {
-        assert!(output.contains("build check failed"), "{output}");
-    } else {
-        assert!(
-            output.contains(crate::confined_exec::CONFINE_OFF_REASON),
-            "{output}"
-        );
-    }
+    let ran = assert_build_check(&output, "✗ build check failed");
     assert!(
         seen.contains("-old") && seen.contains("+tool bytes"),
         "{seen}"
@@ -484,11 +477,7 @@ async fn a_failed_build_check_keeps_the_verified_tool_change() {
     assert!(!seen.contains("+build bytes"), "{seen}");
     assert_eq!(
         std::fs::read_to_string(ws.path().join("state.txt")).unwrap(),
-        if cfg!(feature = "confine") {
-            "build bytes\n"
-        } else {
-            "tool bytes\n"
-        }
+        if ran { "build bytes\n" } else { "tool bytes\n" }
     );
 }
 
