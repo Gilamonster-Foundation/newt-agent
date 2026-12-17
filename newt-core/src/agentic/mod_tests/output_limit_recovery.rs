@@ -1,5 +1,6 @@
 //! A truncated tool batch must be discarded and retried with bounded host guidance.
 use super::*;
+use crate::agentic::tools::disable_ocap_tests::EnvVar;
 
 pub(super) fn reply(wire: &str, attempt: usize, limited: bool, tool: bool) -> ResponseTemplate {
     reply_with(wire, attempt, limited, tool, "Finished.", 40)
@@ -501,6 +502,7 @@ macro_rules! continue_test {
         async fn $ceiling() {
             let _settings = default_loop_settings();
             let _env = crate::agentic::anthropic_loop_tests::test_env_with_process_lock(true);
+            let _maximum = EnvVar::unset("NEWT_GENERATION_MAX_TOKENS");
             ceiling_scenario($wire).await;
         }
     };
