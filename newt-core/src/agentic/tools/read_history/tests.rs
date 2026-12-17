@@ -327,7 +327,7 @@ fn map_render_ends_when_the_room_is_below_the_reserve() {
         .recv_timeout(std::time::Duration::from_secs(10))
         .expect("render must return, not loop forever");
     assert!(
-        map.is_none_or(|m| budget.fits_cut(&m)),
+        map.is_none_or(|m| budget.fits(&m)),
         "a cut map leaves the reserve free"
     );
 }

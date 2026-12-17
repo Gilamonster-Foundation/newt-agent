@@ -120,23 +120,60 @@ pub(super) fn committed_request_tokens(
     tools: Option<&serde_json::Value>,
     estimation: crate::tokens::TokenEstimation,
 ) -> Committed {
-    let round = messages
+    let round_start = messages
         .iter()
         .rposition(|m| m["role"].as_str() == Some("assistant") || m.get("tool_calls").is_some())
         .unwrap_or(messages.len());
-    let round = estimate_request_tokens(&messages[round..], None, estimation);
+    let round = estimate_request_tokens(&messages[round_start..], None, estimation);
+    // A retry in the next step pays for its own call again, so only the
+    // results are what the next step does not hold.
+    let results_tokens = messages.get(round_start + 1..).map_or(0, |results| {
+        estimate_request_tokens(results, None, estimation)
+    });
+    // Compaction can replace any older message but the newest live user one.
+    let head = protected_prompt_head_len(messages, prompt_read::ACTIVE_PROMPT_PREFIX);
+    let older = messages.get(head..round_start).unwrap_or_default();
+    let is_user = |m: &serde_json::Value| m["role"].as_str() == Some("user");
+    let kept_user = !messages[round_start..].iter().any(is_user) && older.iter().any(is_user);
+    let droppable = older.len() > usize::from(kept_user);
+    // Calls of this round still owed a result, besides the one being sized:
+    // tool_calls / tool messages, or Anthropic tool_use / tool_result blocks.
+    let blocks = |m: &serde_json::Value, kind: &str| {
+        m["content"].as_array().map_or(0, |c| {
+            c.iter()
+                .filter(|b| b["type"].as_str() == Some(kind))
+                .count()
+        })
+    };
+    let calls = messages.get(round_start).map_or(0, |m| {
+        m["tool_calls"].as_array().map_or(0, Vec::len) + blocks(m, "tool_use")
+    });
+    let results: usize = messages
+        .get(round_start + 1..)
+        .unwrap_or_default()
+        .iter()
+        .map(|m| usize::from(m["role"].as_str() == Some("tool")) + blocks(m, "tool_result"))
+        .sum();
     Committed {
         tokens: irreducible_request_tokens(messages, tools, estimation) + round,
-        round,
+        round: results_tokens,
+        droppable,
+        pending: calls.saturating_sub(results + 1),
     }
 }
 
-/// #1761: what a tool result shares the budget with, and how much of that is
-/// the current round, which the next step no longer holds back.
+/// #1761: what a tool result shares the budget with, how much of that is the
+/// current round's results, which the next step no longer holds back, and whether the
+/// request holds anything else, which compaction could replace with a marker.
+/// The round's later calls are counted in `pending`.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Committed {
     pub(super) tokens: usize,
     pub(super) round: usize,
+    pub(super) droppable: bool,
+    /// Calls of this round still owed a result besides the one being sized.
+    /// Each may come back as a notice, so the room leaves one's cost for each.
+    pub(super) pending: usize,
 }
 
 /// Refuse any Chat-style dispatch when its complete dynamic message list plus
@@ -226,20 +263,41 @@ pub(super) fn committed_responses_tokens(
     let tokens = estimate_responses_request_tokens(instructions, &committed, tools, estimation);
     Committed {
         tokens,
+        // Only the outputs: a retry in the next step echoes its call again.
         round: tokens.saturating_sub(estimate_responses_request_tokens(
             instructions,
-            &irreducible,
+            &irreducible
+                .iter()
+                .chain(
+                    input[round_start..]
+                        .iter()
+                        .filter(|item| item["type"].as_str() != Some("function_call_output")),
+                )
+                .cloned()
+                .collect::<Vec<_>>(),
             tools,
             estimation,
         )),
+        droppable: round_start - head > usize::from(newest_user.is_some()),
+        pending: {
+            let of = |kind: &str| {
+                input[round_start..]
+                    .iter()
+                    .filter(|item| item["type"].as_str() == Some(kind))
+                    .count()
+            };
+            of("function_call").saturating_sub(of("function_call_output") + 1)
+        },
     }
 }
 
 /// #1761: the room a request has left for one more tool result, in the gate's
 /// own (uncalibrated) estimate tokens. `committed` is what compaction cannot
-/// take out ([`committed_request_tokens`]), `loop_added` what the loop may add
-/// before the next send. A page is cut to leave `loop_added` free as well, so
-/// its next send fits once compaction has aged out older rounds.
+/// take out ([`committed_request_tokens`]), `loop_added` what the loop's next
+/// send adds. Compaction can add its marker only by replacing something: what
+/// `committed` leaves out, or an older one of the loop's own messages, so the
+/// largest marker is reserved only then. A page is cut to leave the reserve
+/// free, so its next send fits once compaction has aged out older rounds.
 /// `None` when the budget is not authoritative.
 pub(super) fn tool_result_room(
     authoritative_budget: Option<usize>,
@@ -249,10 +307,24 @@ pub(super) fn tool_result_room(
     estimation: crate::tokens::TokenEstimation,
 ) -> Option<super::tools::ReadRoom> {
     let budget = calibrate_down(authoritative_budget?, calibration);
+    let marker = if committed.droppable || loop_added > 0 {
+        estimate_request_tokens(
+            &[serde_json::json!({
+                "role": "user",
+                "content": super::compress::largest_fallback_marker(),
+            })],
+            None,
+            estimation,
+        )
+    } else {
+        0
+    };
     Some(super::tools::ReadRoom {
-        tokens: budget.saturating_sub(committed.tokens),
+        tokens: budget.saturating_sub(
+            committed.tokens + committed.pending * super::tools::ReadRoom::notice_bound(estimation),
+        ),
         next_step: budget.saturating_sub(committed.tokens.saturating_sub(committed.round)),
-        reserve: loop_added,
+        reserve: loop_added + marker,
         estimation,
     })
 }

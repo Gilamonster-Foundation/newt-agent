@@ -498,8 +498,8 @@ pub(crate) struct PageBudget {
 
 /// Input budget left for one more tool result, in the gate's estimate tokens
 /// (already calibrated down), and the estimator the gate prices with.
-/// `reserve` is what the loop may add before the next send; every page is
-/// charged it, unless no useful page would fit with it (#1761).
+/// `reserve` is what the loop's next send can add; every page is charged it
+/// (#1761).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ReadRoom {
     pub(crate) tokens: usize,
@@ -542,16 +542,9 @@ impl PageBudget {
         read_page_tokens(self.tool_offload)
     }
 
-    /// Does today's `text` fit the room the request has left? Used only when
-    /// no useful page fits with the reserve: then today's page is served as on
-    /// main, with main's risk.
-    pub(crate) fn fits(self, text: &str) -> bool {
-        self.room.is_none_or(|room| room.cost(text) <= room.tokens)
-    }
-
     /// Does `text` fit the room with the loop's reserve held back? A page is
     /// cut to this, so the next send fits with everything the loop can add.
-    pub(crate) fn fits_cut(self, text: &str) -> bool {
+    pub(crate) fn fits(self, text: &str) -> bool {
         self.room
             .is_none_or(|room| room.cost(text) <= room.tokens.saturating_sub(room.reserve))
     }
@@ -567,18 +560,51 @@ impl PageBudget {
         let left = room.tokens.saturating_sub(room.reserve);
         let next_step = room.next_step.saturating_sub(room.reserve);
         let floor = "x".repeat(cap_estimator().chars_for_tokens(MIN_PAGE_TOKENS));
-        if next_step >= room.cost(&floor) {
-            format!(
-                "read_file did not read {path}: the other results in this step used the input \
-                 budget (~{left} tokens left). Read {path} again in your next step."
-            )
-        } else {
-            format!(
-                "read_file did not read {path}: this model's input budget has ~{left} tokens \
-                 left for a tool result, too few for a useful page, and reading again will not \
-                 change that. Answer with what you have."
-            )
-        }
+        notice(path, left, next_step >= room.cost(&floor))
+    }
+}
+
+/// The most of a path a notice shows, so its cost has a bound a read earlier
+/// in the round can leave room for.
+const NOTICE_PATH_CHARS: usize = 120;
+
+/// The notice text. `retry`: the next step has room for a useful page.
+fn notice(path: &str, left: usize, retry: bool) -> String {
+    let skip = path.chars().count().saturating_sub(NOTICE_PATH_CHARS);
+    let path = if skip == 0 {
+        path.to_string()
+    } else {
+        format!("…{}", path.chars().skip(skip + 1).collect::<String>())
+    };
+    if retry {
+        format!(
+            "read_file did not read {path}: this step has ~{left} tokens of input budget \
+             left. Read {path} again in your next step."
+        )
+    } else {
+        format!(
+            "read_file did not read {path}: this model's input budget has ~{left} tokens \
+             left for a tool result, too few for a useful page, and reading again will not \
+             change that. Answer with what you have."
+        )
+    }
+}
+
+impl ReadRoom {
+    /// The most a notice can cost, at any path and either wording.
+    pub(crate) fn notice_bound(estimation: crate::tokens::TokenEstimation) -> usize {
+        let room = Self {
+            tokens: 0,
+            next_step: 0,
+            reserve: 0,
+            estimation,
+        };
+        let path = "x".repeat(NOTICE_PATH_CHARS);
+        [true, false]
+            .map(|retry| room.cost(&notice(&path, usize::MAX, retry)))
+            .into_iter()
+            .max()
+            .unwrap_or_default()
     }
 }
 
@@ -599,8 +625,9 @@ pub(super) fn read_file_page(
 
 /// [`read_file_page`], or `Err(notice)` when the room left in the request
 /// cannot hold a page that makes progress (#1761). Today's page is returned
-/// byte for byte when it fits the room; otherwise it is cut shorter until the
-/// gate's own price of it fits the room less the loop's reserve.
+/// byte for byte when it fits the room less the loop's reserve; otherwise it
+/// is cut shorter until the gate's own price of it does. Every page served
+/// leaves the reserve free, so the next send fits.
 pub(super) fn fit_read_page(
     path: &str,
     contents: &str,
@@ -610,33 +637,24 @@ pub(super) fn fit_read_page(
     budget: PageBudget,
 ) -> Result<String, String> {
     let mut tokens = budget.tokens();
-    let page = paginate_read_from(path, contents, offset, limit, tokens, char_offset);
-    let (false, Some(room)) = (budget.fits_cut(&page), budget.room) else {
-        return Ok(page);
+    let today = paginate_read_from(path, contents, offset, limit, tokens, char_offset);
+    let (false, Some(room)) = (budget.fits(&today), budget.room) else {
+        return Ok(today);
     };
     if tokens == 0 {
-        tokens = cap_estimator().tokens_for_chars(page.chars().count());
+        tokens = cap_estimator().tokens_for_chars(today.chars().count());
     }
     let target = room.tokens.saturating_sub(room.reserve);
-    let mut cost = room.cost(&page);
+    let mut cost = room.cost(&today);
     loop {
         // Scale by the overshoot, and always step down so the loop ends.
         let scaled = (tokens as u128 * target as u128 / cost.max(1) as u128) as usize;
         tokens = scaled.min(tokens.saturating_sub(1));
         if tokens < MIN_PAGE_TOKENS {
-            // No useful page leaves the loop's reserve free. Today's page,
-            // if it fits the room, is still served: that is main's read, and
-            // the only page served without the reserve.
-            let page =
-                paginate_read_from(path, contents, offset, limit, budget.tokens(), char_offset);
-            return if budget.fits(&page) {
-                Ok(page)
-            } else {
-                Err(budget.too_small(path))
-            };
+            return Err(budget.too_small(path));
         }
         let page = paginate_read_from(path, contents, offset, limit, tokens, char_offset);
-        if budget.fits_cut(&page) {
+        if budget.fits(&page) {
             return Ok(page);
         }
         cost = room.cost(&page);
@@ -738,23 +756,22 @@ mod tests {
         assert!(page.contains("call read_file with offset="), "{page}");
     }
 
-    /// #1761: every page is charged the loop's reserve. Only when no useful
-    /// page fits with it is today's page served on the room alone, as on main.
+    /// #1761: every page is charged the loop's reserve. When no useful page
+    /// fits with it, the read is refused with the notice, even if today's page
+    /// would fit the room alone: the loop's additions would push that send over.
     #[test]
-    fn a_page_skips_the_reserve_only_when_no_useful_page_fits_with_it() {
+    fn every_page_leaves_the_reserve_free() {
         let small = numbered(20);
         let whole = read_file_page("small.txt", &small, None, None, None, false);
         let tight = PageBudget {
             room: Some(ReadRoom {
-                reserve: 10_000,
+                reserve: 950,
                 ..room(1_000).room.unwrap()
             }),
             ..room(0)
         };
-        assert_eq!(
-            fit_read_page("small.txt", &small, None, None, None, tight),
-            Ok(whole)
-        );
+        assert!(tight.room.unwrap().cost(&whole) <= 1_000);
+        assert!(fit_read_page("small.txt", &small, None, None, None, tight).is_err());
 
         let big = numbered(5_000);
         let cut = PageBudget {
@@ -782,10 +799,10 @@ mod tests {
             }),
             ..room(0)
         };
-        assert!(edge.fits(&today) && !edge.fits_cut(&today));
+        assert!(!edge.fits(&today));
         let page = fit_read_page("big.txt", &big, None, None, None, edge).unwrap();
         assert!(
-            edge.fits_cut(&page),
+            edge.fits(&page),
             "today's page must be cut to leave the reserve free"
         );
     }
@@ -817,6 +834,50 @@ mod tests {
         assert!(!never.contains("again in your next step"), "{never}");
     }
 
+    /// #1761: the reserve is what the next send can carry. A first round with
+    /// nothing compaction could replace reserves nothing, so a page is not cut
+    /// for a marker that cannot come. Older messages bring the marker in, and
+    /// a call still owed a result in this round leaves room for its notice.
+    #[test]
+    fn the_reserve_counts_only_what_the_next_send_can_carry() {
+        use crate::agentic::send_budget::{committed_request_tokens, tool_result_room};
+        let est = crate::tokens::TokenEstimation::default();
+        let user = serde_json::json!({"role": "user", "content": "read two files"});
+        let call = |n: usize| {
+            serde_json::json!({"role": "assistant", "content": "",
+            "tool_calls": vec![serde_json::json!({"function": {"name": "read_file"}}); n]})
+        };
+        let result = serde_json::json!({"role": "tool", "content": "page"});
+        let room = |messages: &[serde_json::Value]| {
+            let committed = committed_request_tokens(messages, None, est);
+            (
+                committed,
+                tool_result_room(Some(100_000), committed, 0, 1.0, est).unwrap(),
+            )
+        };
+
+        let (first, first_room) = room(&[user.clone(), call(1)]);
+        assert!(!first.droppable && first.pending == 0);
+        assert_eq!(first_room.reserve, 0, "nothing for compaction to replace");
+
+        let (later, later_room) = room(&[user.clone(), call(1), result.clone(), call(1)]);
+        assert!(later.droppable);
+        assert!(
+            later_room.reserve > 0,
+            "an older round brings the marker in"
+        );
+
+        let (two, two_room) = room(&[user.clone(), call(2)]);
+        assert_eq!(two.pending, 1);
+        assert_eq!(
+            first_room.tokens - two_room.tokens,
+            ReadRoom::notice_bound(est) + (two.tokens - first.tokens),
+            "the second call's notice is held back"
+        );
+        let (last, _) = room(&[user, call(2), result]);
+        assert_eq!(last.pending, 0, "the other call has its result");
+    }
+
     /// #1761 review: a round already past the budget leaves `tokens` at zero.
     /// The next step's room is the budget less the irreducible part, not this
     /// round's results, so the notice must not promise a retry it cannot keep.
@@ -826,6 +887,8 @@ mod tests {
         let committed = crate::agentic::send_budget::Committed {
             tokens: 9_000,
             round: 3_000,
+            droppable: true,
+            pending: 0,
         };
         let room = crate::agentic::send_budget::tool_result_room(
             Some(6_553),

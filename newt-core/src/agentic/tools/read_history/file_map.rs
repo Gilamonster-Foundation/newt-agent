@@ -58,7 +58,7 @@ pub(super) fn render(
             }
             // #1761: a map fits with the loop's reserve held back, so the
             // next send fits with everything the loop can add.
-            if map.len() <= budget && page_budget.fits_cut(&map) {
+            if map.len() <= budget && page_budget.fits(&map) {
                 return Some(map);
             }
             if stride >= entries.len() {
@@ -71,7 +71,7 @@ pub(super) fn render(
                 // #1761: cut further to fit with the loop's reserve, and stop
                 // at empty: a target below the cost of an empty message is
                 // never met, and an empty map falls back to a page.
-                while !map.is_empty() && !page_budget.fits_cut(&map) {
+                while !map.is_empty() && !page_budget.fits(&map) {
                     let mut end = map.len() * 9 / 10;
                     while !map.is_char_boundary(end) {
                         end -= 1;

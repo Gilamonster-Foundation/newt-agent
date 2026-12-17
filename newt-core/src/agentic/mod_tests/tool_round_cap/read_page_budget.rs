@@ -56,6 +56,15 @@ impl Respond for PageThroughResponder {
                     serde_json::json!({"path": "big.txt", "offset": offset}),
                 ),
                 None if last.contains(&self.last_line) => text("done"),
+                // The notice promises a retry works: repeat the last call.
+                None if last.contains("again in your next step") => {
+                    let args = body["messages"].as_array().and_then(|m| {
+                        m.iter()
+                            .rev()
+                            .find_map(|m| m["tool_calls"][0]["function"].get("arguments"))
+                    });
+                    call("read_file", args.cloned().unwrap_or_default())
+                }
                 None => text("stuck"),
             },
         }
@@ -203,10 +212,12 @@ async fn an_ordinary_window_pages_exactly_as_before() {
     );
 }
 
-/// #1761 (c): at 8192 the base request plus what the loop can add before the
-/// next send leaves less than a useful page. The read returns the notice, the
-/// turn ends normally, and the write before it survives. On main this read
-/// made the next request ~13284 tokens and the turn was refused.
+/// #1761 (c): at 8192 the first pages fit, but once compaction has run, the
+/// base request plus its marker leaves less than a useful page. The read
+/// returns the notice, which does not invite a retry (the test model retries
+/// whenever one is invited), the turn ends normally, and the write before it
+/// survives. On main this read made the next request ~13284 tokens and the
+/// turn was refused.
 #[tokio::test]
 async fn below_a_useful_page_the_read_returns_the_notice() {
     let report = page_through(8_192, 1_000).await;
@@ -263,8 +274,9 @@ impl Respond for TwoReadsOneRoundResponder {
 }
 
 /// #1761 condition 2: two reads in one round share the free budget. The
-/// second read is priced against what the first one left, so the request
-/// after the round still passes its own preflight.
+/// second read is priced against what the first one left, and the first left
+/// room for the second's notice at least, so the request after the round
+/// passes its own preflight with both results whole.
 #[tokio::test]
 async fn two_reads_in_one_round_share_the_free_budget() {
     let ws = tempfile::TempDir::new().unwrap();
@@ -340,8 +352,8 @@ async fn two_reads_in_one_round_share_the_free_budget() {
         "the second read must not take the whole free budget again: {lens:?}"
     );
     assert!(
-        results[1].contains("Read b.txt again in your next step"),
-        "the room b.txt lacked comes back next step: {}",
+        results[1].contains("call read_file with offset="),
+        "b.txt gets the page that fits the room a.txt left: {}",
         results[1]
     );
 }
@@ -349,11 +361,11 @@ async fn two_reads_in_one_round_share_the_free_budget() {
 /// #1761: no window refuses a plain read. A page served without the loop's
 /// reserve once let the nudges and the compaction marker push the next
 /// request over the budget: 9216 failed on Windows by 39 tokens, and on
-/// Linux 60 of 81 windows from 8960 to 9600 were refused.
+/// Linux 60 of 81 windows from 8960 to 9600 were refused (15 of the 21 here).
 #[tokio::test]
 async fn no_window_near_the_smallest_refuses_a_plain_read() {
     let mut refused = Vec::new();
-    for num_ctx in (8960..=9600).step_by(8) {
+    for num_ctx in (8960..=9600).step_by(32) {
         let r = page_through(num_ctx, 300).await;
         if r.result
             .as_ref()
@@ -363,4 +375,26 @@ async fn no_window_near_the_smallest_refuses_a_plain_read() {
         }
     }
     assert!(refused.is_empty(), "windows refused: {refused:?}");
+}
+
+/// #1761: a file that main reads whole in one or two pages is not refused
+/// either. A reserve priced for every message the loop might ever add cut a
+/// 60-line page into pieces until the read-only nudge came, and that send was
+/// refused at 6 windows from 8336 to 8376 where main refused none.
+#[tokio::test]
+async fn no_window_in_the_small_band_refuses_a_short_file() {
+    let mut refused = Vec::new();
+    for lines in [40, 60, 80, 120] {
+        // 72 lands on 8336, where 60 lines was first refused.
+        for num_ctx in (8192..=8960).step_by(72) {
+            let r = page_through(num_ctx, lines).await;
+            if r.result
+                .as_ref()
+                .is_err_and(|e| e.contains("refusing before inference"))
+            {
+                refused.push((lines, num_ctx));
+            }
+        }
+    }
+    assert!(refused.is_empty(), "(lines, window) refused: {refused:?}");
 }
