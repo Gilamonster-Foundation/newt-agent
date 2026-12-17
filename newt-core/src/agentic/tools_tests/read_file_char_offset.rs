@@ -142,8 +142,35 @@ async fn long_line_pages_under_the_spill_cap_and_never_spills() {
     assert!(pages.len() > 1, "the long line must actually be paginated");
 }
 
+#[test]
+fn long_line_pages_under_the_token_budget_with_offload_off() {
+    // The output budget is process-wide, so lowering it here would shrink the
+    // pages of every read_file test running alongside (#3703). Run the body in
+    // its own process, as `helper_output_bounds.rs` does for its tiny budget.
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "agentic::tools::execute_tool_branch_tests::read_file_char_offset::token_budget_child",
+            "--ignored",
+            "--nocapture",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "isolated token-budget test failed: {}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "the exact child test must run"
+    );
+}
+
 #[tokio::test]
-async fn long_line_pages_under_the_token_budget_with_offload_off() {
+#[ignore = "runs in an isolated child because the output budget is process-wide"]
+async fn token_budget_child() {
     // Test 2: offload OFF. Every page must stay under `max_output_tokens`'s
     // char budget — round 1's bug was unbounded here (a multi-MB single line
     // would go into context whole).
@@ -176,7 +203,6 @@ async fn long_line_pages_under_the_token_budget_with_offload_off() {
             None => break,
         }
     }
-    output_budget::set_max_output_tokens(output_budget::DEFAULT_MAX_OUTPUT_TOKENS);
 
     assert_eq!(reconstructed, original.trim_end_matches('\n'));
     for page in &pages {
