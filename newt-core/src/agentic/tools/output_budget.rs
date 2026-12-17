@@ -498,8 +498,8 @@ pub(crate) struct PageBudget {
 
 /// Input budget left for one more tool result, in the gate's estimate tokens
 /// (already calibrated down), and the estimator the gate prices with.
-/// `reserve` is what the loop may add before the next send; it is charged only
-/// to a page that has to be cut (#1761).
+/// `reserve` is what the loop may add before the next send; every page is
+/// charged it, unless no useful page would fit with it (#1761).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ReadRoom {
     pub(crate) tokens: usize,
@@ -542,15 +542,15 @@ impl PageBudget {
         read_page_tokens(self.tool_offload)
     }
 
-    /// Does today's `text` fit the room the request has left? Then it is
-    /// served unchanged, with main's behaviour and main's risk.
+    /// Does today's `text` fit the room the request has left? Used only when
+    /// no useful page fits with the reserve: then today's page is served as on
+    /// main, with main's risk.
     pub(crate) fn fits(self, text: &str) -> bool {
         self.room.is_none_or(|room| room.cost(text) <= room.tokens)
     }
 
-    /// Does a cut `text` fit the room with the loop's reserve held back? A
-    /// page that has to be cut is cut to this, so the next send fits with
-    /// everything the loop can add.
+    /// Does `text` fit the room with the loop's reserve held back? A page is
+    /// cut to this, so the next send fits with everything the loop can add.
     pub(crate) fn fits_cut(self, text: &str) -> bool {
         self.room
             .is_none_or(|room| room.cost(text) <= room.tokens.saturating_sub(room.reserve))
@@ -611,7 +611,7 @@ pub(super) fn fit_read_page(
 ) -> Result<String, String> {
     let mut tokens = budget.tokens();
     let page = paginate_read_from(path, contents, offset, limit, tokens, char_offset);
-    let (false, Some(room)) = (budget.fits(&page), budget.room) else {
+    let (false, Some(room)) = (budget.fits_cut(&page), budget.room) else {
         return Ok(page);
     };
     if tokens == 0 {
@@ -624,7 +624,16 @@ pub(super) fn fit_read_page(
         let scaled = (tokens as u128 * target as u128 / cost.max(1) as u128) as usize;
         tokens = scaled.min(tokens.saturating_sub(1));
         if tokens < MIN_PAGE_TOKENS {
-            return Err(budget.too_small(path));
+            // No useful page leaves the loop's reserve free. Today's page,
+            // if it fits the room, is still served: that is main's read, and
+            // the only page served without the reserve.
+            let page =
+                paginate_read_from(path, contents, offset, limit, budget.tokens(), char_offset);
+            return if budget.fits(&page) {
+                Ok(page)
+            } else {
+                Err(budget.too_small(path))
+            };
         }
         let page = paginate_read_from(path, contents, offset, limit, tokens, char_offset);
         if budget.fits_cut(&page) {
@@ -729,11 +738,10 @@ mod tests {
         assert!(page.contains("call read_file with offset="), "{page}");
     }
 
-    /// #1761: today's page is served unchanged when it fits the room, even
-    /// when the loop's reserve is larger than what is left. Only a page that
-    /// must be cut is charged the reserve.
+    /// #1761: every page is charged the loop's reserve. Only when no useful
+    /// page fits with it is today's page served on the room alone, as on main.
     #[test]
-    fn the_reserve_charges_only_a_page_that_has_to_be_cut() {
+    fn a_page_skips_the_reserve_only_when_no_useful_page_fits_with_it() {
         let small = numbered(20);
         let whole = read_file_page("small.txt", &small, None, None, None, false);
         let tight = PageBudget {
@@ -762,6 +770,24 @@ mod tests {
             "a cut page leaves the reserve free"
         );
         assert!(page.contains("call read_file with offset="), "{page}");
+
+        // Today's page fits the room but not the reserve: it is cut, so the
+        // loop's additions cannot push the next send over (9216 on Windows).
+        let today = read_file_page("big.txt", &big, None, None, None, false);
+        let edge = room(0).room.unwrap().cost(&today) + 10;
+        let edge = PageBudget {
+            room: Some(ReadRoom {
+                reserve: 400,
+                ..room(edge).room.unwrap()
+            }),
+            ..room(0)
+        };
+        assert!(edge.fits(&today) && !edge.fits_cut(&today));
+        let page = fit_read_page("big.txt", &big, None, None, None, edge).unwrap();
+        assert!(
+            edge.fits_cut(&page),
+            "today's page must be cut to leave the reserve free"
+        );
     }
 
     /// #1761 review: the notice says whether the next step can read it. When

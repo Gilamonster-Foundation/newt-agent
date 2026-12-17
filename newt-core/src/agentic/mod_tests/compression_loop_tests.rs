@@ -130,6 +130,10 @@ struct GauntletResponder {
     summary_in_marker_request: Arc<AtomicBool>,
     old_placeholder_seen: Arc<AtomicBool>,
     static_marker_instead: bool,
+    /// #1761: search wide.txt with text_search, whose results are not sized
+    /// to the room, so a result as large as main's whole-file read stays in
+    /// the request.
+    search: bool,
 }
 
 impl Respond for GauntletResponder {
@@ -166,10 +170,13 @@ impl Respond for GauntletResponder {
             // #2637: a bare `read_file` repeat is NEVER refused — every
             // repeat gets the full content back (cached or fresh), so this
             // fixture's pre-compaction growth is unaffected by the guard.
+            let call = if self.search {
+                serde_json::json!({ "name": "text_search", "arguments": { "query": "newt", "path": "wide.txt" } })
+            } else {
+                serde_json::json!({ "name": "read_file", "arguments": { "path": "big.txt" } })
+            };
             ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "message": { "content": "", "tool_calls": [{
-                    "function": { "name": "read_file", "arguments": { "path": "big.txt" } }
-                }]}
+                "message": { "content": "", "tool_calls": [{ "function": call }]}
             }))
         } else {
             ResponseTemplate::new(200)
@@ -197,6 +204,7 @@ async fn active_task_survives_compression() {
             summary_in_marker_request: summary_in_marker.clone(),
             old_placeholder_seen: old_placeholder.clone(),
             static_marker_instead: false,
+            search: false,
         })
         .mount(&server)
         .await;
@@ -311,6 +319,7 @@ async fn first_turn_over_num_ctx_ceiling_compresses_before_dispatch() {
             summary_in_marker_request: summary_in_marker.clone(),
             old_placeholder_seen: old_placeholder.clone(),
             static_marker_instead: false,
+            search: false,
         })
         .mount(&server)
         .await;
@@ -434,6 +443,7 @@ async fn summarizer_500_degrades_to_static_marker_and_turn_completes() {
             summary_in_marker_request: static_in_marker.clone(),
             old_placeholder_seen: old_placeholder.clone(),
             static_marker_instead: true,
+            search: false,
         })
         .mount(&server)
         .await;
@@ -557,6 +567,7 @@ async fn optional_continuation_cannot_abort_a_fitting_static_fallback() {
             summary_in_marker_request: static_in_marker.clone(),
             old_placeholder_seen: Arc::new(AtomicBool::new(false)),
             static_marker_instead: true,
+            search: true,
         })
         .mount(&server)
         .await;
@@ -567,6 +578,9 @@ async fn optional_continuation_cannot_abort_a_fitting_static_fallback() {
         Box::pin(async { anyhow::bail!("fixture summarizer unavailable") })
     });
     let ws = gauntlet_workspace();
+    // One text_search page (25 matches) about the size of big.txt read whole.
+    let wide = "the quick brown newt compresses context without discarding it ".repeat(2);
+    std::fs::write(ws.path().join("wide.txt"), format!("{wide}\n").repeat(25)).unwrap();
     let workspace = ws.path().to_string_lossy().to_string();
     let messages = msgs();
     let caveats = Caveats::top();

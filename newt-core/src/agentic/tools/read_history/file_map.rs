@@ -41,7 +41,6 @@ pub(super) fn render(
         // Sample across the WHOLE file when its item index cannot fit; never
         // emit just its head and pretend the remaining definitions don't exist.
         let mut stride = 1;
-        let mut cut = false;
         loop {
             let mut map = heading.clone();
             if stride > 1 {
@@ -57,13 +56,10 @@ pub(super) fn render(
                     entry.start_line, entry.end_line, entry.start_line, header
                 ));
             }
-            // #1761: today's map is served whole when it fits the room; a
-            // map that has to be cut must fit with the loop's reserve.
-            if map.len() <= budget {
-                if (!cut && page_budget.fits(&map)) || page_budget.fits_cut(&map) {
-                    return Some(map);
-                }
-                cut = true;
+            // #1761: a map fits with the loop's reserve held back, so the
+            // next send fits with everything the loop can add.
+            if map.len() <= budget && page_budget.fits_cut(&map) {
+                return Some(map);
             }
             if stride >= entries.len() {
                 // Tiny operator budgets may not fit even two index entries.
@@ -72,18 +68,15 @@ pub(super) fn render(
                     end -= 1;
                 }
                 map.truncate(end);
-                // #1761: cut to the page budget only, the map is today's and
-                // is served when it fits the room. Cut further for room only
-                // to fit with the loop's reserve, and stop at empty: a target
-                // below the cost of an empty message is never met.
-                if cut || !page_budget.fits(&map) {
-                    while !map.is_empty() && !page_budget.fits_cut(&map) {
-                        let mut end = map.len() * 9 / 10;
-                        while !map.is_char_boundary(end) {
-                            end -= 1;
-                        }
-                        map.truncate(end);
+                // #1761: cut further to fit with the loop's reserve, and stop
+                // at empty: a target below the cost of an empty message is
+                // never met, and an empty map falls back to a page.
+                while !map.is_empty() && !page_budget.fits_cut(&map) {
+                    let mut end = map.len() * 9 / 10;
+                    while !map.is_char_boundary(end) {
+                        end -= 1;
                     }
+                    map.truncate(end);
                 }
                 return (!map.is_empty()).then_some(map);
             }

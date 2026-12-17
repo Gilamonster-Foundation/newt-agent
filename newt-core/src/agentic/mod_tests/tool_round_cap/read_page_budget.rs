@@ -345,3 +345,22 @@ async fn two_reads_in_one_round_share_the_free_budget() {
         results[1]
     );
 }
+
+/// #1761: no window refuses a plain read. A page served without the loop's
+/// reserve once let the nudges and the compaction marker push the next
+/// request over the budget: 9216 failed on Windows by 39 tokens, and on
+/// Linux 60 of 81 windows from 8960 to 9600 were refused.
+#[tokio::test]
+async fn no_window_near_the_smallest_refuses_a_plain_read() {
+    let mut refused = Vec::new();
+    for num_ctx in (8960..=9600).step_by(8) {
+        let r = page_through(num_ctx, 300).await;
+        if r.result
+            .as_ref()
+            .is_err_and(|e| e.contains("refusing before inference"))
+        {
+            refused.push(num_ctx);
+        }
+    }
+    assert!(refused.is_empty(), "windows refused: {refused:?}");
+}

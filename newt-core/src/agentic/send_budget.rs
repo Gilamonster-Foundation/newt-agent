@@ -238,9 +238,8 @@ pub(super) fn committed_responses_tokens(
 /// #1761: the room a request has left for one more tool result, in the gate's
 /// own (uncalibrated) estimate tokens. `committed` is what compaction cannot
 /// take out ([`committed_request_tokens`]), `loop_added` what the loop may add
-/// before the next send. Today's page is served when it fits the room; a page
-/// that has to be cut is cut to leave `loop_added` free as well, so its next
-/// send fits once compaction has aged out older rounds.
+/// before the next send. A page is cut to leave `loop_added` free as well, so
+/// its next send fits once compaction has aged out older rounds.
 /// `None` when the budget is not authoritative.
 pub(super) fn tool_result_room(
     authoritative_budget: Option<usize>,
