@@ -4305,7 +4305,14 @@ async fn progress_workspace_state(
         if !newt_policy::caveats::permits_path(&fs_read, &root.to_string_lossy()) {
             return None;
         }
-        self_verify::workspace_tree_state(&root).map(ProgressSnapshot::Tree)
+        // The tree skips `.git`, so on its own it counts a round that committed
+        // as one that changed nothing. Fold in the commit HEAD names.
+        let tree = self_verify::workspace_tree_state(&root)?;
+        let head = publish_early::checked_tree::head(&root, &fs_read);
+        let bytes = content_addressable::canonical::to_canonical_dagcbor(&(tree, head)).ok()?;
+        Some(ProgressSnapshot::Tree(
+            content_addressable::ContentId::from_canonical_bytes(&bytes),
+        ))
     })
     .await
     .ok()
