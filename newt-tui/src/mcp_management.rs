@@ -27,12 +27,12 @@ pub(super) async fn connect_entry(
     }
 }
 
-/// Record the final result, including a startup deadline or cancellation.
-pub(super) async fn record_connect(
+/// Record the final connection result, including cancellation.
+pub(super) async fn record_connect<T>(
     entry: &McpServerEntry,
-    operation: impl std::future::Future<Output = anyhow::Result<ReconnectableServer>>,
+    operation: impl std::future::Future<Output = anyhow::Result<T>>,
     record: impl FnOnce(&str, newt_core::flight_recorder::McpConnectRecord),
-) -> anyhow::Result<ReconnectableServer> {
+) -> anyhow::Result<T> {
     let result = operation.await;
     record(
         &entry.name,
