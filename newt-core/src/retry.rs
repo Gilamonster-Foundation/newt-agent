@@ -155,13 +155,14 @@ fn quota_reset(
     now: std::time::SystemTime,
 ) -> Option<std::time::SystemTime> {
     use std::time::{Duration, UNIX_EPOCH};
+    const MAX_HOLD: Duration = Duration::from_secs(24 * 60 * 60);
     let retry = headers
         .get("retry-after")
         .and_then(|v| v.to_str().ok())
         .and_then(|s| {
             s.parse::<u64>()
                 .ok()
-                .and_then(|seconds| now.checked_add(Duration::from_secs(seconds)))
+                .and_then(|seconds| now.checked_add(Duration::from_secs(seconds).min(MAX_HOLD)))
                 .or_else(|| httpdate::parse_http_date(s).ok())
         });
     let reset = headers
@@ -180,12 +181,17 @@ fn quota_reset(
         .chain(reset)
         .filter(|time| *time > now)
         .max()
+        .map(|time| {
+            now.checked_add(MAX_HOLD)
+                .map_or(time, |limit| time.min(limit))
+        })
 }
 
 /// A single turn traverses only its original backend's operator-declared list.
 pub struct FallbackChain<'a> {
     remaining: std::slice::Iter<'a, String>,
     original: Option<anyhow::Error>,
+    skipped: Vec<&'a str>,
     pub reset_at: Option<std::time::SystemTime>,
 }
 
@@ -202,6 +208,7 @@ impl<'a> FallbackChain<'a> {
         Self {
             remaining: chain[start..].iter(),
             original: None,
+            skipped: Vec::new(),
             reset_at: None,
         }
     }
@@ -218,6 +225,19 @@ impl<'a> FallbackChain<'a> {
         endpoint: &str,
         presets: &[crate::provider_preset::ProviderPreset],
     ) -> anyhow::Result<(&'a str, String)> {
+        self.select(error, || pinned, endpoint, presets, Some)
+    }
+
+    /// Classify a dispatch failure once. An unavailable candidate consumes its
+    /// slot without becoming a dispatch error. Recheck the pin before each probe.
+    pub fn select<T>(
+        &mut self,
+        error: anyhow::Error,
+        mut pinned: impl FnMut() -> bool,
+        endpoint: &str,
+        presets: &[crate::provider_preset::ProviderPreset],
+        mut choose: impl FnMut(&'a str) -> Option<T>,
+    ) -> anyhow::Result<(T, String)> {
         let details = error
             .downcast_ref::<crate::agentic::observability::DispatchError>()
             .and_then(|e| e.response_status);
@@ -228,12 +248,6 @@ impl<'a> FallbackChain<'a> {
             || status.is_some_and(|s| (400..500).contains(&s) && !is_retryable_status(s))
         {
             return Err(error);
-        }
-        let Some(target) = self.remaining.next() else {
-            return Err(self.original.take().unwrap_or(error));
-        };
-        if pinned {
-            return Err(error.context("backend failover refused because this session is pinned"));
         }
         let reason = match status {
             Some(429)
@@ -255,8 +269,27 @@ impl<'a> FallbackChain<'a> {
             None => "connection failed after retries".into(),
         };
         self.reset_at = self.reset_at.max(details.and_then(|d| d.1));
-        self.original.get_or_insert(error);
-        Ok((target, reason))
+        for name in self.remaining.by_ref() {
+            if pinned() {
+                return Err(
+                    error.context("backend failover refused because this session is pinned")
+                );
+            }
+            if let Some(selected) = choose(name) {
+                self.original.get_or_insert(error);
+                return Ok((selected, reason));
+            }
+            self.skipped.push(name);
+        }
+        let original = self.original.take().unwrap_or(error);
+        if self.skipped.is_empty() {
+            return Err(original);
+        }
+        let summary = format!(
+            "{original} (skipped fallback backends: {})",
+            self.skipped.join(", ")
+        );
+        Err(original.context(summary))
     }
 }
 
@@ -984,6 +1017,9 @@ mod tests {
         let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
         for (header, value, seconds) in [
             ("retry-after", "15", 15),
+            ("retry-after", "90000", 86400),
+            ("retry-after", "18446744073709551615", 86400),
+            ("x-ratelimit-reset", "1700900000", 86400),
             ("retry-after", "Tue, 14 Nov 2023 22:13:35 GMT", 15),
             ("x-ratelimit-reset", "1700000030", 30),
             ("x-ratelimit-reset", "1700000030000", 30),
@@ -994,6 +1030,14 @@ mod tests {
                 quota_reset(&headers, now),
                 Some(now + Duration::from_secs(seconds))
             );
+            let backend = fallback_backend();
+            let mut chain = FallbackChain::new(Some(&backend), "first");
+            let rate_limit = crate::agentic::DispatchError::http_status(
+                "inference endpoint 429: rate limit".into(),
+            )
+            .with_status((429, quota_reset(&headers, now)));
+            chain.advance(rate_limit.into(), false, "", &[]).unwrap();
+            assert_eq!(chain.reset_at, Some(now + Duration::from_secs(seconds)));
             headers.insert(header, "0".parse().unwrap());
             assert!(quota_reset(&headers, now).is_none());
         }

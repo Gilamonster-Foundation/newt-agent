@@ -1293,15 +1293,27 @@ impl ResolvedConfig {
         for dir in dirs {
             assembly.merge_dir(dir)?;
         }
-        let default_backend = config.default_backend.clone();
-        let _slot = assembly.apply_request(over.clone(), default_backend.as_deref())?;
+        Self::finish(config, assembly, over)
+    }
+
+    /// Resolve and validate the graph once all permitted backend layers are present.
+    fn finish(
+        mut config: Config,
+        mut assembly: BackendAssembly,
+        request: Option<BackendOverride>,
+    ) -> std::result::Result<Self, String> {
+        let slot = assembly.apply_request(request.clone(), config.default_backend.as_deref())?;
+        if assembly.requested() {
+            config.backend_fallback = false;
+        }
         let (backends, receipts) = assembly.finish();
         backend::validate_fallbacks(&backends)?;
         config.backends = backends;
+        pin_requested_selection(&mut config, request.as_ref(), slot);
         Ok(Self {
             config,
             receipts,
-            request: over,
+            request,
         })
     }
 
@@ -1560,7 +1572,8 @@ impl Default for Config {
 // ---------------------------------------------------------------------------
 
 impl Config {
-    /// Load configuration from an explicit file path.
+    /// Read one configuration file. Runtime resolution validates fallback targets
+    /// after merging the permitted backend layers.
     pub fn load(path: &Path, report: &mut dyn FnMut(crate::tty::Notice<'static>)) -> Result<Self> {
         Self::load_with_held_locks(path, &[], report)
     }
@@ -1571,17 +1584,6 @@ impl Config {
     /// that have already locked the consulted configs and must re-read them
     /// without self-contention.
     pub fn load_with_held_locks(
-        path: &Path,
-        held_locks: &[&crate::atomic_fs::LockGuard],
-        report: &mut dyn FnMut(crate::tty::Notice<'static>),
-    ) -> Result<Self> {
-        let cfg = Self::read_backend_base(path, held_locks, report)?;
-        backend::validate_fallbacks(&cfg.backends).map_err(NewtError::Config)?;
-        Ok(cfg)
-    }
-
-    // Layered resolution validates only after the operator drop-ins are merged.
-    fn read_backend_base(
         path: &Path,
         held_locks: &[&crate::atomic_fs::LockGuard],
         report: &mut dyn FnMut(crate::tty::Notice<'static>),
@@ -1731,7 +1733,7 @@ impl Config {
                         .try_into()
                         .map_err(|e| NewtError::Config(e.to_string()))?
                 } else {
-                    Self::read_backend_base(p, held_locks, report)?
+                    Self::load_with_held_locks(p, held_locks, report)?
                 }
             }
             (None, None) => Self::default(),
@@ -1867,22 +1869,7 @@ impl Config {
         // owner of that precedence, so an explicit config file cannot defeat
         // a per-invocation backend pin. Recorded AS a request on the target
         // slot's receipt, never blended into the declaration.
-        let over = cli_backend_override();
-        let requested_slot = assembly
-            .apply_request(over.clone(), cfg.default_backend.as_deref())
-            .map_err(NewtError::Config)?;
-        if assembly.requested() {
-            cfg.backend_fallback = false;
-        }
-        let (backends, receipts) = assembly.finish();
-        backend::validate_fallbacks(&backends).map_err(NewtError::Config)?;
-        cfg.backends = backends;
-        pin_requested_selection(&mut cfg, over.as_ref(), requested_slot);
-        Ok(ResolvedConfig {
-            config: cfg,
-            receipts,
-            request: over,
-        })
+        ResolvedConfig::finish(cfg, assembly, cli_backend_override()).map_err(NewtError::Config)
     }
 
     /// Apply one final resolved configuration to the runtime: the CLI
@@ -1913,27 +1900,11 @@ impl Config {
     /// Duplicate or empty backend names; a CLI request naming an ambiguous
     /// backend.
     pub fn prepare_runtime(mut self) -> Result<ResolvedConfig> {
-        let mut assembly =
+        let assembly =
             BackendAssembly::new(std::mem::take(&mut self.backends)).map_err(NewtError::Config)?;
         validate_provider_names(&self.providers).map_err(NewtError::Config)?;
         self.prompt_components().map_err(NewtError::Config)?;
-        let default_backend = self.default_backend.clone();
-        let over = cli_backend_override();
-        let requested_slot = assembly
-            .apply_request(over.clone(), default_backend.as_deref())
-            .map_err(NewtError::Config)?;
-        if assembly.requested() {
-            self.backend_fallback = false;
-        }
-        let (backends, receipts) = assembly.finish();
-        backend::validate_fallbacks(&backends).map_err(NewtError::Config)?;
-        self.backends = backends;
-        pin_requested_selection(&mut self, over.as_ref(), requested_slot);
-        Ok(ResolvedConfig {
-            config: self,
-            receipts,
-            request: over,
-        })
+        ResolvedConfig::finish(self, assembly, cli_backend_override()).map_err(NewtError::Config)
     }
 
     /// Publish the resolved configuration's process-global settings. Keep

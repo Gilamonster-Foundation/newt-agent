@@ -231,11 +231,29 @@ pub struct BackendProvenance {
 
 /// What interactive chat does after the current endpoint exhausts its retries.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "lowercase", try_from = "String")]
 pub enum FallbackPolicy {
     #[default]
     Wait,
     Fallback,
+}
+
+impl TryFrom<String> for FallbackPolicy {
+    type Error = String;
+
+    fn try_from(value: String) -> std::result::Result<Self, Self::Error> {
+        match value.as_str() {
+            "wait" => Ok(Self::Wait),
+            "fallback" => Ok(Self::Fallback),
+            "pinned" => Err(
+                "fallback_policy `pinned` is reserved for #2927. Choose `wait` or `fallback`"
+                    .into(),
+            ),
+            _ => Err(format!(
+                "unknown fallback_policy `{value}`. Choose `wait` or `fallback`"
+            )),
+        }
+    }
 }
 
 impl FallbackPolicy {

@@ -459,3 +459,41 @@ fn fallback_validation_names_the_invalid_backend() {
     }
     assert!(assemble(&["second", "third", "fourth"], &["third"]).is_ok());
 }
+
+/// Grounds fallback graph validation against the same base-file and drop-in reads used by commands.
+#[test]
+fn fallback_target_supplied_by_an_operator_dropin() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let dropins = dir.path().join("backends");
+    std::fs::create_dir(&dropins).unwrap();
+    std::fs::write(
+        &path,
+        "[[backends]]\nname='primary'\nendpoint='http://primary.invalid'\nfallback=['standby']",
+    )
+    .unwrap();
+    std::fs::write(
+        dropins.join("standby.toml"),
+        "endpoint='http://standby.invalid'",
+    )
+    .unwrap();
+
+    let load = || Config::load(&path, &mut |_| {}).unwrap();
+    let resolved = ResolvedConfig::assemble_for_test(load(), &[&dropins], None).unwrap();
+    assert!(resolved.backends().any(|b| b.backend.name == "standby"));
+    let error = ResolvedConfig::assemble_for_test(load(), &[], None).unwrap_err();
+    assert!(
+        error.contains("backend `primary` names unknown fallback `standby`"),
+        "{error}"
+    );
+}
+
+#[test]
+fn fallback_pinned_policy_names_the_issue_and_supported_values() {
+    let error = toml::from_str::<BackendConfig>("fallback_policy='pinned'")
+        .unwrap_err()
+        .to_string();
+    for required in ["pinned", "#2927", "wait", "fallback"] {
+        assert!(error.contains(required), "{error}");
+    }
+}

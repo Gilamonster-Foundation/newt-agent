@@ -273,56 +273,184 @@ struct FallbackSession {
 }
 
 impl FallbackSession {
-    fn holds(
-        &self,
-        conversation: &str,
-        cfg: &newt_core::ResolvedConfig,
-        now: std::time::SystemTime,
-    ) -> bool {
-        self.conversation == conversation
-            && self.reset_at.is_some_and(|t| now < t)
+    fn holds(&self, cfg: &newt_core::ResolvedConfig, now: std::time::SystemTime) -> bool {
+        self.reset_at.is_some_and(|t| now < t)
             && cfg.backends().any(|b| {
                 b.backend.name == self.primary.name
+                    && b.receipt.request.is_none()
                     && b.backend.fallback_policy == newt_core::config::FallbackPolicy::Fallback
                     && b.backend.fallback.contains(&self.active.name)
             })
+    }
+    /// Park the outgoing tab's lease and retrieve the incoming tab's lease.
+    /// Return whether the live choice still needs its baseline restored.
+    fn enter_conversation(
+        active: &mut Option<Self>,
+        parked: &mut std::collections::HashMap<String, Self>,
+        conversation: &str,
+        current: &BackendChoice,
+    ) -> bool {
+        let leaving = active.take_if(|lease| lease.conversation != conversation);
+        let restore = leaving
+            .as_ref()
+            .is_some_and(|lease| same_intent(current, &lease.active));
+        if let Some(lease) = leaving {
+            parked.insert(lease.conversation.clone(), lease);
+        }
+        if active.is_none() {
+            *active = parked.remove(conversation);
+        }
+        restore
+    }
+
+    fn switch(
+        session: &mut Option<Self>,
+        conversation: &str,
+        current: &mut BackendChoice,
+        next: BackendChoice,
+        reset_at: Option<std::time::SystemTime>,
+    ) {
+        let old = std::mem::replace(current, next);
+        if let Some(lease) = session {
+            lease.active.clone_from(current);
+            lease.reset_at = lease.reset_at.max(reset_at);
+        } else {
+            *session = Some(Self {
+                conversation: conversation.to_owned(),
+                primary: old,
+                active: current.clone(),
+                reset_at,
+            });
+        }
+    }
+
+    fn resume(
+        self,
+        current: &mut BackendChoice,
+        selected: Result<BackendChoice, String>,
+        cfg: &newt_core::ResolvedConfig,
+        now: std::time::SystemTime,
+        pinned: bool,
+        notice: impl FnOnce(String),
+    ) -> anyhow::Result<Option<Self>> {
+        let still_primary = selected
+            .as_ref()
+            .is_ok_and(|b| same_intent(b, &self.primary));
+        if still_primary && !pinned && self.holds(cfg, now) {
+            if !same_intent(current, &self.active) {
+                current.clone_from(&self.active);
+            }
+            return Ok(Some(self));
+        }
+        if still_primary {
+            notice(switch_notice(
+                &self.active.name,
+                self.active.display_model(),
+                &self.primary,
+                "returning to the primary",
+            ));
+            *current = self.primary;
+        } else if current.name == self.active.name {
+            *current = selected.map_err(anyhow::Error::msg)?;
+        }
+        Ok(None)
     }
 }
 
 fn route_pinned(
     provider: Option<&str>,
     model: Option<&str>,
-    store: Option<&newt_core::ConversationStore>,
-    conversation: &str,
+    read_pin: impl FnOnce() -> anyhow::Result<Option<newt_core::OperatorPreferencePin>>,
 ) -> bool {
     provider.is_some()
         || model.is_some()
-        || store.is_some_and(|store| {
-            store.preference_pin(conversation).map_or(true, |pin| {
-                pin.is_some_and(|p| p.backend.is_some() || p.model.is_some())
-            })
+        || read_pin().map_or(true, |pin| {
+            pin.is_some_and(|p| p.backend.is_some() || p.model.is_some())
         })
 }
 
-fn fallback_choice(cfg: &newt_core::ResolvedConfig, name: &str) -> anyhow::Result<BackendChoice> {
+fn conversation_route_pinned(
+    provider: Option<&str>,
+    model: Option<&str>,
+    store: Option<&newt_core::ConversationStore>,
+    conversation: &str,
+) -> bool {
+    route_pinned(provider, model, || match store {
+        Some(store) => store.preference_pin(conversation),
+        None => Ok(None),
+    })
+}
+
+struct TurnFallback<'a> {
+    chain: newt_core::retry::FallbackChain<'a>,
+    explicit_pin: bool,
+}
+
+impl<'a> TurnFallback<'a> {
+    fn new(
+        primary: Option<newt_core::ResolvedBackend<'a>>,
+        active: &str,
+        smart: bool,
+        route_pin: impl FnOnce() -> bool,
+    ) -> Self {
+        let chain = newt_core::retry::FallbackChain::new(primary.map(|b| b.backend), active);
+        let explicit_pin = smart
+            || primary.is_some_and(|b| b.receipt.request.is_some())
+            || (chain.enabled() && route_pin());
+        Self {
+            chain,
+            explicit_pin,
+        }
+    }
+
+    fn select(
+        &mut self,
+        error: anyhow::Error,
+        current: &BackendChoice,
+        mut sovereign_pin: impl FnMut() -> bool,
+        presets: &[newt_core::provider_preset::ProviderPreset],
+        mut choose: impl FnMut(&str) -> anyhow::Result<BackendChoice>,
+        mut notice: impl FnMut(String),
+    ) -> anyhow::Result<BackendChoice> {
+        let (next, reason) = self.chain.select(
+            error,
+            || sovereign_pin() || self.explicit_pin,
+            &current.url,
+            presets,
+            |name| match choose(name) {
+                Ok(next) => Some(next),
+                Err(error) => {
+                    notice(
+                        format!("skipping fallback `{name}`: {error}").replace(['\r', '\n'], " "),
+                    );
+                    None
+                }
+            },
+        )?;
+        notice(switch_notice(
+            &current.name,
+            current.display_model(),
+            &next,
+            &reason,
+        ));
+        Ok(next)
+    }
+}
+
+fn fallback_choice(
+    cfg: &newt_core::ResolvedConfig,
+    name: &str,
+    adopt: impl FnOnce(&mut BackendChoice) -> anyhow::Result<Vec<String>>,
+) -> anyhow::Result<BackendChoice> {
     let rb = cfg
         .backends()
         .find(|b| b.backend.name == name)
         .ok_or_else(|| anyhow::anyhow!("fallback backend `{name}` is no longer configured"))?;
     let mut choice = configured_backend_choice(rb, None).map_err(anyhow::Error::msg)?;
     choice.no_progress = cfg.no_progress_rounds();
-    let adopted = try_adopt_backend_choice(&mut choice, None);
+    let adopted = adopt(&mut choice);
     if choice.active_model.is_none() {
-        adopted.map_err(|error| {
-            if error
-                .downcast_ref::<reqwest::Error>()
-                .is_some_and(|e| e.is_connect() || e.is_timeout())
-            {
-                anyhow::anyhow!("fallback backend `{name}` request failed: {error}")
-            } else {
-                error
-            }
-        })?;
+        adopted.map_err(|_| anyhow::anyhow!("model discovery failed"))?;
         anyhow::bail!("fallback backend `{name}` has no available model");
     }
     Ok(choice)
@@ -337,6 +465,9 @@ fn switch_notice(previous: &str, model: &str, next: &BackendChoice, reason: &str
     };
     format!("{previous} → {}: {reason}{changed}", next.name).replace(['\r', '\n'], " ")
 }
+
+#[cfg(test)]
+mod fallback_wiring_tests;
 
 #[cfg(test)]
 mod fallback_tests {
@@ -368,11 +499,10 @@ mod fallback_tests {
             active,
             reset_at: Some(reset),
         };
-        assert!(lease.holds("chat", &cfg, now));
-        assert!(!lease.holds("other", &cfg, now));
-        assert!(!lease.holds("chat", &cfg, reset));
+        assert!(lease.holds(&cfg, now));
+        assert!(!lease.holds(&cfg, reset));
         lease.reset_at = None;
-        assert!(!lease.holds("chat", &cfg, now));
+        assert!(!lease.holds(&cfg, now));
     }
 }
 
@@ -3042,6 +3172,10 @@ fn session_body(
     let mut fallback_session: Option<FallbackSession> = None;
     let mut parked_fallbacks = std::collections::HashMap::new();
     let mut sovereign_pin = newt_core::inference_pin::InferencePolicy::discover_here().is_pinned();
+    let mut sovereign_route_pinned = || {
+        sovereign_pin |= newt_core::inference_pin::InferencePolicy::discover_here().is_pinned();
+        sovereign_pin
+    };
     let mut choice = accept_backend_choice(&cfg).map_err(|e| anyhow::anyhow!(e))?;
     // #1126 C1b: the server dictates — adopt what the endpoint actually
     // serves (bounded ~1s; offline keeps the file hint + says so). The
@@ -9912,71 +10046,39 @@ fn session_body(
                     }
                     continue;
                 } else {
-                    if fallback_session
-                        .as_ref()
-                        .is_some_and(|lease| lease.conversation != active_conversation_id)
-                    {
-                        if let Some(lease) = fallback_session.take() {
-                            // A tab whose baseline matches may not have refreshed the live
-                            // choice. Restore it before applying the incoming tab's route.
-                            if same_intent(&choice, &lease.active) {
-                                choice =
-                                    resolve_backend_choice(&cfg).map_err(anyhow::Error::msg)?;
-                                adopt_backend_choice(&mut choice, None);
-                                publish_backend_route(
-                                    &choice,
-                                    &mut inf_url,
-                                    &mut inf_model,
-                                    &mut inf_kind,
-                                    &mut inf_key,
-                                    &mut inf_context_window,
-                                );
-                            }
-                            parked_fallbacks.insert(lease.conversation.clone(), lease);
-                        }
-                    }
-                    if fallback_session.is_none() {
-                        fallback_session = parked_fallbacks.remove(&active_conversation_id);
+                    if FallbackSession::enter_conversation(
+                        &mut fallback_session,
+                        &mut parked_fallbacks,
+                        &active_conversation_id,
+                        &choice,
+                    ) {
+                        choice = resolve_backend_choice(&cfg).map_err(anyhow::Error::msg)?;
+                        adopt_backend_choice(&mut choice, None);
+                        publish_backend_route(
+                            &choice,
+                            &mut inf_url,
+                            &mut inf_model,
+                            &mut inf_kind,
+                            &mut inf_key,
+                            &mut inf_context_window,
+                        );
                     }
                     if let Some(lease) = fallback_session.take() {
-                        let selected = resolve_backend_choice(&cfg);
-                        let still_primary = selected
-                            .as_ref()
-                            .is_ok_and(|b| same_intent(b, &lease.primary));
-                        sovereign_pin |=
-                            newt_core::inference_pin::InferencePolicy::discover_here().is_pinned();
-                        let keep = lease.holds(
-                            &active_conversation_id,
-                            &cfg,
-                            std::time::SystemTime::now(),
-                        ) && still_primary
-                            && !sovereign_pin
-                            && !route_pinned(
+                        let pinned = sovereign_route_pinned()
+                            || conversation_route_pinned(
                                 base_provider.as_deref(),
                                 base_model.as_deref(),
                                 conversation_store.as_ref(),
                                 &active_conversation_id,
                             );
-                        if keep {
-                            if !same_intent(&choice, &lease.active) {
-                                choice = lease.active.clone();
-                            }
-                            fallback_session = Some(lease);
-                        } else if still_primary {
-                            print_newt(
-                                &switch_notice(
-                                    &lease.active.name,
-                                    lease.active.display_model(),
-                                    &lease.primary,
-                                    "returning to the primary",
-                                ),
-                                color,
-                                verbose,
-                            );
-                            choice = lease.primary;
-                        } else if choice.name == lease.active.name {
-                            choice = selected.map_err(anyhow::Error::msg)?;
-                        }
+                        fallback_session = lease.resume(
+                            &mut choice,
+                            resolve_backend_choice(&cfg),
+                            &cfg,
+                            std::time::SystemTime::now(),
+                            pinned,
+                            |line| print_newt(&line, color, verbose),
+                        )?;
                         publish_backend_route(
                             &choice,
                             &mut inf_url,
@@ -10407,17 +10509,15 @@ fn session_body(
                     .declared
                     .then(|| cfg.backends().find(|b| b.backend.name == primary))
                     .flatten();
-                let mut chain =
-                    newt_core::retry::FallbackChain::new(primary.map(|b| b.backend), &choice.name);
-                let explicit_pin = (chain.enabled()
-                    && route_pinned(
-                        base_provider.as_deref(),
-                        base_model.as_deref(),
-                        conversation_store.as_ref(),
-                        &active_conversation_id,
-                    ))
-                    || primary.is_some_and(|b| b.receipt.request.is_some())
-                    || smart_config.is_some();
+                let mut fallback =
+                    TurnFallback::new(primary, &choice.name, smart_config.is_some(), || {
+                        conversation_route_pinned(
+                            base_provider.as_deref(),
+                            base_model.as_deref(),
+                            conversation_store.as_ref(),
+                            &active_conversation_id,
+                        )
+                    });
                 let mut before_first_attempt = None;
                 let mut turn_secrets =
                     newt_core::ocap::session_disclosure_filter(inf_key.as_deref());
@@ -11655,7 +11755,7 @@ fn session_body(
                                     artifact_source,
                                     artifact_sink,
                                     &mut mcp,
-                                    chain.enabled().then_some(&mut handoff),
+                                    fallback.chain.enabled().then_some(&mut handoff),
                                 );
                                 rt.block_on(cap.fs_bindings.scope(turn))
                             })
@@ -11667,77 +11767,37 @@ fn session_body(
                                 && !turn_cancel.load(std::sync::atomic::Ordering::Relaxed)
                                 && !turn_exit.load(std::sync::atomic::Ordering::Relaxed) =>
                         {
-                            sovereign_pin |=
-                                newt_core::inference_pin::InferencePolicy::discover_here()
-                                    .is_pinned();
-                            let mut failure = error;
-                            let mut endpoint = inf_url.as_str();
-                            let mut previous = choice.name.as_str();
-                            let mut previous_model = inf_model.as_str();
-                            let presets = newt_core::provider_preset::resolve_presets();
-                            loop {
-                                match chain.advance(
-                                    failure,
-                                    sovereign_pin || explicit_pin,
-                                    endpoint,
-                                    &presets,
-                                ) {
-                                    Ok((name, reason)) => match fallback_choice(&cfg, name) {
-                                        Ok(next) => {
-                                            print_newt(
-                                                &switch_notice(
-                                                    previous,
-                                                    previous_model,
-                                                    &next,
-                                                    &reason,
-                                                ),
-                                                color,
-                                                verbose,
-                                            );
-                                            let old = std::mem::replace(&mut choice, next);
-                                            publish_backend_route(
-                                                &choice,
-                                                &mut inf_url,
-                                                &mut inf_model,
-                                                &mut inf_kind,
-                                                &mut inf_key,
-                                                &mut inf_context_window,
-                                            );
-                                            let lease = fallback_session.get_or_insert_with(|| {
-                                                FallbackSession {
-                                                    primary: old,
-                                                    conversation: active_conversation_id.clone(),
-                                                    active: choice.clone(),
-                                                    reset_at: None,
-                                                }
-                                            });
-                                            lease.active.clone_from(&choice);
-                                            lease.reset_at = lease.reset_at.max(chain.reset_at);
-                                            continue 'dispatch;
-                                        }
-                                        Err(error) => {
-                                            if let Some(rb) =
-                                                cfg.backends().find(|rb| rb.backend.name == name)
-                                            {
-                                                print_newt(
-                                                    &format!("{previous} → {name}: {reason}")
-                                                        .replace(['\r', '\n'], " "),
-                                                    color,
-                                                    verbose,
-                                                );
-                                                endpoint = rb.backend.endpoint.as_str();
-                                                previous = name;
-                                                previous_model = rb
-                                                    .backend
-                                                    .model
-                                                    .as_deref()
-                                                    .unwrap_or("unavailable");
-                                            }
-                                            failure = error;
-                                        }
-                                    },
-                                    Err(error) => break Err(error),
+                            match fallback.select(
+                                error,
+                                &choice,
+                                &mut sovereign_route_pinned,
+                                &newt_core::provider_preset::resolve_presets(),
+                                |name| {
+                                    fallback_choice(&cfg, name, |b| {
+                                        try_adopt_backend_choice(b, None)
+                                    })
+                                },
+                                |line| print_newt(&line, color, verbose),
+                            ) {
+                                Ok(next) => {
+                                    FallbackSession::switch(
+                                        &mut fallback_session,
+                                        &active_conversation_id,
+                                        &mut choice,
+                                        next,
+                                        fallback.chain.reset_at,
+                                    );
+                                    publish_backend_route(
+                                        &choice,
+                                        &mut inf_url,
+                                        &mut inf_model,
+                                        &mut inf_kind,
+                                        &mut inf_key,
+                                        &mut inf_context_window,
+                                    );
+                                    continue 'dispatch;
                                 }
+                                Err(error) => Err(error),
                             }
                         }
                         other => other,
