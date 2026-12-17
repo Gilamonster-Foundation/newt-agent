@@ -1,4 +1,5 @@
 use super::*;
+use crate::agentic::tools::disable_ocap_tests::EnvVar;
 
 /// OpenAI-shaped responder: same logic, OpenAI `choices[0].message` shape.
 struct OpenAiResponder {
@@ -243,6 +244,7 @@ async fn openai_cap_trim_keeps_headless_active_pair_after_more_than_six_trailing
 #[tokio::test]
 async fn openai_cap_exit_preserves_the_full_current_turn_reasoning_tail() {
     let _settings = crate::agentic::http_loop_tests::default_loop_settings();
+    let _maximum = EnvVar::unset("NEWT_GENERATION_MAX_TOKENS");
     let server = MockServer::start().await;
     let first_plan_seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let policy_seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -406,6 +408,7 @@ async fn ollama_cap_exit_preserves_action_intent_as_a_paused_handoff() {
 #[tokio::test]
 async fn openai_cap_exit_preserves_progress_as_a_paused_handoff() {
     let _settings = crate::agentic::http_loop_tests::default_loop_settings();
+    let _maximum = EnvVar::unset("NEWT_GENERATION_MAX_TOKENS");
     let server = MockServer::start().await;
     Mock::given(method("POST"))
             .and(path("/v1/chat/completions"))

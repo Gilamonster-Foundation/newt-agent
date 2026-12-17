@@ -1,4 +1,5 @@
 use super::*;
+use crate::agentic::tools::disable_ocap_tests::EnvVar;
 
 /// Count generation separately from the unsupported token-count probes these
 /// fixtures receive. Unexpected requests must still fail the fixture.
@@ -58,6 +59,8 @@ impl Respond for OpenAiOverflowThenToolThenDone {
 
 #[tokio::test]
 async fn openai_chat_cw_400_recovery_retries_the_same_logical_round_with_tools() {
+    let _lock = crate::process_env::lock();
+    let _maximum = EnvVar::unset("NEWT_GENERATION_MAX_TOKENS");
     // #1528 (chat-path parity): a cw-400 must retry the SAME logical tool
     // round in place, not advance the round counter. With max_tool_rounds ==
     // 1 the buggy `continue 'round_loop` consumed the only round on recovery

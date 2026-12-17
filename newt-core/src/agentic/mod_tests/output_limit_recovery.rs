@@ -1,5 +1,6 @@
 //! A truncated tool batch must be discarded and retried with bounded host guidance.
 use super::*;
+use crate::agentic::tools::disable_ocap_tests::EnvVar;
 
 pub(super) fn reply(wire: &str, attempt: usize, limited: bool, tool: bool) -> ResponseTemplate {
     reply_with(wire, attempt, limited, tool, "Finished.", 40)
@@ -105,6 +106,7 @@ where
     P: wiremock::Respond + Send + Sync + 'static,
 {
     let _settings = default_loop_settings();
+    let _maximum = EnvVar::unset("NEWT_GENERATION_MAX_TOKENS");
     let server = MockServer::start().await;
     let dir = tempfile::tempdir().unwrap();
     let captured = Arc::new(Mutex::new(Vec::new()));

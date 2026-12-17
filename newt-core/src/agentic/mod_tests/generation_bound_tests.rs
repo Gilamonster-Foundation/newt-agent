@@ -1,5 +1,6 @@
 //! #2782: continuing transport progress must not buy unbounded generation.
 use super::*;
+use crate::agentic::tools::disable_ocap_tests::EnvVar;
 
 #[tokio::test]
 async fn bounds_2782_primary_requests_have_output_caps() {
@@ -140,8 +141,7 @@ async fn bounds_2782_steady_trickle_stops_at_total_deadline() {
 #[tokio::test]
 async fn bounds_2782_repetition_and_normal_completion() {
     let _env = crate::process_env::lock();
-    let _enabled =
-        crate::agentic::tools::disable_ocap_tests::EnvVar::set("NEWT_GENERATION_REPEAT_LIMIT", "8");
+    let _enabled = EnvVar::set("NEWT_GENERATION_REPEAT_LIMIT", "8");
     for (field, repeated, cap) in [
         ("content", true, false),
         ("reasoning_content", true, false),
@@ -206,6 +206,8 @@ async fn bounds_2782_repetition_and_normal_completion() {
 /// #2782: the server cap never exceeds the remaining resolved context window.
 #[test]
 fn bounds_2782_cap_math_and_first_party_field() {
+    let _lock = crate::process_env::lock();
+    let _maximum = EnvVar::unset("NEWT_GENERATION_MAX_TOKENS");
     let mut body = json!({"max_tokens":9999});
     let cap = generation_bounds::apply_chat(
         &mut body,
@@ -231,6 +233,8 @@ fn bounds_2782_cap_math_and_first_party_field() {
 fn bounds_2824_recovery_and_generation_share_the_window() {
     use super::super::send_budget::{context_window_split, recovered_input_budget};
 
+    let _lock = crate::process_env::lock();
+    let _maximum = EnvVar::unset("NEWT_GENERATION_MAX_TOKENS");
     for (window, refused, allowance, expected_input, expected_output) in [
         (40_000, 999_999, None, 31_999, 8_001),
         (40_000, 999_999, Some(8_000), 31_999, 8_000),

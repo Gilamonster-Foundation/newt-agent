@@ -252,6 +252,7 @@ impl GenerationPolicy {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agentic::tools::disable_ocap_tests::EnvVar;
     use crate::model_card::{ChatCompletionsCapability, ReasoningReplayScope};
     use crate::role_profile::Cognition;
 
@@ -302,6 +303,8 @@ mod tests {
     /// #2782: the preview cannot claim unlimited output without cognition.
     #[test]
     fn bounds_2782_preview_includes_the_independent_output_maximum() {
+        let _lock = crate::process_env::lock();
+        let _maximum = EnvVar::unset("NEWT_GENERATION_MAX_TOKENS");
         let preview = preview_chat_generation(None, None, Default::default(), Default::default());
         assert_eq!(
             preview

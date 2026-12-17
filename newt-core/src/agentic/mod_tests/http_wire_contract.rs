@@ -1,4 +1,5 @@
 use super::*;
+use crate::agentic::tools::disable_ocap_tests::EnvVar;
 
 /// Records whether every inference request preserves normal multi-turn wire
 /// ordering while also carrying the protected recovery copy near the system
@@ -380,6 +381,8 @@ fn openai_chat_coalescing_preserves_nontext_system_diagnostic() {
 
 #[tokio::test]
 async fn openai_chat_projects_cognition_only_for_an_explicitly_capable_endpoint() {
+    let _lock = crate::process_env::lock();
+    let _maximum = EnvVar::unset("NEWT_GENERATION_MAX_TOKENS");
     let server = MockServer::start().await;
     let request = Arc::new(Mutex::new(None));
     Mock::given(method("POST"))
@@ -425,6 +428,8 @@ async fn openai_chat_projects_cognition_only_for_an_explicitly_capable_endpoint(
 
 #[tokio::test]
 async fn openai_chat_omits_local_cognition_fields_for_an_unknown_endpoint() {
+    let _lock = crate::process_env::lock();
+    let _maximum = EnvVar::unset("NEWT_GENERATION_MAX_TOKENS");
     let server = MockServer::start().await;
     let request = Arc::new(Mutex::new(None));
     Mock::given(method("POST"))
@@ -544,8 +549,15 @@ async fn capable_chat_bodies(
 /// cognition dial, thinking enablement and sampling stay byte-identical, so an
 /// operator can compare two allowances at one cognition level. With no
 /// override the cognition table still supplies the historical 10,000.
-#[tokio::test]
-async fn openai_chat_output_allowance_varies_cap_and_planning_guidance() {
+#[test]
+fn openai_chat_output_allowance_varies_cap_and_planning_guidance() {
+    let _lock = crate::process_env::lock();
+    let _maximum = EnvVar::unset("NEWT_GENERATION_MAX_TOKENS");
+    check_chat_output_allowances();
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn check_chat_output_allowances() {
     let thoughtful = Some(crate::role_profile::Cognition::Thoughtful);
     let default_bodies = capable_chat_bodies(thoughtful, None).await;
     let small_bodies = capable_chat_bodies(thoughtful, Some(3_000)).await;
@@ -586,6 +598,8 @@ async fn openai_chat_output_allowance_varies_cap_and_planning_guidance() {
 /// top_p. With no allowance the independent generation maximum still applies.
 #[tokio::test]
 async fn openai_chat_output_allowance_is_sent_without_a_cognition_dial() {
+    let _lock = crate::process_env::lock();
+    let _maximum = EnvVar::unset("NEWT_GENERATION_MAX_TOKENS");
     let unset = capable_chat_bodies(None, None).await;
     let capped = capable_chat_bodies(None, Some(3_000)).await;
     assert!(!unset.is_empty());
@@ -619,13 +633,19 @@ async fn openai_chat_output_allowance_is_sent_without_a_cognition_dial() {
 /// Repeats the actual wire assertion beside the real timeout verification fixture.
 #[cfg(unix)]
 #[test]
+#[serial_test::serial(anthropic_loop_env, newt_self_verify_env)]
 fn command_budget_2747_concurrent_wire_contract() {
+    // Verification reacquires process_env. Keep it on the owning thread so
+    // the thirty wire checks can overlap it under the same generation cap.
+    let _lock = crate::process_env::lock();
+    let _maximum = EnvVar::unset("NEWT_GENERATION_MAX_TOKENS");
     std::thread::scope(|scope| {
-        scope
-            .spawn(super::verification_outcomes::every_verification_case_ends_within_its_allowance);
-        for _ in 0..30 {
-            openai_chat_output_allowance_varies_cap_and_planning_guidance();
-        }
+        scope.spawn(|| {
+            for _ in 0..30 {
+                check_chat_output_allowances();
+            }
+        });
+        super::verification_outcomes::check_verification_case_allowances();
     });
 }
 

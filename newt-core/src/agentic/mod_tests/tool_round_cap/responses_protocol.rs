@@ -1,4 +1,5 @@
 use super::*;
+use crate::agentic::tools::disable_ocap_tests::EnvVar;
 
 #[test]
 fn responses_keeps_exact_active_prompt_at_user_priority() {
@@ -432,6 +433,8 @@ async fn responses_durable_prompt_context_reaches_v1_responses_wire() {
 /// Changing the cap leaves unrelated cognition and prompt fields unchanged.
 #[tokio::test]
 async fn responses_output_allowance_bounds_the_request_body() {
+    let _lock = crate::process_env::lock();
+    let _maximum = EnvVar::unset("NEWT_GENERATION_MAX_TOKENS");
     let address = regex::Regex::new(r"prompt:[0-9a-f-]{36}").expect("regex");
     let mut bodies = Vec::new();
     for (output_allowance, reserved) in
@@ -540,6 +543,8 @@ impl Respond for ResponsesToolThenMessage {
 ///
 /// Scope of the count: the Responses primary loop's rounds and cap-exit summary.
 async fn responses_turn_attempts(max_tool_rounds: usize) -> usize {
+    let _lock = crate::process_env::lock();
+    let _maximum = EnvVar::unset("NEWT_GENERATION_MAX_TOKENS");
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/v1/responses"))

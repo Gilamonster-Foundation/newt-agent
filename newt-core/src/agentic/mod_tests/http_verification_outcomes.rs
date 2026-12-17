@@ -712,9 +712,15 @@ async fn a_check_created_after_the_first_scan_decides_the_cap_exit() {
 /// are counted exactly, excluding only a request that replays the previous
 /// history).
 #[cfg(unix)]
-#[tokio::test]
+#[test]
 #[serial_test::serial(anthropic_loop_env, newt_self_verify_env)]
-pub(super) async fn every_verification_case_ends_within_its_allowance() {
+fn every_verification_case_ends_within_its_allowance() {
+    check_verification_case_allowances();
+}
+
+#[cfg(unix)]
+#[tokio::main(flavor = "current_thread")]
+pub(super) async fn check_verification_case_allowances() {
     use crate::agentic::self_verify::{CheckStatus, VERIFY_REPAIR_ALLOWANCE};
     const ABSENT: &str = "newt-absent-binary-2315-check --verify";
     const SLOW: &str = "sleep 5";

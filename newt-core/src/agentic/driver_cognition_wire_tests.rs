@@ -8,6 +8,7 @@ async fn cognition_capture_and_projection_agree_on_all_wires_with_smart_on_or_of
     let _settings = crate::test_guard::GlobalSettingsGuard::acquire();
     let _wire_env = super::super::anthropic_loop_tests::test_env(false);
     let _output_env = super::super::TestEnvGuard::unset("NEWT_ANTHROPIC_MAX_TOKENS");
+    let _maximum = super::super::TestEnvGuard::unset("NEWT_GENERATION_MAX_TOKENS");
     for wire in ["ollama", "chat", "anthropic", "responses"] {
         for smart in [false, true] {
             let server = MockServer::start().await;

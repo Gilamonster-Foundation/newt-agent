@@ -1942,6 +1942,8 @@ mod tests {
             "fixture must distinguish full-window recovery from two 80% fallbacks: {estimated_history}"
         );
 
+        let _lock = crate::process_env::lock();
+        let _maximum = super::super::TestEnvGuard::unset("NEWT_GENERATION_MAX_TOKENS");
         let mut driver = TurnDriver::with_transcript(config, transcript)
             .with_cognition(Some(crate::role_profile::Cognition::Meticulous));
         driver.submit("finish the current task").expect("submit");
