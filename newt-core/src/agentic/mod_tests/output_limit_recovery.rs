@@ -106,6 +106,7 @@ where
     P: wiremock::Respond + Send + Sync + 'static,
 {
     let _settings = default_loop_settings();
+    let _maximum = EnvVar::unset("NEWT_GENERATION_MAX_TOKENS");
     let server = MockServer::start().await;
     let dir = tempfile::tempdir().unwrap();
     let captured = Arc::new(Mutex::new(Vec::new()));
@@ -502,7 +503,6 @@ macro_rules! continue_test {
         async fn $ceiling() {
             let _settings = default_loop_settings();
             let _env = crate::agentic::anthropic_loop_tests::test_env_with_process_lock(true);
-            let _maximum = EnvVar::unset("NEWT_GENERATION_MAX_TOKENS");
             ceiling_scenario($wire).await;
         }
     };

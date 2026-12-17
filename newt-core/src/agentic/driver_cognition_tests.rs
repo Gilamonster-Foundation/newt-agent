@@ -149,6 +149,7 @@ async fn captured_responses_wire_survives_sibling_api_switch() {
 async fn responses_advertised_effort_accepts_or_refuses_before_dispatch() {
     use crate::role_profile::Cognition;
     let _settings = crate::test_guard::GlobalSettingsGuard::acquire();
+    let _maximum = super::super::TestEnvGuard::unset("NEWT_GENERATION_MAX_TOKENS");
     // Keep the constructor fallback deterministic; typed config owns dispatch.
     std::env::set_var("NEWT_OPENAI_API", "responses");
     for (cognition, allowance) in [

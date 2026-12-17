@@ -244,6 +244,7 @@ async fn openai_cap_trim_keeps_headless_active_pair_after_more_than_six_trailing
 #[tokio::test]
 async fn openai_cap_exit_preserves_the_full_current_turn_reasoning_tail() {
     let _settings = crate::agentic::http_loop_tests::default_loop_settings();
+    let _maximum = EnvVar::unset("NEWT_GENERATION_MAX_TOKENS");
     let server = MockServer::start().await;
     let first_plan_seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let policy_seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
