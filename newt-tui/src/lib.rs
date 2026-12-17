@@ -370,7 +370,7 @@ use prompt::{
     verbose_mode,
 };
 pub use prompt::{DEFAULT_LEAN_PROMPT, DEFAULT_RICH_PROMPT, PROMPT_TOKENS};
-use workspace_state::workspace_state_block;
+use workspace_state::{environment_change_note, workspace_state_block};
 #[cfg(test)]
 use workspace_state::{
     format_workspace_state_block, parse_git_porcelain_dirty_files, WorkspaceStateSnapshot,

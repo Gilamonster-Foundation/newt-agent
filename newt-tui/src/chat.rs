@@ -4245,6 +4245,11 @@ fn session_body(
     // the session actually holds. A claim-refused resume dropped us onto a
     // fresh conversation instead: applying the held one's pin there would put
     // a conversation the operator never pinned on someone else's posture.
+    // What changed outside the model's turns since it last looked: a resume
+    // into a new session, and the operator's own `!` commands. Told to the
+    // model once, on the next turn (`environment_change_note`).
+    let mut resumed_untold = resumed_at_start && !claim_refused;
+    let mut operator_commands_untold = 0usize;
     let startup_conversation = match (resumed_at_start, claim_refused) {
         (false, _) => StartupConversation::Fresh,
         (true, false) => StartupConversation::ResumedHeld,
@@ -5179,6 +5184,7 @@ fn session_body(
                 };
                 if let Some(rest) = human_bang {
                     if bang_escape_enabled {
+                        operator_commands_untold += 1;
                         if let Err(error) = surface.run_bang_escape(rest, color, verbose) {
                             print_newt(
                                 &format!("! terminal handoff failed: {error}"),
@@ -10465,7 +10471,14 @@ fn session_body(
                     // #2937: name each piece so the request report can attribute it (TUI preview: #2959).
                     refresh_prompt_override!();
                     let turn_components = cfg.prompt_components().unwrap_or_default();
-                    let ws_state = workspace_state_block(workspace, &turn_caveats.fs_read);
+                    let mut ws_state = workspace_state_block(workspace, &turn_caveats.fs_read);
+                    if let Some(note) = environment_change_note(
+                        std::mem::take(&mut operator_commands_untold),
+                        std::mem::take(&mut resumed_untold),
+                    ) {
+                        ws_state.push_str("\n\n");
+                        ws_state.push_str(&note);
+                    }
                     let runtime_ctx = runtime_context_parts(
                         &inf_model,
                         &inf_url,
