@@ -830,12 +830,9 @@ pub fn valid_oauth_scopes(scopes: &str) -> bool {
     })
 }
 
-/// A value-independent reason an entry in a borrowed MCP configuration cannot
-/// be adopted. Reasons deliberately never include source text, field names, or
-/// values: import diagnostics are allowed to identify the selected server, but
-/// must not echo credentials from a file that has not crossed the trust
-/// boundary yet.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Why a borrowed MCP entry cannot be adopted. Only transport names and
+/// project keys enter diagnostics. Server payloads can contain credentials.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum McpImportIssue {
     /// The source entry contains a field newt cannot preserve.
     UnknownField,
@@ -843,15 +840,28 @@ pub enum McpImportIssue {
     InvalidShape,
     /// Transport or authority semantics cannot be preserved safely.
     UnsupportedSemantics,
+    /// The declared transport is unknown to Newt.
+    UnknownTransport(String),
+    /// Importing this project-local definition would widen its scope.
+    UnsupportedScope(String),
 }
 
 impl std::fmt::Display for McpImportIssue {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::UnknownField => "unsupported fields",
-            Self::InvalidShape => "an invalid entry shape",
-            Self::UnsupportedSemantics => "unsupported or ambiguous transport semantics",
-        })
+        match self {
+            Self::UnknownField => f.write_str("unsupported fields"),
+            Self::InvalidShape => f.write_str("an invalid entry shape"),
+            Self::UnsupportedSemantics => {
+                f.write_str("unsupported or ambiguous transport semantics")
+            }
+            Self::UnknownTransport(name) if is_safe_http_header_name(name) => {
+                write!(f, "unknown transport {name:?}")
+            }
+            Self::UnknownTransport(_) => f.write_str("unknown transport (invalid transport name)"),
+            Self::UnsupportedScope(project) => {
+                write!(f, "unsupported scope (project {project:?})")
+            }
+        }
     }
 }
 
@@ -1118,21 +1128,22 @@ pub fn is_transport_owned_mcp_header(name: &str) -> bool {
 /// semantics before stamping an entry trusted.
 #[must_use]
 pub fn parse_claude_mcp_for_import(value: &serde_json::Value) -> McpImportParseReport {
-    let Some(servers) = value.get("mcpServers") else {
-        return McpImportParseReport::default();
-    };
-    let Some(servers) = servers.as_object() else {
-        return McpImportParseReport {
-            entries: Vec::new(),
-            rejected: vec![McpImportRejection {
-                name: None,
-                issue: McpImportIssue::InvalidShape,
-            }],
-            provided: BTreeMap::new(),
-        };
-    };
-
     let mut report = McpImportParseReport::default();
+    if let Some(projects) = value["projects"].as_object() {
+        for (project, config) in projects {
+            if let Some(servers) = claude_import_server_map(config, &mut report) {
+                report
+                    .rejected
+                    .extend(servers.keys().map(|name| McpImportRejection {
+                        name: Some(name.clone()),
+                        issue: McpImportIssue::UnsupportedScope(project.clone()),
+                    }));
+            }
+        }
+    }
+    let Some(servers) = claude_import_server_map(value, &mut report) else {
+        return report;
+    };
     for (name, raw) in servers {
         let Some(object) = raw.as_object() else {
             report.rejected.push(McpImportRejection {
@@ -1141,6 +1152,16 @@ pub fn parse_claude_mcp_for_import(value: &serde_json::Value) -> McpImportParseR
             });
             continue;
         };
+        if let Some(kind) = raw["type"]
+            .as_str()
+            .filter(|kind| TransportKind::from_keyword(kind).is_none())
+        {
+            report.rejected.push(McpImportRejection {
+                name: Some(name.clone()),
+                issue: McpImportIssue::UnknownTransport(kind.to_owned()),
+            });
+            continue;
+        }
         if object
             .keys()
             .any(|field| !import_field_supported(CLAUDE_IMPORT_FIELDS, field))
@@ -1204,6 +1225,21 @@ pub fn parse_claude_mcp_for_import(value: &serde_json::Value) -> McpImportParseR
         }
     }
     report
+}
+
+fn claude_import_server_map<'a>(
+    config: &'a serde_json::Value,
+    report: &mut McpImportParseReport,
+) -> Option<&'a serde_json::Map<String, serde_json::Value>> {
+    let servers = config.get("mcpServers")?;
+    let map = servers.as_object();
+    if map.is_none() {
+        report.rejected.push(McpImportRejection {
+            name: None,
+            issue: McpImportIssue::InvalidShape,
+        });
+    }
+    map
 }
 
 #[derive(Deserialize)]
