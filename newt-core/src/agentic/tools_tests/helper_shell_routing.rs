@@ -481,4 +481,17 @@ async fn grep_and_find_with_a_directory_are_not_redirected() {
         bare.contains(REDIRECT),
         "a bare grep keeps the corrective: {bare}"
     );
+    // #3764: the phantom-reach classifier keys on this corrective, so pin
+    // the two together on the text `execute_tool` really produces.
+    assert_eq!(
+        classify_phantom_reach(
+            "run_command",
+            &serde_json::json!({ "command": "grep -n needle src/lib.rs" }),
+            &bare,
+            false,
+        ),
+        Some(crate::PhantomResolution::RealToolMiss(
+            "grep typed as a run_command shell command".into()
+        ))
+    );
 }

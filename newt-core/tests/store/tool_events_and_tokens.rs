@@ -89,6 +89,65 @@ fn phantom_reaches_round_trip_and_chain_still_verifies() {
     store.verify_chain(&id).unwrap();
 }
 
+/// #3764: the readout behind `newt phantoms`. Reaches are tallied by what
+/// the model called and how newt resolved it, across every conversation in
+/// the store, most frequent first.
+#[test]
+fn phantom_reach_tally_counts_across_conversations() {
+    let root = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let store = ConversationStore::new(root.path(), workspace.path(), 100).unwrap();
+    let reach = |name: &str, resolution: PhantomResolution| PhantomReach {
+        name_as_called: name.to_string(),
+        resolution,
+        active_context_features: Vec::new(),
+    };
+    let unknown = || reach("git_query", PhantomResolution::Unknown);
+    let rewrite = || reach("bash", PhantomResolution::Rewrite("run_command".into()));
+
+    let a = store.create("a", None).unwrap();
+    store
+        .append_turn_full(
+            &a,
+            "q",
+            "r",
+            &[],
+            &[unknown(), unknown(), rewrite()],
+            &[],
+            None,
+            None,
+        )
+        .unwrap();
+    store
+        .append_turn_full(&a, "q", "r", &[], &[], &[], None, None)
+        .unwrap();
+    let b = store.create("b", None).unwrap();
+    store
+        .append_turn_full(&b, "q", "r", &[], &[unknown()], &[], None, None)
+        .unwrap();
+
+    let tally = store.phantom_reach_tally().unwrap();
+    let rows: Vec<_> = tally
+        .iter()
+        .map(|t| {
+            (
+                t.name_as_called.as_str(),
+                t.kind.as_str(),
+                t.detail.as_str(),
+                t.count,
+                t.conversations,
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            ("git_query", "unknown", "", 3, 2),
+            ("bash", "rewrite", "run_command", 1, 1),
+        ]
+    );
+}
+
 /// #713: the conversation scratchpad `<state>` snapshot persists into its own
 /// `scratchpad` column and reloads verbatim, so an interrupt + auto-resume can
 /// re-hydrate the live store. Also proves the §6 content chain still verifies,

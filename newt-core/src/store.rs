@@ -1120,6 +1120,33 @@ impl ConversationStore {
         Ok(out)
     }
 
+    /// Tally every recorded [`crate::PhantomReach`] by the name the model
+    /// called and how newt resolved it, most frequent first. Spans all
+    /// workspaces: which tool surfaces models reach for is not a per-repo
+    /// question. Read-only.
+    pub fn phantom_reach_tally(&self) -> anyhow::Result<Vec<PhantomReachTally>> {
+        let conn = self.lock_conn();
+        let mut stmt = conn.prepare(
+            "SELECT json_extract(j.value, '$.name_as_called'),
+                    json_extract(j.value, '$.resolution.kind'),
+                    COALESCE(json_extract(j.value, '$.resolution.detail'), ''),
+                    COUNT(*), COUNT(DISTINCT t.conversation_id)
+               FROM turns t, json_each(t.phantom_reaches) j
+              GROUP BY 1, 2, 3
+              ORDER BY 4 DESC, 1, 2, 3",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(PhantomReachTally {
+                name_as_called: row.get(0)?,
+                kind: row.get(1)?,
+                detail: row.get(2)?,
+                count: row.get(3)?,
+                conversations: row.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// A cheap cross-workspace **change cursor**: every conversation's id paired
     /// with its current `activity_tick` (the §6 per-writer Lamport tick, which is
     /// monotonic *per conversation* because the single-writer claim gives each
@@ -2136,6 +2163,22 @@ impl ConversationStore {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
+}
+
+/// One row of [`ConversationStore::phantom_reach_tally`]: a derived count,
+/// never stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PhantomReachTally {
+    /// The tool name the model emitted.
+    pub name_as_called: String,
+    /// The [`crate::PhantomResolution`] variant, as stored (`unknown`, `rewrite`, ...).
+    pub kind: String,
+    /// The variant's payload, empty when it has none.
+    pub detail: String,
+    /// How many times this reach was recorded.
+    pub count: i64,
+    /// How many conversations it appeared in.
+    pub conversations: i64,
 }
 
 /// One full-text recall hit from [`ConversationStore::search`] (17.3).

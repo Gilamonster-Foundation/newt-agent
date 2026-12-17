@@ -7132,7 +7132,8 @@ fn should_auto_resume(start: &SessionStart, session_opted_fresh: bool) -> bool {
     matches!(start, SessionStart::ResumeLatest) && !session_opted_fresh
 }
 
-fn conversation_root_dir() -> std::path::PathBuf {
+/// The directory holding `conversations.db`: the user config file's parent.
+pub fn conversation_root_dir() -> std::path::PathBuf {
     newt_core::Config::user_config_path()
         .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
         .unwrap_or_else(|| std::path::PathBuf::from(".newt"))
