@@ -203,17 +203,10 @@ async fn build_check_mutation_is_not_recorded_as_the_governed_write_postimage() 
     )
     .await;
 
-    if cfg!(feature = "confine") {
-        assert!(out.contains("build check passed"), "got: {out}");
-    } else {
-        assert!(
-            out.contains(crate::confined_exec::CONFINE_OFF_REASON),
-            "{out}"
-        );
-    }
+    let ran = assert_build_check(&out, "✓ build check passed");
     assert_eq!(
         std::fs::read(ws.path().join("target.txt")).unwrap(),
-        if cfg!(feature = "confine") {
+        if ran {
             build_hook.as_slice()
         } else {
             governed.as_slice()

@@ -163,19 +163,7 @@ async fn edit_file_appends_build_check_result() {
         Some(passing_build_check_cmd()),
     )
     .await;
-    // build_check runs CONFINED (P4). On Linux+Landlock the check runs and
-    // its outcome is reflected; off it (e.g. Windows without the AppContainer
-    // launcher) it fails closed — either way the tool APPENDS a build-check
-    // line, which is what this test guards.
-    let confinable = crate::confined_exec::kernel_fs_fence_available();
-    if confinable {
-        assert!(out.contains("✓ build check passed"), "got: {out}");
-    } else {
-        assert!(
-            out.contains("build check"),
-            "build-check line appended: {out}"
-        );
-    }
+    assert_build_check(&out, "✓ build check passed");
 
     let failing_check = failing_build_check_cmd("broke");
     let out = run_tool(
@@ -186,14 +174,8 @@ async fn edit_file_appends_build_check_result() {
         Some(&failing_check),
     )
     .await;
-    if confinable {
-        assert!(out.contains("✗ build check failed"), "got: {out}");
+    if assert_build_check(&out, "✗ build check failed") {
         assert!(out.contains("broke"), "model sees the failure text: {out}");
-    } else {
-        assert!(
-            out.contains("build check"),
-            "build-check line appended: {out}"
-        );
     }
 }
 
@@ -256,16 +238,7 @@ async fn delete_file_removes_one_file_and_appends_build_check() {
     )
     .await;
     assert!(out.starts_with("deleted old.rs"), "got: {out}");
-    // Confined build_check (P4): outcome-checked on Linux+Landlock, else the
-    // fail-closed line still counts as an appended build-check result.
-    if crate::confined_exec::kernel_fs_fence_available() {
-        assert!(out.contains("✓ build check passed"), "got: {out}");
-    } else {
-        assert!(
-            out.contains("build check"),
-            "build-check line appended: {out}"
-        );
-    }
+    assert_build_check(&out, "✓ build check passed");
     assert!(
         !ws.path().join("old.rs").exists(),
         "delete_file must remove the target file"

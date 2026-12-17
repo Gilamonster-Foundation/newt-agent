@@ -16,6 +16,29 @@ fn caveats_rw(ws: &std::path::Path) -> Caveats {
     }
 }
 
+/// Check the appended result and report whether the build command ran.
+#[track_caller]
+fn assert_build_check(output: &str, expected: &str) -> bool {
+    let can_run = crate::confined_exec::kernel_fs_fence_available();
+    let expected = if can_run {
+        #[cfg(target_os = "linux")]
+        assert!(
+            crate::confined_exec::net_guard_available(),
+            "missing newt-net-guard. Run `cargo build -p newt-core --features ast --bin newt-net-guard`"
+        );
+        expected
+    } else if cfg!(feature = "confine") {
+        "build check could not run"
+    } else {
+        crate::confined_exec::CONFINE_OFF_REASON
+    };
+    assert!(
+        output.contains(expected),
+        "expected {expected:?} in {output}"
+    );
+    can_run
+}
+
 fn touch(root: &std::path::Path, rel: &str) {
     let p = root.join(rel);
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
