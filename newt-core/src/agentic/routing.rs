@@ -289,10 +289,17 @@ impl RouteTable {
             env.insert(name.to_owned(), None);
             cargo = tail;
         }
+        let mut assignments_allowed = true;
         while let Some((name, value)) = word(cargo).0.split_once('=') {
             if !crate::shell_env::is_env_name(name) {
                 break;
             }
+            // Check each assignment before a repeated name replaces its value.
+            assignments_allowed &= matches!(
+                (name, value),
+                ("CARGO_INCREMENTAL" | "CARGO_BUILD_JOBS", _)
+                    | ("RUSTC_WRAPPER" | "RUSTC_WORKSPACE_WRAPPER", "")
+            );
             env.insert(name.to_owned(), Some(value.to_owned()));
             cargo = word(cargo).1;
         }
@@ -318,14 +325,9 @@ impl RouteTable {
             }
             return Ok(None);
         }
-        let build_env = env.iter().all(|(key, value)| {
-            matches!(
-                (key.as_str(), value.as_deref()),
-                (_, None)
-                    | ("CARGO_INCREMENTAL" | "CARGO_BUILD_JOBS", Some(_))
-                    | ("RUSTC_WRAPPER" | "RUSTC_WORKSPACE_WRAPPER", Some(""))
-            )
-        });
+        if !assignments_allowed {
+            return Err(BUILD_ENV_REFUSAL);
+        }
         let cwd = cd
             .map(|(dir, _)| {
                 let dir = crate::shell_inspect::literal_shell_word(dir)
@@ -351,24 +353,15 @@ impl RouteTable {
             args,
         } = self.classify_after_cd(cargo)
         else {
-            // The shell evaluates the original prefix. It may unset an absent
-            // name, but must preserve the fence's pins and executable lookup.
+            // The shell evaluates the original prefix, so unsets must preserve its pins.
             if env.iter().all(|(name, value)| {
-                !name.eq_ignore_ascii_case("PATH")
-                    && (value.is_some() || !crate::confined_exec::is_build_env_pin(name))
-            }) && cargo_shell_fallback(cargo_command, build_env)
+                value.is_some() || !crate::confined_exec::is_build_env_pin(name)
+            }) && cargo_shell_fallback(cargo_command)
             {
                 return Ok(None);
             }
-            return Err(if build_env {
-                WRAPPED_BUILD_REFUSAL
-            } else {
-                BUILD_ENV_REFUSAL
-            });
+            return Err(WRAPPED_BUILD_REFUSAL);
         };
-        if !build_env {
-            return Err(BUILD_ENV_REFUSAL);
-        }
         let build = WrappedCargo { cwd, args, env };
         if build.argv().any(|word| word.contains(['#', '{', '}'])) {
             return Err(WRAPPED_BUILD_REFUSAL);
@@ -629,7 +622,7 @@ impl RouteTable {
 /// Keep literal Cargo commands on the existing shell path. The inspection
 /// inventory omits separators, so consume the source as well: only `&&`
 /// between Cargo stages and a trailing stderr duplication are supported.
-fn cargo_shell_fallback(source: &str, build_env: bool) -> bool {
+fn cargo_shell_fallback(source: &str) -> bool {
     let Ok(inspection) = crate::shell_inspect::inspect_shell(source) else {
         return false;
     };
@@ -651,25 +644,12 @@ fn cargo_shell_fallback(source: &str, build_env: bool) -> bool {
         let Some((program, args)) = argv.split_first() else {
             return false;
         };
-        if program != "cargo" {
-            return false;
-        }
-        let Ok(args) = args
-            .iter()
-            .map(|arg| crate::shell_inspect::literal_shell_word(arg))
-            .collect::<Result<Vec<_>, _>>()
-        else {
-            return false;
-        };
-        if args.iter().any(|arg| cargo_config_override(arg)) {
-            return false;
-        }
-        // Only a single, known non-compiling command gets the env waiver.
-        let non_compiling = matches!(
-            args.first().map(String::as_str),
-            Some("fmt" | "metadata" | "tree" | "locate-project" | "pkgid" | "version" | "help")
-        );
-        if !build_env && (inspection.commands.len() != 1 || !non_compiling) {
+        if program != "cargo"
+            || !args.iter().all(|arg| {
+                crate::shell_inspect::literal_shell_word(arg)
+                    .is_ok_and(|word| !cargo_config_override(&word))
+            })
+        {
             return false;
         }
     }

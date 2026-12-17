@@ -784,13 +784,8 @@ fn issue_3675_other_cargo_commands_keep_the_existing_execution_path() {
         "env CARGO_BUILD_JOBS=1 cargo run",
         "cd x && timeout 5 cargo run",
         "env -u X cargo run",
-        "env FOO=1 cargo fmt",
-        "env FOO=1 cargo metadata",
-        "env FOO=1 cargo tree",
-        "env FOO=1 cargo locate-project",
-        "env FOO=1 cargo pkgid",
-        "env FOO=1 cargo version",
-        "env FOO=1 cargo help",
+        "env CARGO_BUILD_JOBS=2 cargo fmt",
+        "env RUSTC_WRAPPER= cargo metadata",
         "env cargo doc --package 'example'",
         "env cargo build && cargo test",
         "env cargo test 2>&1",
@@ -861,6 +856,18 @@ fn issue_3675_no_build_authority_for_extra_programs() {
         "env RUSTC_WRAPPER=/x cargo b",
         "cd x && CARGO_HOME=/x cargo c",
         "RUSTFLAGS=alternate cargo t",
+        "env RUSTFMT=/ws/x cargo fmt",
+        "env RUSTC_WRAPPER=/ws/x cargo metadata",
+        "env CARGO_HOME=/x cargo tree",
+        "env RUSTDOC=/x cargo doc",
+        "env RUSTC=/x cargo metadata",
+        "RUSTFMT=/x cargo fmt",
+        "env RUSTC_WRAPPER=/x RUSTC_WRAPPER= cargo fmt",
+        "env FOO=1 cargo locate-project",
+        "env FOO=1 cargo pkgid",
+        "env FOO=1 cargo version",
+        "env FOO=1 cargo help",
+        "FOO=1 cargo run",
         "env FOO=1 cargo run",
         "env FOO=1 cargo r",
         "env FOO=1 cargo doc",
@@ -876,6 +883,7 @@ fn issue_3675_no_build_authority_for_extra_programs() {
         "env -u RUSTC_WRAPPER cargo run",
         "env -u CARGO_NET_OFFLINE cargo run",
         "env -u PATH cargo fmt",
+        "env -u PATH cargo run",
     ] {
         for route_builtins in [false, true] {
             let refusal = crate::agentic::routing::RouteTable::builtin()
@@ -892,7 +900,10 @@ fn issue_3675_no_build_authority_for_extra_programs() {
                 "{source}"
             );
         }
-        assert!(lifecycle_build_route(source).is_err(), "{source}");
+        assert!(
+            lifecycle_build_route(source).is_err_and(|reason| reason.contains("build authority")),
+            "{source}"
+        );
     }
 }
 
