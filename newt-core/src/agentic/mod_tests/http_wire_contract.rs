@@ -1,4 +1,5 @@
 use super::*;
+use crate::agentic::tools::disable_ocap_tests::EnvVar;
 
 /// Records whether every inference request preserves normal multi-turn wire
 /// ordering while also carrying the protected recovery copy near the system
@@ -586,6 +587,8 @@ async fn openai_chat_output_allowance_varies_cap_and_planning_guidance() {
 /// top_p. With no allowance the independent generation maximum still applies.
 #[tokio::test]
 async fn openai_chat_output_allowance_is_sent_without_a_cognition_dial() {
+    let _lock = crate::process_env::lock();
+    let _maximum = EnvVar::unset("NEWT_GENERATION_MAX_TOKENS");
     let unset = capable_chat_bodies(None, None).await;
     let capped = capable_chat_bodies(None, Some(3_000)).await;
     assert!(!unset.is_empty());
