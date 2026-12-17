@@ -503,6 +503,9 @@ pub(crate) struct PageBudget {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ReadRoom {
     pub(crate) tokens: usize,
+    /// The part of the request this round's other results take. The next
+    /// step gives it back, so a read refused for it can be retried there.
+    pub(crate) round: usize,
     pub(crate) reserve: usize,
     pub(crate) estimation: crate::tokens::TokenEstimation,
 }
@@ -554,15 +557,28 @@ impl PageBudget {
 
     /// The notice returned instead of a page when the room cannot hold a
     /// useful one. It has no footer, so it is never taken as served source.
+    /// It says whether reading again in the next step can work: only when
+    /// this round's other results are what used the room.
     fn too_small(self, path: &str) -> String {
-        let left = self
-            .room
-            .map_or(0, |room| room.tokens.saturating_sub(room.reserve));
-        format!(
-            "read_file did not read {path}: this request has ~{left} tokens of input budget \
-             left, too few for a useful page. Answer with what you have, or read {path} \
-             again after the conversation has been compacted."
-        )
+        let Some(room) = self.room else {
+            return String::new();
+        };
+        let left = room.tokens.saturating_sub(room.reserve);
+        let next_step = (room.tokens + room.round).saturating_sub(room.reserve);
+        let floor = "x".repeat(cap_estimator().chars_for_tokens(MIN_PAGE_TOKENS));
+        if next_step >= room.cost(&floor) {
+            format!(
+                "read_file did not read {path}: the other results in this step used the input \
+                 budget (~{left} tokens left). Read {path} again in your next step, when a page \
+                 will fit."
+            )
+        } else {
+            format!(
+                "read_file did not read {path}: this model's input budget has ~{left} tokens \
+                 left for a tool result, too few for a useful page, and reading again will not \
+                 change that. Answer with what you have."
+            )
+        }
     }
 }
 
@@ -664,6 +680,7 @@ mod tests {
             tool_offload: false,
             room: Some(ReadRoom {
                 tokens,
+                round: 0,
                 reserve: 0,
                 estimation: crate::tokens::TokenEstimation::default(),
             }),
@@ -745,6 +762,33 @@ mod tests {
             "a cut page leaves the reserve free"
         );
         assert!(page.contains("call read_file with offset="), "{page}");
+    }
+
+    /// #1761 review: the notice says whether the next step can read it. When
+    /// this round's other results used the room it comes back next step;
+    /// when even an empty round has no room, reading again never fits.
+    #[test]
+    fn the_notice_says_whether_the_next_step_can_read_it() {
+        let body = numbered(5_000);
+        let round_used = PageBudget {
+            room: Some(ReadRoom {
+                round: 2_000,
+                ..room(40).room.unwrap()
+            }),
+            ..room(0)
+        };
+        let notice = fit_read_page("big.txt", &body, None, None, None, round_used).unwrap_err();
+        assert!(
+            notice.contains("Read big.txt again in your next step"),
+            "{notice}"
+        );
+
+        let never = fit_read_page("big.txt", &body, None, None, None, room(40)).unwrap_err();
+        assert!(
+            never.contains("reading again will not change that"),
+            "{never}"
+        );
+        assert!(!never.contains("again in your next step"), "{never}");
     }
 
     /// #1761 condition 3: below a useful page the read returns a notice, never

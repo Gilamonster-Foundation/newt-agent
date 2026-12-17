@@ -303,3 +303,31 @@ fn all_served_reply_names_the_ranges_and_a_reread_call() {
         "a bare repeat must not hand back page 1"
     );
 }
+
+/// #1761 review: a map is rendered for a page that was served whole, which
+/// needs only `cost <= tokens`, so `tokens` may be below the loop's reserve.
+/// The map's room-cut loop must still end (it once truncated forever toward a
+/// target below the cost of an empty message).
+#[test]
+#[cfg(feature = "ast")]
+fn map_render_ends_when_the_room_is_below_the_reserve() {
+    let source = large_rust();
+    let budget = super::super::output_budget::PageBudget {
+        tool_offload: false,
+        room: Some(super::super::output_budget::ReadRoom {
+            tokens: 40,
+            round: 0,
+            reserve: 1_000,
+            estimation: crate::tokens::TokenEstimation::default(),
+        }),
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tx.send(file_map::render("big.rs", &source, &[], budget)));
+    let map = rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("render must return, not loop forever");
+    assert!(
+        map.is_none_or(|m| budget.fits_cut(&m)),
+        "a cut map leaves the reserve free"
+    );
+}

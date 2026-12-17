@@ -218,6 +218,12 @@ async fn below_a_useful_page_the_read_returns_the_notice() {
             .starts_with("read_file did not read big.txt"),
         "{report:#?}"
     );
+    assert!(
+        report
+            .last_tool_result
+            .contains("reading again will not change that"),
+        "no room even in an empty round: the notice must not invite a retry: {report:#?}"
+    );
     assert_eq!(report.result.as_deref(), Ok("stuck"));
     assert_eq!(report.end_reason, Some(crate::TurnEndReason::Completed));
 }
@@ -332,5 +338,10 @@ async fn two_reads_in_one_round_share_the_free_budget() {
     assert!(
         results[0].len() + results[1].len() < 2 * results[0].len(),
         "the second read must not take the whole free budget again: {lens:?}"
+    );
+    assert!(
+        results[1].contains("Read b.txt again in your next step"),
+        "the room b.txt lacked comes back next step: {}",
+        results[1]
     );
 }

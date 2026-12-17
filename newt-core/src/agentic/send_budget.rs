@@ -119,13 +119,24 @@ pub(super) fn committed_request_tokens(
     messages: &[serde_json::Value],
     tools: Option<&serde_json::Value>,
     estimation: crate::tokens::TokenEstimation,
-) -> usize {
+) -> Committed {
     let round = messages
         .iter()
         .rposition(|m| m["role"].as_str() == Some("assistant") || m.get("tool_calls").is_some())
         .unwrap_or(messages.len());
-    irreducible_request_tokens(messages, tools, estimation)
-        + estimate_request_tokens(&messages[round..], None, estimation)
+    let round = estimate_request_tokens(&messages[round..], None, estimation);
+    Committed {
+        tokens: irreducible_request_tokens(messages, tools, estimation) + round,
+        round,
+    }
+}
+
+/// #1761: what a tool result shares the budget with, and how much of that is
+/// the current round, which the next step no longer holds back.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Committed {
+    pub(super) tokens: usize,
+    pub(super) round: usize,
 }
 
 /// Refuse any Chat-style dispatch when its complete dynamic message list plus
@@ -194,7 +205,7 @@ pub(super) fn committed_responses_tokens(
     round_start: usize,
     tools: Option<&[serde_json::Value]>,
     estimation: crate::tokens::TokenEstimation,
-) -> usize {
+) -> Committed {
     let round_start = round_start.min(input.len());
     let head = input
         .iter()
@@ -205,13 +216,23 @@ pub(super) fn committed_responses_tokens(
         .iter()
         .rev()
         .find(|item| item["role"].as_str() == Some("user"));
-    let committed: Vec<serde_json::Value> = input[..head]
+    let irreducible: Vec<serde_json::Value> =
+        input[..head].iter().chain(newest_user).cloned().collect();
+    let committed: Vec<serde_json::Value> = irreducible
         .iter()
-        .chain(newest_user)
         .chain(&input[round_start..])
         .cloned()
         .collect();
-    estimate_responses_request_tokens(instructions, &committed, tools, estimation)
+    let tokens = estimate_responses_request_tokens(instructions, &committed, tools, estimation);
+    Committed {
+        tokens,
+        round: tokens.saturating_sub(estimate_responses_request_tokens(
+            instructions,
+            &irreducible,
+            tools,
+            estimation,
+        )),
+    }
 }
 
 /// #1761: the room a request has left for one more tool result, in the gate's
@@ -223,14 +244,15 @@ pub(super) fn committed_responses_tokens(
 /// `None` when the budget is not authoritative.
 pub(super) fn tool_result_room(
     authoritative_budget: Option<usize>,
-    committed: usize,
+    committed: Committed,
     loop_added: usize,
     calibration: f32,
     estimation: crate::tokens::TokenEstimation,
 ) -> Option<super::tools::ReadRoom> {
     let budget = calibrate_down(authoritative_budget?, calibration);
     Some(super::tools::ReadRoom {
-        tokens: budget.saturating_sub(committed),
+        tokens: budget.saturating_sub(committed.tokens),
+        round: committed.round,
         reserve: loop_added,
         estimation,
     })

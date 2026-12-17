@@ -72,12 +72,18 @@ pub(super) fn render(
                     end -= 1;
                 }
                 map.truncate(end);
-                while !page_budget.fits_cut(&map) {
-                    let mut end = map.len() * 9 / 10;
-                    while !map.is_char_boundary(end) {
-                        end -= 1;
+                // #1761: cut to the page budget only, the map is today's and
+                // is served when it fits the room. Cut further for room only
+                // to fit with the loop's reserve, and stop at empty: a target
+                // below the cost of an empty message is never met.
+                if cut || !page_budget.fits(&map) {
+                    while !map.is_empty() && !page_budget.fits_cut(&map) {
+                        let mut end = map.len() * 9 / 10;
+                        while !map.is_char_boundary(end) {
+                            end -= 1;
+                        }
+                        map.truncate(end);
                     }
-                    map.truncate(end);
                 }
                 return (!map.is_empty()).then_some(map);
             }

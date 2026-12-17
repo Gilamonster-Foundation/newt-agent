@@ -1457,17 +1457,30 @@ impl Respond for OversizedRoundResponder {
     fn respond(&self, req: &Request) -> ResponseTemplate {
         let body = body_json(req);
         // #1761: the group comes from text_search (read_file is sized to the
-        // room now), whose one-liner does not name the file: a member is
-        // one-lined when its text is gone after the round.
-        let round_done = body["messages"]
+        // room now), whose one-liner does not name the file. A member counts
+        // as one-lined only when its tool message is present as that
+        // one-liner AND its own text is gone, so an empty or missing search
+        // result cannot pass for a reclaim.
+        let tools: Vec<&str> = body["messages"]
             .as_array()
-            .is_some_and(|m| m.iter().any(|m| m["role"] == "tool"));
-        let a_onelined = round_done && !messages_contain(&body, "fixture a arrives first");
+            .map(|m| {
+                m.iter()
+                    .filter(|m| m["role"] == "tool")
+                    .filter_map(|m| m["content"].as_str())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let one_lined = |i: usize, text: &str| {
+            tools.len() == 3
+                && tools[i].starts_with("[text_search] result elided")
+                && !messages_contain(&body, text)
+        };
+        let a_onelined = one_lined(0, "fixture a arrives first");
         if !body["stream"].as_bool().unwrap_or(false) {
             self.log.lock().unwrap().push((
                 body_request_tokens(&body),
                 a_onelined,
-                round_done && !messages_contain(&body, "fixture b arrives second"),
+                one_lined(1, "fixture b arrives second"),
                 messages_contain(&body, "NEWEST-PAYLOAD-C-INTACT"),
                 messages_contain(&body, TASK),
             ));
