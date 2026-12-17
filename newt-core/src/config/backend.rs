@@ -229,14 +229,51 @@ pub struct BackendProvenance {
     pub derived_serving: Option<bool>,
 }
 
-/// filename stem is the `name`, so a drop-in omits it). `name` and `tiers`
-/// therefore default — a minimal drop-in is just `endpoint` + `model`.
+/// What interactive chat does after the current endpoint exhausts its retries.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase", try_from = "String")]
+pub enum FallbackPolicy {
+    #[default]
+    Wait,
+    Fallback,
+}
+
+impl TryFrom<String> for FallbackPolicy {
+    type Error = String;
+
+    fn try_from(value: String) -> std::result::Result<Self, Self::Error> {
+        match value.as_str() {
+            "wait" => Ok(Self::Wait),
+            "fallback" => Ok(Self::Fallback),
+            "pinned" => Err(
+                "fallback_policy `pinned` is reserved for #2927. Choose `wait` or `fallback`"
+                    .into(),
+            ),
+            _ => Err(format!(
+                "unknown fallback_policy `{value}`. Choose `wait` or `fallback`"
+            )),
+        }
+    }
+}
+
+impl FallbackPolicy {
+    fn is_wait(&self) -> bool {
+        *self == Self::Wait
+    }
+}
+
+/// A named backend declaration. For drop-ins the filename stem supplies the name.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct BackendConfig {
     /// Backend name. For a per-file drop-in this is overwritten by the filename
     /// stem, so the file body may omit it.
     #[serde(default)]
     pub name: String,
+    /// Ordered, operator-declared alternatives for this backend.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallback: Vec<String>,
+    #[serde(default, skip_serializing_if = "FallbackPolicy::is_wait")]
+    pub fallback_policy: FallbackPolicy,
     /// HTTP endpoint URL (Ollama / OpenAI). Defaulted so a `kind = "embedded"`
     /// backend — which runs in-process and has no URL — can omit it.
     #[serde(default)]
@@ -892,6 +929,51 @@ pub(super) fn validate_backend_names<'a>(
                  bindings), so a duplicate can activate the wrong card; rename one",
                 b.name
             ));
+        }
+    }
+    Ok(())
+}
+
+/// Validate the effective graph after operator drop-ins have replaced inline entries.
+pub(super) fn validate_fallbacks(backends: &[BackendConfig]) -> std::result::Result<(), String> {
+    use std::collections::{HashMap, HashSet};
+    if backends.iter().all(|b| b.fallback.is_empty()) {
+        return Ok(());
+    }
+    let entries: HashMap<_, _> = backends.iter().map(|b| (b.name.as_str(), b)).collect();
+    let mut done = HashSet::new();
+    for root in backends {
+        let mut visiting = HashSet::new();
+        let mut stack = vec![(root, false)];
+        while let Some((b, leaving)) = stack.pop() {
+            let name = b.name.as_str();
+            if leaving {
+                visiting.remove(name);
+                done.insert(name);
+                continue;
+            }
+            if done.contains(name) {
+                continue;
+            }
+            if !visiting.insert(name) {
+                return Err(format!("backend `{name}` has a fallback cycle"));
+            }
+            if b.fallback.len() > 3 {
+                return Err(format!("backend `{name}` may declare at most 3 fallbacks"));
+            }
+            if b.fallback.iter().collect::<HashSet<_>>().len() != b.fallback.len() {
+                return Err(format!("backend `{name}` has a duplicate fallback"));
+            }
+            stack.push((b, true));
+            for next in &b.fallback {
+                if next == name {
+                    return Err(format!("backend `{name}` names itself as a fallback"));
+                }
+                let target = entries
+                    .get(next.as_str())
+                    .ok_or_else(|| format!("backend `{name}` names unknown fallback `{next}`"))?;
+                stack.push((target, false));
+            }
         }
     }
     Ok(())

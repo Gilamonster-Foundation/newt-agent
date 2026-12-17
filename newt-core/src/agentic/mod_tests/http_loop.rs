@@ -827,3 +827,110 @@ async fn a_verdict_round_without_prose_is_the_harness_reply() {
     .await;
     assert!(turn.harness_reply);
 }
+
+/// Keep loop state off the headless turn thread's stack. It overflowed in
+/// `headless_lifecycle_action_build_runs_ungated_by_default_caveats` and
+/// `headless_scratch_overrides_do_not_authorize_external_build_partitions`.
+#[test]
+fn routed_turn_futures_fit_in_two_words() {
+    use std::mem::{size_of, size_of_val};
+
+    let caveats = Caveats::top();
+    let context = || ctx("", &[], &caveats);
+    let routed = size_of_val(&chat_complete_routed(
+        context(),
+        None,
+        None,
+        None,
+        None,
+        &mut NoMcp,
+        None,
+    ));
+    let forwarded = size_of_val(&chat_complete_with_prompt_and_artifacts(
+        context(),
+        None,
+        None,
+        None,
+        None,
+        &mut NoMcp,
+    ));
+    let limit = 2 * size_of::<usize>();
+    assert!(
+        routed.max(forwarded) <= limit,
+        "routed future {routed} bytes, forwarded future {forwarded} bytes (limit {limit})",
+    );
+}
+
+#[tokio::test]
+async fn fallback_resumes_failed_generation_with_the_completed_tool_result() {
+    use serde_json::{json, Value};
+    let _settings = default_loop_settings();
+    let seen = Arc::new(AtomicUsize::new(0));
+    let first = seen.clone();
+    let send = move |request: &reqwest::Request| {
+        let body: Value =
+            serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
+        let (status, reply) = match body["model"].as_str().unwrap() {
+            "primary" if first.fetch_add(1, Ordering::SeqCst) == 0 => (
+                200,
+                json!({"output":[{
+                    "type":"function_call", "name":"get_context_remaining", "arguments":"{}", "call_id":"budget"
+                }]}),
+            ),
+            "primary" => (503, json!({"error":"unavailable"})),
+            "standby" => {
+                let outputs: Vec<_> = body["input"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|i| i["type"] == "function_call_output")
+                    .collect();
+                assert_eq!(outputs.len(), 1);
+                assert_eq!(outputs[0]["call_id"], "budget");
+                assert!(outputs[0]["output"].as_str().is_some_and(|s| !s.is_empty()));
+                (
+                    200,
+                    json!({"output":[{"type":"message","content":[{"type":"output_text","text":"Finished."}]}]}),
+                )
+            }
+            other => panic!("unexpected model {other}"),
+        };
+        http::Response::builder()
+            .status(status)
+            .body(reply.to_string())
+            .unwrap()
+            .into()
+    };
+    generation_bounds::MOCK_SEND
+        .scope(Box::new(send), async {
+            let mut handoff = FailedRound::default();
+            let messages = msgs();
+            let caveats = Caveats::top();
+            for model in ["primary", "standby"] {
+                let mut context = ctx("https://example.invalid", &messages, &caveats);
+                context.kind = BackendKind::Openai;
+                context.openai_api = crate::OpenAiApi::Responses;
+                context.model = model;
+                context.action_nudges = false;
+                let result = chat_complete_routed(
+                    context,
+                    None,
+                    None,
+                    None,
+                    None,
+                    &mut NoMcp,
+                    Some(&mut handoff),
+                )
+                .await;
+                if model == "primary" {
+                    assert!(result.unwrap_err().to_string().contains("503"));
+                    assert!(handoff.can_resume());
+                } else {
+                    assert!(result.unwrap().0.contains("Finished."));
+                    assert!(!handoff.can_resume());
+                }
+            }
+        })
+        .await;
+    assert!(seen.load(Ordering::SeqCst) >= 2);
+}

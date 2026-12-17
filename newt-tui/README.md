@@ -12,6 +12,28 @@ operator's `~/.newt/backends/` is read: a project's `.newt/backends/` and
 `.newt/dgx/` are ignored with a warning, and its `.newt/providers/` is never
 read, so a cloned repository cannot supply an inference endpoint.
 
+## Backend failover in interactive chat
+
+A backend can name up to three other configured backends in priority order.
+Set these keys on its `[[backends]]` entry or in its backend drop-in.
+
+```toml
+fallback = ["standby", "reserve"]
+fallback_policy = "fallback"
+```
+
+The default policy, `"wait"`, reports the primary's error after its usual
+retries. With `"fallback"` and a nonempty chain, chat continues the turn on
+the next backend after a connection failure, timeout, HTTP 408, 429 or 5xx.
+This includes a 429 for depleted credit. The switch notice names the reason
+and any model change. A permanent refusal stops the turn. An inference pin
+blocks a switch. A hosted fallback receives the full conversation history, including tool results.
+Self-references, unknown names and cycles are config errors.
+
+Chat returns to the primary on the next turn unless a 429 supplied a future
+reset through `Retry-After` or `X-RateLimit-Reset`. In that case it stays on
+the fallback until the reset or 24 hours, whichever comes first, and announces the return.
+
 ## Settings and communication style
 
 ### Exact executable grants

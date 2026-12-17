@@ -4027,7 +4027,7 @@ async fn retry_revert(
 /// adoption established since). Adoption evidence survives refreshes via
 /// [`merge_refresh`], and overlays never destroy the declaration they
 /// overlaid.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct BackendChoice {
     /// Session brake captured when the configuration for this route was accepted.
     no_progress: newt_core::initiative::NoProgressRounds,
@@ -4568,9 +4568,17 @@ pub(crate) fn active_backend_name(resolved: &newt_core::ResolvedConfig) -> Optio
 /// `/v1/models` via [`newt_core::backend_probe::detect_endpoint`] first so a
 /// minimal `name`+`endpoint` backend still connects.
 fn adopt_backend_choice(choice: &mut BackendChoice, prewarm: Option<Prewarm>) -> Vec<String> {
+    try_adopt_backend_choice(choice, prewarm)
+        .unwrap_or_else(|error| offline_adoption(choice, Vec::new(), error))
+}
+
+fn try_adopt_backend_choice(
+    choice: &mut BackendChoice,
+    prewarm: Option<Prewarm>,
+) -> anyhow::Result<Vec<String>> {
     use newt_core::backend_probe;
     if choice.kind == newt_core::BackendKind::Embedded && !choice.kind_needs_probe {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let lines = Vec::new();
     // Splash-first pre-warm: a probe started at splash entry for THIS
@@ -4596,7 +4604,13 @@ fn adopt_backend_choice(choice: &mut BackendChoice, prewarm: Option<Prewarm>) ->
         } else {
             None
         };
-        return finish_adoption(choice, lines, probe.models, probe.warm, detected);
+        return Ok(finish_adoption(
+            choice,
+            lines,
+            probe.models,
+            probe.warm,
+            detected,
+        ));
     }
     let secs = probe_timeout_secs(&choice.url);
     let client = match reqwest::Client::builder()
@@ -4604,7 +4618,7 @@ fn adopt_backend_choice(choice: &mut BackendChoice, prewarm: Option<Prewarm>) ->
         .build()
     {
         Ok(c) => c,
-        Err(_) => return Vec::new(),
+        Err(_) => return Ok(Vec::new()),
     };
     // run_chat is sync inside the tokio runtime — bridge like wizard.rs does.
     let fetched = tokio::task::block_in_place(|| {
@@ -4648,12 +4662,8 @@ fn adopt_backend_choice(choice: &mut BackendChoice, prewarm: Option<Prewarm>) ->
             }
         })
     });
-    match fetched {
-        Ok((models, warm, detected_kind)) => {
-            finish_adoption(choice, lines, models, warm, detected_kind)
-        }
-        Err(e) => offline_adoption(choice, lines, e),
-    }
+    let (models, warm, detected_kind) = fetched?;
+    Ok(finish_adoption(choice, lines, models, warm, detected_kind))
 }
 
 /// PR #2626 review residual finding 3: the model-picker's result is explicit
@@ -5040,6 +5050,109 @@ fn accept_backend_choice(resolved: &newt_core::ResolvedConfig) -> Result<Backend
     Ok(choice)
 }
 
+fn configured_backend_choice(
+    rb: newt_core::ResolvedBackend<'_>,
+    requested_model: Option<String>,
+) -> Result<BackendChoice, String> {
+    let b = rb.backend;
+    let receipt = rb.receipt;
+    // The chat driver is HTTP-only: an embedded (model_path) backend —
+    // judged on the FLATTENED, core-normalized view, never a stale
+    // declared kind — is a typed refusal, exactly as in solve. No
+    // silent fallback to another backend, no empty-URL HTTP session.
+    if !b.is_http() {
+        return Err(format!(
+            "backend `{}` is an embedded (model_path) backend — chat drives HTTP \
+                 backends only; select an HTTP backend (/backends), or serve the \
+                 artifact behind an HTTP endpoint",
+            b.name
+        ));
+    }
+    // ONE sidecar construction per choice, from the receipt's BINDING
+    // evidence (pre-overlay: a CLI/session model override retargets the
+    // session, never the card). An unknown named card is a real config
+    // error but choice resolution is infallible by contract (a broken
+    // backend list must not crash the TUI) — so the error becomes a
+    // VISIBLE notice at the next printing seam and the capabilities
+    // fall to the conservative inline-only floor.
+    let seed = receipt.binding.clone();
+    let pinned = newt_core::Config::pinned_config_path();
+    let (caps, card_error) =
+        match newt_core::model_card::ResolvedCapabilities::resolve(b, &seed, pinned.as_deref()) {
+            Ok(caps) => (caps, None),
+            Err(e) => (
+                newt_core::model_card::ResolvedCapabilities::resolve(
+                    b,
+                    &newt_core::model_card::CardBindingSeed {
+                        card: None,
+                        ..seed.clone()
+                    },
+                    None,
+                )
+                .expect("card-less resolution is infallible"),
+                Some(e),
+            ),
+        };
+    // The probe-cached route, straight from the receipt's typed
+    // observation — never re-derived from the flattened backend.
+    let (observed_serving, _observed_model) = receipt
+        .observation
+        .as_ref()
+        .map(|o| o.serving_axis())
+        .unwrap_or((None, None));
+    let request = receipt.request.as_ref();
+    // The DECLARED axis carries the core's destination normalization: a
+    // model_path route IS Instance even when the declaration omitted
+    // the axis.
+    let declared_serving = receipt.declaration.serving.or_else(|| {
+        receipt
+            .declaration
+            .destination
+            .model_path
+            .as_deref()
+            .is_some_and(|p| !p.is_empty())
+            .then_some(newt_core::Serving::Instance)
+    });
+    Ok(BackendChoice {
+        no_progress: Default::default(),
+        name: b.name.clone(),
+        url: b.endpoint.clone(),
+        // Immutable intent, from the receipt's DECLARATION layer.
+        declared_model: receipt.declaration.model.clone(),
+        // The session override (env) is the most-specific request; the
+        // CLI --backend-model rides in the receipt's request layer.
+        requested_model: requested_model
+            .clone()
+            .or_else(|| receipt.request.as_ref().and_then(|r| r.model.clone())),
+        declared_serving,
+        requested_serving: request.and_then(|r| r.serving),
+        configured_kind: request.and_then(|r| r.kind).or(receipt.declaration.kind),
+        configured_api: request.and_then(|r| r.api).or(receipt.declaration.api),
+        managed: receipt.declaration.managed,
+        api_key: b.resolve_api_key(),
+        declared: true,
+        model_path: b.model_path.clone(),
+        // The route starts at the EFFECTIVE view (session override >
+        // flattened model, which already carries the probe-cached
+        // Instance model and any CLI request); adoption replaces it
+        // with served reality.
+        active_model: requested_model.or_else(|| b.effective_model().map(str::to_string)),
+        // The cached observation keeps its own PROVENANCE slot — the
+        // precedence (live > request > cache > declaration) lives in
+        // route_serving, not in field blending.
+        observed_serving,
+        adopted_serving: None,
+        kind: b.kind.unwrap_or(newt_core::BackendKind::Ollama),
+        kind_needs_probe: b.needs_kind_probe(),
+        api: b.api.unwrap_or_default(),
+        api_needs_probe: b.api.is_none(),
+        context_window: None,
+        capabilities: caps,
+        card_resolution_error: card_error,
+        notices: CardNotices::default(),
+    })
+}
+
 pub(crate) fn resolve_backend_choice(
     resolved: &newt_core::ResolvedConfig,
 ) -> Result<BackendChoice, String> {
@@ -5048,105 +5161,7 @@ pub(crate) fn resolve_backend_choice(
             .ok()
             .filter(|s| !s.is_empty())
     };
-    let from_backend = |rb: newt_core::ResolvedBackend<'_>| -> Result<BackendChoice, String> {
-        let b = rb.backend;
-        let receipt = rb.receipt;
-        // The chat driver is HTTP-only: an embedded (model_path) backend —
-        // judged on the FLATTENED, core-normalized view, never a stale
-        // declared kind — is a typed refusal, exactly as in solve. No
-        // silent fallback to another backend, no empty-URL HTTP session.
-        if !b.is_http() {
-            return Err(format!(
-                "backend `{}` is an embedded (model_path) backend — chat drives HTTP \
-                 backends only; select an HTTP backend (/backends), or serve the \
-                 artifact behind an HTTP endpoint",
-                b.name
-            ));
-        }
-        // ONE sidecar construction per choice, from the receipt's BINDING
-        // evidence (pre-overlay: a CLI/session model override retargets the
-        // session, never the card). An unknown named card is a real config
-        // error but choice resolution is infallible by contract (a broken
-        // backend list must not crash the TUI) — so the error becomes a
-        // VISIBLE notice at the next printing seam and the capabilities
-        // fall to the conservative inline-only floor.
-        let seed = receipt.binding.clone();
-        let pinned = newt_core::Config::pinned_config_path();
-        let (caps, card_error) =
-            match newt_core::model_card::ResolvedCapabilities::resolve(b, &seed, pinned.as_deref())
-            {
-                Ok(caps) => (caps, None),
-                Err(e) => (
-                    newt_core::model_card::ResolvedCapabilities::resolve(
-                        b,
-                        &newt_core::model_card::CardBindingSeed {
-                            card: None,
-                            ..seed.clone()
-                        },
-                        None,
-                    )
-                    .expect("card-less resolution is infallible"),
-                    Some(e),
-                ),
-            };
-        // The probe-cached route, straight from the receipt's typed
-        // observation — never re-derived from the flattened backend.
-        let (observed_serving, _observed_model) = receipt
-            .observation
-            .as_ref()
-            .map(|o| o.serving_axis())
-            .unwrap_or((None, None));
-        let request = receipt.request.as_ref();
-        // The DECLARED axis carries the core's destination normalization: a
-        // model_path route IS Instance even when the declaration omitted
-        // the axis.
-        let declared_serving = receipt.declaration.serving.or_else(|| {
-            receipt
-                .declaration
-                .destination
-                .model_path
-                .as_deref()
-                .is_some_and(|p| !p.is_empty())
-                .then_some(newt_core::Serving::Instance)
-        });
-        Ok(BackendChoice {
-            no_progress: Default::default(),
-            name: b.name.clone(),
-            url: b.endpoint.clone(),
-            // Immutable intent, from the receipt's DECLARATION layer.
-            declared_model: receipt.declaration.model.clone(),
-            // The session override (env) is the most-specific request; the
-            // CLI --backend-model rides in the receipt's request layer.
-            requested_model: session_model()
-                .or_else(|| receipt.request.as_ref().and_then(|r| r.model.clone())),
-            declared_serving,
-            requested_serving: request.and_then(|r| r.serving),
-            configured_kind: request.and_then(|r| r.kind).or(receipt.declaration.kind),
-            configured_api: request.and_then(|r| r.api).or(receipt.declaration.api),
-            managed: receipt.declaration.managed,
-            api_key: b.resolve_api_key(),
-            declared: true,
-            model_path: b.model_path.clone(),
-            // The route starts at the EFFECTIVE view (session override >
-            // flattened model, which already carries the probe-cached
-            // Instance model and any CLI request); adoption replaces it
-            // with served reality.
-            active_model: session_model().or_else(|| b.effective_model().map(str::to_string)),
-            // The cached observation keeps its own PROVENANCE slot — the
-            // precedence (live > request > cache > declaration) lives in
-            // route_serving, not in field blending.
-            observed_serving,
-            adopted_serving: None,
-            kind: b.kind.unwrap_or(newt_core::BackendKind::Ollama),
-            kind_needs_probe: b.needs_kind_probe(),
-            api: b.api.unwrap_or_default(),
-            api_needs_probe: b.api.is_none(),
-            context_window: None,
-            capabilities: caps,
-            card_resolution_error: card_error,
-            notices: CardNotices::default(),
-        })
-    };
+    let from_backend = |rb| configured_backend_choice(rb, session_model());
     // 1. Explicit selection ($NEWT_PROVIDER / default_backend) through the
     //    SHARED typed contract: unknown, unroutable, and provider outcomes
     //    are HARD errors — never a silent fallback to some other backend
@@ -5423,6 +5438,25 @@ pub(crate) fn refresh_backend(
     for line in choice.card_notice_lines() {
         print_newt(&line, color, verbose);
     }
+    publish_backend_route(
+        choice,
+        inf_url,
+        inf_model,
+        inf_kind,
+        inf_key,
+        inf_context_window,
+    );
+    *inf_url != prev_url
+}
+
+fn publish_backend_route(
+    choice: &BackendChoice,
+    inf_url: &mut String,
+    inf_model: &mut String,
+    inf_kind: &mut newt_core::BackendKind,
+    inf_key: &mut Option<String>,
+    inf_context_window: &mut Option<u32>,
+) {
     *inf_url = choice.url.clone();
     *inf_model = choice.active_model.clone().unwrap_or_default();
     *inf_kind = choice.kind;
@@ -5442,7 +5476,6 @@ pub(crate) fn refresh_backend(
             .family_for_route(&choice.route_destination(), choice.principal())
             .map(str::to_string),
     );
-    *inf_url != prev_url
 }
 
 /// #1668: fold the operator posture ACTIONS marked since the last drain into
