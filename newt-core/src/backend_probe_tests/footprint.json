@@ -1,0 +1,21 @@
+{
+  "mem_available_gib": 70.3, "pool_gib": 110.7, "reserve_gib": 8.0,
+  "overhead_gib": 3.5, "budget_gib": 102.7, "models_max": 2,
+  "loaded": ["warm"],
+  "models": [
+    {"id":"chosen","status":"unloaded","ctx":65536,"kv_type":"f16","source":"preset",
+     "fit_gib":46.8,"kv_gib":1.5,"extras_gib":0.0,"resident_gib":50.3,
+     "estimated":true,"tier":"medium","fits_now":true,"fits_alone":true},
+    {"id":"warm","status":"loaded","ctx":32768,"kv_type":"f16","source":"preset",
+     "fit_gib":36.9,"kv_gib":2.0,"extras_gib":0.0,"resident_gib":40.4,
+     "estimated":true,"tier":"medium","fits_now":true,"fits_alone":true},
+    {"id":"other","status":"unloaded","ctx":32768,"kv_type":"f16","source":"preset",
+     "fit_gib":38.1,"kv_gib":2.0,"extras_gib":0.0,"resident_gib":41.6,
+     "estimated":true,"tier":"medium","fits_now":true,"fits_alone":true}
+  ],
+  "groups": [
+    {"models":["chosen","other"],"tiers":["medium","medium"],"allowed_now":true,
+     "total_gib":91.9,"headroom_gib":10.8}
+  ],
+  "provider_version": 1
+}

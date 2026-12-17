@@ -4677,7 +4677,12 @@ fn pick_ambiguous_default(choice: &BackendChoice) -> Option<(String, Vec<String>
     #[cfg(feature = "rich-tui")]
     {
         std::io::IsTerminal::is_terminal(&std::io::stdout())
-            .then(|| models_panel::choose(choice, None).ok().flatten())
+            .then(|| {
+                let first = models_panel::snapshot(choice).ok()?;
+                models_panel::choose_from(choice, first, false, None)
+                    .ok()
+                    .flatten()
+            })
             .flatten()
     }
     #[cfg(not(feature = "rich-tui"))]

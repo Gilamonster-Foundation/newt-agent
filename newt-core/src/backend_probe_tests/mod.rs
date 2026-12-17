@@ -44,5 +44,9 @@ mod serving_precedence;
 mod warm_models;
 
 #[cfg(test)]
+#[path = "footprint.rs"]
+mod footprint;
+
+#[cfg(test)]
 #[path = "token_count.rs"]
 mod token_count;

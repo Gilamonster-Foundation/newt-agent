@@ -1318,6 +1318,34 @@ impl ResolvedConfig {
         &self.receipts
     }
 
+    /// Only an explicit backend name can disambiguate a router's memory pool.
+    /// A default or environment preference is not evidence of which to measure.
+    pub fn footprint_backend(
+        &self,
+        endpoint: &str,
+    ) -> std::result::Result<Option<&BackendConfig>, String> {
+        let mut matches = self
+            .backends
+            .iter()
+            .filter(|b| b.is_http() && b.endpoint == endpoint);
+        if let Some(name) = self.request.as_ref().and_then(|r| r.name.as_deref()) {
+            return matches.find(|b| b.name == name).map(Some).ok_or_else(|| {
+                format!("--backend-name {name:?} does not match the active endpoint")
+            });
+        }
+        let Some(first) = matches.next() else {
+            return Ok(None);
+        };
+        let mut names = vec![first.name.as_str()];
+        names.extend(matches.map(|b| b.name.as_str()));
+        if names.len() > 1 {
+            return Err(format!(
+                "several backends match {names:?} — select one with --backend-name NAME"
+            ));
+        }
+        Ok(Some(first))
+    }
+
     /// What a member process resolving this same config is told to run
     /// `backend` on: its name and `model`, and this resolution's
     /// `--backend-*` request again where that request shaped the backend.
