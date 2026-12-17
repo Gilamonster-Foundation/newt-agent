@@ -1,5 +1,35 @@
 use super::*;
 
+/// Grounds named selection and its skipped list against the registration the CLI writes.
+#[test]
+#[ignore = "real subprocess/filesystem acceptance; run in mcp-import-real workflow"]
+#[serial_test::serial(real_fs)]
+fn claude_coverage_named_import_writes_only_the_user_copy_of_a_shared_name() {
+    let sb = sandbox();
+    let project = sb.cwd.to_str().unwrap();
+    let source = serde_json::json!({
+        "mcpServers": {"shared": {"command": "user-command"}},
+        "projects": {(project): {"mcpServers": {"shared": {"command": "project-command"}}}}
+    });
+    std::fs::write(sb.home.join(".claude.json"), source.to_string()).unwrap();
+
+    newt(&sb)
+        .args(["mcp", "import", "--from-claude", "--name", "shared"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains(format!(
+                "\"shared\": unsupported scope (project {project:?})"
+            ))
+            .count(1),
+        );
+    let saved = std::fs::read_to_string(sb.config_dir.join("mcp.toml")).unwrap();
+    let servers = newt_core::mcp::parse_newt_mcp_toml(&saved);
+    assert_eq!(servers.len(), 1);
+    assert_eq!(servers[0].name, "shared");
+    assert_eq!(servers[0].command.as_deref(), Some("user-command"));
+}
+
 #[test]
 #[ignore = "real subprocess/filesystem acceptance; run in mcp-import-real workflow"]
 #[serial_test::serial(real_fs)]

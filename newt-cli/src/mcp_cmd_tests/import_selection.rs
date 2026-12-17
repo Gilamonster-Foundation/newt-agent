@@ -12,6 +12,8 @@ fn claude_coverage_lists_each_skipped_entry_once_without_values() {
             "user-entry": {"command": "fixture"},
             "unknown-wire": {"type": "websocket", "headers": {"Authorization": "header-canary"}},
             "invalid-wire": {"type": "Bearer token-canary"},
+            "token-wire": {"type": "sk-live-abc123-canary"},
+            "long-wire": {"type": "websocket-canary".repeat(3)},
             "other-field": {"token": "token-canary"},
             "literal-env": {"command": "fixture", "env": {"TOKEN": "env-canary"}},
             "invalid name": {"command": "fixture"}
@@ -49,6 +51,8 @@ fn claude_coverage_lists_each_skipped_entry_once_without_values() {
             ("local-entry", "unsupported scope"),
             ("unknown-wire", "websocket"),
             ("invalid-wire", "unknown transport"),
+            ("token-wire", "an unknown transport"),
+            ("long-wire", "an unknown transport"),
             ("other-field", "unsupported fields"),
             ("literal-env", "credential field"),
             ("invalid name", "portable single-component"),

@@ -830,6 +830,8 @@ pub fn valid_oauth_scopes(scopes: &str) -> bool {
     })
 }
 
+const DIAGNOSTIC_TRANSPORT_NAMES: &[&str] = &["websocket", "ws", "wss", "grpc", "tcp", "unix"];
+
 /// Why a borrowed MCP entry cannot be adopted. Only transport names and
 /// project keys enter diagnostics. Server payloads can contain credentials.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -840,8 +842,10 @@ pub enum McpImportIssue {
     InvalidShape,
     /// Transport or authority semantics cannot be preserved safely.
     UnsupportedSemantics,
-    /// The declared transport is unknown to Newt.
-    UnknownTransport(String),
+    /// Only a recognized transport word is retained for diagnostics.
+    UnknownTransport(Option<&'static str>),
+    /// A project's `mcpServers` is present but is not an object.
+    InvalidProjectServerList(String),
     /// Importing this project-local definition would widen its scope.
     UnsupportedScope(String),
 }
@@ -854,10 +858,18 @@ impl std::fmt::Display for McpImportIssue {
             Self::UnsupportedSemantics => {
                 f.write_str("unsupported or ambiguous transport semantics")
             }
-            Self::UnknownTransport(name) if is_safe_http_header_name(name) => {
+            Self::UnknownTransport(Some(name))
+                if name.len() <= 32 && DIAGNOSTIC_TRANSPORT_NAMES.contains(name) =>
+            {
                 write!(f, "unknown transport {name:?}")
             }
-            Self::UnknownTransport(_) => f.write_str("unknown transport (invalid transport name)"),
+            Self::UnknownTransport(_) => f.write_str("an unknown transport"),
+            Self::InvalidProjectServerList(project) => {
+                write!(
+                    f,
+                    "invalid mcpServers in project {project:?} (expected an object)"
+                )
+            }
             Self::UnsupportedScope(project) => {
                 write!(f, "unsupported scope (project {project:?})")
             }
@@ -1131,7 +1143,7 @@ pub fn parse_claude_mcp_for_import(value: &serde_json::Value) -> McpImportParseR
     let mut report = McpImportParseReport::default();
     if let Some(projects) = value["projects"].as_object() {
         for (project, config) in projects {
-            if let Some(servers) = claude_import_server_map(config, &mut report) {
+            if let Some(servers) = claude_import_server_map(config, Some(project), &mut report) {
                 report
                     .rejected
                     .extend(servers.keys().map(|name| McpImportRejection {
@@ -1141,7 +1153,7 @@ pub fn parse_claude_mcp_for_import(value: &serde_json::Value) -> McpImportParseR
             }
         }
     }
-    let Some(servers) = claude_import_server_map(value, &mut report) else {
+    let Some(servers) = claude_import_server_map(value, None, &mut report) else {
         return report;
     };
     for (name, raw) in servers {
@@ -1156,9 +1168,15 @@ pub fn parse_claude_mcp_for_import(value: &serde_json::Value) -> McpImportParseR
             .as_str()
             .filter(|kind| TransportKind::from_keyword(kind).is_none())
         {
+            // A pasted credential can look like a transport token. Keep only a
+            // fixed label so neither the reason nor its Debug output can echo it.
+            let label = DIAGNOSTIC_TRANSPORT_NAMES
+                .iter()
+                .copied()
+                .find(|word| *word == kind);
             report.rejected.push(McpImportRejection {
                 name: Some(name.clone()),
-                issue: McpImportIssue::UnknownTransport(kind.to_owned()),
+                issue: McpImportIssue::UnknownTransport(label),
             });
             continue;
         }
@@ -1229,6 +1247,7 @@ pub fn parse_claude_mcp_for_import(value: &serde_json::Value) -> McpImportParseR
 
 fn claude_import_server_map<'a>(
     config: &'a serde_json::Value,
+    project: Option<&str>,
     report: &mut McpImportParseReport,
 ) -> Option<&'a serde_json::Map<String, serde_json::Value>> {
     let servers = config.get("mcpServers")?;
@@ -1236,7 +1255,9 @@ fn claude_import_server_map<'a>(
     if map.is_none() {
         report.rejected.push(McpImportRejection {
             name: None,
-            issue: McpImportIssue::InvalidShape,
+            issue: project.map_or(McpImportIssue::InvalidShape, |path| {
+                McpImportIssue::InvalidProjectServerList(path.to_owned())
+            }),
         });
     }
     map

@@ -31,6 +31,26 @@ fn missing_mcpservers_key_is_empty_not_error() {
 }
 
 #[test]
+fn claude_coverage_names_the_project_of_a_malformed_server_list() {
+    let report = parse_claude_mcp_for_import(&serde_json::json!({
+        "projects": {"group/workspace": {"mcpServers": "malformed-list-canary"}},
+        "mcpServers": false
+    }));
+    assert_eq!(report.rejected.len(), 2);
+    assert!(report.rejected.iter().all(|r| r.name.is_none()));
+    let reasons: Vec<_> = report
+        .rejected
+        .iter()
+        .map(|r| r.issue.to_string())
+        .collect();
+    assert!(reasons
+        .iter()
+        .any(|r| r.contains("invalid") && r.contains("group/workspace")));
+    assert!(reasons.iter().any(|r| r == "an invalid entry shape"));
+    assert!(reasons.iter().all(|r| !r.contains("canary")));
+}
+
+#[test]
 fn claude_coverage_preserves_each_project_rejection_without_a_global_map() {
     let mut config = serde_json::json!({"projects": {
         "workspace-a": {"mcpServers": {"shared": {"command": "fixture"}}},
