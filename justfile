@@ -135,8 +135,15 @@ uninstall dest=`echo $HOME/bin`:
     @echo "Removed newt + newt-mcp-server from {{dest}}"
 
 # Remove all Cargo build artefacts (force a clean rebuild / free disk space).
+#
+# Runs without the sccache wrapper: Cargo asks the compiler for `rustc -vV` even to
+# clean, and through a wrapper that call fails whenever the cache is unreachable or
+# rejects the credentials. Recent Cargo (seen on 1.99) also stores that failure in
+# `target/.rustc_info.json` and replays it on every later command, so a transient cache
+# problem blocked `clean`, the one command that would also have discarded the poisoned
+# file. Cleaning needs no cache.
 clean:
-    cargo clean
+    RUSTC_WRAPPER= CARGO_BUILD_RUSTC_WRAPPER= cargo clean
 
 # --- Test ---
 
