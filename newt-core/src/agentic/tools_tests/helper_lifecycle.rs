@@ -1,5 +1,9 @@
 use super::*;
 
+fn lifecycle_run_routes_to_build_lane(cmd: &str) -> bool {
+    lifecycle_build_route(cmd).is_ok_and(|route| route.is_some())
+}
+
 /// The build lane's early backend check uses the executor's existing refusal renderer.
 #[test]
 fn build_lane_refusal_renders_as_unavailable_error() {
@@ -751,6 +755,96 @@ fn lifecycle_run_of_non_build_tool_does_not_route() {
     assert!(!lifecycle_run_routes_to_build_lane("ruff check ."));
     assert!(!lifecycle_run_routes_to_build_lane("black --check ."));
     assert!(!lifecycle_run_routes_to_build_lane("mypy src/"));
+}
+
+/// #3675: the build route owns wrapped Cargo, including any refusal. None of
+/// these commands should fall back to ordinary confined execution.
+#[test]
+fn issue_3675_wrapped_cargo_selects_build_authority() {
+    let missed: Vec<_> = [
+        "env -u X cargo test",
+        "VAR=1 cargo test",
+        "cd task && cargo test",
+        "cd task && env -u RUSTC_WRAPPER CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=3 cargo test",
+    ]
+    .into_iter()
+    .filter(|cmd| !lifecycle_run_routes_to_build_lane(cmd))
+    .collect();
+    assert!(missed.is_empty(), "missed build authority: {missed:?}");
+}
+
+#[test]
+fn issue_3675_no_build_authority_for_extra_programs() {
+    for source in [
+        "env cargo build; other-command",
+        "cd task && cargo test && other-command",
+        "env PATH=alternate cargo test",
+        "env -S 'cargo test'",
+        "cd\ttask && cargo test && other-command",
+        "cd task || cargo test",
+        "cd task && 'cargo' test && other-command",
+        "env CARGO_INCREMENTAL=0\ncargo test",
+    ] {
+        for route_builtins in [false, true] {
+            let refusal = crate::agentic::routing::RouteTable::builtin()
+                .execution_route(
+                    &serde_json::json!({"command": source}),
+                    std::path::Path::new("."),
+                    &crate::Scope::none(),
+                    true,
+                    route_builtins,
+                )
+                .err();
+            assert!(
+                refusal.is_some_and(|reason| reason.contains("build authority")),
+                "{source}"
+            );
+        }
+        assert!(lifecycle_build_route(source).is_err(), "{source}");
+    }
+}
+
+#[test]
+fn issue_3675_only_the_requested_argv_and_environment_reach_cargo() {
+    use crate::agentic::routing::RouteTable;
+    use crate::confined_exec::{ExecOrigin, ExecRequest};
+    let request = || {
+        ExecRequest::new(
+            ExecOrigin::AgentInfluenced,
+            "cargo",
+            ["test"],
+            "task",
+            crate::Caveats::top(),
+        )
+        .env("RUSTC_WRAPPER", "")
+        .env("RUSTC_WORKSPACE_WRAPPER", "")
+    };
+    let parse = |source| {
+        RouteTable::builtin()
+            .wrapped_cargo(source)
+            .unwrap()
+            .unwrap()
+    };
+    let build = parse("cd 'task tree' && env -u X RUSTC_WRAPPER= CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=3 cargo test --lib");
+    assert_eq!(build.cwd.as_deref(), Some("task tree"));
+    assert_eq!(build.argv().collect::<Vec<_>>(), ["cargo", "test", "--lib"]);
+    let configured = build.apply_env(request()).unwrap();
+    let vars: std::collections::BTreeMap<_, _> = configured.env_grants().iter().cloned().collect();
+    assert!(!vars.contains_key("X"));
+    assert_eq!(vars["CARGO_INCREMENTAL"], "0");
+    assert_eq!(vars["CARGO_BUILD_JOBS"], "3");
+    assert_eq!(vars["RUSTC_WRAPPER"], "");
+    for source in [
+        "cd task && env -u RUSTC_WRAPPER CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=3 cargo test",
+        "cd task && env -u RUSTC_WORKSPACE_WRAPPER CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=3 cargo test",
+    ] {
+        let configured = parse(source).apply_env(request()).unwrap();
+        let vars: std::collections::BTreeMap<_, _> = configured.env_grants().iter().cloned().collect();
+        assert_eq!(vars["RUSTC_WRAPPER"], "");
+        assert_eq!(vars["RUSTC_WORKSPACE_WRAPPER"], "");
+        assert_eq!(vars["CARGO_INCREMENTAL"], "0");
+        assert_eq!(vars["CARGO_BUILD_JOBS"], "3");
+    }
 }
 
 /// #2731: a recovery note must reach the terminal override as well as the

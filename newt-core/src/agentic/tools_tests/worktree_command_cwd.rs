@@ -557,7 +557,14 @@ async fn shell_task_cwd_2780_build_routes_keep_authority() {
                 "lifecycle",
                 serde_json::json!({"phase":"test","action":"build"}),
             ),
-        ] {
+        ]
+        .into_iter()
+        .chain((bypass == "0").then(|| {
+            (
+                "run_command",
+                serde_json::json!({"command":"cd . && env -u RUSTC_WRAPPER CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=3 cargo test"}),
+            )
+        })) {
             let mut gate = Gate::default();
             let execution = std::sync::OnceLock::new();
             let directory = std::sync::OnceLock::new();

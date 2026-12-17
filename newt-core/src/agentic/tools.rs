@@ -1343,6 +1343,7 @@ async fn lifecycle_run_with_escalation(
         effective_path,
         program,
         argv,
+        None,
         joined,
         smart_harness,
         caveats,
@@ -1373,8 +1374,18 @@ async fn lifecycle_run_with_escalation(
 /// lane's profile), so route directly to the build lane — the same path
 /// `action=build` takes. Uses the same `is_build_tool_exec` predicate that
 /// `dispatch_wall` and the routing table read.
-fn lifecycle_run_routes_to_build_lane(cmd: &str) -> bool {
-    shell::leading_program(cmd).is_some_and(crate::confined_exec::is_build_tool_exec)
+enum LifecycleBuild {
+    Configured,
+    Cargo(super::routing::WrappedCargo),
+}
+
+fn lifecycle_build_route(cmd: &str) -> Result<Option<LifecycleBuild>, &'static str> {
+    if let Some(cargo) = super::routing::RouteTable::builtin().wrapped_cargo(cmd)? {
+        return Ok(Some(LifecycleBuild::Cargo(cargo)));
+    }
+    Ok(shell::leading_program(cmd)
+        .is_some_and(crate::confined_exec::is_build_tool_exec)
+        .then_some(LifecycleBuild::Configured))
 }
 
 /// The explicit `{"phase":...,"action":"build"}` call to suggest — one JSON
@@ -1525,6 +1536,7 @@ async fn run_confined_build_lane(
     cwd: &std::path::Path,
     program: &str,
     argv: Vec<String>,
+    wrapped: Option<&super::routing::WrappedCargo>,
     display: &str,
     smart_harness: Option<&super::smart_harness::SmartHarness>,
     caveats: &newt_policy::caveats::Caveats,
@@ -1578,6 +1590,13 @@ async fn run_confined_build_lane(
     {
         Ok(request) => request,
         Err(error) => return (error.to_string(), crate::ExecOutcome::Denied),
+    };
+    let request = match wrapped {
+        Some(cargo) => match cargo.apply_env(request) {
+            Ok(request) => request,
+            Err(reason) => return (reason, crate::ExecOutcome::Denied),
+        },
+        None => request,
     };
     let build = request.caveats();
     if let Some(harness) = smart_harness {
@@ -3305,9 +3324,15 @@ pub(crate) fn tool_presentation(
         return (name.to_string(), correction_alias_detail(raw_args));
     }
 
-    if name == "run_command" && !routing_disabled() {
-        if let super::routing::RouteDecision::Route { tool, args } =
-            super::routing::RouteTable::builtin().classify_call(raw_args, workspace, read_scope)
+    if name == "run_command" {
+        if let Ok((super::routing::RouteDecision::Route { tool, args }, _)) =
+            super::routing::RouteTable::builtin().execution_route(
+                raw_args,
+                workspace,
+                read_scope,
+                !ocap_disabled(),
+                !routing_disabled() && !super::shepherd::build_grant::active(),
+            )
         {
             let detail = tool_call_detail(tool, &args, workspace);
             return (tool.to_string(), detail);
@@ -4263,17 +4288,22 @@ async fn execute_authorized_tool(
     // L3 boundary (the confined shell below, the fs fence) STAYS. It is a switch
     // DISTINCT from `--disable-ocap` (§7-F5): the routing escape never disables
     // confinement.
-    let routed: Option<(&'static str, serde_json::Value)> = if name == "run_command"
-        && !routing_disabled()
-        && !super::shepherd::build_grant::active()
-    {
-        let command = args.get("command").and_then(|v| v.as_str()).unwrap_or("");
-        let decision = super::routing::RouteTable::builtin().classify_call(
+    let (routed, wrapped) = if name == "run_command" {
+        let command = args["command"].as_str().unwrap_or("");
+        let disabled = ocap_disabled();
+        let (decision, wrapped) = match super::routing::RouteTable::builtin().execution_route(
             args,
             std::path::Path::new(workspace),
             &caveats.fs_read,
-        );
-        let decision = build_shell::route_for_ocap(decision, ocap_disabled());
+            !disabled,
+            !routing_disabled() && !super::shepherd::build_grant::active(),
+        ) {
+            Ok(route) => route,
+            Err(reason) => {
+                return host_return(executed((reason.into(), crate::ExecOutcome::Denied)))
+            }
+        };
+        let decision = build_shell::route_for_ocap(decision, disabled);
         let decision = match decision {
             super::routing::RouteDecision::Route { tool: "find", .. }
                 if smart_harness.is_some() =>
@@ -4287,12 +4317,13 @@ async fn execute_authorized_tool(
         if let Some(line) = super::routing::audit_line(command, &decision) {
             tracing::debug!(target: "newt::routing", "{line}");
         }
-        match decision {
+        let routed = match decision {
             super::routing::RouteDecision::Route { tool, args } => Some((tool, args)),
             super::routing::RouteDecision::Exec => None,
-        }
+        };
+        (routed, wrapped)
     } else {
-        None
+        (None, None)
     };
     // #3547: a `runbook` call becomes a governed file tool aimed at the
     // runbook directory, so every filesystem authority check still applies.
@@ -5676,7 +5707,13 @@ async fn execute_authorized_tool(
             // (cargo/just/make) cannot execute in the run lane (the tool is not
             // in its profile), so it takes the build lane, exactly as
             // `action=build` does.
-            let action = if action == "run" && lifecycle_run_routes_to_build_lane(&joined) {
+            let route = if matches!(action, "run" | "build") {
+                match lifecycle_build_route(&joined) {
+                    Ok(route) => route,
+                    Err(reason) => return host_return(executed((reason.into(), crate::ExecOutcome::Denied))),
+                }
+            } else { None };
+            let action = if action == "run" && route.is_some() {
                 "build"
             } else {
                 action
@@ -5684,13 +5721,22 @@ async fn execute_authorized_tool(
             let out = match action {
                 "list" => format!("lifecycle {} → {joined}", phase.as_str()),
                 "build" => {
-                    let (program, argv) = build_check_argv(&joined);
+                    let wrapped = match &route {
+                        Some(LifecycleBuild::Cargo(cargo)) => Some(cargo),
+                        _ => None,
+                    };
+                    let cwd = resolve_exec_cwd(&effective_dir, wrapped.and_then(|c| c.cwd.as_deref()));
+                    let (program, argv) = match wrapped {
+                        Some(cargo) => ("cargo", cargo.argv().skip(1).map(str::to_owned).collect()),
+                        None => build_check_argv(&joined),
+                    };
                     executed(
                         run_confined_build_lane(
                             build_workspace,
-                            effective_path,
+                            std::path::Path::new(&cwd),
                             program,
                             argv,
+                            wrapped,
                             &joined,
                             smart_harness,
                             caveats,
@@ -5700,7 +5746,7 @@ async fn execute_authorized_tool(
                             tool_offload,
                             spill_store,
                             None,
-                            None,
+                            wrapped.and_then(|c| OutputTrim::from_json(c.args.get("trim"))),
                             shell::LIFECYCLE_BUILD_TIMEOUT,
                             presentation,
                         )
@@ -5775,6 +5821,11 @@ async fn execute_authorized_tool(
             // command, so it runs exactly as the shell would have, in the
             // SAME resolved directory the route folded.
             let display = argv.join(" ");
+            if wrapped.is_some() {
+                if let Some(slot) = command_directory {
+                    let _ = slot.set(effective_dir.clone());
+                }
+            }
             if program == "just" && !justfile_findable_from(&effective_dir) {
                 let ran_in = effective_dir.to_string_lossy().into_owned();
                 let filesystem_requests =
@@ -5820,12 +5871,17 @@ async fn execute_authorized_tool(
                     shell::LIFECYCLE_BUILD_TIMEOUT,
                 ),
             };
+            let wall = match wrapped.as_ref().and_then(|_| raw_args["timeout_secs"].as_u64()) {
+                Some(secs) => shell::build_wall(Some(secs), command_budget),
+                None => wall,
+            };
             let (text, outcome) = run_confined_build_lane(
                 build_workspace,
                 &effective_dir,
                 program,
                 rest.to_vec(),
-                &display,
+                wrapped.as_ref(),
+                wrapped.as_ref().and_then(|_| raw_args["command"].as_str()).unwrap_or(&display),
                 smart_harness,
                 caveats,
                 &mut permission_gate,
