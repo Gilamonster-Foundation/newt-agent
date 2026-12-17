@@ -508,6 +508,9 @@ pub(crate) struct ReadRoom {
     /// retried there only if this, less the reserve, holds a useful page.
     pub(crate) next_step: usize,
     pub(crate) reserve: usize,
+    /// Room for a result that leaves the request whole: no compaction runs
+    /// before the next send, so no marker comes. `0` when that is not known.
+    pub(crate) whole: usize,
     pub(crate) estimation: crate::tokens::TokenEstimation,
 }
 
@@ -529,6 +532,12 @@ const TOOL_MESSAGE_CHARS: usize = 128;
 const MIN_PAGE_TOKENS: usize = 64;
 
 impl ReadRoom {
+    /// The most a result may cost: the room less the reserve, or the room
+    /// with no compaction, whichever is larger.
+    pub(crate) fn limit(&self) -> usize {
+        self.tokens.saturating_sub(self.reserve).max(self.whole)
+    }
+
     /// What `text` costs the gate as one tool message.
     pub(crate) fn cost(&self, text: &str) -> usize {
         let json = serde_json::Value::from(text).to_string().chars().count();
@@ -545,8 +554,7 @@ impl PageBudget {
     /// Does `text` fit the room with the loop's reserve held back? A page is
     /// cut to this, so the next send fits with everything the loop can add.
     pub(crate) fn fits(self, text: &str) -> bool {
-        self.room
-            .is_none_or(|room| room.cost(text) <= room.tokens.saturating_sub(room.reserve))
+        self.room.is_none_or(|room| room.cost(text) <= room.limit())
     }
 
     /// The notice returned instead of a page when the room cannot hold a
@@ -557,7 +565,7 @@ impl PageBudget {
         let Some(room) = self.room else {
             return String::new();
         };
-        let left = room.tokens.saturating_sub(room.reserve);
+        let left = room.limit();
         let next_step = room.next_step.saturating_sub(room.reserve);
         let floor = "x".repeat(cap_estimator().chars_for_tokens(MIN_PAGE_TOKENS));
         notice(path, left, next_step >= room.cost(&floor))
@@ -597,6 +605,7 @@ impl ReadRoom {
             tokens: 0,
             next_step: 0,
             reserve: 0,
+            whole: 0,
             estimation,
         };
         let path = "x".repeat(NOTICE_PATH_CHARS);
@@ -627,7 +636,8 @@ pub(super) fn read_file_page(
 /// cannot hold a page that makes progress (#1761). Today's page is returned
 /// byte for byte when it fits the room less the loop's reserve; otherwise it
 /// is cut shorter until the gate's own price of it does. Every page served
-/// leaves the reserve free, so the next send fits.
+/// leaves the reserve free, so the next send fits. Below a useful page the
+/// notice is returned, unless today's page costs no more than the notice.
 pub(super) fn fit_read_page(
     path: &str,
     contents: &str,
@@ -644,14 +654,21 @@ pub(super) fn fit_read_page(
     if tokens == 0 {
         tokens = cap_estimator().tokens_for_chars(today.chars().count());
     }
-    let target = room.tokens.saturating_sub(room.reserve);
+    let target = room.limit();
     let mut cost = room.cost(&today);
     loop {
         // Scale by the overshoot, and always step down so the loop ends.
         let scaled = (tokens as u128 * target as u128 / cost.max(1) as u128) as usize;
         tokens = scaled.min(tokens.saturating_sub(1));
         if tokens < MIN_PAGE_TOKENS {
-            return Err(budget.too_small(path));
+            // A file smaller than its notice is served: a notice in its
+            // place would cost the request more than main's read.
+            let notice = budget.too_small(path);
+            return if room.cost(&today) <= room.cost(&notice) {
+                Ok(today)
+            } else {
+                Err(notice)
+            };
         }
         let page = paginate_read_from(path, contents, offset, limit, tokens, char_offset);
         if budget.fits(&page) {
@@ -709,6 +726,7 @@ mod tests {
                 tokens,
                 next_step: tokens,
                 reserve: 0,
+                whole: 0,
                 estimation: crate::tokens::TokenEstimation::default(),
             }),
         }
@@ -852,7 +870,7 @@ mod tests {
             let committed = committed_request_tokens(messages, None, est);
             (
                 committed,
-                tool_result_room(Some(100_000), committed, 0, 1.0, est).unwrap(),
+                tool_result_room(Some(100_000), committed, 0, None, 1.0, est).unwrap(),
             )
         };
 
@@ -878,6 +896,70 @@ mod tests {
         assert_eq!(last.pending, 0, "the other call has its result");
     }
 
+    /// #1761 review: when the compaction trigger's own figures show the
+    /// request will not be compacted, no marker can come, so a result may use
+    /// the room the whole request has left. When the count trigger could fire,
+    /// the marker stays reserved.
+    #[test]
+    fn a_request_that_will_not_be_compacted_needs_no_marker_reserve() {
+        use crate::agentic::send_budget::{committed_request_tokens, tool_result_room, TriggerFit};
+        let est = crate::tokens::TokenEstimation::default();
+        let messages = [
+            serde_json::json!({"role": "user", "content": "read big.txt"}),
+            serde_json::json!({"role": "assistant", "content": "", "tool_calls": [{}]}),
+            serde_json::json!({"role": "tool", "content": "wrote out.md"}),
+            serde_json::json!({"role": "assistant", "content": "", "tool_calls": [{}]}),
+        ];
+        let committed = committed_request_tokens(&messages, None, est);
+        assert!(committed.droppable);
+        let room =
+            |trigger| tool_result_room(Some(1_000), committed, 0, trigger, 1.0, est).unwrap();
+        let marked = room(None);
+        assert!(marked.reserve > 0, "the marker is reserved");
+        let fit = TriggerFit {
+            current: 80,
+            limit: 1_000,
+            messages_left: None,
+        };
+        let whole = room(Some(fit));
+        assert_eq!(whole.limit(), 1_000 - 80 - 8);
+        assert!(whole.limit() > marked.limit());
+        let counted = room(Some(TriggerFit {
+            messages_left: Some(3),
+            ..fit
+        }));
+        assert_eq!(
+            counted.limit(),
+            marked.limit(),
+            "a count trigger keeps the marker"
+        );
+    }
+
+    /// #1761 review: a file smaller than the notice is served, not replaced
+    /// by a larger notice. Main serves it, so a notice there would make the
+    /// request bigger than main's and could be refused where main is not.
+    #[test]
+    fn a_file_smaller_than_the_notice_is_served() {
+        let tight = PageBudget {
+            room: Some(ReadRoom {
+                reserve: 990,
+                ..room(1_000).room.unwrap()
+            }),
+            ..room(0)
+        };
+        let version = "1.2.3\n";
+        let today = read_file_page("VERSION", version, None, None, None, false);
+        assert!(
+            !tight.fits(&today),
+            "the file does not fit with the reserve"
+        );
+        assert_eq!(
+            fit_read_page("VERSION", version, None, None, None, tight),
+            Ok(today)
+        );
+        assert!(fit_read_page("small.txt", &numbered(20), None, None, None, tight).is_err());
+    }
+
     /// #1761 review: a round already past the budget leaves `tokens` at zero.
     /// The next step's room is the budget less the irreducible part, not this
     /// round's results, so the notice must not promise a retry it cannot keep.
@@ -894,6 +976,7 @@ mod tests {
             Some(6_553),
             committed,
             983,
+            None,
             1.0,
             crate::tokens::TokenEstimation::default(),
         )

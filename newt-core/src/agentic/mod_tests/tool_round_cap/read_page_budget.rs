@@ -380,10 +380,12 @@ async fn no_window_near_the_smallest_refuses_a_plain_read() {
 /// #1761: a file that main reads whole in one or two pages is not refused
 /// either. A reserve priced for every message the loop might ever add cut a
 /// 60-line page into pieces until the read-only nudge came, and that send was
-/// refused at 6 windows from 8336 to 8376 where main refused none.
+/// refused at 6 windows from 8336 to 8376 where main refused none. Main
+/// reads the 40 and 60 line files to the end at every window, so this does too.
 #[tokio::test]
 async fn no_window_in_the_small_band_refuses_a_short_file() {
     let mut refused = Vec::new();
+    let mut unfinished = Vec::new();
     for lines in [40, 60, 80, 120] {
         // 72 lands on 8336, where 60 lines was first refused.
         for num_ctx in (8192..=8960).step_by(72) {
@@ -394,7 +396,136 @@ async fn no_window_in_the_small_band_refuses_a_short_file() {
             {
                 refused.push((lines, num_ctx));
             }
+            if lines <= 60 && !r.reached_end {
+                unfinished.push((lines, num_ctx));
+            }
         }
     }
     assert!(refused.is_empty(), "(lines, window) refused: {refused:?}");
+    assert!(
+        unfinished.is_empty(),
+        "(lines, window) not read to the end: {unfinished:?}"
+    );
+}
+
+/// Scripted model: round 1 asks for a text_search and a read in ONE
+/// response. When the read's notice invites a retry it repeats the read,
+/// then answers in plain text.
+struct SearchThenReadResponder;
+
+impl Respond for SearchThenReadResponder {
+    fn respond(&self, req: &Request) -> ResponseTemplate {
+        let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+        let last = body["messages"]
+            .as_array()
+            .and_then(|m| m.iter().rev().find(|m| m["role"] == "tool"))
+            .and_then(|m| m["content"].as_str())
+            .map(str::to_string);
+        let calls = |calls: serde_json::Value| {
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "message": {"role": "assistant", "content": "", "tool_calls": calls}
+            }))
+        };
+        let read =
+            serde_json::json!({"function": {"name": "read_file", "arguments": {"path": "b.txt"}}});
+        match last {
+            None => calls(serde_json::json!([
+                {"function": {"name": "text_search", "arguments": {"query": "newt", "path": "wide.txt"}}},
+                read,
+            ])),
+            Some(last) if last.contains("again in your next step") => {
+                calls(serde_json::json!([read]))
+            }
+            Some(_) => ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({"message": {"role": "assistant", "content": "done"}}),
+            ),
+        }
+    }
+}
+
+/// The tool results of every request, in order, after a search of
+/// `width`-char lines and a read in one round at 12288.
+async fn search_then_read(width: usize) -> (Result<String, String>, Vec<Vec<String>>) {
+    let ws = tempfile::TempDir::new().unwrap();
+    let body: String = (1..=1_000)
+        .map(|n| format!("L{n:04} the quick brown fox jumps over the lazy dog, again\n"))
+        .collect();
+    std::fs::write(ws.path().join("b.txt"), &body).unwrap();
+    let line = format!("newt {}\n", "x".repeat(width));
+    std::fs::write(ws.path().join("wide.txt"), line.repeat(25)).unwrap();
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/chat"))
+        .respond_with(SearchThenReadResponder)
+        .mount(&server)
+        .await;
+    let messages = giant_prompt_messages("search wide.txt and read b.txt");
+    let caveats = Caveats {
+        fs_read: Scope::All,
+        fs_write: Scope::none(),
+        exec: Scope::none(),
+        net: Scope::none(),
+        max_calls: CountBound::Unlimited,
+        valid_for_generation: Scope::All,
+    };
+    let uri = server.uri();
+    let workspace = ws.path().to_str().unwrap();
+    let mut end_reason = None;
+    let ctx = ChatCtx {
+        workspace,
+        max_tool_rounds: 4,
+        num_ctx: Some(12_288),
+        end_reason: Some(&mut end_reason),
+        ..hard_budget_ctx(
+            &uri,
+            &messages,
+            &caveats,
+            "search wide.txt and read b.txt",
+            BackendKind::Ollama,
+        )
+    };
+    let ctx = ChatCtx {
+        safe_context: None,
+        ..ctx
+    };
+    let result = chat_complete(ctx, &mut NoMcp)
+        .await
+        .map(|r| r.0)
+        .map_err(|e| e.to_string());
+    let results = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| {
+            let body: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+            body["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|m| m["role"] == "tool")
+                .map(|m| m["content"].as_str().unwrap_or("").to_string())
+                .collect()
+        })
+        .collect();
+    (result, results)
+}
+
+/// #1761 review: a notice that invites a retry keeps its promise. A search
+/// whose result is not sized takes the room, so the read in the same round
+/// gets the notice, and the read repeated in the next step gets a page.
+#[tokio::test]
+async fn a_read_retried_after_the_notice_gets_a_page() {
+    let (result, requests) = search_then_read(640).await;
+    assert_eq!(result.as_deref(), Ok("done"), "{requests:?}");
+    let notice = requests[1].last().unwrap();
+    assert!(
+        notice.contains("Read b.txt again in your next step"),
+        "the read in the search's round gets the notice: {notice}"
+    );
+    let retried = requests.last().unwrap().last().unwrap();
+    assert!(
+        retried.starts_with("L0001 ") && retried.contains("call read_file with offset="),
+        "the retry gets a page: {retried}"
+    );
 }

@@ -3394,6 +3394,32 @@ pub async fn chat_complete_with_prompt_and_artifacts(
                                 prompt_disposition,
                                 estimation,
                             ),
+                            send_budget::TriggerFit::new(
+                                full_message_request_pressure_tokens(
+                                    prompt_tracker.current(
+                                        &messages,
+                                        tools_supported.then_some(&tools),
+                                        cal,
+                                        estimation,
+                                    ),
+                                    &messages,
+                                    tools_supported.then_some(&tools),
+                                    cal,
+                                    estimation,
+                                ),
+                                messages.len(),
+                                [
+                                    authoritative_request_budget(
+                                        send_budget,
+                                        send_budget_authoritative,
+                                        mid_loop_trim_tokens,
+                                    ),
+                                    mid_loop_trim_tokens,
+                                    send_budget,
+                                ],
+                                compaction_trigger_policy,
+                                mid_loop_trim_threshold,
+                            ),
                             cal,
                             estimation,
                         ),
@@ -8594,6 +8620,32 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                                     prompt_disposition,
                                     estimation,
                                 ),
+                                send_budget::TriggerFit::new(
+                                    full_message_request_pressure_tokens(
+                                        prompt_tracker.current(
+                                            &messages,
+                                            tools_supported.then_some(&tools),
+                                            cal,
+                                            estimation,
+                                        ),
+                                        &messages,
+                                        tools_supported.then_some(&tools),
+                                        cal,
+                                        estimation,
+                                    ),
+                                    messages.len(),
+                                    [
+                                        authoritative_request_budget(
+                                            send_budget,
+                                            send_budget_authoritative,
+                                            mid_loop_trim_tokens,
+                                        ),
+                                        mid_loop_trim_tokens,
+                                        send_budget,
+                                    ],
+                                    compaction_trigger_policy,
+                                    mid_loop_trim_threshold,
+                                ),
                                 cal,
                                 estimation,
                             )
@@ -11538,6 +11590,32 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                                         prompt_disposition,
                                         estimation,
                                     ),
+                                    send_budget::TriggerFit::new(
+                                        full_message_request_pressure_tokens(
+                                            prompt_tracker.current(
+                                                &messages,
+                                                tools_supported.then_some(&tools),
+                                                cal,
+                                                estimation,
+                                            ),
+                                            &messages,
+                                            tools_supported.then_some(&tools),
+                                            cal,
+                                            estimation,
+                                        ),
+                                        messages.len(),
+                                        [
+                                            authoritative_request_budget(
+                                                send_budget,
+                                                send_budget_authoritative,
+                                                mid_loop_trim_tokens,
+                                            ),
+                                            mid_loop_trim_tokens,
+                                            send_budget,
+                                        ],
+                                        compaction_trigger_policy,
+                                        mid_loop_trim_threshold,
+                                    ),
                                     cal,
                                     estimation,
                                 )
@@ -13651,6 +13729,8 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
                                 prompt_disposition,
                                 estimation,
                             ),
+                            // Responses compacts on its own path: keep the marker reserve.
+                            None,
                             cal,
                             estimation,
                         ),

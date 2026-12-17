@@ -291,6 +291,43 @@ pub(super) fn committed_responses_tokens(
     }
 }
 
+/// #1761: what a chat loop's compaction trigger reads at the round top, as it
+/// stands now: `current` is its token figure (the prompt tracker's or the
+/// gate's estimate, the larger, real tokens), `limit` the smallest budget it
+/// compares that to, and `messages_left` how many messages the count trigger
+/// still allows, when it can fire at all.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct TriggerFit {
+    pub(super) current: usize,
+    pub(super) limit: usize,
+    pub(super) messages_left: Option<usize>,
+}
+
+impl TriggerFit {
+    pub(super) fn new(
+        current: usize,
+        messages: usize,
+        limits: [Option<usize>; 3],
+        policy: crate::CompactionTriggerPolicy,
+        count_threshold: usize,
+    ) -> Option<Self> {
+        Some(Self {
+            current,
+            limit: limits.into_iter().flatten().filter(|&b| b > 0).min()?,
+            messages_left: (policy == crate::CompactionTriggerPolicy::MessageCount)
+                .then(|| count_threshold.saturating_sub(messages)),
+        })
+    }
+}
+
+/// The loop's own messages one send can add: the steer, the nudge and the
+/// plan pointer.
+const LOOP_MESSAGES_MAX: usize = 3;
+
+/// Estimate tokens held back from the whole-request room for the rounding of
+/// the calibrations between the trigger's currency and the gate's.
+const ROUNDING_MARGIN: usize = 8;
+
 /// #1761: the room a request has left for one more tool result, in the gate's
 /// own (uncalibrated) estimate tokens. `committed` is what compaction cannot
 /// take out ([`committed_request_tokens`]), `loop_added` what the loop's next
@@ -298,15 +335,30 @@ pub(super) fn committed_responses_tokens(
 /// `committed` leaves out, or an older one of the loop's own messages, so the
 /// largest marker is reserved only then. A page is cut to leave the reserve
 /// free, so its next send fits once compaction has aged out older rounds.
+/// `trigger`, when given, also prices the room left with no compaction at
+/// all; a page that fits it needs no marker reserve.
 /// `None` when the budget is not authoritative.
 pub(super) fn tool_result_room(
     authoritative_budget: Option<usize>,
     committed: Committed,
     loop_added: usize,
+    trigger: Option<TriggerFit>,
     calibration: f32,
     estimation: crate::tokens::TokenEstimation,
 ) -> Option<super::tools::ReadRoom> {
     let budget = calibrate_down(authoritative_budget?, calibration);
+    let notices = committed.pending * super::tools::ReadRoom::notice_bound(estimation);
+    // Room for a result with no compaction at all, by the trigger's own
+    // figures: then no marker comes, and the request stays whole.
+    let whole = trigger
+        .filter(|t| {
+            t.messages_left
+                .is_none_or(|left| left > committed.pending + LOOP_MESSAGES_MAX + 1)
+        })
+        .map_or(0, |t| {
+            calibrate_down(t.limit.saturating_sub(t.current), calibration)
+                .saturating_sub(loop_added + notices + ROUNDING_MARGIN)
+        });
     let marker = if committed.droppable || loop_added > 0 {
         estimate_request_tokens(
             &[serde_json::json!({
@@ -320,9 +372,8 @@ pub(super) fn tool_result_room(
         0
     };
     Some(super::tools::ReadRoom {
-        tokens: budget.saturating_sub(
-            committed.tokens + committed.pending * super::tools::ReadRoom::notice_bound(estimation),
-        ),
+        tokens: budget.saturating_sub(committed.tokens + notices),
+        whole,
         next_step: budget.saturating_sub(committed.tokens.saturating_sub(committed.round)),
         reserve: loop_added + marker,
         estimation,
