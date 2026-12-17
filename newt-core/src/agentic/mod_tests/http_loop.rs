@@ -828,6 +828,39 @@ async fn a_verdict_round_without_prose_is_the_harness_reply() {
     assert!(turn.harness_reply);
 }
 
+/// Keep loop state off the headless turn thread's stack. It overflowed in
+/// `headless_lifecycle_action_build_runs_ungated_by_default_caveats` and
+/// `headless_scratch_overrides_do_not_authorize_external_build_partitions`.
+#[test]
+fn routed_turn_futures_fit_in_two_words() {
+    use std::mem::{size_of, size_of_val};
+
+    let caveats = Caveats::top();
+    let context = || ctx("", &[], &caveats);
+    let routed = size_of_val(&chat_complete_routed(
+        context(),
+        None,
+        None,
+        None,
+        None,
+        &mut NoMcp,
+        None,
+    ));
+    let forwarded = size_of_val(&chat_complete_with_prompt_and_artifacts(
+        context(),
+        None,
+        None,
+        None,
+        None,
+        &mut NoMcp,
+    ));
+    let limit = 2 * size_of::<usize>();
+    assert!(
+        routed.max(forwarded) <= limit,
+        "routed future {routed} bytes, forwarded future {forwarded} bytes (limit {limit})",
+    );
+}
+
 #[tokio::test]
 async fn fallback_resumes_failed_generation_with_the_completed_tool_result() {
     use serde_json::{json, Value};

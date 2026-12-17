@@ -1035,14 +1035,15 @@ pub async fn chat_complete_with_prompt(
 /// while letting persistent and ephemeral TUI sessions expose the same
 /// append-only artifact surface. Both implementations are bound to the active
 /// conversation before they reach this function.
-pub async fn chat_complete_with_prompt_and_artifacts(
-    ctx: ChatCtx<'_>,
-    turn_prompt_context: Option<&crate::TurnPromptContext>,
-    prompt_source: Option<&dyn PromptSource>,
-    artifact_source: Option<&dyn artifact_read::ArtifactSource>,
-    artifact_sink: Option<&dyn artifact_read::PromptArtifactSink>,
-    mcp: &mut dyn McpTools,
-) -> anyhow::Result<(String, bool, Option<crate::TokenUsage>, u32)> {
+pub fn chat_complete_with_prompt_and_artifacts<'ctx, 'turn>(
+    ctx: ChatCtx<'ctx>,
+    turn_prompt_context: Option<&'turn crate::TurnPromptContext>,
+    prompt_source: Option<&'turn dyn PromptSource>,
+    artifact_source: Option<&'turn dyn artifact_read::ArtifactSource>,
+    artifact_sink: Option<&'turn dyn artifact_read::PromptArtifactSink>,
+    mcp: &'turn mut dyn McpTools,
+) -> impl std::future::Future<Output = anyhow::Result<(String, bool, Option<crate::TokenUsage>, u32)>>
+       + use<'ctx, 'turn> {
     chat_complete_routed(
         ctx,
         turn_prompt_context,
@@ -1052,11 +1053,33 @@ pub async fn chat_complete_with_prompt_and_artifacts(
         mcp,
         None,
     )
-    .await
 }
 
 /// Interactive dispatch can resume an exhausted generation at its current round.
-pub async fn chat_complete_routed(
+pub fn chat_complete_routed<'ctx, 'turn>(
+    ctx: ChatCtx<'ctx>,
+    turn_prompt_context: Option<&'turn crate::TurnPromptContext>,
+    prompt_source: Option<&'turn dyn PromptSource>,
+    artifact_source: Option<&'turn dyn artifact_read::ArtifactSource>,
+    artifact_sink: Option<&'turn dyn artifact_read::PromptArtifactSink>,
+    mcp: &'turn mut dyn McpTools,
+    handoff: Option<&'turn mut FailedRound>,
+) -> impl std::future::Future<Output = anyhow::Result<(String, bool, Option<crate::TokenUsage>, u32)>>
+       + use<'ctx, 'turn> {
+    // Box once at dispatch so the headless turn thread holds only a pointer
+    // while the provider loop drives inference and tools.
+    Box::pin(run_chat_turn(
+        ctx,
+        turn_prompt_context,
+        prompt_source,
+        artifact_source,
+        artifact_sink,
+        mcp,
+        handoff,
+    ))
+}
+
+async fn run_chat_turn(
     ctx: ChatCtx<'_>,
     turn_prompt_context: Option<&crate::TurnPromptContext>,
     prompt_source: Option<&dyn PromptSource>,
