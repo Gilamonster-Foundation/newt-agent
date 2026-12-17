@@ -365,6 +365,12 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 
 ### Fixed
 
+- `just clean` no longer needs the sccache cache. It runs `cargo clean` without the
+  `RUSTC_WRAPPER`, so an unreachable cache or rejected credentials cannot block it. Before,
+  `just clean` failed whenever the sccache probe failed, and Cargo 1.99 also stored the failed
+  `rustc -vV` probe in `target/.rustc_info.json` and replayed the error on every later command
+  in that project.
+  If a build still shows a stale sccache error, delete `target/.rustc_info.json`.
 - Published newt-core did not compile from crates.io. It needed agent-bridle
   code that only this workspace's `[patch]` supplies, and a crates.io user
   gets the unpatched release. The newt-agent-py sdist could not build either:
