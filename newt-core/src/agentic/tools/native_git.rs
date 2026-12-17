@@ -774,8 +774,6 @@ fn plan_governed_push(
     // Finding 6 (issue-1188 review #2641): the broker runs outside the
     // confined shell's fence, so it binds itself to the SAME authority a
     // confined command would have needed.
-    // Prefix (containment) semantics, as at every fs enforcement site:
-    // `permits_fs_read` is exact-match and would refuse a subdirectory.
     let cwd_str = cwd.to_string_lossy();
     if !newt_policy::caveats::permits_path(&caveats.fs_read, &cwd_str) {
         return Err(staging::Refusal::from(format!(
@@ -1207,8 +1205,6 @@ fn plan_governed_pr_create(
     let request = parse_governed_pr_create(&command.argv).map_err(syntax_refusal)?;
 
     // Finding 6: same cwd authority/exec binding as the push broker.
-    // Prefix (containment) semantics, as at every fs enforcement site:
-    // `permits_fs_read` is exact-match and would refuse a subdirectory.
     let cwd_str = cwd.to_string_lossy();
     if !newt_policy::caveats::permits_path(&caveats.fs_read, &cwd_str) {
         return Err(syntax_refusal(

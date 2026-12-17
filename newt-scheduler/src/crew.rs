@@ -1589,7 +1589,7 @@ mod tests {
     }
 
     /// Workspace that RECORDS every `read()` call, so a test can assert exactly
-    /// which navigator-selected files the harness actually opened. `target.rs`
+    /// which navigator-selected files the harness actually opened. The document
     /// drives the verify (passes once it contains "GOOD"), as in [`MemWs`].
     struct RecordingWs {
         files: BTreeMap<String, String>,
@@ -1613,16 +1613,14 @@ mod tests {
                 .collect()
         }
         fn run_test(&self) -> (bool, String) {
-            match self.files.get("target.rs") {
+            match self.files.get("./docs/a/b.rs") {
                 Some(c) if c.contains("GOOD") => (true, "ok".into()),
                 _ => (false, "FAILED".into()),
             }
         }
     }
 
-    /// Navigator selects one in-scope and one out-of-scope file; the planner makes
-    /// `target.rs` GOOD on its first reply so the loop converges in one attempt (the
-    /// curate read happens once, before the attempt loop).
+    /// The navigator requests neighboring files and the planner edits the document.
     struct ReadGateMock;
     #[async_trait]
     impl Dispatcher for ReadGateMock {
@@ -1633,8 +1631,8 @@ mod tests {
             _req: ChatRequest,
         ) -> anyhow::Result<ChatReply> {
             let content = match model {
-                "nav" => r#"{"relevant_files":["docs/x.rs","secret.rs"]}"#.to_string(),
-                "planner" => r#"{"edits":[{"path":"target.rs","new_content":"GOOD"}]}"#.to_string(),
+                "nav" => r#"{"relevant_files":["./docs/a/b.rs","./docs-old/x","./docsx","./docs/../secret"]}"#.to_string(),
+                "planner" => r#"{"edits":[{"path":"./docs/a/b.rs","new_content":"GOOD"}]}"#.to_string(),
                 "triage" => r#"{"summary":"","next_action":""}"#.to_string(),
                 other => panic!("unexpected model {other}"),
             };
@@ -1648,44 +1646,33 @@ mod tests {
 
     #[tokio::test]
     async fn refuses_to_read_outside_the_fs_read_leash() {
-        // #752: complete mediation for the READ axis. fs_read = Only(["docs/x.rs"])
-        // clamps reads to that one file; the navigator selects BOTH it and the
-        // out-of-scope `secret.rs`. The harness must read the in-scope file and must
-        // NOT read the denied one — otherwise the clamped caveat is silently ignored.
-        // RED on the pre-#752 code, which read every navigator pick unconditionally.
         let p = pool();
-        let mut ws = RecordingWs {
-            files: BTreeMap::from([
-                ("target.rs".to_string(), "BAD".to_string()),
-                ("docs/x.rs".to_string(), "DOC".to_string()),
-                ("secret.rs".to_string(), "TOPSECRET".to_string()),
-            ]),
-            reads: std::cell::RefCell::new(Vec::new()),
-        };
-        let read_clamped = newt_policy::caveats::Caveats {
-            fs_read: newt_policy::caveats::Scope::only(["docs/x.rs".to_string()]),
-            ..newt_policy::caveats::Caveats::top()
-        };
-        let out = run_crew(
-            &p,
-            &ReadGateMock,
-            &mut ws,
-            &cfg(3),
-            &read_clamped,
-            "make target.rs GOOD",
-            &[],
-        )
-        .await;
-        assert_eq!(out.status, CrewStatus::Passed, "{out:?}");
-        let reads = ws.reads.borrow();
-        assert!(
-            reads.iter().any(|r| r == "docs/x.rs"),
-            "the in-scope file must be read: {reads:?}"
-        );
-        assert!(
-            !reads.iter().any(|r| r == "secret.rs"),
-            "the out-of-scope file must NOT be read under the fs_read leash: {reads:?}"
-        );
+        for entry in ["./docs/a/b.rs", "./docs"] {
+            let path = "./docs/a/b.rs";
+            let mut workspace = RecordingWs {
+                files: BTreeMap::from([(path.to_owned(), "BAD".into())]),
+                reads: Default::default(),
+            };
+            let scope = Scope::only([entry.to_owned()]);
+            let caveats = Caveats {
+                fs_read: scope.clone(),
+                fs_write: scope,
+                ..Caveats::top()
+            };
+            let outcome = run_crew(
+                &p,
+                &ReadGateMock,
+                &mut workspace,
+                &cfg(1),
+                &caveats,
+                "edit the document",
+                &[],
+            )
+            .await;
+            assert_eq!(workspace.reads.into_inner(), [path], "read clamp {entry}");
+            assert_eq!(outcome.touched, [path], "write clamp {entry}");
+            assert_eq!(outcome.status, CrewStatus::Passed, "{outcome:?}");
+        }
     }
 
     /// Planner that always emits a lazy/elided placeholder for the target file.

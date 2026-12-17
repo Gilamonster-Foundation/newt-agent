@@ -1785,7 +1785,7 @@ async fn run_with(
     //
     // NOTE: the CWD fs-lock (newt_core::git_hardening::apply_cli_fs_grants, applied for
     // `newt code`) is NOT applied here yet — `run_crew` enforces `permits_fs_write`
-    // by EXACT match on the planner's (relative) edit paths, which an
+    // on the planner's relative edit paths, which an
     // absolute-workspace-root grant can't match, so the lock would deny
     // legitimate edits. The crew is already sandboxed by its isolated git
     // worktree. Reconciling the scheduler's path-enforcement with the lock is a

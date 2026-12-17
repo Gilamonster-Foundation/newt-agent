@@ -2,30 +2,28 @@ use super::*;
 
 #[test]
 fn tui_permits_path_prefix_semantics() {
-    use newt_policy::caveats::Scope;
+    use newt_policy::caveats::{Caveats, CaveatsExt, Scope};
     assert!(tui_permits_path(&Scope::All, "/anything/at/all"));
     assert!(!tui_permits_path(&Scope::<String>::none(), "/ws/file"));
-    let only = Scope::only(["/ws".to_string()]);
-    assert!(tui_permits_path(&only, "/ws/sub/file.rs"));
-    assert!(tui_permits_path(&only, "/ws"), "the workspace root itself");
-    assert!(!tui_permits_path(&only, "/elsewhere/file.rs"));
-    // `..` traversal must NOT escape: a path that lexically resolves outside
-    // the workspace is denied even though it textually begins with it.
-    assert!(
-        !tui_permits_path(&only, "/ws/../etc/passwd"),
-        "`..` traversal escapes the workspace"
-    );
-    assert!(
-        !tui_permits_path(&only, "/ws/../../etc/passwd"),
-        "repeated `..` traversal escapes the workspace"
-    );
-    // A sibling dir that merely shares the string prefix is not under /ws.
-    assert!(
-        !tui_permits_path(&only, "/ws-secret/file.rs"),
-        "sibling-prefix collision escapes the workspace"
-    );
-    // A `..` that stays inside the workspace is still permitted.
-    assert!(tui_permits_path(&only, "/ws/sub/../file.rs"));
+    let scope = Scope::only(["/ws".into()]);
+    let caveats = Caveats {
+        fs_read: scope.clone(),
+        fs_write: scope.clone(),
+        ..Caveats::top()
+    };
+    for (path, expected) in [
+        ("/ws", true),
+        ("/ws/sub/file.rs", true),
+        ("/ws/sub/../file.rs", true),
+        ("/elsewhere/file.rs", false),
+        ("/ws/../etc/passwd", false),
+        ("/ws/../../etc/passwd", false),
+        ("/ws-secret/file.rs", false),
+    ] {
+        assert_eq!(tui_permits_path(&scope, path), expected, "{path}");
+        assert_eq!(caveats.permits_fs_read(path), expected, "read {path}");
+        assert_eq!(caveats.permits_fs_write(path), expected, "write {path}");
+    }
 }
 
 /// Ratchet for the OPEN `fs-canonical-containment` deviation (issue #522,
