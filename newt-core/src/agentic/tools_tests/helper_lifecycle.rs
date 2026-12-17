@@ -763,7 +763,7 @@ fn lifecycle_run_of_non_build_tool_does_not_route() {
 fn issue_3675_wrapped_cargo_selects_build_authority() {
     let missed: Vec<_> = [
         "env -u X cargo test",
-        "VAR=1 cargo test",
+        "CARGO_INCREMENTAL=0 cargo test",
         "cd task && cargo test",
         "cd task && env -u RUSTC_WRAPPER CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=3 cargo test",
     ]
@@ -781,7 +781,16 @@ fn issue_3675_other_cargo_commands_keep_the_existing_execution_path() {
         "cd x && cargo run",
         "cd x && cargo doc",
         "cd x && cargo metadata",
-        "env FOO=1 cargo run",
+        "env CARGO_BUILD_JOBS=1 cargo run",
+        "cd x && timeout 5 cargo run",
+        "env -u X cargo run",
+        "env FOO=1 cargo fmt",
+        "env FOO=1 cargo metadata",
+        "env FOO=1 cargo tree",
+        "env FOO=1 cargo locate-project",
+        "env FOO=1 cargo pkgid",
+        "env FOO=1 cargo version",
+        "env FOO=1 cargo help",
         "env cargo doc --package 'example'",
         "env cargo build && cargo test",
         "env cargo test 2>&1",
@@ -812,6 +821,11 @@ fn issue_3675_other_cargo_commands_keep_the_existing_execution_path() {
 #[test]
 fn issue_3675_no_build_authority_for_extra_programs() {
     for source in [
+        "cd x && cargo run | sh",
+        "env cargo run $(evil)",
+        "cd x && cargo fmt; evil",
+        "cd x && cargo run > /etc/x",
+        "cd x && cargo run && evil",
         "env cargo build; other-command",
         "cd task && cargo test && other-command",
         "env PATH=alternate cargo test",
@@ -843,6 +857,25 @@ fn issue_3675_no_build_authority_for_extra_programs() {
         "env PATH=alternate cargo t'es't 2>&1",
         "env cargo test --config alternate",
         "env cargo test -Zunstable-options 2>&1",
+        "env RUSTFLAGS=alternate cargo t",
+        "env RUSTC_WRAPPER=/x cargo b",
+        "cd x && CARGO_HOME=/x cargo c",
+        "RUSTFLAGS=alternate cargo t",
+        "env FOO=1 cargo run",
+        "env FOO=1 cargo r",
+        "env FOO=1 cargo doc",
+        "env FOO=1 cargo d",
+        "env FOO=1 cargo bench",
+        "env FOO=1 cargo install",
+        "env FOO=1 cargo rustc",
+        "env FOO=1 cargo rustdoc",
+        "env FOO=1 cargo fix",
+        "env FOO=1 cargo custom",
+        "env FOO=1 cargo fmt && cargo t",
+        "env FOO=1 timeout 5 cargo run",
+        "env -u RUSTC_WRAPPER cargo run",
+        "env -u CARGO_NET_OFFLINE cargo run",
+        "env -u PATH cargo fmt",
     ] {
         for route_builtins in [false, true] {
             let refusal = crate::agentic::routing::RouteTable::builtin()
@@ -860,6 +893,36 @@ fn issue_3675_no_build_authority_for_extra_programs() {
             );
         }
         assert!(lifecycle_build_route(source).is_err(), "{source}");
+    }
+}
+
+#[test]
+fn issue_3675_builtin_build_aliases_select_the_standard_cargo_command() {
+    use crate::agentic::routing::{is_build_work, RouteDecision, RouteTable};
+    for (alias, sub) in [("b", "build"), ("c", "check"), ("t", "test")] {
+        let argv = ["cargo", "+stable", alias, "--lib"].map(str::to_owned);
+        for prefix in ["", "env CARGO_INCREMENTAL=0 "] {
+            let command = format!("{prefix}{}", argv.join(" "));
+            let (decision, wrapped) = RouteTable::builtin()
+                .execution_route(
+                    &serde_json::json!({ "command": command }),
+                    std::path::Path::new("."),
+                    &crate::Scope::none(),
+                    true,
+                    true,
+                )
+                .unwrap();
+            assert_eq!(
+                decision,
+                RouteDecision::Route {
+                    tool: "build_exec",
+                    args: serde_json::json!({ "argv": ["cargo", "+stable", sub, "--lib"] }),
+                },
+                "{command}"
+            );
+            assert_eq!(wrapped.is_some(), !prefix.is_empty());
+        }
+        assert!(is_build_work("cargo", &argv));
     }
 }
 
@@ -900,6 +963,12 @@ fn issue_3675_only_the_requested_argv_and_environment_reach_cargo() {
         );
         Ok::<_, String>((args, build.apply_env(request)?))
     };
+    // Ground the shell unset check against the grants of a real build request.
+    let (_, request) = prepare("env cargo test").unwrap();
+    for (name, _) in request.env_grants() {
+        let source = format!("env -u {name} cargo run");
+        assert!(lifecycle_build_route(&source).is_err(), "{source}");
+    }
     for env in [
         "-u X RUSTC_WRAPPER=",
         "-u RUSTC_WRAPPER",

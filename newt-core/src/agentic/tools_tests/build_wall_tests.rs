@@ -10,6 +10,17 @@ fn default_wall() -> Duration {
     Duration::from_secs(crate::RunCommandBudget::DEFAULT_SECS)
 }
 
+#[test]
+fn issue_3675_routed_build_wall_honors_the_shorter_positive_limit() {
+    let limit = Duration::from_secs(10);
+    for (routed, seconds) in [(None, 10), (Some(0), 10), (Some(4), 4), (Some(20), 10)] {
+        assert_eq!(
+            super::routed_build_wall(routed, limit),
+            Duration::from_secs(seconds)
+        );
+    }
+}
+
 /// #2732: prepared compound builds retain the build executor budget.
 #[test]
 fn a_compound_cargo_command_keeps_the_build_wall() {

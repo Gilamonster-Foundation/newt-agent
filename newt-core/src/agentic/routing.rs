@@ -70,11 +70,17 @@ const SHELL_ROUTES: &[ShellRoute] = &[
     },
 ];
 
-/// `cargo` subcommands that route to the confined build lane (`build_exec`,
-/// `tools.rs`) — pure DATA. Deliberately excludes `run`/`install`/`publish`
-/// and anything else that changes what's installed or reaches the network;
-/// those stay on the exec path.
-const CARGO_BUILD_SUBCOMMANDS: &[&str] = &["build", "check", "test", "clippy"];
+/// Pin built-in build aliases to their standard subcommand in literal argv.
+/// Passing the alias itself would let Cargo config redefine the routed command.
+fn cargo_build_subcommand(word: &str) -> Option<&'static str> {
+    match word {
+        "b" | "build" => Some("build"),
+        "c" | "check" => Some("check"),
+        "t" | "test" => Some("test"),
+        "clippy" => Some("clippy"),
+        _ => None,
+    }
+}
 
 /// Is `program` a build tool this repo recognises — the single table both
 /// [`RouteTable::classify`]'s clean-argv route AND (F20) the confined shell's
@@ -113,7 +119,7 @@ pub(crate) fn is_build_work(program: &str, argv: &[String]) -> bool {
                         }
                     }
                     word if word.starts_with("--color=") || word.starts_with("--config=") => {}
-                    sub => return CARGO_BUILD_SUBCOMMANDS.contains(&sub),
+                    sub => return cargo_build_subcommand(sub).is_some(),
                 }
             }
             false
@@ -207,6 +213,8 @@ pub(crate) struct RouteTable {
 
 const WRAPPED_BUILD_REFUSAL: &str =
     "capability denied: build authority requires a standalone Cargo invocation with literal arguments; no command ran";
+const BUILD_ENV_REFUSAL: &str =
+    "capability denied: build authority permits only build jobs, incremental compilation and empty compiler wrapper assignments; no command ran";
 
 pub(super) struct WrappedCargo {
     pub cwd: Option<String>,
@@ -271,9 +279,6 @@ impl RouteTable {
         let (first, tail) = word(body);
         let uses_env = first == "env";
         let starts_cd = word(source).0 == "cd";
-        if !uses_env && !starts_cd {
-            return Ok(None);
-        }
         let mut cargo = if uses_env { tail } else { body };
         let mut env = std::collections::BTreeMap::new();
         while uses_env && word(cargo).0 == "-u" {
@@ -291,9 +296,13 @@ impl RouteTable {
             env.insert(name.to_owned(), Some(value.to_owned()));
             cargo = word(cargo).1;
         }
+        if !uses_env && !starts_cd && env.is_empty() {
+            return Ok(None);
+        }
         // Let the existing timeout grammar identify the executable. Keep the
         // wrapper in `cargo` so the build route also retains its time limit.
-        let first = word(strip_leading_timeout(cargo).map_or(cargo, |(_, rest)| rest)).0;
+        let cargo_command = strip_leading_timeout(cargo).map_or(cargo, |(_, rest)| rest);
+        let first = word(cargo_command).0;
         if first != "cargo" {
             // Only the literal shape below may acquire authority. Use the
             // shell's existing inventory to refuse a build elsewhere in an
@@ -342,18 +351,23 @@ impl RouteTable {
             args,
         } = self.classify_after_cd(cargo)
         else {
-            // A shell fallback evaluates its own env prefix. An unset needs
-            // the prepared request to check pins or preserve an empty wrapper.
-            if env.values().all(Option::is_some)
-                && !env.keys().any(|name| name.eq_ignore_ascii_case("PATH"))
-                && cargo_shell_fallback(cargo, build_env)
+            // The shell evaluates the original prefix. It may unset an absent
+            // name, but must preserve the fence's pins and executable lookup.
+            if env.iter().all(|(name, value)| {
+                !name.eq_ignore_ascii_case("PATH")
+                    && (value.is_some() || !crate::confined_exec::is_build_env_pin(name))
+            }) && cargo_shell_fallback(cargo_command, build_env)
             {
                 return Ok(None);
             }
-            return Err(WRAPPED_BUILD_REFUSAL);
+            return Err(if build_env {
+                WRAPPED_BUILD_REFUSAL
+            } else {
+                BUILD_ENV_REFUSAL
+            });
         };
         if !build_env {
-            return Err("capability denied: build authority permits only build jobs, incremental compilation and empty compiler wrapper assignments; no command ran");
+            return Err(BUILD_ENV_REFUSAL);
         }
         let build = WrappedCargo { cwd, args, env };
         if build.argv().any(|word| word.contains(['#', '{', '}'])) {
@@ -650,14 +664,12 @@ fn cargo_shell_fallback(source: &str, build_env: bool) -> bool {
         if args.iter().any(|arg| cargo_config_override(arg)) {
             return false;
         }
-        // A non-build subcommand may have its normal shell environment.
-        // Require the build allowlist for chains, probes without a subcommand,
-        // and build commands that fell through because of shell syntax.
-        let ordinary_subcommand = args.first().is_some_and(|sub| {
-            sub.starts_with(|c: char| c.is_ascii_alphabetic())
-                && !CARGO_BUILD_SUBCOMMANDS.contains(&sub.as_str())
-        });
-        if !build_env && (inspection.commands.len() != 1 || !ordinary_subcommand) {
+        // Only a single, known non-compiling command gets the env waiver.
+        let non_compiling = matches!(
+            args.first().map(String::as_str),
+            Some("fmt" | "metadata" | "tree" | "locate-project" | "pkgid" | "version" | "help")
+        );
+        if !build_env && (inspection.commands.len() != 1 || !non_compiling) {
             return false;
         }
     }
@@ -1285,15 +1297,15 @@ fn cargo_build_route(rest: &[&str]) -> RouteDecision {
     let Some((sub, rest)) = rest.split_first() else {
         return RouteDecision::Exec;
     };
-    if !CARGO_BUILD_SUBCOMMANDS.contains(sub) {
+    let Some(sub) = cargo_build_subcommand(sub) else {
         return RouteDecision::Exec;
-    }
+    };
     if rest.iter().any(|tok| cargo_config_override(tok)) {
         return RouteDecision::Exec;
     }
     let mut argv = vec!["cargo".to_string()];
     argv.extend(toolchain.map(str::to_string));
-    argv.push((*sub).to_string());
+    argv.push(sub.to_string());
     argv.extend(rest.iter().map(|t| (*t).to_string()));
     RouteDecision::Route {
         tool: "build_exec",
