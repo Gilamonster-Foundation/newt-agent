@@ -64,7 +64,7 @@ fn no_net_caveats() -> Caveats {
     }
 }
 
-fn web_fetch_request(host: &str) -> PermissionRequest {
+pub(crate) fn web_fetch_request(host: &str) -> PermissionRequest {
     PermissionRequest {
         tool: "web_fetch".to_string(),
         kind: DenialKind::Net,
@@ -174,39 +174,44 @@ fn prompt_scenario_child() {
         .expect("valid MCP prompt configuration");
         state.mcp_net_prompt_default = Some(config.mcp_net_prompt_default);
     }
-    let allowed = {
-        let mut gate = PromptPermissionGate {
-            pending_command_retries: Default::default(),
-            state: &mut state,
-            base: no_net_caveats(),
-            key_path: None,
-            conversation_id: "conv-prompt-visibility".to_string(),
-            log_path: None,
-            denials_path: None,
-            config_path: None,
-            preset_clamp: None,
-            delegation: None,
-            danger: danger::DangerTable::builtin(),
-            color: true,
-            verbose: false,
-            authorization_prompts_enabled: true,
-            web_decision_timeout: std::time::Duration::from_secs(2),
-            cancel: None,
-            exit: None,
-            ask_surface: None,
-            #[cfg(feature = "rich-tui")]
-            open_panel: None,
-            ask_human: prompt_permission_choice,
-        };
-        matches!(
-            gate.ask(std::slice::from_ref(&request)),
-            newt_policy::PermissionDecision::Allow(_)
-        )
-    };
+    let allowed = ask_test_permission(&mut state, &request);
     drop(spinner);
     if mcp_once || mcp_deny {
         println!("PROMPT-MCP-DEFAULT:{allowed}:{}", state.decisions[0].scope);
     }
+}
+
+pub(crate) fn ask_test_permission(
+    state: &mut PermissionPromptState,
+    request: &PermissionRequest,
+) -> bool {
+    let mut gate = PromptPermissionGate {
+        pending_command_retries: Default::default(),
+        state,
+        base: no_net_caveats(),
+        key_path: None,
+        conversation_id: "conv-prompt-visibility".to_string(),
+        log_path: None,
+        denials_path: None,
+        config_path: None,
+        preset_clamp: None,
+        delegation: None,
+        danger: danger::DangerTable::builtin(),
+        color: true,
+        verbose: false,
+        authorization_prompts_enabled: true,
+        web_decision_timeout: std::time::Duration::from_secs(2),
+        cancel: None,
+        exit: None,
+        ask_surface: None,
+        #[cfg(feature = "rich-tui")]
+        open_panel: None,
+        ask_human: prompt_permission_choice,
+    };
+    matches!(
+        gate.ask(std::slice::from_ref(request)),
+        newt_policy::PermissionDecision::Allow(_)
+    )
 }
 
 fn prompt_control_child(env: &str, expected: &str, key: &str, child: &str) {

@@ -33,14 +33,18 @@ fn hold_for_parent() {
     assert_eq!(release, "\n");
 }
 
-/// The one place this file re-runs the test binary as a child (the spawn
-/// inventory counts sites per file): one ignored child test on the pty,
-/// selected by `marker`.
-fn spawn_child(pty: &Pty, child: &str, marker: &str) -> std::process::Child {
+/// Re-run one ignored child test with its standard streams on the PTY.
+fn spawn_child(
+    pty: &Pty,
+    child: &str,
+    dir: impl AsRef<std::path::Path>,
+    env: &[(&str, &str)],
+) -> std::process::Child {
     std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", child, "--ignored", "--nocapture"])
-        .env(marker, "1")
         .env("TERM", "xterm-256color")
+        .envs(env.iter().copied())
+        .current_dir(dir)
         .stdin(pty.slave_stdio())
         .stdout(pty.slave_stdio())
         .stderr(pty.slave_stdio())
@@ -258,7 +262,7 @@ fn rich_file_changes_use_real_scroll_resize_interrupt_and_termios_restoration() 
     let pty = Pty::open();
     pty.resize(24, 80);
     let before = pty.termios_snapshot();
-    let mut child = spawn_child(&pty, CHILD, "NEWT_RICH_FILE_CHANGE_CHILD");
+    let mut child = spawn_child(&pty, CHILD, ".", &[("NEWT_RICH_FILE_CHANGE_CHILD", "1")]);
     let mut live = Live {
         pty: &pty,
         grid: ScreenModel::new(80),
@@ -326,7 +330,7 @@ fn rich_file_changes_use_real_scroll_resize_interrupt_and_termios_restoration() 
 fn a_tall_live_frame_finishes_and_the_result_lands_under_the_header() {
     let pty = Pty::open();
     pty.resize(24, 80);
-    let mut child = spawn_child(&pty, LIVE_CHILD, "NEWT_LIVE_FRAME_CHILD");
+    let mut child = spawn_child(&pty, LIVE_CHILD, ".", &[("NEWT_LIVE_FRAME_CHILD", "1")]);
     let mut pump = Pump::new(&pty, true, 24);
     let reached = pump.until("RESULT-LINE").is_some();
     pty.type_in("\n");
@@ -358,4 +362,271 @@ fn a_tall_live_frame_finishes_and_the_result_lands_under_the_header() {
             .any(|row| row.contains("spill-") || row.contains('▒') || row.contains('▲')),
         "frame residue after finish: {grid:#?}"
     );
+}
+
+// The socket releases the simulated producer independently of the keyboard.
+// Only the watcher and the permission reader consume bytes from the PTY.
+mod spill_input {
+    use super::*;
+    use crate::permissions::PermissionPromptState;
+    use crate::prompt_visibility_test::{ask_test_permission, web_fetch_request};
+    use newt_core::tty::MODAL_INPUT_GLYPH;
+    use std::io::{Read, Write};
+    use std::os::unix::net::{UnixListener, UnixStream};
+
+    const TEST: &str = "live_spill::tests::terminal::spill_input::child";
+    const FRAME: &str = "producer ready";
+    const UPDATE: &str = "producer update";
+
+    fn receive(mut control: &UnixStream, expected: u8) {
+        let mut byte = [0];
+        control.read_exact(&mut byte).unwrap();
+        assert_eq!(byte, [expected]);
+    }
+
+    // Ctrl+D has no visible acknowledgement in this turn watcher. Prove that
+    // the keyboard bytes arrived AND were consumed before ending the turn.
+    // An empty input queue alone could mean they have not reached the slave yet.
+    fn wait_for_type_ahead_read(mut control: &UnixStream) {
+        let until = Instant::now() + REACH;
+        let reader = loop {
+            if let Some(reader) = newt_core::tty::try_watch_stdin() {
+                break reader;
+            }
+            assert!(Instant::now() < until, "watcher held stdin");
+            std::thread::yield_now();
+        };
+        control.write_all(b"k").unwrap();
+        let wait_for_pending = |expected| loop {
+            let mut pending: libc::c_int = 0;
+            assert_eq!(unsafe { libc::ioctl(0, libc::FIONREAD, &mut pending) }, 0);
+            if pending == expected {
+                break;
+            }
+            assert!(
+                Instant::now() < until,
+                "expected {expected} keyboard bytes, saw {pending}"
+            );
+            std::thread::yield_now();
+        };
+        wait_for_pending(2); // Ctrl+D and the printable witness
+        drop(reader);
+        wait_for_pending(0);
+    }
+
+    #[test]
+    #[ignore = "child of the spill input PTY tests"]
+    fn child() {
+        let Ok(owner) = std::env::var("NEWT_SPILL_INPUT_OWNER") else {
+            return;
+        };
+        let case = std::env::var("NEWT_SPILL_INPUT_CASE").unwrap();
+        assert!(unsafe { libc::setsid() } >= 0);
+        assert_eq!(unsafe { libc::ioctl(0, libc::TIOCSCTTY as _, 0) }, 0);
+        let control = UnixStream::connect("control.sock").unwrap();
+        control.set_read_timeout(Some(REACH)).unwrap();
+        let renderer = LiveSpillRenderer::stdout(4, false, Default::default()).unwrap();
+        let cancel = AtomicBool::new(false);
+        let spill = (owner != "none").then_some(renderer.as_ref() as &dyn crate::SpillInput);
+        crate::with_live_spill_watch(true, &cancel, false, spill, || {
+            if spill.is_some() {
+                // Drive the same callbacks as a streaming tool. The component
+                // also produces output before a separate tool starts.
+                renderer.start(1);
+                if owner == "component" {
+                    renderer.write(1, ToolOutputStream::Stdout, b"indexing\n");
+                    // This producer's generation outlives a whole, separate tool call.
+                    let (listing, ok) = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .unwrap()
+                        .block_on(newt_core::execute_tool_quiet(
+                            "list_dir",
+                            &serde_json::json!({"path": "."}),
+                            ".",
+                            &newt_core::Caveats::top(),
+                        ));
+                    assert!(ok && listing.contains("control.sock"), "{listing}");
+                }
+                renderer.write(1, ToolOutputStream::Stdout, format!("{FRAME}\n").as_bytes());
+            } else {
+                println!("watcher ready");
+            }
+            match case.as_str() {
+                "prompt" => {
+                    receive(&control, b'?');
+                    std::thread::scope(|scope| {
+                        scope.spawn(|| {
+                            receive(&control, b'w');
+                            renderer.write(
+                                1,
+                                ToolOutputStream::Stdout,
+                                format!("{UPDATE}\n").as_bytes(),
+                            );
+                            (&control).write_all(b"w").unwrap();
+                        });
+                        let mut state = PermissionPromptState::default();
+                        state.prompt_default = Some(newt_policy::PermissionAction::Deny);
+                        assert!(ask_test_permission(
+                            &mut state,
+                            &web_fetch_request("spill-target")
+                        ));
+                    });
+                    // The parent inspects the restored frame before the producer finishes.
+                    receive(&control, b'f');
+                }
+                "ctrl_d" => {
+                    wait_for_type_ahead_read(&control);
+                }
+                "ctrl_c" | "esc" => {
+                    let until = Instant::now() + REACH;
+                    while !cancel.load(Ordering::Relaxed) {
+                        assert!(
+                            Instant::now() < until,
+                            "{case} did not interrupt the {owner} turn"
+                        );
+                        std::thread::yield_now();
+                    }
+                }
+                _ => unreachable!(),
+            }
+            if spill.is_some() {
+                renderer.finish(1);
+            }
+        });
+        if case == "ctrl_d" {
+            use crate::chat::{InputSurface, ReadOutcome};
+            assert!(!cancel.load(Ordering::Relaxed), "Ctrl+D cancelled the turn");
+            assert_eq!(crate::type_ahead::take(), "x");
+            let mut editor = crate::lean_input::LeanSurface::new(None).unwrap();
+            assert!(matches!(
+                editor.read_line("empty prompt> ").unwrap(),
+                ReadOutcome::Eof
+            ));
+        }
+        println!("turn returned");
+        hold_for_parent();
+    }
+
+    fn run(owner: &str, case: &str) {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = UnixListener::bind(dir.path().join("control.sock")).unwrap();
+        let pty = Pty::open_with_cursor_model(|stream| {
+            let (_, (row, col)) = erasing_screen(stream, 24);
+            (row as u16, col as u16)
+        });
+        pty.resize(24, 80);
+        let mut child = spawn_child(
+            &pty,
+            TEST,
+            dir.path(),
+            &[
+                ("NEWT_COLOR", "never"),
+                ("NEWT_SPILL_INPUT_OWNER", owner),
+                ("NEWT_SPILL_INPUT_CASE", case),
+            ],
+        );
+        // Always reap the child, including on a screen assertion failure.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let wait = |text: &str| {
+                assert!(
+                    pty.wait_for_screen(text, REACH),
+                    "{owner}/{case}: missing {text:?}: {:?}",
+                    pty.screen()
+                );
+            };
+            let ready = if owner == "none" {
+                "watcher ready"
+            } else {
+                FRAME
+            };
+            wait(ready);
+            let mut transcript = pty.screen();
+            assert!(erasing_screen(&transcript, 24)
+                .0
+                .iter()
+                .any(|row| row.contains(ready)));
+            let (mut control, _) = listener.accept().unwrap();
+            control.set_read_timeout(Some(REACH)).unwrap();
+            match case {
+                "ctrl_c" => pty.type_in("\x03"),
+                "esc" => pty.type_in("\x1b"),
+                "ctrl_d" => {
+                    receive(&control, b'k');
+                    pty.type_in("\x04x");
+                    wait("empty prompt> ");
+                    pty.type_in("\x04");
+                }
+                "prompt" => {
+                    control.write_all(b"?").unwrap();
+                    wait(MODAL_INPUT_GLYPH);
+                    control.write_all(b"w").unwrap();
+                    receive(&control, b'w');
+                    pty.type_in("a");
+                    wait(&format!("{MODAL_INPUT_GLYPH}a"));
+                    let modal = pty.screen();
+                    transcript.push_str(&modal);
+                    let grid = erasing_screen(&transcript, 24).0.join("\n");
+                    let question = crate::permissions::permission_interaction(
+                        &web_fetch_request("spill-target"),
+                        &crate::danger::DangerTable::builtin(),
+                        newt_policy::PermissionAction::Deny,
+                    );
+                    let menu = newt_core::markup::plain::render(&question.definition);
+                    assert!(
+                        grid.contains(menu.trim_end()),
+                        "permission menu was overwritten\n{grid}"
+                    );
+                    assert!(
+                        !grid.contains(FRAME) && !modal.contains(UPDATE),
+                        "{owner}: producer drew during the permission prompt\n{grid}"
+                    );
+                    pty.type_in("\r");
+                    wait(UPDATE);
+                    transcript.push_str(&pty.screen());
+                    let restored = erasing_screen(&transcript, 24).0.join("\n");
+                    assert!(
+                        restored.contains(FRAME) && restored.contains(UPDATE),
+                        "{restored}"
+                    );
+                    control.write_all(b"f").unwrap();
+                }
+                _ => unreachable!(),
+            }
+            wait("turn returned");
+            pty.type_in("\n");
+        }));
+        if result.is_err() {
+            let _ = child.kill();
+        }
+        let status = wait_for_child(&mut child, REACH);
+        if let Err(err) = result {
+            std::panic::resume_unwind(err);
+        }
+        assert!(
+            status.is_some_and(|s| s.success()),
+            "{owner}/{case}: {:?}",
+            pty.screen()
+        );
+    }
+
+    macro_rules! cases {
+        ($owner:ident, $($case:ident),+) => {
+            mod $owner {
+                $(
+                    /// Grounds the mocked watcher and ephemeral suspension tests with
+                    /// real keystrokes and the producer's frame on the terminal grid.
+                    #[test]
+                    #[ignore = "real-PTY acceptance tier"]
+                    fn $case() {
+                        super::run(stringify!($owner), stringify!($case));
+                    }
+                )+
+            }
+        };
+    }
+
+    cases!(none, ctrl_d);
+    cases!(tool, ctrl_c, ctrl_d, esc, prompt);
+    cases!(component, ctrl_c, ctrl_d, esc, prompt);
 }
