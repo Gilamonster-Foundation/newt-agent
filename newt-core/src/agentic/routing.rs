@@ -15,6 +15,7 @@
 //! caller's workspace and read scope. A command that cannot be translated
 //! faithfully stays on the normal exec path.
 
+use crate::shell_inspect::{inspect_shell, InspectedCommand, ShellInspection};
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -150,34 +151,35 @@ pub(super) fn find_build_program(
     source: &str,
     predicate: fn(&str, &[String]) -> bool,
 ) -> Option<String> {
-    fn find(
-        inspection: &crate::shell_inspect::ShellInspection,
-        predicate: fn(&str, &[String]) -> bool,
-    ) -> Option<String> {
-        for command in &inspection.commands {
-            if let Some(program) = command
-                .program
-                .as_deref()
-                .filter(|program| predicate(program, &command.argv))
-            {
-                return Some(program.to_owned());
-            }
-            for child in &command.descendant_execs {
-                if predicate(&child.program, &child.argv) {
-                    return Some(child.program.clone());
-                }
+    find_program(&inspect_shell(source).ok()?, |program, argv, _| {
+        predicate(program, argv)
+    })
+}
+
+/// Descendants inherit the environment of the stage that launched them.
+fn find_program(
+    inspection: &ShellInspection,
+    predicate: impl Fn(&str, &[String], &InspectedCommand) -> bool + Copy,
+) -> Option<String> {
+    for command in &inspection.commands {
+        if let Some(program) = command
+            .program
+            .as_deref()
+            .filter(|program| predicate(program, &command.argv, command))
+        {
+            return Some(program.to_owned());
+        }
+        for child in &command.descendant_execs {
+            if predicate(&child.program, &child.argv, command) {
+                return Some(child.program.clone());
             }
         }
-        inspection
-            .constructs
-            .iter()
-            .filter_map(|construct| construct.inspection.as_ref())
-            .find_map(|nested| find(nested, predicate))
     }
-    find(
-        &crate::shell_inspect::inspect_shell(source).ok()?,
-        predicate,
-    )
+    inspection
+        .constructs
+        .iter()
+        .filter_map(|construct| construct.inspection.as_ref())
+        .find_map(|nested| find_program(nested, predicate))
 }
 
 /// Shell control / redirection / substitution metacharacters. A command
@@ -215,6 +217,84 @@ const WRAPPED_BUILD_REFUSAL: &str =
     "capability denied: build authority requires a standalone Cargo invocation with literal arguments; no command ran";
 const BUILD_ENV_REFUSAL: &str =
     "capability denied: build authority permits only build jobs, incremental compilation and empty compiler wrapper assignments; no command ran";
+
+fn word(s: &str) -> (&str, &str) {
+    let (first, tail) = split_first_token(s).unwrap_or_default();
+    (first, tail.trim_start())
+}
+
+/// Consume the same literal assignments for routed and shell builds. Check
+/// each one before a repeated name can replace its value in the routed map.
+fn build_assignments(mut rest: &str, mut record: impl FnMut(&str, &str)) -> (&str, bool) {
+    let source = rest;
+    let mut allowed = true;
+    while let Some((name, value)) = word(rest).0.split_once('=') {
+        if !crate::shell_env::is_env_name(name) {
+            break;
+        }
+        allowed &= matches!(
+            (name, value),
+            ("CARGO_INCREMENTAL" | "CARGO_BUILD_JOBS", _)
+                | ("RUSTC_WRAPPER" | "RUSTC_WORKSPACE_WRAPPER", "")
+        );
+        record(name, value);
+        rest = word(rest).1;
+    }
+    let prefix = &source[..source.len() - rest.len()];
+    allowed &= !prefix.contains(SHELL_META)
+        && !prefix.contains(BUILD_UNSAFE)
+        && !prefix.contains(['{', '}'])
+        && !prefix.contains(|c: char| c.is_whitespace() && !matches!(c, ' ' | '\t'));
+    (rest, allowed)
+}
+
+/// A leading wrapper that failed literal translation cannot carry Cargo.
+/// Otherwise check the prefix of every Cargo stage before shell dispatch.
+fn check_cargo_stages(source: &str, wrapped: bool) -> Result<(), &'static str> {
+    let candidate =
+        |s: &str| s.contains("cargo") && (wrapped || s.contains('=') || s.contains("env"));
+    if !candidate(source) && !source.contains(['\'', '"', '\\']) {
+        return Ok(());
+    }
+    let Ok(inspection) = inspect_shell(source) else {
+        // The inspector rejects dispatchers (including env) and subshells.
+        // Use unquoted text only to refuse a possible opaque Cargo invocation.
+        let plain = brush_parser::unquote_str(&source.replace("\\\n", ""));
+        if candidate(&plain) {
+            return Err(WRAPPED_BUILD_REFUSAL);
+        }
+        return Ok(());
+    };
+    let refused = find_program(&inspection, |program, _, stage| {
+        if Path::new(program.trim())
+            .file_name()
+            .is_none_or(|p| p != "cargo")
+        {
+            return false;
+        }
+        if wrapped {
+            return true;
+        }
+        if !stage.source.contains('=') || stage.checked_argv(true).is_ok() {
+            return false;
+        }
+        // Bare assignments are in the stage source but omitted from argv.
+        let (rest, allowed) = build_assignments(&stage.source, |_, _| {});
+        !allowed
+            || stage
+                .argv
+                .first()
+                .is_none_or(|program| word(rest).0 != program)
+    });
+    if refused.is_some() {
+        return Err(if wrapped {
+            WRAPPED_BUILD_REFUSAL
+        } else {
+            BUILD_ENV_REFUSAL
+        });
+    }
+    Ok(())
+}
 
 pub(super) struct WrappedCargo {
     pub cwd: Option<String>,
@@ -272,10 +352,6 @@ impl RouteTable {
         let source = source.trim();
         let cd = split_leading_cd(source);
         let body = cd.map_or(source, |(_, body)| body);
-        fn word(s: &str) -> (&str, &str) {
-            let (first, tail) = s.split_at(s.find(char::is_whitespace).unwrap_or(s.len()));
-            (first, tail.trim_start())
-        }
         let (first, tail) = word(body);
         let uses_env = first == "env";
         let starts_cd = word(source).0 == "cd";
@@ -289,40 +365,15 @@ impl RouteTable {
             env.insert(name.to_owned(), None);
             cargo = tail;
         }
-        let mut assignments_allowed = true;
-        while let Some((name, value)) = word(cargo).0.split_once('=') {
-            if !crate::shell_env::is_env_name(name) {
-                break;
-            }
-            // Check each assignment before a repeated name replaces its value.
-            assignments_allowed &= matches!(
-                (name, value),
-                ("CARGO_INCREMENTAL" | "CARGO_BUILD_JOBS", _)
-                    | ("RUSTC_WRAPPER" | "RUSTC_WORKSPACE_WRAPPER", "")
-            );
+        let (cargo, assignments_allowed) = build_assignments(cargo, |name, value| {
             env.insert(name.to_owned(), Some(value.to_owned()));
-            cargo = word(cargo).1;
-        }
-        if !uses_env && !starts_cd && env.is_empty() {
-            return Ok(None);
-        }
+        });
+        let wrapped = uses_env || starts_cd || !env.is_empty();
         // Let the existing timeout grammar identify the executable. Keep the
         // wrapper in `cargo` so the build route also retains its time limit.
         let cargo_command = strip_leading_timeout(cargo).map_or(cargo, |(_, rest)| rest);
-        let first = word(cargo_command).0;
-        if first != "cargo" {
-            // Only the literal shape below may acquire authority. Use the
-            // shell's existing inventory to refuse a build elsewhere in an
-            // ambiguous wrapper; env's split-string operand is opaque to it.
-            let inspected = if uses_env { cargo } else { source };
-            if (uses_env && first.starts_with('-') && cargo.contains("cargo"))
-                || find_build_program(inspected, |p, _| {
-                    Path::new(p).file_name().is_some_and(|name| name == "cargo")
-                })
-                .is_some()
-            {
-                return Err(WRAPPED_BUILD_REFUSAL);
-            }
+        if !wrapped || word(cargo_command).0 != "cargo" {
+            check_cargo_stages(source, wrapped)?;
             return Ok(None);
         }
         if !assignments_allowed {
@@ -340,12 +391,7 @@ impl RouteTable {
             .transpose()?;
         // Only horizontal blanks separate the wrapper's words. In particular
         // a newline before cargo would start a separate shell command.
-        let prefix = &body[..body.len() - cargo.len()];
-        if source.contains(|c: char| c.is_whitespace() && !matches!(c, ' ' | '\t'))
-            || prefix.contains(SHELL_META)
-            || prefix.contains(BUILD_UNSAFE)
-            || prefix.contains(['{', '}'])
-        {
+        if source.contains(|c: char| c.is_whitespace() && !matches!(c, ' ' | '\t')) {
             return Err(WRAPPED_BUILD_REFUSAL);
         }
         let RouteDecision::Route {
@@ -623,7 +669,7 @@ impl RouteTable {
 /// inventory omits separators, so consume the source as well: only `&&`
 /// between Cargo stages and a trailing stderr duplication are supported.
 fn cargo_shell_fallback(source: &str) -> bool {
-    let Ok(inspection) = crate::shell_inspect::inspect_shell(source) else {
+    let Ok(inspection) = inspect_shell(source) else {
         return false;
     };
     let mut rest = source;

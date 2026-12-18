@@ -785,6 +785,7 @@ fn issue_3675_other_cargo_commands_keep_the_existing_execution_path() {
         "cd x && timeout 5 cargo run",
         "env -u X cargo run",
         "env CARGO_BUILD_JOBS=2 cargo fmt",
+        "env CARGO_INCREMENTAL=0 cargo fmt",
         "env RUSTC_WRAPPER= cargo metadata",
         "env cargo doc --package 'example'",
         "env cargo build && cargo test",
@@ -792,6 +793,11 @@ fn issue_3675_other_cargo_commands_keep_the_existing_execution_path() {
         "cd x && cargo build && cargo test",
         "cd x && cargo test 2>&1",
         "cd x && cargo fmt --check && cargo clippy",
+        "true; CARGO_BUILD_JOBS=2 cargo fmt",
+        "true && RUSTC_WRAPPER= timeout 5 cargo metadata",
+        "printf 'env RUSTC=/x cargo check'",
+        "true; cargo fmt --color=never",
+        "true; FOO=1 other; cargo check",
     ]
     .into_iter()
     .filter(|cmd| {
@@ -815,7 +821,7 @@ fn issue_3675_other_cargo_commands_keep_the_existing_execution_path() {
 
 #[test]
 fn issue_3675_no_build_authority_for_extra_programs() {
-    for source in [
+    assert_build_refusals(&[
         "cd x && cargo run | sh",
         "env cargo run $(evil)",
         "cd x && cargo fmt; evil",
@@ -884,7 +890,39 @@ fn issue_3675_no_build_authority_for_extra_programs() {
         "env -u CARGO_NET_OFFLINE cargo run",
         "env -u PATH cargo fmt",
         "env -u PATH cargo run",
-    ] {
+    ]);
+}
+
+#[test]
+fn issue_3766_cargo_env_is_checked_in_every_stage() {
+    assert_build_refusals(&[
+        "true; env RUSTFMT=/x cargo fmt",
+        "command env RUSTC_WRAPPER=/x cargo metadata",
+        "env 'RUSTFMT=/x' cargo fmt",
+        "true && env RUSTC=/x cargo metadata",
+        "(env RUSTDOC=/x cargo doc)",
+        "env \"CARGO_HOME=/x\" cargo tree",
+        "false || RUSTC=/x cargo check",
+        "true | env RUSTC=/x cargo check",
+        "true\nRUSTDOC=/x cargo doc",
+        "exec env RUSTC=/x cargo run",
+        "builtin command env RUSTFMT=/x cargo fmt",
+        "nice -n 10 env RUSTC=/x cargo check",
+        "timeout 5 env RUSTC=/x cargo test",
+        "true; env -u PATH cargo test",
+        "true; env -S 'RUSTC=/x cargo check'",
+        r"env RUSTFMT\=/x cargo fmt",
+        "true; env -- 'RUSTFMT=/x' cargo fmt",
+        "cargo test && RUSTC=/x cargo check",
+        "true; RUSTC=/x timeout 5 cargo test",
+        "true; RUSTC_WRAPPER=/x RUSTC_WRAPPER= cargo metadata",
+        "true; RUSTC=/x 'car'go check",
+        "echo $(RUSTC=/x cargo metadata)",
+    ]);
+}
+
+fn assert_build_refusals(sources: &[&str]) {
+    for &source in sources {
         for route_builtins in [false, true] {
             let refusal = crate::agentic::routing::RouteTable::builtin()
                 .execution_route(
@@ -897,7 +935,7 @@ fn issue_3675_no_build_authority_for_extra_programs() {
                 .err();
             assert!(
                 refusal.is_some_and(|reason| reason.contains("build authority")),
-                "{source}"
+                "{source} (route_builtins={route_builtins})"
             );
         }
         assert!(
