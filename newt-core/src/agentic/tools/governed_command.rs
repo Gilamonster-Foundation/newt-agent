@@ -39,16 +39,14 @@ impl GovernedCommand {
                 if !allow_wrappers {
                     return Err("expected a standalone command");
                 }
-                let separator = if command.program.as_deref() == Some("head")
-                    && result.head.is_none()
-                    && result.echo.is_empty()
-                {
-                    "|"
-                } else if command.program.as_deref() == Some("echo") && result.echo.is_empty() {
-                    ";"
-                } else {
-                    return Err("only a head pipeline and a trailing echo may wrap a command");
-                };
+                let separator =
+                    if is_head(command) && result.head.is_none() && result.echo.is_empty() {
+                        "|"
+                    } else if command.program.as_deref() == Some("echo") && result.echo.is_empty() {
+                        ";"
+                    } else {
+                        return Err("only a head pipeline and a trailing echo may wrap a command");
+                    };
                 remaining = remaining
                     .trim_start()
                     .strip_prefix(separator)
@@ -65,7 +63,7 @@ impl GovernedCommand {
                     .iter()
                     .map(|word| literal(word).ok_or("command arguments must be literal"))
                     .collect::<Result<_, _>>()?;
-            } else if command.program.as_deref() == Some("head") {
+            } else if is_head(command) {
                 let args = command
                     .argv
                     .iter()
@@ -132,6 +130,15 @@ impl GovernedCommand {
         }
         output
     }
+}
+
+/// `head`, bare or by path. It is interpreted here and never run, so a path
+/// selects nothing; a pinned worktree creation names it by path (#3722).
+fn is_head(command: &crate::shell_inspect::InspectedCommand) -> bool {
+    command
+        .program
+        .as_deref()
+        .is_some_and(|program| std::path::Path::new(program).file_name() == Some("head".as_ref()))
 }
 
 fn echo_word(word: &str, status: i32) -> Option<String> {

@@ -121,9 +121,9 @@ pub(super) fn pin(source: &str, git: &Path, caveats: &Caveats) -> Result<String,
                 pinned.push_str(" --no-pager --no-optional-locks");
             }
             pinned.push_str(&source[word.len()..]);
-        } else if command.program.as_deref() == Some("tail") {
-            let tail = resolve_program(caveats, "tail")?;
-            pinned.push_str(&crate::mcp::shell_quote_arg(tail.to_str().ok_or(())?));
+        } else if let Some(trim @ ("tail" | "head")) = command.program.as_deref() {
+            let trim = resolve_program(caveats, trim)?;
+            pinned.push_str(&crate::mcp::shell_quote_arg(trim.to_str().ok_or(())?));
             pinned.push_str(&command.source[word.len()..]);
         } else {
             pinned.push_str(&command.source);
