@@ -315,7 +315,7 @@ This is the reuse discipline turned on the model's side of the harness. There,
 the burden is on code that adds lines. Here, the burden is on anything that
 adds something the model must remember.
 
-## Shell authority: decide on the spawn, not the text
+## Shell authority: decide at the point of action
 
 Decide authority at the point of action. For external execution, check the
 resolved program, arguments, working directory, environment and delegated
