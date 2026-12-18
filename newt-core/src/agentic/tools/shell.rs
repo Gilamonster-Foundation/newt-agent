@@ -4460,6 +4460,9 @@ mod ambient_runner_tests {
     /// so git's `vi` fallback (or an operator-set editor) would hang `git rebase
     /// --continue` to the wall there too. So the ambient route carries the same
     /// no-op editors as the agent's Yolo lane.
+    // `ScopedAuthority::ambient` is not built on Windows, whose ambient route is
+    // a separate runner.
+    #[cfg(not(windows))]
     #[test]
     fn host_shell_ambient_carries_no_op_editors() {
         let _pin = crate::launch_authority::ScopedAuthority::ambient();
