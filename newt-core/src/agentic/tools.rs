@@ -569,10 +569,10 @@ pub fn routing_disabled() -> bool {
 // The lexical-normalisation + prefix-containment helpers now live in one shared
 // place — `newt_policy::caveats` — so the interactive tool gate here and the headless
 // `newt-coder` apply path decide containment identically (no drift surface).
-// Only the Linux object-bound helpers below normalise paths directly; the
-// prefix gate itself goes through `newt_policy::caveats::permits_path`.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-use newt_policy::caveats::lexically_normalize;
+use crate::fs_cap::contained_relative;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use newt_policy::caveats::authorizing_root;
 
 /// Returns true if `full_path` is permitted by `scope`, under prefix
 /// (containment) semantics. Thin alias for [`newt_policy::caveats::permits_path`],
@@ -607,48 +607,6 @@ fn append_routed_note(text: String, note: impl std::fmt::Display) -> String {
 fn justfile_findable_from(dir: &std::path::Path) -> bool {
     dir.ancestors()
         .any(|d| d.join("justfile").exists() || d.join("Justfile").exists())
-}
-
-/// The root in `scope` that lexically authorises `full_path`, if any.
-///
-/// `Some(Some(root))` — permitted, and `root` is the granted file or directory
-/// that anchors the object-bound access. `Some(None)` — permitted
-/// with no containing root (`Scope::All`, e.g. `--full-access`), so there is no
-/// object fence. `None` — not permitted. Mirrors [`tui_permits_path`]'s matching
-/// exactly (same normalisation + `starts_with`), so the object-bound read
-/// resolves beneath the very root the gate approved.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn authorizing_root<'a>(
-    scope: &'a newt_policy::caveats::Scope<String>,
-    full_path: &str,
-) -> Option<Option<&'a str>> {
-    match scope {
-        newt_policy::caveats::Scope::All => Some(None),
-        newt_policy::caveats::Scope::Only(set) if set.is_empty() => None,
-        newt_policy::caveats::Scope::Only(set) => {
-            let candidate = lexically_normalize(full_path);
-            set.iter()
-                .find(|root| candidate.starts_with(lexically_normalize(root)))
-                .map(|r| Some(r.as_str()))
-        }
-    }
-}
-
-/// The `..`-free path of `full_path` relative to its authorising `root`. The
-/// gate matched `starts_with` on the normalised forms, so this strip succeeds;
-/// the result is what [`crate::fs_cap::WorkspaceDir`] resolves beneath the root fd.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn contained_relative(full_path: &str, root: &str) -> std::path::PathBuf {
-    let cand = lexically_normalize(full_path);
-    let nroot = lexically_normalize(root);
-    let rel = cand.strip_prefix(&nroot).unwrap_or(&cand);
-    // An empty relative path means the target *is* the root (e.g. `list_dir "."`);
-    // resolve `.` so `openat2` opens the root dir itself, not an empty path.
-    if rel.as_os_str().is_empty() {
-        std::path::PathBuf::from(".")
-    } else {
-        rel.to_path_buf()
-    }
 }
 
 /// A `WorkspaceDir` open error that means "the object escaped the fence" (the

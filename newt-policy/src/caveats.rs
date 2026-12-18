@@ -54,14 +54,13 @@ impl CountBoundExt for CountBound {
 /// lattice. These don't change the algebra; they're convenience adaptors so
 /// dispatch sites read like prose.
 pub trait CaveatsExt {
-    /// Does this authority permit reading `path`?
-    ///
-    /// `path` is matched by exact string equality against the members of
-    /// `fs_read` (or `All` accepts everything). Path-prefix semantics are out
-    /// of scope at this layer — see the module docs.
+    /// A filesystem entry admits itself and its descendants by path component,
+    /// without glob expansion. A regular file has no descendants. The signed
+    /// lattice still uses exact sets: its meet and delegation check fail closed
+    /// when two different entries cover nested paths.
     fn permits_fs_read(&self, path: &str) -> bool;
 
-    /// Does this authority permit writing `path`?
+    /// Check writes with the same component-prefix membership as [`Self::permits_fs_read`].
     fn permits_fs_write(&self, path: &str) -> bool;
 
     /// Does this authority permit executing `cmd`?
@@ -73,11 +72,11 @@ pub trait CaveatsExt {
 
 impl CaveatsExt for Caveats {
     fn permits_fs_read(&self, path: &str) -> bool {
-        self.fs_read.permits(&path.to_string())
+        permits_path(&self.fs_read, path)
     }
 
     fn permits_fs_write(&self, path: &str) -> bool {
-        self.fs_write.permits(&path.to_string())
+        permits_path(&self.fs_write, path)
     }
 
     fn permits_exec(&self, cmd: &str) -> bool {
@@ -318,15 +317,15 @@ pub fn parse_net_host(raw: &str) -> Result<String, String> {
 // Path containment (the shared prefix-semantics enforcement helper)
 // ---------------------------------------------------------------------------
 
-/// Lexically normalise a path *string* — collapse `.` and `..` components
-/// without touching the filesystem — so containment is decided on the location
-/// the caller actually named, not on a raw byte prefix. Does NOT resolve
-/// symlinks (that needs `canonicalize`, which requires the path to exist and is
-/// the still-open `fs-canonical-containment` deviation): a symlink *inside* a
-/// granted root can still point out — the object-bound `WorkspaceDir` resolver
-/// (`openat2 RESOLVE_BENEATH`) is what closes that. What this DOES close are the
-/// string-only escapes — `..` traversal and sibling-prefix collisions.
+/// Normalize native path components without resolving filesystem objects.
 pub fn lexically_normalize(path: &str) -> std::path::PathBuf {
+    normalize_path_components(path, |_| {})
+}
+
+fn normalize_path_components(
+    path: &str,
+    mut on_ascent: impl FnMut(&std::path::Path),
+) -> std::path::PathBuf {
     #[cfg(target_os = "macos")]
     let path = crate::fs_aliases::rewrite(path);
     #[cfg(target_os = "macos")]
@@ -337,8 +336,11 @@ pub fn lexically_normalize(path: &str) -> std::path::PathBuf {
         match comp {
             Component::CurDir => {}
             Component::ParentDir => {
-                // Pop a real segment; never climb above a root/prefix.
-                if !out.pop() {
+                on_ascent(&out);
+                if out.file_name().is_some() {
+                    out.pop();
+                } else {
+                    // Preserve unresolved ascents so authority checks can refuse them.
                     out.push(comp.as_os_str());
                 }
             }
@@ -350,30 +352,55 @@ pub fn lexically_normalize(path: &str) -> std::path::PathBuf {
 
 /// Does `scope` authorise `full_path` under **prefix (containment)** semantics?
 ///
-/// The [`Caveats`] lattice stores workspace-root strings (not individual file
-/// paths) with exact-set membership; this layer adds containment so that "the
-/// workspace root is permitted" means "any path *under* it is permitted". Both
-/// the candidate and each root are [`lexically_normalize`]d (collapsing `..`)
-/// and then compared by whole path components via [`std::path::Path::starts_with`],
-/// so `..` traversal (`/ws/../etc/passwd`) and sibling-prefix collisions
-/// (`/ws-secret` vs root `/ws`) cannot escape the fence.
-///
-/// Fail-closed: an empty `Only(∅)` set permits nothing. `All` permits
-/// everything. Symlink containment is not decided here — that is the
-/// object-bound resolver's job (`fs-canonical-containment`); creating a symlink
-/// needs `exec`, which is gated on its own axis.
-///
-/// This is the single site both the interactive tool gate (`tui_permits_path`,
-/// which delegates here) and the headless coder apply path consult, so the two
-/// enforcement points can never drift on what "inside the fence" means.
+/// Each grant covers the entry and its component descendants. A parent step
+/// that leaves the grant is denied even if the name later re-enters it.
+/// The comparison is lexical. The file operation enforces physical containment.
 pub fn permits_path(scope: &Scope<String>, full_path: &str) -> bool {
+    authorizing_root(scope, full_path).is_some()
+}
+
+/// The root in `scope` that lexically authorises `full_path`, if any.
+///
+/// `Some(Some(root))` — permitted, and `root` is the granted file or directory
+/// that anchors the object-bound access. `Some(None)` — permitted
+/// with no containing root (`Scope::All`, e.g. `--full-access`), so there is no
+/// object fence. `None` — not permitted. Mirrors [`permits_path`]'s matching
+/// exactly (same normalisation + `starts_with`), so the object-bound read
+/// resolves beneath the very root the gate approved.
+pub fn authorizing_root<'a>(scope: &'a Scope<String>, full_path: &str) -> Option<Option<&'a str>> {
     match scope {
-        Scope::All => true,
-        Scope::Only(set) if set.is_empty() => false,
+        Scope::All => Some(None),
+        Scope::Only(set) if set.is_empty() => None,
         Scope::Only(set) => {
-            let candidate = lexically_normalize(full_path);
+            let mut has_ascent = false;
+            let candidate = normalize_path_components(full_path, |_| has_ascent = true);
             set.iter()
-                .any(|root| candidate.starts_with(lexically_normalize(root)))
+                .filter(|entry| !entry.is_empty())
+                .find(|entry| {
+                    let root = lexically_normalize(entry);
+                    if !candidate.starts_with(&root) {
+                        return false;
+                    }
+                    // An empty normalized root is the relative current directory.
+                    // Path::starts_with("") also accepts absolute and drive-relative paths.
+                    if root.as_os_str().is_empty()
+                        && !matches!(
+                            candidate.components().next(),
+                            None | Some(std::path::Component::Normal(_))
+                        )
+                    {
+                        return false;
+                    }
+                    if has_ascent {
+                        let mut stayed_inside = true;
+                        normalize_path_components(full_path, |departed| {
+                            stayed_inside &= departed != root;
+                        });
+                        return stayed_inside;
+                    }
+                    true
+                })
+                .map(|r| Some(r.as_str()))
         }
     }
 }
@@ -447,6 +474,67 @@ mod tests {
 
     fn s(v: &[&str]) -> std::collections::BTreeSet<String> {
         v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn filesystem_predicates_agree_with_the_interactive_gate() {
+        for (entry, path, expected) in [
+            ("./docs", "./docs/x.rs", true),
+            ("./docs", "./docs/a/b.rs", true),
+            ("./docs/", "docs//./a/b.rs", true),
+            ("./docs", "./docs-old/x", false),
+            ("./docs", "./docsx", false),
+            ("./docs", "./docs/../secret", false),
+            ("./docs", "./docs/../docs/file", false),
+            ("./docs", "./docs/a/../b.rs", true),
+            (".", "docs/x.rs", true),
+            (".", "../secret", false),
+            (".", "../../docs/x.rs", false),
+            (".", "/docs/x.rs", false),
+            ("", "docs/x.rs", false),
+            ("docs/one.rs", "./docs/one.rs", true),
+            ("docs/one.rs", "docs/two.rs", false),
+        ] {
+            let scope = Scope::only([entry.to_owned()]);
+            let caveats = Caveats {
+                fs_read: scope.clone(),
+                fs_write: scope.clone(),
+                ..Caveats::top()
+            };
+            assert_eq!(permits_path(&scope, path), expected, "{path}");
+            assert_eq!(caveats.permits_fs_read(path), expected, "read {path}");
+            assert_eq!(caveats.permits_fs_write(path), expected, "write {path}");
+        }
+    }
+
+    #[test]
+    fn filesystem_membership_is_monotone_under_signed_attenuation() {
+        let entries = ["docs", "docs/a", "notes.rs"];
+        let mut scopes: Vec<_> =
+            (0..1 << entries.len())
+                .map(|mask| {
+                    Scope::only(entries.iter().enumerate().filter_map(|(i, entry)| {
+                        (mask & (1 << i) != 0).then_some((*entry).to_owned())
+                    }))
+                })
+                .collect();
+        scopes.push(Scope::All);
+        for parent in &scopes {
+            for child in scopes.iter().filter(|child| child.leq(parent)) {
+                for path in ["./docs", "docs/a/b", "docs-old/a", "notes.rs", "other"] {
+                    assert!(!permits_path(child, path) || permits_path(parent, path));
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn drive_roots_use_native_components() {
+        let scope = Scope::only([r"C:\docs".into()]);
+        assert!(permits_path(&scope, r"C:/docs\sub/file"));
+        assert!(!permits_path(&scope, r"D:\docs\sub\file"));
+        assert!(!permits_path(&scope, r"C:docs\sub\file"));
     }
 
     #[test]

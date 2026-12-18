@@ -374,14 +374,16 @@ mod tests {
             }
         }
     }
+    use newt_policy::caveats::Scope;
+
     impl Workspace for MemWs {
         fn files(&self) -> Vec<String> {
             self.files.keys().cloned().collect()
         }
-        fn read(&self, p: &str) -> Option<String> {
+        fn read(&self, _: &Scope<String>, p: &str) -> Option<String> {
             self.files.get(p).cloned()
         }
-        fn apply(&mut self, edits: &[Edit]) -> Vec<String> {
+        fn apply(&mut self, _: &Scope<String>, edits: &[Edit]) -> Vec<String> {
             edits
                 .iter()
                 .map(|e| {
@@ -448,10 +450,10 @@ mod tests {
         fn files(&self) -> Vec<String> {
             self.files.keys().cloned().collect()
         }
-        fn read(&self, p: &str) -> Option<String> {
+        fn read(&self, _: &Scope<String>, p: &str) -> Option<String> {
             self.files.get(p).cloned()
         }
-        fn apply(&mut self, edits: &[Edit]) -> Vec<String> {
+        fn apply(&mut self, _: &Scope<String>, edits: &[Edit]) -> Vec<String> {
             self.applications += 1;
             edits
                 .iter()
@@ -806,9 +808,12 @@ mod tests {
         )
         .await;
         assert_eq!(out.status, TeamStatus::AllPassed);
-        assert_eq!(ws.landed[0].read("target.rs").as_deref(), Some("GOOD"));
         assert_eq!(
-            ws.landed[0].read("README.md").as_deref(),
+            ws.landed[0].read(&Scope::All, "target.rs").as_deref(),
+            Some("GOOD")
+        );
+        assert_eq!(
+            ws.landed[0].read(&Scope::All, "README.md").as_deref(),
             Some("docs"),
             "out-of-scope edit must be refused, not landed"
         );
@@ -834,9 +839,12 @@ mod tests {
         )
         .await;
         assert_eq!(out.status, TeamStatus::AllPassed);
-        assert_eq!(ws.landed[0].read("target.rs").as_deref(), Some("GOOD"));
         assert_eq!(
-            ws.landed[0].read("README.md").as_deref(),
+            ws.landed[0].read(&Scope::All, "target.rs").as_deref(),
+            Some("GOOD")
+        );
+        assert_eq!(
+            ws.landed[0].read(&Scope::All, "README.md").as_deref(),
             Some("hacked"),
             "unscoped dispatch must remain unfenced"
         );
@@ -906,9 +914,12 @@ mod tests {
         )
         .await;
         assert_eq!(out.status, TeamStatus::AllPassed);
-        assert_eq!(ws.landed[0].read("target.rs").as_deref(), Some("GOOD"));
         assert_eq!(
-            ws.landed[0].read("README.md").as_deref(),
+            ws.landed[0].read(&Scope::All, "target.rs").as_deref(),
+            Some("GOOD")
+        );
+        assert_eq!(
+            ws.landed[0].read(&Scope::All, "README.md").as_deref(),
             Some("docs"),
             "def-site-derived scope must fence the over-reach even with no declared files"
         );

@@ -1024,7 +1024,8 @@ fn consume_pending_once_removes_what_ask_just_queued_for_request_permissions() {
     let prompts = Rc::new(Cell::new(0usize));
     let mut gate = scripted_gate(
         &mut state,
-        base_caveats("/ws"),
+        // A grant for /ws would already cover /ws/out.txt and skip the AllowOnce prompt.
+        base_caveats("/ws/src"),
         None,
         None,
         vec![PromptChoice::AllowOnce],
@@ -2576,6 +2577,34 @@ fn refresh_caveats_neither_publishes_nor_consumes_pending_once_grants() {
 }
 
 #[test]
+fn directory_ceiling_reaches_the_prompt_but_the_signed_meet_stays_exact() {
+    let mut state = PermissionPromptState::default();
+    let prompts = Rc::new(Cell::new(0));
+    let mut gate = scripted_gate(
+        &mut state,
+        base_caveats("/ws"),
+        None,
+        None,
+        vec![PromptChoice::AllowOnce],
+        prompts.clone(),
+    );
+    gate.preset_clamp = Some(base_caveats("/docs"));
+    let request = PermissionRequest {
+        tool: "read_file".into(),
+        kind: DenialKind::FsRead,
+        target: "/docs/a/b.rs".into(),
+        reason: "read a document".into(),
+        harness_bound: false,
+    };
+    let decision = gate.ask(&[request]);
+    assert_eq!(prompts.get(), 1);
+    let newt_policy::PermissionDecision::Allow(granted) = decision else {
+        panic!("the prompt granted the request");
+    };
+    assert_eq!(granted.fs_read, Scope::none());
+}
+
+#[test]
 fn refresh_caveats_reapplies_preset_and_delegation_ceilings() {
     use crate::caveat_policy_tests::verified_delegation;
     let ceiling = Caveats {
@@ -2650,10 +2679,19 @@ fn refresh_caveats_preserves_denials_and_filters_conflicting_cached_grants() {
         newt_policy::PermissionDecision::Allow(_)
     ));
     request.target = "/approved/denied.toml".into();
+    // The directory already covers a proactive request for its child.
+    assert!(matches!(
+        gate.ask(std::slice::from_ref(&request)),
+        newt_policy::PermissionDecision::Allow(_)
+    ));
+    assert_eq!(prompts.get(), 1);
+    // A bound replay still requires independent consent.
+    request.harness_bound = true;
     assert!(matches!(
         gate.ask(std::slice::from_ref(&request)),
         newt_policy::PermissionDecision::Deny
     ));
+    request.harness_bound = false;
     let newt_policy::PermissionDecision::Allow(refreshed) = gate.refresh_caveats(&base) else {
         panic!("a denial must not remove independent baseline authority");
     };
