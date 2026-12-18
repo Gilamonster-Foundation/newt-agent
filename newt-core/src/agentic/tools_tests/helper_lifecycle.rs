@@ -1052,6 +1052,17 @@ fn issue_3675_only_the_requested_argv_and_environment_reach_cargo() {
         );
         Ok::<_, String>((args, build.apply_env(request)?))
     };
+    for source in [
+        "RUSTFLAGS='-D warnings' cargo clippy",
+        "env RUSTFLAGS=\"-D warnings\" cargo clippy",
+        "export RUSTFLAGS='-D warnings'; cargo clippy",
+    ] {
+        let (args, request) = prepare(source).unwrap();
+        assert_eq!(args["argv"], serde_json::json!(["cargo", "clippy"]));
+        assert!(request
+            .env_grants()
+            .contains(&("RUSTFLAGS".into(), "-D warnings".into())));
+    }
     // Ground the shell unset check against the grants of a real build request.
     let (_, request) = prepare("env cargo test").unwrap();
     for (name, _) in request.env_grants() {

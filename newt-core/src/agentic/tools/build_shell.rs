@@ -120,6 +120,9 @@ pub(super) async fn execute(
     timeout_secs: Option<u64>,
     command_budget: crate::RunCommandBudget,
 ) -> (String, ExecOutcome) {
+    if !crate::agentic::routing::preserves_build_environment(source) {
+        return ("capability denied: build authority requires a verifiable confined environment; no command ran".into(), ExecOutcome::Denied);
+    }
     // Fake build I/O before directory/toolchain discovery, grants and scratch allocation.
     #[cfg(test)]
     if super::command_probe::with_io(|probe| {
@@ -225,6 +228,31 @@ pub(super) async fn execute(
 #[cfg(test)]
 mod tests {
     use super::build_program;
+
+    #[cfg(feature = "confine")]
+    #[test]
+    fn issue_3778_shell_builds_preserve_environment_grants() {
+        use crate::agentic::routing::preserves_build_environment as permits;
+        for source in [
+            "cargo check 2>&1 | tail -20",
+            "true; RUST_BACKTRACE=1 cargo test",
+            "export RUST_LOG=debug; cargo check",
+            "RUSTC_WRAPPER= cargo fmt",
+        ] {
+            assert!(permits(source), "{source}");
+        }
+        for name in [
+            "HOME",
+            "CARGO_TARGET_DIR",
+            "RUSTC_WRAPPER",
+            "RUSTC_WORKSPACE_WRAPPER",
+            "CARGO_NET_OFFLINE",
+            "LD_PRELOAD",
+        ] {
+            assert!(!permits(&format!("export {name}=changed")));
+            assert!(!permits(&format!("true; {name}=changed true")));
+        }
+    }
 
     #[test]
     fn refused_timeout_descendants_grant_no_build_or_broker_projection() {
