@@ -557,12 +557,14 @@ pub trait PermissionGate {
 
 /// Build the widened *policy* for a re-mint: `base` with each grant's target
 /// added to its axis. `Scope::All` axes are left untouched (nothing to add);
-/// this never narrows and never touches `max_calls` /
+/// this never narrows, beyond replacing the roots nested under a write root
+/// granted here (see below), and never touches `max_calls` /
 /// `valid_for_generation`. This is a plain policy value — minting it into a
 /// signed key (and thereby proving base ⊑ root still holds) is the gate
 /// implementation's job.
 pub fn widen_caveats(base: &Caveats, grants: &[(DenialKind, String)]) -> Caveats {
     let mut out = base.clone();
+    let mut written: Vec<String> = Vec::new();
     for (kind, target) in grants {
         let covered = match kind {
             DenialKind::FsRead => filesystem_grant_is_covered(&base.fs_read, target),
@@ -592,7 +594,27 @@ pub fn widen_caveats(base: &Caveats, grants: &[(DenialKind, String)]) -> Caveats
             } else {
                 target.clone()
             };
+            if *kind == DenialKind::FsWrite {
+                written.push(target.clone());
+            }
             set.insert(target.clone());
+        }
+    }
+    // #3692: a root under a writable root fails the anchor check, and one such
+    // pair refused every later mint. A write root granted here therefore
+    // replaces the write roots under it, and the read roots under it when it
+    // is readable too. A read root under a write-only root stays, for the
+    // anchor check to refuse the grant. Lexical only: this can narrow what an
+    // alias reached, never widen.
+    for target in &written {
+        let under = |root: &String| {
+            Path::new(root) != Path::new(target) && Path::new(root).starts_with(target)
+        };
+        let readable = crate::caveats::permits_path(&out.fs_read, target);
+        for (scope, replaces) in [(&mut out.fs_write, true), (&mut out.fs_read, readable)] {
+            if let (Scope::Only(set), true) = (scope, replaces) {
+                set.retain(|root| !under(root));
+            }
         }
     }
     out
@@ -688,6 +710,47 @@ impl PermissionRecord {
 
 #[cfg(test)]
 mod tests {
+
+    /// #3692: a granted write root and a write root under it never coexist, in
+    /// either order, even when the directory does not exist yet. A read grant
+    /// prunes nothing: only a writable ancestor fails the anchor check.
+    #[test]
+    fn a_granted_write_root_replaces_the_roots_under_it() {
+        use DenialKind::{FsRead, FsWrite};
+        let none = Caveats {
+            fs_read: Scope::none(),
+            fs_write: Scope::none(),
+            ..Caveats::top()
+        };
+        let (dir, file) = ("/absent/dir".to_string(), "/absent/dir/file".to_string());
+        let only = |roots: &[&String]| Scope::only(roots.iter().map(|root| (*root).clone()));
+        for grants in [
+            [(FsWrite, dir.clone()), (FsWrite, file.clone())],
+            [(FsWrite, file.clone()), (FsWrite, dir.clone())],
+        ] {
+            assert_eq!(widen_caveats(&none, &grants).fs_write, only(&[&dir]));
+        }
+        let held = Caveats {
+            fs_read: only(&[&file]),
+            fs_write: only(&[&file]),
+            ..Caveats::top()
+        };
+        let both = widen_caveats(&held, &[(FsRead, dir.clone()), (FsWrite, dir.clone())]);
+        assert_eq!(
+            (both.fs_read, both.fs_write),
+            (only(&[&dir]), only(&[&dir]))
+        );
+        let read = widen_caveats(&held, &[(FsRead, dir.clone())]);
+        assert_eq!(read.fs_read, only(&[&dir, &file]));
+        // A write-only grant keeps the read root under it: that pair is the
+        // anchor check's to refuse, not this function's to resolve by dropping
+        // read authority the session held.
+        let write = widen_caveats(&held, &[(FsWrite, dir.clone())]);
+        assert_eq!(
+            (write.fs_read, write.fs_write),
+            (only(&[&file]), only(&[&dir]))
+        );
+    }
 
     /// Stale signed filesystem children must not become redundant unstable roots.
     #[test]
