@@ -23,8 +23,7 @@ A different model family may bring different assumptions to the same code.
 
 Automating this handoff across machines is a design goal. Backend choice
 also helps with resilience when a second backend can take over during an
-outage. A stronger claim of antifragility would require evidence that
-failures actually improve later performance.
+outage.
 
 ## What exists today
 
@@ -39,8 +38,8 @@ failures actually improve later performance.
 A CLI or GUI can show a person what a worker proposes and let them narrow
 the grant. A structured operation such as reading a file gives the harness
 the operation and path directly, so it can check both against the worker's
-grant. For shell commands, [PR #3782](https://github.com/Gilamonster-Foundation/newt-agent/pull/3782)
-describes the same principle. Check the actual program and arguments at
+grant. For shell commands, [#3778](https://github.com/Gilamonster-Foundation/newt-agent/issues/3778)
+applies the same principle. Check the actual program and arguments at
 the point of execution. Command text can help explain a decision but cannot
 establish authority.
 

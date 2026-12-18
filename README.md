@@ -8,7 +8,9 @@ Newt is an experimental agentic coder in Rust, built for local models first.
 It starts from a simple idea. The best model to review a patch may be a
 different one, working from a fresh context on another machine. Newt aims
 to let you choose each worker for the job and give it only the access that
-job needs. [Why Newt exists](./docs/vision.md) explains the design.
+job needs, checked where commands actually run inside its own shell rather
+than by reading command text. [Why Newt exists](./docs/vision.md) explains
+the design.
 
 Use `newt setup` to configure a local or hosted backend.
 
