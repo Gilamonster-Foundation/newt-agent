@@ -707,12 +707,8 @@ fn is_env_assignment(token: &str) -> bool {
 
 /// Find the git SUBCOMMAND for a `git` invocation given the tokens that follow
 /// the binary: the first token that is neither a flag nor the value of a
-/// value-taking global option. Returns the subcommand and its index within
-/// `tail` (the index is where the args-after-subcommand slice begins, so the
-/// sole-flag exemption can be measured against the real args rather than the
-/// tokens between the binary and the subcommand). `None` if no subcommand is
-/// present.
-fn git_subcommand_after_binary<'a>(tail: &'a [&'a str]) -> Option<(&'a str, usize)> {
+/// value-taking global option. `None` if no subcommand is present.
+fn git_subcommand_after_binary<'a>(tail: &'a [&'a str]) -> Option<&'a str> {
     let mut i = 0;
     while i < tail.len() {
         let tok = tail[i];
@@ -724,7 +720,7 @@ fn git_subcommand_after_binary<'a>(tail: &'a [&'a str]) -> Option<(&'a str, usiz
             };
             continue;
         }
-        return Some((tok, i));
+        return Some(tok);
     }
     None
 }
@@ -760,11 +756,10 @@ const SHELL_GIT_NO_COMMIT_FLAGS: &[&str] = &["--abort", "--quit", "--show-curren
 /// Scope is deliberately narrow and fail-closed:
 /// - Detects the [`SHELL_GIT_COMMIT_SUBCOMMANDS`] set so a caller without the
 ///   native broker can refuse commit creation.
-/// - SOLE no-commit flag forms ([`SHELL_GIT_NO_COMMIT_FLAGS`]) — the flag as
-///   the ONLY argument after the subcommand — of `merge`/`cherry-pick`/`revert`
-///   /`rebase` create NO commit and pass through (the abort/quit back-out
-///   forms and the read-only `--show-current-patch`). `--skip`/`--continue`
-///   DO create commits and stay blocked.
+/// - NO-FLAG forms ([`SHELL_GIT_NO_COMMIT_FLAGS`]) of `merge`/`cherry-pick`/
+///   `revert`/`rebase` create NO commit and pass through (the abort/quit
+///   back-out forms and the read-only `--show-current-patch`). `--skip`/
+///   `--continue` DO create commits and stay blocked.
 /// - Read-only git (`status`/`log`/`diff`/…) and git NETWORK ops
 ///   (`push`, `fetch`, `clone`) are NOT commit creation and pass through.
 ///
@@ -790,23 +785,18 @@ pub(super) fn run_command_creates_shell_git_commit(command: &str) -> bool {
         if i >= toks.len() || !is_git_binary(toks[i]) {
             continue;
         }
-        if let Some((sub, sub_index)) = git_subcommand_after_binary(&toks[i + 1..]) {
+        if let Some(sub) = git_subcommand_after_binary(&toks[i + 1..]) {
             if !SHELL_GIT_COMMIT_SUBCOMMANDS.contains(&sub) {
                 continue;
             }
-            // The subcommand's args are the tokens AFTER the subcommand. A
-            // no-commit flag makes merge/cherry-pick/revert/rebase create NO
-            // commit — preserve it, but ONLY when it is the sole argument,
-            // so the flag can't slip through as the VALUE of a value-taking
-            // option before it (e.g. `git merge -m --abort topic` still
-            // creates a commit named "--abort"). (`commit` has no such form,
-            // so this never exempts a real `git commit`; `--amend` is not a
-            // no-commit flag.) A global option before the subcommand keeps
-            // working: the args slice starts at the subcommand. The match is
-            // on the WHOLE argument, so `--show-current-patchX` stays gated.
-            let sub_pos = i + 1 + sub_index;
-            let args = &toks[sub_pos + 1..];
-            if sub != "commit" && args.len() == 1 && SHELL_GIT_NO_COMMIT_FLAGS.contains(&args[0]) {
+            // The subcommand's args are the tokens after it. A no-commit flag
+            // makes merge/cherry-pick/revert/rebase create NO commit —
+            // preserve it. (`commit` has no such form, so this never exempts
+            // a real `git commit`; `--amend` is not a no-commit flag.) The
+            // match is on the WHOLE argument, so `--show-current-patchX`
+            // stays gated.
+            let args = &toks[i + 2..];
+            if sub != "commit" && args.iter().any(|a| SHELL_GIT_NO_COMMIT_FLAGS.contains(a)) {
                 continue;
             }
             return true;

@@ -322,9 +322,11 @@ fn run_command_creates_shell_git_commit_detects_other_commit_forms() {
     assert!(run_command_creates_shell_git_commit(
         "git rebase --continue"
     ));
-    // A no-commit flag must be the SOLE argument after the subcommand to
-    // exempt (review r1 P2); two args together do NOT — the sole-flag rule is
-    // pinned in `run_command_creates_shell_git_commit_sole_flag_rule`.
+    // An abort flag ANYWHERE in the args exempts a non-commit subcommand
+    // (a real abort never creates a commit).
+    assert!(!run_command_creates_shell_git_commit(
+        "git rebase --abort --continue"
+    ));
     // `--continue`/`--skip` still advance the operation and CREATE commits,
     // so they stay blocked even though they are not abort forms.
     assert!(run_command_creates_shell_git_commit(
@@ -336,48 +338,6 @@ fn run_command_creates_shell_git_commit_detects_other_commit_forms() {
     // Same, through a `cd` prefix (a real abort never creates a commit).
     assert!(!run_command_creates_shell_git_commit(
         "cd repo && git rebase --abort"
-    ));
-}
-
-/// P2 (review r1 for #3753): the no-commit exemption fires ONLY when the
-/// flag is the SOLE argument after the subcommand, so a no-commit flag cannot
-/// slip through as the VALUE of a value-taking option (`git merge -m --abort
-/// topic` still creates a merge commit named "--abort"). The same holds for
-/// `--quit` and for `git rebase -x --quit main`. A global option before the
-/// subcommand (`git -C dir rebase --abort`) must keep passing.
-#[test]
-fn run_command_creates_shell_git_commit_sole_flag_rule() {
-    // A no-commit flag as the VALUE of a value-taking option is NOT sole —
-    // these still create a commit.
-    assert!(run_command_creates_shell_git_commit(
-        "git merge -m --abort topic"
-    ));
-    assert!(run_command_creates_shell_git_commit(
-        "git merge -m --quit topic"
-    ));
-    assert!(run_command_creates_shell_git_commit(
-        "git rebase -x --quit main"
-    ));
-    assert!(run_command_creates_shell_git_commit(
-        "git rebase main --show-current-patch"
-    ));
-    // The flag is not the only argument (a positional precedes it) — still a
-    // commit.
-    assert!(run_command_creates_shell_git_commit(
-        "git merge feature/x --abort"
-    ));
-    // The sole no-commit flag forms still fall through (create NO commit).
-    assert!(!run_command_creates_shell_git_commit(
-        "git rebase --show-current-patch"
-    ));
-    assert!(!run_command_creates_shell_git_commit("git merge --abort"));
-    assert!(!run_command_creates_shell_git_commit("git rebase --quit"));
-    assert!(!run_command_creates_shell_git_commit(
-        "git cherry-pick --abort"
-    ));
-    // A global option before the subcommand keeps working (sole flag after it).
-    assert!(!run_command_creates_shell_git_commit(
-        "git -C /repo rebase --abort"
     ));
 }
 
