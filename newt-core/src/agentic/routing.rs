@@ -239,6 +239,15 @@ fn build_assignments(mut rest: &str, mut record: impl FnMut(&str, &str)) -> (&st
     (rest, literal)
 }
 
+/// Names that would run code in a process newt starts ahead of the build.
+fn loader_variables() -> Vec<String> {
+    // Without `confine` (#3160) the build lane has no backend and spawns nothing.
+    #[cfg(feature = "confine")]
+    return agent_bridle::default_env_denylist();
+    #[cfg(not(feature = "confine"))]
+    Vec::new()
+}
+
 /// A leading wrapper that failed literal translation cannot carry Cargo.
 fn check_wrapped_cargo(source: &str) -> Result<(), &'static str> {
     let candidate = |s: &str| s.contains("cargo");
@@ -287,11 +296,7 @@ impl WrappedCargo {
         &self,
         mut request: crate::confined_exec::ExecRequest,
     ) -> Result<crate::confined_exec::ExecRequest, String> {
-        // Without `confine` (#3160) the build lane has no backend and spawns nothing.
-        #[cfg(feature = "confine")]
-        let loaders = agent_bridle::default_env_denylist();
-        #[cfg(not(feature = "confine"))]
-        let loaders: [String; 0] = [];
+        let loaders = loader_variables();
         for (name, value) in &self.env {
             // A loader variable would run code in newt's own network guard
             // before the build starts, outside what Build approves.
@@ -325,10 +330,33 @@ impl RouteTable {
         }
     }
 
+    /// `export A=1; cargo test` is the same build as `env A=1 cargo test`.
+    /// `None` leaves the line on the path it already had, never a refusal.
+    fn exported_cargo(&self, source: &str) -> Option<WrappedCargo> {
+        let after = source.strip_prefix("export ")?;
+        let (names, tail) = after.split_at(after.find([';', '&'])?);
+        let rest = tail.strip_prefix(';').or_else(|| tail.strip_prefix("&&"))?;
+        let (names, loaders) = (names.trim(), loader_variables());
+        let (mut count, mut settable) = (0, true);
+        let (unread, literal) = build_assignments(names, |name, _| {
+            count += 1;
+            settable &= !crate::confined_exec::is_build_env_pin(name)
+                && !loaders.iter().any(|loader| loader == name);
+        });
+        if count == 0 || !unread.is_empty() || !literal || !settable {
+            return None;
+        }
+        let same = format!("env {names} {}", rest.trim_start());
+        self.wrapped_cargo(&same).ok().flatten()
+    }
+
     /// Bind a wrapped Cargo invocation to the same literal build argv as a
     /// plain call. The original wrapper is never evaluated with build authority.
     pub(super) fn wrapped_cargo(&self, source: &str) -> Result<Option<WrappedCargo>, &'static str> {
         let source = source.trim();
+        if let Some(build) = self.exported_cargo(source) {
+            return Ok(Some(build));
+        }
         let cd = split_leading_cd(source);
         let body = cd.map_or(source, |(_, body)| body);
         let (first, tail) = word(body);
