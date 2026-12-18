@@ -183,7 +183,8 @@ fn issue_2740_pr_create_refusals_are_actionable_and_safe() {
 }
 
 /// #2740: approval is followed by the existing staged gh executor. The fake
-/// gh records argv; no request is sent to GitHub.
+/// gh records argv; no request is sent to GitHub. #3720: `--draft`, which
+/// used to be refused, reaches gh and is named in the approval.
 #[test]
 fn issue_2740_approved_pr_create_uses_verified_branches() {
     if !fence() {
@@ -208,22 +209,28 @@ fn issue_2740_approved_pr_create_uses_verified_branches() {
         ),
     )
     .unwrap();
-    let mut gate = Gate {
-        allow: true,
-        requests: vec![],
-    };
-    let (out, _) = dispatch_run_command_with_gate(
-        repo.path(),
-        "gh pr create --base=main --head=task --title='A title' --body='A body' 2>&1 | head -1",
-        &with_net(&[repo.path()], Scope::only([])),
-        Some(&mut gate),
-    );
-    assert!(
-        out.contains("pr_created https://github.com/o/r/pull/7"),
-        "{out}"
-    );
-    assert_eq!(gate.requests.len(), 1);
-    assert_eq!(std::fs::read_to_string(argv).unwrap(), "pr\ncreate\n--repo\ngithub.com/o/r\n--base\nmain\n--head\ntask\n--title\nA title\n--body\nA body\n");
+    for (command, asked, flag) in [
+        ("gh pr create --base=main --head=task --title='A title' --body='A body' 2>&1 | head -1", "open a PR on o/r", ""),
+        ("gh pr create --draft --title 'A title' --body 'A body'", "open a draft PR on o/r", "--draft\n"),
+    ] {
+        let mut gate = Gate {
+            allow: true,
+            requests: vec![],
+        };
+        let (out, _) = dispatch_run_command_with_gate(
+            repo.path(),
+            command,
+            &with_net(&[repo.path()], Scope::only([])),
+            Some(&mut gate),
+        );
+        assert!(
+            out.contains("pr_created https://github.com/o/r/pull/7"),
+            "{out}"
+        );
+        assert_eq!(gate.requests.len(), 1);
+        assert!(gate.requests[0].reason.starts_with(asked), "{command}");
+        assert_eq!(std::fs::read_to_string(&argv).unwrap(), format!("pr\ncreate\n--repo\ngithub.com/o/r\n--base\nmain\n--head\ntask\n--title\nA title\n--body\nA body\n{flag}"));
+    }
 }
 
 /// #2740: use the linked worktree's HEAD and the recorded non-main default,
