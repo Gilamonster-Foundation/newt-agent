@@ -2360,8 +2360,8 @@ phase when it's ready to schedule.
     `CommandBroker`. Do not add a second interception path or another text
     matcher.
   - **what it retires** → the build-fence selection in
-    `newt-core/src/agentic/tools/build_shell.rs` and the cargo env allow-list
-    from #3741. #3766 and PR #3774 are the open stopgap on that legacy path.
+    `newt-core/src/agentic/tools/build_shell.rs`. The cargo env allow-list from
+    #3741 and #3774 is already removed.
   - **the fork** → #3757 (upstream what the `brush-ocap` fork learned, parked
     until after v0.9.0). It lists the upstream threads for the hooks this
     depends on.

@@ -3154,6 +3154,84 @@ async fn shell_route_count(
     (result, reached)
 }
 
+#[cfg(feature = "confine")]
+#[tokio::test]
+async fn issue_3778_incidental_cargo_reaches_only_the_confined_shell() {
+    use std::sync::atomic::Ordering;
+    let _env = crate::process_env::lock();
+    let _authority = crate::launch_authority::ScopedAuthority::new(false, false);
+    let workspace = tempfile::tempdir().unwrap();
+    std::fs::create_dir(workspace.path().join("x")).unwrap();
+    for command in [
+        "env FOO=1 ls .cargo",
+        "env LC_ALL=C grep -c cargo README.md",
+        "env PATH=$HOME/.cargo/bin:$PATH rustc --version",
+        "FOO=1 bash scripts/cargo-audit.sh",
+        "FOO=1 sh -c 'echo cargo'",
+        "cd x && python3 scripts/check_cargo_lock.py",
+        "cd x && python3 -c \"print('cargo')\"",
+    ] {
+        let probe = std::sync::Arc::new(crate::agentic::tools::command_probe::Probe {
+            io_only: true,
+            ..Default::default()
+        });
+        let mut display = ToolDisplay::new(Vec::new(), false, 80, 20, false);
+        let result = crate::agentic::tools::command_probe::IO
+            .scope(
+                probe.clone(),
+                execute_tool_inner(
+                    &mut display,
+                    "run_command",
+                    &serde_json::json!({"command":command}),
+                    workspace.path().to_str().unwrap(),
+                    false,
+                    20,
+                    &Caveats::top(),
+                    &mut NoMcp,
+                    ToolCollaborators {
+                        command_probe: Some(&probe),
+                        ..Default::default()
+                    },
+                    false,
+                    PromptDisposition::Act,
+                ),
+            )
+            .await;
+        assert_eq!(probe.build.load(Ordering::SeqCst), 0, "{command}");
+        assert_eq!(probe.host.load(Ordering::SeqCst), 0, "{command}");
+        assert_eq!(
+            probe.confined.load(Ordering::SeqCst),
+            1,
+            "{command}: {result}"
+        );
+    }
+}
+
+#[cfg(all(unix, feature = "confine"))]
+#[tokio::test]
+async fn issue_3778_real_exec_lists_a_cargo_directory_under_the_workspace_grant() {
+    let _lock = super::disable_ocap_tests::env_lock().await;
+    let _authority = crate::launch_authority::ScopedAuthority::new(false, false);
+    let ws = tempfile::tempdir().unwrap();
+    let root = ws.path().canonicalize().unwrap();
+    std::fs::create_dir(root.join(".cargo")).unwrap();
+    std::fs::write(root.join(".cargo/config.toml"), "").unwrap();
+    let mut caveats = Caveats::top();
+    newt_policy::caveats::lock_fs_to_workspace(&mut caveats, root.to_str().unwrap(), &[], &[]);
+    let bindings = crate::launch_authority::LaunchFsBindings::bind(&caveats);
+    let mut gate = MockGate::new(false, &caveats);
+    let run = run_tool_gated(
+        "run_command",
+        serde_json::json!({"command": "env FOO=1 ls .cargo"}),
+        &root,
+        &caveats,
+        &mut gate,
+    );
+    let result = bindings.scope(run).await;
+    assert!(gate.asks.is_empty(), "{:?}: {result}", gate.asks);
+    assert!(result.lines().any(|line| line == "config.toml"), "{result}");
+}
+
 /// #3296: commit prose must be refused before the shell can execute its code spans.
 /// The existing route probe and virtual workspace keep this regression fully mocked.
 #[tokio::test]
