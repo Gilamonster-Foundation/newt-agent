@@ -37,8 +37,10 @@ implementing, and later authority changes were written against shell text.
   allow-list. It refuses `FOO=1 cargo run`, which ran before.
 - **#3766 (open).** `true; env RUSTFMT=/x cargo fmt`, `command env ...` and a
   quoted assignment skipped that check.
-- **PR #3774 (open).** Checks every stage. Review found `export`,
+- **PR #3774 (merged).** Checked every stage. Review found `export`,
   `declare -x` and `set -a`, and a false refusal of `nice -n 5 cargo test`.
+- **#3778.** Removed the allow-list. A build grant already lets a build
+  script run any code, so refusing a variable by name protected nothing.
 
 Each round found another spelling of the same bypass, and each fix refused
 more ordinary commands.
@@ -123,8 +125,8 @@ This record changes how these are described, not what they do.
 | Mechanism | Role | Status |
 |---|---|---|
 | Shell inspection and route classification (`shell_inspect`, `RouteTable::classify`) | Routing to built-ins, time budgets, confirmation prompts | Stays, as routing and UX |
-| Build-fence selection (`build_program()`) | Chooses an authority profile from text and applies it to the whole line | Legacy boundary. Retired by the direction above (#3778). #3766 is the open gap |
-| The cargo env allow-list (#3741, and #3774 if it merges) | Refuses command text to protect the build fence | Legacy boundary and a stopgap |
+| Build-fence selection (`build_program()`) | Chooses an authority profile from text and applies it to the whole line | Legacy boundary. Retired by the direction above (#3778) |
+| The cargo env allow-list (#3741, #3774) | Refused command text to protect the build fence | Removed. A routed build still cannot change a pinned variable or set a loader variable |
 | Refusal of an ungranted launcher child before dispatch (`descendant_exec_denial`) | Stands in for a spawn the hook cannot see | Stays until open question 1 is settled |
 | The native Git preflight | Confirmation of destructive forms | UX. `agent-toolchain.md` already says it is not an execution boundary |
 | The leading-token exec floor on the bypass route | Narrows which commands may leave the confined shell | Legacy. `ocap_confinement_model.md` already says it is not a tight capability |
