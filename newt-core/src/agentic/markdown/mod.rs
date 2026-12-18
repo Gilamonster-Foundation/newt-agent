@@ -335,13 +335,26 @@ mod tests {
     }
 
     #[test]
-    fn table_overflow_truncates_with_ellipsis() {
-        // Narrow budget forces the 8-wide cell down; it truncates to `abcde…`.
-        let t = "| name |\n|------|\n| abcdefgh |";
-        assert!(
-            strip(&rw(t, 10)).contains("abcde…"),
-            "overflowing cell truncates with an ellipsis"
+    fn table_overflow_word_wraps_and_keeps_borders_aligned() {
+        let t = "| k | action |\n|---|---|\n| a | safe cleanup of caches |";
+        assert_eq!(
+            strip(&rw(t, 18)),
+            "┌───┬────────────┐\n\
+             │ k │ action     │\n\
+             ├───┼────────────┤\n\
+             │ a │ safe       │\n\
+             │   │ cleanup of │\n\
+             │   │ caches     │\n\
+             └───┴────────────┘"
         );
+    }
+
+    #[test]
+    fn table_overlong_word_is_split_not_truncated() {
+        let t = "| name |\n|------|\n| abcdefgh |";
+        let out = strip(&rw(t, 10));
+        assert!(out.contains("│ abcdef │\n│ gh     │"), "{out}");
+        assert!(!out.contains('…'), "{out}");
     }
 
     #[test]

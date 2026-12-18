@@ -4,12 +4,12 @@
 //! Borders are dim (`FADE`); header cells are bold. Column widths are the max
 //! *display* width of their cells (CJK/emoji counted correctly via
 //! `unicode-width`), shrunk to fit the wrap budget by shaving the widest column
-//! first, with overflowing cells truncated to a trailing `…`. Like the rest of
+//! first, with overflowing cells word-wrapped onto further lines. Like the rest of
 //! the renderer this runs color-on only (color-off returns source verbatim a
 //! layer up), so there is no ASCII-border fallback path here.
 
 use super::emitter::fade;
-use super::inline::{render_cells, Cell, Style, RESET};
+use super::inline::{render_cells, wrap_cells, Cell, RESET};
 use super::width::ch_width;
 use pulldown_cmark::Alignment;
 
@@ -43,40 +43,37 @@ fn dim(s: &str) -> String {
     format!("{}{s}{RESET}", fade())
 }
 
-/// Truncate cells to `width` display columns, appending `…` when cut. Returns
-/// the (possibly shortened) cells and their resulting visible width.
-fn truncate(cells: &[Cell], width: usize) -> (Vec<Cell>, usize) {
-    let total = vis_width(cells);
-    if total <= width {
-        return (cells.to_vec(), total);
+/// Word-wrap a cell to `width` display columns. A word wider than the column is
+/// split, because overflowing it would push the borders out of line.
+fn wrap(cells: &[Cell], width: usize) -> Vec<Vec<Cell>> {
+    if vis_width(cells) <= width {
+        return vec![cells.to_vec()];
     }
-    let cap = width.saturating_sub(1);
-    let mut out = Vec::new();
-    let mut w = 0;
-    for &c in cells {
-        let cw = ch_width(c.ch);
-        if w + cw > cap {
-            break;
+    let mut lines = Vec::new();
+    for line in wrap_cells(cells, width) {
+        let (mut start, mut w) = (0, 0);
+        for (i, c) in line.iter().enumerate() {
+            let cw = ch_width(c.ch);
+            if w + cw > width && i > start {
+                lines.push(line[start..i].to_vec());
+                (start, w) = (i, 0);
+            }
+            w += cw;
         }
-        out.push(c);
-        w += cw;
+        lines.push(line[start..].to_vec());
     }
-    out.push(Cell {
-        ch: '…',
-        style: Style::default(),
-    });
-    (out, w + 1)
+    lines
 }
 
-/// Render one cell's padded, aligned, styled content (no surrounding borders).
+/// Render one wrapped line of a cell: padded, aligned, styled (no borders).
 fn render_cell(cells: &[Cell], width: usize, align: Alignment, header: bool) -> String {
-    let (mut content, vis) = truncate(cells, width);
+    let mut content = cells.to_vec();
     if header {
         for c in &mut content {
             c.style.bold = true;
         }
     }
-    let pad = width.saturating_sub(vis);
+    let pad = width.saturating_sub(vis_width(cells));
     let (lp, rp) = match align {
         Alignment::Right => (pad, 0),
         Alignment::Center => (pad / 2, pad - pad / 2),
@@ -90,20 +87,34 @@ fn render_cell(cells: &[Cell], width: usize, align: Alignment, header: bool) -> 
     )
 }
 
-/// Render one full row: `│ c1 │ c2 │` with dim borders and plain cell padding.
-fn render_row(row: &[Vec<Cell>], widths: &[usize], aligns: &[Alignment], header: bool) -> String {
-    let empty: Vec<Cell> = Vec::new();
-    let mut s = String::new();
-    for (i, &w) in widths.iter().enumerate() {
-        s.push_str(&dim("│"));
-        s.push(' ');
-        let cells = row.get(i).unwrap_or(&empty);
-        let align = aligns.get(i).copied().unwrap_or(Alignment::None);
-        s.push_str(&render_cell(cells, w, align, header));
-        s.push(' ');
-    }
-    s.push_str(&dim("│"));
-    s
+/// Render one row as `│ c1 │ c2 │` lines, as many as its tallest cell needs.
+fn render_row(
+    row: &[Vec<Cell>],
+    widths: &[usize],
+    aligns: &[Alignment],
+    header: bool,
+) -> Vec<String> {
+    let cells: Vec<Vec<Vec<Cell>>> = widths
+        .iter()
+        .enumerate()
+        .map(|(i, &w)| wrap(row.get(i).map_or(&[][..], Vec::as_slice), w))
+        .collect();
+    let height = cells.iter().map(Vec::len).max().unwrap_or(1);
+    (0..height)
+        .map(|n| {
+            let mut s = String::new();
+            for (i, &w) in widths.iter().enumerate() {
+                s.push_str(&dim("│"));
+                s.push(' ');
+                let line = cells[i].get(n).map_or(&[][..], Vec::as_slice);
+                let align = aligns.get(i).copied().unwrap_or(Alignment::None);
+                s.push_str(&render_cell(line, w, align, header));
+                s.push(' ');
+            }
+            s.push_str(&dim("│"));
+            s
+        })
+        .collect()
 }
 
 /// Shrink columns to fit `avail` total content columns by shaving the widest
@@ -173,10 +184,10 @@ pub(super) fn render_table(
 
     let mut out = Vec::with_capacity(rows.len() + 4);
     out.push(rule("┌", "┬", "┐"));
-    out.push(render_row(header, &widths, aligns, true));
+    out.extend(render_row(header, &widths, aligns, true));
     out.push(rule("├", "┼", "┤"));
     for r in rows {
-        out.push(render_row(r, &widths, aligns, false));
+        out.extend(render_row(r, &widths, aligns, false));
     }
     out.push(rule("└", "┴", "┘"));
     out
