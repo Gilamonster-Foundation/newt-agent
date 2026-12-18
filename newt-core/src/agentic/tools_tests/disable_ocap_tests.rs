@@ -1975,6 +1975,55 @@ async fn confined_shell_env_carries_the_fence_scratch_root_as_tmpdir() {
     );
 }
 
+/// #3778: a tool call can name `build_exec` itself, so the arm, not the
+/// router, has to hold that only a build tool gets the build lane. Before the
+/// fix any argv reached `build_authorized`, and a covering session or an
+/// earlier Build approval ran it unprompted. The name must match exactly: a
+/// path such as `./cargo` is a workspace file, not the build tool.
+#[tokio::test]
+async fn issue_3778_build_exec_runs_only_a_build_tool() {
+    let _l = env_lock().await;
+    let _ocap_off = EnvVar::unset("NEWT_DISABLE_OCAP");
+    let ws = tempfile::TempDir::new().unwrap();
+    let marker = ws.path().join("ran");
+    let touch = format!("touch {}", marker.display());
+
+    for argv in [
+        vec!["sh", "-c", &touch],
+        vec!["./cargo"],
+        vec!["/tmp/x/make"],
+    ] {
+        let out = execute_tool(
+            "build_exec",
+            &serde_json::json!({ "argv": argv }),
+            &ws.path().to_string_lossy(),
+            false,
+            20,
+            &Caveats::top(),
+            &mut NoMcp,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await;
+        assert!(
+            out.contains("build_exec runs only cargo, just or make"),
+            "{argv:?} reached the build lane: {out}"
+        );
+    }
+    assert!(!marker.exists());
+}
+
 /// #2533 round 2 (verify-routing-f11b item 1): the #2516 round-1 bug class
 /// (a prepended routed note shifts an `error:`/failure prefix off the front
 /// of the string, so the tool-result classifier reads a failure as success)
@@ -1994,7 +2043,7 @@ async fn failed_routed_build_ledgers_not_ok() {
 
     let out = execute_tool(
         "build_exec",
-        &serde_json::json!({ "argv": ["false"] }),
+        &serde_json::json!({ "argv": ["cargo", "no-such-subcommand"] }),
         &ws.path().to_string_lossy(),
         false,
         20,
@@ -2022,7 +2071,7 @@ async fn failed_routed_build_ledgers_not_ok() {
             "a routed build whose command failed must not read ok:true; got: {out}"
         );
         assert!(
-            out.contains("routed `false` to the confined build lane"),
+            out.contains("routed `cargo no-such-subcommand` to the confined build lane"),
             "the routed note must still be present, appended after the failure \
              text, not prepended in front of it; got: {out}"
         );
@@ -2031,7 +2080,7 @@ async fn failed_routed_build_ledgers_not_ok() {
     // The passing case must still read ok:true — the fix must not flip both.
     let out_ok = execute_tool(
         "build_exec",
-        &serde_json::json!({ "argv": ["true"] }),
+        &serde_json::json!({ "argv": ["cargo", "--version"] }),
         &ws.path().to_string_lossy(),
         false,
         20,

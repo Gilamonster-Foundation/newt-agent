@@ -584,7 +584,7 @@ async fn shell_task_cwd_2780_build_routes_keep_authority() {
             ),
             (
                 "build_exec",
-                serde_json::json!({"program":"cargo","argv":["check"]}),
+                serde_json::json!({"argv":["cargo","check"]}),
             ),
             (
                 "lifecycle",
