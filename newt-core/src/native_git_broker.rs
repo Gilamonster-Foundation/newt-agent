@@ -56,9 +56,12 @@ pub(crate) async fn create_worktree(
     authority: &crate::Caveats,
 ) -> Result<crate::confined_exec::ConfinedOutput, String> {
     use crate::confined_exec::{ConstrainedExecutor, ExecOrigin, ExecRequest};
-    use newt_policy::caveats::{permits_path, CaveatsExt};
+    use newt_policy::caveats::permits_path;
     crate::git_staging::validate_branch_name(branch)?;
-    if branch.starts_with('-') || start.starts_with('-') || !authority.permits_exec("git") {
+    if branch.starts_with('-')
+        || start.starts_with('-')
+        || !crate::git_hardening::exec_held(authority, "git")
+    {
         return Err(
             "worktree creation requires Git execution and literal branch/start operands".into(),
         );
