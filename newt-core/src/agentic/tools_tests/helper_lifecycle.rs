@@ -914,6 +914,53 @@ fn issue_3778_loader_variables_never_reach_the_build_lane() {
     }
 }
 
+/// #3778: `export` then cargo ran the whole line in the shell under the build
+/// profile. A literal one is now a single build call. Anything the call could
+/// not reproduce keeps its old path, with no new refusal.
+#[test]
+fn issue_3778_exported_cargo_is_a_literal_build_call() {
+    use crate::agentic::routing::{RouteDecision, RouteTable};
+    let route = |source: &str| {
+        RouteTable::builtin()
+            .execution_route(
+                &serde_json::json!({ "command": source }),
+                std::path::Path::new("."),
+                &crate::Scope::none(),
+                true,
+                true,
+            )
+            .unwrap_or_else(|why| panic!("{source}: {why}"))
+    };
+    for source in [
+        "export RUST_BACKTRACE=1; cargo test",
+        "export RUST_BACKTRACE=1 RUST_LOG=debug && cargo test",
+    ] {
+        let (decision, build) = route(source);
+        assert!(build.is_some(), "{source}");
+        assert_eq!(
+            decision,
+            RouteDecision::Route {
+                tool: "build_exec",
+                args: serde_json::json!({ "argv": ["cargo", "test"] }),
+            },
+            "{source}"
+        );
+    }
+    for source in [
+        "export PATH=/x; cargo test",
+        "export A=$B; cargo test",
+        "export A='x;y'; cargo test",
+        "export A; cargo test",
+        "export A=1; cargo test | grep x",
+        "export A=1; cargo test; ls",
+        "export A=1\ncargo test",
+    ] {
+        assert!(route(source).1.is_none(), "{source}");
+    }
+    #[cfg(feature = "confine")]
+    assert!(route("export LD_PRELOAD=/x; cargo test").1.is_none());
+}
+
 fn assert_build_refusals(sources: &[&str]) {
     for &source in sources {
         for route_builtins in [false, true] {
