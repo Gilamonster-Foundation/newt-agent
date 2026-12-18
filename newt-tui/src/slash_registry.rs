@@ -339,7 +339,7 @@ pub(crate) const COMMANDS: &[SlashCommand] = &[
     ),
     cmd(
         "status",
-        &[],
+        &["doctor"],
         Family::Meta,
         Disposition::Keep,
         Receipt::None_,

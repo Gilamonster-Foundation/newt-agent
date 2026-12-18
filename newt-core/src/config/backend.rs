@@ -263,7 +263,7 @@ impl FallbackPolicy {
 }
 
 /// A named backend declaration. For drop-ins the filename stem supplies the name.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct BackendConfig {
     /// Backend name. For a per-file drop-in this is overwritten by the filename
     /// stem, so the file body may omit it.

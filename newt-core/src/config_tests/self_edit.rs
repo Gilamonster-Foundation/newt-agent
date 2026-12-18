@@ -1,5 +1,105 @@
 use super::*;
 
+#[test]
+fn doctor_preserves_inline_backend_arrays_and_nested_capabilities() {
+    let input =
+        r#"backends = [{ name = "gateway", capability = { thinking_default = true } }] # keep"#;
+    let cfg: Config = toml::from_str(input).unwrap();
+    let updated =
+        crate::config::self_edit::local_count_edit(input, &cfg.backends[0], false).unwrap();
+    let parsed: Config = toml::from_str(&updated).unwrap();
+    assert_eq!(
+        parsed.backends[0]
+            .chat_completions_capability()
+            .server_token_count,
+        Some(false)
+    );
+    assert!(updated.contains("thinking_default = true") && updated.contains("# keep"));
+}
+
+#[test]
+fn doctor_refuses_probe_records_and_ambiguous_or_symlinked_targets() {
+    use crate::config::self_edit::local_count_edit;
+    let declared = "name = 'gateway'\nendpoint = 'http://localhost:1'\n";
+    let backend: BackendConfig = toml::from_str(declared).unwrap();
+    let probe = format!("record = 'probe_v1'\n{declared}");
+    assert!(local_count_edit(&probe, &backend, true).is_err());
+    let single = format!("[[backends]]\n{declared}");
+    assert!(local_count_edit(&single.repeat(2), &backend, false).is_err());
+    #[cfg(unix)]
+    {
+        let config = crate::ResolvedConfig::unrequested(toml::from_str(&single).unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("real.toml");
+        let link = dir.path().join("linked.toml");
+        std::fs::write(&path, &single).unwrap();
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert!(config
+            .backend(0)
+            .unwrap()
+            .offer_local_token_count(Some(&link), |_| panic!("symlink"))
+            .is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), single);
+        assert!(!backup_path(&path).exists());
+    }
+}
+
+#[test]
+fn doctor_targets_only_the_reviewed_backend_and_refuses_a_stale_inline_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let text = r#"
+[[backends]]
+name = "other"
+endpoint = "http://localhost:1"
+[backends.capability.chat_completions]
+server_token_count = true
+
+[[backends]]
+name = "selected"
+endpoint = "http://localhost:2"
+kind = "openai"
+# preserve this
+"#;
+    let config = crate::ResolvedConfig::unrequested(toml::from_str(text).unwrap());
+    let selected = config.backend(1).unwrap();
+    std::fs::write(&path, text).unwrap();
+    let concurrent = format!("{text}# another edit\n");
+    let result = selected.offer_local_token_count(Some(&path), |file| {
+        std::fs::write(file, &concurrent).unwrap();
+        true
+    });
+    assert!(result.is_err());
+    assert!(!backup_path(&path).exists());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), concurrent);
+    assert!(selected
+        .offer_local_token_count(Some(&path), |_| true)
+        .unwrap());
+    let edited = std::fs::read_to_string(&path).unwrap();
+    assert!(edited.contains("# preserve this"));
+    assert_eq!(
+        std::fs::read_to_string(backup_path(&path)).unwrap(),
+        concurrent
+    );
+    let parsed: Config = toml::from_str(&edited).unwrap();
+    assert_eq!(
+        parsed.backends[0]
+            .chat_completions_capability()
+            .server_token_count,
+        Some(true)
+    );
+    assert_eq!(
+        parsed.backends[1]
+            .chat_completions_capability()
+            .server_token_count,
+        Some(false)
+    );
+    std::fs::write(&path, text.replace("localhost:2", "localhost:3")).unwrap();
+    assert!(selected
+        .offer_local_token_count(Some(&path), |_| panic!("wrong target"))
+        .is_err());
+}
+
 // #144: the pure config edit and the locked writer behind `propose_config_edit`.
 
 fn edit(key: &str, value: serde_json::Value, append: bool) -> ConfigEdit {

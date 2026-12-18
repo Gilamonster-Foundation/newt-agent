@@ -131,3 +131,24 @@ shared file — and a machine-specific endpoint never has to be committed.
 
 Inspect the result with `newt config`. `newt --help` is the authority on the
 full flag surface; this page is not.
+
+## When the token counter returns HTTP 403
+
+Run `/doctor` in chat to check the active Chat Completions model, or
+`newt doctor` in a shell to check configured backends. Both use a synthetic
+prompt. Only a 403 from `/v1/chat/completions/input_tokens` triggers a chat
+probe with the same model and credentials. It requests up to eight output
+tokens and may incur usage. Neither probe sends your conversation.
+
+If chat succeeds, Newt shows how to use local estimates for that backend.
+Run `newt doctor --fix` in a terminal to review the file and confirm the
+change. Newt backs up the file as `.bak` before writing. Declining, piping
+the command or running plain doctor leaves the setting unchanged.
+
+For a manual edit, set `server_token_count = false` under
+`[capability.chat_completions]` in the backend file or under
+`[backends.capability.chat_completions]` in the matching `[[backends]]` entry.
+Restart Newt after the change. Local estimates can differ from exact counts.
+Newt still checks the context window and reserves space for the reply.
+
+Model: GPT-6 | Harness: Codex | Operator: S Hartsock | Time: 15:02 EST | Date: 2026-12-17

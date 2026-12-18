@@ -456,6 +456,13 @@ Examples:
   /permissions audit 25       # show newest 25 rows from permission-log.jsonl
   /settings permissions allow # same as /permissions"
         }
+        "doctor" => {
+            "\
+/doctor (also /status doctor) checks the active chat token counter.
+After a counter 403, Newt tests chat with a short synthetic prompt that may
+incur usage. No conversation content is sent. Run newt doctor in a shell
+to check all configured backends."
+        }
         "status" => {
             "\
 /status — show session status and environment summary
@@ -887,8 +894,9 @@ pub(crate) fn help_lines_for(in_herdr: bool) -> &'static [&'static str] {
         "  /settings workspaces     - open the same operator workspace editor",
         "  /settings tools [all|pi|none|a,b,c] - which tools the model sees; bare opens the checklist on a rich TTY",
         "  /settings read-only [on|off] - hide write_file/edit_file/delete_file and clamp fs_write with them",
+        "  /doctor                  - check token counting (also /status doctor). A 403 triggers a short chat probe.",
         "  /status                  - session and environment summary (the default view)",
-        "  /status <topic>          - config · version · workspace · loadout · byline · memory · models · info",
+        "  /status <topic>          - config · version · workspace · loadout · byline · memory · models · doctor · info",
         "  /dock [status|disable|enable] - remote-HTMX docking kill-switch (req 7): disable forcibly undocks THIS box from every hub; status lists approved peers",
         "  /settings permissions allow - same as /permissions (/allow is retired)",
         "  /settings permissions decisions reopen <n> - reopen a decision the harness made on its own (was /undo-lock)",

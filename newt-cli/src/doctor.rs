@@ -76,8 +76,9 @@ pub async fn run(config_path: Option<&Path>, fix: bool) -> anyhow::Result<()> {
     // a finding and keep going with everything that does not need a resolved
     // config; only the sections built from `config` below are skipped.
     let config = match config_path {
-        Some(p) => crate::migration_notices::read(|report| Config::load(p, report)),
-        None => crate::migration_notices::read(|report| Config::resolve(report)),
+        Some(p) => crate::migration_notices::read(|report| Config::load(p, report))
+            .map(newt_core::ResolvedConfig::unrequested),
+        None => crate::migration_notices::read(|report| Config::resolve_runtime(report)),
     };
     let config = match config {
         Ok(c) => Some(c),
@@ -93,7 +94,7 @@ pub async fn run(config_path: Option<&Path>, fix: bool) -> anyhow::Result<()> {
     // `Config::resolve`'s merge (which stops at its first unattributable
     // file) would hide it.
     diagnose_backend_dropins(fix, config.is_some()).await;
-    durable_grants::diagnose(config.as_ref(), fix);
+    durable_grants::diagnose(config.as_deref(), fix);
 
     let Some(config) = config else {
         println!(
@@ -106,19 +107,24 @@ pub async fn run(config_path: Option<&Path>, fix: bool) -> anyhow::Result<()> {
     diagnose_exec_grants(&config);
 
     println!("\nConfigured backends:");
-    for backend in &config.backends {
+    for entry in config.backends() {
+        let backend = entry.backend;
         // #1212: probe by the backend's declared KIND via the BackendApi trait
         // — an openai/vLLM backend answers `/v1/models`, not Ollama's
         // `/api/tags`, and probing the wrong surface reported healthy
         // endpoints as `HTTP 404`. The kind knowledge lives in `api_for`,
         // not here (three-Cs).
-        let status = probe_configured_backend(backend).await;
+        let key = backend.resolve_api_key();
+        let (status, openai_models) = probe_configured_backend(backend, key.as_deref()).await;
         println!(
             "  {} ({}, {}) — {status}",
             backend.name,
             backend.endpoint,
             backend.kind_label()
         );
+        if let Some(models) = openai_models {
+            diagnose_counter(entry, models, key.as_deref(), config_path, fix).await;
+        }
         // Credential verdict (encrypted token store, unboxing bundle): where
         // the bearer comes from and whether it is usable right now.
         if let Some(line) = token_status_line(
@@ -380,7 +386,11 @@ async fn diagnose_backend_dropins(fix: bool, config_resolved: bool) {
                             if !backend.endpoint.is_empty()
                                 && backend.kind != Some(newt_core::BackendKind::Embedded)
                             {
-                                let status = probe_configured_backend(&backend).await;
+                                let (status, _) = probe_configured_backend(
+                                    &backend,
+                                    backend.resolve_api_key().as_deref(),
+                                )
+                                .await;
                                 println!("    live: {status}");
                             }
                         }
@@ -493,42 +503,112 @@ async fn probe_dgx(dgx: &DgxConfig) {
 /// list-models call session-start adoption makes, with the same auth. When
 /// `kind` is unset, race protocols via [`newt_core::backend_probe::detect_endpoint`].
 /// An `embedded` backend has no endpoint to probe; report it as in-process.
-async fn probe_configured_backend(backend: &newt_core::config::BackendConfig) -> String {
+async fn probe_configured_backend(
+    backend: &newt_core::BackendConfig,
+    api_key: Option<&str>,
+) -> (String, Option<Vec<String>>) {
     if backend.kind == Some(newt_core::config::BackendKind::Embedded) {
-        return "in-process (embedded — no endpoint to probe)".to_string();
+        return (
+            "in-process (embedded — no endpoint to probe)".to_string(),
+            None,
+        );
     }
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(2))
         .build()
         .unwrap();
-    let api_key = backend.resolve_api_key();
-    if backend.needs_kind_probe() {
-        return match newt_core::backend_probe::detect_endpoint(
-            &client,
-            &backend.endpoint,
-            api_key.as_deref(),
-        )
-        .await
-        {
-            Ok(probe) => format!(
-                "OK (detected {}, {} model(s) served)",
-                probe.kind.label(),
-                probe.models.len()
-            ),
-            Err(e) if e.to_string().starts_with("HTTP ") => e.to_string(),
-            Err(e) => format!("unreachable: {e}"),
-        };
-    }
-    let kind = backend.kind.expect("needs_kind_probe was false");
-    match newt_core::backend_probe::api_for(kind)
-        .list_models(&client, &backend.endpoint, api_key.as_deref())
-        .await
-    {
-        Ok(models) => format!("OK ({} model(s) served)", models.len()),
+    let result = match backend.kind {
+        Some(kind) => newt_core::backend_probe::api_for(kind)
+            .list_models(&client, &backend.endpoint, api_key)
+            .await
+            .map(|models| (kind, models)),
+        None => newt_core::backend_probe::detect_endpoint(&client, &backend.endpoint, api_key)
+            .await
+            .map(|probe| (probe.kind, probe.models)),
+    };
+    match result {
+        Ok((kind, models)) => {
+            let detected = if backend.needs_kind_probe() {
+                format!("detected {}, ", kind.label())
+            } else {
+                String::new()
+            };
+            let status = format!("OK ({detected}{} model(s) served)", models.len());
+            (
+                status,
+                (kind == newt_core::BackendKind::Openai).then_some(models),
+            )
+        }
         // The fetchers bail with `HTTP <status>` for a reachable-but-erroring
         // endpoint — keep that distinct from a connection failure.
-        Err(e) if e.to_string().starts_with("HTTP ") => e.to_string(),
-        Err(e) => format!("unreachable: {e}"),
+        Err(e) if e.to_string().starts_with("HTTP ") => (e.to_string(), None),
+        Err(e) => (format!("unreachable: {e}"), None),
+    }
+}
+
+async fn diagnose_counter(
+    entry: newt_core::ResolvedBackend<'_>,
+    models: Vec<String>,
+    key: Option<&str>,
+    config_path: Option<&Path>,
+    fix: bool,
+) {
+    use newt_core::backend_probe::{adopt, diagnose_chat_counter, Served};
+    use newt_core::model_card::{ResolvedCapabilities, ServingPrincipal};
+    let backend = entry.backend;
+    if backend.api == Some(newt_core::OpenAiApi::Responses) {
+        return;
+    }
+    let mut route = backend.clone();
+    route.kind = Some(newt_core::BackendKind::Openai);
+    let selection = adopt(&route, &Served::from_models(models), None);
+    let Some(model) = selection.model.as_deref() else {
+        println!("    Token counter unchecked. No model selected.");
+        return;
+    };
+    let pinned = Config::pinned_config_path();
+    let Ok(caps) = ResolvedCapabilities::resolve(
+        backend,
+        &entry.receipt.binding,
+        config_path.or(pinned.as_deref()),
+    ) else {
+        println!("    Token counter unchecked. Could not resolve the model card.");
+        return;
+    };
+    let principal = match selection.serving {
+        newt_core::Serving::Instance => ServingPrincipal::Instance,
+        newt_core::Serving::Multiplexer => ServingPrincipal::MultiplexerModel(model),
+    };
+    let capability = caps
+        .for_route(&newt_core::BackendDestination::of(backend), principal)
+        .chat_completions();
+    let diagnosis = diagnose_chat_counter(&backend.endpoint, model, key, capability).await;
+    println!("    Model {model:?} — {diagnosis}");
+    if !diagnosis.can_use_local_estimate() {
+        return;
+    }
+    use std::io::IsTerminal as _;
+    if !fix {
+        println!("    Run newt doctor --fix to review this change.");
+    } else if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        println!("    --fix needs a terminal. Nothing changed.");
+    } else {
+        match entry.offer_local_token_count(config_path, |path| {
+            let form = newt_core::interaction_form::confirm(
+                format!("Use local token estimates for {:?} in {path:?}?", backend.name),
+                "Set server_token_count = false for all models on this backend. Estimates can differ from server counts. Newt saves a .bak copy first.",
+                "use local estimates", "keep server counting",
+            );
+            let window = newt_core::tty::Terminal::suspend_for_prompt(
+                newt_core::tty::TerminalTaker::PlainCliConfirm,
+            );
+            newt_core::interaction_terminal::resolve_on_terminal(&window, &form)
+                .is_some_and(|choice| choice.as_str() == newt_core::interaction_form::YES)
+        }) {
+            Ok(true) => println!("    Fixed. Restart Newt to use local estimates."),
+            Ok(false) => println!("    No change made."),
+            Err(error) => println!("    Could not apply repair: {error}"),
+        }
     }
 }
 
