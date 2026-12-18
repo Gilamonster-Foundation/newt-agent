@@ -253,14 +253,26 @@ folded reasoning and its closing label; the `accent` role colors the background
 activity indicator. Other editable roles include `human-text`,
 `markdown-heading`, `inline-code`, and `spill`.
 
-The rich TUI offers `/settings`, `/backends`, `/model` (also `/models`), and `/psyche` controls.
-The model picker supports arrow-key selection. Only resident models show a
+Use `/settings edit-mode vi` to switch the editor for this session. Add
+`--save` to make it your personal default. The same commands accept `emacs`
+and `nano`. Applying changes in `/settings` updates the next prompt.
+
+Open `/model` or `/status models` and highlight a model with the arrow keys.
+
+| Key | Effect |
+| --- | --- |
+| `t` | Use it for this session only, like `/model <name> --session`. |
+| Enter | Remember it for this project, like `/model <name>`. |
+| `d` | Use it now and save it as the default in the active backend’s user-owned file. Existing project overrides still win on startup. |
+
+Only resident models show a
 `[loaded]` badge, to the right of the name. The active session model uses the
 `active-model` theme color; the badge uses `loaded-model` (for example,
 `NEWT_THEME='active-model=cyan,loaded-model=magenta'`). On llama.cpp routers,
 `l` loads, `u` confirms unloading, `x` confirms unloading other models and loading
 the highlighted one, and `r` refreshes. Enter selects the model for chat.
-In `/backends`, Down opens the selected backend's editor; Left/Right on its model
+In `/backends`, Down opens the selected backend’s editor. The form stays visible
+while the model list loads. Esc returns to the chooser. Left/Right on the model
 field cycles through models discovered from that endpoint. Enter saves the backend
 configuration. Use `/model` to change the model for the active conversation.
 

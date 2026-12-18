@@ -82,6 +82,31 @@ fn inline_names() -> HashSet<String> {
         .unwrap_or_default()
 }
 
+/// Use the chooser's ownership rules and locked model-only overlay. A URL
+/// can be shared by several backend definitions, so match the exact name.
+pub(crate) fn save_model_default(
+    cfg: &newt_core::ResolvedConfig,
+    choice: &crate::BackendChoice,
+    model: &str,
+) -> Result<String, String> {
+    let option = options_for(cfg)
+        .into_iter()
+        .find(|b| choice.declared && b.name == choice.name && b.endpoint == choice.url)
+        .ok_or("select a named backend first")?;
+    let edit = option.model_edit(model)?;
+    let path = newt_core::Config::user_config_path().ok_or("no user config directory")?;
+    let saved = setup::persist_panel_backend(&path, &edit).map_err(|e| format!("{e:#}"))?;
+    let mut note = format!(
+        "Saved {model} as the default for {}. Project overrides still take precedence.",
+        option.name
+    );
+    for warning in saved.warnings {
+        note.push_str(" — ");
+        note.push_str(&warning);
+    }
+    Ok(note)
+}
+
 /// Which option the session currently resolves to.
 fn active_index(cfg: &newt_core::ResolvedConfig, options: &[BackendOption]) -> Option<usize> {
     match crate::active_backend_name(cfg) {

@@ -827,13 +827,14 @@ mod tests {
         let squeezed: String = chat.split_whitespace().collect();
         assert_eq!(squeezed.matches("=walked_to_picker{").count(), 1);
         let door = squeezed
-            .split_once("=walked_to_picker{")
+            .split_once("matchsettings_panel::run(")
             .and_then(|(_, after)| after.split_once("manage_seat!(field);"))
             .map_or("", |(before, _)| before);
         let at = |needle: &str| door.find(needle).unwrap_or_else(|| panic!("{needle}"));
-        assert!(
-            at("refresh_backend(&cfg")
-                < at("repick_active_profile(&cfg,&choice,&mutactive_profile")
-        );
+        let route = at("refresh_backend(&cfg");
+        let profile = at("repick_active_profile(&cfg,&choice,&mutactive_profile");
+        let subpanel = at("=walked_to_picker{");
+        assert!(route < profile && profile < subpanel);
+        assert!(at("surface.reload()?") < subpanel);
     }
 }

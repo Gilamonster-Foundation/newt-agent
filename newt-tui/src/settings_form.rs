@@ -1622,6 +1622,24 @@ pub(crate) fn run(ask: Ask<'_>, rest: &str) -> Vec<String> {
                 known.join(", ")
             )];
         };
+        if field == Field::EditMode {
+            if let Some(mode) = second.strip_suffix(" --save") {
+                let Some(mode) = field.accepts(mode.trim()) else {
+                    return vec!["usage: /settings edit-mode <vi|emacs|nano> --save".into()];
+                };
+                if crate::is_ephemeral_session() {
+                    return vec![
+                        "ephemeral session: omit --save to change this session only".into()
+                    ];
+                }
+                return vec![match persist_tui_key("edit_mode", &mode)
+                    .and_then(|()| apply_and_record(field, &mode, "/settings"))
+                {
+                    Ok(message) => format!("{message} (saved as personal default)"),
+                    Err(error) => error,
+                }];
+            }
+        }
         // **The deep link carries the quoted template verbatim** (#2009 PR5).
         //
         // This is the parsing the `/prompt set` verb owned, ported rather than
@@ -1799,6 +1817,21 @@ mod tests {
 
     fn declining() -> impl Fn(&SurfaceInteraction) -> HumanQuestionOutcome {
         |_| HumanQuestionOutcome::Cancelled
+    }
+
+    #[test]
+    fn preference_scope_edit_mode_saves_only_on_request() {
+        let _guard = settings_guard();
+        let path = newt_core::Config::user_config_path().unwrap();
+        let result = run(&declining(), "edit-mode vi --save");
+        let saved = config_fs::read(&path);
+        assert!(saved.contains(r#"edit_mode = "vi""#), "{result:?}");
+        assert_eq!(Field::EditMode.current(), "vi");
+        run(&declining(), "edit-mode nano");
+        assert_eq!(Field::EditMode.current(), "nano");
+        run(&declining(), "edit-mode bad --save");
+        assert_eq!(Field::EditMode.current(), "nano");
+        assert_eq!(config_fs::read(&path), saved);
     }
 
     /// **Deep link: `/settings edit-mode vi` asks nothing and applies.**

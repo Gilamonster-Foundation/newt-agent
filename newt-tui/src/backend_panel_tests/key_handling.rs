@@ -10,6 +10,8 @@ fn unmapped_keys_decline_a_pending_removal_without_running_writers() {
         state.begin_remove();
         assert!(state.in_confirm());
         let mut screen = BackendScreen {
+            fetch_models: |_| panic!("unexpected fetch"),
+            pending: None,
             state,
             persist: |_: &BackendEdit| panic!("declining must not save"),
             remove: |_: &str| panic!("declining must not delete"),
@@ -36,6 +38,8 @@ fn unmapped_keys_decline_a_pending_removal_without_running_writers() {
 fn a_control_chord_does_not_trigger_the_action_keys() {
     for chord in [Key::Ctrl('e'), Key::Ctrl('a'), Key::Ctrl('d')] {
         let mut screen = BackendScreen {
+            fetch_models: |_| panic!("unexpected fetch"),
+            pending: None,
             state: panel(),
             persist: ok_persist(),
             remove: ok_remove(),
@@ -76,6 +80,8 @@ fn ex_commands_validate_visibly() {
 #[test]
 fn arrows_open_editor_discover_models_and_choose_without_typing() {
     let mut screen = BackendScreen {
+        fetch_models: |_| panic!("unexpected fetch"),
+        pending: None,
         state: panel(),
         persist: ok_persist(),
         remove: ok_remove(),
@@ -85,11 +91,22 @@ fn arrows_open_editor_discover_models_and_choose_without_typing() {
     assert!(screen.state.in_form());
     screen.key(Key::Down); // kind
     screen.key(Key::Down); // URL
-    assert_eq!(screen.key(Key::Down), Flow::Close(false)); // fetch outside driver
-    let Mode::Form(form) = &mut screen.state.mode else {
-        panic!("form")
-    };
-    form.models = Some(Ok(vec![
+    assert_eq!(
+        screen.key(Key::Down),
+        Flow::Stay,
+        "keep the panel visible during discovery"
+    );
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    screen.pending = Some(rx);
+    screen.tick();
+    assert!(screen.pending.is_some());
+    screen.key(Key::Up);
+    screen.tick();
+    assert!(tx.send(Ok(vec![])).is_err(), "discard a late response");
+    screen.key(Key::Down);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    screen.pending = Some(rx);
+    tx.send(Ok(vec![
         ModelChoice {
             name: "qwen3:30b".into(),
             tag: "[loaded]".into(),
@@ -98,7 +115,9 @@ fn arrows_open_editor_discover_models_and_choose_without_typing() {
             name: "another-model".into(),
             tag: "[unloaded]".into(),
         },
-    ]));
+    ]))
+    .unwrap();
+    screen.tick();
     screen.key(Key::Right);
     screen.key(Key::Char('x')); // model field is a dial
     screen.key(Key::Backspace);
@@ -117,6 +136,28 @@ fn arrows_open_editor_discover_models_and_choose_without_typing() {
         screen.state.options[0].model.as_deref(),
         Some("another-model")
     );
+}
+
+#[test]
+fn preference_scope_backend_default_changes_only_a_user_owned_model() {
+    let opt = named("local", BackendSource::UserDropIn);
+    let edit = opt.model_edit("next").unwrap();
+    assert_eq!(edit.model.as_deref(), Some("next"));
+    assert!(edit.replace);
+    assert_eq!(
+        edit.dirty,
+        DirtyFields {
+            model: true,
+            ..Default::default()
+        }
+    );
+    for source in [
+        BackendSource::Inline,
+        BackendSource::ShadowedByProject,
+        BackendSource::KindToggle,
+    ] {
+        assert!(named("other", source).model_edit("next").is_err());
+    }
 }
 
 #[test]

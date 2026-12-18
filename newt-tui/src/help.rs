@@ -135,7 +135,7 @@ The text form works everywhere; bare /settings uses it outside a rich terminal:
         "models" => {
             "\
 /status models · /status models capabilities — inspect the active endpoint's models
-(/models is retired, #3571: it answers with a pointer here.)
+/models is retired. Use /model or /status models to open the picker.
 
   /status models                arrow-key model picker on a rich terminal; text list otherwise
   /status models capabilities   the matrix: Tool Use, Think (reasoning), Ctx Win,
@@ -146,10 +146,11 @@ live in [model_tuning] (see /config)."
         }
         "model" => {
             "\
-/model [name] — choose or switch the model on the active backend
+/model [name [--session]] — choose or switch the model on the active backend
 
-Changes the model newt talks to. The choice sticks across runs (saved to
-~/.newt/settings.toml) but does not edit config; switching backends clears it.
+Enter remembers the choice for this project. Use t or /model <name> --session
+for this session only. Press d to save the default for the active user backend
+without changing project overrides. Switching backends clears the project model.
 On a rich terminal, /model opens the live model list: arrows move, Enter
 selects, Esc cancels. /status models opens the same picker. Resident models show a
 [loaded] badge after the name; the active model and badge use theme colors.
@@ -651,7 +652,7 @@ macros there to dodge TOML escaping)."
         }
         "editor" => {
             "\
-/settings edit-mode <vi|emacs|nano> — switch line-editor key bindings for this session
+/settings edit-mode <vi|emacs|nano> [--save] — switch now and optionally save your default
 (/vi · /emacs · /nano · /edit-mode are retired, #3571: they answer with a pointer here.)
 
   vi      modal vi keys (Esc=NORMAL; i/a/o insert; :w send, :wq send+end+quit)
@@ -840,7 +841,7 @@ pub(crate) fn help_lines_for(in_herdr: bool) -> &'static [&'static str] {
         "  /settings [field value]  - main settings index: Session · Permissions · Audit · Backends · Themes; text setters also work",
         "  /status models           - list the models the active backend serves, marking the active one",
         "  /status models capabilities - the same list as a matrix: tool use, thinking, context window, tuning",
-        "  /model [name]            - pick a model, or switch by name (sticks across runs)",
+        "  /model [name] [--session] - pick a model for this project or just this session",
         "  /backends [name]         - backend panel on a rich TTY (choose · edit · add · remove); text: list, or switch by name",
         "  /backend                 - alias of /backends",
         "  /probe [model|all]       - classify tool use, context window, thinking, calibration (all = re-probe every model; Esc cancels)",
@@ -908,7 +909,7 @@ pub(crate) fn help_lines_for(in_herdr: bool) -> &'static [&'static str] {
         "  /auth                     - choose MCP servers to sign in",
         "  /spill [status|N|reset|summary|excerpt|last|open [ID]] - tool output",
         "  /settings prompt \"<template>\" - set the prompt for this session; reset to revert",
-        "  /settings edit-mode <vi|emacs|nano> - switch line-editor key bindings for this session",
+        "  /settings edit-mode <vi|emacs|nano> [--save] - switch now and optionally save your default",
         "  ! <command>              - run a host command interactively (e.g. ! pa login) — you, not the agent",
         "  /cd [dir]                - change the session working dir (shown in prompt), confined below the start dir; bare /cd returns to the root — use ! for pwd/ls/rm/…",
         "  Esc                      - while the agent is working: interrupt the turn, back to your prompt",

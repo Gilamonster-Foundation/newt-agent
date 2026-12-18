@@ -303,7 +303,9 @@ pub(crate) fn dispatch(
         }
 
         "model" => {
-            if arg1.is_empty() {
+            if arg1 == "--session" {
+                print_newt("usage: /model <name> [--session]", color, verbose);
+            } else if arg1.is_empty() {
                 let cfg = crate::resolve_runtime_or_default();
                 let Some(choice) = choice_or_print(&cfg, color, verbose) else {
                     return Ok(true);
@@ -317,7 +319,13 @@ pub(crate) fn dispatch(
                     verbose,
                 );
             } else {
-                apply_model_choice(arg1, color, verbose);
+                match arg2 {
+                    "" => apply_model_choice(arg1, color, verbose),
+                    "--session" => {
+                        apply_scoped_model(arg1, ModelScope::Session, None, color, verbose);
+                    }
+                    _ => print_newt("usage: /model <name> [--session]", color, verbose),
+                }
             }
         }
 
@@ -571,10 +579,36 @@ pub(crate) fn apply_backend_choice(name: &str, color: bool, verbose: bool) -> bo
 /// - Warm-up only applies to Ollama: vLLM and OpenAI-compatible endpoints
 ///   keep their served model resident at all times.
 pub(crate) fn apply_model_choice(name: &str, color: bool, verbose: bool) {
+    apply_scoped_model(name, ModelScope::Project, None, color, verbose);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ModelScope {
+    Project,
+    Session,
+    #[cfg(feature = "rich-tui")]
+    Backend,
+}
+
+pub(crate) fn apply_scoped_model(
+    name: &str,
+    scope: ModelScope,
+    opened_on: Option<&BackendChoice>,
+    color: bool,
+    verbose: bool,
+) {
     let gate_cfg = crate::resolve_runtime_or_default();
     let Some(gate_choice) = choice_or_print(&gate_cfg, color, verbose) else {
         return;
     };
+    if opened_on.is_some_and(|old| old.name != gate_choice.name || old.url != gate_choice.url) {
+        print_newt(
+            "Backend changed while picking a model. Reopen /model to try again.",
+            color,
+            verbose,
+        );
+        return;
+    }
     let served: Option<Vec<String>> = fetch_models_for(
         &gate_choice.url,
         gate_choice.kind,
@@ -603,6 +637,32 @@ pub(crate) fn apply_model_choice(name: &str, color: bool, verbose: bool) {
         }
         return;
     }
+    #[cfg(feature = "rich-tui")]
+    if scope == ModelScope::Backend {
+        if is_ephemeral_session() {
+            print_newt(
+                "Ephemeral session: use t for a temporary model.",
+                color,
+                verbose,
+            );
+            return;
+        }
+        if served.is_none() {
+            print_newt(
+                "Cannot verify the model list. Backend default unchanged.",
+                color,
+                verbose,
+            );
+            return;
+        }
+        match crate::backend_chooser::save_model_default(&gate_cfg, &gate_choice, name) {
+            Ok(note) => print_newt(&note, color, verbose),
+            Err(error) => {
+                print_newt(&format!("Default not saved: {error}"), color, verbose);
+                return;
+            }
+        }
+    }
     // Under the process-env lock (#1850); the post-command re-resolve reads it.
     newt_core::process_env::set_var("NEWT_DGX_MODEL", name);
     // #1668: past the #1122 gate ⇒ the pick really applied, so it is an
@@ -610,7 +670,7 @@ pub(crate) fn apply_model_choice(name: &str, color: bool, verbose: bool) {
     // above and marks nothing; the backend the operator happens to be on
     // (possibly a persona's route) is never adopted here.
     newt_core::runtime::mark_model_pick(name);
-    if newt_core::settings::should_persist(is_ephemeral_session()) {
+    if scope == ModelScope::Project && newt_core::settings::should_persist(is_ephemeral_session()) {
         newt_core::settings::record_model(
             name,
             crate::resolve_runtime_or_default()

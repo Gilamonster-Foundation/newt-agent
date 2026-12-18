@@ -960,7 +960,7 @@ fn render_inline_header(workspace: &str, color: bool) -> String {
             "ready — type a task, /help for commands, /exit to quit",
             true,
         ),
-        ("keybindings — /vi (default) · /emacs · /nano", true),
+        ("keybindings — /settings edit-mode vi --save", true),
     ];
     let text_start = mid.saturating_sub(1);
 
