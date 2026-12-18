@@ -1,5 +1,8 @@
 # Why Newt exists
 
+> "Computer Science has as much to do with Computers as Astronomy does with
+> Telescopes." — Dijkstra
+
 **Diversity of models, contexts and machines is a first principle.** Newt
 deliberately inverts a familiar default of one harness, one model and one
 workstream. Start with the work. Which parts benefit from a second
