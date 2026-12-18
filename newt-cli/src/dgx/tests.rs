@@ -1,5 +1,172 @@
 use super::*;
 
+#[test]
+fn footprint_models_accepts_json_and_explicit_backend() {
+    use clap::Parser;
+    let cli = crate::Cli::try_parse_from([
+        "newt",
+        "dgx",
+        "models",
+        "--json",
+        "--backend-name",
+        "second",
+    ])
+    .unwrap();
+    assert_eq!(cli.backend.name.as_deref(), Some("second"));
+}
+
+#[test]
+fn footprint_models_never_guesses_the_backend_or_retargets_a_command() {
+    use newt_core::{BackendConfig, ResolvedConfig};
+    let endpoint = "http://gpu-host";
+    let backend = |name: &str, url: &str| BackendConfig {
+        name: name.into(),
+        endpoint: url.into(),
+        footprint: Some(format!("fixture-{name}")),
+        ..Default::default()
+    };
+    let config = Config {
+        backends: vec![
+            backend("first", endpoint),
+            backend("second", endpoint),
+            backend("different", "http://other-host"),
+        ],
+        default_backend: Some("first".into()),
+        ..Default::default()
+    };
+    let resolve = |name: Option<&str>| {
+        ResolvedConfig::assemble_for_test(
+            config.clone(),
+            &[],
+            name.map(|name| newt_core::config::BackendOverride {
+                name: Some(name.into()),
+                ..Default::default()
+            }),
+        )
+        .unwrap()
+    };
+    let config = resolve(None);
+    let warning = config.footprint_backend(endpoint).unwrap_err();
+    assert_eq!(warning.lines().count(), 1);
+    for part in ["several backends", "first", "second", "--backend-name"] {
+        assert!(warning.contains(part), "{warning}");
+    }
+    assert!(!warning.contains("different"));
+    assert!(config.footprint_backend("http://absent").unwrap().is_none());
+    assert_eq!(
+        config
+            .footprint_backend("http://other-host")
+            .unwrap()
+            .unwrap()
+            .name,
+        "different"
+    );
+    assert_eq!(
+        resolve(Some("second"))
+            .footprint_backend(endpoint)
+            .unwrap()
+            .unwrap()
+            .footprint
+            .as_deref(),
+        Some("fixture-second")
+    );
+    assert!(resolve(Some("different"))
+        .footprint_backend(endpoint)
+        .is_err());
+}
+
+#[test]
+fn footprint_models_columns_and_lossless_json() {
+    use newt_core::backend_probe::footprint::FootprintView;
+    let bytes = include_bytes!("../../../newt-core/src/backend_probe_tests/footprint.json");
+    let view = FootprintView::Provider {
+        report: serde_json::from_slice(bytes).unwrap(),
+        json: bytes.to_vec(),
+    };
+    let mut out = Vec::new();
+    write_models(&mut out, &view, true).unwrap();
+    assert_eq!(out, bytes);
+    out.clear();
+    write_models(&mut out, &view, false).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("| Model") && text.contains("Fit / state"));
+    for part in [
+        "chosen", "medium", "50.3", "ctx", "65536", "KV", "1.5", "fits", "loaded", "70.3", "1/2",
+    ] {
+        assert!(text.contains(part), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn footprint_models_rough_keeps_the_openai_model_list_and_file_size() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(wm_path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "data":[{"id":"cold","size":1073741824}]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let view = newt_core::backend_probe::footprint::probe(
+        &http_client(),
+        &server.uri(),
+        None,
+        newt_core::BackendKind::Openai,
+        None,
+        Path::new("."),
+        &newt_core::Caveats::default(),
+    )
+    .await
+    .unwrap();
+    let mut out = Vec::new();
+    write_models(&mut out, &view, true).unwrap();
+    let data: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(data["rough"], true);
+    assert_eq!(data["models"][0]["id"], "cold");
+    out.clear();
+    write_models(&mut out, &view, false).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("rough") && text.contains("1.0 GiB"), "{text}");
+}
+
+#[tokio::test]
+async fn footprint_models_ollama_uses_reported_tag_bytes_and_running_models() {
+    let server = MockServer::start().await;
+    for (route, body) in [
+        (
+            "/api/tags",
+            serde_json::json!({"models":[{"name":"warm","size":1073741824}]}),
+        ),
+        ("/api/ps", serde_json::json!({"models":[{"name":"warm"}]})),
+    ] {
+        Mock::given(method("GET"))
+            .and(wm_path(route))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    let view = newt_core::backend_probe::footprint::probe(
+        &http_client(),
+        &server.uri(),
+        None,
+        newt_core::BackendKind::Ollama,
+        None,
+        Path::new("."),
+        &newt_core::Caveats::default(),
+    )
+    .await
+    .unwrap();
+    let mut out = Vec::new();
+    write_models(&mut out, &view, false).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(
+        text.contains("warm") && text.contains("loaded") && text.contains("1.0 GiB"),
+        "{text}"
+    );
+}
+
 /// #1951: `startup_drift_notice` used to resolve its own config (a
 /// SECOND `Config::resolve()` beyond the one the CLI dispatch preamble
 /// already made for the shell-engine and splash checks — three

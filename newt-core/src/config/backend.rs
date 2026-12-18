@@ -360,6 +360,9 @@ pub struct BackendConfig {
     /// falls back to the conservative one-model law).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ram_gib: Option<f64>,
+    /// Command that reports this router's memory footprint as JSON.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub footprint: Option<String>,
     /// Model-card pointer: the card whose serving/tuning/capability blocks
     /// apply to this backend's model (instance backends especially).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1747,6 +1750,10 @@ impl BackendAssembly {
                 .filter(|_| destination == declaration.destination);
 
             let mut backend = slot.declaration;
+            if destination != declaration.destination {
+                // The command measures the declared router's memory pool.
+                backend.footprint = None;
+            }
             if let Some(obs) = &observation {
                 overlay_observation(&mut backend, obs);
             }

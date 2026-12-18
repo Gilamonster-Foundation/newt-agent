@@ -22,6 +22,9 @@ use crate::config::{
     BackendConfig, BackendKind, Engine, ManagedMode, OpenAiApi as OpenAiApiSurface, Serving,
 };
 
+#[path = "backend_footprint.rs"]
+pub mod footprint;
+
 #[path = "backend_probe_token_count.rs"]
 mod token_count;
 pub use token_count::{count_chat_tokens, diagnose_chat_counter, ChatCounterDiagnosis, TokenCount};
@@ -194,6 +197,23 @@ fn maybe_bearer(req: reqwest::RequestBuilder, api_key: Option<&str>) -> reqwest:
     }
 }
 
+async fn fetch_ollama_tags(
+    client: &reqwest::Client,
+    endpoint: &str,
+    api_key: Option<&str>,
+) -> anyhow::Result<serde_json::Value> {
+    let url = format!("{}/api/tags", endpoint.trim_end_matches('/'));
+    let resp = maybe_bearer(client.get(&url), api_key).send().await?;
+    if !resp.status().is_success() {
+        return Err(ProbeHttpStatus(resp.status()).into());
+    }
+    let json: serde_json::Value = resp.json().await?;
+    json["models"]
+        .as_array()
+        .ok_or(ProbeResponseShape("models"))?;
+    Ok(json)
+}
+
 #[async_trait::async_trait]
 impl BackendApi for OllamaApi {
     async fn list_models(
@@ -202,19 +222,8 @@ impl BackendApi for OllamaApi {
         endpoint: &str,
         api_key: Option<&str>,
     ) -> anyhow::Result<Vec<String>> {
-        let url = format!("{}/api/tags", endpoint.trim_end_matches('/'));
-        let resp = maybe_bearer(client.get(&url), api_key).send().await?;
-        if !resp.status().is_success() {
-            return Err(ProbeHttpStatus(resp.status()).into());
-        }
-        let json: serde_json::Value = resp.json().await?;
-        let models = json["models"]
-            .as_array()
-            .ok_or(ProbeResponseShape("models"))?;
-        Ok(models
-            .iter()
-            .filter_map(|m| m["name"].as_str().map(str::to_string))
-            .collect())
+        let json = fetch_ollama_tags(client, endpoint, api_key).await?;
+        Ok(parse_ollama_ps(&json).into_iter().map(|m| m.name).collect())
     }
 
     async fn context_window(
@@ -827,12 +836,22 @@ pub async fn fetch_llamacpp_model_states(
     endpoint: &str,
     api_key: Option<&str>,
 ) -> anyhow::Result<Option<Vec<(String, String)>>> {
+    Ok(parse_llamacpp_model_states(
+        &fetch_llamacpp_models(client, endpoint, api_key).await?,
+    ))
+}
+
+async fn fetch_llamacpp_models(
+    client: &reqwest::Client,
+    endpoint: &str,
+    api_key: Option<&str>,
+) -> anyhow::Result<serde_json::Value> {
     let url = format!("{}/models", endpoint.trim_end_matches('/'));
     let response = maybe_bearer(client.get(url), api_key).send().await?;
     if !response.status().is_success() {
         return Err(ProbeHttpStatus(response.status()).into());
     }
-    Ok(parse_llamacpp_model_states(&response.json().await?))
+    Ok(response.json().await?)
 }
 
 /// Request a llama.cpp router load/unload. These operations change residency,
@@ -867,14 +886,7 @@ pub async fn set_llamacpp_model_loaded(
 /// or unfamiliar states stay unknown rather than being labelled unloaded.
 pub fn parse_llamacpp_model_states(json: &serde_json::Value) -> Option<Vec<(String, String)>> {
     let entries = json["data"].as_array().or_else(|| json.as_array())?;
-    let state_of = |entry: &serde_json::Value| {
-        entry["state"]
-            .as_str()
-            .or_else(|| entry["status"].as_str())
-            .or_else(|| entry["status"]["value"].as_str())
-            .map(str::to_ascii_lowercase)
-    };
-    if !entries.iter().any(|entry| state_of(entry).is_some()) {
+    if !entries.iter().any(|entry| router_state(entry).is_some()) {
         return None;
     }
     Some(
@@ -882,21 +894,28 @@ pub fn parse_llamacpp_model_states(json: &serde_json::Value) -> Option<Vec<(Stri
             .iter()
             .filter_map(|entry| {
                 let name = entry["id"].as_str().or_else(|| entry["model"].as_str())?;
-                let raw = state_of(entry).unwrap_or_default();
-                let state = if entry["status"]["failed"].as_bool() == Some(true) {
-                    "failed"
-                } else {
-                    match raw.as_str() {
-                        "loaded" | "unloaded" | "loading" | "sleeping" | "downloading" => {
-                            raw.as_str()
-                        }
-                        _ => "unknown",
-                    }
-                };
-                Some((name.to_string(), state.to_string()))
+                Some((name.to_string(), display_router_state(entry)))
             })
             .collect(),
     )
+}
+
+fn router_state(entry: &serde_json::Value) -> Option<&str> {
+    entry["state"]
+        .as_str()
+        .or_else(|| entry["status"].as_str())
+        .or_else(|| entry["status"]["value"].as_str())
+}
+
+fn display_router_state(entry: &serde_json::Value) -> String {
+    if entry["status"]["failed"].as_bool() == Some(true) {
+        return "failed".into();
+    }
+    let raw = router_state(entry).unwrap_or_default().to_ascii_lowercase();
+    match raw.as_str() {
+        "loaded" | "unloaded" | "loading" | "sleeping" | "downloading" => raw,
+        _ => "unknown".into(),
+    }
 }
 
 /// One model's launch declaration on a llama.cpp router (#2567): the argv the
@@ -947,12 +966,10 @@ pub async fn fetch_llamacpp_launch(
     api_key: Option<&str>,
     model: &str,
 ) -> anyhow::Result<Option<LlamaCppLaunch>> {
-    let url = format!("{}/models", endpoint.trim_end_matches('/'));
-    let response = maybe_bearer(client.get(url), api_key).send().await?;
-    if !response.status().is_success() {
-        return Err(ProbeHttpStatus(response.status()).into());
-    }
-    Ok(parse_llamacpp_launch(&response.json().await?, model))
+    Ok(parse_llamacpp_launch(
+        &fetch_llamacpp_models(client, endpoint, api_key).await?,
+        model,
+    ))
 }
 
 /// What asking a server for a model's launch declaration found. A timeout or

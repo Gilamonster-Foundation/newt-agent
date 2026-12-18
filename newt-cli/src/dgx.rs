@@ -30,6 +30,7 @@ use std::path::Path;
 use std::io::IsTerminal as _;
 
 use clap::Subcommand;
+use newt_core::backend_probe::footprint::{self, FootprintView};
 use newt_core::dgx::{DgxConfig, DgxNode, EndpointKind};
 use newt_core::retry::{with_backoff, RetryPolicy};
 use newt_core::Config;
@@ -133,8 +134,13 @@ pub enum DgxCmd {
         #[arg(long)]
         restart_ollama: bool,
     },
-    /// List the models available on the active DGX endpoint.
-    Models,
+    /// List memory and residency on the active endpoint. Use --backend-name
+    /// to choose a footprint provider when several backends share the URL.
+    Models {
+        /// Pass through provider JSON, or report rough router data.
+        #[arg(long)]
+        json: bool,
+    },
     /// Probe every configured DGX endpoint flavor and report reachability.
     Doctor,
     /// Set the active DGX model and persist it to ~/.newt/config.toml.
@@ -467,7 +473,7 @@ pub async fn run(cmd: DgxCmd, config_path: Option<&Path>) -> anyhow::Result<()> 
             node,
             restart_ollama,
         } => clear(config_path, node.as_deref(), restart_ollama).await,
-        DgxCmd::Models => models(config_path).await,
+        DgxCmd::Models { json } => models(json).await,
         DgxCmd::Doctor => doctor(config_path).await,
         DgxCmd::Use { model } => use_model(config_path, &model),
         DgxCmd::Warm {
@@ -771,28 +777,106 @@ fn tier_label(tier: Tier) -> &'static str {
 // status / models / doctor
 // ---------------------------------------------------------------------------
 
-async fn models(config_path: Option<&Path>) -> anyhow::Result<()> {
-    let dgx = dgx_config(config_path)?;
+async fn models(json: bool) -> anyhow::Result<()> {
+    // The CLI pins --config before dispatch. Resolve the drop-ins and the
+    // explicit backend request together with the active DGX node.
+    let config =
+        crate::migration_notices::read(|report| Config::resolve_runtime_unpublished(report))?;
+    let dgx = config.dgx.clone().unwrap_or_default();
     let kind = dgx.active_endpoint;
     let base = dgx.resolve_endpoint()?;
-    println!("Models on {kind} endpoint ({base}):");
-
-    let names = if kind.is_openai_compatible() {
-        LocalVllmBackend::new(base.as_str(), "")
-            .list_models()
-            .await?
-            .into_iter()
-            .map(|m| m.id)
-            .collect::<Vec<_>>()
+    let backend = config.footprint_backend(&base).unwrap_or_else(|reason| {
+        eprintln!("{reason} — using rough sizes");
+        None
+    });
+    let key = backend.and_then(newt_core::BackendConfig::resolve_api_key);
+    let command = backend.and_then(|b| b.footprint.as_deref());
+    let workspace = std::env::current_dir()?;
+    let (command, grants) = if let Some(command) = command {
+        match newt_tui::workspace_protection_for_diagnostics(&config, &workspace) {
+            Ok((policy, _)) => (Some(command), policy),
+            Err(e) => {
+                eprintln!("Footprint provider unavailable: {e} — using rough sizes");
+                (None, newt_core::Caveats::default())
+            }
+        }
     } else {
-        fetch_ollama_models(&http_client(), &base).await?
+        (None, newt_core::Caveats::default())
     };
-
-    if names.is_empty() {
-        println!("  (none)");
+    let wire = if kind.is_openai_compatible() {
+        newt_core::BackendKind::Openai
+    } else {
+        newt_core::BackendKind::Ollama
+    };
+    let view = footprint::probe(
+        &http_client(),
+        &base,
+        key.as_deref(),
+        wire,
+        command,
+        &workspace,
+        &grants,
+    )
+    .await?;
+    if let FootprintView::Rough {
+        warning: Some(reason),
+        ..
+    } = &view
+    {
+        eprintln!("{reason} — using rough sizes");
     }
-    for name in &names {
-        println!("  {name}");
+    if !json {
+        println!("Models on {kind} endpoint ({base}):");
+    }
+    write_models(&mut std::io::stdout().lock(), &view, json)
+}
+
+fn write_models(
+    out: &mut impl std::io::Write,
+    view: &FootprintView,
+    as_json: bool,
+) -> anyhow::Result<()> {
+    use newt_core::markup::table::{render_table, Column};
+    let (headers, rows): (&[&str], Vec<Vec<String>>) = match view {
+        FootprintView::Provider { report, json } => {
+            if as_json {
+                return Ok(out.write_all(json)?);
+            }
+            writeln!(out, "  {}", report.summary())?;
+            let rows = report
+                .models
+                .iter()
+                .map(|m| {
+                    let mut row = vec![m.id.clone()];
+                    row.extend(report.columns(m));
+                    row
+                })
+                .collect();
+            (
+                &["Model", "Resident", "Tier", "ctx", "KV", "Fit / state"],
+                rows,
+            )
+        }
+        FootprintView::Rough { models, .. } => {
+            if as_json {
+                return Ok(writeln!(
+                    out,
+                    "{}",
+                    serde_json::json!({"rough":true, "models":models})
+                )?);
+            }
+            let rows = models
+                .iter()
+                .map(|m| vec![m.id.clone(), m.columns()])
+                .collect();
+            (&["Model", "Rough size and state"], rows)
+        }
+    };
+    if rows.is_empty() {
+        writeln!(out, "  (none)")?;
+    } else {
+        let columns: Vec<_> = headers.iter().copied().map(Column::new).collect();
+        write!(out, "{}", render_table(&columns, &rows))?;
     }
     Ok(())
 }

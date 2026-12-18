@@ -7273,7 +7273,8 @@ fn session_body(
                         println!();
                         continue;
                     }
-                    let session_limits = |recalled: &newt_core::Caveats,
+                    let session_limits = |cfg: &newt_core::Config,
+                                          recalled: &newt_core::Caveats,
                                           posture: Option<&ActivePosture>,
                                           plan_active| {
                         operating_mode_caveats(
@@ -7405,6 +7406,7 @@ fn session_body(
                                 .map_err(|e| e.to_string())?;
                             let plan_active = conversation_mode_states.plan.is_active();
                             let caveats = session_limits(
+                                &cfg,
                                 &recalled,
                                 newt_policy::posture::active_posture().as_ref(),
                                 plan_active,
@@ -7536,7 +7538,7 @@ fn session_body(
                                 .map_err(|e| e.to_string())
                                 .and_then(|recalled| {
                                     let plan_active = conversation_mode_states.plan.is_active();
-                                    let caveats = session_limits(&recalled, posture.as_ref(), plan_active);
+                                    let caveats = session_limits(&cfg, &recalled, posture.as_ref(), plan_active);
                                     let (intake, style) = next_intake(plan_active);
                                     let disposition = intake.disposition();
                                     let turn_components = cfg.prompt_components().unwrap_or_default();
@@ -9794,9 +9796,42 @@ fn session_body(
                     {
                         let cfg_now = cfg.clone();
                         if let Ok(panel_choice) = crate::resolve_backend_choice(&cfg_now) {
+                            let measured = cfg_now
+                                .footprint_backend(&panel_choice.url)
+                                .and_then(|backend| {
+                                    let Some(command) =
+                                        backend.and_then(|b| b.footprint.as_deref())
+                                    else {
+                                        return Ok(None);
+                                    };
+                                    let recalled = permission_state
+                                        .recalled_caveats(
+                                            cap.caveats(),
+                                            cap.delegation().map(|d| d.caveats()),
+                                        )
+                                        .map_err(|e| format!("Provider grants unavailable: {e}"))?;
+                                    let grants = session_limits(
+                                        &cfg_now,
+                                        &recalled,
+                                        newt_policy::posture::active_posture().as_ref(),
+                                        conversation_mode_states.plan.is_active(),
+                                    );
+                                    Ok(Some((command, grants)))
+                                })
+                                .unwrap_or_else(|reason| {
+                                    print_newt(
+                                        &format!("{reason} — using rough sizes"),
+                                        color,
+                                        verbose,
+                                    );
+                                    None
+                                });
+                            let provider = measured.as_ref().map(|(command, grants)| {
+                                (*command, std::path::Path::new(workspace), grants)
+                            });
                             let panel_window =
                                 surface.open_panel(PanelMode::Inline(models_panel::panel_height()));
-                            match models_panel::choose(&panel_choice, panel_window) {
+                            match models_panel::choose(&panel_choice, panel_window, provider) {
                                 Err(e) => {
                                     print_newt(&format!("models panel error: {e}"), color, verbose);
                                 }
