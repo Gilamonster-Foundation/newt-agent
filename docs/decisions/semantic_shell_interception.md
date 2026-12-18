@@ -1,4 +1,4 @@
-# Decision: authority is decided on the spawn the shell will make, not on command text
+# Decision: decide shell authority at the point of action
 
 **Status:** Accepted as direction (the maintainer, 2026-12-18). The spawn hook
 it relies on is shipped. The semantic build fence it calls for is not built.
@@ -17,13 +17,11 @@ call site, and confinement needs both the sandbox and the in-process leash.
 
 ## TL;DR
 
-Newt's confined shell is part of the harness, so the harness can decide
-authority at the one point where a command has stopped being text: the shell
-is about to start a program, with the program resolved, the arguments expanded
-and the child's environment built. Every authority or confinement decision
-belongs there. Command text may be inspected to route a command, explain a
-refusal or improve a prompt, never as a boundary. This is the differentiator,
-and the `brush-ocap` fork that makes it possible is foundational work.
+The confined shell gives Newt two distinct places to check authority. For
+external execution, decide on the spawn, not the text. For shell file opens,
+check the target and access mode at open time. A redirect on a builtin can
+open a file without starting a child. Command text can guide routing,
+explanations and prompts, but it cannot confer authority.
 
 ## Context
 
@@ -66,6 +64,10 @@ will receive. That environment must be explicitly built. A launch that would
 inherit the worker's ambient environment is refused, as is an unresolved
 program name.
 
+On Unix, delegated file descriptors can carry capabilities too. The
+interceptor rejects them unless a supported broker validates the delegation.
+For example, Newt's native Git helper receives a broker endpoint this way.
+
 Today the exec decision keys on the program, and the working directory is
 checked against the filesystem grant. No grant is evaluated on the arguments
 or on the contents of the environment yet. The arguments are read only to
@@ -79,34 +81,36 @@ subshells and `$(...)`.
 
 At this layer `export`, `declare -x`, `set -a`, aliases, functions, quoting
 and substitution all collapse into one question: which program starts, with
-which arguments and which environment. A builtin never spawns, so it matters
-only through a later spawn or a file the shell opens, and both are checked.
+which arguments and which environment. For shell-originated file opens,
+`CaveatInterceptor` implements `FileOpenFilter::pre_open_file` and checks
+the requested read or write access independently of external execution.
 
 ## Decision
 
-1. **The law.** An authority or confinement decision is made on what the shell
-   is about to execute, through the harness-integrated shell. It is never made
-   on command text, whether read with a regex or with a real shell grammar. A
-   parse made before the shell runs is a second parser, and
-   `structural_parsing_over_regex.md` explains why a check and an action must
-   share one.
+1. **The law.** Decide authority at the point of action. Authorize external
+   commands against the final launch state and shell file opens against the
+   resource and requested access. A separate parse of the source cannot
+   authorize either operation. See `structural_parsing_over_regex.md`.
 2. **What text inspection is for.** It may route a command to a tool, an engine
    or a time budget, explain a refusal, or put a confirmation in front of the
    operator. When it is wrong, the cost must be a worse message or a slower
    path. It must never be more authority, and removing it must not widen what
    a command can do.
-3. **The tripwire.** When a review of an authority change finds another
-   spelling of the same bypass, stop patching text and move the decision to
-   the spawn layer. Reviewers apply it: the next step is a design change, not
-   another matcher case.
+3. **The tripwire.** When a review finds another spelling of the same
+   bypass, stop patching text. Move the check to the operation that needs
+   authority. For external commands, that is the spawn.
 4. **The shell is foundational.** The `brush-ocap` hooks are part of newt's
    trusted base and of the contract a successor is written against. Upstreaming
    (#3757) is how the fork gets retired, not why the work exists.
 
 ### Direction: the semantic build fence (not built, tracked by #3778)
 
-- Build authority attaches to the **spawn of the build tool** (`cargo`, `just`,
-  `make`). Its children inherit the build profile through the OS sandbox.
+- Recognizing a build tool selects a candidate profile. Preserve the
+  `build_authorized()` check in `newt-core/src/agentic/tools.rs`. An existing
+  grant must cover the request or the operator must explicitly approve it.
+- Apply the authorized profile at the **spawn of the build tool** (`cargo`,
+  `just`, `make`). Its children inherit it through the OS sandbox.
+- Shell file opens, including redirects, remain subject to ordinary grants.
 - Every other spawn on the same line is checked against the ordinary grants.
 - The fence **sets** the build's environment. It does not refuse command text
   for naming a variable.
@@ -156,7 +160,7 @@ ordinary shell. It is the fallback where Brush cannot run.
 
 1. **A text check on an authority path states its role in the PR**: route,
    explain or UX, and what happens when it is wrong. One that cannot answer is
-   a boundary and belongs at the spawn.
+   a boundary and belongs at the operation it controls.
 2. **Claims stay honest.** The direction above is not shipped. No document may
    describe build authority as attached to the spawn until it is, and
    `ocap-deviations.md` remains authoritative for what is enforced.

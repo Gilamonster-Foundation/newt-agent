@@ -317,13 +317,14 @@ adds something the model must remember.
 
 ## Shell authority: decide on the spawn, not the text
 
-Authority and confinement decisions are made on what the confined shell is
-about to execute: the resolved program, the arguments, the working directory
-and the environment the child receives. Inspecting command text may route a
-command, explain a refusal or improve a prompt. It is never a boundary.
+Decide authority at the point of action. For external execution, check the
+resolved program, arguments, working directory, environment and delegated
+file descriptors at spawn. Check shell file opens separately against the
+target and requested access, even for builtin-only commands. Command text
+may guide routing, explanations and prompts. It cannot grant authority.
 
-**Tripwire: when a review of an authority change finds another spelling of the
-same bypass, stop patching text and move the decision to the spawn layer.**
+**Tripwire: when review finds another spelling of the same bypass, stop
+patching text. Move the check to the operation that needs authority.**
 
 Law: `docs/design-laws.md`. Record:
 `docs/decisions/semantic_shell_interception.md`.
