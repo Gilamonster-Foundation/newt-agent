@@ -1191,7 +1191,7 @@ pub(crate) struct Presenter {
     /// history; the next key or paste takes it back.
     #[cfg(feature = "live-spill")]
     mouse_handed_back: bool,
-    queued: VecDeque<String>,
+    queued: super::backlog::Backlog,
     turn: Option<Turn>,
     /// The operator asked to leave, and when: see [`Self::close`].
     closing: Option<Instant>,
@@ -1401,7 +1401,7 @@ impl Presenter {
             mouse: None,
             #[cfg(feature = "live-spill")]
             mouse_handed_back: false,
-            queued: VecDeque::new(),
+            queued: Default::default(),
             closing: None,
             turn: None,
             arbiter,
@@ -1432,6 +1432,7 @@ impl Presenter {
             }
             self.drain_pty()?;
             self.poll_keys()?;
+            self.sync_queued();
             if let Some(reply) = self
                 .pending_read
                 .take_if(|_| self.surface.take_idle_wake(&self.editor))
@@ -1473,7 +1474,7 @@ impl Presenter {
                 } else if self.closing.is_some() {
                     // The turn in the way has stopped; this read is the exit.
                     let _ = reply.send(Ok(ReadOutcome::Eof));
-                } else if let Some(line) = self.queued.pop_front() {
+                } else if let Some(line) = self.queued.pop() {
                     self.screen.queued = self.queued.len();
                     self.hand_over(&line);
                     let _ = reply.send(Ok(ReadOutcome::Line(line)));
@@ -1590,6 +1591,7 @@ impl Presenter {
                 self.dirty = true;
             }
             SurfaceRequest::SetFlock(flock) => self.surface.set_flock(flock),
+            SurfaceRequest::SetSteering(inbox) => self.queued.lend(inbox),
             SurfaceRequest::SetToolPolicy(label) => {
                 self.surface.set_tool_policy(label);
                 self.dirty = true;
@@ -1829,6 +1831,8 @@ impl Presenter {
             }
             SurfaceRequest::TurnEnded => {
                 self.turn = None;
+                // What the turn never read is the next prompt (#3772).
+                self.queued.reclaim();
                 self.editor.set_turn_running(false);
                 newt_core::tty::set_interrupt_pending(false);
                 self.dirty = true;
@@ -2489,7 +2493,7 @@ impl Presenter {
             self.hand_over(&body);
             let _ = reply.send(Ok(ReadOutcome::Line(body)));
         } else {
-            self.queued.push_back(body);
+            self.queued.push(body, self.turn.is_some());
             self.screen.queued = self.queued.len();
             // #3370: while sub-agents run, `main` takes no turn, so what was
             // just typed would meet silence until the run ends. Ask the run
@@ -2518,6 +2522,16 @@ impl Presenter {
             newt_core::tty::note_interrupt_press();
         }
         self.dirty = true;
+    }
+
+    /// The queued chip follows the backlog: a line the agent read mid-turn
+    /// (#3772) leaves it without a request or a key to say so.
+    fn sync_queued(&mut self) {
+        let waiting = self.queued.waiting();
+        if waiting != self.screen.queued {
+            self.screen.queued = waiting;
+            self.dirty = true;
+        }
     }
 
     fn status_rows(&self) -> u16 {

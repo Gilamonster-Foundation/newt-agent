@@ -1636,6 +1636,13 @@ pub(crate) fn operator_task(line: &str) -> String {
     line.replace("\\\n", "\n").trim().to_string()
 }
 
+/// Whether the session reads `task` as a command (`/…` or a `!cmd` bang). A
+/// command is the session's to run and never text for a model.
+#[cfg(all(unix, feature = "rich-tui"))]
+pub(crate) fn is_command(task: &str) -> bool {
+    task.starts_with('/') || crate::bang_command(task).is_some()
+}
+
 /// Comprehend an accepted prompt. A direct answer to a pending clarification
 /// is resolved against that manifest, not reclassified in isolation.
 ///
@@ -2545,6 +2552,9 @@ pub(crate) trait InputSurface {
     /// #3569: the session's durable sub-agents. Default no-op: only the rich
     /// surface can give the prompt to one.
     fn set_flock(&mut self, _flock: std::sync::Arc<newt_core::agentic::flock::Flock>) {}
+    /// #3772: the session's steering inbox. Default no-op: only a surface
+    /// that reads the keyboard while a turn runs has anything to offer it.
+    fn set_steering(&mut self, _inbox: std::sync::Arc<newt_core::agentic::SessionSteeringInbox>) {}
     /// #2932: the operator's tool-profile label for the footer (`pi`,
     /// `read-only`, `3 tools`), or `None` when the model sees every tool and
     /// there is nothing to show. Sent at each loop head beside
@@ -4735,6 +4745,10 @@ fn session_body(
     if let Some(flock) = &flock {
         surface.set_flock(flock.clone());
     }
+    // #3772: one inbox for the session. The cockpit offers it what is typed
+    // while a turn runs, and each turn's loop drains it every round.
+    let steering = std::sync::Arc::new(newt_core::agentic::SessionSteeringInbox::new());
+    surface.set_steering(steering.clone());
 
     // PR4 (#461): the embedded `git` tool. Built once per session and injected
     // into every turn's ChatCtx. It is now ALWAYS advertised — previously it was
@@ -11801,15 +11815,9 @@ fn session_body(
                                             &turn_plan_draft_sink
                                                 as &dyn newt_core::agentic::PlanDraftSink,
                                         ),
-                                        // #952/#1669: the loop-side seam is in
-                                        // place, but this surface cannot yet
-                                        // SUBMIT mid-turn — `read_line` does not
-                                        // run while a turn is dispatched, so the
-                                        // operator has no way to enqueue one.
-                                        // Lending an inbox here today would be
-                                        // dead plumbing; it is wired when the
-                                        // editor stays live (the cockpit slice).
-                                        steering: None,
+                                        // #3772: empty unless the surface
+                                        // reads keys mid-turn (the cockpit).
+                                        steering: Some(&*steering),
                                         report_sink: Some(&*report_sink),
                                         reader_source: Some(&newt_core::commit_review::HostReaders),
                                     },

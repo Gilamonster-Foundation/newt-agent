@@ -553,6 +553,54 @@ fn buffered_input_case() {
         "buffered Ctrl-C must interrupt without another terminal byte"
     );
 
+    // #3772: a line typed while a turn runs is the agent's at its next round.
+    // It used to wait for the turn to end, however long that took. A command
+    // stays the session's, and what the turn never read is the next prompt,
+    // in the order typed.
+    cockpit.handle_request(SurfaceRequest::TurnEnded).unwrap();
+    let inbox = Arc::new(newt_core::agentic::SessionSteeringInbox::new());
+    cockpit
+        .handle_request(SurfaceRequest::SetSteering(Arc::clone(&inbox)))
+        .unwrap();
+    cockpit
+        .handle_request(SurfaceRequest::TurnStarted {
+            cancel: Arc::new(AtomicBool::new(false)),
+        })
+        .unwrap();
+    cockpit.pending_read = None;
+    cockpit.on_outcome(EditorOutcome::Line("steer the turn".into()));
+    cockpit.sync_queued();
+    assert_eq!(cockpit.screen.queued, 1, "it shows as queued until read");
+    {
+        use newt_core::agentic::SteeringInbox as _;
+        assert_eq!(inbox.drain_for_round(), ["steer the turn"]);
+    }
+    cockpit.dirty = false;
+    cockpit.sync_queued();
+    assert_eq!(cockpit.screen.queued, 0, "the agent read it mid-turn");
+    assert!(
+        cockpit.dirty,
+        "the chip must redraw without a key or a request"
+    );
+    cockpit.on_outcome(EditorOutcome::Line("typed in the last round".into()));
+    cockpit.on_outcome(EditorOutcome::Line("/status".into()));
+    cockpit.handle_request(SurfaceRequest::TurnEnded).unwrap();
+    assert_eq!(inbox.pending(), 0, "a later turn must not read it as well");
+    for expected in ["typed in the last round", "/status"] {
+        let (reply, read) = std::sync::mpsc::sync_channel(1);
+        cockpit
+            .handle_request(SurfaceRequest::ReadLine {
+                prompt: String::new(),
+                reply,
+            })
+            .unwrap();
+        assert!(
+            matches!(read.try_recv(), Ok(Ok(ReadOutcome::Line(line))) if line == expected),
+            "{expected:?} is the next prompt"
+        );
+    }
+    assert!(cockpit.queued.is_empty());
+
     // `/exit` typed while a turn runs is the operator leaving, not one more
     // chat line to queue behind the turn. It was queued, and a line typed
     // after it ran as a whole further turn before the session ended. The turn

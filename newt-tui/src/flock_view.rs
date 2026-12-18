@@ -95,7 +95,7 @@ impl Switch {
         // stays the session's: it is how the operator stops this member,
         // leaves it, or runs a host command on main, and it is never text
         // for the member (`hand_over` applies the `/` half of this test).
-        if task.starts_with('/') || crate::bang_command(&task).is_some() {
+        if crate::chat::is_command(&task) {
             return Routed::Main;
         }
         match flock.map(|flock| flock.send(seat.id, line)) {

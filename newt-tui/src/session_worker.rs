@@ -120,6 +120,9 @@ pub(crate) enum SurfaceRequest {
     SetAgents(std::sync::Arc<newt_core::agentic::roster::Roster>),
     /// #3569: the durable sub-agents the surface may give the keys to.
     SetFlock(std::sync::Arc<newt_core::agentic::flock::Flock>),
+    /// #3772: the inbox the session's agent loop drains each round. A surface
+    /// that reads the keyboard during a turn offers what is typed to it.
+    SetSteering(std::sync::Arc<newt_core::agentic::SessionSteeringInbox>),
     SetToolPolicy(Option<String>),
     SetTabs(Vec<crate::tab_bar::TabCell>),
     #[cfg(feature = "live-spill")]
@@ -497,6 +500,10 @@ impl crate::chat::InputSurface for RemoteSurface {
         self.notify(SurfaceRequest::SetFlock(flock));
     }
 
+    fn set_steering(&mut self, inbox: std::sync::Arc<newt_core::agentic::SessionSteeringInbox>) {
+        self.notify(SurfaceRequest::SetSteering(inbox));
+    }
+
     fn set_tool_policy(&mut self, label: Option<String>) {
         self.notify(SurfaceRequest::SetToolPolicy(label));
     }
@@ -635,6 +642,7 @@ pub(crate) fn pump_surface(
             SurfaceRequest::SetBackgroundJobs(jobs) => surface.set_background_jobs(jobs),
             SurfaceRequest::SetAgents(roster) => surface.set_agents(roster),
             SurfaceRequest::SetFlock(flock) => surface.set_flock(flock),
+            SurfaceRequest::SetSteering(inbox) => surface.set_steering(inbox),
             SurfaceRequest::SetToolPolicy(label) => surface.set_tool_policy(label),
             SurfaceRequest::SetTabs(tabs) => surface.set_tabs(tabs),
             #[cfg(feature = "live-spill")]

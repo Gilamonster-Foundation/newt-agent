@@ -40,6 +40,9 @@ pub(crate) mod ansi;
 // drawing an open window. The presenter decides where the rows are.
 #[cfg(all(unix, feature = "live-spill"))]
 mod folds;
+// The lines the operator submitted that the session has not read yet.
+#[cfg(unix)]
+mod backlog;
 #[cfg(unix)]
 pub(crate) mod presenter;
 #[cfg(unix)]
