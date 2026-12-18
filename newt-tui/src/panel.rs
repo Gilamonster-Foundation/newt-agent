@@ -75,6 +75,9 @@ pub(crate) fn key_from_event(code: KeyCode, ctrl: bool) -> Key {
 /// ABSENT — no terminal, no raw mode, no poll interval, no repaint. A panel
 /// that reached for those would be a second driver.
 pub(crate) trait Screen {
+    /// Incorporate background results before drawing, including idle repaints.
+    fn tick(&mut self) {}
+
     /// Render the current state into the panel's rows.
     fn draw(&self, frame: &mut ratatui::Frame);
 
@@ -296,6 +299,7 @@ pub(crate) fn drive(
             });
             clear_own_rows(&mut terminal)?;
             loop {
+                screen.tick();
                 let overlay = controls.overlay();
                 terminal.draw(|f| {
                     screen.draw(f);

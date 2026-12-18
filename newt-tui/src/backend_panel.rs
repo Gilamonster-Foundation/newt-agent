@@ -173,6 +173,25 @@ impl BackendOption {
         }
     }
 
+    pub(crate) fn model_edit(&self, model: &str) -> Result<BackendEdit, String> {
+        if !self.editable() {
+            return Err(self.source.refusal(&self.name));
+        }
+        Ok(BackendEdit {
+            name: self.name.clone(),
+            kind: self.kind,
+            endpoint: self.endpoint.clone(),
+            model: Some(model.into()),
+            api_key_env: None,
+            api_key_file: None,
+            dirty: DirtyFields {
+                model: true,
+                ..Default::default()
+            },
+            replace: true,
+        })
+    }
+
     fn editable(&self) -> bool {
         self.source.editable()
     }
@@ -1169,6 +1188,9 @@ fn draw(f: &mut ratatui::Frame, state: &PanelState) {
         status_line(&confirm.prompt)
     } else if let Mode::Command(buf) = &state.mode {
         command_line(buf)
+    } else if matches!(&state.mode, Mode::Form(f) if FIELDS[f.sel] == Field::Model && f.models.is_none())
+    {
+        hint_line("Fetching models… · ↑↓ move · Esc back")
     } else if let Some(status) = &state.status {
         status_line(status)
     } else if matches!(state.mode, Mode::Form(_)) {
@@ -1253,7 +1275,7 @@ pub(crate) fn run(
     persist: impl FnMut(&BackendEdit) -> BackendSaveResult,
     remove: impl FnMut(&str) -> Result<String, String>,
     window: Option<crate::session_worker::PanelWindow>,
-    mut fetch_models: impl FnMut(&BackendEdit) -> Result<Vec<ModelChoice>, String>,
+    fetch_models: fn(&BackendEdit) -> Discovery,
 ) -> Result<PanelClose, PanelRunError> {
     if seed.options.is_empty() {
         return Ok(PanelClose::cancelled());
@@ -1262,39 +1284,16 @@ pub(crate) fn run(
         state: PanelState::new(seed),
         persist,
         remove,
+        fetch_models,
+        pending: None,
     };
-    // Under the cockpit the presenter lends this panel rows on the REAL
-    // terminal; everywhere else the driver takes the bottom rows of stdout as
-    // it always has. One `Option`, decided in one place.
-    loop {
-        let driven = crate::panel::drive(&mut screen, PANEL_HEIGHT, window.as_ref());
-        if matches!(driven, Ok(false)) {
-            if let Mode::Form(form) = &mut screen.state.mode {
-                if FIELDS[form.sel] == Field::Model && form.models.is_none() {
-                    eprintln!("Fetching models from {}…", form.url);
-                    let result = validate_form(form, &screen.state.options)
-                        .and_then(|edit| fetch_models(&edit));
-                    screen.state.status = Some(match &result {
-                        Ok(models) if models.is_empty() => {
-                            "Server returned no models; saved model retained".into()
-                        }
-                        Ok(models) => format!(
-                            "{} models · ←→ select · /model manages loaded models",
-                            models.len()
-                        ),
-                        Err(error) => format!("Cannot list models: {error}; saved model retained"),
-                    });
-                    form.models = Some(result);
-                    continue;
-                }
-            }
-        }
-        return match driven {
-            Ok(applied) => finish(Ok(()), applied, &screen.state),
-            Err(error) => finish(Err(error), false, &screen.state),
-        };
+    match crate::panel::drive(&mut screen, PANEL_HEIGHT, window.as_ref()) {
+        Ok(applied) => finish(Ok(()), applied, &screen.state),
+        Err(error) => finish(Err(error), false, &screen.state),
     }
 }
+
+type Discovery = Result<Vec<ModelChoice>, String>;
 
 /// The backend chooser as a [`crate::panel::Screen`]. Three key tables, one
 /// per mode, exactly as the loop had them — what left is the terminal
@@ -1306,6 +1305,8 @@ where
 {
     state: PanelState,
     persist: P,
+    fetch_models: fn(&BackendEdit) -> Discovery,
+    pending: Option<tokio::sync::oneshot::Receiver<Discovery>>,
     remove: R,
 }
 
@@ -1314,6 +1315,49 @@ where
     P: FnMut(&BackendEdit) -> BackendSaveResult,
     R: FnMut(&str) -> Result<String, String>,
 {
+    fn tick(&mut self) {
+        use tokio::sync::oneshot::error::TryRecvError;
+        let Mode::Form(form) = &mut self.state.mode else {
+            self.pending = None;
+            return;
+        };
+        if FIELDS[form.sel] != Field::Model || form.models.is_some() {
+            // Leaving the field drops the receiver. A late result cannot
+            // populate a different endpoint, credential or form.
+            self.pending = None;
+            return;
+        }
+        let result = if let Some(receiver) = &mut self.pending {
+            match receiver.try_recv() {
+                Ok(result) => result,
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Closed) => Err("discovery stopped".into()),
+            }
+        } else {
+            match validate_form(form, &self.state.options) {
+                Ok(edit) => {
+                    let fetch = self.fetch_models;
+                    let (tx, rx) = tokio::sync::oneshot::channel();
+                    self.pending = Some(rx);
+                    tokio::task::spawn_blocking(move || {
+                        let _ = tx.send(fetch(&edit));
+                    });
+                    return;
+                }
+                Err(error) => Err(error),
+            }
+        };
+        self.pending = None;
+        self.state.status = Some(match &result {
+            Ok(models) if models.is_empty() => {
+                "Server returned no models; saved model retained".into()
+            }
+            Ok(models) => format!("{} models · ←→ select · r refresh", models.len()),
+            Err(error) => format!("Cannot list models: {error}; saved model retained"),
+        });
+        form.models = Some(result);
+    }
+
     fn draw(&self, frame: &mut ratatui::Frame) {
         draw(frame, &self.state);
     }
@@ -1376,10 +1420,6 @@ where
                     self.state.form_input(c);
                 }
                 _ => {}
-            }
-            if matches!(&self.state.mode, Mode::Form(f) if FIELDS[f.sel] == Field::Model && f.models.is_none())
-            {
-                return Flow::Close(false);
             }
             return Flow::Stay;
         }

@@ -404,16 +404,16 @@ impl Editor {
     fn mode_hint(&self, turn_running: bool, agents: bool) -> String {
         let head = match (self.edit, agents) {
             (Edit::Vi, false) => match self.vi.mode {
-                Mode::Insert => "vi INSERT — Esc: NORMAL · :help · /nano /emacs",
-                Mode::Normal => "vi NORMAL — i: insert · :cmd · /nano /emacs",
+                Mode::Insert => "vi INSERT — Esc: NORMAL · :help · /settings edit-mode",
+                Mode::Normal => "vi NORMAL — i: insert · :cmd · /settings edit-mode",
             },
             (Edit::Vi, true) => match self.vi.mode {
                 Mode::Insert => "vi INSERT — ↓ agents · Esc: NORMAL · :help",
                 Mode::Normal => "vi NORMAL — ↓ agents · i: insert · :cmd",
             },
-            (Edit::Emacs, false) => "emacs — Enter sends · Ctrl-h help · /vi /nano",
+            (Edit::Emacs, false) => "emacs — Enter sends · Ctrl-h help · /settings edit-mode",
             (Edit::Emacs, true) => "emacs — ↓ agents · Enter sends · Ctrl-h help",
-            (Edit::Nano, false) => "nano — Enter sends · ^G help · /vi /emacs",
+            (Edit::Nano, false) => "nano — Enter sends · ^G help · /settings edit-mode",
             (Edit::Nano, true) => "nano — ↓ agents · Enter sends · ^G help",
         };
         let keys = if turn_running {

@@ -1188,6 +1188,18 @@ pub(crate) fn fallthrough_message(token: &str) -> String {
         Some(SlashCommand {
             surface: Surface::Retired(dest),
             ..
+        }) if token == "models" => {
+            format!("/models is retired — use {dest} or /model (t temporary · d backend default)")
+        }
+        Some(SlashCommand {
+            surface: Surface::Retired(dest),
+            ..
+        }) if matches!(token, "vi" | "nano" | "emacs") => format!(
+            "/{token} is retired — use {dest} {token} (add --save for your personal default)"
+        ),
+        Some(SlashCommand {
+            surface: Surface::Retired(dest),
+            ..
         }) => format!("/{token} is retired — use {dest}"),
         // An absorbed setting names its new home, not its old handler.
         Some(command) if command.disposition == Disposition::Absorb => format!(

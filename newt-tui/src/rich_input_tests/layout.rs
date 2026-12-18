@@ -900,10 +900,12 @@ fn the_footer_shows_datetime_mode_and_model_endpoint() {
 }
 
 #[test]
-fn mode_hint_advertises_the_other_editor_modes() {
+fn preference_scope_hints_point_to_the_live_edit_mode_command() {
     assert!(vi_editor().mode_hint(false, false).contains("INSERT"));
-    assert!(vi_editor().mode_hint(false, false).contains("/nano"));
-    assert!(vi_editor().mode_hint(false, false).contains("/emacs"));
+    for editor in [vi_editor(), emacs_editor()] {
+        let hint = editor.mode_hint(false, false);
+        assert!(hint.contains("/settings edit-mode"), "{hint}");
+    }
 }
 
 /// **The `:` belongs to an OPEN ex line, and to nothing else.**

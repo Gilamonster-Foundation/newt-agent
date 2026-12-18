@@ -9357,35 +9357,32 @@ fn session_body(
                                 }
                             }
                             reresolve(&mut cfg, color, verbose);
+                            // Ordinary Apply returns before the typed slash-command
+                            // refresh. Update the live route and editor here too.
+                            let _ = refresh_backend(
+                                &cfg,
+                                &mut choice,
+                                &mut inf_url,
+                                &mut inf_model,
+                                &mut inf_kind,
+                                &mut inf_key,
+                                &mut inf_context_window,
+                                color,
+                                verbose,
+                            );
+                            repick_active_profile(
+                                &cfg,
+                                &choice,
+                                &mut active_profile,
+                                color,
+                                verbose,
+                            );
+                            surface.reload()?;
+                            is_vi = resolve_edit_mode() == newt_core::EditMode::Vi;
                             if let Some(field) = walked_to_picker {
                                 if field == crate::settings_form::Field::Tools {
                                     manage_tools!();
                                 } else {
-                                    // The panel may have just picked the
-                                    // session's model: the seat picker offers
-                                    // and checks the session as it runs now,
-                                    // and the family profile follows it, as
-                                    // after `/psyche`'s pick. A model pick
-                                    // cannot move the URL, so the DGX
-                                    // re-probe is skipped, as it is there.
-                                    let _ = refresh_backend(
-                                        &cfg,
-                                        &mut choice,
-                                        &mut inf_url,
-                                        &mut inf_model,
-                                        &mut inf_kind,
-                                        &mut inf_key,
-                                        &mut inf_context_window,
-                                        color,
-                                        verbose,
-                                    );
-                                    repick_active_profile(
-                                        &cfg,
-                                        &choice,
-                                        &mut active_profile,
-                                        color,
-                                        verbose,
-                                    );
                                     manage_seat!(field);
                                 }
                                 initial_section = Some('s');
@@ -9836,16 +9833,13 @@ fn session_body(
                                     print_newt(&format!("models panel error: {e}"), color, verbose);
                                 }
                                 Ok(None) => {}
-                                Ok(Some((name, _served))) => {
-                                    // Through the SAME function the
-                                    // `/model <name>` text form calls,
-                                    // so the picker cannot become a
-                                    // second way to switch models that
-                                    // drifts from the first — it keeps
-                                    // the served-list gate, the receipt
-                                    // and the refusals for free.
-                                    crate::commands::model::apply_model_choice(
-                                        &name, color, verbose,
+                                Ok(Some(pick)) => {
+                                    crate::commands::model::apply_scoped_model(
+                                        &pick.name,
+                                        pick.scope,
+                                        Some(&panel_choice),
+                                        color,
+                                        verbose,
                                     );
                                     // This panel returns before the normal
                                     // post-slash refresh. Repoint the live

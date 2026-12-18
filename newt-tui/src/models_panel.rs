@@ -27,6 +27,7 @@
 //! Residency comes from the backend probe. Router actions run between panel
 //! visits, outside the draw/key loop, and the next visit re-reads server state.
 
+use crate::commands::model::ModelScope;
 use crate::config_panel::{render_panel_with_styles, status_line, ModelChoice, RowView};
 use crate::list_cursor::ListCursor;
 use crate::panel::{Flow, Key, Screen};
@@ -34,11 +35,17 @@ use newt_core::backend_probe::footprint::{self, FootprintReport, FootprintView, 
 
 type Provider<'a> = (&'a str, &'a std::path::Path, &'a newt_core::Caveats);
 
+pub(crate) struct Pick {
+    pub name: String,
+    pub scope: ModelScope,
+    served: Vec<String>,
+}
+
 /// What the operator did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Outcome {
     /// Enter on a row: switch to this model.
-    Chose(String),
+    Chose(String, ModelScope),
     /// Esc, or Enter on the model already active.
     Cancelled,
     Manage(Action, String),
@@ -85,6 +92,8 @@ pub(crate) struct ModelsPanel {
     footprints: Option<FootprintView>,
     groups: Option<ListCursor>,
     chose: Option<String>,
+    scoped: bool,
+    scope: ModelScope,
     management: bool,
     action: Option<Action>,
     confirm: Option<Action>,
@@ -126,6 +135,8 @@ impl ModelsPanel {
             models,
             active,
             chose: None,
+            scoped: true,
+            scope: ModelScope::Project,
             management: false,
             action: None,
             confirm: None,
@@ -289,7 +300,9 @@ impl ModelsPanel {
             // Enter on the model already running is a no-op, not a switch. It
             // would otherwise tear down and redial the session to arrive
             // exactly where it started.
-            Some(name) if name != self.active => Outcome::Chose(name),
+            Some(name) if name != self.active || self.scope == ModelScope::Backend => {
+                Outcome::Chose(name, self.scope)
+            }
             _ => Outcome::Cancelled,
         }
     }
@@ -298,6 +311,11 @@ impl ModelsPanel {
 impl Screen for ModelsPanel {
     fn draw(&self, frame: &mut ratatui::Frame) {
         let mut rows = self.window();
+        let pick = if self.scoped {
+            "Enter project · t temporary · d backend default"
+        } else {
+            "Enter use"
+        };
         let hint = if let Some(action) = &self.confirm {
             let name = &self.models[self.cursor.at()].name;
             match action {
@@ -326,10 +344,7 @@ impl Screen for ModelsPanel {
         } else if self.groups.is_some() {
             "↑↓ browse groups · g/Esc back".into()
         } else if !self.status.is_empty() {
-            format!(
-                "{} · ↑↓ move · Enter use · r refresh · Esc close",
-                self.status
-            )
+            format!("{} · {pick} · r refresh · Esc close", self.status)
         } else if self.management || self.report().is_some() {
             let groups = if self.report().is_some() {
                 "g groups · "
@@ -341,9 +356,9 @@ impl Screen for ModelsPanel {
             } else {
                 ""
             };
-            format!("Enter use · {actions}{groups}r refresh · Esc close")
+            format!("{pick} · {actions}{groups}r refresh · Esc close")
         } else {
-            "↑↓ choose · Enter use · ^u/^d page · g/G ends · r refresh · Esc close".to_string()
+            format!("↑↓ choose · {pick} · r refresh · Esc close")
         };
         if self.report().is_some() && self.groups.is_none() && self.confirm.is_none() {
             rows.push(RowView {
@@ -451,7 +466,13 @@ impl Screen for ModelsPanel {
                 Flow::Stay
             }
             Key::Esc => Flow::Close(false),
-            Key::Enter => {
+            Key::Char('t' | 'd') if !self.scoped => Flow::Stay,
+            Key::Enter | Key::Char('t' | 'd') => {
+                self.scope = match key {
+                    Key::Char('t') => ModelScope::Session,
+                    Key::Char('d') => ModelScope::Backend,
+                    _ => ModelScope::Project,
+                };
                 if let Some(model) = self.models.get(self.cursor.at()) {
                     self.chose = Some(model.name.clone());
                 }
@@ -507,7 +528,7 @@ pub(crate) fn choose(
     choice: &crate::BackendChoice,
     window: Option<crate::session_worker::PanelWindow>,
     provider: Option<Provider<'_>>,
-) -> anyhow::Result<Option<(String, Vec<String>)>> {
+) -> anyhow::Result<Option<Pick>> {
     pick(choice, None, true, window, provider)
 }
 
@@ -526,7 +547,7 @@ pub(crate) fn choose_from(
     may_manage: bool,
     window: Option<crate::session_worker::PanelWindow>,
 ) -> anyhow::Result<Option<(String, Vec<String>)>> {
-    pick(choice, Some(first), may_manage, window, None)
+    Ok(pick(choice, Some(first), may_manage, window, None)?.map(|pick| (pick.name, pick.served)))
 }
 
 fn pick(
@@ -535,8 +556,9 @@ fn pick(
     may_manage: bool,
     window: Option<crate::session_worker::PanelWindow>,
     provider: Option<Provider<'_>>,
-) -> anyhow::Result<Option<(String, Vec<String>)>> {
+) -> anyhow::Result<Option<Pick>> {
     let active = choice.active_model.clone().unwrap_or_default();
+    let scoped = first.is_none();
     let mut focused = active.clone();
     let mut status = String::new();
     loop {
@@ -548,6 +570,7 @@ fn pick(
             }
             None => read_panel(choice, focused, provider)?,
         };
+        panel.scoped = scoped;
         panel.active = active.clone();
         panel.management &= may_manage;
         if !status.is_empty() {
@@ -570,7 +593,13 @@ fn pick(
         // snapshot.
         let served: Vec<String> = panel.models.iter().map(|m| m.name.clone()).collect();
         match panel.outcome() {
-            Outcome::Chose(name) => return Ok(Some((name, served))),
+            Outcome::Chose(name, scope) => {
+                return Ok(Some(Pick {
+                    name,
+                    scope,
+                    served,
+                }))
+            }
             Outcome::Cancelled => return Ok(None),
             Outcome::Refresh => {}
             Outcome::Manage(action, name) => {
@@ -1160,7 +1189,33 @@ mod tests {
         let mut p = panel(5, "model-02");
         p.key(Key::Down);
         assert_eq!(p.key(Key::Enter), Flow::Close(true));
-        assert_eq!(p.outcome(), Outcome::Chose("model-03".to_string()));
+        assert_eq!(
+            p.outcome(),
+            Outcome::Chose("model-03".to_string(), ModelScope::Project)
+        );
+    }
+
+    #[test]
+    fn preference_scope_picker_offers_temporary_and_backend_choices() {
+        for (key, scope) in [('t', ModelScope::Session), ('d', ModelScope::Backend)] {
+            let mut p = panel(3, "model-00");
+            p.key(Key::Down);
+            assert_eq!(p.key(Key::Char(key)), Flow::Close(true));
+            assert_eq!(p.outcome(), Outcome::Chose("model-01".into(), scope));
+            let mut seat = panel(3, "model-00");
+            seat.scoped = false;
+            assert_eq!(seat.key(Key::Char(key)), Flow::Stay);
+        }
+    }
+
+    #[test]
+    fn the_active_model_can_be_promoted_to_backend_default() {
+        let mut p = panel(3, "model-00");
+        p.key(Key::Char('d'));
+        assert_eq!(
+            p.outcome(),
+            Outcome::Chose("model-00".into(), ModelScope::Backend)
+        );
     }
 
     #[test]
