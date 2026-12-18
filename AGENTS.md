@@ -315,6 +315,19 @@ This is the reuse discipline turned on the model's side of the harness. There,
 the burden is on code that adds lines. Here, the burden is on anything that
 adds something the model must remember.
 
+## Shell authority: decide on the spawn, not the text
+
+Authority and confinement decisions are made on what the confined shell is
+about to execute: the resolved program, the arguments, the working directory
+and the environment the child receives. Inspecting command text may route a
+command, explain a refusal or improve a prompt. It is never a boundary.
+
+**Tripwire: when a review of an authority change finds another spelling of the
+same bypass, stop patching text and move the decision to the spawn layer.**
+
+Law: `docs/design-laws.md`. Record:
+`docs/decisions/semantic_shell_interception.md`.
+
 ## Content-addressable data structures — the base rule
 
 **Every data structure that is persisted, transmitted, chained, or identified

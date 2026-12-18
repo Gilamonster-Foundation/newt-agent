@@ -13,6 +13,11 @@ Read §4 before building anything that holds a live credential.
 > (Linux / macOS Seatbelt / Windows AppContainer), and adds a deliberate native
 > `bash`/`zsh`/`powershell` carve-out for compatibility. Where this doc says
 > "B1," read "the **host platform's** B1" per that matrix.
+>
+> **Status note, 2026-12-18.** Point (1) is out of date: the Brush engine is
+> wired on Linux and macOS. §2's claim that interception belongs at the
+> interpreter, "not fragile byte-stream parsing", is now a design law. See
+> [`../decisions/semantic_shell_interception.md`](../decisions/semantic_shell_interception.md).
 
 ## 1. The problem
 

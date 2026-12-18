@@ -2343,6 +2343,26 @@ Filed and triaged, not yet sequenced into a phase. Each entry links the issue an
 the threads it must build *on*, so we don't grow parallel mechanisms — promote to a
 phase when it's ready to schedule.
 
+- **#3778 — semantic build fence: grant build authority at the spawn, not from
+  command text** (`enhancement`, `ocap`, `harness`, GitHub milestone v0.9.0.
+  GitHub wins on live state). Build authority attaches to the build tool's
+  spawn, every other spawn on the line is checked against the ordinary grants,
+  and the fence sets the build's environment instead of refusing command text.
+  Not implemented. Build *on*, don't duplicate:
+  - **the decision and its open questions** →
+    `docs/decisions/semantic_shell_interception.md` (launchers such as `env`
+    and `nice`, sandboxes that only narrow, engine coverage including
+    Windows). Settle those before code.
+  - **the spawn hook** → agent-bridle's `CaveatInterceptor` and
+    `CommandBroker`. Do not add a second interception path or another text
+    matcher.
+  - **what it retires** → the build-fence selection in
+    `newt-core/src/agentic/tools/build_shell.rs` and the cargo env allow-list
+    from #3741. #3766 and PR #3774 are the open stopgap on that legacy path.
+  - **the fork** → #3757 (upstream what the `brush-ocap` fork learned, parked
+    until after v0.9.0). It lists the upstream threads for the hooks this
+    depends on.
+
 - **#565 — project skill-packs** (`enhancement`): first-class support for richer
   skill-pack layouts — `.claude/skills/<name>/SKILL.md` bridge stubs, `loads:`
   frontmatter resolving to source skills, project source trees, and `/skill-name

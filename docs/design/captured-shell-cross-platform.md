@@ -4,6 +4,15 @@
 [`captured-shell-ocap.md`](./captured-shell-ocap.md), which it **amends**.
 No code; this grounds the long-term vision the original doc left implicit.
 
+> **Status note, 2026-12-18.** "brush is not wired" below is as of 2026-06-16.
+> Layer A now exists on Linux and macOS: the carried Brush engine checks each
+> external spawn and each shell file open through agent-bridle's
+> `CaveatInterceptor`. Windows does not have it yet. Its separate ambient Brush
+> runner is not the confined, intercepted engine. The two-layer model here
+> stands, and
+> [`../decisions/semantic_shell_interception.md`](../decisions/semantic_shell_interception.md)
+> makes Layer A the place where authority is decided.
+
 ## Why this doc exists
 
 `captured-shell-ocap.md` is sound on the *authority algebra* and the

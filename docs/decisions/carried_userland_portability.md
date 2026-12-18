@@ -7,6 +7,9 @@ because the reason was load-bearing and only lived in the maintainer's head.
 
 **Refs:** [`brush_confined_shell_handshake.md`](brush_confined_shell_handshake.md)
 (the crates.io packaging problem, a different question);
+[`semantic_shell_interception.md`](semantic_shell_interception.md) (the other
+reason the shell is carried: a shell inside the harness is where authority is
+decided);
 [`../findings/agent-bridle-carried-command-confinement-proof.md`](../findings/agent-bridle-carried-command-confinement-proof.md);
 [`../design/infinite-context-illusion.md`](../design/infinite-context-illusion.md)
 (unrelated, but the same "absent must never be ambiguous" law appears in §4.1

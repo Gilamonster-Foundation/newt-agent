@@ -14,6 +14,16 @@ tool-call hook), issue #552 (hide/route embedded git), and the first shipped
 slice — `newt-tui/src/forge_context.rs` + `newt-core/src/forge_resolvers.rs`
 (the forge-URL input resolver).
 
+> **Scoped 2026-12-18 by
+> [`../decisions/semantic_shell_interception.md`](../decisions/semantic_shell_interception.md).**
+> This layer is routing, and routing from a parse is fine. Its inclusion
+> criterion ("authority is determinable from a structural parse of the
+> invocation") is sound only when the handler acts on the parsed values itself
+> and the original text never reaches a shell. Where the original source still
+> runs in the shell, authority read off the parse is not a boundary. The
+> measured case is the build-fence selection (#3741, #3766). There the decision
+> belongs to the shell's spawn hook.
+
 ---
 
 ## TL;DR

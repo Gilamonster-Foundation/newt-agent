@@ -13,6 +13,14 @@ from the README so the README stays a pointer, not a contract.
   fixed safety floor no mode or grant can unlock. See
   [`decisions/agentic_object_capability_security.md`](./decisions/agentic_object_capability_security.md)
   and [`decisions/ocap_confinement_model.md`](./decisions/ocap_confinement_model.md).
+- **Decide on the spawn, not the text.** An authority or confinement decision
+  is made on what the shell is about to execute: the resolved program, its
+  arguments, its working directory and the environment the child will
+  receive. Newt can see that because its confined shell is part of the
+  harness, not a program the harness launches. Inspecting command text may
+  route a command, explain a refusal or improve a prompt. It is never a
+  boundary. See
+  [`decisions/semantic_shell_interception.md`](./decisions/semantic_shell_interception.md).
 - **Small crates, zero warnings, coverage-gated.** `just check` mirrors CI;
   the pre-push hook runs it. One operator's leverage *is* this discipline.
 - **Patch, not prose.** Delegated work is verified by the harness (real

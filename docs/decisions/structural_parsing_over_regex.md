@@ -11,6 +11,16 @@ confinement model this parsing serves), `docs/decisions/mcp_transport_security.m
 harness forge-URL resolver, which parses links with the `url` crate and matches
 hosts/paths structurally).
 
+> **Scoped 2026-12-18 by
+> [`semantic_shell_interception.md`](./semantic_shell_interception.md).**
+> "Every parse is an authority boundary" holds where newt acts on the value it
+> parsed: the URL it fetches, the path it opens, the argv it spawns itself.
+> Shell command text is different. A parse newt makes before the shell runs,
+> with a regex or with a real shell grammar, is not the parser that acts. The
+> shell acts, after expansion. That is the parser differential this record
+> warns about, so for shell text the boundary is the spawn, and our own parse
+> of the source may only route, explain or improve a prompt.
+
 ---
 
 ## TL;DR
@@ -62,7 +72,9 @@ Regular expressions are the wrong tool at those boundaries:
    - **Filesystem paths** → canonicalize + component checks against the fence,
      never a regex over the string.
    - **Command lines / argv** → structured construction (argv vectors, not shell
-     string interpolation); the confined shell parses, we don't regex.
+     string interpolation); the confined shell parses, we don't regex. For
+     shell source the model wrote, authority is decided at the shell's spawn,
+     not from any parse of the text (see the note above).
    - **Capability / caveat tokens, signed envelopes, config that grants
      authority** → typed deserialization + validation, not pattern scraping.
 
