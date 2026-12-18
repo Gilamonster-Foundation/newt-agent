@@ -732,16 +732,19 @@ fn git_subcommand_after_binary<'a>(tail: &'a [&'a str]) -> Option<&'a str> {
 const SHELL_GIT_COMMIT_SUBCOMMANDS: &[&str] =
     &["commit", "merge", "cherry-pick", "revert", "rebase"];
 
-/// Flags that make a commit-producing subcommand NOT create a commit — the
-/// abort/quit forms. `git rebase --abort`, `git cherry-pick --quit`,
-/// `git revert --abort`, `git merge --abort`/`--quit` all back out of an
-/// in-progress operation WITHOUT creating a commit, so they are HARMLESS and
-/// preserved (fall through to the confined shell). `--skip` and `--continue`
-/// are deliberately NOT here: both CONTINUE the operation and DO create
-/// commits, so they stay blocked. (`--no-commit` for `merge`/`cherry-pick` is
-/// a documented possible future refinement — it genuinely creates no commit —
-/// but is rare and out of this narrow fix.)
-const SHELL_GIT_ABORT_FLAGS: &[&str] = &["--abort", "--quit"];
+/// Flags that make a commit-producing subcommand NOT create a commit, so the
+/// invocation passes the gate (falls through to the confined shell). It holds
+/// two disjoint kinds. First, the abort/quit forms: `git rebase --abort`,
+/// `git cherry-pick --quit`, `git revert --abort`, `git merge --abort`/`--quit`
+/// all back out of an in-progress operation WITHOUT creating a commit, so they
+/// are HARMLESS. Second, the read-only rebase form `--show-current-patch` (issue
+/// #3753), which only PRINTS the stopped patch and creates no commit. `--skip`
+/// and `--continue` are deliberately NOT here: both CONTINUE the operation and
+/// DO create commits, so they stay blocked; so do `--edit-todo` and `-i`
+/// (interactive), which edit the todo list and then proceed. (`--no-commit` for
+/// `merge`/`cherry-pick` is a documented possible future refinement — it
+/// genuinely creates no commit — but is rare and out of this narrow fix.)
+const SHELL_GIT_NO_COMMIT_FLAGS: &[&str] = &["--abort", "--quit", "--show-current-patch"];
 
 /// Detect a potentially commit-producing `run_command` invocation for the
 /// caller's no-broker refusal. This checks both bare and composed commands
@@ -753,9 +756,10 @@ const SHELL_GIT_ABORT_FLAGS: &[&str] = &["--abort", "--quit"];
 /// Scope is deliberately narrow and fail-closed:
 /// - Detects the [`SHELL_GIT_COMMIT_SUBCOMMANDS`] set so a caller without the
 ///   native broker can refuse commit creation.
-/// - ABORT/QUIT forms ([`SHELL_GIT_ABORT_FLAGS`]) of `merge`/`cherry-pick`/
-///   `revert`/`rebase` create NO commit and pass through. `--skip`/`--continue`
-///   DO create commits and stay blocked.
+/// - NO-FLAG forms ([`SHELL_GIT_NO_COMMIT_FLAGS`]) of `merge`/`cherry-pick`/
+///   `revert`/`rebase` create NO commit and pass through (the abort/quit
+///   back-out forms and the read-only `--show-current-patch`). `--skip`/
+///   `--continue` DO create commits and stay blocked.
 /// - Read-only git (`status`/`log`/`diff`/…) and git NETWORK ops
 ///   (`push`, `fetch`, `clone`) are NOT commit creation and pass through.
 ///
@@ -785,12 +789,14 @@ pub(super) fn run_command_creates_shell_git_commit(command: &str) -> bool {
             if !SHELL_GIT_COMMIT_SUBCOMMANDS.contains(&sub) {
                 continue;
             }
-            // The subcommand's args are the tokens after it. An abort/quit
-            // flag makes merge/cherry-pick/revert/rebase create NO commit —
-            // preserve it. (`commit` has no abort form, so this never exempts
-            // a real `git commit`; `--amend` is not an abort flag.)
+            // The subcommand's args are the tokens after it. A no-commit flag
+            // makes merge/cherry-pick/revert/rebase create NO commit —
+            // preserve it. (`commit` has no such form, so this never exempts
+            // a real `git commit`; `--amend` is not a no-commit flag.) The
+            // match is on the WHOLE argument, so `--show-current-patchX`
+            // stays gated.
             let args = &toks[i + 2..];
-            if sub != "commit" && args.iter().any(|a| SHELL_GIT_ABORT_FLAGS.contains(a)) {
+            if sub != "commit" && args.iter().any(|a| SHELL_GIT_NO_COMMIT_FLAGS.contains(a)) {
                 continue;
             }
             return true;
