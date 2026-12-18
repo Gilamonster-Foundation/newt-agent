@@ -41,9 +41,30 @@ async fn run() -> Result<()> {
         .with_writer(std::io::stderr)
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(DEFAULT_LOG_FILTER)),
         )
         .init();
     let cli = newt_cli::parse_with_help()?;
     newt_cli::dispatch(cli).await
+}
+
+/// `warn`, except the HTML converter behind `web_fetch`: it warns once for each node
+/// it does not recognise, twenty lines for one page, and the operator cannot act on
+/// any of them (#3751).
+const DEFAULT_LOG_FILTER: &str = "warn,html5ever=error";
+
+#[cfg(test)]
+mod tests {
+    use tracing::Level;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    #[test]
+    fn the_default_filter_drops_the_html_converters_warnings_and_nothing_else() {
+        let filter = tracing_subscriber::EnvFilter::new(super::DEFAULT_LOG_FILTER);
+        tracing::subscriber::with_default(tracing_subscriber::registry().with(filter), || {
+            assert!(!tracing::enabled!(target: "html5ever::serialize", Level::WARN));
+            assert!(tracing::enabled!(target: "html5ever::serialize", Level::ERROR));
+            assert!(tracing::enabled!(target: "newt_tui::mcp::startup", Level::WARN));
+        });
+    }
 }
