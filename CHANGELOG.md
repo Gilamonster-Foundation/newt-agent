@@ -365,6 +365,8 @@ Each release also leaves a **witnessed benchmark record** under [`docs/releases/
 
 ### Fixed
 
+- Markdown tables in chat word-wrap cells that do not fit, instead of cutting
+  them off with `…`.
 - `just clean` no longer needs the sccache cache. It runs `cargo clean` without the
   `RUSTC_WRAPPER`, so an unreachable cache or rejected credentials cannot block it. Before,
   `just clean` failed whenever the sccache probe failed, and Cargo 1.99 also stored the failed
