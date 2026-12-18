@@ -178,8 +178,9 @@ That selection is made from the shell text, and the whole line then runs
 inside the build fence. Every other program on the line holds the build's
 authority, and the checks added to protect it (#3741) refuse command text.
 This is a legacy boundary, not the design. #3766 is the open gap. The
-direction is to attach build authority to the build tool's spawn and to have
-the fence set the build's environment, as recorded in
+direction is to apply the build profile at the build tool's spawn, once an
+existing grant or the operator has authorized it, and to have the fence set
+the build's environment, as recorded in
 [`semantic_shell_interception.md`](../decisions/semantic_shell_interception.md)
 and tracked by #3778. That direction is not implemented.
 
