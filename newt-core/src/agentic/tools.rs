@@ -1595,7 +1595,7 @@ async fn run_confined_build_lane(
     let mut run = ConstrainedExecutor::run_async(request.clone()).await;
     let mut fetch_note = None;
     if let Ok(out) = &run {
-        if !out.success && dependency_fetch::needs_dependency_fetch(&out.stderr) {
+        if dependency_fetch::should_fetch_locked_dependencies(&out.stdout, &out.stderr) {
             let read = |path: &std::path::Path| std::fs::read_to_string(path).ok();
             match dependency_fetch::fetch_locked_dependencies(
                 &root,
