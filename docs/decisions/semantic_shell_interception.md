@@ -66,7 +66,8 @@ program name.
 
 On Unix, delegated file descriptors can carry capabilities too. The
 interceptor rejects them unless a supported broker validates the delegation.
-For example, Newt's native Git helper receives a broker endpoint this way.
+For example, on Linux Newt's native Git helper receives a broker endpoint
+this way. On macOS a brokered command is still refused.
 
 Today the exec decision keys on the program, and the working directory is
 checked against the filesystem grant. No grant is evaluated on the arguments
