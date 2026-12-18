@@ -388,7 +388,8 @@ pub use newt_interaction::ControlKind;
 pub use newt_interaction::InteractionDefinition;
 pub use store::{
     sanitize_fts5_query, AnswerOutcome, ClaimOutcome, ConversationStore, FlockTask, InjectOutcome,
-    InjectedPrompt, LivenessFn, NewFlockTask, Roadmap, RoadmapSummary, SearchHit, StoredOwner,
+    InjectedPrompt, LivenessFn, NewFlockTask, PhantomReachTally, Roadmap, RoadmapSummary,
+    SearchHit, StoredOwner,
 };
 pub use tokens::TokenEstimation;
 pub use tty::{Action, Question};

@@ -44,6 +44,35 @@ fn classify_phantom_unknown_name() {
 }
 
 #[test]
+fn classify_phantom_names_the_tool_typed_as_a_shell_command() {
+    // #3764: `run_command` given a direct tool name was recorded as
+    // `run_command` / Unknown, which dropped the one fact worth mining: which
+    // tool the model reached for. The reason now names it. Only the tool name
+    // is kept, never the command line.
+    let got = classify_phantom_reach(
+        "run_command",
+        &serde_json::json!({ "command": "read_file secret.txt" }),
+        "error: 'read_file' is a tool, not a shell command. Call it as a separate tool invocation",
+        false,
+    );
+    assert_eq!(
+        got,
+        Some(crate::PhantomResolution::RealToolMiss(
+            "read_file typed as a run_command shell command".into()
+        ))
+    );
+    // A `grep` that reached the shell (an explicit `cwd`) is an ordinary
+    // command. It was recorded as an Unknown reach; it is no reach at all.
+    let ran = classify_phantom_reach(
+        "run_command",
+        &serde_json::json!({ "command": "grep -n needle src/lib.rs", "cwd": "../sibling" }),
+        "src/lib.rs:1:needle",
+        true,
+    );
+    assert_eq!(ran, None);
+}
+
+#[test]
 fn classify_phantom_plan_alias_is_correct() {
     // #716 + #717: a foreign plan notion now resolves through the alias seam,
     // so the telemetry classifier records it as a Correct (coach) reach — the
