@@ -1685,7 +1685,33 @@ pub fn sandbox_git_env(
         env.push((format!("GIT_CONFIG_KEY_{i}"), key.to_owned()));
         env.push((format!("GIT_CONFIG_VALUE_{i}"), value.to_owned()));
     }
+    // #3755: pin the no-op editor so no Git command run under this env can
+    // open an interactive editor and hang to the wall.
+    env.extend(git_editor_env());
     env
+}
+
+/// Editors the model must never be asked to drive.
+///
+/// `git rebase --continue`, `git commit -m`, `git tag -f` (and every other
+/// sequencer/editor operation) fall back to an interactive editor (`vi`) when
+/// no editor is set and the child has no controlling terminal — so a turn that
+/// runs `git rebase --continue` hangs to the wall until the tool timeout
+/// (#3755). `true` is the no-op editor: the operation *succeeds*, so a rebase
+/// or commit keeps its **original** message and author instead of stalling.
+///
+/// Defined once here so every command route that runs Git (the confined shell
+/// via [`crate::agentic::tools::shell`], the native git broker, and the host
+/// yolo shell) merges the identical values. Every tool command the host shell
+/// runs has no controlling terminal — ambient or not — so git's `vi` fallback
+/// would hang `git rebase --continue` to the wall; the ambient route sets the
+/// same no-op editors as the agent's Yolo lane (#3755).
+pub fn git_editor_env() -> Vec<(String, String)> {
+    ["GIT_EDITOR", "GIT_SEQUENCE_EDITOR"]
+        .iter()
+        .copied()
+        .map(|key| (key.to_owned(), "true".to_owned()))
+        .collect()
 }
 
 /// Construct automatic Git metadata only with unrestricted read authority.
@@ -2093,6 +2119,7 @@ mod tests {
 #[cfg(test)]
 mod sandbox_git_env_tests {
     use super::*;
+    use std::collections::BTreeMap;
 
     fn config(env: &[(String, String)]) -> Vec<(String, String)> {
         let get = |k: &str| env.iter().find(|(key, _)| key == k).map(|(_, v)| v.clone());
@@ -2113,6 +2140,36 @@ mod sandbox_git_env_tests {
         assert!(env.contains(&("GIT_CONFIG_GLOBAL".into(), "/dev/null".into())));
         assert!(env.contains(&("GIT_CONFIG_SYSTEM".into(), "/dev/null".into())));
         assert!(env.contains(&("GIT_CONFIG_NOSYSTEM".into(), "1".into())));
+    }
+
+    /// #3755: sandbox_git_env carries the no-op editors, so every git command
+    /// run under it (the confined shell via `env_map`, the native git broker)
+    /// can never open an interactive editor and hang to the wall.
+    #[test]
+    fn sandbox_git_env_carries_no_op_editors() {
+        let map: BTreeMap<String, String> =
+            sandbox_git_env(("newt-agent", "a@b"), &Default::default())
+                .into_iter()
+                .collect();
+        assert_eq!(map.get("GIT_EDITOR"), Some(&"true".to_string()));
+        assert_eq!(
+            map.get("GIT_SEQUENCE_EDITOR"),
+            Some(&"true".to_string()),
+            "the sequencer editor (rebase/checkout/am) must also be pinned"
+        );
+    }
+
+    /// #3755: the two no-op editor assignments are defined once and are the
+    /// exact values every route must merge.
+    #[test]
+    fn git_editor_env_returns_no_op_editors() {
+        let map: BTreeMap<String, String> = git_editor_env().into_iter().collect();
+        assert_eq!(map.get("GIT_EDITOR"), Some(&"true".to_string()));
+        assert_eq!(
+            map.get("GIT_SEQUENCE_EDITOR"),
+            Some(&"true".to_string()),
+            "a rebase/checkout/am also needs a sequencer editor"
+        );
     }
 
     #[test]

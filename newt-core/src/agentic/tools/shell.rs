@@ -2942,6 +2942,14 @@ fn host_shell_command_at(
         });
     }
     strip_child_authority_env(&mut c);
+    // #3755: the unconfined host (Yolo) shell is the one that ran `git rebase
+    // --continue` and hung on `vi` — it never goes through sandbox_git_env. Pin
+    // the no-op editor here so a git command it runs can never open an interactive
+    // editor, without touching newt's own process env. A tool command has no
+    // controlling terminal — ambient or not — so this runs for every host-shell
+    // child, including the operator's `--ambient` login shell (#978), where the
+    // same `vi` fallback would still hang to the wall.
+    c.envs(crate::git_hardening::git_editor_env());
     Ok(c)
 }
 
@@ -4415,6 +4423,68 @@ mod ambient_runner_tests {
                 .unwrap();
         assert_eq!(command.as_std().get_program(), runner.as_os_str());
         assert_eq!(command.as_std().get_args().count(), 0);
+    }
+
+    /// #3755: the host (Yolo) shell is the exact route that ran `git rebase
+    /// --continue` and hung on `vi`. It inherits newt's process env directly
+    /// (it never goes through `sandbox_git_env`), so it must carry the no-op
+    /// editors itself; `get_envs` reports only vars set on this Command, so an
+    /// ambient `GIT_EDITOR` in the parent would not show. Pins a non-ambient
+    /// (agent) authority so the ambient exclusion below does not make it flaky.
+    #[test]
+    fn host_shell_carries_no_op_editors() {
+        let _pin = crate::launch_authority::ScopedAuthority::new(true, true);
+        let command = host_shell_command(ShellRoute::BashSh, false, "true", "/tmp").unwrap();
+        let env: std::collections::BTreeMap<String, String> = command
+            .as_std()
+            .get_envs()
+            .filter_map(|(k, v)| {
+                v.as_ref().map(|v| {
+                    (
+                        k.to_string_lossy().into_owned(),
+                        v.to_string_lossy().into_owned(),
+                    )
+                })
+            })
+            .collect();
+        assert_eq!(env.get("GIT_EDITOR"), Some(&"true".to_string()));
+        assert_eq!(
+            env.get("GIT_SEQUENCE_EDITOR"),
+            Some(&"true".to_string()),
+            "the sequencer editor (rebase/checkout/am) must also be pinned"
+        );
+    }
+
+    /// #3755: a tool command never has a controlling terminal — ambient or not. The
+    /// operator's `--ambient` login shell (#978) still runs under a detached session,
+    /// so git's `vi` fallback (or an operator-set editor) would hang `git rebase
+    /// --continue` to the wall there too. So the ambient route carries the same
+    /// no-op editors as the agent's Yolo lane.
+    // `ScopedAuthority::ambient` is not built on Windows, whose ambient route is
+    // a separate runner.
+    #[cfg(not(windows))]
+    #[test]
+    fn host_shell_ambient_carries_no_op_editors() {
+        let _pin = crate::launch_authority::ScopedAuthority::ambient();
+        let command = host_shell_command(ShellRoute::BashSh, false, "true", "/tmp").unwrap();
+        let env: std::collections::BTreeMap<String, String> = command
+            .as_std()
+            .get_envs()
+            .filter_map(|(k, v)| {
+                v.as_ref().map(|v| {
+                    (
+                        k.to_string_lossy().into_owned(),
+                        v.to_string_lossy().into_owned(),
+                    )
+                })
+            })
+            .collect();
+        assert_eq!(env.get("GIT_EDITOR"), Some(&"true".to_string()));
+        assert_eq!(
+            env.get("GIT_SEQUENCE_EDITOR"),
+            Some(&"true".to_string()),
+            "the sequencer editor (rebase/checkout/am) must also be pinned"
+        );
     }
 }
 

@@ -763,8 +763,26 @@ fn the_host_child_environment_is_the_inherited_one_minus_the_control_plane() {
             .collect();
         want.sort();
         assert_eq!(removed, want, "ambient={ambient}");
-        // Nothing is set or cleared beyond that: the child inherits the rest.
-        assert!(c.as_std().get_envs().all(|(_, v)| v.is_none()));
+        // `get_envs` order is not guaranteed, so compare the SET keys as a set.
+        let mut set: Vec<String> = c
+            .as_std()
+            .get_envs()
+            .filter_map(|(k, v)| v.as_ref().map(|_| k.to_string_lossy().into_owned()))
+            .collect();
+        set.sort();
+        // #3755: a tool command has no controlling terminal — ambient or not — so
+        // every host-shell child carries the no-op editors. The ambient `--ambient`
+        // login shell (#978) runs under the same detached session, so git's `vi`
+        // fallback would hang `git rebase --continue` there too; the operator's own
+        // editor is therefore not preserved by newt. The child inherits the rest.
+        assert_eq!(
+            set,
+            ["GIT_EDITOR", "GIT_SEQUENCE_EDITOR"]
+                .iter()
+                .map(|key| key.to_string())
+                .collect::<Vec<_>>(),
+            "ambient={ambient}"
+        );
         for key in [
             "DISPLAY",
             "WAYLAND_DISPLAY",
