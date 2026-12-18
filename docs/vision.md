@@ -1,13 +1,52 @@
-# Vision — Confined agents as a conserved resource
+# Why Newt exists
 
-> "Computer Science has as much to do with Computers as Astronomy does with
-> Telescopes." — Dijkstra
+**Diversity of models, contexts and machines is a first principle.** Newt
+deliberately inverts a familiar default of one harness, one model and one
+workstream. Start with the work. Which parts benefit from a second
+perspective? What should each worker see, where should it run, and what
+may it change?
 
-This document explains *what we are building* and *why*, so that individual
-issues, ADRs, and PRs can be read against a shared intent. It is deliberately a
-statement of direction, not a spec.
+## A second opinion by design
 
-## The principle: interface fit is now measurable
+Imagine a coordinating agent (the shepherd) managing a fix for a parser that drops empty fields.
+It gives a model from one family permission to edit the parser and its
+tests on a development machine. On another machine, it asks a model from
+a different family to review the patch. The reviewer gets the requirements,
+the diff and read-only access to the relevant files. It inherits neither
+the implementer's conversation nor its permissions.
+
+The implementer tested two adjacent commas. The reviewer might ask what
+happens when a line *ends* with a comma. That question is worth asking
+even when the first backend is available and has tokens to spare. A fresh
+context lets the reviewer form its own interpretation of the requirements.
+A different model family may bring different assumptions to the same code.
+
+Automating this handoff across machines is a design goal. Backend choice
+also helps with resilience when a second backend can take over during an
+outage. A stronger claim of antifragility would require evidence that
+failures actually improve later performance.
+
+## What exists today
+
+- [Newt setup](./guide/setup.md) lets the operator choose a local or hosted
+  backend. The separate [Mesh integration](../newt-mesh/README.md) lets a
+  Newt peer request inference from another peer and receive a reply.
+- [Bridle](https://github.com/Gilamonster-Foundation/agent-bridle) enforces
+  capability grants, using kernel controls where available. In the confined
+  Brush shell, Brush interprets shell syntax and exposes execution hooks
+  where Bridle can check what the shell is about to run.
+
+A CLI or GUI can show a person what a worker proposes and let them narrow
+the grant. A structured operation such as reading a file gives the harness
+the operation and path directly, so it can check both against the worker's
+grant. For shell commands, [PR #3782](https://github.com/Gilamonster-Foundation/newt-agent/pull/3782)
+describes the same principle. Check the actual program and arguments at
+the point of execution. Command text can help explain a decision but cannot
+establish authority.
+
+The rest of this vision describes the design goals for bounded delegation.
+
+## Measuring the cost of an interface
 
 Watch a model use a command, an API, or an MCP tool, and you can see how hard
 it has to work. When the interface fits the task, the model reads it once and
@@ -177,7 +216,6 @@ delegation-as-conserved-resource design does not silently give authority away.**
 
 ## The through-line
 
-Build agents by giving away exactly enough authority, to exactly the cheapest
-capable layer, inside a box the kernel enforces — and spend expensive cognition
-only where nothing cheaper can stand in. The container is the design; the tool is
-the payoff; the priced token is, at last, the ruler we measure it with.
+Choose each worker for the perspective or skill the task needs. Give it the
+context to do that work and only the authority it requires. When several
+workers can do the job equally well, choose the least expensive one.
