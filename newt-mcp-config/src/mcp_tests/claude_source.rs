@@ -29,6 +29,50 @@ fn parses_claude_stdio_and_sse_entries() {
 fn missing_mcpservers_key_is_empty_not_error() {
     assert!(parse_claude_mcp(&serde_json::json!({ "other": 1 })).is_empty());
 }
+
+#[test]
+fn claude_coverage_names_the_project_of_a_malformed_server_list() {
+    let report = parse_claude_mcp_for_import(&serde_json::json!({
+        "projects": {"group/workspace": {"mcpServers": "malformed-list-canary"}},
+        "mcpServers": false
+    }));
+    assert_eq!(report.rejected.len(), 2);
+    assert!(report.rejected.iter().all(|r| r.name.is_none()));
+    let reasons: Vec<_> = report
+        .rejected
+        .iter()
+        .map(|r| r.issue.to_string())
+        .collect();
+    assert!(reasons
+        .iter()
+        .any(|r| r.contains("invalid") && r.contains("group/workspace")));
+    assert!(reasons.iter().any(|r| r == "an invalid entry shape"));
+    assert!(reasons.iter().all(|r| !r.contains("canary")));
+}
+
+#[test]
+fn claude_coverage_preserves_each_project_rejection_without_a_global_map() {
+    let mut config = serde_json::json!({"projects": {
+        "workspace-a": {"mcpServers": {"shared": {"command": "fixture"}}},
+        "workspace-b": {"mcpServers": {"shared": null}},
+        "workspace-c": {"disabledMcpServers": ["shared"]}
+    }});
+    for global in [None, Some(serde_json::json!(false))] {
+        if let Some(value) = &global {
+            config["mcpServers"] = value.clone();
+        }
+        let report = parse_claude_mcp_for_import(&config);
+        assert!(report.entries.is_empty() && report.provided.is_empty());
+        assert_eq!(report.rejected.len(), 2 + usize::from(global.is_some()));
+        for project in ["workspace-a", "workspace-b"] {
+            assert!(report
+                .rejected
+                .iter()
+                .any(|r| r.name.as_deref() == Some("shared")
+                    && r.issue == McpImportIssue::UnsupportedScope(project.into())));
+        }
+    }
+}
 #[test]
 fn strict_claude_import_rejects_unknown_and_ambiguous_entries_independently() {
     let report = parse_claude_mcp_for_import(&serde_json::json!({
