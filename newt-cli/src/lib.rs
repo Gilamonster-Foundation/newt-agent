@@ -33,6 +33,7 @@ mod migration_notices;
 mod models_cmd;
 mod new_project;
 mod ocap_cmd;
+mod phantoms_cmd;
 mod providers_cmd;
 mod providers_import;
 pub mod shepherd_host;
@@ -1114,6 +1115,11 @@ pub enum Command {
     /// effective trim trigger, count-vs-token firing, the summarizer backend,
     /// and warnings for over-aggressive firing / the no-abort hang (#979).
     Compaction,
+    /// Tally the tool names models called that newt had to rewrite, correct
+    /// or refuse (aliases from other harnesses, invented names, tools typed
+    /// as shell commands), across every recorded conversation. Shows which
+    /// tool surfaces models reach for.
+    Phantoms,
     /// Show or set the agent commit identity (`.newt/agent-identity.toml`).
     ///
     /// Bare `newt identity` prints name, email, source layer, trailer,
@@ -2232,6 +2238,7 @@ pub async fn dispatch(mut cli: Cli) -> anyhow::Result<()> {
         }
         Command::Config => config_cmd::run(cli.config.as_deref()),
         Command::Compaction => compaction_cmd::run(cli.config.as_deref()),
+        Command::Phantoms => phantoms_cmd::run(),
         Command::Frame { cmd } => {
             let code = frame_cmd::run(&cmd)?;
             std::process::exit(code);

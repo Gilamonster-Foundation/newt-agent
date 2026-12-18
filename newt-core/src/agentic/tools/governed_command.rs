@@ -39,16 +39,14 @@ impl GovernedCommand {
                 if !allow_wrappers {
                     return Err("expected a standalone command");
                 }
-                let separator = if command.program.as_deref() == Some("head")
-                    && result.head.is_none()
-                    && result.echo.is_empty()
-                {
-                    "|"
-                } else if command.program.as_deref() == Some("echo") && result.echo.is_empty() {
-                    ";"
-                } else {
-                    return Err("only a head pipeline and a trailing echo may wrap a command");
-                };
+                let separator =
+                    if is_head(command) && result.head.is_none() && result.echo.is_empty() {
+                        "|"
+                    } else if command.program.as_deref() == Some("echo") && result.echo.is_empty() {
+                        ";"
+                    } else {
+                        return Err("only a head pipeline and a trailing echo may wrap a command");
+                    };
                 remaining = remaining
                     .trim_start()
                     .strip_prefix(separator)
@@ -58,26 +56,14 @@ impl GovernedCommand {
             remaining = remaining
                 .strip_prefix(&command.source)
                 .ok_or("command must be a foreground command without shell groups")?;
-            // Reconcile the source with ALL argv words: assignments, prefix
-            // redirects and other syntax absent from argv must not be discarded.
-            let mut words = command.source.as_str();
-            for word in &command.argv {
-                words = words
-                    .trim_start()
-                    .strip_prefix(word)
-                    .ok_or("environment assignments and prefix redirects are unsupported")?;
-            }
-            let redirect = words.trim();
-            if !(redirect.is_empty() || allow_wrappers && index == 0 && redirect == "2>&1") {
-                return Err("command wrappers may only redirect stderr to stdout (2>&1)");
-            }
+            command.checked_argv(allow_wrappers && index == 0)?;
             if index == 0 {
                 result.argv = command
                     .argv
                     .iter()
                     .map(|word| literal(word).ok_or("command arguments must be literal"))
                     .collect::<Result<_, _>>()?;
-            } else if command.program.as_deref() == Some("head") {
+            } else if is_head(command) {
                 let args = command
                     .argv
                     .iter()
@@ -144,6 +130,15 @@ impl GovernedCommand {
         }
         output
     }
+}
+
+/// `head`, bare or by path. It is interpreted here and never run, so a path
+/// selects nothing; a pinned worktree creation names it by path (#3722).
+fn is_head(command: &crate::shell_inspect::InspectedCommand) -> bool {
+    command
+        .program
+        .as_deref()
+        .is_some_and(|program| std::path::Path::new(program).file_name() == Some("head".as_ref()))
 }
 
 fn echo_word(word: &str, status: i32) -> Option<String> {

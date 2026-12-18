@@ -340,16 +340,7 @@ pub(super) fn command_args_with_default_cwd<'a>(
 /// relative dir joins under the workspace root; an absolute one is taken as-is
 /// (the confined shell's fs fence rejects any path that escapes the workspace,
 /// so this never widens reach). `None` runs at the workspace root, as before.
-pub(super) fn resolve_exec_cwd(workspace: &str, cwd: Option<&str>) -> String {
-    match cwd.filter(|c| !c.trim().is_empty()) {
-        None => workspace.to_string(),
-        Some(c) if std::path::Path::new(c).is_absolute() => c.to_string(),
-        Some(c) => std::path::Path::new(workspace)
-            .join(c)
-            .to_string_lossy()
-            .into_owned(),
-    }
-}
+pub(super) use crate::agentic::routing::resolve_exec_cwd;
 
 /// #2773: cwd availability is an execution precondition, not filesystem
 /// authority. Callers still enforce their existing containment policy.

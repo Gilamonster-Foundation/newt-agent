@@ -38,6 +38,11 @@ use newt_core::mcp_catalog::{
 use newt_core::Config;
 use newt_tui::{classify_readiness, McpReadiness};
 
+const CLAUDE_IMPORT_COVERAGE: &str = "Claude import reads top-level mcpServers from ~/.claude.json \
+    with --from-claude, or from the one JSON file you name, such as .mcp.json at the workspace root. \
+    Newt only reports project-local entries. It does not search ancestor .mcp.json files or load plugin \
+    or managed configuration. Claude approvals and disabled lists are not imported.";
+
 #[derive(Subcommand, Debug)]
 pub enum McpCmd {
     /// Register an MCP server in the config (comment-preserving append).
@@ -103,6 +108,7 @@ pub enum McpCmd {
     /// with the grants, and refuses to update a server `~/.newt/mcp.toml`
     /// defines. Literal or active secret-bearing values make the selected
     /// import fail; environment references survive.
+    #[command(after_help = CLAUDE_IMPORT_COVERAGE)]
     Import {
         /// Path to a Claude JSON or Codex TOML MCP config. An alternative to
         /// --from-claude / --from-codex: give exactly one source.
@@ -1047,14 +1053,21 @@ fn resolve_import_source(
     }
 }
 
-fn parse_import_entries(text: &str, format: ImportFormat) -> anyhow::Result<McpImportParseReport> {
-    let parse_claude = || -> anyhow::Result<McpImportParseReport> {
+fn parse_import_entries(
+    text: &str,
+    format: ImportFormat,
+) -> anyhow::Result<(ImportFormat, McpImportParseReport)> {
+    let parse_claude = || -> anyhow::Result<_> {
         let value: serde_json::Value =
             serde_json::from_str(text).map_err(|_| anyhow!("source is not valid Claude JSON"))?;
-        Ok(newt_core::mcp::parse_claude_mcp_for_import(&value))
+        Ok((
+            ImportFormat::ClaudeJson,
+            newt_core::mcp::parse_claude_mcp_for_import(&value),
+        ))
     };
-    let parse_codex = || -> anyhow::Result<McpImportParseReport> {
+    let parse_codex = || -> anyhow::Result<_> {
         newt_core::mcp::parse_codex_mcp_toml_for_import(text)
+            .map(|report| (ImportFormat::CodexToml, report))
             .map_err(|_| anyhow!("source is not valid Codex TOML"))
     };
     match format {
@@ -1074,73 +1087,64 @@ fn select_import_entries(
     all: bool,
     source: &Path,
     selector: &str,
-) -> anyhow::Result<Vec<McpServerEntry>> {
+    source_omissions: &BTreeMap<String, usize>,
+) -> anyhow::Result<(Vec<McpServerEntry>, String)> {
     report.entries.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut skipped = String::new();
+    let mut selected_rejected = false;
+    let mut reject = |server: Option<&str>, reason: &dyn std::fmt::Display| {
+        if skipped.is_empty() {
+            skipped.push_str("\nThese servers cannot be imported:");
+        }
+        selected_rejected |= name.is_some() && name == server;
+        match server {
+            Some(server) => skipped.push_str(&format!("\n  {server:?}: {reason}")),
+            None => skipped.push_str(&format!("\n  the MCP server list: {reason}")),
+        }
+    };
+    for rejected in &report.rejected {
+        reject(rejected.name.as_deref(), &rejected.issue);
+    }
+    report.entries.retain(|entry| {
+        let omitted = source_omissions
+            .get(&entry.name)
+            .copied()
+            .unwrap_or_default();
+        match validate_import_entry(entry, omitted) {
+            Ok(()) => true,
+            Err(reason) => {
+                reject(Some(&entry.name), &reason);
+                false
+            }
+        }
+    });
     if let Some(name) = name {
         if let Some(entry) = report.entries.into_iter().find(|entry| entry.name == name) {
-            return Ok(vec![entry]);
+            return Ok((vec![entry], skipped));
         }
-        if let Some(rejected) = report
-            .rejected
-            .iter()
-            .find(|rejected| rejected.name.as_deref() == Some(name))
-        {
-            bail!(
-                "MCP server `{name:?}` cannot be imported because it has {}; update the source entry before importing",
-                rejected.issue
-            );
+        if selected_rejected {
+            bail!("cannot import the selected MCP server.{skipped}");
         }
-        return Err(anyhow!(
-            "no MCP server named `{name:?}` in {}",
-            source.display()
-        ));
-    }
-    if !all {
-        let mut names: Vec<&str> = report.entries.iter().map(|e| e.name.as_str()).collect();
-        names.sort_unstable();
-        if names.is_empty() && report.rejected.is_empty() {
-            bail!("no MCP servers found in {}", source.display());
-        }
-        let (good, bad): (Vec<&str>, Vec<&str>) = names
-            .into_iter()
-            .partition(|n| validate_import_server_name(n).is_ok());
-        let sel = newt_core::mcp::shell_quote_arg(selector);
-        let mut msg = format!("choose a server to import; found in {}:", source.display());
-        for n in good {
-            msg.push_str(&format!("\n  newt mcp import {sel} --name {n}"));
-        }
-        if !bad.is_empty() {
-            msg.push_str("\nthese names cannot be imported under that name:");
-            for n in bad {
-                msg.push_str(&format!("\n  {n:?}"));
-            }
-        }
-        if !report.rejected.is_empty() {
-            msg.push_str("\nthese servers were rejected and cannot be imported:");
-            for r in &report.rejected {
-                match &r.name {
-                    Some(n) => msg.push_str(&format!("\n  {n:?}: {}", r.issue)),
-                    None => msg.push_str(&format!("\n  <unmatched source entry>: {}", r.issue)),
-                }
-            }
-        }
-        msg.push_str("\nor import every server with --all");
-        bail!("{msg}");
-    }
-    if !report.rejected.is_empty() {
         bail!(
-            "cannot import all MCP servers: {} cannot be preserved safely; fix the source or select one valid entry with --name",
-            report
-                .rejected
-                .iter()
-                .map(|r| r.name.as_deref().unwrap_or("the MCP server list"))
-                .zip(report.rejected.iter().map(|r| r.issue.to_string()))
-                .map(|(name, issue)| format!("`{name:?}` ({issue})"))
-                .collect::<Vec<_>>()
-                .join(", "),
+            "no MCP server named `{name:?}` in {}.{skipped}",
+            source.display()
         );
     }
-    Ok(report.entries)
+    if !all {
+        let sel = newt_core::mcp::shell_quote_arg(selector);
+        let mut msg = format!("choose a server to import; found in {}:", source.display());
+        for entry in report.entries {
+            msg.push_str(&format!("\n  newt mcp import {sel} --name {}", entry.name));
+        }
+        if skipped.is_empty() {
+            msg.push_str("\nor import every server with --all");
+        }
+        bail!("{msg}{skipped}");
+    }
+    if !skipped.is_empty() {
+        bail!("cannot import all MCP servers.{skipped}");
+    }
+    Ok((report.entries, skipped))
 }
 
 /// Imported names later participate in tool prefixes and token-store lookup.
@@ -1307,21 +1311,18 @@ fn safe_import_value(value: &SecretValue, header: bool) -> bool {
 fn validate_imported_secret_locations(entry: &McpServerEntry) -> anyhow::Result<()> {
     if entry.url.as_deref().is_some_and(|url| url.contains("${")) {
         bail!(
-            "MCP server `{}` has an unsupported URL environment reference; use an environment-backed header before importing",
-            entry.name
+            "unsupported URL environment reference; use an environment-backed header before importing"
         );
     }
     if entry.args.iter().any(|arg| arg.contains("${")) {
         bail!(
-            "MCP server `{}` has an unsupported command-argument environment reference; use the child environment before importing",
-            entry.name
+            "unsupported command-argument environment reference; use the child environment before importing"
         );
     }
     if let Some(url) = entry.url.as_deref() {
         newt_core::mcp::canonical_mcp_http_url(url).map_err(|issue| {
             anyhow!(
-                "MCP server `{}` has {issue}; move credentials to environment-backed headers and use a credential-free http(s) URL before importing",
-                entry.name
+                "{issue}; move credentials to environment-backed headers and use a credential-free http(s) URL before importing"
             )
         })?;
     }
@@ -1338,45 +1339,39 @@ fn validate_imported_secret_locations(entry: &McpServerEntry) -> anyhow::Result<
         .ok_or_else(|| anyhow!("redacted MCP configuration omitted the selected server"))?;
 
     if entry.args.len() != redacted.args.len() {
-        bail!(
-            "MCP server `{}` has an invalid redacted argument list",
-            entry.name
-        );
+        bail!("invalid redacted argument list");
     }
     for masked in &redacted.args {
         if !masked.contains(Config::REDACTED) {
             continue;
         }
         bail!(
-            "MCP server `{}` has a sensitive command argument; move credentials to the child environment before importing",
-            entry.name
+            "sensitive command argument; move credentials to the child environment before importing"
         );
     }
     Ok(())
 }
 
-/// Remove literal credentials and active file/command references before a
-/// borrowed server becomes trusted. Returns redaction-safe field names only.
-fn sanitize_imported_secrets(entry: &mut McpServerEntry) -> usize {
-    let mut omitted = 0;
-    entry.env.retain(|_key, value| {
-        let keep = safe_import_value(value, false);
-        if !keep {
-            omitted += 1;
-        }
-        keep
-    });
-    entry.headers.retain(|_key, value| {
-        let keep = safe_import_value(value, true);
-        if !keep {
-            omitted += 1;
-        }
-        keep
-    });
-    // The explicit import is the approval boundary. The marker is not
-    // serialized, but stamping it here keeps validation and tests honest.
-    entry.trust = McpTrust::Trusted;
-    omitted
+/// The chooser and the write path share this admission check. A reason is
+/// rendered beside the server name and must never quote credential values.
+fn validate_import_entry(entry: &McpServerEntry, source_omissions: usize) -> anyhow::Result<()> {
+    validate_import_server_name(&entry.name)?;
+    validate_imported_secret_locations(entry)?;
+    let omitted = source_omissions
+        + entry
+            .env
+            .values()
+            .filter(|value| !safe_import_value(value, false))
+            .count()
+        + entry
+            .headers
+            .values()
+            .filter(|value| !safe_import_value(value, true))
+            .count();
+    if omitted > 0 {
+        bail!("{omitted} literal or active-reference credential field(s) that cannot be imported safely. Replace them with environment references before importing");
+    }
+    Ok(())
 }
 
 fn canonicalize_import_http_url(entry: &mut McpServerEntry) -> anyhow::Result<Option<String>> {
@@ -1863,21 +1858,33 @@ fn cmd_import(request: ImportRequest<'_>, out: &mut dyn Write) -> anyhow::Result
     };
     let text = std::fs::read_to_string(&source)
         .with_context(|| format!("reading {}", source.display()))?;
-    let mut parsed = parse_import_entries(&text, format)
+    let (format, mut parsed) = parse_import_entries(&text, format)
         .with_context(|| format!("parsing {}", source.display()))?;
+    let source_omissions = if format == ImportFormat::ClaudeJson {
+        writeln!(out, "Read {}. {CLAUDE_IMPORT_COVERAGE}", source.display())?;
+        BTreeMap::new()
+    } else {
+        newt_core::mcp::codex_mcp_omitted_field_counts(&text)
+    };
     if parsed.entries.is_empty() && parsed.rejected.is_empty() {
         bail!("no MCP server entries found in {}", source.display());
     }
     let provided = std::mem::take(&mut parsed.provided);
-    let mut imported =
-        select_import_entries(parsed, request.name, request.all, &source, &selector)?;
-    let mut source_omissions = newt_core::mcp::codex_mcp_omitted_field_counts(&text);
+    let (mut imported, skipped) = select_import_entries(
+        parsed,
+        request.name,
+        request.all,
+        &source,
+        &selector,
+        &source_omissions,
+    )?;
+    if !skipped.is_empty() {
+        writeln!(out, "{}", skipped.trim_start())?;
+    }
     let path_dirs: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).collect())
         .unwrap_or_default();
     for entry in &mut imported {
-        validate_import_server_name(&entry.name)?;
-        validate_imported_secret_locations(entry)?;
         // URL validity and canonical representation are import invariants, not
         // side effects of `--grant-net`: an adopted server must be connectable
         // and its persisted URL and permission host must agree byte-for-byte.
@@ -1886,15 +1893,7 @@ fn cmd_import(request: ImportRequest<'_>, out: &mut dyn Write) -> anyhow::Result
         {
             writeln!(out, "warning: {msg}; imported anyway")?;
         }
-        let omitted = source_omissions.remove(&entry.name).unwrap_or_default()
-            + sanitize_imported_secrets(entry);
-        if omitted > 0 {
-            bail!(
-                "MCP server `{}` contains {} literal or active-reference credential field(s) that cannot be imported safely. Replace them with environment references before importing",
-                entry.name,
-                omitted
-            );
-        }
+        entry.trust = McpTrust::Trusted;
     }
     // import is the break-out gesture: create ~/.newt/mcp.toml when at the user
     // level (create=true), unless an explicit target overrides.

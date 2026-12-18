@@ -302,6 +302,7 @@ pub struct DispatchError {
     /// The structural class, decided from the typed source.
     pub class: ErrorClass,
     msg: String,
+    pub(crate) response_status: Option<(u16, Option<std::time::SystemTime>)>,
     /// Usage the rejected response reported: it was generated and billed.
     usage: Option<crate::TokenUsage>,
 }
@@ -313,6 +314,7 @@ impl DispatchError {
             class,
             msg: msg.into(),
             usage: None,
+            response_status: None,
         }
     }
 
@@ -324,6 +326,7 @@ impl DispatchError {
             class: classify_reqwest(&e),
             msg: format!("{prefix}: {e}"),
             usage: None,
+            response_status: None,
         }
     }
 
@@ -339,6 +342,7 @@ impl DispatchError {
             },
             msg: format!("{prefix}: {e}"),
             usage: None,
+            response_status: None,
         }
     }
 
@@ -348,6 +352,7 @@ impl DispatchError {
             class: ErrorClass::ContextExceeded,
             msg: message.into(),
             usage: None,
+            response_status: None,
         }
     }
 
@@ -364,7 +369,13 @@ impl DispatchError {
             },
             msg,
             usage: None,
+            response_status: None,
         }
+    }
+
+    pub(crate) fn with_status(mut self, status: (u16, Option<std::time::SystemTime>)) -> Self {
+        self.response_status = Some(status);
+        self
     }
 
     /// Attach the usage a rejected response reported.

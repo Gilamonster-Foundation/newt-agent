@@ -378,6 +378,7 @@ async fn responses_advertises_artifact_read_and_records_plan_provenance() {
         Some(&artifacts),
         Some(&artifacts),
         &mut NoMcp,
+        None,
     )
     .await
     .expect("Responses plan loop succeeds");

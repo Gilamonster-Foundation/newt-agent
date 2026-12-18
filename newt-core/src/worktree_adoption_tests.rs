@@ -456,3 +456,59 @@ fn relative_task_root_requires_reciprocal_repository_binding() {
     assert!(session.task_root(&policy.original).unwrap().is_none());
     assert!(session.task_hint().is_some());
 }
+
+/// #3692: adoption must leave authority the gate can mint again. A grant the
+/// operator holds is added back on every refresh; when it is an ancestor of a
+/// root adoption split out (the task worktree under a held directory, or
+/// `objects` under a held `.git`), the nested root failed the anchor check and
+/// every later call was refused, reads included.
+#[cfg(unix)]
+#[test]
+fn adoption_under_a_held_root_stays_mintable() {
+    use newt_policy::caveats::permits_path;
+    use newt_policy::DenialKind::{FsRead, FsWrite};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let (main, held) = (root.join("main"), root.join("held"));
+    let task = held.join("task");
+    for dir in [
+        &task,
+        &main.join(".git/objects"),
+        &main.join(".git/worktrees/task"),
+    ] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let policy = AdoptedWorktree {
+        relocate_workspace_access: true,
+        ..policy_fixture(main.clone(), task.clone())
+    };
+    let key = [root.join("operator/identity.pem")];
+    let protection = crate::workspace_protection::WorkspaceProtection::new(&[], &key).unwrap();
+    let text = |path: &Path| path.to_string_lossy().into_owned();
+    let session = Caveats {
+        fs_read: Scope::only([text(&main)]),
+        fs_write: Scope::only([text(&main)]),
+        ..Caveats::top()
+    };
+    for grant in [held.clone(), main.join(".git")] {
+        let grants = [(FsRead, text(&grant)), (FsWrite, text(&grant))];
+        // A saved approval is in the turn's authority; a session one is not.
+        for base in [
+            session.clone(),
+            newt_policy::widen_caveats(&session, &grants),
+        ] {
+            let mut current = policy.attenuate(&policy.task_authority(&base));
+            for refresh in 0..2 {
+                let minted = newt_policy::widen_caveats(&current, &grants);
+                protection
+                    .validate_caveats(&minted)
+                    .unwrap_or_else(|error| panic!("{grant:?} refresh {refresh}: {error}"));
+                current = policy.attenuate(&minted);
+            }
+            let writes = |path: &Path| permits_path(&current.fs_write, &text(path));
+            assert!(writes(&task.join("file")) && writes(&main.join(".git/objects/aa")));
+            assert!(!writes(&main.join("src")) && !writes(&main.join(".git/config")));
+            assert!(permits_path(&current.fs_read, &text(&task.join("file"))));
+        }
+    }
+}

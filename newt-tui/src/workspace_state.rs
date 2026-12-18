@@ -136,6 +136,28 @@ pub(crate) fn format_workspace_state_block(state: &WorkspaceStateSnapshot) -> St
     lines.join("\n")
 }
 
+/// What changed outside the model's own turns, so it checks again instead of
+/// repeating an earlier result or denial. `None` when nothing did. The
+/// operator's command text is not shown: it may hold a secret.
+pub(crate) fn environment_change_note(operator_commands: usize, resumed: bool) -> Option<String> {
+    let mut lines = Vec::new();
+    if resumed {
+        lines.push(
+            "This conversation was resumed in a new session. Its permissions may differ from \
+             earlier turns: run a command again instead of relying on an earlier denial."
+                .to_string(),
+        );
+    }
+    if operator_commands > 0 {
+        lines.push(format!(
+            "Since your last turn the operator ran {operator_commands} shell command(s) in this \
+             workspace. Files, Git state and remote refs may have changed: check again instead \
+             of relying on an earlier result or denial."
+        ));
+    }
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,5 +195,16 @@ mod tests {
         assert!(block.contains("- file-12.rs"), "{block}");
         assert!(block.contains("- ... 2 more"), "{block}");
         assert!(!block.contains("file-13.rs"), "{block}");
+    }
+
+    #[test]
+    fn a_change_outside_the_turn_is_named_once_and_nothing_else_is() {
+        assert_eq!(environment_change_note(0, false), None);
+        let ran = environment_change_note(2, false).unwrap();
+        assert!(ran.contains("operator ran 2 shell command(s)"), "{ran}");
+        assert!(!ran.contains("resumed"), "{ran}");
+        let both = environment_change_note(1, true).unwrap();
+        assert!(both.contains("resumed in a new session"), "{both}");
+        assert!(both.contains("operator ran 1 shell command(s)"), "{both}");
     }
 }

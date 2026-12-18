@@ -1,5 +1,10 @@
 //! #2757: approve creating and adopting the exact destination before host mkdir.
 use super::*;
+#[cfg(any(
+    all(feature = "confine", any(target_os = "linux", target_os = "macos")),
+    test
+))]
+use crate::agentic::tools::governed_command::GovernedCommand;
 use crate::Scope;
 
 pub(super) fn creation(
@@ -72,12 +77,20 @@ pub(in crate::agentic::tools) async fn broker_creation(
 ) -> Result<crate::confined_exec::ConfinedOutput, String> {
     #[cfg(all(feature = "confine", any(target_os = "linux", target_os = "macos")))]
     {
-        let (branch, start) = broker_operands(source).ok_or(
+        let (command, (branch, start)) = broker_command(source).ok_or(
             "read-only Git metadata requires a standalone `git worktree add -b <new-branch> <path> [<start>]`; run display commands separately",
         )?;
         let git = git_identity::resolve(authority)
             .map_err(|()| "cannot authenticate Git for approved worktree creation")?;
-        crate::native_git_broker::create_worktree(candidate, &git, &branch, &start, authority).await
+        let mut output =
+            crate::native_git_broker::create_worktree(candidate, &git, &branch, &start, authority)
+                .await?;
+        // No shell runs here, so the wrappers are applied to what Git printed.
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        output.stdout = command
+            .render_status(stdout, output.code.unwrap_or(1))
+            .into_bytes();
+        Ok(output)
     }
     #[cfg(not(all(feature = "confine", any(target_os = "linux", target_os = "macos"))))]
     {
@@ -90,9 +103,15 @@ pub(in crate::agentic::tools) async fn broker_creation(
     all(feature = "confine", any(target_os = "linux", target_os = "macos")),
     test
 ))]
-fn broker_operands(source: &str) -> Option<(String, String)> {
+fn broker_command(source: &str) -> Option<(GovernedCommand, (String, String))> {
     let (_, source) = split_leading_cd(source);
-    let words = standalone_git_words(&source)?;
+    // #3722: the wrappers the push broker accepts (`2>&1`, `| head`, a
+    // trailing echo) are how a model writes this command first.
+    let command = GovernedCommand::parse(&source).ok()?;
+    let words = &command.argv;
+    if !words.first().is_some_and(|program| resembles_git(program)) {
+        return None;
+    }
     // The admission parser permits only -C before worktree; keep the broker's
     // authority predicate equally narrow even if another caller is added.
     let mut global = words.iter().skip(1);
@@ -104,7 +123,7 @@ fn broker_operands(source: &str) -> Option<(String, String)> {
     if verb != "worktree" {
         return None;
     }
-    let args: Vec<_> = worktree_add_args(&words)?
+    let args: Vec<_> = worktree_add_args(words)?
         .iter()
         .map(String::as_str)
         .collect();
@@ -113,6 +132,7 @@ fn broker_operands(source: &str) -> Option<(String, String)> {
         ["-b", branch, _, start] => Some(((*branch).into(), (*start).into())),
         _ => None,
     }
+    .map(|operands| (command, operands))
 }
 
 /// Recheck after late permission callbacks as well as at the dispatch entry.
@@ -243,19 +263,27 @@ impl PermissionGate for Guard<'_, '_> {
 
 #[cfg(test)]
 mod tests {
-    use super::broker_operands;
+    use super::broker_command;
 
     /// The real creation pipeline grounds this mocked argv authority boundary.
+    /// #3722: the push broker's wrappers are accepted and applied in process.
     #[test]
     fn broker_admits_only_standalone_new_branch_creation() {
         for source in [
             "git worktree add -b task ../task",
             "cd /repo && git worktree add -b task ../task HEAD",
             "'/usr/bin/git' -C /repo worktree add -b task ../task HEAD",
+            "git worktree add -b task ../task 2>&1 | head",
+            "'/usr/bin/git' worktree add -b task ../task HEAD 2>&1 | '/usr/bin/head' -5",
+            "git worktree add -b task ../task; echo \"EXIT=$?\"",
         ] {
+            let (command, operands) = broker_command(source).expect(source);
+            assert_eq!(operands, ("task".into(), "HEAD".into()), "{source}");
+            let shown = command.render_status("1\n2\n".into(), 0);
+            assert!(shown.starts_with("1\n2"), "{source}: {shown}");
             assert_eq!(
-                broker_operands(source),
-                Some(("task".into(), "HEAD".into())),
+                shown.ends_with("EXIT=0"),
+                source.contains("echo"),
                 "{source}"
             );
         }
@@ -263,12 +291,13 @@ mod tests {
             "git worktree add -B main ../task",
             "git -c core.hooksPath=hooks worktree add -b task ../task",
             "git --git-dir=/other worktree add -b task ../task",
-            "git worktree add -b task ../task; echo extra",
+            "echo extra; git worktree add -b task ../task",
             "git worktree add -b task ../task | tail -5",
+            "git worktree add -b task ../task | head -c 5",
             "git worktree add -b task ../task > output",
             "git worktree add -b task $(pwd)",
         ] {
-            assert_eq!(broker_operands(source), None, "{source}");
+            assert!(broker_command(source).is_none(), "{source}");
         }
     }
 }

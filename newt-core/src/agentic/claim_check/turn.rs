@@ -38,6 +38,17 @@ impl<'a> TurnClaims<'a> {
         }
     }
 
+    pub(in crate::agentic) fn into_baseline(self) -> (Option<PathBuf>, Option<String>) {
+        (self.baseline_root, self.head_before)
+    }
+
+    pub(in crate::agentic) fn restore_baseline(
+        &mut self,
+        baseline: (Option<PathBuf>, Option<String>),
+    ) {
+        (self.baseline_root, self.head_before) = baseline;
+    }
+
     pub(crate) fn with_evidence(
         mut self,
         evidence: super::super::observed_report::review::Evidence<'a>,

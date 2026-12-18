@@ -442,11 +442,11 @@ fn strict_codex_import_labels_an_entry_with_an_oauth_client_id_by_its_cause() {
             .rejected
             .iter()
             .find(|rejected| rejected.name.as_deref() == Some(name))
-            .map(|rejected| rejected.issue)
+            .map(|rejected| &rejected.issue)
     };
     assert_eq!(
         issue("required"),
-        Some(McpImportIssue::UnsupportedSemantics)
+        Some(&McpImportIssue::UnsupportedSemantics)
     );
-    assert_eq!(issue("invalid"), Some(McpImportIssue::InvalidShape));
+    assert_eq!(issue("invalid"), Some(&McpImportIssue::InvalidShape));
 }

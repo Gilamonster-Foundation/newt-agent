@@ -10,6 +10,7 @@ use super::super::smart_harness::SmartHarness;
 use super::shell;
 #[cfg(feature = "confine")]
 use super::{PermissionGate, PermissionRequest};
+use crate::agentic::routing::find_build_program;
 #[cfg(feature = "confine")]
 use crate::confined_exec::build_tool_request;
 use crate::ExecOutcome;
@@ -54,37 +55,6 @@ pub(super) fn has_build_work(source: &str) -> bool {
     find_build_program(source, crate::agentic::routing::is_build_work).is_some()
 }
 
-fn find_build_program(source: &str, predicate: fn(&str, &[String]) -> bool) -> Option<String> {
-    fn find(
-        inspection: &crate::shell_inspect::ShellInspection,
-        predicate: fn(&str, &[String]) -> bool,
-    ) -> Option<String> {
-        for command in &inspection.commands {
-            if let Some(program) = command
-                .program
-                .as_deref()
-                .filter(|program| predicate(program, &command.argv))
-            {
-                return Some(program.to_owned());
-            }
-            for child in &command.descendant_execs {
-                if predicate(&child.program, &child.argv) {
-                    return Some(child.program.clone());
-                }
-            }
-        }
-        inspection
-            .constructs
-            .iter()
-            .filter_map(|construct| construct.inspection.as_ref())
-            .find_map(|nested| find(nested, predicate))
-    }
-    find(
-        &crate::shell_inspect::inspect_shell(source).ok()?,
-        predicate,
-    )
-}
-
 /// #2723: select the build fence from existing filesystem authority, not a
 /// second workspace allowlist. Canonical containment keeps a symlink inside a
 /// granted directory from authorizing an ungranted target. Build/frame approval
@@ -103,7 +73,7 @@ pub(super) fn build_directory(
     let refusal = || {
         (
             concat!(
-                "capability denied: build directory must remain inside the workspace ",
+                "capability denied: build authority requires the directory to remain inside the workspace ",
                 "or an authorized write root; grant the worktree with --write <worktree> ",
                 "or launch there; no command ran"
             )

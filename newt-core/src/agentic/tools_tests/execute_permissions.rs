@@ -4004,6 +4004,7 @@ async fn confine_off_lifecycle_build_refuses_before_asking() {
         std::path::Path::new(workspace),
         "cargo",
         vec!["check".into()],
+        None,
         "cargo check",
         None,
         &base,

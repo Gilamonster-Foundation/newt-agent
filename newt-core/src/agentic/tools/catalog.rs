@@ -1387,11 +1387,27 @@ pub(crate) fn classify_phantom_reach(
         Some(AliasOutcome::Correct(msg)) => return Some(crate::PhantomResolution::Correct(msg)),
         None => {}
     }
-    // 2. An unknown name with no alias is a true phantom tool (hallucination).
+    // 2. A direct tool typed as a `run_command` shell command: record WHICH
+    //    tool, the one fact the alias seam can act on. Only the tool name is
+    //    kept (it comes from `DIRECT_TOOL_NAMES`), never the command line.
+    //    `find`/`grep` that reached the shell are ordinary commands, so the
+    //    reach is recorded only when newt returned the corrective.
+    if name == "run_command" {
+        let tool = run_command_redirect(args["command"].as_str().unwrap_or(""))?;
+        return result
+            .trim_start()
+            .starts_with(&format!("error: '{tool}' is a tool"))
+            .then(|| {
+                crate::PhantomResolution::RealToolMiss(format!(
+                    "{tool} typed as a run_command shell command"
+                ))
+            });
+    }
+    // 3. An unknown name with no alias is a true phantom tool (hallucination).
     if is_hallucination(name, args) {
         return Some(crate::PhantomResolution::Unknown);
     }
-    // 3. A real tool that returned empty-by-design — a high-signal "miss" that
+    // 4. A real tool that returned empty-by-design — a high-signal "miss" that
     //    currently logs ok=true. These are the mineable real-tool reaches; the
     //    loop emits one per call, so a 3x identical-recall loop yields 3 records.
     let r = result.trim_start();

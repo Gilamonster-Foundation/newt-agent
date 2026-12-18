@@ -350,18 +350,25 @@ async fn request_count_json(
     if matches!(status.as_u16(), 404 | 405 | 501) {
         return Ok(None);
     }
+    let response_status = crate::retry::response_status(&response);
     let (bytes, read_error) = crate::retry::read_response_bytes(response).await;
     let body = String::from_utf8_lossy(&bytes);
     // Preserve capacity evidence even if the server then disconnects. The
     // shared recovery classifier must see the rejection before the read error.
+    if !status.is_success() {
+        let dispatch = crate::agentic::observability::DispatchError::http_status(format!(
+            "token-count endpoint {path} returned {status}: {body}"
+        ))
+        .with_status(response_status);
+        return Err(match read_error {
+            Some(error) => anyhow::Error::new(error).context(dispatch),
+            None => dispatch.into(),
+        });
+    }
     if let Some(error) = read_error {
         return Err(error)
             .with_context(|| format!("token-count endpoint {path} returned {status}: {body}"));
     }
-    anyhow::ensure!(
-        status.is_success(),
-        "token-count endpoint {path} returned {status}: {body}"
-    );
     serde_json::from_slice(&bytes)
         .with_context(|| format!("token-count endpoint {path} returned invalid JSON"))
         .map(|json| Some(ProbeResponse { json, bytes }))

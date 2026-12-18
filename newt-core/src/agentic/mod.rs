@@ -14,6 +14,8 @@
 // #727: read-only context-budget introspection (the `get_context_remaining`
 // tool) — a pure renderer the agentic loop feeds per-turn budget state into.
 mod attempt_capture;
+mod failover;
+pub use failover::FailedRound;
 mod budget;
 pub mod digest_fold;
 pub mod run_allowance;
@@ -1033,13 +1035,58 @@ pub async fn chat_complete_with_prompt(
 /// while letting persistent and ephemeral TUI sessions expose the same
 /// append-only artifact surface. Both implementations are bound to the active
 /// conversation before they reach this function.
-pub async fn chat_complete_with_prompt_and_artifacts(
+pub fn chat_complete_with_prompt_and_artifacts<'ctx, 'turn>(
+    ctx: ChatCtx<'ctx>,
+    turn_prompt_context: Option<&'turn crate::TurnPromptContext>,
+    prompt_source: Option<&'turn dyn PromptSource>,
+    artifact_source: Option<&'turn dyn artifact_read::ArtifactSource>,
+    artifact_sink: Option<&'turn dyn artifact_read::PromptArtifactSink>,
+    mcp: &'turn mut dyn McpTools,
+) -> impl std::future::Future<Output = anyhow::Result<(String, bool, Option<crate::TokenUsage>, u32)>>
+       + use<'ctx, 'turn> {
+    chat_complete_routed(
+        ctx,
+        turn_prompt_context,
+        prompt_source,
+        artifact_source,
+        artifact_sink,
+        mcp,
+        None,
+    )
+}
+
+/// Interactive dispatch can resume an exhausted generation at its current round.
+pub fn chat_complete_routed<'ctx, 'turn>(
+    ctx: ChatCtx<'ctx>,
+    turn_prompt_context: Option<&'turn crate::TurnPromptContext>,
+    prompt_source: Option<&'turn dyn PromptSource>,
+    artifact_source: Option<&'turn dyn artifact_read::ArtifactSource>,
+    artifact_sink: Option<&'turn dyn artifact_read::PromptArtifactSink>,
+    mcp: &'turn mut dyn McpTools,
+    handoff: Option<&'turn mut FailedRound>,
+) -> impl std::future::Future<Output = anyhow::Result<(String, bool, Option<crate::TokenUsage>, u32)>>
+       + use<'ctx, 'turn> {
+    // Box once at dispatch so the headless turn thread holds only a pointer
+    // while the provider loop drives inference and tools.
+    Box::pin(run_chat_turn(
+        ctx,
+        turn_prompt_context,
+        prompt_source,
+        artifact_source,
+        artifact_sink,
+        mcp,
+        handoff,
+    ))
+}
+
+async fn run_chat_turn(
     ctx: ChatCtx<'_>,
     turn_prompt_context: Option<&crate::TurnPromptContext>,
     prompt_source: Option<&dyn PromptSource>,
     artifact_source: Option<&dyn artifact_read::ArtifactSource>,
     artifact_sink: Option<&dyn artifact_read::PromptArtifactSink>,
     mcp: &mut dyn McpTools,
+    mut handoff: Option<&mut FailedRound>,
 ) -> anyhow::Result<(String, bool, Option<crate::TokenUsage>, u32)> {
     // #2312: the one dispatch entry refuses an unusable explicit allowance
     // before any wire is chosen, for every host.
@@ -1055,6 +1102,7 @@ pub async fn chat_complete_with_prompt_and_artifacts(
             artifact_source,
             artifact_sink,
             mcp,
+            handoff,
         )
         .await;
     }
@@ -1072,6 +1120,7 @@ pub async fn chat_complete_with_prompt_and_artifacts(
                 artifact_source,
                 artifact_sink,
                 mcp,
+                handoff,
             )
             .await;
         }
@@ -1082,6 +1131,7 @@ pub async fn chat_complete_with_prompt_and_artifacts(
             artifact_source,
             artifact_sink,
             mcp,
+            handoff,
         )
         .await;
     }
@@ -1246,6 +1296,10 @@ pub async fn chat_complete_with_prompt_and_artifacts(
 
     // Convert MemMessage list to Ollama JSON format.
     // The memory manager already included the current task as the last user message.
+    let base_system = mem_messages
+        .first()
+        .filter(|m| m.role.as_str() == "system")
+        .map(|m| m.content.as_str());
     let mem_messages = observed_report::replay_messages(mem_messages);
     let mut messages: Vec<serde_json::Value> = mem_messages
         .iter()
@@ -1289,7 +1343,10 @@ pub async fn chat_complete_with_prompt_and_artifacts(
     // user turns with zero organic save_note use, append a one-line reminder
     // to this turn's user message. Only when a sink exists — without one the
     // save_note tool isn't even advertised.
-    if note_sink.is_some() && exposure.operator_visible("save_note") {
+    if !handoff.as_ref().is_some_and(|h| h.can_resume())
+        && note_sink.is_some()
+        && exposure.operator_visible("save_note")
+    {
         if let Some(line) = note_nudge.as_deref_mut().and_then(NoteNudge::begin_turn) {
             if let Some(harness) = smart_harness {
                 harness.host_message(&line)?;
@@ -1307,7 +1364,7 @@ pub async fn chat_complete_with_prompt_and_artifacts(
     let result_aware = self_verify::enabled() && verify_outcomes;
     let mut repeat_calls = RepeatCallGuard::default();
     // Plan-before-act: the ledger as this turn began (see `PlanRoundFacts`).
-    let plan_at_turn_start = step_ledger
+    let mut plan_at_turn_start = step_ledger
         .map(|ledger| ledger.snapshot())
         .unwrap_or_default();
     let mut read_history = tools::ReadHistory::default();
@@ -1317,7 +1374,7 @@ pub async fn chat_complete_with_prompt_and_artifacts(
     // claim in the final report can be checked against whether HEAD actually
     // moved. `None` (off-repo, or the read scope refuses the probe) must
     // never manufacture a false refutation — see `claim_check::TurnGitEvidence`.
-    let turn_claims =
+    let mut turn_claims =
         claim_check::TurnClaims::capture(workspace, &caveats.fs_read, worktree_session)
             .with_evidence(observed_report::review::Evidence {
                 sink: artifact_sink,
@@ -1482,11 +1539,37 @@ pub async fn chat_complete_with_prompt_and_artifacts(
     // #1965: the turn's only whole-turn wall-clock signal. The evidenced
     // 32-minute turn emitted none — this file has per-tool `Instant` timers
     // and nothing watching the turn as a whole.
-    let turn_started = std::time::Instant::now();
+    let mut turn_started = std::time::Instant::now();
     let mut turn_heartbeat = TurnHeartbeat::default();
     let mut selected_source = selected_target::Projection::default();
     let mut observed_facts = semantic_pins::Projection::default();
-    'round_loop: for round in 0..usize::MAX {
+    let mut first_round = 0;
+    if let Some(saved) = handoff.as_deref_mut().and_then(|h| h.saved.take()) {
+        let history = failover::project(
+            saved.messages,
+            saved.base_system.as_deref(),
+            base_system,
+            crate::BackendKind::Ollama,
+            false,
+        );
+        messages = history;
+        turn_claims.restore_baseline(saved.claim_baseline);
+        first_round = saved.round + saved.output_recovery.skipped_rounds;
+        output_recovery = saved.output_recovery;
+        turn_started = saved.turn_started;
+        current_tool_round_limit = saved.current_tool_round_limit;
+        accumulated_usage = saved.accumulated_usage;
+        hallucination_count = saved.hallucination_count;
+        repeat_calls = saved.repeat_calls;
+        verification = saved.verification;
+        workflow_runtime = saved.workflow_runtime;
+        capability_evidence = saved.capability_evidence;
+        observed_paths = saved.observed_paths;
+        read_history = saved.read_history;
+        pending_rerun = saved.pending_rerun;
+        plan_at_turn_start = saved.plan_at_turn_start;
+    }
+    'round_loop: for round in first_round..usize::MAX {
         let round = round.saturating_sub(output_recovery.skipped_rounds);
         selected_source.refresh(
             &mut messages,
@@ -2278,6 +2361,27 @@ pub async fn chat_complete_with_prompt_and_artifacts(
                             round_est_raw,
                             None,
                         )?;
+                    }
+                    if let Some(slot) = handoff {
+                        slot.saved = Some(Box::new(failover::RoundState {
+                            messages,
+                            round,
+                            base_system: base_system.map(str::to_owned),
+                            claim_baseline: turn_claims.into_baseline(),
+                            output_recovery,
+                            turn_started,
+                            current_tool_round_limit,
+                            accumulated_usage,
+                            hallucination_count,
+                            repeat_calls,
+                            verification,
+                            workflow_runtime,
+                            capability_evidence,
+                            observed_paths,
+                            read_history,
+                            pending_rerun,
+                            plan_at_turn_start,
+                        }));
                     }
                     return Err(e);
                 }
@@ -6377,6 +6481,7 @@ pub async fn openai_chat_complete_with_prompt(
         None,
         None,
         mcp,
+        None,
     )
     .await
 }
@@ -6388,6 +6493,7 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
     artifact_source: Option<&dyn artifact_read::ArtifactSource>,
     artifact_sink: Option<&dyn artifact_read::PromptArtifactSink>,
     mcp: &mut dyn McpTools,
+    mut handoff: Option<&mut FailedRound>,
 ) -> anyhow::Result<(String, bool, Option<crate::TokenUsage>, u32)> {
     let ChatCtx {
         shell_dialect,
@@ -6578,6 +6684,10 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
     let advertise_plan_mode_active =
         plan_mode_control.is_some_and(|control| control.is_plan_mode());
 
+    let base_system = mem_messages
+        .first()
+        .filter(|m| m.role.as_str() == "system")
+        .map(|m| m.content.as_str());
     let mem_messages = observed_report::replay_messages(mem_messages);
     let mut messages: Vec<serde_json::Value> = mem_messages
         .iter()
@@ -6627,7 +6737,10 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
     });
 
     // In-band memory nudge (Step 19.3) — mirrors the Ollama path.
-    if note_sink.is_some() && exposure.operator_visible("save_note") {
+    if !handoff.as_ref().is_some_and(|h| h.can_resume())
+        && note_sink.is_some()
+        && exposure.operator_visible("save_note")
+    {
         if let Some(line) = note_nudge.as_deref_mut().and_then(NoteNudge::begin_turn) {
             if let Some(harness) = smart_harness {
                 harness.host_message(&line)?;
@@ -6645,7 +6758,7 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
     let result_aware = self_verify::enabled() && verify_outcomes;
     let mut repeat_calls = RepeatCallGuard::default();
     // Plan-before-act: the ledger as this turn began (see `PlanRoundFacts`).
-    let plan_at_turn_start = step_ledger
+    let mut plan_at_turn_start = step_ledger
         .map(|ledger| ledger.snapshot())
         .unwrap_or_default();
     let mut read_history = tools::ReadHistory::default();
@@ -6655,7 +6768,7 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
     // claim in the final report can be checked against whether HEAD actually
     // moved. `None` (off-repo, or the read scope refuses the probe) must
     // never manufacture a false refutation — see `claim_check::TurnGitEvidence`.
-    let turn_claims =
+    let mut turn_claims =
         claim_check::TurnClaims::capture(workspace, &caveats.fs_read, worktree_session)
             .with_evidence(observed_report::review::Evidence {
                 sink: artifact_sink,
@@ -6776,12 +6889,38 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
     // #1965: the turn's only whole-turn wall-clock signal. The evidenced
     // 32-minute turn emitted none — this file has per-tool `Instant` timers
     // and nothing watching the turn as a whole.
-    let turn_started = std::time::Instant::now();
+    let mut turn_started = std::time::Instant::now();
     let mut turn_heartbeat = TurnHeartbeat::default();
     let mut uncorrelatable_batches: u32 = 0;
     let mut selected_source = selected_target::Projection::default();
     let mut observed_facts = semantic_pins::Projection::default();
-    'round_loop: for round in 0..usize::MAX {
+    let mut first_round = 0;
+    if let Some(saved) = handoff.as_deref_mut().and_then(|h| h.saved.take()) {
+        let history = failover::project(
+            saved.messages,
+            saved.base_system.as_deref(),
+            base_system,
+            crate::BackendKind::Openai,
+            false,
+        );
+        messages = history;
+        turn_claims.restore_baseline(saved.claim_baseline);
+        first_round = saved.round + saved.output_recovery.skipped_rounds;
+        output_recovery = saved.output_recovery;
+        turn_started = saved.turn_started;
+        current_tool_round_limit = saved.current_tool_round_limit;
+        accumulated_usage = saved.accumulated_usage;
+        hallucination_count = saved.hallucination_count;
+        repeat_calls = saved.repeat_calls;
+        verification = saved.verification;
+        workflow_runtime = saved.workflow_runtime;
+        capability_evidence = saved.capability_evidence;
+        observed_paths = saved.observed_paths;
+        read_history = saved.read_history;
+        pending_rerun = saved.pending_rerun;
+        plan_at_turn_start = saved.plan_at_turn_start;
+    }
+    'round_loop: for round in first_round..usize::MAX {
         let round = round.saturating_sub(output_recovery.skipped_rounds);
         selected_source.refresh(
             &mut messages,
@@ -7614,6 +7753,27 @@ async fn openai_chat_complete_with_prompt_and_artifacts(
                             round_est_raw,
                             None,
                         )?;
+                    }
+                    if let Some(slot) = handoff {
+                        slot.saved = Some(Box::new(failover::RoundState {
+                            messages,
+                            round,
+                            base_system: base_system.map(str::to_owned),
+                            claim_baseline: turn_claims.into_baseline(),
+                            output_recovery,
+                            turn_started,
+                            current_tool_round_limit,
+                            accumulated_usage,
+                            hallucination_count,
+                            repeat_calls,
+                            verification,
+                            workflow_runtime,
+                            capability_evidence,
+                            observed_paths,
+                            read_history,
+                            pending_rerun,
+                            plan_at_turn_start,
+                        }));
                     }
                     return Err(e);
                 }
@@ -9140,6 +9300,7 @@ async fn anthropic_dispatch_round(
                             .await?;
                     if !resp.status().is_success() {
                         let status = resp.status();
+                        let response_status = crate::retry::response_status(&resp);
                         let (bytes, read_error) = crate::retry::read_response_bytes(resp).await;
                         let text = String::from_utf8_lossy(&bytes);
                         let read_diagnostic = read_error
@@ -9148,6 +9309,7 @@ async fn anthropic_dispatch_round(
                         return Err(observability::DispatchError::http_status(format!(
                             "inference endpoint {status}: {text}{read_diagnostic}"
                         ))
+                        .with_status(response_status)
                         .into());
                     }
                     Ok((resp, attempt))
@@ -9413,6 +9575,7 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
     artifact_source: Option<&dyn artifact_read::ArtifactSource>,
     artifact_sink: Option<&dyn artifact_read::PromptArtifactSink>,
     mcp: &mut dyn McpTools,
+    mut handoff: Option<&mut FailedRound>,
 ) -> anyhow::Result<(String, bool, Option<crate::TokenUsage>, u32)> {
     let ChatCtx {
         shell_dialect,
@@ -9625,6 +9788,10 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
     let advertise_plan_mode_active =
         plan_mode_control.is_some_and(|control| control.is_plan_mode());
 
+    let base_system = mem_messages
+        .first()
+        .filter(|m| m.role.as_str() == "system")
+        .map(|m| m.content.as_str());
     let mem_messages = observed_report::replay_messages(mem_messages);
     let mut messages: Vec<serde_json::Value> = mem_messages
         .iter()
@@ -9674,7 +9841,10 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
     });
 
     // In-band memory nudge (Step 19.3) — mirrors the OpenAI path.
-    if note_sink.is_some() && exposure.operator_visible("save_note") {
+    if !handoff.as_ref().is_some_and(|h| h.can_resume())
+        && note_sink.is_some()
+        && exposure.operator_visible("save_note")
+    {
         if let Some(line) = note_nudge.as_deref_mut().and_then(NoteNudge::begin_turn) {
             if let Some(harness) = smart_harness {
                 harness.host_message(&line)?;
@@ -9692,7 +9862,7 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
     let result_aware = self_verify::enabled() && verify_outcomes;
     let mut repeat_calls = RepeatCallGuard::default();
     // Plan-before-act: the ledger as this turn began (see `PlanRoundFacts`).
-    let plan_at_turn_start = step_ledger
+    let mut plan_at_turn_start = step_ledger
         .map(|ledger| ledger.snapshot())
         .unwrap_or_default();
     let mut read_history = tools::ReadHistory::default();
@@ -9702,7 +9872,7 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
     // claim in the final report can be checked against whether HEAD actually
     // moved. `None` (off-repo, or the read scope refuses the probe) must
     // never manufacture a false refutation — see `claim_check::TurnGitEvidence`.
-    let turn_claims =
+    let mut turn_claims =
         claim_check::TurnClaims::capture(workspace, &caveats.fs_read, worktree_session)
             .with_evidence(observed_report::review::Evidence {
                 sink: artifact_sink,
@@ -9829,12 +9999,38 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
     // #1965: the turn's only whole-turn wall-clock signal. The evidenced
     // 32-minute turn emitted none — this file has per-tool `Instant` timers
     // and nothing watching the turn as a whole.
-    let turn_started = std::time::Instant::now();
+    let mut turn_started = std::time::Instant::now();
     let mut turn_heartbeat = TurnHeartbeat::default();
     let mut uncorrelatable_batches: u32 = 0;
     let mut selected_source = selected_target::Projection::default();
     let mut observed_facts = semantic_pins::Projection::default();
-    'round_loop: for round in 0..usize::MAX {
+    let mut first_round = 0;
+    if let Some(saved) = handoff.as_deref_mut().and_then(|h| h.saved.take()) {
+        let history = failover::project(
+            saved.messages,
+            saved.base_system.as_deref(),
+            base_system,
+            crate::BackendKind::Anthropic,
+            false,
+        );
+        messages = history;
+        turn_claims.restore_baseline(saved.claim_baseline);
+        first_round = saved.round + saved.output_recovery.skipped_rounds;
+        output_recovery = saved.output_recovery;
+        turn_started = saved.turn_started;
+        current_tool_round_limit = saved.current_tool_round_limit;
+        accumulated_usage = saved.accumulated_usage;
+        hallucination_count = saved.hallucination_count;
+        repeat_calls = saved.repeat_calls;
+        verification = saved.verification;
+        workflow_runtime = saved.workflow_runtime;
+        capability_evidence = saved.capability_evidence;
+        observed_paths = saved.observed_paths;
+        read_history = saved.read_history;
+        pending_rerun = saved.pending_rerun;
+        plan_at_turn_start = saved.plan_at_turn_start;
+    }
+    'round_loop: for round in first_round..usize::MAX {
         let round = round.saturating_sub(output_recovery.skipped_rounds);
         selected_source.refresh(
             &mut messages,
@@ -10501,6 +10697,27 @@ async fn anthropic_chat_complete_with_prompt_and_artifacts(
                             round_est_raw,
                             None,
                         )?;
+                    }
+                    if let Some(slot) = handoff {
+                        slot.saved = Some(Box::new(failover::RoundState {
+                            messages,
+                            round,
+                            base_system: base_system.map(str::to_owned),
+                            claim_baseline: turn_claims.into_baseline(),
+                            output_recovery,
+                            turn_started,
+                            current_tool_round_limit,
+                            accumulated_usage,
+                            hallucination_count,
+                            repeat_calls,
+                            verification,
+                            workflow_runtime,
+                            capability_evidence,
+                            observed_paths,
+                            read_history,
+                            pending_rerun,
+                            plan_at_turn_start,
+                        }));
                     }
                     return Err(e);
                 }
@@ -12108,6 +12325,7 @@ pub async fn openai_responses_complete_with_prompt(
         None,
         None,
         mcp,
+        None,
     )
     .await
 }
@@ -12257,6 +12475,7 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
     artifact_source: Option<&dyn artifact_read::ArtifactSource>,
     artifact_sink: Option<&dyn artifact_read::PromptArtifactSink>,
     mcp: &mut dyn McpTools,
+    mut handoff: Option<&mut FailedRound>,
 ) -> anyhow::Result<(String, bool, Option<crate::TokenUsage>, u32)> {
     let ChatCtx {
         shell_dialect,
@@ -12426,6 +12645,10 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
     let advertise_plan_mode_active =
         plan_mode_control.is_some_and(|control| control.is_plan_mode());
 
+    let base_system = mem_messages
+        .first()
+        .filter(|m| m.role.as_str() == "system")
+        .map(|m| m.content.as_str());
     let mem_messages = observed_report::replay_messages(mem_messages);
     let mut msgs_json: Vec<serde_json::Value> = mem_messages
         .iter()
@@ -12580,7 +12803,7 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
     let result_aware = self_verify::enabled() && verify_outcomes;
     let mut repeat_calls = RepeatCallGuard::default();
     // Plan-before-act: the ledger as this turn began (see `PlanRoundFacts`).
-    let plan_at_turn_start = step_ledger
+    let mut plan_at_turn_start = step_ledger
         .map(|ledger| ledger.snapshot())
         .unwrap_or_default();
     let mut read_history = tools::ReadHistory::default();
@@ -12590,7 +12813,7 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
     // claim in the final report can be checked against whether HEAD actually
     // moved. `None` (off-repo, or the read scope refuses the probe) must
     // never manufacture a false refutation — see `claim_check::TurnGitEvidence`.
-    let turn_claims =
+    let mut turn_claims =
         claim_check::TurnClaims::capture(workspace, &caveats.fs_read, worktree_session)
             .with_evidence(observed_report::review::Evidence {
                 sink: artifact_sink,
@@ -12616,6 +12839,16 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
     let mut observed_paths = claim_check::ObservedPaths::default();
     let mut observed_resolver = claim_check::workspace_resolver(workspace);
 
+    if let Some(saved) = handoff.as_deref_mut().and_then(|h| h.saved.as_mut()) {
+        let history = failover::project(
+            std::mem::take(&mut saved.messages),
+            saved.base_system.as_deref(),
+            base_system,
+            crate::BackendKind::Openai,
+            true,
+        );
+        (instructions, input) = crate::responses_wire::build_responses_input(&history);
+    }
     let reasoning = responses_reasoning_field(generation_policy.reasoning_effort);
     // Tools are passed per call (#2331): a promotion can append to them.
     let build_body = |input: &[serde_json::Value], tools: &[serde_json::Value]| {
@@ -12650,7 +12883,7 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
     // #1965: the turn's only whole-turn wall-clock signal. The evidenced
     // 32-minute turn emitted none — this file has per-tool `Instant` timers
     // and nothing watching the turn as a whole.
-    let turn_started = std::time::Instant::now();
+    let mut turn_started = std::time::Instant::now();
     let mut turn_heartbeat = TurnHeartbeat::default();
     // The same progress tracker, cap renewal, and brake as the chat arms.
     let mut workflow_runtime = WorkflowRuntimeState {
@@ -12661,7 +12894,25 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
     let mut current_tool_round_limit = max_tool_rounds;
     let mut selected_source = selected_target::Projection::default();
     let mut observed_facts = semantic_pins::Projection::default();
-    for round in 0..usize::MAX {
+    let mut first_round = 0;
+    if let Some(saved) = handoff.as_deref_mut().and_then(|h| h.saved.take()) {
+        turn_claims.restore_baseline(saved.claim_baseline);
+        first_round = saved.round + saved.output_recovery.skipped_rounds;
+        output_recovery = saved.output_recovery;
+        turn_started = saved.turn_started;
+        current_tool_round_limit = saved.current_tool_round_limit;
+        accumulated_usage = saved.accumulated_usage;
+        hallucination_count = saved.hallucination_count;
+        repeat_calls = saved.repeat_calls;
+        verification = saved.verification;
+        workflow_runtime = saved.workflow_runtime;
+        capability_evidence = saved.capability_evidence;
+        observed_paths = saved.observed_paths;
+        read_history = saved.read_history;
+        pending_rerun = saved.pending_rerun;
+        plan_at_turn_start = saved.plan_at_turn_start;
+    }
+    for round in first_round..usize::MAX {
         let round = round.saturating_sub(output_recovery.skipped_rounds);
         selected_source.refresh(
             &mut input,
@@ -13131,6 +13382,27 @@ async fn openai_responses_complete_with_prompt_and_artifacts(
                             round_est_raw,
                             None,
                         )?;
+                    }
+                    if let Some(slot) = handoff {
+                        slot.saved = Some(Box::new(failover::RoundState {
+                            messages: responses_source_messages(instructions.as_deref(), &input),
+                            round,
+                            base_system: base_system.map(str::to_owned),
+                            claim_baseline: turn_claims.into_baseline(),
+                            output_recovery,
+                            turn_started,
+                            current_tool_round_limit,
+                            accumulated_usage,
+                            hallucination_count,
+                            repeat_calls,
+                            verification,
+                            workflow_runtime,
+                            capability_evidence,
+                            observed_paths,
+                            read_history,
+                            pending_rerun,
+                            plan_at_turn_start,
+                        }));
                     }
                     return Err(e);
                 }

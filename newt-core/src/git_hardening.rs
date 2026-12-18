@@ -1947,6 +1947,20 @@ pub fn trusted_gh_program(path: Option<&OsStr>) -> io::Result<PathBuf> {
 /// executable search does not repeat Unix's cwd-relative-PATH-entry gadget
 /// the same way. Confined native Git follows the ordinary AppContainer exec
 /// and filesystem checks; it has no host fallback.
+/// Whether `caveats` hold the exec authority a confined `name` would have run
+/// under: the bare name, or the binary a broker selects, which is how a saved
+/// approval names it (#3688, #3698). Every git and gh broker tests this.
+pub(crate) fn exec_held(caveats: &Caveats, name: &str) -> bool {
+    use newt_policy::caveats::CaveatsExt;
+    let path = std::env::var_os("PATH");
+    caveats.permits_exec(name)
+        || resolve_trusted_program(Path::new("."), path.as_deref(), name)
+            .ok()
+            .as_deref()
+            .and_then(Path::to_str)
+            .is_some_and(|program| caveats.permits_exec(program))
+}
+
 #[cfg(unix)]
 pub(crate) fn resolve_trusted_program(
     cwd: &Path,

@@ -1400,6 +1400,7 @@ pub(crate) async fn response_with_decoder(
     decode: fn(&[u8]) -> anyhow::Result<Value>,
 ) -> anyhow::Result<Value> {
     let status = response.status();
+    let response_status = crate::retry::response_status(&response);
     let mut observation = ResponseObservation::new(harness);
     let read = super::generation_bounds::read(response, &mut observation.bytes).await;
     let bytes = observation.finish()?;
@@ -1475,6 +1476,7 @@ pub(crate) async fn response_with_decoder(
             "{prefix} {status}: {}{read_diagnostic}",
             String::from_utf8_lossy(&bytes),
         ))
+        .with_status(response_status)
         .into());
     }
     match decoded.expect("successful status selects a decoder") {

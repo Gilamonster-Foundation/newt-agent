@@ -2,8 +2,8 @@
 //! executables and private staging directory; never executes model shell text.
 use super::super::git_words::{gh_verb, is_pr_create_verb};
 use super::{
-    ensure_net_granted, inspect_shell, is_gh, Caveats, CaveatsExt, GovernedCommand, Path,
-    PermissionGate, ShellInspection,
+    ensure_net_granted, inspect_shell, is_gh, Caveats, GovernedCommand, Path, PermissionGate,
+    ShellInspection,
 };
 use crate::git_staging as staging;
 use std::sync::{Mutex, OnceLock};
@@ -235,8 +235,8 @@ pub(in crate::agentic::tools) async fn execute(
     let mut note = None;
     let run = async {
         let (mut argv, repo, watch) = arguments(&command.argv).map_err(str::to_owned)?;
-        if !caveats.permits_exec("gh")
-            || !newt_policy::caveats::permits_path(&caveats.fs_read, &cwd.to_string_lossy())
+        if !newt_policy::caveats::permits_path(&caveats.fs_read, &cwd.to_string_lossy())
+            || !super::exec_granted(caveats, gate, "gh")
         {
             return Err("gh execution and workspace read authority are required".into());
         }

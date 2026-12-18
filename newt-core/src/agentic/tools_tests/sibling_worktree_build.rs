@@ -74,6 +74,7 @@ async fn build(
             cwd,
             "cargo",
             vec!["check".into()],
+            None,
             "cargo check",
             None,
             caveats,

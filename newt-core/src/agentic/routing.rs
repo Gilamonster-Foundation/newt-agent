@@ -70,11 +70,17 @@ const SHELL_ROUTES: &[ShellRoute] = &[
     },
 ];
 
-/// `cargo` subcommands that route to the confined build lane (`build_exec`,
-/// `tools.rs`) — pure DATA. Deliberately excludes `run`/`install`/`publish`
-/// and anything else that changes what's installed or reaches the network;
-/// those stay on the exec path.
-const CARGO_BUILD_SUBCOMMANDS: &[&str] = &["build", "check", "test", "clippy"];
+/// Pin built-in build aliases to their standard subcommand in literal argv.
+/// Passing the alias itself would let Cargo config redefine the routed command.
+fn cargo_build_subcommand(word: &str) -> Option<&'static str> {
+    match word {
+        "b" | "build" => Some("build"),
+        "c" | "check" => Some("check"),
+        "t" | "test" => Some("test"),
+        "clippy" => Some("clippy"),
+        _ => None,
+    }
+}
 
 /// Is `program` a build tool this repo recognises — the single table both
 /// [`RouteTable::classify`]'s clean-argv route AND (F20) the confined shell's
@@ -113,7 +119,7 @@ pub(crate) fn is_build_work(program: &str, argv: &[String]) -> bool {
                         }
                     }
                     word if word.starts_with("--color=") || word.starts_with("--config=") => {}
-                    sub => return CARGO_BUILD_SUBCOMMANDS.contains(&sub),
+                    sub => return cargo_build_subcommand(sub).is_some(),
                 }
             }
             false
@@ -137,6 +143,41 @@ pub(crate) fn is_build_work(program: &str, argv: &[String]) -> bool {
         "make" => true,
         _ => false,
     }
+}
+
+/// Inspect the actual programs in every stage, delegated command and substitution.
+pub(super) fn find_build_program(
+    source: &str,
+    predicate: fn(&str, &[String]) -> bool,
+) -> Option<String> {
+    fn find(
+        inspection: &crate::shell_inspect::ShellInspection,
+        predicate: fn(&str, &[String]) -> bool,
+    ) -> Option<String> {
+        for command in &inspection.commands {
+            if let Some(program) = command
+                .program
+                .as_deref()
+                .filter(|program| predicate(program, &command.argv))
+            {
+                return Some(program.to_owned());
+            }
+            for child in &command.descendant_execs {
+                if predicate(&child.program, &child.argv) {
+                    return Some(child.program.clone());
+                }
+            }
+        }
+        inspection
+            .constructs
+            .iter()
+            .filter_map(|construct| construct.inspection.as_ref())
+            .find_map(|nested| find(nested, predicate))
+    }
+    find(
+        &crate::shell_inspect::inspect_shell(source).ok()?,
+        predicate,
+    )
 }
 
 /// Shell control / redirection / substitution metacharacters. A command
@@ -170,6 +211,52 @@ pub(crate) struct RouteTable {
     shell_routes: &'static [ShellRoute],
 }
 
+const WRAPPED_BUILD_REFUSAL: &str =
+    "capability denied: build authority requires a standalone Cargo invocation with literal arguments; no command ran";
+const BUILD_ENV_REFUSAL: &str =
+    "capability denied: build authority permits only build jobs, incremental compilation and empty compiler wrapper assignments; no command ran";
+
+pub(super) struct WrappedCargo {
+    pub cwd: Option<String>,
+    pub args: Value,
+    env: std::collections::BTreeMap<String, Option<String>>,
+}
+
+impl WrappedCargo {
+    pub fn argv(&self) -> impl Iterator<Item = &str> {
+        self.args["argv"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+    }
+
+    /// A build starts with an empty environment plus its explicit grants.
+    /// An unset of an absent name is exact. For either compiler wrapper,
+    /// the build fence's empty value already disables the wrapper in Cargo.
+    pub fn apply_env(
+        &self,
+        mut request: crate::confined_exec::ExecRequest,
+    ) -> Result<crate::confined_exec::ExecRequest, String> {
+        for (name, value) in &self.env {
+            let pinned = request
+                .env_grants()
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name));
+            match (name.as_str(), value, pinned) {
+                ("RUSTC_WRAPPER" | "RUSTC_WORKSPACE_WRAPPER", None, _) => (),
+                (_, None, None) if !matches!(name.as_str(), "PATH" | "HOME" | "CARGO_HOME") => (),
+                (_, Some(value), Some((key, old))) if name == key && old == value => (),
+                (_, Some(value), None) => {
+                    request = request.env(name, value);
+                }
+                _ => return Err(format!("capability denied: build authority cannot change {name} in the confined build environment; no command ran")),
+            }
+        }
+        Ok(request)
+    }
+}
+
 impl RouteTable {
     /// The built-in table of shell calls that have faithful translations.
     #[must_use]
@@ -177,6 +264,157 @@ impl RouteTable {
         Self {
             shell_routes: SHELL_ROUTES,
         }
+    }
+
+    /// Bind a wrapped Cargo invocation to the same literal build argv as a
+    /// plain call. The original wrapper is never evaluated with build authority.
+    pub(super) fn wrapped_cargo(&self, source: &str) -> Result<Option<WrappedCargo>, &'static str> {
+        let source = source.trim();
+        let cd = split_leading_cd(source);
+        let body = cd.map_or(source, |(_, body)| body);
+        fn word(s: &str) -> (&str, &str) {
+            let (first, tail) = s.split_at(s.find(char::is_whitespace).unwrap_or(s.len()));
+            (first, tail.trim_start())
+        }
+        let (first, tail) = word(body);
+        let uses_env = first == "env";
+        let starts_cd = word(source).0 == "cd";
+        let mut cargo = if uses_env { tail } else { body };
+        let mut env = std::collections::BTreeMap::new();
+        while uses_env && word(cargo).0 == "-u" {
+            let (name, tail) = word(word(cargo).1);
+            if !crate::shell_env::is_env_name(name) {
+                return Err(WRAPPED_BUILD_REFUSAL);
+            }
+            env.insert(name.to_owned(), None);
+            cargo = tail;
+        }
+        let mut assignments_allowed = true;
+        while let Some((name, value)) = word(cargo).0.split_once('=') {
+            if !crate::shell_env::is_env_name(name) {
+                break;
+            }
+            // Check each assignment before a repeated name replaces its value.
+            assignments_allowed &= matches!(
+                (name, value),
+                ("CARGO_INCREMENTAL" | "CARGO_BUILD_JOBS", _)
+                    | ("RUSTC_WRAPPER" | "RUSTC_WORKSPACE_WRAPPER", "")
+            );
+            env.insert(name.to_owned(), Some(value.to_owned()));
+            cargo = word(cargo).1;
+        }
+        if !uses_env && !starts_cd && env.is_empty() {
+            return Ok(None);
+        }
+        // Let the existing timeout grammar identify the executable. Keep the
+        // wrapper in `cargo` so the build route also retains its time limit.
+        let cargo_command = strip_leading_timeout(cargo).map_or(cargo, |(_, rest)| rest);
+        let first = word(cargo_command).0;
+        if first != "cargo" {
+            // Only the literal shape below may acquire authority. Use the
+            // shell's existing inventory to refuse a build elsewhere in an
+            // ambiguous wrapper; env's split-string operand is opaque to it.
+            let inspected = if uses_env { cargo } else { source };
+            if (uses_env && first.starts_with('-') && cargo.contains("cargo"))
+                || find_build_program(inspected, |p, _| {
+                    Path::new(p).file_name().is_some_and(|name| name == "cargo")
+                })
+                .is_some()
+            {
+                return Err(WRAPPED_BUILD_REFUSAL);
+            }
+            return Ok(None);
+        }
+        if !assignments_allowed {
+            return Err(BUILD_ENV_REFUSAL);
+        }
+        let cwd = cd
+            .map(|(dir, _)| {
+                let dir = crate::shell_inspect::literal_shell_word(dir)
+                    .map_err(|_| WRAPPED_BUILD_REFUSAL)?;
+                if dir.is_empty() || dir.starts_with('-') {
+                    return Err(WRAPPED_BUILD_REFUSAL);
+                }
+                Ok(dir)
+            })
+            .transpose()?;
+        // Only horizontal blanks separate the wrapper's words. In particular
+        // a newline before cargo would start a separate shell command.
+        let prefix = &body[..body.len() - cargo.len()];
+        if source.contains(|c: char| c.is_whitespace() && !matches!(c, ' ' | '\t'))
+            || prefix.contains(SHELL_META)
+            || prefix.contains(BUILD_UNSAFE)
+            || prefix.contains(['{', '}'])
+        {
+            return Err(WRAPPED_BUILD_REFUSAL);
+        }
+        let RouteDecision::Route {
+            tool: "build_exec",
+            args,
+        } = self.classify_after_cd(cargo)
+        else {
+            // The shell evaluates the original prefix, so unsets must preserve its pins.
+            if env.iter().all(|(name, value)| {
+                value.is_some() || !crate::confined_exec::is_build_env_pin(name)
+            }) && cargo_shell_fallback(cargo_command)
+            {
+                return Ok(None);
+            }
+            return Err(WRAPPED_BUILD_REFUSAL);
+        };
+        let build = WrappedCargo { cwd, args, env };
+        if build.argv().any(|word| word.contains(['#', '{', '}'])) {
+            return Err(WRAPPED_BUILD_REFUSAL);
+        }
+        Ok(Some(build))
+    }
+
+    /// Select the execution route once for preview and dispatch. Wrapped
+    /// builds must pass the same argument and cwd checks when ordinary
+    /// built-in rewrites are disabled.
+    pub(super) fn execution_route(
+        &self,
+        call: &Value,
+        workspace: &Path,
+        read_scope: &newt_policy::caveats::Scope<String>,
+        confined: bool,
+        route_builtins: bool,
+    ) -> Result<(RouteDecision, Option<WrappedCargo>), &'static str> {
+        let source = call["command"].as_str().unwrap_or("");
+        let wrapped = if confined {
+            self.wrapped_cargo(source)?
+        } else {
+            None
+        };
+        if let Some(cargo) = wrapped {
+            if !call.as_object().is_some_and(|obj| {
+                obj.keys()
+                    .all(|key| matches!(key.as_str(), "command" | "cwd" | "timeout_secs"))
+            }) {
+                return Err("capability denied: build authority cannot preserve the additional shell call fields; no command ran");
+            }
+            let mut args = cargo.args.clone();
+            if cargo.cwd.is_some() || call["cwd"].is_string() {
+                let dir =
+                    resolve_exec_cwd(call["cwd"].as_str().unwrap_or(""), cargo.cwd.as_deref());
+                args["cwd"] = resolve_workspace_relative_dir(&dir, workspace, read_scope)
+                    .unwrap_or(dir)
+                    .into();
+            }
+            return Ok((
+                RouteDecision::Route {
+                    tool: "build_exec",
+                    args,
+                },
+                Some(cargo),
+            ));
+        }
+        let decision = if route_builtins {
+            self.classify_call(call, workspace, read_scope)
+        } else {
+            RouteDecision::Exec
+        };
+        Ok((decision, None))
     }
 
     /// Classify a complete call without discarding argument semantics.
@@ -275,6 +513,14 @@ impl RouteTable {
         // tail-pipe attempt, the SHELL_META refusal), so `<rest>` is
         // classified exactly as if it had been sent alone from `<dir>`.
         let (effective, cwd) = fold_leading_cd(trimmed, workspace, read_scope);
+        let decision = self.classify_after_cd(effective);
+        match cwd {
+            Some(cwd) => attach_cwd(decision, cwd),
+            None => decision,
+        }
+    }
+
+    fn classify_after_cd(&self, effective: &str) -> RouteDecision {
         // F27 (r14a evidence): a trailing `; echo "EXIT: $?"` (or the same
         // idea with `&&`, `EXIT=`, `exit `, `${PIPESTATUS[0]}`, …) is a
         // no-op once the command routes — the routed result already
@@ -284,14 +530,10 @@ impl RouteTable {
         // fold above, so the two compose.
         let (effective, echo_dropped) = strip_trailing_exit_echo(effective);
         let decision = self.classify_stripped(effective);
-        let decision = if echo_dropped {
+        if echo_dropped {
             mark_echo_dropped(decision)
         } else {
             decision
-        };
-        match cwd {
-            Some(cwd) => attach_cwd(decision, cwd),
-            None => decision,
         }
     }
 
@@ -374,6 +616,56 @@ impl RouteTable {
         };
         let rest: Vec<&str> = tokens.collect();
         build_shell_route(route.tool, &rest)
+    }
+}
+
+/// Keep literal Cargo commands on the existing shell path. The inspection
+/// inventory omits separators, so consume the source as well: only `&&`
+/// between Cargo stages and a trailing stderr duplication are supported.
+fn cargo_shell_fallback(source: &str) -> bool {
+    let Ok(inspection) = crate::shell_inspect::inspect_shell(source) else {
+        return false;
+    };
+    let mut rest = source;
+    for (i, stage) in inspection.commands.iter().enumerate() {
+        if i != 0 {
+            let Some(next) = rest.strip_prefix("&&") else {
+                return false;
+            };
+            rest = next.trim_start();
+        }
+        let Some(next) = rest.strip_prefix(&stage.source) else {
+            return false;
+        };
+        rest = next.trim_start();
+        let Ok(argv) = stage.checked_argv(true) else {
+            return false;
+        };
+        let Some((program, args)) = argv.split_first() else {
+            return false;
+        };
+        if program != "cargo"
+            || !args.iter().all(|arg| {
+                crate::shell_inspect::literal_shell_word(arg)
+                    .is_ok_and(|word| !cargo_config_override(&word))
+            })
+        {
+            return false;
+        }
+    }
+    !inspection.commands.is_empty() && rest.is_empty()
+}
+
+/// Join a call's selected cwd and a literal cd operand before checking the
+/// resulting directory against the execution fence.
+pub(super) fn resolve_exec_cwd(workspace: &str, cwd: Option<&str>) -> String {
+    match cwd.filter(|c| !c.trim().is_empty()) {
+        None => workspace.to_string(),
+        Some(c) if std::path::Path::new(c).is_absolute() => c.to_string(),
+        Some(c) => std::path::Path::new(workspace)
+            .join(c)
+            .to_string_lossy()
+            .into_owned(),
     }
 }
 
@@ -506,7 +798,7 @@ fn attach_cwd(decision: RouteDecision, cwd: String) -> RouteDecision {
 /// <dir>` with no `&&`/`;` at all (nothing to run) and any other leading
 /// token return `None` — command untouched.
 fn split_leading_cd(command: &str) -> Option<(&str, &str)> {
-    let after = command.strip_prefix("cd ")?;
+    let after = command.strip_prefix("cd")?.strip_prefix([' ', '\t'])?;
     let amp = after.find("&&");
     let semi = after.find(';');
     let (dir, rest) = match (amp, semi) {
@@ -985,23 +1277,24 @@ fn cargo_build_route(rest: &[&str]) -> RouteDecision {
     let Some((sub, rest)) = rest.split_first() else {
         return RouteDecision::Exec;
     };
-    if !CARGO_BUILD_SUBCOMMANDS.contains(sub) {
+    let Some(sub) = cargo_build_subcommand(sub) else {
         return RouteDecision::Exec;
-    }
-    if rest
-        .iter()
-        .any(|tok| *tok == "--config" || tok.starts_with("--config=") || tok.starts_with("-Z"))
-    {
+    };
+    if rest.iter().any(|tok| cargo_config_override(tok)) {
         return RouteDecision::Exec;
     }
     let mut argv = vec!["cargo".to_string()];
     argv.extend(toolchain.map(str::to_string));
-    argv.push((*sub).to_string());
+    argv.push(sub.to_string());
     argv.extend(rest.iter().map(|t| (*t).to_string()));
     RouteDecision::Route {
         tool: "build_exec",
         args: json!({ "argv": argv }),
     }
+}
+
+fn cargo_config_override(word: &str) -> bool {
+    word == "--config" || word.starts_with("--config=") || word.starts_with("-Z")
 }
 
 /// Is `token` a valid cargo/rustup toolchain selector (`+stable`,
@@ -2315,11 +2608,16 @@ mod tests {
         let fx = CdFixture::new();
         let scope = fx.read_scope();
         assert_eq!(
-            classify_at(
-                "cd sub && timeout 300 cargo build -p newt-core",
-                &fx.root,
-                &scope,
-            ),
+            RouteTable::builtin()
+                .execution_route(
+                    &json!({"command": "cd sub && timeout 300 cargo build -p newt-core"}),
+                    &fx.root,
+                    &scope,
+                    true,
+                    true,
+                )
+                .unwrap()
+                .0,
             RouteDecision::Route {
                 tool: "build_exec",
                 args: json!({

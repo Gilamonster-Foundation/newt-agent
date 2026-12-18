@@ -192,23 +192,37 @@ fn worktree_2810_admission_refuses_tail_input_redirects() {
         fs_write: crate::Scope::only([temp.path().to_string_lossy().into_owned()]),
         ..read_caveats(&[temp.path()])
     };
-    let admit = |redirect: &str| {
+    let admit = |trim: &str| {
         creation_admission(
             false,
             "run_command",
-            &serde_json::json!({"command":format!("git worktree add -b task ../fresh 2>&1 | tail -5 {redirect} && git branch --show-current")}),
+            &serde_json::json!({"command":format!("git worktree add -b task ../fresh 2>&1 | {trim} && git branch --show-current")}),
             root.to_str().unwrap(),
             &caveats,
             crate::ShellEngine::Brush,
             |_| Ok(PathBuf::from("/fixture/git")),
         )
     };
-    assert!(admit("").is_ok_and(|candidate| candidate.is_some()));
-    let accepted: Vec<_> = ["< victim", "<&3", "0<&3"]
-        .into_iter()
-        .filter(|redirect| admit(redirect).is_ok())
-        .collect();
-    assert!(accepted.is_empty(), "admitted tail redirects: {accepted:?}");
+    // #3722: `head`, with a count or bare, is admitted as `tail` is. A
+    // model sends `| head` at least as often, and it used to be refused.
+    for trim in ["tail -5", "head -5", "head -n 5", "head", "tail"] {
+        assert!(
+            admit(trim).is_ok_and(|candidate| candidate.is_some()),
+            "{trim}"
+        );
+    }
+    let accepted: Vec<_> = [
+        "tail -5 < victim",
+        "tail -5 <&3",
+        "tail -5 0<&3",
+        "head < victim",
+        "head -c 5",
+        "head victim",
+    ]
+    .into_iter()
+    .filter(|trim| admit(trim).is_ok())
+    .collect();
+    assert!(accepted.is_empty(), "admitted trim stages: {accepted:?}");
 }
 
 /// #2810/#2812 follow-up: admit only fixed read-only Git sibling forms.

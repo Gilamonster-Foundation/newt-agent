@@ -317,7 +317,13 @@ struct GovernedPush {
 fn parse_governed_push(argv: &[String]) -> Result<GovernedPush, String> {
     let (verb, args, same_repository) = invocation(argv)?;
     let dry_run = args.iter().any(|a| a == "--dry-run");
-    let args: Vec<_> = args.iter().filter(|a| *a != "--dry-run").cloned().collect();
+    // `-u` only asks Git to record an upstream. The broker pushes by URL from
+    // a staging repository, so the flag selects nothing and is dropped.
+    let args: Vec<_> = args
+        .iter()
+        .filter(|a| !matches!(a.as_str(), "--dry-run" | "-u" | "--set-upstream"))
+        .cloned()
+        .collect();
     if !argv.first().is_some_and(|a| is_git(a)) || verb != "push" {
         return Err(unresolved("not a `git push` invocation"));
     }
@@ -328,7 +334,7 @@ fn parse_governed_push(argv: &[String]) -> Result<GovernedPush, String> {
     }
     if args.iter().any(|a| a.starts_with('-')) {
         return Err(unresolved(
-            "a governed push accepts no flags except --dry-run (no --force, --all, --mirror, --tags, -u, …)",
+            "a governed push accepts no flags except --dry-run and -u (no --force, --all, --mirror, --tags, …)",
         ));
     }
     match args.len() {
@@ -985,6 +991,7 @@ struct GovernedPrCreate {
     body: Option<String>,
     requested_base: Option<String>,
     requested_head: Option<String>,
+    draft: bool,
 }
 
 const PUSH_RETRY: &str = "Retry with run_command using the worktree as cwd and command `git push origin` (or `git push --dry-run origin` for a dry run).";
@@ -1000,14 +1007,17 @@ fn parse_governed_pr_create(argv: &[String]) -> Result<GovernedPrCreate, &'stati
     }
     let (mut title, mut body, mut requested_base, mut requested_head) = (None, None, None, None);
     let mut i = 3;
-    let mut fill = false;
+    let (mut fill, mut draft) = (false, false);
     while i < argv.len() {
         let word = argv[i].as_str();
-        if word == "--fill" {
-            if fill {
+        if let Some(seen) = match word {
+            "--fill" => Some(&mut fill),
+            "--draft" | "-d" => Some(&mut draft),
+            _ => None,
+        } {
+            if std::mem::replace(seen, true) {
                 return Err("duplicate gh pr create flags are unsupported");
             }
-            fill = true;
             i += 1;
             continue;
         }
@@ -1020,7 +1030,7 @@ fn parse_governed_pr_create(argv: &[String]) -> Result<GovernedPrCreate, &'stati
             "--body" | "-b" => (&mut body, "--body is required with a value"),
             "--base" => (&mut requested_base, "--base requires a branch value"),
             "--head" => (&mut requested_head, "--head requires a branch value"),
-            _ => return Err("unsupported gh pr create flag; supported flags are --title, --body, --fill, --base and --head"),
+            _ => return Err("unsupported gh pr create flag; supported flags are --title, --body, --fill, --draft, --base and --head"),
         };
         if slot.is_some() {
             return Err("duplicate gh pr create flags are unsupported");
@@ -1037,7 +1047,15 @@ fn parse_governed_pr_create(argv: &[String]) -> Result<GovernedPrCreate, &'stati
                     .filter(|value| {
                         !matches!(
                             *value,
-                            "--title" | "-t" | "--body" | "-b" | "--base" | "--head" | "--fill"
+                            "--title"
+                                | "-t"
+                                | "--body"
+                                | "-b"
+                                | "--base"
+                                | "--head"
+                                | "--fill"
+                                | "--draft"
+                                | "-d"
                         )
                     })
                     .ok_or(requirement)?
@@ -1057,6 +1075,7 @@ fn parse_governed_pr_create(argv: &[String]) -> Result<GovernedPrCreate, &'stati
         body,
         requested_base,
         requested_head,
+        draft,
     })
 }
 
@@ -1146,7 +1165,9 @@ fn run_staged_pr_create(
             plan.title.as_str(),
             "--body",
             plan.body.as_str(),
-        ])?
+        ]
+        .into_iter()
+        .chain(plan.draft.then_some("--draft")))?
         .current_dir(staging.path())
         .output()
         .map_err(|e| e.to_string())?;
@@ -1187,6 +1208,7 @@ struct GovernedPrCreatePlan {
     head: String,
     title: String,
     body: String,
+    draft: bool,
     tools: crate::git_staging::TrustedTools,
 }
 
@@ -1295,7 +1317,8 @@ fn plan_governed_pr_create(
         gate,
         &host,
         &format!(
-            "open a PR on {repo}\nTitle: {:?}\nBody:\n{preview}",
+            "open a {}PR on {repo}\nTitle: {:?}\nBody:\n{preview}",
+            if request.draft { "draft " } else { "" },
             request.title
         ),
     )
@@ -1311,6 +1334,7 @@ fn plan_governed_pr_create(
         head,
         title: request.title,
         body,
+        draft: request.draft,
         tools,
     })
 }
@@ -1320,16 +1344,7 @@ fn plan_governed_pr_create(
 /// names it. A grant made earlier in the turn is held by the gate and not by the
 /// turn's caveats, so the gate is asked before refusing (#3688).
 fn exec_granted(caveats: &Caveats, gate: &mut Option<&mut dyn PermissionGate>, name: &str) -> bool {
-    let path = std::env::var_os("PATH");
-    let selected =
-        crate::git_hardening::resolve_trusted_program(Path::new("."), path.as_deref(), name).ok();
-    let held = |caveats: &Caveats| {
-        caveats.permits_exec(name)
-            || selected
-                .as_deref()
-                .and_then(Path::to_str)
-                .is_some_and(|program| caveats.permits_exec(program))
-    };
+    let held = |caveats: &Caveats| crate::git_hardening::exec_held(caveats, name);
     if held(caveats) {
         return true;
     }
@@ -1337,7 +1352,7 @@ fn exec_granted(caveats: &Caveats, gate: &mut Option<&mut dyn PermissionGate>, n
         tool: "run_command".to_string(),
         kind: DenialKind::Exec,
         target: name.to_string(),
-        reason: format!("publishing runs {name} outside the confined shell"),
+        reason: format!("this command runs {name} outside the confined shell"),
         harness_bound: false,
     };
     // As for a host: only a returned authority that covers the program is a yes.
@@ -4290,6 +4305,35 @@ mod governed_push_tests {
         ));
     }
 
+    /// #3698: six more brokers repeated the bare-name test that #3688 fixed in
+    /// two, so a saved approval for the selected binary never satisfied them.
+    /// Only the shared check may test a bare `git` or `gh`.
+    #[test]
+    fn no_broker_tests_a_bare_git_or_gh_exec_grant() {
+        fn scan(path: &Path, found: &mut Vec<String>) {
+            if path.is_dir() {
+                for entry in std::fs::read_dir(path).unwrap() {
+                    scan(&entry.unwrap().path(), found);
+                }
+            } else if let Ok(text) = std::fs::read_to_string(path) {
+                for name in ["git", "gh"] {
+                    let needle = format!("permits_exec(\"{name}\")");
+                    found.extend(
+                        text.lines()
+                            .enumerate()
+                            .filter(|(_, line)| line.contains(&needle))
+                            .map(|(n, _)| format!("{}:{}", path.display(), n + 1)),
+                    );
+                }
+            }
+        }
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut found = Vec::new();
+        scan(&src.join("agentic/tools"), &mut found);
+        scan(&src.join("native_git_broker.rs"), &mut found);
+        assert!(found.is_empty(), "use git_hardening::exec_held: {found:?}");
+    }
+
     /// #3688: with only the selected binaries granted, both plans get past the
     /// exec check and stop at the remote, which is not github.com.
     #[test]
@@ -4317,6 +4361,33 @@ mod governed_push_tests {
         )
         .unwrap_err();
         assert!(pr.contains("github.com"), "{pr}");
+    }
+
+    /// #3720: `-u` selects nothing in a push by URL from staging, so the
+    /// form a model sends first plans the push the flagless form does. It
+    /// used to be refused with every other flag.
+    #[test]
+    fn upstream_flag_plans_the_flagless_push() {
+        let _env = BrokerEnv::new();
+        let repo = repo_on_feature_branch();
+        for source in [
+            "git push -u origin task",
+            "git push --set-upstream origin task",
+            "git push origin -u task --dry-run",
+        ] {
+            let mut gate = Gate {
+                allow: true,
+                requests: vec![],
+            };
+            let caveats = with_net(&[repo.path()], Scope::only([]));
+            let plan = plan_push_test(source, repo.path(), &caveats, &mut Some(&mut gate))
+                .unwrap_or_else(|error| panic!("{source}: {error}"));
+            assert_eq!(
+                (plan.branch.as_str(), plan.remote.as_str()),
+                ("task", "origin")
+            );
+            assert_eq!(plan.dry_run, source.ends_with("--dry-run"));
+        }
     }
 
     #[test]

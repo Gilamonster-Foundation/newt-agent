@@ -1,6 +1,115 @@
 use super::*;
 
 #[test]
+fn claude_coverage_lists_each_skipped_entry_once_without_values() {
+    let home = tempfile::tempdir().unwrap();
+    let workspace = home.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let source = home.path().join(".claude.json");
+    let target = workspace.join("fixture.toml");
+    let config = serde_json::json!({
+        "mcpServers": {
+            "user-entry": {"command": "fixture"},
+            "unknown-wire": {"type": "websocket", "headers": {"Authorization": "header-canary"}},
+            "invalid-wire": {"type": "Bearer token-canary"},
+            "token-wire": {"type": "sk-live-abc123-canary"},
+            "long-wire": {"type": "websocket-canary".repeat(3)},
+            "other-field": {"token": "token-canary"},
+            "literal-env": {"command": "fixture", "env": {"TOKEN": "env-canary"}},
+            "invalid name": {"command": "fixture"}
+        },
+        "projects": {(workspace.to_str().unwrap()): {
+            "mcpServers": {"local-entry": {"command": "fixture", "env": {"KEY": "env-canary"}}}
+        }}
+    });
+    std::fs::write(&source, config.to_string()).unwrap();
+    let request = ImportRequest {
+        path: Some(&source),
+        from_claude: false,
+        from_codex: false,
+        name: None,
+        all: false,
+        grant_net: false,
+        force: false,
+        merge: false,
+        config_path: Some(&target),
+        project: false,
+    };
+    for (name, all) in [(None, false), (None, true), (Some("local-entry"), false)] {
+        let mut out = Vec::new();
+        let err = cmd_import(
+            ImportRequest {
+                name,
+                all,
+                ..request.clone()
+            },
+            &mut out,
+        )
+        .unwrap_err();
+        let output = format!("{}{err}", String::from_utf8(out).unwrap());
+        for (entry, reason) in [
+            ("local-entry", "unsupported scope"),
+            ("unknown-wire", "websocket"),
+            ("invalid-wire", "unknown transport"),
+            ("token-wire", "an unknown transport"),
+            ("long-wire", "an unknown transport"),
+            ("other-field", "unsupported fields"),
+            ("literal-env", "credential field"),
+            ("invalid name", "portable single-component"),
+        ] {
+            assert_eq!(output.matches(entry).count(), 1, "{output}");
+            let row = output.lines().find(|line| line.contains(entry)).unwrap();
+            assert!(row.contains(reason), "{row}");
+            if entry == "local-entry" {
+                assert!(
+                    row.contains(&format!("{:?}", workspace.to_str().unwrap())),
+                    "{row}"
+                );
+            }
+        }
+        assert!(!output.contains("canary"));
+        assert!(!target.exists());
+        if !all && name.is_none() {
+            assert!(output.contains("--name user-entry"));
+            assert!(!output.contains("or import every server with --all"));
+            for term in ["top-level", ".mcp.json", "ancestor", "plugin", "managed"] {
+                assert!(output.contains(term), "{output}");
+            }
+        }
+    }
+    let err = cmd_import(
+        ImportRequest {
+            project: true,
+            ..request
+        },
+        &mut Vec::new(),
+    )
+    .unwrap_err();
+    assert!(err
+        .to_string()
+        .contains("project MCP authority is borrowed and untrusted"));
+}
+
+#[test]
+fn claude_coverage_help_names_the_sources_and_limits() {
+    let help = crate::Cli::try_parse_from(["newt", "mcp", "import", "--help"])
+        .unwrap_err()
+        .to_string();
+    for term in [
+        ".claude.json",
+        "top-level",
+        "mcpServers",
+        ".mcp.json",
+        "project-local",
+        "ancestor",
+        "plugin",
+        "managed",
+    ] {
+        assert!(help.contains(term), "missing {term}");
+    }
+}
+
+#[test]
 fn import_source_resolves_explicit_path_and_requires_one() {
     assert_eq!(
         resolve_import_source(Some(Path::new("/tmp/mcp.json")), false, false).unwrap(),
@@ -11,7 +120,7 @@ fn import_source_resolves_explicit_path_and_requires_one() {
 }
 
 #[test]
-fn import_sanitizer_preserves_only_safe_secret_references() {
+fn import_admission_rejects_unsafe_secret_references_before_adoption() {
     let mut entry = McpServerEntry {
         name: "review".into(),
         enabled: true,
@@ -48,15 +157,13 @@ fn import_sanitizer_preserves_only_safe_secret_references() {
         origin: None,
     };
 
-    let omitted = sanitize_imported_secrets(&mut entry);
-    assert_eq!(entry.trust, McpTrust::Trusted);
-    assert!(!entry.env.contains_key("ROOT"));
-    assert!(entry.env.contains_key("FROM_ENV"));
-    assert!(!entry.env.contains_key("API_TOKEN"));
-    assert!(!entry.env.contains_key("ACTIVE"));
-    assert!(!entry.headers.contains_key("Authorization"));
-    assert!(entry.headers.contains_key("X-Token"));
-    assert_eq!(omitted, 4);
+    let error = validate_import_entry(&entry, 0).unwrap_err().to_string();
+    assert!(error.contains("4 literal or active-reference credential field(s)"));
+    assert!(!error.contains("plaintext"));
+    entry.env.retain(|key, _| key == "FROM_ENV");
+    entry.headers.remove("Authorization");
+    validate_import_entry(&entry, 0).unwrap();
+    assert_eq!(entry.trust, McpTrust::Untrusted);
 }
 
 #[test]
@@ -159,7 +266,8 @@ fn import_selection_never_silently_discards_rejected_entries() {
         None,
         true,
         Path::new("source.toml"),
-        "--from-codex"
+        "--from-codex",
+        &BTreeMap::new()
     )
     .unwrap_err()
     .to_string()
@@ -169,23 +277,23 @@ fn import_selection_never_silently_discards_rejected_entries() {
         Some("rejected"),
         false,
         Path::new("source.toml"),
-        "--from-codex"
+        "--from-codex",
+        &BTreeMap::new()
     )
     .unwrap_err()
     .to_string()
     .contains("unsupported fields"));
-    assert_eq!(
-        select_import_entries(
-            report,
-            Some("valid"),
-            false,
-            Path::new("source.toml"),
-            "--from-codex"
-        )
-        .unwrap()[0]
-            .name,
-        "valid"
-    );
+    let (selected, skipped) = select_import_entries(
+        report,
+        Some("valid"),
+        false,
+        Path::new("source.toml"),
+        "--from-codex",
+        &BTreeMap::new(),
+    )
+    .unwrap();
+    assert_eq!(selected[0].name, "valid");
+    assert_eq!(skipped.matches("rejected").count(), 1);
 }
 
 #[test]
@@ -206,6 +314,7 @@ fn import_rejected_name_via_name_flag_never_passes_malicious_key_verbatim() {
         false,
         Path::new("source.json"),
         "--from-claude",
+        &BTreeMap::new(),
     )
     .unwrap_err()
     .to_string();
@@ -232,9 +341,16 @@ fn import_without_selector_lists_names_as_commands() {
         rejected: vec![],
         ..Default::default()
     };
-    let err = select_import_entries(report, None, false, Path::new("s.json"), "--from-claude")
-        .unwrap_err()
-        .to_string();
+    let err = select_import_entries(
+        report,
+        None,
+        false,
+        Path::new("s.json"),
+        "--from-claude",
+        &BTreeMap::new(),
+    )
+    .unwrap_err()
+    .to_string();
     let a = err
         .find("newt mcp import --from-claude --name alpha")
         .expect(&err);
@@ -256,9 +372,16 @@ fn import_listing_never_renders_untrusted_names_as_commands() {
         rejected: vec![],
         ..Default::default()
     };
-    let err = select_import_entries(report, None, false, Path::new("s"), "my dir/.mcp.json")
-        .unwrap_err()
-        .to_string();
+    let err = select_import_entries(
+        report,
+        None,
+        false,
+        Path::new("s"),
+        "my dir/.mcp.json",
+        &BTreeMap::new(),
+    )
+    .unwrap_err()
+    .to_string();
     assert!(
         err.contains("newt mcp import 'my dir/.mcp.json' --name ok-name"),
         "{err}"
@@ -289,6 +412,7 @@ fn import_chooser_names_each_rejection_with_safe_reason_and_no_value() {
         false,
         Path::new("source.json"),
         "--from-claude",
+        &BTreeMap::new(),
     )
     .unwrap_err()
     .to_string();
@@ -318,6 +442,7 @@ fn import_chooser_gives_rejected_entry_no_runnable_command() {
         false,
         Path::new("source.json"),
         "--from-claude",
+        &BTreeMap::new(),
     )
     .unwrap_err()
     .to_string();
@@ -347,6 +472,7 @@ fn import_chooser_escapes_rejected_names_with_control_chars() {
         false,
         Path::new("source.json"),
         "--from-claude",
+        &BTreeMap::new(),
     )
     .unwrap_err()
     .to_string();
@@ -389,6 +515,7 @@ fn import_all_names_each_rejection_and_refuses() {
         true,
         Path::new("source.json"),
         "--from-claude",
+        &BTreeMap::new(),
     )
     .unwrap_err()
     .to_string();
@@ -418,6 +545,7 @@ fn import_all_reports_unnamed_rejection_without_empty_name() {
         true,
         Path::new("source.json"),
         "--from-claude",
+        &BTreeMap::new(),
     )
     .unwrap_err()
     .to_string();

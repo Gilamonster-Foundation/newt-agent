@@ -408,3 +408,92 @@ fn backend_meter_unknown_budget_source_is_kept_as_data() {
         .expect("budget declared");
     assert_eq!(budget.source, "some-future-provider-key");
 }
+
+#[test]
+fn configured_fallback_chain_survives_loading() {
+    let backend: BackendConfig =
+        toml::from_str("name='primary'\nfallback=['secondary']\nfallback_policy='fallback'")
+            .unwrap();
+    let record = toml::Value::try_from(backend).unwrap();
+    assert_eq!(
+        record
+            .get("fallback")
+            .and_then(toml::Value::as_array)
+            .map(Vec::len),
+        Some(1)
+    );
+}
+
+#[test]
+fn fallback_validation_names_the_invalid_backend() {
+    fn assemble(
+        primary: &[&str],
+        second: &[&str],
+    ) -> std::result::Result<crate::ResolvedConfig, String> {
+        let mut config = crate::Config::default();
+        for (name, chain) in [
+            ("first", primary),
+            ("second", second),
+            ("third", &[][..]),
+            ("fourth", &[][..]),
+        ] {
+            let mut entry: BackendConfig =
+                toml::from_str("endpoint='https://example.invalid'").unwrap();
+            entry.name = name.into();
+            entry.fallback = chain.iter().map(|s| s.to_string()).collect();
+            config.backends.push(entry);
+        }
+        crate::ResolvedConfig::assemble_for_test(config, &[], None)
+    }
+    for (links, second, expected) in [
+        (&["first"][..], &[][..], "itself"),
+        (&["missing"], &[], "unknown"),
+        (&["second"], &["first"], "cycle"),
+        (&["second", "third", "fourth", "missing"], &[], "at most 3"),
+    ] {
+        let error = assemble(links, second).expect_err("invalid graph");
+        assert!(
+            error.contains("first") && error.contains(expected),
+            "{error}"
+        );
+    }
+    assert!(assemble(&["second", "third", "fourth"], &["third"]).is_ok());
+}
+
+/// Grounds fallback graph validation against the same base-file and drop-in reads used by commands.
+#[test]
+fn fallback_target_supplied_by_an_operator_dropin() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let dropins = dir.path().join("backends");
+    std::fs::create_dir(&dropins).unwrap();
+    std::fs::write(
+        &path,
+        "[[backends]]\nname='primary'\nendpoint='http://primary.invalid'\nfallback=['standby']",
+    )
+    .unwrap();
+    std::fs::write(
+        dropins.join("standby.toml"),
+        "endpoint='http://standby.invalid'",
+    )
+    .unwrap();
+
+    let load = || Config::load(&path, &mut |_| {}).unwrap();
+    let resolved = ResolvedConfig::assemble_for_test(load(), &[&dropins], None).unwrap();
+    assert!(resolved.backends().any(|b| b.backend.name == "standby"));
+    let error = ResolvedConfig::assemble_for_test(load(), &[], None).unwrap_err();
+    assert!(
+        error.contains("backend `primary` names unknown fallback `standby`"),
+        "{error}"
+    );
+}
+
+#[test]
+fn fallback_pinned_policy_names_the_issue_and_supported_values() {
+    let error = toml::from_str::<BackendConfig>("fallback_policy='pinned'")
+        .unwrap_err()
+        .to_string();
+    for required in ["pinned", "#2927", "wait", "fallback"] {
+        assert!(error.contains(required), "{error}");
+    }
+}

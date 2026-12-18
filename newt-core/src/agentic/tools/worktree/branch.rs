@@ -2,7 +2,6 @@
 //! refs-directory grants to a shell. All other commands retain the fence.
 use super::super::{governed_command::GovernedCommand, shell, PermissionRequest};
 use crate::{worktree_adoption::AdoptedWorktree, Caveats, ExecOutcome};
-use newt_policy::caveats::CaveatsExt;
 use std::path::Path;
 
 #[path = "branch_intent.rs"]
@@ -31,7 +30,7 @@ pub(in crate::agentic::tools) fn execute(
         // forms retain their existing confined execution and diagnostics.
         _ => return None,
     };
-    let result = if !caveats.permits_exec("git")
+    let result = if !crate::git_hardening::exec_held(caveats, "git")
         || requests
             .iter()
             .any(|r| !shell::permits_filesystem_request(caveats, r))
