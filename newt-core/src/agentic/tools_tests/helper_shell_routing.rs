@@ -266,6 +266,23 @@ fn run_command_creates_shell_git_commit_preserves_readonly_and_unrelated() {
     assert!(!run_command_creates_shell_git_commit("git revert --quit"));
     assert!(!run_command_creates_shell_git_commit("git merge --abort"));
     assert!(!run_command_creates_shell_git_commit("git merge --quit"));
+    // A read-only rebase form creates NO commit — preserved (fall through).
+    // `git rebase --show-current-patch` only PRINTS the stopped patch.
+    assert!(!run_command_creates_shell_git_commit(
+        "git rebase --show-current-patch"
+    ));
+    // The exemption survives a `-C <dir>` prefix (whole-arg match still holds).
+    assert!(!run_command_creates_shell_git_commit(
+        "git -C /repo rebase --show-current-patch"
+    ));
+    // A prefix flag must STAY gated: `--show-current-patchX` is NOT this flag.
+    assert!(run_command_creates_shell_git_commit(
+        "git rebase --show-current-patchX"
+    ));
+    // `--edit-todo` opens the todo editor (not read-only) — leave it gated.
+    assert!(run_command_creates_shell_git_commit(
+        "git rebase --edit-todo"
+    ));
     // `--skip`/`--continue` DO create commits (they advance the operation),
     // so they are NOT abort forms — covered as blocked below.
 }
@@ -309,6 +326,18 @@ fn run_command_creates_shell_git_commit_detects_other_commit_forms() {
     // (a real abort never creates a commit).
     assert!(!run_command_creates_shell_git_commit(
         "git rebase --abort --continue"
+    ));
+    // `--continue`/`--skip` still advance the operation and CREATE commits,
+    // so they stay blocked even though they are not abort forms.
+    assert!(run_command_creates_shell_git_commit(
+        "git rebase --continue"
+    ));
+    // Interactive rebase edits the todo list and then proceeds, so it still
+    // creates commits — it is NOT the read-only `--show-current-patch` form.
+    assert!(run_command_creates_shell_git_commit("git rebase -i HEAD~2"));
+    // Same, through a `cd` prefix (a real abort never creates a commit).
+    assert!(!run_command_creates_shell_git_commit(
+        "cd repo && git rebase --abort"
     ));
 }
 
