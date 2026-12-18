@@ -215,44 +215,33 @@ pub(crate) struct RouteTable {
 
 const WRAPPED_BUILD_REFUSAL: &str =
     "capability denied: build authority requires a standalone Cargo invocation with literal arguments; no command ran";
-const BUILD_ENV_REFUSAL: &str =
-    "capability denied: build authority permits only build jobs, incremental compilation and empty compiler wrapper assignments; no command ran";
-
 fn word(s: &str) -> (&str, &str) {
     let (first, tail) = split_first_token(s).unwrap_or_default();
     (first, tail.trim_start())
 }
 
-/// Consume the same literal assignments for routed and shell builds. Check
-/// each one before a repeated name can replace its value in the routed map.
+/// Consume leading assignments, and say whether their spelling is literal
+/// enough to hand to a program without a shell.
 fn build_assignments(mut rest: &str, mut record: impl FnMut(&str, &str)) -> (&str, bool) {
     let source = rest;
-    let mut allowed = true;
     while let Some((name, value)) = word(rest).0.split_once('=') {
         if !crate::shell_env::is_env_name(name) {
             break;
         }
-        allowed &= matches!(
-            (name, value),
-            ("CARGO_INCREMENTAL" | "CARGO_BUILD_JOBS", _)
-                | ("RUSTC_WRAPPER" | "RUSTC_WORKSPACE_WRAPPER", "")
-        );
         record(name, value);
         rest = word(rest).1;
     }
     let prefix = &source[..source.len() - rest.len()];
-    allowed &= !prefix.contains(SHELL_META)
+    let literal = !prefix.contains(SHELL_META)
         && !prefix.contains(BUILD_UNSAFE)
         && !prefix.contains(['{', '}'])
         && !prefix.contains(|c: char| c.is_whitespace() && !matches!(c, ' ' | '\t'));
-    (rest, allowed)
+    (rest, literal)
 }
 
 /// A leading wrapper that failed literal translation cannot carry Cargo.
-/// Otherwise check the prefix of every Cargo stage before shell dispatch.
-fn check_cargo_stages(source: &str, wrapped: bool) -> Result<(), &'static str> {
-    let candidate =
-        |s: &str| s.contains("cargo") && (wrapped || s.contains('=') || s.contains("env"));
+fn check_wrapped_cargo(source: &str) -> Result<(), &'static str> {
+    let candidate = |s: &str| s.contains("cargo");
     if !candidate(source) && !source.contains(['\'', '"', '\\']) {
         return Ok(());
     }
@@ -265,33 +254,13 @@ fn check_cargo_stages(source: &str, wrapped: bool) -> Result<(), &'static str> {
         }
         return Ok(());
     };
-    let refused = find_program(&inspection, |program, _, stage| {
-        if Path::new(program.trim())
+    let cargo = find_program(&inspection, |program, _, _| {
+        Path::new(program.trim())
             .file_name()
-            .is_none_or(|p| p != "cargo")
-        {
-            return false;
-        }
-        if wrapped {
-            return true;
-        }
-        if !stage.source.contains('=') || stage.checked_argv(true).is_ok() {
-            return false;
-        }
-        // Bare assignments are in the stage source but omitted from argv.
-        let (rest, allowed) = build_assignments(&stage.source, |_, _| {});
-        !allowed
-            || stage
-                .argv
-                .first()
-                .is_none_or(|program| word(rest).0 != program)
+            .is_some_and(|p| p == "cargo")
     });
-    if refused.is_some() {
-        return Err(if wrapped {
-            WRAPPED_BUILD_REFUSAL
-        } else {
-            BUILD_ENV_REFUSAL
-        });
+    if cargo.is_some() {
+        return Err(WRAPPED_BUILD_REFUSAL);
     }
     Ok(())
 }
@@ -318,7 +287,17 @@ impl WrappedCargo {
         &self,
         mut request: crate::confined_exec::ExecRequest,
     ) -> Result<crate::confined_exec::ExecRequest, String> {
+        // Without `confine` (#3160) the build lane has no backend and spawns nothing.
+        #[cfg(feature = "confine")]
+        let loaders = agent_bridle::default_env_denylist();
+        #[cfg(not(feature = "confine"))]
+        let loaders: [String; 0] = [];
         for (name, value) in &self.env {
+            // A loader variable would run code in newt's own network guard
+            // before the build starts, outside what Build approves.
+            if value.is_some() && loaders.iter().any(|denied| denied == name) {
+                return Err(format!("capability denied: build authority does not pass the loader variable {name}; no command ran"));
+            }
             let pinned = request
                 .env_grants()
                 .iter()
@@ -365,7 +344,7 @@ impl RouteTable {
             env.insert(name.to_owned(), None);
             cargo = tail;
         }
-        let (cargo, assignments_allowed) = build_assignments(cargo, |name, value| {
+        let (cargo, literal_prefix) = build_assignments(cargo, |name, value| {
             env.insert(name.to_owned(), Some(value.to_owned()));
         });
         let wrapped = uses_env || starts_cd || !env.is_empty();
@@ -373,11 +352,13 @@ impl RouteTable {
         // wrapper in `cargo` so the build route also retains its time limit.
         let cargo_command = strip_leading_timeout(cargo).map_or(cargo, |(_, rest)| rest);
         if !wrapped || word(cargo_command).0 != "cargo" {
-            check_cargo_stages(source, wrapped)?;
+            if wrapped {
+                check_wrapped_cargo(source)?;
+            }
             return Ok(None);
         }
-        if !assignments_allowed {
-            return Err(BUILD_ENV_REFUSAL);
+        if !literal_prefix {
+            return Err(WRAPPED_BUILD_REFUSAL);
         }
         let cwd = cd
             .map(|(dir, _)| {
