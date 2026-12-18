@@ -23,6 +23,11 @@ use newt_policy::permissions::{DenialKind, PermissionDecision, PermissionGate, P
 /// What cargo prints when the offline lane needs a crate the cache lacks.
 const OFFLINE_FETCH_NEEDED: &str = "but --offline was specified";
 
+/// Cargo's earlier failure when the locked version is absent from the local
+/// index, and the note that marks it as an offline resolution failure.
+const OFFLINE_VERSION_CONFLICT: &str = "failed to select a version";
+const OFFLINE_MODE_NOTE: &str = "offline mode";
+
 /// The `Cargo.lock` `source` values that name crates.io, git-index and sparse.
 const CRATES_IO_SOURCES: &[&str] = &[
     "registry+https://github.com/rust-lang/crates.io-index",
@@ -32,9 +37,29 @@ const CRATES_IO_SOURCES: &[&str] = &[
 /// A fetch that has not finished in this long is not going to.
 const FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
-/// Did this failed build stop because the cache lacks a locked crate?
-pub(super) fn needs_dependency_fetch(stderr: &[u8]) -> bool {
-    String::from_utf8_lossy(stderr).contains(OFFLINE_FETCH_NEEDED)
+/// Did this build stop because the offline cache lacks a locked crate?
+///
+/// Cargo names the offline cache miss two ways. A refused download prints
+/// `but --offline was specified`; when the locked version is absent from the
+/// local index cargo fails earlier at resolution and prints
+/// `failed to select a version` followed by cargo's `offline mode` note. Either
+/// text is a miss a model cannot fix inside the fence, so it is a fetch. A bare
+/// version conflict — the resolution line without the offline note — is a real
+/// conflict and is not.
+pub(super) fn needs_dependency_fetch(text: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(text);
+    text.contains(OFFLINE_FETCH_NEEDED)
+        || (text.contains(OFFLINE_VERSION_CONFLICT) && text.contains(OFFLINE_MODE_NOTE))
+}
+
+/// Should the harness fetch the locked crates and re-run this build?
+///
+/// The decision is cargo's offline-cache-miss text, which can land on stdout
+/// when a command is wrapped `2>&1 ... | grep ...; exit 0`; a successful exit
+/// therefore neither hides the marker nor bars the recovery. The marker text
+/// itself is an offline-lane signal, so the recovery still applies only there.
+pub(super) fn should_fetch_locked_dependencies(stdout: &[u8], stderr: &[u8]) -> bool {
+    needs_dependency_fetch(stdout) || needs_dependency_fetch(stderr)
 }
 
 /// Is every package in `lock` either local (no `source`) or from crates.io?
@@ -277,6 +302,46 @@ checksum = "00"
         assert!(needs_dependency_fetch(stderr));
         assert!(!needs_dependency_fetch(
             b"error[E0425]: cannot find value `x`"
+        ));
+    }
+
+    /// #3760: a locked version absent from the local index fails cargo at
+    /// resolution, where it prints `failed to select a version` and cargo's
+    /// offline-mode note. That is the same cache miss, and still a fetch.
+    #[test]
+    fn recognises_cargo_offline_resolution_failure() {
+        let stderr = b"error: failed to select a version for the requirement `const_format = \"^0.2.36\"` (locked to 0.2.37)\ncandidate versions found which didn't match: 0.2.36, 0.2.35, 0.2.34, ...\nlocation searched: crates.io index\nnote: offline mode (via `--offline`) can sometimes cause surprising resolution failures\n";
+        assert!(needs_dependency_fetch(stderr));
+    }
+
+    /// #3760: the same resolution line without cargo's offline note is a real
+    /// version conflict a model could address, and is not an offline cache
+    /// miss, so it is not a fetch.
+    #[test]
+    fn a_bare_version_conflict_is_not_a_fetch() {
+        let stderr = b"error: failed to select a version for the requirement `const_format = \"^0.2.36\"` (locked to 0.2.37)\ncandidate versions found which didn't match: 0.2.36\nlocation searched: crates.io index\n";
+        assert!(!needs_dependency_fetch(stderr));
+    }
+
+    /// #3760: the resolution-failure text can land on stdout when a command is
+    /// wrapped `2>&1 ... | grep ...; exit 0`, so the decision also looks there
+    /// and does not require a failing exit status.
+    #[test]
+    fn should_fetch_reports_the_marker_on_stdout_even_when_succeeds() {
+        // The resolution failure a `2>&1 ... | grep ...; exit 0` wrapper puts on
+        // stdout: cargo's version-selection error and its offline-mode note.
+        let stdout = b"error: failed to select a version for the requirement `const_format = \"^0.2.36\"` (locked to 0.2.37)\ncandidate versions found which didn't match: 0.2.36\nlocation searched: crates.io index\nnote: offline mode (via `--offline`) can sometimes cause surprising resolution failures\n";
+        assert!(should_fetch_locked_dependencies(stdout, b""));
+        assert!(should_fetch_locked_dependencies(b"",
+            b"error: failed to select a version for the requirement `x`\nnote: offline mode (via `--offline`) can sometimes cause surprising resolution failures\n",
+        ));
+        assert!(!should_fetch_locked_dependencies(
+            b"  build check passed\n",
+            b""
+        ));
+        assert!(!should_fetch_locked_dependencies(
+            b"error: failed to select a version for the requirement `x`\n",
+            b"",
         ));
     }
 
