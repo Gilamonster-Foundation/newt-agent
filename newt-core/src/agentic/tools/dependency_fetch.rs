@@ -27,6 +27,10 @@ const OFFLINE_FETCH_NEEDED: &str = "but --offline was specified";
 /// index, and the note that marks it as an offline resolution failure.
 const OFFLINE_VERSION_CONFLICT: &str = "failed to select a version";
 const OFFLINE_MODE_NOTE: &str = "offline mode";
+/// Only a requirement pinned by `Cargo.lock` is a cache miss. A requirement the
+/// lock does not pin (a typo, an invented version) fails the same way offline,
+/// but no fetch of the locked crates can satisfy it.
+const LOCKED_REQUIREMENT: &str = "(locked to ";
 
 /// The `Cargo.lock` `source` values that name crates.io, git-index and sparse.
 const CRATES_IO_SOURCES: &[&str] = &[
@@ -42,14 +46,17 @@ const FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10 * 6
 /// Cargo names the offline cache miss two ways. A refused download prints
 /// `but --offline was specified`; when the locked version is absent from the
 /// local index cargo fails earlier at resolution and prints
-/// `failed to select a version` followed by cargo's `offline mode` note. Either
-/// text is a miss a model cannot fix inside the fence, so it is a fetch. A bare
-/// version conflict — the resolution line without the offline note — is a real
+/// `failed to select a version` for a requirement `(locked to <version>)`,
+/// followed by cargo's `offline mode` note. Either text is a miss a model
+/// cannot fix inside the fence, so it is a fetch. A resolution failure without
+/// the offline note, or for a requirement the lock does not pin, is a real
 /// conflict and is not.
 pub(super) fn needs_dependency_fetch(text: &[u8]) -> bool {
     let text = String::from_utf8_lossy(text);
     text.contains(OFFLINE_FETCH_NEEDED)
-        || (text.contains(OFFLINE_VERSION_CONFLICT) && text.contains(OFFLINE_MODE_NOTE))
+        || (text.contains(OFFLINE_VERSION_CONFLICT)
+            && text.contains(LOCKED_REQUIREMENT)
+            && text.contains(OFFLINE_MODE_NOTE))
 }
 
 /// Should the harness fetch the locked crates and re-run this build?
@@ -332,8 +339,9 @@ checksum = "00"
         // stdout: cargo's version-selection error and its offline-mode note.
         let stdout = b"error: failed to select a version for the requirement `const_format = \"^0.2.36\"` (locked to 0.2.37)\ncandidate versions found which didn't match: 0.2.36\nlocation searched: crates.io index\nnote: offline mode (via `--offline`) can sometimes cause surprising resolution failures\n";
         assert!(should_fetch_locked_dependencies(stdout, b""));
-        assert!(should_fetch_locked_dependencies(b"",
-            b"error: failed to select a version for the requirement `x`\nnote: offline mode (via `--offline`) can sometimes cause surprising resolution failures\n",
+        assert!(should_fetch_locked_dependencies(
+            b"",
+            b"error: failed to select a version for the requirement `x = \"^1\"` (locked to 1.0.1)\nnote: offline mode (via `--offline`) can sometimes cause surprising resolution failures\n",
         ));
         assert!(!should_fetch_locked_dependencies(
             b"  build check passed\n",
@@ -343,6 +351,21 @@ checksum = "00"
             b"error: failed to select a version for the requirement `x`\n",
             b"",
         ));
+    }
+
+    /// #3760 review: the lane is always offline, so cargo adds its offline note
+    /// to every resolution failure. A requirement `Cargo.lock` does not pin (a
+    /// typo or an invented version) is a real error, and fetching the locked
+    /// crates cannot fix it, so it is not a fetch. Both wordings of cargo's
+    /// note are covered.
+    #[test]
+    fn an_unlocked_requirement_offline_is_not_a_fetch() {
+        let newer = b"error: failed to select a version for the requirement `serde_jsonn = \"^1\"`\ncandidate versions found which didn't match: 1.0.0\nlocation searched: crates.io index\nnote: offline mode (via `--offline`) can sometimes cause surprising resolution failures\n";
+        assert!(!needs_dependency_fetch(newer));
+        let older = b"error: failed to select a version for the requirement `serde = \"^99\"`\nlocation searched: crates.io index\nAs a reminder, you're using offline mode (--offline) which can sometimes cause surprising resolution failures, if this error is too confusing you may wish to retry without the offline flag.\n";
+        assert!(!needs_dependency_fetch(older));
+        let older_locked = b"error: failed to select a version for the requirement `const_format = \"^0.2.36\"` (locked to 0.2.37)\nlocation searched: crates.io index\nAs a reminder, you're using offline mode (--offline) which can sometimes cause surprising resolution failures, if this error is too confusing you may wish to retry without the offline flag.\n";
+        assert!(needs_dependency_fetch(older_locked));
     }
 
     #[test]
