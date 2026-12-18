@@ -128,6 +128,7 @@ const BUILTIN_VERBS: &[&str] = &[
     "ls-tree",
     "merge",
     "merge-base",
+    "merge-file",
     "mv",
     "notes",
     "prune",
@@ -255,6 +256,17 @@ mod tests {
         ] {
             assert!(!destructive(source), "false positive {source}");
         }
+    }
+
+    /// `merge-file` merges three plain files and touches no repository state.
+    /// It is a Git built-in, so the adopted-worktree guard must not refuse it.
+    #[test]
+    fn builtin_verbs_allow_three_way_merge_file() {
+        assert!(!destructive("git merge-file -L a -L b -L c f base other"));
+        assert!(!destructive("git merge-file base current other"));
+        // Unknown verbs and aliases stay refused: built-ins are not a blank check.
+        assert!(destructive("git frobnicate f base other"));
+        assert!(destructive("git mf f base other"));
     }
 }
 
