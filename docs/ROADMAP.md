@@ -2345,10 +2345,13 @@ phase when it's ready to schedule.
 
 - **#3778 — semantic build fence: grant build authority at the spawn, not from
   command text** (`enhancement`, `ocap`, `harness`, GitHub milestone v0.9.0.
-  GitHub wins on live state). Build authority attaches to the build tool's
-  spawn, every other spawn on the line is checked against the ordinary grants,
-  and the fence sets the build's environment instead of refusing command text.
-  Not implemented. Build *on*, don't duplicate:
+  GitHub wins on live state). Recognizing a build tool selects a candidate
+  profile, and an existing grant or the operator's approval still decides
+  whether it applies. The authorized profile is applied at the build tool's
+  spawn, every other spawn and every shell file open on the line is checked
+  against the ordinary grants, and the fence sets the build's environment
+  instead of refusing command text. Not implemented. Build *on*, don't
+  duplicate:
   - **the decision and its open questions** →
     `docs/decisions/semantic_shell_interception.md` (launchers such as `env`
     and `nice`, sandboxes that only narrow, engine coverage including
