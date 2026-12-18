@@ -1024,6 +1024,7 @@ fn consume_pending_once_removes_what_ask_just_queued_for_request_permissions() {
     let prompts = Rc::new(Cell::new(0usize));
     let mut gate = scripted_gate(
         &mut state,
+        // A grant for /ws would already cover /ws/out.txt and skip the AllowOnce prompt.
         base_caveats("/ws/src"),
         None,
         None,

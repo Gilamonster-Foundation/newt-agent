@@ -188,6 +188,19 @@ fn crew_files_refuse_a_link_outside_the_worktree() {
     assert!(!repo.path().join("new").exists());
 }
 
+/// Grounds the scheduler's read filter when the grant itself is an in-tree link.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "real git worktree and symlink"]
+fn crew_files_refuse_a_symlink_as_the_grant_directory() {
+    let repo = git_repo();
+    let ws = WorktreeWorkspace::create(repo.path(), "grant", "HEAD", "true".into()).unwrap();
+    std::os::unix::fs::symlink(".", ws.path().join("docs")).unwrap();
+    let path = "docs/hello.txt";
+    assert_eq!(ws.read(&Scope::All, path).as_deref(), Some("world\n"));
+    assert!(ws.read(&Scope::only(["docs".to_owned()]), path).is_none());
+}
+
 /// Grounds the scheduler's read/edit partitions in the real crew workspace.
 /// Even a sibling inside the worktree is outside the directory grant.
 #[cfg(any(target_os = "linux", target_os = "macos"))]

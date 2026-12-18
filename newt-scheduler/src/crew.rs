@@ -23,7 +23,7 @@
 use crate::{BackendPool, ChatRequest, Dispatcher};
 use newt_core::lazy_emission::lazy_emission_reason;
 use newt_core::TokenUsage;
-use newt_policy::caveats::{Caveats, CaveatsExt, CountBoundExt, Scope};
+use newt_policy::caveats::{permits_path, Caveats, CountBoundExt, Scope, ScopeExt};
 use newt_router::Tier;
 use serde::Deserialize;
 
@@ -116,6 +116,10 @@ pub struct CrewOutcome {
 /// tree — the adversarial-review guardrail), and `run_test` shells out to the
 /// task's verification command. The mock in tests is in-memory.
 pub trait Workspace: Send {
+    /// Can this workspace resolve descendants beneath a held grant directory?
+    fn confines_directory_grants(&self) -> bool {
+        cfg!(any(target_os = "linux", target_os = "macos"))
+    }
     /// Candidate paths the navigator may consider.
     fn files(&self) -> Vec<String>;
     /// Read one file's content, or `None` if it does not exist.
@@ -156,6 +160,16 @@ pub struct WorkspaceFiles {
 }
 
 impl WorkspaceFiles {
+    // Ordinary opens can follow links through a granted directory. Keep the
+    // original literal membership check unless the opener confines descendants.
+    fn permits(scope: &Scope<String>, path: &str, confined: bool) -> bool {
+        if confined {
+            permits_path(scope, path)
+        } else {
+            scope.permits(&path.to_owned())
+        }
+    }
+
     /// Hold the worktree directory from creation through the last file operation.
     pub fn open(path: &std::path::Path) -> std::io::Result<Self> {
         Ok(Self {
@@ -187,7 +201,7 @@ impl WorkspaceFiles {
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
-            if !newt_policy::caveats::permits_path(scope, path) {
+            if !Self::permits(scope, path, false) {
                 return Err(std::io::ErrorKind::PermissionDenied.into());
             }
             let full = self.root.join(path);
@@ -608,11 +622,21 @@ pub async fn run_crew(
     //    below. A clamped `fs_read` caveat must have teeth — a denied file is NEVER
     //    read, and the denied set is surfaced to the crew honestly, so the algebra's
     //    read narrowing fails VISIBLY (a note in the context) rather than silently.
+    let confined = workspace.confines_directory_grants();
+    let refused_paths = |scope: &Scope<String>, paths: &[&str]| {
+        let mut names = paths.join(", ");
+        if !confined && paths.iter().any(|path| permits_path(scope, path)) {
+            names.push_str(
+                " (exact paths required because directory grants need descriptor confinement on this platform)",
+            );
+        }
+        names
+    };
     let (readable, denied_read): (Vec<&str>, Vec<&str>) = nav
         .relevant_files
         .iter()
         .map(String::as_str)
-        .partition(|f| caveats.permits_fs_read(f));
+        .partition(|f| WorkspaceFiles::permits(&caveats.fs_read, f, confined));
     let mut curated: String = readable
         .iter()
         .filter_map(|f| {
@@ -626,7 +650,7 @@ pub async fn run_crew(
         let note = format!(
             "{} file(s) not readable under your fs_read caveat: {}",
             denied_read.len(),
-            denied_read.join(", ")
+            refused_paths(&caveats.fs_read, &denied_read)
         );
         curated = if curated.is_empty() {
             note
@@ -722,7 +746,7 @@ pub async fn run_crew(
         //    the isolated worktree. Verification stays ground truth.
         let (allowed, refused): (Vec<Edit>, Vec<Edit>) = edits
             .into_iter()
-            .partition(|e| caveats.permits_fs_write(&e.path));
+            .partition(|e| WorkspaceFiles::permits(&caveats.fs_write, &e.path, confined));
         // #812: the leaf-scope fence — a SECOND, meet-only partition. Effective
         // writable set = worktree ∩ fs_write ∩ scope; the fence can only narrow.
         // Out-of-scope edits ride the same refusal/feedback channel as leash
@@ -789,7 +813,7 @@ pub async fn run_crew(
             let names: Vec<&str> = refused.iter().map(|e| e.path.as_str()).collect();
             refusal_notes.push(format!(
                 "REFUSED (outside the fs_write leash — attenuate the task or widen the grant): {}",
-                names.join(", ")
+                refused_paths(&caveats.fs_write, &names)
             ));
         }
         if !scope_refused.is_empty() {
@@ -1594,8 +1618,12 @@ mod tests {
     struct RecordingWs {
         files: BTreeMap<String, String>,
         reads: std::cell::RefCell<Vec<String>>,
+        confined: bool,
     }
     impl Workspace for RecordingWs {
+        fn confines_directory_grants(&self) -> bool {
+            self.confined
+        }
         fn files(&self) -> Vec<String> {
             self.files.keys().cloned().collect()
         }
@@ -1621,15 +1649,23 @@ mod tests {
     }
 
     /// The navigator requests neighboring files and the planner edits the document.
-    struct ReadGateMock;
+    struct ReadGateMock {
+        expect_refusal: bool,
+    }
     #[async_trait]
     impl Dispatcher for ReadGateMock {
         async fn dispatch(
             &self,
             _backend: &PoolBackend,
             model: &str,
-            _req: ChatRequest,
+            req: ChatRequest,
         ) -> anyhow::Result<ChatReply> {
+            let reason = "directory grants need descriptor confinement on this platform";
+            assert_eq!(
+                req.messages.iter().any(|m| m.content.contains(reason)),
+                model != "nav" && self.expect_refusal,
+                "{model}"
+            );
             let content = match model {
                 "nav" => r#"{"relevant_files":["./docs/a/b.rs","./docs-old/x","./docsx","./docs/../secret"]}"#.to_string(),
                 "planner" => r#"{"edits":[{"path":"./docs/a/b.rs","new_content":"GOOD"}]}"#.to_string(),
@@ -1647,11 +1683,18 @@ mod tests {
     #[tokio::test]
     async fn refuses_to_read_outside_the_fs_read_leash() {
         let p = pool();
-        for entry in ["./docs/a/b.rs", "./docs"] {
-            let path = "./docs/a/b.rs";
+        let path = "./docs/a/b.rs";
+        for (entry, confined) in [
+            (path, true),
+            ("./docs", true),
+            (path, false),
+            ("./docs", false),
+            ("docs/a/b.rs", false),
+        ] {
             let mut workspace = RecordingWs {
                 files: BTreeMap::from([(path.to_owned(), "BAD".into())]),
                 reads: Default::default(),
+                confined,
             };
             let scope = Scope::only([entry.to_owned()]);
             let caveats = Caveats {
@@ -1659,9 +1702,10 @@ mod tests {
                 fs_write: scope,
                 ..Caveats::top()
             };
+            let expect_refusal = !confined && entry != path;
             let outcome = run_crew(
                 &p,
-                &ReadGateMock,
+                &ReadGateMock { expect_refusal },
                 &mut workspace,
                 &cfg(1),
                 &caveats,
@@ -1669,6 +1713,13 @@ mod tests {
                 &[],
             )
             .await;
+            if expect_refusal {
+                assert_eq!(workspace.reads.into_inner(), Vec::<String>::new());
+                assert!(outcome.touched.is_empty());
+                assert_eq!(outcome.refused, [path]);
+                assert_eq!(outcome.status, CrewStatus::NeedsHumanReview);
+                continue;
+            }
             assert_eq!(workspace.reads.into_inner(), [path], "read clamp {entry}");
             assert_eq!(outcome.touched, [path], "write clamp {entry}");
             assert_eq!(outcome.status, CrewStatus::Passed, "{outcome:?}");
