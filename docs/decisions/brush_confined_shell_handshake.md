@@ -4,6 +4,16 @@
 **Refs:** agent-bridle#28 · brush crate (https://crates.io/crates/brush) ·
 `just shell-real` / `just shell-stub` / `just shell-check` (justfile).
 
+> **Status note, 2026-12-18.** This record is historical. The plan below was
+> not taken. The confined shell now builds from the `brush-ocap-*` fork crates
+> published on crates.io, with the `brush` feature on (`newt-core/Cargo.toml`,
+> and see [`../design/agent-toolchain.md`](../design/agent-toolchain.md)), and the
+> `shell-real` / `shell-stub` / `shell-check` recipes are gone. This record
+> answered a packaging question only. It should not be read as making the
+> shell's interception layer something newt waits on upstream for: that layer
+> is where authority is decided, per
+> [`semantic_shell_interception.md`](./semantic_shell_interception.md).
+
 ## Problem
 
 newt's confined `run_command` shell is the real **brush** OCAP shell. It lives

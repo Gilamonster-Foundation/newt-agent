@@ -12,6 +12,19 @@ paths vs. delegated; the honest built-vs-target accounting this depends on),
 passkey work (agent-bridle `step_up` `Gate`; newt-core `crew_attest` #479; BOOT
 #472), reubeno/brush#1184 + agent-bridle#20 (the brush `CommandInterceptor`).
 
+> **Amended 2026-12-18 by
+> [`semantic_shell_interception.md`](./semantic_shell_interception.md).**
+> Decision 3 and consequence 3 call the brush interceptor "the optional
+> ergonomic shell layer". That holds for the OS fence, which bounds what a
+> started process can touch and does not depend on brush. It does not hold for
+> any decision that depends on *which program is starting*: an exec grant,
+> authority given to one program on a line (the build fence), the environment
+> a child receives, a brokered command. The OS fence cannot make those. Only
+> the shell's spawn hook can. Read "optional" as "not the only barrier". The
+> harness-integrated shell is the required place for spawn decisions, and it
+> is foundational rather than incidental. Decision 4 stands and is the same
+> argument: a command's name, read from text, is not its authority.
+
 ---
 
 ## TL;DR

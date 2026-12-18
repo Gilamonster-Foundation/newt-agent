@@ -193,6 +193,20 @@ This is the reuse discipline turned on the model's side of the harness. There,
 the burden is on code that adds lines. Here, the burden is on anything that
 adds something the model must remember.
 
+## Shell authority: decide on the spawn, not the text
+
+Decide authority at the point of action. For external execution, check the
+resolved program, arguments, working directory, environment and delegated
+file descriptors at spawn. Check shell file opens separately against the
+target and requested access, even for builtin-only commands. Command text
+may guide routing, explanations and prompts. It cannot grant authority.
+
+**Tripwire: when review finds another spelling of the same bypass, stop
+patching text. Move the check to the operation that needs authority.**
+
+Law: `docs/design-laws.md`. Record:
+`docs/decisions/semantic_shell_interception.md`.
+
 ## Content-addressable data structures — the concrete instance of reuse discipline
 
 The rule above says "do not add a second implementation of something that

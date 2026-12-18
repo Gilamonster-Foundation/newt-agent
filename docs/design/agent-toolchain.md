@@ -99,7 +99,9 @@ permitted effects at the execution boundary and ask for additional authority
 when required. A prompt classifier must not remove an already authorized
 observation solely because the request is phrased as a question. Arbitrary
 shell syntax must use the existing structural parser and confined executor;
-textual guesses are not an authority boundary.
+textual guesses are not an authority boundary. A structural parse of the
+source is still text. It may route, and the shell's spawn decides
+([decision record](../decisions/semantic_shell_interception.md)).
 
 Preserve attribution, signing, branch protection, destructive-operation
 confirmation, and network decisions while migrating. Supporting native
@@ -171,6 +173,15 @@ fence. Denying Build prevents every stage and redirection. Real macOS fixtures
 cover Cargo build pipelines, native `cargo fmt`, denied execution, and sibling
 filesystem denial. This fixes the observed Lab failure without claiming the
 general executable-resolution API above or native Windows/Linux test parity.
+
+That selection is made from the shell text, and the whole line then runs
+inside the build fence. Every other program on the line holds the build's
+authority, and the checks added to protect it (#3741) refuse command text.
+This is a legacy boundary, not the design. #3766 is the open gap. The
+direction is to attach build authority to the build tool's spawn and to have
+the fence set the build's environment, as recorded in
+[`semantic_shell_interception.md`](../decisions/semantic_shell_interception.md)
+and tracked by #3778. That direction is not implemented.
 
 Do not infer new authority from arbitrary command stderr or replay a compound
 command after some earlier stages may already have written files. Acceptance

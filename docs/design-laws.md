@@ -13,6 +13,13 @@ from the README so the README stays a pointer, not a contract.
   fixed safety floor no mode or grant can unlock. See
   [`decisions/agentic_object_capability_security.md`](./decisions/agentic_object_capability_security.md)
   and [`decisions/ocap_confinement_model.md`](./decisions/ocap_confinement_model.md).
+- **Decide authority at the point of action.** For external commands, decide
+  on the spawn, not the text. Check the resolved program, arguments, working
+  directory, environment and delegated file descriptors. For a shell file
+  open, check the target and requested access even if no process starts.
+  Command text may guide routing, explanations and prompts. It cannot grant
+  authority. See
+  [`decisions/semantic_shell_interception.md`](./decisions/semantic_shell_interception.md).
 - **Small crates, zero warnings, coverage-gated.** `just check` mirrors CI;
   the pre-push hook runs it. One operator's leverage *is* this discipline.
 - **Patch, not prose.** Delegated work is verified by the harness (real

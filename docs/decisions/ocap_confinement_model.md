@@ -13,6 +13,16 @@ matrix), `docs/decisions/structural_parsing_over_regex.md`,
 `docs/design/command_plugin_runtime.md`, and **agent-bridle** (which owns the
 confined shell + the `--yolo` bypass; this doctrine is mirrored there).
 
+> **Status note, 2026-12-18.** The built-versus-target accounting below is as
+> of 2026-06-21. The confined shell is no longer a stub: `run_command`
+> dispatches through agent-bridle's shell engines, including the carried Brush
+> engine, under the platform's sandbox backend. `verify_b1()` still returns
+> `Absent`, and now names an unmet property rather than a missing sandbox.
+> `docs/security/ocap-deviations.md` is authoritative for what is enforced
+> today. The doctrine here stands: honest claims, and name matching on command
+> text is never the capability. Where the decision is made instead is recorded
+> in [`semantic_shell_interception.md`](./semantic_shell_interception.md).
+
 ---
 
 ## TL;DR
