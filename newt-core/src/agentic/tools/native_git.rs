@@ -244,6 +244,18 @@ fn approve_network_read_with(
     }
 }
 
+/// The model's next move after a denial is `request_permissions`, and no grant lifts
+/// this one: the operator was prompted, allowed exec for `git`, and the retry was
+/// denied again (#3750).
+const FETCH_NEEDS_THE_OPERATOR: &str = "capability denied: `git fetch` is unavailable while Git metadata is read-only. Calling request_permissions will not help. Ask the operator to run the fetch, for example `! git fetch <remote>`, then retry the task. No command ran and no network approval was requested.";
+
+#[cfg(test)]
+#[test]
+fn the_read_only_fetch_denial_rules_out_a_permission_request() {
+    assert!(FETCH_NEEDS_THE_OPERATOR.contains("request_permissions will not help"));
+    assert!(FETCH_NEEDS_THE_OPERATOR.contains("Ask the operator to run the fetch"));
+}
+
 /// Shared dispatch boundary: a broker refusal falls through only to the same
 /// consent-first network-read path used by pull, clone and ls-remote.
 pub(super) fn dispatch_network_read(
@@ -259,9 +271,7 @@ pub(super) fn dispatch_network_read(
             if [&common, &admin].iter().any(|dir| {
                 !newt_policy::caveats::permits_path(&caveats.fs_write, &dir.to_string_lossy())
             }) {
-                return std::ops::ControlFlow::Break(
-                    "capability denied: `git fetch` is unavailable while Git metadata is read-only. Fetch from an operator terminal, then retry the task. No command ran and no network approval was requested.".into(),
-                );
+                return std::ops::ControlFlow::Break(FETCH_NEEDS_THE_OPERATOR.into());
             }
         }
     }
