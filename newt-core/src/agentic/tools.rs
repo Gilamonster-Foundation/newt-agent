@@ -5769,6 +5769,11 @@ async fn execute_authorized_tool(
             let Some((program, rest)) = argv.split_first() else {
                 return host_return("error: routed build command had no argv".into());
             };
+            // #3778: a tool call can name this arm directly, so the router
+            // is not the gate. Exact name: `./cargo` is a workspace file.
+            if !crate::confined_exec::BUILD_TOOL_EXEC.contains(&program.as_str()) {
+                return host_return("error: build_exec runs only cargo, just or make".into());
+            }
             // PR1: `cwd` is the workspace-relative directory a leading `cd`
             // or a `cwd` field resolved (`routing::resolve_workspace_relative_dir`
             // already proved it canonicalizes to a real directory inside the

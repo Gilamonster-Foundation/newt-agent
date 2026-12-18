@@ -3344,17 +3344,34 @@ mod tests {
             let mut session = baseline.clone();
             calibrate_headless_filesystem(&mut session, &build, smart);
             let marker = workspace.join(format!("unapproved-build-{smart}"));
+            std::fs::write(
+                workspace.join("Makefile"),
+                format!("all:\n\ttouch '{}'\n", marker.display()),
+            )
+            .unwrap();
             let output = newt_core::execute_tool(
                 "build_exec",
-                &serde_json::json!({"argv": ["touch", marker.to_string_lossy()], "timeout_secs": 5}),
+                &serde_json::json!({"argv": ["make"], "timeout_secs": 5}),
                 &workspace.to_string_lossy(),
                 false,
                 20,
                 &session,
                 &mut newt_core::NoMcp,
-                None, None, None, None, None, None, None,
-                None, None, None, None, None, None,
-            ).await;
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await;
             assert!(
                 output.contains("requires explicit confined build authority; no command ran"),
                 "custom scratch cannot authorize the managed partition: smart={smart}: {output}"
