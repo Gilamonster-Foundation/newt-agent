@@ -20,6 +20,9 @@ const MAX_ENTRY_BYTES: usize = 1024 * 1024;
 pub(crate) struct CompletedSpill {
     #[cfg_attr(not(feature = "rich-tui"), allow(dead_code))]
     id: SpillCid,
+    // Authored text shares the byte and eviction budget, but cannot
+    // become the result of F4 or a /spill lookup or completion.
+    listed: bool,
     lines: Arc<[String]>,
     #[cfg_attr(not(feature = "rich-tui"), allow(dead_code))]
     dropped_lines: usize,
@@ -137,6 +140,24 @@ impl CompletedSpillArchive {
     }
 
     pub(crate) fn retain(&self, output: &str) -> Option<SpillCid> {
+        self.store(output, true)
+    }
+
+    #[cfg(all(unix, feature = "rich-tui"))]
+    pub(crate) fn retain_landmark(&self, body: &str) -> Option<SpillCid> {
+        // The stream decoder consumes a final line separator. Terminate
+        // the last authored row explicitly, including an empty last row.
+        self.store(&format!("{}\n", newt_core::redact_secrets(body)), false)
+    }
+
+    #[cfg(all(unix, feature = "rich-tui"))]
+    pub(crate) fn reply(&self, display: &str) {
+        if let Some(history) = self.history.get() {
+            history.reply(display);
+        }
+    }
+
+    fn store(&self, output: &str, listed: bool) -> Option<SpillCid> {
         let mut view = SpillView::with_limits(80, 1, SANITIZE_HISTORY_LINES, SANITIZE_LINE_CHARS);
         view.push_stream_bytes(SpillStream::Stdout, output.as_bytes());
         view.finish();
@@ -167,12 +188,18 @@ impl CompletedSpillArchive {
         // Same bytes, same handle: a repeat result moves to the newest slot
         // instead of leaving two entries that answer to one id.
         if let Some(at) = state.entries.iter().position(|spill| spill.id == id) {
+            if !listed && state.entries[at].listed {
+                // Repeating a command's exact output in a prompt cannot
+                // change which tool the ordinary spill controls select.
+                return Some(id);
+            }
             if let Some(old) = state.entries.remove(at) {
                 state.bytes = state.bytes.saturating_sub(old.bytes());
             }
         }
         let spill = CompletedSpill {
             id,
+            listed,
             lines: retained.into(),
             dropped_lines: view.dropped_line_count() + omitted_for_bytes,
         };
@@ -217,7 +244,7 @@ impl CompletedSpillArchive {
         let mut hits = state
             .entries
             .iter()
-            .filter(|spill| spill.id.to_handle().ends_with(tail));
+            .filter(|spill| spill.listed && spill.id.to_handle().ends_with(tail));
         match (hits.next(), hits.next()) {
             (Some(spill), None) => Ok(spill.clone()),
             (None, _) => Err(SpillLookupError::Unknown),
@@ -233,11 +260,16 @@ impl CompletedSpillArchive {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let choices = state.entries.iter().rev().map(|spill| {
-            let first = spill.lines.iter().find(|l| !l.trim().is_empty());
-            let label: String = first.map_or("", |l| l.trim()).chars().take(40).collect();
-            (spill.id.tail(), label)
-        });
+        let choices = state
+            .entries
+            .iter()
+            .rev()
+            .filter(|s| s.listed)
+            .map(|spill| {
+                let first = spill.lines.iter().find(|l| !l.trim().is_empty());
+                let label: String = first.map_or("", |l| l.trim()).chars().take(40).collect();
+                (spill.id.tail(), label)
+            });
         crate::palette::ArgCompletions {
             cmd: "/spill open".to_string(),
             choices: choices.collect(),
@@ -274,7 +306,9 @@ impl CompletedSpillArchive {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .entries
-            .back()
+            .iter()
+            .rev()
+            .find(|s| s.listed)
             .cloned()
     }
 }
