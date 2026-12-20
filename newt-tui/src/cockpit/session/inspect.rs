@@ -6,6 +6,13 @@ use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use newtui::components::fold_list::FoldRow;
 
 impl Session {
+    /// A click on the mounted input returns directly from the plan or
+    /// history. Leave both reading positions and their folds untouched.
+    #[cfg(feature = "live-spill")]
+    pub(in crate::cockpit) fn focus_prompt(&mut self) -> bool {
+        self.phase == super::Phase::Ready && self.ui.visit(super::PROMPT)
+    }
+
     #[cfg(feature = "live-spill")]
     pub(in crate::cockpit) fn set_history(
         &mut self,
@@ -103,9 +110,11 @@ impl Session {
             return None;
         }
         let local = mouse.row.checked_sub(view.y)?;
-        let start = view
-            .height
-            .saturating_sub(self.editor_rows + self.region_height(PLAN));
+        let editor_top = view.height.saturating_sub(self.editor_rows);
+        if local >= editor_top {
+            return None;
+        }
+        let start = editor_top.saturating_sub(self.region_height(PLAN));
         let (target, index) = if local >= start {
             (PLAN, usize::from(local - start))
         } else {
@@ -175,5 +184,24 @@ impl Session {
             }
             _ => false,
         }
+    }
+}
+
+/// Returning to the prompt by pointer must respect the same readiness
+/// boundary as typing, even with history open during a slow startup.
+#[cfg(all(test, feature = "live-spill"))]
+#[test]
+fn clicks_cannot_focus_the_prompt_before_readiness() {
+    use super::{Phase, PROMPT};
+    for phase in [Phase::Ready, Phase::Failed, Phase::Cancelled] {
+        let mut s = Session::new(true);
+        s.measure(80, 24, 3);
+        assert!(s.ui.enter(HISTORY));
+        assert!(!s.focus_prompt());
+        assert!(s.inspecting());
+        assert!(s.transition(phase));
+        s.measure(80, 24, 3);
+        assert_eq!(s.focus_prompt(), phase == Phase::Ready);
+        assert_eq!(s.ui.focused() == Some(PROMPT), phase == Phase::Ready);
     }
 }
