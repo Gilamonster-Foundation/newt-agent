@@ -78,6 +78,7 @@ use ratatui::{Terminal, TerminalOptions, Viewport};
 
 use super::ansi::{clip_to_width, visible_width, wrap_row, Row, TranscriptStream};
 use super::pty::PtyCapture;
+use super::session::{Phase, Session, Signal};
 use crate::rich_input::{Chrome, EditorOutcome, MountedEditor, RichSurface, ScrollbackSink};
 use crate::session_worker::{PanelMode, SurfaceRequest};
 use crate::{InputSurface, ReadOutcome};
@@ -307,6 +308,8 @@ struct Screen<W: Write = File> {
     /// Cleared the first time the terminal fails to answer a cursor query, so a terminal
     /// without DSR support pays for one wait, not one per resize.
     can_query_cursor: bool,
+    /// The session frame reserves a footer at the bottom through reflow.
+    anchor_footer: bool,
     cols: u16,
     rows: u16,
     /// First row of the block (0-based).
@@ -348,7 +351,7 @@ struct Screen<W: Write = File> {
 }
 
 /// Transcript rows kept for [`reveal_bytes`]: more than any screen is tall.
-const TAIL_ROWS: usize = 512;
+pub(super) const TAIL_ROWS: usize = 512;
 
 /// The block's rows, as the arbiter names them.
 fn block_region(top: u16, block_h: u16) -> newt_core::tty::Region {
@@ -729,7 +732,11 @@ impl<W: Write> Screen<W> {
         self.block_h = new_h;
         self.status_rows = status_rows;
         self.status_lingers = false;
-        self.top = resize_new_top(old_top, old_rows, self.rows, new_h);
+        self.top = if self.anchor_footer {
+            self.rows.saturating_sub(new_h)
+        } else {
+            resize_new_top(old_top, old_rows, self.rows, new_h)
+        };
         self.caret_frame = None;
         // FORCED: the TERMINAL resized; the block's new position is a
         // consequence, not a request.
@@ -821,9 +828,10 @@ impl<W: Write> Screen<W> {
         editor: &MountedEditor,
         chrome: Chrome<'_>,
         chat_inactive: bool,
+        session: Option<(&Session, bool)>,
     ) -> io::Result<()> {
         self.tty.begin_frame();
-        let drawn = self.draw_frame(editor, chrome, chat_inactive);
+        let drawn = self.draw_frame(editor, chrome, chat_inactive, session);
         let sent = self.tty.end_frame();
         drawn.and(sent)
     }
@@ -835,6 +843,7 @@ impl<W: Write> Screen<W> {
         editor: &MountedEditor,
         chrome: Chrome<'_>,
         chat_inactive: bool,
+        session: Option<(&Session, bool)>,
     ) -> io::Result<()> {
         let mut widths = Vec::with_capacity(self.block_h as usize);
         if self.status_rows == 1 {
@@ -877,7 +886,15 @@ impl<W: Write> Screen<W> {
             self.tty.flush()?;
         }
         self.caret.store(NO_CARET, Ordering::Relaxed);
-        let frame = self.term.draw(|f| editor.draw(f, chrome, chat_inactive))?;
+        let frame = self.term.draw(|f| {
+            if let Some((session, working)) = session {
+                if let Some(area) = session.paint(f, chrome.model, working) {
+                    editor.draw_in(f, area, chrome, chat_inactive || session.inspecting());
+                }
+            } else {
+                editor.draw(f, chrome, chat_inactive);
+            }
+        })?;
         let area = frame.area;
         let placed = self.caret.load(Ordering::Relaxed);
         self.caret_frame = (placed != NO_CARET).then_some(CaretFrame {
@@ -1177,6 +1194,7 @@ fn hold_until(capture: &PtyCapture, stop: &AtomicBool) -> Vec<u8> {
 /// The cockpit's owner of the terminal, the keyboard and the editor.
 pub(crate) struct Presenter {
     surface: RichSurface,
+    session: Option<Session>,
     editor: MountedEditor,
     screen: Screen,
     capture: PtyCapture,
@@ -1368,6 +1386,7 @@ impl Presenter {
             caret,
             caret_frame: None,
             can_query_cursor: true,
+            anchor_footer: false,
             cols,
             rows,
             top,
@@ -1390,6 +1409,7 @@ impl Presenter {
         let arbiter = newt_core::tty::Terminal::register_ephemeral(&ephemeral);
         Ok(Self {
             surface,
+            session: None,
             editor,
             screen,
             capture,
@@ -1417,6 +1437,31 @@ impl Presenter {
             _restore: restore,
             _raw: raw,
         })
+    }
+
+    /// Mount the disabled footer before the session thread can emit a byte.
+    pub(crate) fn begin_session(&mut self, color: bool) -> io::Result<()> {
+        // Typeahead collected by the splash predates actual readiness.
+        self.editor = MountedEditor::new(
+            self.surface.edit(),
+            self.surface.gutter(),
+            self.surface.history(),
+            "",
+        );
+        self.screen.anchor_footer = true;
+        self.session = Some(Session::new(color));
+        self.draw()
+    }
+
+    fn publish_startup(&mut self) -> io::Result<()> {
+        if let Some(session) = &mut self.session {
+            let lines = session.finished_lines();
+            if !lines.is_empty() {
+                self.screen
+                    .insert_rows(lines.into_iter().map(String::into_bytes).collect())?;
+            }
+        }
+        Ok(())
     }
 
     /// Serve the session until it drops its end of the channel, then leave
@@ -1456,6 +1501,7 @@ impl Presenter {
                 std::thread::sleep(Duration::from_millis(5));
             }
         }
+        self.publish_startup()?;
         let trailing = self.stream.partial().to_vec();
         self.screen.shutdown(&trailing)?;
         // `capture` drops after this returns: fd 1/2 restored.
@@ -1464,6 +1510,19 @@ impl Presenter {
 
     pub(crate) fn handle_request(&mut self, req: SurfaceRequest) -> io::Result<()> {
         match req {
+            SurfaceRequest::Startup(signal) => {
+                if matches!(signal, Signal::Finish(_)) {
+                    // Requests and PTY output arrive independently. Drain the
+                    // preceding preamble and already parsed keys under the
+                    // disabled gate before enabling the mounted editor.
+                    self.drain_pty()?;
+                    self.poll_keys()?;
+                }
+                if let Some(session) = &mut self.session {
+                    session.signal(signal);
+                }
+                self.dirty = true;
+            }
             SurfaceRequest::ReadLine { prompt: _, reply } => {
                 self.serving_command = false;
                 // A confirmed `:wq` submitted its turn last time; now that the
@@ -1600,7 +1659,7 @@ impl Presenter {
             SurfaceRequest::SetSpillArchive(archive) => {
                 archive.enable_inspection();
                 self.spills = Some(archive);
-                self.screen.insert_rows(vec![
+                self.transcript(vec![
                     b"F4 unfolds the newest spill on screen (/spill open <id> reopens any)"
                         .to_vec(),
                 ])?;
@@ -1855,12 +1914,20 @@ impl Presenter {
         Ok(any)
     }
 
+    fn transcript(&mut self, lines: Vec<Row>) -> io::Result<()> {
+        if self.session.as_mut().is_some_and(|s| s.capture(&lines)) {
+            return Ok(());
+        }
+        self.publish_startup()?;
+        self.screen.insert_rows(lines)
+    }
+
     /// Show what the session printed: finished lines into the transcript,
     /// passthrough bytes to the terminal, the in-progress row as the status.
     fn show(&mut self, bytes: &[u8]) -> io::Result<()> {
         let drained = self.stream.feed(bytes);
         if !drained.lines.is_empty() {
-            self.screen.insert_rows(drained.lines)?;
+            self.transcript(drained.lines)?;
             self.dirty = true;
         }
         if !drained.passthrough.is_empty() {
@@ -1917,6 +1984,9 @@ impl Presenter {
                 // The terminal's own resize arrives here, and only here: measure where it
                 // left the block rather than guess. Internal re-layouts keep the guess.
                 self.dirty = true;
+                // With output captured, crossterm can report the slave's
+                // old size. Read the real viewport on the saved descriptor.
+                let (cols, rows) = self.screen.terminal_size().unwrap_or((cols, rows));
                 let measured = self.measure_block_top();
                 self.resize_to(cols, rows, measured)?;
                 continue;
@@ -1936,10 +2006,23 @@ impl Presenter {
     /// is (#3014); `None` keeps the arithmetic guess ([`resize_new_top`]).
     fn resize_to(&mut self, cols: u16, rows: u16, measured_top: Option<u16>) -> io::Result<()> {
         self.capture.resize(cols, rows);
-        let status_rows = self.status_rows();
-        let editor_rows = self.editor.wanted_rows(cols, rows, &self.surface.chrome());
+        let (editor_rows, status_rows) = self.block_heights(cols.max(1), rows.max(1));
         self.screen
             .resize(cols, rows, editor_rows, status_rows, measured_top)
+    }
+
+    /// A resize and the next draw must reserve exactly the same rows.
+    fn block_heights(&mut self, cols: u16, rows: u16) -> (u16, u16) {
+        let status = self.status_rows().min(rows.saturating_sub(1));
+        let available = rows.saturating_sub(status);
+        let draft = self
+            .editor
+            .wanted_rows(cols, available, &self.surface.chrome());
+        let height = self
+            .session
+            .as_mut()
+            .map_or(draft, |s| s.measure(cols, available, draft));
+        (height, status)
     }
 
     /// Where the block's top is now, MEASURED: ask the terminal where its cursor is and
@@ -1989,6 +2072,25 @@ impl Presenter {
         #[cfg(feature = "live-spill")]
         if self.take_mouse_back(&evt)? {
             return Ok(());
+        }
+        if !self.chat_inactive && self.closing.is_none() {
+            if let Some(session) = &mut self.session {
+                if session.intercept(&evt) {
+                    return Ok(());
+                }
+                if let Event::Key(key) = &evt {
+                    if key.kind == KeyEventKind::Press && session.starting() {
+                        session.transition(Phase::Cancelled);
+                        self.close();
+                        return Ok(());
+                    }
+                    if key.kind == KeyEventKind::Press
+                        && key.code == crossterm::event::KeyCode::Enter
+                    {
+                        self.publish_startup()?;
+                    }
+                }
+            }
         }
         match evt {
             #[cfg(feature = "live-spill")]
@@ -2602,10 +2704,7 @@ impl Presenter {
             )
             .into_bytes();
         }
-        let status_rows = self.status_rows();
-        let editor_rows =
-            self.editor
-                .wanted_rows(self.screen.cols, self.screen.rows, &self.surface.chrome());
+        let (editor_rows, status_rows) = self.block_heights(self.screen.cols, self.screen.rows);
         self.screen.relayout(editor_rows, status_rows)?;
         let chrome = self.surface.chrome();
         #[cfg(feature = "live-spill")]
@@ -2613,7 +2712,9 @@ impl Presenter {
             mouse_handed_back: self.mouse_handed_back && self.closing.is_none(),
             ..chrome
         };
-        self.screen.draw(&self.editor, chrome, self.chat_inactive)?;
+        let live = self.session.as_ref().map(|s| (s, self.turn.is_some()));
+        self.screen
+            .draw(&self.editor, chrome, self.chat_inactive, live)?;
         self.dirty = false;
         self.last_draw = Instant::now();
         Ok(())
@@ -2879,6 +2980,7 @@ mod tests {
                 x: caret_x,
             }),
             can_query_cursor: true,
+            anchor_footer: false,
             cols,
             rows,
             top,
@@ -3891,7 +3993,7 @@ mod tests {
             tabs: &[],
             tools: "",
         };
-        screen.draw(&editor, chrome, false).unwrap();
+        screen.draw(&editor, chrome, false, None).unwrap();
 
         let log = log.0.lock().unwrap();
         let writes: Vec<&Vec<u8>> = log.iter().flatten().collect();
@@ -4089,6 +4191,12 @@ mod tests {
 /// behaviours have to be proven by ONE cockpit, in sequence, which is what the
 /// single test below does. The panic path is proven separately against the
 /// modes guard itself, which is the mechanism that makes the guarantee.
+#[cfg(test)]
+#[path = "presenter_startup.rs"]
+mod startup_acceptance;
+#[cfg(test)]
+pub(crate) use startup_acceptance::rich_startup_case;
+
 #[cfg(test)]
 #[path = "presenter_terminal_acceptance.rs"]
 mod terminal_acceptance;
