@@ -5,6 +5,7 @@ use super::*;
 pub(super) fn production() -> &'static str {
     concat!(
         include_str!("../rich_input/command.rs"),
+        include_str!("../rich_input/editor.rs"),
         include_str!("../rich_input/geometry.rs"),
         include_str!("../rich_input/gutter.rs"),
         include_str!("../rich_input/mounted.rs"),
@@ -55,9 +56,9 @@ pub(super) fn emacs_editor() -> Editor {
 }
 
 /// Drive a sequence of chars (in NORMAL-friendly contexts) and return lines.
-pub(super) fn type_chars(ed: &mut Editor, ta: &mut TextArea, s: &str) {
+pub(super) fn type_chars(ed: &mut Editor, s: &str) {
     for c in s.chars() {
-        ed.input(key(c), ta);
+        ed.input(key(c));
     }
 }
 
