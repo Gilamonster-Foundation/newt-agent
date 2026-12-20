@@ -11,9 +11,10 @@ fn rich_startup_keeps_input_disabled_through_resize() {
 }
 
 pub(crate) fn rich_startup_case() {
-    let tty = TestTty::install();
+    let tty = TestTty::for_session();
     let mut presenter = Presenter::open(RichSurface::new(None).unwrap()).unwrap();
     presenter.begin_session(false).unwrap();
+    assert_eq!((presenter.screen.cols, presenter.screen.rows), (80, 24));
     assert!(tty.wait_for_painted_after(0, "disabled", Duration::from_secs(2)));
     assert_eq!(presenter.screen.viewport_rect().bottom(), 24);
     tty.type_bytes(b"early\r\x1b[200~not a prompt\x1b[201~\r");
