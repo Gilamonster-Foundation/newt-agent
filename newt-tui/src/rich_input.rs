@@ -1731,6 +1731,12 @@ pub(crate) struct Chrome<'a> {
 /// `Ok(())` for anything but `Inline`) — a "compiles clean and does nothing"
 /// trap this seam exists to keep out of the call sites.
 pub(crate) trait ScrollbackSink {
+    /// The mounted cockpit confirms delivery before it commits or clears.
+    /// The per-read editor still owns both operations for its caller.
+    fn defers_submission(&self) -> bool {
+        false
+    }
+
     fn insert(&mut self, lines: Vec<Line<'static>>) -> io::Result<()>;
 }
 
