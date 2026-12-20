@@ -22,8 +22,25 @@ fn safe(text: &str, limit: usize) -> String {
     out
 }
 
+/// A routed build carries structured arguments. Only its literal command
+/// belongs in the disclosure. Ignore routing metadata and malformed lists.
+fn build_command(detail: &str) -> Option<String> {
+    let args = serde_json::from_str::<serde_json::Value>(detail).ok()?;
+    let words = args["argv"]
+        .as_array()?
+        .iter()
+        .map(|arg| arg.as_str().map(newt_core::mcp::shell_quote_arg))
+        .collect::<Option<Vec<_>>>()?;
+    (!words.is_empty()).then(|| words.join(" "))
+}
+
 impl Label {
     pub(super) fn new(name: &str, detail: &str) -> Self {
+        if name == "build_exec" {
+            if let Some(command) = build_command(detail) {
+                return Self::new("run_command", &command);
+            }
+        }
         let target = match name {
             "grep" => serde_json::from_str::<serde_json::Value>(detail)
                 .ok()
@@ -83,10 +100,17 @@ impl Label {
                 execution,
                 exit_code,
             } => {
+                // A refused or unavailable command never ran.
+                let attempted = || {
+                    self.command()
+                        .map_or_else(|| self.action(true), |cmd| safe(&cmd, 120))
+                };
                 match execution {
-                    Some(ExecOutcome::Denied) => return format!("x Denied {action}"),
+                    Some(ExecOutcome::Denied) => return format!("x Denied {}", attempted()),
                     Some(ExecOutcome::TimedOut) => return format!("x Timeout {action}"),
-                    Some(ExecOutcome::Unavailable) => return format!("x Unavailable {action}"),
+                    Some(ExecOutcome::Unavailable) => {
+                        return format!("x Unavailable {}", attempted())
+                    }
                     _ => {}
                 }
                 if !ok && matches!(self.tool.as_str(), "run_command" | "lifecycle") {
@@ -130,5 +154,39 @@ fn grep_count(body: &str) -> String {
         format!(" {hits}+ matches")
     } else {
         count(hits, "match", "matches")
+    }
+}
+
+/// #3792. The router turns a plain cargo test into build_exec. Retain
+/// its command and typed outcome without echoing the route's other data.
+#[test]
+fn routed_build_shows_the_command_and_exit_code() {
+    let label = Label::new(
+        "build_exec",
+        r#"{"argv":["cargo","test","-p","code"],"cwd":"private","env":{"flag":"opaque"}}"#,
+    );
+    assert_eq!(label.active(), "* Running cargo test -p code");
+    assert_eq!(label.command().as_deref(), Some("cargo test -p code"));
+    let failure = ActionOutcome::Returned {
+        ok: false,
+        execution: None,
+        exit_code: Some(101),
+    };
+    assert_eq!(
+        label.done(failure, "failure", None),
+        "x exit 101 Ran cargo test -p code"
+    );
+    let refusal = ActionOutcome::Returned {
+        ok: false,
+        execution: Some(ExecOutcome::Denied),
+        exit_code: None,
+    };
+    assert_eq!(label.done(refusal, "", None), "x Denied cargo test -p code");
+    let quoted = Label::new("build_exec", r#"{"argv":["just","two words"]}"#);
+    assert_eq!(quoted.command().as_deref(), Some("just 'two words'"));
+    for args in [r#"{"argv":["cargo",null]}"#, r#"{"argv":[]}"#, "opaque"] {
+        let unknown = Label::new("build_exec", args);
+        assert!(unknown.command().is_none());
+        assert_eq!(unknown.active(), "* build_exec");
     }
 }
