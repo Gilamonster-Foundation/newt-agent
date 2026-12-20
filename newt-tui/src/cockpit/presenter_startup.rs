@@ -1,0 +1,72 @@
+//! The existing disposable child supplies fd 0 and fd 1 on a real PTY.
+//! Ground the unit tests' disabled gate, reflow and one-way scrollback.
+use super::*;
+use crate::cockpit::test_tty::TestTty;
+
+/// #3793. Real crossterm paste bytes must not cross the readiness boundary.
+#[test]
+#[ignore = "real-PTY acceptance tier; weekly, release, and scoped PTY CI only"]
+fn rich_startup_keeps_input_disabled_through_resize() {
+    crate::interaction_view_pty_test::drive_cockpit_case("rich_startup");
+}
+
+pub(crate) fn rich_startup_case() {
+    let tty = TestTty::install();
+    let mut presenter = Presenter::open(RichSurface::new(None).unwrap()).unwrap();
+    presenter.begin_session(false).unwrap();
+    assert!(tty.wait_for_painted_after(0, "disabled", Duration::from_secs(2)));
+    assert_eq!(presenter.screen.viewport_rect().bottom(), 24);
+    tty.type_bytes(b"early\r\x1b[200~not a prompt\x1b[201~\r");
+    presenter.poll_keys().unwrap();
+    for n in 0..60 {
+        presenter
+            .show(format!("loading stage {n}\r\n").as_bytes())
+            .unwrap();
+    }
+    presenter.draw().unwrap();
+    tty.type_bytes(b"\x1b[17~\x1b[5~");
+    presenter.poll_keys().unwrap();
+    assert!(presenter.session.as_ref().unwrap().inspecting());
+    presenter
+        .handle_request(SurfaceRequest::Startup(Signal::Finish(Phase::Ready)))
+        .unwrap();
+    assert!(presenter.session.as_ref().unwrap().inspecting());
+    assert!(presenter.editor.draft().is_empty());
+    assert_eq!(presenter.queued.len(), 0);
+    presenter.draw().unwrap();
+    for (cols, rows) in [(34, 13), (80, 24)] {
+        let size = libc::winsize {
+            ws_row: rows,
+            ws_col: cols,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        // SAFETY: fd 0 is this child's test slave, restored by TestTty.
+        assert_eq!(unsafe { libc::ioctl(0, libc::TIOCSWINSZ, &size) }, 0);
+        tests_pty::signal_winch(std::process::id());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while presenter.screen.cols != cols && Instant::now() < deadline {
+            presenter.poll_keys().unwrap();
+        }
+        presenter.draw().unwrap();
+        assert_eq!((presenter.screen.cols, presenter.screen.rows), (cols, rows));
+        assert_eq!(presenter.screen.viewport_rect().bottom(), rows);
+        assert!(presenter.session.as_ref().unwrap().inspecting());
+    }
+    tty.type_bytes(b"\x1b");
+    presenter.poll_keys().unwrap();
+    assert!(!presenter.session.as_ref().unwrap().inspecting());
+    tty.type_bytes(b"accepted");
+    presenter.poll_keys().unwrap();
+    assert_eq!(presenter.editor.draft(), "accepted");
+    presenter.show(b"next event\r\nanother\r\n").unwrap();
+    let tail = &presenter.screen.tail;
+    assert_eq!(
+        tail.iter()
+            .filter(|row| row.as_slice() == b"Session ready")
+            .count(),
+        1
+    );
+    assert!(!tail.iter().any(|row| row.starts_with(b"loading stage")));
+    presenter.finish().unwrap();
+}
