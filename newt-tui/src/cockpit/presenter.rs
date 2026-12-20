@@ -1522,7 +1522,7 @@ impl Presenter {
         self.draw()
     }
 
-    fn publish_startup(&mut self) -> io::Result<()> {
+    fn publish_session(&mut self) -> io::Result<()> {
         if let Some(session) = &mut self.session {
             let lines = session.finished_lines();
             if !lines.is_empty() {
@@ -1570,7 +1570,7 @@ impl Presenter {
                 std::thread::sleep(Duration::from_millis(5));
             }
         }
-        self.publish_startup()?;
+        self.publish_session()?;
         let trailing = self.stream.partial().to_vec();
         self.screen.shutdown(&trailing)?;
         // `capture` drops after this returns: fd 1/2 restored.
@@ -1727,6 +1727,9 @@ impl Presenter {
             #[cfg(feature = "live-spill")]
             SurfaceRequest::SetSpillArchive(archive) => {
                 archive.enable_inspection();
+                if let Some(session) = &mut self.session {
+                    session.set_history(archive.enable_history());
+                }
                 self.spills = Some(archive);
                 self.transcript(vec![
                     b"F4 unfolds the newest spill on screen (/spill open <id> reopens any)"
@@ -1959,6 +1962,8 @@ impl Presenter {
                 repaint?;
             }
             SurfaceRequest::TurnEnded => {
+                self.drain_pty()?;
+                self.publish_session()?;
                 self.turn = None;
                 // What the turn never read is the next prompt (#3772).
                 self.queued.reclaim();
@@ -1988,7 +1993,7 @@ impl Presenter {
         if self.session.as_mut().is_some_and(|s| s.capture(&lines)) {
             return Ok(());
         }
-        self.publish_startup()?;
+        self.publish_session()?;
         self.screen.insert_rows(lines)
     }
 
@@ -2152,6 +2157,13 @@ impl Presenter {
         }
         if !self.chat_inactive && self.closing.is_none() {
             if let Some(session) = &mut self.session {
+                #[cfg(feature = "live-spill")]
+                if let Event::Mouse(mouse) = &evt {
+                    if self.mouse.is_some() && session.pointer(*mouse, self.screen.viewport_rect())
+                    {
+                        return Ok(());
+                    }
+                }
                 if session.intercept(&evt) {
                     return Ok(());
                 }
@@ -2164,7 +2176,7 @@ impl Presenter {
                     if key.kind == KeyEventKind::Press
                         && key.code == crossterm::event::KeyCode::Enter
                     {
-                        self.publish_startup()?;
+                        self.publish_session()?;
                     }
                 }
             }
@@ -4319,6 +4331,12 @@ mod tests {
 /// behaviours have to be proven by ONE cockpit, in sequence, which is what the
 /// single test below does. The panic path is proven separately against the
 /// modes guard itself, which is the mechanism that makes the guarantee.
+#[cfg(all(test, feature = "live-spill"))]
+#[path = "presenter_actions.rs"]
+mod action_acceptance;
+#[cfg(all(test, feature = "live-spill"))]
+pub(crate) use action_acceptance::rich_actions_case;
+
 #[cfg(test)]
 #[path = "presenter_startup.rs"]
 mod startup_acceptance;
