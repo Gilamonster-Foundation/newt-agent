@@ -37,6 +37,21 @@ pub(crate) struct TestTty {
 }
 
 impl TestTty {
+    /// A disposable session replay must own the controlling terminal
+    /// as well as the standard descriptors. Otherwise Crossterm can
+    /// measure an unrelated parent window at the first frame (#3793).
+    pub(crate) fn for_session() -> Self {
+        let tty = Self::install();
+        // SAFETY: only called in a fresh child with its own test slave.
+        // Ignore the hangup on restoration so the parent can read the result.
+        unsafe {
+            assert!(libc::setsid() >= 0);
+            assert_eq!(libc::ioctl(0, libc::TIOCSCTTY as _, 0), 0);
+            libc::signal(libc::SIGHUP, libc::SIG_IGN);
+        }
+        tty
+    }
+
     /// Take fd 0 and fd 1 onto a fresh pty slave.
     pub(crate) fn install() -> Self {
         // Start far enough down the screen that the cockpit acceptance test
