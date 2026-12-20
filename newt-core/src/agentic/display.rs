@@ -12,6 +12,8 @@ use crossterm::{
 };
 use std::io::{self, Write};
 
+mod activity;
+
 // The terminal-line primitives (palette, width, single-line fitting) moved to
 // the public `newt_core::tty` module — `agentic::display` is private with a
 // curated re-export list, and *that privacy was the mechanical cause* of the
@@ -1457,6 +1459,7 @@ pub(crate) struct ToolDisplay<W: Write> {
     /// spill viewport below the committed `spill_view_lines` excerpt — the excerpt
     /// stays the canonical transcript record on every tier.
     completed_spill_renderer: Option<std::sync::Arc<dyn crate::agentic::CompletedSpillRenderer>>,
+    action: Option<activity::Action>,
 }
 
 impl<W: Write> ToolDisplay<W> {
@@ -1477,6 +1480,7 @@ impl<W: Write> ToolDisplay<W> {
             display_source: None,
             file_change: None,
             completed_spill_renderer: None,
+            action: None,
         }
     }
 
@@ -1496,6 +1500,15 @@ impl<W: Write> ToolDisplay<W> {
     }
 
     pub(crate) fn call(&mut self, name: &str, detail: &str) {
+        self.call_for(None, name, detail);
+    }
+
+    pub(crate) fn call_for(
+        &mut self,
+        id: Option<&content_addressable::ContentId>,
+        name: &str,
+        detail: &str,
+    ) {
         // A completed-spill viewport from the PREVIOUS tool must come down
         // before this header lands below it — its erase rewinds relative to
         // the cursor, and a committed line underneath breaks that math. The
@@ -1509,6 +1522,14 @@ impl<W: Write> ToolDisplay<W> {
         // AFTER the erase above and BEFORE the header: the erase rewinds
         // relative to the cursor, so a committed line underneath it breaks that
         // math — the same ordering the header itself already depends on.
+        if let Some(sink) = self
+            .completed_spill_renderer
+            .as_ref()
+            .and_then(|r| r.begin_action(id, name, detail))
+        {
+            self.action = Some(activity::Action::new(sink));
+            return;
+        }
         self.time_marker();
         let lines = tool_call_lines(name, detail, self.cols);
         for (i, line) in lines.iter().enumerate() {
@@ -1581,7 +1602,17 @@ impl<W: Write> ToolDisplay<W> {
         let source = self.display_source.take();
         let raw_output = source.as_deref().unwrap_or(output);
         let overridden = self.result_override.take();
-        let output = overridden.as_deref().unwrap_or(raw_output);
+        let displayed = overridden.as_deref().unwrap_or(raw_output);
+        if let Some(action) = self.action.take() {
+            action.finish(
+                output,
+                raw_output,
+                displayed,
+                self.file_change.take().as_deref(),
+            );
+            return;
+        }
+        let output = displayed;
         let change = self
             .file_change
             .take()
@@ -1764,6 +1795,14 @@ impl<W: Write> ToolDisplay<W> {
 }
 
 impl<W: Write + Send> ToolPresentation for ToolDisplay<W> {
+    fn execution_result(&mut self, envelope: &serde_json::Value) {
+        if let Some(action) = self.action.as_mut() {
+            action.exit_code = envelope
+                .get("exit_code")
+                .and_then(serde_json::Value::as_i64);
+        }
+    }
+
     fn preview(&mut self, output: &str, max_lines: usize) {
         let lines: Vec<&str> = output.lines().collect();
         let shown = if max_lines == 0 {
