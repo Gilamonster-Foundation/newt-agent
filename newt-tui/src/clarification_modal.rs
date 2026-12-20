@@ -31,6 +31,7 @@ use ratatui::widgets::{Paragraph, Wrap};
 
 use crate::chat::ReadOutcome;
 use crate::inline_viewport::InlineTerm;
+use crate::rich_input::{current_edit, Answer, Edit, TextField};
 
 /// The keys, most needed first: the legend is one row and is cut on the right.
 const LEGEND: &str = "Enter confirm · Esc back to chat · ↑↓ move · Space tick · or type an answer";
@@ -57,7 +58,7 @@ struct Dialog {
     /// A row of the list: an option, or one past them, [`TALK`].
     cursor: usize,
     ticked: Vec<bool>,
-    answer: String,
+    answer: TextField,
 }
 
 /// What one key/paste event did to the read in progress.
@@ -69,11 +70,15 @@ enum Step {
 
 impl Dialog {
     fn new(options: &[String]) -> Self {
+        Self::with_edit(options, current_edit())
+    }
+
+    fn with_edit(options: &[String], edit: Edit) -> Self {
         Self {
             options: options.to_vec(),
             cursor: 0,
             ticked: vec![false; options.len()],
-            answer: String::new(),
+            answer: TextField::new(edit),
         }
     }
 
@@ -109,7 +114,7 @@ impl Dialog {
     /// picks it, a `/command` goes as typed, anything else is the answer.
     /// Then what is ticked; then the row the cursor is on.
     fn line(&self) -> String {
-        let typed = self.answer.trim();
+        let typed = self.answer.text().trim();
         let numbered = typed
             .parse::<usize>()
             .ok()
@@ -142,9 +147,12 @@ impl Dialog {
 
     fn event(&mut self, event: Event) -> Step {
         match event {
+            Event::Mouse(mouse) => {
+                self.answer.mouse(mouse);
+                Step::Continue
+            }
             Event::Paste(text) => {
-                self.answer
-                    .extend(text.chars().filter(|ch| !ch.is_control()));
+                self.answer.paste(&text);
                 Step::Continue
             }
             Event::Key(key) if key.kind == KeyEventKind::Press => {
@@ -159,11 +167,6 @@ impl Dialog {
                         };
                         Step::Done(outcome)
                     }
-                    KeyCode::Enter => Step::Done(ReadOutcome::Line(self.line())),
-                    // Esc answers nothing: the empty line the chat loop reads
-                    // as leaving the question open and going back to chat.
-                    // It used to come straight back to this dialog.
-                    KeyCode::Esc => Step::Done(ReadOutcome::Line(String::new())),
                     KeyCode::Up => {
                         self.cursor = (self.cursor + rows - 1) % rows;
                         Step::Continue
@@ -174,7 +177,9 @@ impl Dialog {
                     }
                     // Space ticks the option under the cursor; once an answer
                     // is being typed it is a space in that answer.
-                    KeyCode::Char(' ') if self.answer.is_empty() => {
+                    KeyCode::Char(' ')
+                        if self.answer.text().is_empty() && !self.answer.editing() =>
+                    {
                         if let Some(ticked) = self.ticked.get_mut(self.cursor) {
                             *ticked = !*ticked;
                         }
@@ -187,15 +192,11 @@ impl Dialog {
                         self.answer.clear();
                         Step::Continue
                     }
-                    KeyCode::Backspace => {
-                        self.answer.pop();
-                        Step::Continue
-                    }
-                    KeyCode::Char(typed) if !ctrl && !key.modifiers.contains(KeyModifiers::ALT) => {
-                        self.answer.push(typed);
-                        Step::Continue
-                    }
-                    _ => Step::Continue,
+                    _ => match self.answer.key(key) {
+                        Answer::Editing => Step::Continue,
+                        Answer::Accept => Step::Done(ReadOutcome::Line(self.line())),
+                        Answer::Cancel => Step::Done(ReadOutcome::Line(String::new())),
+                    },
                 }
             }
             _ => Step::Continue,
@@ -205,12 +206,17 @@ impl Dialog {
 
 /// Draw the chrome, the question and list, and the answer line into `frame`.
 fn draw(frame: &mut ratatui::Frame, batch: &str, input: &Dialog) {
+    let legend = if input.answer.editing() {
+        format!("Enter confirm · Esc normal · {}", input.answer.label())
+    } else {
+        format!("{LEGEND} · {}", input.answer.label())
+    };
     let body = crate::modal::frame(
         frame,
         frame.area(),
         &crate::modal::Chrome {
             title: "decision required",
-            hint: Some(LEGEND),
+            hint: Some(&legend),
             ..Default::default()
         },
     );
@@ -227,15 +233,7 @@ fn draw(frame: &mut ratatui::Frame, batch: &str, input: &Dialog) {
         })
         .collect();
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), text);
-    let shown = format!("> {}", input.answer);
-    frame.render_widget(Paragraph::new(shown.as_str()), answer_area);
-    if answer_area.width > 0 && answer_area.height > 0 {
-        frame.set_cursor_position((
-            (answer_area.x + newt_core::tty::str_width(&shown) as u16)
-                .min(answer_area.x + answer_area.width.saturating_sub(1)),
-            answer_area.y,
-        ));
-    }
+    input.answer.draw(frame, answer_area, "> ");
 }
 
 /// Run the modal's event loop on an already-positioned terminal (the
@@ -413,6 +411,17 @@ mod tests {
         assert!(rows[0].starts_with('╭'), "modal chrome edge: {:?}", rows[0]);
     }
 
+    /// A pending clarification used to append a correction even after Left.
+    /// The displayed answer and the submitted answer should match.
+    #[test]
+    fn embedded_editor_corrects_a_typed_clarification_in_place() {
+        let mut input = Dialog::new(&options());
+        typed(&mut input, "ac");
+        input.event(key(KeyCode::Left));
+        typed(&mut input, "b");
+        assert_eq!(input.line(), "1: abc");
+    }
+
     /// Radio: Enter sends the row under the cursor.
     #[test]
     fn enter_sends_the_option_under_the_cursor() {
@@ -506,12 +515,12 @@ mod tests {
     fn typed_text_accumulates_and_backspace_removes_it() {
         let mut input = Dialog::new(&options());
         typed(&mut input, "/disc");
-        assert_eq!(input.answer, "/disc");
+        assert_eq!(input.answer.text(), "/disc");
         input.event(key(KeyCode::Backspace));
-        assert_eq!(input.answer, "/dis");
+        assert_eq!(input.answer.text(), "/dis");
         // A space inside an answer is a space, not a tick.
         typed(&mut input, " it");
-        assert_eq!(input.answer, "/dis it");
+        assert_eq!(input.answer.text(), "/dis it");
         assert!(!input.ticked.contains(&true));
     }
 
@@ -523,6 +532,10 @@ mod tests {
         let mut input = Dialog::new(&options());
         input.event(key(KeyCode::Char(' ')));
         typed(&mut input, "partial");
+        if input.answer.editing() {
+            assert!(matches!(input.event(key(KeyCode::Esc)), Step::Continue));
+            assert_eq!(input.answer.text(), "partial");
+        }
         let step = input.event(key(KeyCode::Esc));
         assert!(matches!(step, Step::Done(ReadOutcome::Line(a)) if a.is_empty()));
     }
@@ -537,6 +550,6 @@ mod tests {
             KeyModifiers::CONTROL,
         )));
         assert!(matches!(step, Step::Continue));
-        assert_eq!(input.answer, "");
+        assert_eq!(input.answer.text(), "");
     }
 }
