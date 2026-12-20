@@ -927,11 +927,19 @@ fn spawn_backend_prewarm(
 /// then scrolls naturally into history. No alt screen, no raw mode.
 /// Printed in BOTH splash and no-splash modes (see `run_code`).
 fn print_inline_header(workspace: &str, color: bool) {
-    print!("{}", render_inline_header(workspace, color));
+    #[cfg(all(unix, feature = "rich-tui"))]
+    let starting = rich_surface_selected(
+        footer_mode(),
+        io::stdin().is_terminal(),
+        io::stdout().is_terminal(),
+    ) && crate::cockpit::presenter::supported();
+    #[cfg(not(all(unix, feature = "rich-tui")))]
+    let starting = false;
+    print!("{}", render_inline_header(workspace, color, starting));
 }
 
 /// Render the inline header to a string. Pure — unit-testable.
-fn render_inline_header(workspace: &str, color: bool) -> String {
+fn render_inline_header(workspace: &str, color: bool, starting: bool) -> String {
     use std::fmt::Write as _;
 
     if !color {
@@ -957,7 +965,11 @@ fn render_inline_header(workspace: &str, color: bool) -> String {
         (version.as_str(), true),                 // dim
         (plugins.as_deref().unwrap_or(""), true), // dim; empty row hides itself
         (
-            "ready — type a task, /help for commands, /exit to quit",
+            if starting {
+                "starting — input disabled until setup completes"
+            } else {
+                "ready — type a task, /help for commands, /exit to quit"
+            },
             true,
         ),
         ("keybindings — /settings edit-mode vi --save", true),
