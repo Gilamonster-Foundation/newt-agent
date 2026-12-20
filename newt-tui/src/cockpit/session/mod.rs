@@ -1,5 +1,10 @@
 //! Session state for the Unix presenter. This layer retains only preamble
 //! rows already approved for display and never writes them to a conversation.
+#[cfg(feature = "live-spill")]
+mod actions;
+#[cfg(all(test, feature = "live-spill"))]
+mod actions_test;
+mod inspect;
 mod paint;
 #[cfg(test)]
 mod tests;
@@ -136,6 +141,10 @@ pub(super) struct Session {
     inputs: Inputs,
     phase: Phase,
     preamble: Preamble,
+    #[cfg(feature = "live-spill")]
+    actions: actions::Actions,
+    #[cfg(feature = "live-spill")]
+    pressed: Option<(u16, u16, String)>,
     color: ColorMode,
     committed: bool,
     editor_rows: u16,
@@ -149,6 +158,10 @@ impl Session {
             inputs: Inputs::default(),
             phase: Phase::Starting,
             preamble: Preamble::default(),
+            #[cfg(feature = "live-spill")]
+            actions: actions::Actions::default(),
+            #[cfg(feature = "live-spill")]
+            pressed: None,
             color: if color {
                 ColorMode::Auto
             } else {
@@ -201,14 +214,18 @@ impl Session {
     /// Publish one summary when the first subsequent output displaces it.
     /// Before readiness a disconnect means failure, never implicit success.
     pub(super) fn finished_lines(&mut self) -> Vec<String> {
-        if self.committed {
-            return Vec::new();
+        let mut lines = Vec::new();
+        if !self.committed {
+            self.committed = true;
+            self.transition(Phase::Failed);
+            lines.push(self.phase.label().into());
+            if self.phase != Phase::Ready {
+                lines.extend(self.preamble.lines.iter().cloned());
+            }
         }
-        self.committed = true;
-        self.transition(Phase::Failed);
-        let mut lines = vec![self.phase.label().into()];
-        if self.phase != Phase::Ready {
-            lines.extend(self.preamble.lines.iter().cloned());
+        #[cfg(feature = "live-spill")]
+        if let Some(log) = &self.actions.log {
+            lines.extend(log.commit());
         }
         lines
     }
@@ -234,8 +251,12 @@ impl Session {
         if event.code == KeyCode::F(6) {
             if self.inspecting() {
                 self.ui.back();
-            } else {
-                self.ui.enter(HISTORY);
+            } else if self.ui.enter(HISTORY) && self.ui.list(HISTORY).is_some_and(|l| l.following())
+            {
+                // Following the tail and keyboard selection are independent.
+                // F6 starts on the newest live action unless the reader
+                // already chose a position to keep.
+                self.inspect(Key::End);
             }
             return true;
         }
@@ -248,13 +269,7 @@ impl Session {
                 KeyCode::PageDown => Key::PageDown,
                 code => crate::panel::key_from_event(code, ctrl),
             };
-            match self.ui.dispatch(key).effect {
-                Effect::List(Action::Scrolled(row)) => {
-                    self.preamble.anchor = self.preamble.rows.get(row).map(|r| r.0);
-                }
-                Effect::List(Action::Following) if self.starting() => self.preamble.anchor = None,
-                _ => {}
-            }
+            self.inspect(key);
             return true;
         }
         self.phase != Phase::Ready && event.code != KeyCode::Esc
@@ -264,8 +279,9 @@ impl Session {
         self.preamble.wrap(cols);
         let count = self.preamble.rows.len();
         let status = format!(
-            "{} lines{}",
+            "{} {}{}",
             count,
+            if count == 1 { "line" } else { "lines" },
             if self.preamble.omitted > 0 {
                 " (truncated)"
             } else {
@@ -286,15 +302,17 @@ impl Session {
             .insert("ready".into(), self.phase == Phase::Ready);
         metrics.anchors.insert(
             "session".into(),
-            if self.phase == Phase::Starting {
+            if self.phase == Phase::Starting || self.committed {
                 Anchor::Tail
             } else {
                 Anchor::Body(0)
             },
         );
-        self.inputs
-            .entries
-            .insert("events".into(), vec![Entry::Activity(startup)]);
+        let events = self.inputs.entries.entry("events".into()).or_default();
+        events.clear();
+        events.push(Entry::Activity(startup));
+        #[cfg(feature = "live-spill")]
+        self.actions.extend(events, &self.ui, cols);
         self.ui
             .refresh(
                 &self.inputs,
@@ -314,6 +332,8 @@ impl Session {
             self.ui
                 .restore_row(&Address::node(HISTORY).occurrence(START), SOURCE, row);
         }
+        #[cfg(feature = "live-spill")]
+        self.actions.restore(&mut self.ui);
         self.editor_rows = self.region_height(PROMPT);
         let visible = self.region_height("banner") + self.history_rows() + self.editor_rows;
         self.height = if self.starting() {
@@ -325,12 +345,9 @@ impl Session {
     }
 
     fn history_rows(&self) -> u16 {
-        if self.committed && !self.inspecting() {
-            return 0;
-        }
-        self.ui
-            .region(HISTORY)
-            .map_or(0, |p| p.region.rows.len() as u16)
+        self.ui.region(HISTORY).map_or(0, |p| {
+            p.region.rows.len().saturating_sub(self.skipped()) as u16
+        })
     }
 
     fn region_height(&self, node: &str) -> u16 {
