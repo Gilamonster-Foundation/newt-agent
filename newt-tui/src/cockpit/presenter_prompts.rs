@@ -1,0 +1,187 @@
+//! #3794. One disposable terminal exercises editor acceptance, real key
+//! decoding, resize, independent history and plan focus and prompt priority.
+use super::*;
+use crate::cockpit::test_tty::TestTty;
+use crate::completed_spill::CompletedSpillArchive;
+use newt_core::agentic::{ActionOutcome, CompletedSpillRenderer, ToolOutputStream};
+use newt_core::StepLedger;
+use std::sync::mpsc::sync_channel;
+
+#[test]
+#[ignore = "real-PTY acceptance tier; weekly, release, and scoped PTY CI only"]
+fn rich_prompts_plan_and_draft_keep_separate_focus() {
+    crate::interaction_view_pty_test::drive_cockpit_case("rich_prompts");
+}
+
+fn resize(p: &mut Presenter, cols: u16, rows: u16) {
+    let size = libc::winsize {
+        ws_row: rows,
+        ws_col: cols,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // SAFETY: this child's test slave owns fd 0 until TestTty is dropped.
+    assert_eq!(unsafe { libc::ioctl(0, libc::TIOCSWINSZ, &size) }, 0);
+    tests_pty::signal_winch(std::process::id());
+    let end = Instant::now() + Duration::from_secs(2);
+    while p.screen.cols != cols && Instant::now() < end {
+        p.poll_keys().unwrap();
+    }
+    p.draw().unwrap();
+    assert_eq!((p.screen.cols, p.screen.rows), (cols, rows));
+    assert_eq!(p.screen.viewport_rect().bottom(), rows);
+}
+
+pub(crate) fn rich_prompts_case() {
+    let tty = TestTty::for_session();
+    let mut p = Presenter::open(RichSurface::new(None).unwrap()).unwrap();
+    p.begin_session(false).unwrap();
+    let a = Arc::new(CompletedSpillArchive::default());
+    p.handle_request(SurfaceRequest::SetSpillArchive(a.clone()))
+        .unwrap();
+    let ledger = Arc::new(newt_core::SessionStepLedger::default());
+    p.handle_request(SurfaceRequest::Startup(Signal::Plan(
+        crate::cockpit::session::plan::reader(ledger.clone()),
+    )))
+    .unwrap();
+    p.handle_request(SurfaceRequest::Startup(Signal::Finish(Phase::Ready)))
+        .unwrap();
+    let keys = |p: &mut Presenter, bytes: &[u8]| {
+        tty.type_bytes(bytes);
+        p.poll_keys().unwrap();
+    };
+    let paint = |p: &mut Presenter| {
+        let from = tty.painted().len();
+        p.draw().unwrap();
+        assert!(tty.wait_for_painted_after(from, "\x1b[?2026l", Duration::from_secs(2)));
+        crate::interaction_view_pty_test::erasing_grid(&tty.painted(), 24).join("\n")
+    };
+    let log = a.enable_history();
+    let (tx, rx) = sync_channel(1);
+    drop(rx);
+    p.pending_read = Some(tx);
+    keys(&mut p, b"  check both runners  \r");
+    assert_eq!(p.editor.draft(), "  check both runners  ");
+    assert!(log.entries().is_empty());
+
+    let (tx, rx) = sync_channel(1);
+    p.pending_read = Some(tx);
+    keys(&mut p, b"\r");
+    assert!(matches!(rx.try_recv(), Ok(Ok(ReadOutcome::Line(s))) if s=="  check both runners  "));
+    assert!(p.editor.draft().is_empty());
+    assert_eq!(log.entries().len(), 1);
+
+    let large = (1..=200)
+        .map(|i| format!("paste {i:03}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    keys(&mut p, format!("\x1b[200~{large}\x1b[201~").as_bytes());
+    p.draw().unwrap();
+    assert_eq!(p.editor.draft(), large);
+    assert_eq!(p.screen.viewport_rect().bottom(), 24);
+    keys(&mut p, b"\r");
+    // A narrow resize while the send is still in the queue must keep
+    // an editor and leave room for the pending-count indicator.
+    resize(&mut p, 9, 6);
+    resize(&mut p, 80, 24);
+    assert_eq!(p.queued.pop(), Some(large));
+    p.sync_queued();
+    assert!(p.editor.draft().is_empty());
+    let preview = paint(&mut p);
+    assert!(
+        preview.contains("197 more") && !preview.contains("paste 004"),
+        "{preview}"
+    );
+    keys(&mut p, b"\x1b[17~\x1b[C");
+    let first = paint(&mut p);
+    assert!(
+        first.contains("paste 001") && first.contains("paste 006"),
+        "{first}"
+    );
+    for _ in 0..14 {
+        keys(&mut p, b"\x1b[6~");
+    }
+    let last = paint(&mut p);
+    assert!(last.contains("paste 200"), "{last}");
+    resize(&mut p, 36, 13);
+    resize(&mut p, 80, 24);
+    keys(&mut p, b"\x1b[D");
+    let folded = paint(&mut p);
+    assert!(folded.contains("197 more"), "{folded}");
+    keys(&mut p, b"\r");
+    let reopened = paint(&mut p);
+    assert!(reopened.contains("paste 200"), "{reopened}");
+    keys(&mut p, b"\x1b[D\x1b[F\x1b");
+    assert_eq!(log.entries().len(), 2);
+    assert_eq!(p.queued.len(), 0);
+    assert!(!p.session.as_ref().unwrap().inspecting());
+
+    let result = |ok| ActionOutcome::Returned {
+        ok,
+        execution: None,
+        exit_code: Some(if ok { 0 } else { 101 }),
+    };
+    let failed = a.begin_action(None, "run_command", "cargo test").unwrap();
+    failed.complete(result(false), &"first failure\n".repeat(50), None);
+    let older = a.begin_action(None, "run_command", "retry").unwrap();
+    let newer = a.begin_action(None, "read_file", "build.yml").unwrap();
+    older.start(2);
+    older.write(2, ToolOutputStream::Stdout, b"retry running\n");
+    ledger.set_plan(&(1..=17).map(|i| format!("task {i}")).collect::<Vec<_>>());
+    p.draw().unwrap();
+    keys(&mut p, b"next draft\x1b[D\x1b[D\x1b[D\x1b[D\x1b[D");
+    keys(&mut p, b"\x1b[17~\x1b[Z\x1b[Z\x1b[C");
+    p.draw().unwrap();
+    keys(&mut p, b"\x1b[6~\x1b[18~\x1b[C\x1b[5~");
+    let before = paint(&mut p);
+    assert!(
+        before.contains("Plan 0/17") && before.contains("first failure"),
+        "{before}"
+    );
+    // A permission prompt takes the actual stdin lease over an inspector.
+    // The presenter must leave its answer untouched and keep both offsets.
+    {
+        let window = newt_core::tty::Terminal::suspend_for_prompt_to(
+            p.screen.tty.try_clone().unwrap(),
+            newt_core::tty::TerminalTaker::PermissionAuthorization,
+        );
+        window.ask("Allow fixture? [y/N] ").unwrap();
+        assert!(newt_core::tty::prompt_stdin_active());
+        keys(&mut p, b"n\n");
+        // The approval window owns canonical input until it drops.
+        assert_eq!(window.read_line().unwrap().trim_end(), "n");
+    }
+    newer.complete(result(true), "contents", None);
+    ledger.advance();
+    older.complete(result(true), "42 passed", None);
+    let after = paint(&mut p);
+    assert!(
+        after.contains("Plan 1/17") && after.contains("first failure"),
+        "{after}"
+    );
+    assert_eq!(p.editor.draft(), "next draft");
+    keys(&mut p, b"\x1b");
+    assert!(p.session.as_ref().unwrap().inspecting());
+    keys(&mut p, b"\x1b[F\x1b");
+    keys(&mut p, b"my ");
+    assert_eq!(p.editor.draft(), "next my draft");
+    keys(&mut p, b"\x1b[18~");
+    ledger.clear();
+    p.draw().unwrap();
+    assert!(!p.session.as_ref().unwrap().inspecting());
+    assert_eq!(p.queued.len(), 0);
+    p.show(b"reply once\r\n").unwrap();
+    p.show(b"another line\r\n").unwrap();
+    let tail = p
+        .screen
+        .tail
+        .iter()
+        .map(|b| String::from_utf8_lossy(b))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for marker in ["check both runners", "paste 001", "197 more", "reply once"] {
+        assert_eq!(tail.matches(marker).count(), 1, "{marker}: {tail}");
+    }
+    assert!(!tail.contains("paste 004") && !tail.contains("next my draft"));
+    p.finish().unwrap();
+}
