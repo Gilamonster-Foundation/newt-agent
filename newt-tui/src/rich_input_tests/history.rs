@@ -39,7 +39,8 @@ fn load_history_reads_nonblank_lines_oldest_first() {
 
 #[test]
 fn textarea_with_prefills_content_for_recall() {
-    let ta = textarea_with(Edit::Vi, "recalled prompt");
+    let mut ta = Editor::new(Edit::Vi);
+    ta.set_text("recalled prompt");
     assert_eq!(ta.lines(), &["recalled prompt".to_string()]);
 }
 
