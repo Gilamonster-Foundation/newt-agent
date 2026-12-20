@@ -907,11 +907,7 @@ impl<W: Write> Screen<W> {
         let mut widths = Vec::with_capacity(self.block_h as usize);
         if self.status_rows == 1 {
             let cols = self.cols as usize;
-            let chip = if self.queued > 0 {
-                format!(" ⏎ queued: {}", self.queued)
-            } else {
-                String::new()
-            };
+            let chip = queue_chip(self.queued, cols);
             let chip_w = newt_core::tty::str_width(&chip);
             let avail = cols.saturating_sub(chip_w + 1);
             let status = clip_to_width(&self.status, avail);
@@ -984,12 +980,33 @@ impl<W: Write> Screen<W> {
 }
 
 impl ScrollbackSink for Screen {
+    fn defers_submission(&self) -> bool {
+        self.anchor_footer
+    }
+
     fn insert(&mut self, lines: Vec<Line<'static>>) -> io::Result<()> {
         let rows = lines
             .iter()
             .map(line_to_ansi)
             .collect::<io::Result<Vec<_>>>()?;
         self.insert_rows(rows)
+    }
+}
+
+/// The queued count shares the status line during terminal resize.
+fn queue_chip(queued: usize, cols: usize) -> String {
+    if queued == 0 || cols == 0 {
+        return String::new();
+    }
+    let full = format!(" ⏎ queued: {queued}");
+    if newt_core::tty::str_width(&full) <= cols {
+        return full;
+    }
+    let compact = format!("+{queued}");
+    if compact.len() <= cols {
+        compact
+    } else {
+        "+".into()
     }
 }
 
@@ -2225,10 +2242,7 @@ impl Presenter {
                 }
                 match self.editor.on_event(other, &mut self.screen)? {
                     Some(EditorOutcome::Agent(action)) => self.agent_action(action),
-                    Some(outcome) => {
-                        self.on_outcome(outcome);
-                        Ok(())
-                    }
+                    Some(outcome) => self.on_outcome(outcome),
                     None => Ok(()),
                 }
             }
@@ -2625,17 +2639,21 @@ impl Presenter {
         result
     }
 
-    fn on_outcome(&mut self, outcome: EditorOutcome) {
+    fn on_outcome(&mut self, outcome: EditorOutcome) -> io::Result<()> {
         match outcome {
             // Routed to `agent_action` by `on_event`; it needs the terminal.
             EditorOutcome::Agent(_) => {}
-            EditorOutcome::Line(body) => self.submit(body),
+            EditorOutcome::Line(body) => {
+                self.accept_line(body)?;
+            }
             EditorOutcome::LineThenQuit(body) => {
-                self.submit(body);
+                if !self.accept_line(body)? {
+                    return Ok(());
+                }
                 // A line main took leaves no read pending, so this only arms
                 // the quit; a line a member took leaves main's read pending, so
                 // this quits now.
-                self.on_outcome(EditorOutcome::EndAndQuit);
+                self.on_outcome(EditorOutcome::EndAndQuit)?;
             }
             EditorOutcome::EndAndQuit => {
                 if let Some(reply) = self.pending_read.take() {
@@ -2661,6 +2679,40 @@ impl Presenter {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// Only the mounted session defers its echo and reset. A channel can
+    /// close while the operator is editing. A refused handoff leaves both
+    /// the text and the selection in the same editor.
+    fn accept_line(&mut self, body: String) -> io::Result<bool> {
+        if !self.screen.defers_submission() {
+            return Ok(self.submit(body));
+        }
+        #[cfg(feature = "live-spill")]
+        if let Some(archive) = self
+            .spills
+            .clone()
+            .filter(|_| !crate::chat::is_command(&crate::chat::operator_task(&body)))
+        {
+            use crate::session_history::Submission;
+            let submitted = archive
+                .enable_history()
+                .prompt(&body, || self.submit(body.clone()));
+            let echo = match submitted {
+                Submission::Rejected => return Ok(false),
+                Submission::Recorded => None,
+                Submission::Echo => Some(body.as_str()),
+            };
+            self.editor.accept_submission(&mut self.screen, echo)?;
+            return Ok(true);
+        }
+        if !self.submit(body.clone()) {
+            return Ok(false);
+        }
+        self.editor
+            .accept_submission(&mut self.screen, Some(&body))?;
+        Ok(true)
     }
 
     /// The session is about to serve `line`. It runs it as a command when it reads it as one,
@@ -2670,21 +2722,26 @@ impl Presenter {
     }
 
     /// A submitted line: the session's if it is waiting for one, otherwise
-    /// queued for the next `ReadLine`. It was already echoed into scrollback
-    /// by the editor, so a queued line reads back exactly like a sent one.
-    fn submit(&mut self, body: String) {
+    /// queued for the next `ReadLine`. Receiving it later never echoes it.
+    fn submit(&mut self, body: String) -> bool {
         match self.switch.route(self.surface.flock().map(|f| &**f), &body) {
-            crate::flock_view::Routed::Exit => return self.close(),
+            crate::flock_view::Routed::Exit => {
+                self.close();
+                return false;
+            }
             crate::flock_view::Routed::Main => {}
-            crate::flock_view::Routed::Sent => return,
+            crate::flock_view::Routed::Sent => return true,
             crate::flock_view::Routed::Gone(note) => {
                 let _ = self.show_rows(vec![note]);
-                return;
+                return false;
             }
         }
         if let Some(reply) = self.pending_read.take() {
             self.hand_over(&body);
-            let _ = reply.send(Ok(ReadOutcome::Line(body)));
+            if reply.send(Ok(ReadOutcome::Line(body))).is_err() {
+                self.serving_command = false;
+                return false;
+            }
         } else {
             self.queued.push(body, self.turn.is_some());
             self.screen.queued = self.queued.len();
@@ -2697,6 +2754,7 @@ impl Presenter {
                 }
             }
         }
+        true
     }
 
     /// The operator is leaving. A turn in the way is stopped as Ctrl-C stops
@@ -2836,6 +2894,21 @@ pub(crate) fn supported() -> bool {
 #[cfg_attr(test, serial_test::serial(tty_arbiter))]
 #[cfg(test)]
 mod tests {
+    /// #3794. Queuing a long paste then shrinking below the width of
+    /// the pending count used to underflow its right-aligned column.
+    #[test]
+    fn a_queued_draft_never_overflows_the_resized_status_row() {
+        for width in 0..40 {
+            for queued in [0, 1, 347, usize::MAX] {
+                let chip = super::queue_chip(queued, width);
+                assert!(newt_core::tty::str_width(&chip) <= width);
+                assert_eq!(chip.is_empty(), width == 0 || queued == 0);
+            }
+        }
+        assert_eq!(super::queue_chip(2, 9), "+2");
+        assert_eq!(super::queue_chip(2, 80), " ⏎ queued: 2");
+    }
+
     /// **The presenter USES the guard** (#1925), which the PTY tests cannot
     /// show. They prove `RawModeGuard` restores; a guard that is correct and
     /// unused is exactly the state these files were in before #1897.
@@ -4331,6 +4404,12 @@ mod tests {
 /// behaviours have to be proven by ONE cockpit, in sequence, which is what the
 /// single test below does. The panic path is proven separately against the
 /// modes guard itself, which is the mechanism that makes the guarantee.
+#[cfg(all(test, feature = "live-spill"))]
+#[path = "presenter_prompts.rs"]
+mod prompt_acceptance;
+#[cfg(all(test, feature = "live-spill"))]
+pub(crate) use prompt_acceptance::rich_prompts_case;
+
 #[cfg(all(test, feature = "live-spill"))]
 #[path = "presenter_actions.rs"]
 mod action_acceptance;
