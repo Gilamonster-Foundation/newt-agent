@@ -134,3 +134,14 @@ fn spill_lines_defaults_to_3_and_overrides() {
     let set: TuiConfig = toml::from_str("spill_lines = 7").unwrap();
     assert_eq!(set.spill_lines, 7);
 }
+
+#[test]
+fn live_session_defaults_stick_and_the_banner_can_scroll_away() {
+    let defaults: TuiConfig = toml::from_str("").unwrap();
+    assert!(!defaults.scroll_banner);
+    assert_eq!(defaults.spill_window_percent, 40);
+    let scroll: TuiConfig =
+        toml::from_str("scroll_banner = true\nspill_window_percent = 60").unwrap();
+    assert!(scroll.scroll_banner);
+    assert_eq!(scroll.spill_window_percent, 60);
+}
