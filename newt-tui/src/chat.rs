@@ -11484,7 +11484,8 @@ fn session_body(
                     });
                     // Under the cockpit the live viewport is not constructed:
                     // it paints with cursor motion the presenter drops by design
-                    // (v1). The tool spinner (#1727) covers liveness meanwhile.
+                    // The action history owns live feedback for claimed
+                    // calls. Others keep the tool spinner (#1727).
                     #[cfg(feature = "live-spill")]
                     let live_spill = (configured_spill_lines > 0
                         && live_spill_capable(terminal_owns_turn))
