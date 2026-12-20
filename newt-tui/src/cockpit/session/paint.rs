@@ -65,6 +65,7 @@ impl Session {
         for (i, row) in list
             .layout()
             .into_iter()
+            .skip(self.skipped())
             .take(self.history_rows().into())
             .enumerate()
         {
@@ -75,7 +76,9 @@ impl Session {
             let (text, style) = match row {
                 FoldRow::Header { item, selected, .. } => {
                     let data = &list.items()[item];
-                    let mark = if list.reading(&data.id).is_some_and(|r| r.expanded) {
+                    let mark = if data.detail.is_none() {
+                        "-"
+                    } else if list.reading(&data.id).is_some_and(|r| r.expanded) {
                         "v"
                     } else {
                         ">"
@@ -85,7 +88,11 @@ impl Session {
                     } else {
                         "F6 inspect"
                     };
-                    let text = format!("{mark} {}   {}   {hint}", data.summary, data.status);
+                    let text = if item == 0 {
+                        format!("{mark} {}   {}   {hint}", data.summary, data.status)
+                    } else {
+                        format!("{mark} {}", data.summary)
+                    };
                     let style = if selected && self.inspecting() {
                         Style::default().add_modifier(Modifier::REVERSED)
                     } else {
@@ -93,12 +100,21 @@ impl Session {
                     };
                     (text, style)
                 }
-                FoldRow::Body { line, .. } => {
+                FoldRow::Body { item: 0, line, .. } => {
                     let Some((_, text)) = self.preamble.rows.get(line) else {
                         continue;
                     };
                     (format!(" | {text}"), Style::default())
                 }
+                #[cfg(feature = "live-spill")]
+                FoldRow::Body { item, line, .. } => {
+                    let Some(text) = self.actions.text(item, line) else {
+                        continue;
+                    };
+                    (text, Style::default())
+                }
+                #[cfg(not(feature = "live-spill"))]
+                FoldRow::Body { .. } => continue,
                 FoldRow::Hint { .. } => continue,
             };
             frame.render_widget(Paragraph::new(text).style(style), line(position));
