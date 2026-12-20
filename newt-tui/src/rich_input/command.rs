@@ -85,7 +85,7 @@ pub(super) fn is_bang_escape(body: &str) -> bool {
 /// Number of characters hidden behind the live `!` prompt marker. The chat
 /// dispatcher trims before applying `bang_command`, so leading whitespace is
 /// projected away here too; the underlying editor buffer remains untouched.
-fn bang_prefix_chars(body: &str) -> Option<usize> {
+pub(super) fn bang_prefix_chars(body: &str) -> Option<usize> {
     if !is_bang_escape(body) {
         return None;
     }
@@ -153,8 +153,8 @@ pub(super) fn bang_view<'a>(textarea: &TextArea<'a>) -> Option<BangView<'a>> {
 /// selection armed: typing into one would otherwise replace text the operator
 /// cannot see as selected. Keeping both the source and projection unselected
 /// is the smallest behavior that makes displayed and editing state agree.
-pub(super) fn cancel_hidden_bang_selection(textarea: &mut TextArea<'_>) {
-    if textarea.is_selecting() && is_bang_escape(&textarea.lines().join("\n")) {
-        textarea.cancel_selection();
+pub(super) fn cancel_hidden_bang_selection(editor: &mut newtui::editor::Editor) {
+    if editor.selection().is_some() && is_bang_escape(&editor.text()) {
+        editor.cancel_selection();
     }
 }
