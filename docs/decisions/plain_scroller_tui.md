@@ -482,6 +482,14 @@ startup output in memory, strips terminal controls, and identifies an
 evicted prefix. Reopening the preamble reads that memory. It never repeats
 setup, appends to a saved conversation or rewrites native scrollback.
 
+Only an explicitly focused inspector uses the Rich pager's temporary
+screen. Some terminals save live rows to native scrollback before reporting
+a resize. The temporary screen keeps those rows, including the unsubmitted
+draft, out of that history. As with F4 inspection during a turn (#2444),
+the presenter keeps the keyboard and the live session. It restores the
+primary screen for transcript writes, questions and exit. Startup and
+ordinary editing stay inline.
+
 The default banner condenses to one status line as output fills the body.
 To let it scroll away or change the fraction available to an open entry,
 set the following in the existing configuration file.
