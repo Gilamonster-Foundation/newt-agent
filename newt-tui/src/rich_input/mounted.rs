@@ -574,8 +574,7 @@ impl MountedEditor {
                 if body.trim().is_empty() {
                     return Ok(Some(EditorOutcome::EndAndQuit));
                 }
-                echo_submitted(sink, &body, self.gutter)?;
-                self.reset_after_submit();
+                self.prepare_submit(sink, &body)?;
                 Some(EditorOutcome::LineThenQuit(body))
             }
             // #1669 16.3: a tab motion leaves the editor immediately —
@@ -596,9 +595,29 @@ impl MountedEditor {
     /// place — [`Editor::reset_for_new_line`].
     /// Commit `body` to scrollback as the operator's line and start fresh.
     fn submit(&mut self, sink: &mut dyn ScrollbackSink, body: String) -> io::Result<EditorOutcome> {
-        echo_submitted(sink, &body, self.gutter)?;
-        self.reset_after_submit();
+        self.prepare_submit(sink, &body)?;
         Ok(EditorOutcome::Line(body))
+    }
+
+    fn prepare_submit(&mut self, sink: &mut dyn ScrollbackSink, body: &str) -> io::Result<()> {
+        if !sink.defers_submission() {
+            self.accept_submission(sink, Some(body))?;
+        }
+        Ok(())
+    }
+
+    /// Only the owner that accepted this draft may clear it. Rich history
+    /// supplies its own preview and passes no additional echo here.
+    pub(crate) fn accept_submission(
+        &mut self,
+        sink: &mut dyn ScrollbackSink,
+        echo: Option<&str>,
+    ) -> io::Result<()> {
+        if let Some(text) = echo {
+            echo_submitted(sink, text, self.gutter)?;
+        }
+        self.reset_after_submit();
+        Ok(())
     }
 
     fn reset_after_submit(&mut self) {
@@ -610,3 +629,6 @@ impl MountedEditor {
         self.palette.close();
     }
 }
+
+#[cfg(all(test, unix))]
+mod deferred;
