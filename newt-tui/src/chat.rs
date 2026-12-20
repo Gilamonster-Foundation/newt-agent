@@ -3116,6 +3116,7 @@ fn session_body(
         startup(crate::cockpit::session::Signal::Configure {
             sticky: !tui.scroll_banner,
             percent: tui.spill_window_percent,
+            preview: tui.prompt_preview_rows,
             color: crate::color::resolve_color_mode(&|key| std::env::var(key).ok(), tui.color),
         });
     }
@@ -4133,7 +4134,12 @@ fn session_body(
     let experience_store = newt_core::SessionExperienceStore::default();
     // Step 26.6b (#586): session-scoped plan ledger for the scheduled view.
     // Task-specific → CLEARED on /new (like the scratchpad).
-    let step_ledger = newt_core::SessionStepLedger::default();
+    let step_owner = std::sync::Arc::new(newt_core::SessionStepLedger::default());
+    let step_ledger = step_owner.as_ref();
+    #[cfg(all(unix, feature = "rich-tui"))]
+    startup(crate::cockpit::session::Signal::Plan(
+        crate::cockpit::session::plan::reader(step_owner.clone()),
+    ));
     // #1662: `lifecycle_session` (minted above) replaced
     // `SystemTime::now().as_secs()`, so two Newts launched in the same second —
     // a script, a tab restore, a Herdr layout opening several panes — no longer
@@ -4306,7 +4312,7 @@ fn session_body(
                 active_conversation_id: &mut active_conversation_id,
                 compress_state: &mut compress_state,
                 scratchpad: &scratchpad_store,
-                step_ledger: &step_ledger,
+                step_ledger,
                 active_prompt_context: &mut active_prompt_context,
                 mode_states: &conversation_mode_states,
                 baseline: &preference_baseline,
@@ -4372,7 +4378,7 @@ fn session_body(
             active_conversation_id: &mut active_conversation_id,
             compress_state: &mut compress_state,
             scratchpad: &scratchpad_store as &dyn newt_core::ScratchpadStore,
-            step_ledger: &step_ledger as &dyn newt_core::StepLedger,
+            step_ledger: step_ledger as &dyn newt_core::StepLedger,
             active_prompt_context: &mut active_prompt_context,
             mode_states: &conversation_mode_states,
             sink: Some(&*report_sink),
@@ -4491,7 +4497,7 @@ fn session_body(
                     &mut session_opted_fresh,
                     &mut ConversationScopedState {
                         scratchpad: &scratchpad_store,
-                        step_ledger: &step_ledger,
+                        step_ledger,
                         active_prompt_context: &mut active_prompt_context,
                     },
                 );
@@ -5073,8 +5079,8 @@ fn session_body(
         // #3370: `/flock shepherd on|off` changed what approving the unanswered
         // plan does, so its question is asked again here, before any input.
         if let Some(awaiting) = pending_reapproval.take() {
-            let ledger_now = newt_core::StepLedger::snapshot(&step_ledger);
-            let ledger_plan = newt_core::plan_block(&step_ledger);
+            let ledger_now = newt_core::StepLedger::snapshot(step_ledger);
+            let ledger_plan = newt_core::plan_block(step_ledger);
             let mut gate = crate::permissions::QuestionGate(&ask_surface);
             ask_plan_approval!(
                 interactive
@@ -5129,7 +5135,7 @@ fn session_body(
                 roles,
                 role_dir: newt_core::Config::user_config_dir().map(|dir| dir.join("personas")),
                 roster: &roster,
-                ledger: &step_ledger,
+                ledger: step_ledger,
                 attempts: tui.shepherd_attempts,
                 cancel: &run_cancel,
                 trials: newt_core::agentic::shepherd::trials_path(),
@@ -7858,7 +7864,7 @@ fn session_body(
                             &mut session_opted_fresh,
                             &mut ConversationScopedState {
                                 scratchpad: &scratchpad_store,
-                                step_ledger: &step_ledger,
+                                step_ledger,
                                 active_prompt_context: &mut active_prompt_context,
                             },
                         );
@@ -8181,7 +8187,7 @@ fn session_body(
                                     compress_state: &mut compress_state,
                                     scratchpad: &scratchpad_store
                                         as &dyn newt_core::ScratchpadStore,
-                                    step_ledger: &step_ledger as &dyn newt_core::StepLedger,
+                                    step_ledger: step_ledger as &dyn newt_core::StepLedger,
                                     active_prompt_context: &mut active_prompt_context,
                                     mode_states: &conversation_mode_states,
                                     sink: Some(&*report_sink),
@@ -8522,7 +8528,7 @@ fn session_body(
                                                     compress_state: &mut compress_state,
                                                     scratchpad: &scratchpad_store
                                                         as &dyn newt_core::ScratchpadStore,
-                                                    step_ledger: &step_ledger
+                                                    step_ledger: step_ledger
                                                         as &dyn newt_core::StepLedger,
                                                     active_prompt_context:
                                                         &mut active_prompt_context,
@@ -8767,7 +8773,7 @@ fn session_body(
                                                             compress_state: &mut compress_state,
                                                             scratchpad: &scratchpad_store
                                                                 as &dyn newt_core::ScratchpadStore,
-                                                            step_ledger: &step_ledger
+                                                            step_ledger: step_ledger
                                                                 as &dyn newt_core::StepLedger,
                                                             active_prompt_context:
                                                                 &mut active_prompt_context,
@@ -10876,7 +10882,7 @@ fn session_body(
                     // Plan-before-act: what the ledger held before this turn,
                     // so the turn-end hook can tell a plan set now from one
                     // carried over.
-                    let plan_before = newt_core::StepLedger::snapshot(&step_ledger);
+                    let plan_before = newt_core::StepLedger::snapshot(step_ledger);
                     let turn_manager = context_manager(&cfg, context_manager_override);
                     let turn_features =
                         context_features(&cfg, turn_manager, &context_features_override, inf_kind);
@@ -11136,14 +11142,14 @@ fn session_body(
                     // turn head as labelled advisory data, not system policy.
                     let scheduled_on = turn_features.scheduled;
                     let mut plan = scheduled_on
-                        .then(|| newt_core::plan_block(&step_ledger))
+                        .then(|| newt_core::plan_block(step_ledger))
                         .flatten();
                     if let (Some(plan), Some(host)) = (&mut plan, &shepherd_host) {
                         if newt_core::config::shepherd_setting(&cfg).hands_plans_to_members()
                             && crate::shepherd_run::seated_on(&cfg, &choice).is_ok()
                         {
                             if let Some(guidance) = plan_check_notices(
-                                &newt_core::StepLedger::snapshot(&step_ledger),
+                                &newt_core::StepLedger::snapshot(step_ledger),
                                 host.default_check().as_deref(),
                                 None,
                                 false,
@@ -11740,7 +11746,7 @@ fn session_body(
                                         // Step 26.6b (#586): the plan ledger for
                                         // update_plan — Some only when on.
                                         step_ledger: scheduled_on
-                                            .then_some(&step_ledger as &dyn newt_core::StepLedger),
+                                            .then_some(step_ledger as &dyn newt_core::StepLedger),
                                         // #307: the clamped effective caveats (base ∩
                                         // preset). Identical to `cap.caveats()` when no
                                         // posture is active.
@@ -12073,7 +12079,7 @@ fn session_body(
                             &pricing,
                             &mut memory,
                             &scratchpad_store,
-                            &step_ledger,
+                            step_ledger,
                             artifact_sink,
                             active_prompt_context.as_ref(),
                             artifact_source,
@@ -12115,6 +12121,11 @@ fn session_body(
                                         })
                                         .flatten()
                                         .unwrap_or(display_reply);
+                                // History retains the permitted reply. Its only
+                                // transcript writer is still the normal stream or
+                                // fallback below, including the pause footer.
+                                #[cfg(all(unix, feature = "rich-tui", feature = "live-spill"))]
+                                completed_spills.reply(&display_reply);
                                 if was_streamed && paused {
                                     // The model text was emitted incrementally;
                                     // only the deterministic footer remains to be
@@ -12205,13 +12216,13 @@ fn session_body(
                                     let exit_requested = plan_state.take_exit_requested();
                                     let set_plan_this_turn = newt_core::fresh_multi_step_plan(
                                         &plan_before,
-                                        &newt_core::StepLedger::snapshot(&step_ledger),
+                                        &newt_core::StepLedger::snapshot(step_ledger),
                                     );
                                     // #3370: while a stopped shepherd run waits on the
                                     // planner, any revision of the open steps is a plan
                                     // the operator has not approved yet.
                                     let mut ledger_now =
-                                        newt_core::StepLedger::snapshot(&step_ledger);
+                                        newt_core::StepLedger::snapshot(step_ledger);
                                     let submitted_a_plan = turn_tool_events
                                         .iter()
                                         .any(|e| e.tool == "update_plan" && e.ok);
@@ -12238,9 +12249,9 @@ fn session_body(
                                     // A resumed proposal may predate verify normalization.
                                     // Persist the same commands the operator will see and dispatch.
                                     if approval_due && ledger_now.prepare_verify_commands() {
-                                        newt_core::StepLedger::restore(&step_ledger, &ledger_now);
+                                        newt_core::StepLedger::restore(step_ledger, &ledger_now);
                                     }
-                                    let ledger_plan = newt_core::plan_block(&step_ledger);
+                                    let ledger_plan = newt_core::plan_block(step_ledger);
                                     // The operator answers about a plan they can
                                     // see: when a question follows and no draft
                                     // was presented, the ledger's own block is
@@ -12711,7 +12722,7 @@ fn session_body(
                                     &pricing,
                                     &mut memory,
                                     &scratchpad_store,
-                                    &step_ledger,
+                                    step_ledger,
                                     artifact_sink,
                                     active_prompt_context.as_ref(),
                                     artifact_source,
