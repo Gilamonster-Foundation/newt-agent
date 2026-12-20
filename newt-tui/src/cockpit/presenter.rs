@@ -972,10 +972,11 @@ impl<W: Write> Screen<W> {
             y: (placed >> 16) as u16,
             x: (placed & 0xFFFF) as u16,
         });
+        let colors = !crossterm::style::Colored::ansi_color_disabled_memoized();
         widths.extend((area.top()..area.bottom()).map(|y| {
             (area.left()..area.right())
                 .rev()
-                .find(|&x| frame.buffer[(x, y)].symbol() != " ")
+                .find(|&x| reflows(&frame.buffer[(x, y)], colors))
                 .map_or(0, |x| usize::from(x - area.left()) + 1)
         }));
         self.painted_widths = widths;
@@ -1149,6 +1150,12 @@ fn reveal_bytes(tail: &VecDeque<Row>, cols: u16, top: u16, shown: u16) -> io::Re
 /// (possibly smaller) new screen.
 fn resize_erase_from(old_top: u16, new_top: u16, rows: u16) -> u16 {
     old_top.min(new_top).min(rows.saturating_sub(1))
+}
+
+/// Tmux reflows a styled space, but discards unstyled trailing blanks.
+/// Crossterm can suppress colors while still writing bold and reverse.
+fn reflows(cell: &Cell, colors: bool) -> bool {
+    cell.symbol() != " " || !cell.modifier.is_empty() || (colors && *cell != Cell::EMPTY)
 }
 
 /// How many rows the old block grows by when a terminal reflows it at `cols`:
@@ -3621,6 +3628,83 @@ mod tests {
             .collect()
     }
 
+    fn test_chrome() -> crate::rich_input::Chrome<'static> {
+        crate::rich_input::Chrome {
+            mouse_handed_back: false,
+            model: "m",
+            endpoint: "e",
+            gauge: None,
+            session: "s",
+            headline: "",
+            modal: None,
+            background_jobs: &[],
+            tabs: &[],
+            tools: "",
+        }
+    }
+
+    fn draw_ready_prompt<W: Write>(screen: &mut Screen<W>, color: bool) {
+        let mut session = Session::new(color);
+        session.signal(Signal::Finish(Phase::Ready));
+        assert_eq!(session.measure(80, 24, 3), 5);
+        screen.anchor_footer = true;
+        screen.status_rows = 0;
+        let editor = MountedEditor::new(crate::rich_input::Edit::Emacs, Some(0), Vec::new(), "hi");
+        screen
+            .draw(&editor, test_chrome(), false, Some((&session, false)))
+            .unwrap();
+    }
+
+    /// #3793. The terminal wraps the title's styled spaces, but the
+    /// unstyled space after the ready summary occupies no terminal cells.
+    #[test]
+    fn styled_prompt_widths_distinguish_paint_from_empty_cells() {
+        let mut padding = Cell::EMPTY;
+        padding.set_bg(ratatui::style::Color::Blue);
+        assert!(reflows(&padding, true));
+        assert!(!reflows(&padding, false));
+        padding.modifier = Modifier::BOLD;
+        assert!(reflows(&padding, false));
+
+        for color in [true, false] {
+            let (mut screen, _) = screen_with_block(80, 24, 19, 5, &[], (0, 0));
+            draw_ready_prompt(&mut screen, color);
+            assert_eq!(screen.painted_widths[0], 80);
+            assert!(screen.painted_widths[1] < 39);
+            assert_eq!(reflow_growth(&screen.painted_widths[..2], 39), 2);
+        }
+    }
+
+    /// #3793. Narrowing an active prompt used to leave a second banner
+    /// above the live one. Erase the old block and preserve every transcript row.
+    #[test]
+    #[ignore = "real tmux terminal; weekly/release real-resource tier"]
+    fn a_real_terminal_reflows_a_styled_prompt_without_leaking_chrome() {
+        let Some(term) = RealTerminal::open() else {
+            return;
+        };
+        let expected: Vec<String> = (0..19).map(|n| format!("T{n:02}")).collect();
+        term.write(&format!("\x1b[H\x1b[J{}", expected.join("\r\n")));
+        let mut screen = screen_on((term.tty(), term.tty()), 80, 24, 19, 5, &[], (0, 0));
+        draw_ready_prompt(&mut screen, true);
+        let ready = term.screen(|rows| rows[22].contains("hi"));
+        assert!(ready[19].contains("Newt") && ready[20].contains("Session ready"));
+
+        term.tmux(&["resize-window", "-x", "39", "-y", "13"]);
+        let frame = screen.caret_frame.unwrap();
+        let measured = block_top_from_reply(term.cursor_row(), frame.y - frame.top);
+        screen.resize(39, 13, 5, 0, measured).unwrap();
+        term.paint_block(screen.top, screen.block_h);
+        let history = term.history(|rows| rows.len() == 13 && rows[12] == "B4");
+        assert_eq!(transcript_rows(&history), expected, "{history:?}");
+        assert!(
+            !history
+                .iter()
+                .any(|r| r.contains("Ready") || r.contains("Session ready")),
+            "{history:?}"
+        );
+    }
+
     /// #3041: split (narrow), draw, close the split (widen), draw. A screen part-filled
     /// with transcript keeps the block where it is through both reflows, so no erase may
     /// start above row 10: rows 0..10 are transcript.
@@ -4109,18 +4193,7 @@ mod tests {
         screen.caret_frame = None;
         screen.status = b"working".to_vec();
         let editor = MountedEditor::new(crate::rich_input::Edit::Emacs, None, Vec::new(), "hi");
-        let chrome = crate::rich_input::Chrome {
-            mouse_handed_back: false,
-            model: "m",
-            endpoint: "e",
-            gauge: None,
-            session: "s",
-            headline: "",
-            modal: None,
-            background_jobs: &[],
-            tabs: &[],
-            tools: "",
-        };
+        let chrome = test_chrome();
         screen.draw(&editor, chrome, false, None).unwrap();
 
         let log = log.0.lock().unwrap();
