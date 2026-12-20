@@ -574,6 +574,10 @@ pub struct TuiConfig {
     #[serde(default = "default_spill_window_percent")]
     pub spill_window_percent: u8,
 
+    /// Wrapped rows in a submitted prompt preview. Zero displays all.
+    #[serde(default = "default_prompt_preview_rows")]
+    pub prompt_preview_rows: u16,
+
     /// The mouse-driven spill-viewport tier (#1303): a click folds or unfolds a
     /// spill excerpt, the wheel scrolls an open one, and the live-spill
     /// viewport takes wheel/click scroll. Default **on** (operator decision,
@@ -886,6 +890,10 @@ fn default_shepherd_worktree() -> bool {
     true
 }
 
+fn default_prompt_preview_rows() -> u16 {
+    3
+}
+
 fn default_spill_window_percent() -> u8 {
     40
 }
@@ -993,6 +1001,7 @@ impl Default for TuiConfig {
             no_splash: false,
             scroll_banner: false,
             spill_window_percent: default_spill_window_percent(),
+            prompt_preview_rows: default_prompt_preview_rows(),
             mouse_viewport: default_mouse_viewport(),
             edit_mode: EditMode::Nano,
             prefix_key: None,
