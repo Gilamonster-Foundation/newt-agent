@@ -124,7 +124,7 @@ fn special_command_rendering_bang_height_uses_command_geometry_for_every_gutter(
         for gutter in [None, Some(0), Some(1), Some(7), Some(30)] {
             let body = format!("!{}", "x".repeat(tail_len));
             let mut mounted = MountedEditor::new(Edit::Emacs, gutter, Vec::new(), &body);
-            let shown = bang_view(&mounted.textarea).expect("a real bang escape");
+            let shown = bang_view(&mounted.editor.presentation()).expect("a real bang escape");
             let prompt = command_line(CommandKind::Bang, "");
             let drawn_rows = overhang_rows(
                 &prompt,
@@ -178,10 +178,10 @@ fn special_command_rendering_recedes_bang_and_ex_behind_a_modal() {
     assert_eq!(bang_styles[0].bg, Some(INACTIVE_COMMAND_BG));
 
     let mut ex_editor = vi_editor();
-    let mut ex_textarea = TextArea::default();
-    ex_editor.input(special(KeyCode::Esc), &mut ex_textarea);
-    ex_editor.input(key(':'), &mut ex_textarea);
-    type_chars(&mut ex_editor, &mut ex_textarea, "help");
+    let ex_textarea = TextArea::default();
+    ex_editor.input(special(KeyCode::Esc));
+    ex_editor.input(key(':'));
+    type_chars(&mut ex_editor, "help");
     let (_, ex_styles) = rendered_row_with(&ex_textarea, &ex_editor, 40, 3, 1, Some(1), true);
     assert_eq!(ex_styles[0].fg, Some(Color::DarkGray));
     assert_eq!(ex_styles[0].bg, Some(INACTIVE_COMMAND_BG));
@@ -260,24 +260,22 @@ fn special_command_rendering_contextual_emoji_echoes_fit_cells() {
 fn special_command_rendering_cancels_an_invisible_bang_selection_before_editing() {
     let mut mounted = MountedEditor::new(Edit::Emacs, Some(1), Vec::new(), "! date");
     let mut sink = RecordingSink::default();
-    mounted.textarea.move_cursor(CursorMove::Jump(0, 2));
-    mounted.textarea.start_selection();
-    mounted.textarea.move_cursor(CursorMove::End);
-    assert!(mounted.textarea.is_selecting());
+    assert!(mounted.editor.select_bytes(2, mounted.editor.text().len()));
+    assert!(mounted.editor.selection().is_some());
     assert!(
-        bang_view(&mounted.textarea).is_none(),
+        bang_view(&mounted.editor.presentation()).is_none(),
         "the renderer must not fabricate an unselected bang projection"
     );
 
     mounted.on_event(Event::Key(key('X')), &mut sink).unwrap();
 
-    assert_eq!(mounted.textarea.lines(), ["! dateX"]);
+    assert_eq!(mounted.editor.lines(), ["! dateX"]);
     assert!(
-        !mounted.textarea.is_selecting(),
+        mounted.editor.selection().is_none(),
         "display and editing state both remain unselected"
     );
     assert!(
-        bang_view(&mounted.textarea).is_some(),
+        bang_view(&mounted.editor.presentation()).is_some(),
         "normal bang chrome resumes after selection normalization"
     );
 }
@@ -343,7 +341,7 @@ fn special_command_rendering_shift_enter_does_not_echo_an_open_ex_line() {
 
     assert!(sink.batches.is_empty(), "Shift-Enter executes nothing");
     assert_eq!(mounted.editor.ex(), Some("help"));
-    assert_eq!(mounted.textarea.lines().len(), 2, "it inserts a newline");
+    assert_eq!(mounted.editor.lines().len(), 2, "it inserts a newline");
 }
 
 #[test]
@@ -362,7 +360,7 @@ fn special_command_rendering_does_not_commit_an_unconfirmed_ex_command() {
             .unwrap();
     }
 
-    assert!(mounted.editor.confirm_prompt().is_some());
+    assert!(mounted.editor.confirming());
     assert!(
         sink.batches.is_empty(),
         "requesting confirmation is not executing :wq"
@@ -393,7 +391,7 @@ fn special_command_rendering_confirmed_ex_preserves_and_echoes_its_spelling() {
             .on_event(Event::Key(special(KeyCode::Enter)), &mut sink)
             .unwrap();
 
-        assert!(mounted.editor.confirm_prompt().is_some());
+        assert!(mounted.editor.confirming());
         assert!(sink.batches.is_empty(), "confirmation is still ephemeral");
         assert_eq!(
             mounted
@@ -452,10 +450,10 @@ fn special_command_rendering_insert_colon_remains_chat() {
 #[test]
 fn special_command_rendering_single_line_ex_hides_the_draft() {
     let mut editor = vi_editor();
-    let mut textarea = TextArea::new(vec!["draft".to_string()]);
-    editor.input(special(KeyCode::Esc), &mut textarea);
-    editor.input(key(':'), &mut textarea);
-    type_chars(&mut editor, &mut textarea, "help");
+    let textarea = TextArea::new(vec!["draft".to_string()]);
+    editor.input(special(KeyCode::Esc));
+    editor.input(key(':'));
+    type_chars(&mut editor, "help");
 
     let (row, styles) = rendered_row(&textarea, &editor, 40, 3, 1);
     assert!(row.starts_with(":help"), "ex command owns the row: {row:?}");
@@ -478,10 +476,10 @@ fn special_command_rendering_vi_ex_cursor_uses_terminal_cells() {
         (vec!["draft".to_string(), "second".to_string()], 4, 2),
     ] {
         let mut editor = vi_editor();
-        let mut textarea = TextArea::new(lines);
-        editor.input(special(KeyCode::Esc), &mut textarea);
-        editor.input(key(':'), &mut textarea);
-        type_chars(&mut editor, &mut textarea, "日本");
+        let textarea = TextArea::new(lines);
+        editor.input(special(KeyCode::Esc));
+        editor.input(key(':'));
+        type_chars(&mut editor, "日本");
 
         assert_eq!(
             rendered_cursor_with(&textarea, &editor, 40, height, Some(1)),
