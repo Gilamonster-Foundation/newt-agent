@@ -346,7 +346,7 @@ pub(crate) fn visible_width(row: &[u8]) -> usize {
 
 /// The characters of a row as the terminal shows them, each with its width,
 /// styling dropped: what a selection over the row copies (#3474).
-#[cfg(unix)]
+#[cfg(any(unix, test))]
 pub(crate) fn plain_cells(row: &[u8]) -> Vec<(char, usize)> {
     let (tokens, _) = scan(row);
     tokens
@@ -808,13 +808,15 @@ mod tests {
         assert_eq!(visible_width(&clipped), 6);
     }
 
-    #[cfg(feature = "live-spill")]
+    /// The Unix presenter and all test targets need this projection.
+    /// Gating it only on Unix broke the Windows test build for #3793.
     #[test]
     fn plain_cells_drop_styling_and_keep_widths() {
         assert_eq!(
             plain_cells(b"\x1b[1ma\x1b[0m\xe4\xbd\xa0b"),
             vec![('a', 1), ('你', 2), ('b', 1)]
         );
+        assert_eq!(plain_cells(b"\x1b[0m"), Vec::new());
     }
 
     #[test]
