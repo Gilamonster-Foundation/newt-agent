@@ -46,6 +46,17 @@ fn wrap_segments_uses_contextual_emoji_widths() {
     }
 }
 
+/// Splitting before a presentation selector made the inline editor show
+/// half a grapheme in a narrow pane, even when Backspace removed it whole.
+#[test]
+fn embedded_editor_wraps_one_grapheme_together_at_the_minimum_width() {
+    for cluster in ["❤️", "👩‍🔬", "e\u{301}"] {
+        let rows = wrap_segments(&format!("{cluster}z"), 1, 1);
+        assert_eq!(rows[0].1, cluster);
+        assert_eq!(rows[1], (cluster.chars().count(), "z".to_owned()));
+    }
+}
+
 #[test]
 fn overhang_rows_cursor_uses_contextual_emoji_widths() {
     let prompt = Line::from("!");
