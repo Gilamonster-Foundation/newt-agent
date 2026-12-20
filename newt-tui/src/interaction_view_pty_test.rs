@@ -196,6 +196,8 @@ fn interaction_view_child() {
         "cockpit_acceptance" => {
             crate::cockpit::presenter::cockpit_acceptance_case();
         }
+        #[cfg(feature = "live-spill")]
+        "rich_actions" => crate::cockpit::presenter::rich_actions_case(),
         "rich_startup" => crate::cockpit::presenter::rich_startup_case(),
         "startup_migration" => {
             crate::cockpit::presenter::startup_migration_case();
@@ -470,6 +472,7 @@ fn spawn_child(pty: &Pty, mode: &str) -> std::process::Child {
     if matches!(
         mode,
         "rich_startup"
+            | "rich_actions"
             | "cockpit_bang"
             | "cockpit_buffered_input"
             | "cockpit_pager"
