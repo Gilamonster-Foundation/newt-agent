@@ -158,6 +158,30 @@ impl FileChangePresentation {
         ))
     }
 
+    /// Use the captured model only if this operator view still carries
+    /// its receipt. An unrelated override must never disclose the change.
+    pub(crate) fn activity_diff(
+        &self,
+        raw: &str,
+        displayed: &str,
+    ) -> Option<(String, (usize, usize))> {
+        let (prefix, suffix) = self.surrounding_display_text(raw, displayed)?;
+        let counts = self
+            .changes
+            .files()
+            .iter()
+            .fold((0, 0), |(added, removed), file| {
+                (added + file.additions(), removed + file.removals())
+            });
+        let diff = safe_text(&self.changes.to_unified());
+        let separator = if prefix.is_empty() || prefix.ends_with('\n') {
+            ""
+        } else {
+            "\n"
+        };
+        Some((format!("{prefix}{separator}{diff}{suffix}"), counts))
+    }
+
     /// Complete logical projection at the current width. NewtUI reports the
     /// row count even when the one-row measuring rectangle has no source room.
     pub fn complete_projection(&self, width: usize) -> DiffProjection {
