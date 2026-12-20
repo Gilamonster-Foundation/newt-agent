@@ -166,3 +166,6 @@ fn only_a_click_on_the_same_visible_header_toggles_its_action() {
     call.complete(outcome(true), "final", None);
     assert!(frame(&mut s, 70, 19).contains("final"));
 }
+
+mod combined;
+mod landmarks;
