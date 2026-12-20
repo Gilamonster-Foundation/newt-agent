@@ -1,6 +1,6 @@
 //! Session focus and pointer translation. The top of the editor block
 //! moves when a transcript line is committed or a status row appears.
-use super::{Action, Effect, Key, Session, HISTORY, START};
+use super::{Action, Effect, Key, Session, HISTORY, PLAN, START};
 #[cfg(feature = "live-spill")]
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use newtui::components::fold_list::FoldRow;
@@ -20,7 +20,7 @@ impl Session {
         let Some(list) = self.ui.list(HISTORY) else {
             return 0;
         };
-        if self.inspecting() || !list.following() {
+        if self.ui.focused() == Some(HISTORY) || !list.following() {
             return 0;
         }
         list.layout()
@@ -47,6 +47,10 @@ impl Session {
     }
 
     pub(super) fn inspect(&mut self, key: Key) {
+        if self.ui.focused() == Some(PLAN) {
+            self.ui.dispatch(key);
+            return;
+        }
         if key == Key::Home {
             // BackTab moves between occurrences even with open detail.
             let count = self.ui.list(HISTORY).map_or(0, |l| l.items().len());
@@ -95,21 +99,38 @@ impl Session {
 
     #[cfg(feature = "live-spill")]
     fn hit(&self, mouse: MouseEvent, view: ratatui::layout::Rect) -> Option<(String, u16)> {
-        let local = mouse
-            .row
-            .checked_sub(view.y)?
-            .checked_sub(self.region_height("banner"))?;
-        if local >= self.history_rows() || mouse.column >= view.width {
+        if !view.contains((mouse.column, mouse.row).into()) {
             return None;
         }
-        let index = self.skipped() + usize::from(local);
-        let list = self.ui.list(HISTORY)?;
-        let FoldRow::Header { item, .. } = *list.layout().get(index)? else {
-            return None;
+        let local = mouse.row.checked_sub(view.y)?;
+        let start = view
+            .height
+            .saturating_sub(self.editor_rows + self.region_height(PLAN));
+        let (target, index) = if local >= start {
+            (PLAN, usize::from(local - start))
+        } else {
+            let y = local.checked_sub(self.region_height("banner"))?;
+            if y >= self.history_rows() {
+                return None;
+            }
+            (HISTORY, self.skipped() + usize::from(y))
+        };
+        let list = self.ui.list(target)?;
+        let item = match *list.layout().get(index)? {
+            FoldRow::Header { item, .. } => item,
+            FoldRow::Body { item, line, .. }
+                if list
+                    .entry_window(&list.items()[item].id)
+                    .and_then(|w| w.disclosure(0, 0, |_| 0))
+                    .is_some_and(|d| d.row == line) =>
+            {
+                item
+            }
+            _ => return None,
         };
         let y = self
             .ui
-            .region(HISTORY)?
+            .region(target)?
             .region
             .area
             .y
@@ -144,7 +165,9 @@ impl Session {
                     if let Some((id, row)) = self.hit(mouse, view) {
                         if id == expected {
                             let effect = self.ui.click(x, row).effect;
-                            self.observe(effect);
+                            if self.ui.focused() == Some(HISTORY) {
+                                self.observe(effect);
+                            }
                         }
                     }
                 }
