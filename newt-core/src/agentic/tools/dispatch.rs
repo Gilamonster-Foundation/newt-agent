@@ -462,8 +462,13 @@ pub(super) async fn execute_tool_with_display_cancellable<'a, W: std::io::Write 
         std::path::Path::new(workspace),
         &caveats.fs_read,
     );
-    display.call(&presentation_name, &presentation_detail);
     let invocation = collab.invocation;
+    let cancelled_before_start = agentic::is_cancelled(cancel);
+    display.call_for(
+        invocation.map(|call| call.occurrence()),
+        &presentation_name,
+        &presentation_detail,
+    );
     let execution = collab
         .execution
         .or_else(|| invocation.map(|call| call.execution_slot()));
@@ -489,7 +494,11 @@ pub(super) async fn execute_tool_with_display_cancellable<'a, W: std::io::Write 
         // chunk takes the row over from it. See `ToolSpinner`.
         let spinner = ToolSpinner::start(&presentation_name, color);
         let collab = ToolCollaborators {
-            live_tool_output: spinner.wrap(collab.live_tool_output),
+            live_tool_output: spinner.wrap(
+                collab
+                    .live_tool_output
+                    .or_else(|| display.activity_stream()),
+            ),
             permission_gate: permission_gate
                 .as_mut()
                 .map(|gate| &mut **gate as &mut dyn PermissionGate),
@@ -540,6 +549,7 @@ pub(super) async fn execute_tool_with_display_cancellable<'a, W: std::io::Write 
     };
     match result {
         Some(mut result) => {
+            display.execution(execution.and_then(|slot| slot.get().copied()));
             if let Some(cause) = permission_gate
                 .as_mut()
                 .and_then(|gate| gate.take_refusal_cause())
@@ -572,6 +582,7 @@ pub(super) async fn execute_tool_with_display_cancellable<'a, W: std::io::Write 
             // here would outlive every dismiss hook (the provider loops
             // return immediately) and strand a dead frame above the caller's
             // interrupt notice. Static excerpt only.
+            display.interrupt(cancelled_before_start);
             display.drop_completed_spill_renderer();
             let result = format!("error: {name} interrupted — tool cancelled before completion");
             display.result(&result);
