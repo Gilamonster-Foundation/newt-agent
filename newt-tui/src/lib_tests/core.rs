@@ -381,9 +381,18 @@ fn retry_step_reprompts_until_the_budget_is_spent() {
 // leaving no preamble in scrollback). The header is now rendered by a
 // pure function and printed in BOTH modes before chat starts.
 
+/// #3793. The brand is printed before the presenter accepts any input.
+/// A ready label here contradicts the disabled editor during setup.
+#[test]
+fn inline_header_defers_readiness_to_the_rich_editor() {
+    let header = render_inline_header("/w", true, true);
+    assert!(!header.contains("ready — type a task"), "{header}");
+    assert!(header.contains("input disabled"));
+}
+
 #[test]
 fn inline_header_color_contains_brand_and_ready_lines() {
-    let s = render_inline_header("/w", true);
+    let s = render_inline_header("/w", true, false);
     assert!(s.contains("New Tech Agent"));
     assert!(s.contains(&format!("v{VERSION}")));
     assert!(s.contains("ready — type a task, /help for commands, /exit to quit"));
@@ -393,7 +402,7 @@ fn inline_header_color_contains_brand_and_ready_lines() {
 
 #[test]
 fn inline_header_plain_names_version_and_workspace() {
-    let s = render_inline_header("/some/workspace", false);
+    let s = render_inline_header("/some/workspace", false, false);
     assert!(s.contains(&format!("newt v{VERSION}")));
     assert!(s.contains("/some/workspace"));
     // Plain mode must stay safe for dumb terminals and pipes: no ANSI.
@@ -409,19 +418,19 @@ fn inline_header_lists_plugins_when_brand_set() {
     // (the same lock `with_env_vars` and the cw-400 test hold).
     let _g = crate::test_env_guard::env_write_guard();
     unsafe { std::env::set_var("NEWT_BRAND_PLUGINS", "mogul, diagram") };
-    let color = render_inline_header("/w", true);
-    let plain = render_inline_header("/w", false);
+    let color = render_inline_header("/w", true, false);
+    let plain = render_inline_header("/w", false, false);
     unsafe { std::env::remove_var("NEWT_BRAND_PLUGINS") };
     assert!(color.contains("plugins:  mogul, diagram"));
     assert!(plain.contains("plugins:  mogul, diagram"));
     // Unset → no plugins line at all.
-    assert!(!render_inline_header("/w", false).contains("plugins:"));
+    assert!(!render_inline_header("/w", false, false).contains("plugins:"));
 }
 
 #[test]
 fn inline_header_ends_with_blank_line_before_chat() {
     for color in [true, false] {
-        let s = render_inline_header("/w", color);
+        let s = render_inline_header("/w", color, false);
         assert!(s.ends_with("\n\n"), "header must end with a blank line");
     }
 }
