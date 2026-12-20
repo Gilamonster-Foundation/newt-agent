@@ -104,6 +104,7 @@ fn narrow_banner_uses_the_measured_body_and_keeps_input_at_the_bottom() {
         s.signal(Signal::Configure {
             sticky,
             percent: 40,
+            preview: 3,
             color: ColorMode::Mono,
         });
         s.measure(40, 21, 3);
