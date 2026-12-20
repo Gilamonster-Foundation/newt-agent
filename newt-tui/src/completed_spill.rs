@@ -39,6 +39,11 @@ impl CompletedSpill {
         self.dropped_lines
     }
 
+    #[cfg(all(unix, feature = "rich-tui"))]
+    pub(crate) fn shared_lines(&self) -> Arc<[String]> {
+        self.lines.clone()
+    }
+
     fn bytes(&self) -> usize {
         self.lines.iter().map(String::len).sum()
     }
@@ -82,6 +87,8 @@ struct ArchiveState {
 #[derive(Debug)]
 pub(crate) struct CompletedSpillArchive {
     state: Mutex<ArchiveState>,
+    #[cfg(all(unix, feature = "rich-tui"))]
+    history: std::sync::OnceLock<Arc<crate::session_history::History>>,
     max_entries: usize,
     max_total_bytes: usize,
     max_entry_bytes: usize,
@@ -102,8 +109,21 @@ impl Default for CompletedSpillArchive {
 }
 
 impl CompletedSpillArchive {
-    fn with_limits(max_entries: usize, max_total_bytes: usize, max_entry_bytes: usize) -> Self {
+    #[cfg(all(unix, feature = "rich-tui"))]
+    pub(crate) fn enable_history(self: &Arc<Self>) -> Arc<crate::session_history::History> {
+        self.history
+            .get_or_init(|| crate::session_history::History::new(Arc::downgrade(self)))
+            .clone()
+    }
+
+    pub(crate) fn with_limits(
+        max_entries: usize,
+        max_total_bytes: usize,
+        max_entry_bytes: usize,
+    ) -> Self {
         Self {
+            #[cfg(all(unix, feature = "rich-tui"))]
+            history: std::sync::OnceLock::new(),
             state: Mutex::new(ArchiveState {
                 nonce: session_nonce(),
                 inspection_available: false,
@@ -164,6 +184,19 @@ impl CompletedSpillArchive {
             }
         }
         Some(id)
+    }
+
+    /// Direct lookup for the owned view. Avoid encoding every archive
+    /// handle on every keystroke when a full, typed key is already known.
+    #[cfg(all(unix, feature = "rich-tui"))]
+    pub(crate) fn retained(&self, id: &SpillCid) -> Option<CompletedSpill> {
+        self.state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .entries
+            .iter()
+            .find(|b| &b.id == id)
+            .cloned()
     }
 
     /// Resolve a full handle or a unique suffix of at least
@@ -266,6 +299,23 @@ impl CompletedSpillArchive {
 /// `render_completed` returns 0, which the trait already defines as "the
 /// viewport could not take the screen". That is the truth here, not a stub.
 impl newt_core::agentic::CompletedSpillRenderer for CompletedSpillArchive {
+    #[cfg(all(unix, feature = "rich-tui"))]
+    fn begin_action(
+        &self,
+        invocation: Option<&newt_core::agentic::ContentId>,
+        name: &str,
+        detail: &str,
+    ) -> Option<Arc<dyn newt_core::agentic::ToolActivity>> {
+        self.history.get()?.begin(invocation, name, detail)
+    }
+
+    #[cfg(all(unix, feature = "rich-tui"))]
+    fn record_thought(&self, elapsed: std::time::Duration) -> bool {
+        self.history
+            .get()
+            .is_some_and(|history| history.thought(elapsed))
+    }
+
     fn recovery_hint(&self, id: &SpillCid) -> String {
         let available = self
             .state
