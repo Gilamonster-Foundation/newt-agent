@@ -503,3 +503,25 @@ spill_window_percent = 40  # includes the handle, clamped to 1 through 100
 The presenter commits one summary when later output needs the space. The
 same terminal writer owns the live rows throughout. Plain sessions, pipes
 and headless builds keep the ordinary line-oriented startup.
+
+## Browsing actions (#3792)
+
+With the default Rich TUI and live spill features, each started call has
+its own position in **F6** history. Opening a row reads the retained
+display. It cannot run the tool. **Tab** and **Shift+Tab** move between
+entries. **Enter**, **Space** or a header click toggles detail. **Right**
+and **Left** open and close it. Use arrows or paging to scroll. **Home**
+selects startup, **End** follows the latest activity and **Esc** returns
+to the same draft. Approval questions keep priority over inspection.
+
+A running action shows a bounded tail. Completion folds it unless you
+chose to keep reading. A manual fold also lasts through updates. Identical
+commands and concurrent calls keep separate reading positions, even
+when they share the same saved display. The presenter releases completed
+summaries to ordinary scrollback once, in start order. **F4** and
+`/spill open` remain available for their existing spill workflows.
+
+The in-memory view keeps at most 512 entries. Details share the session
+archive of 64 bodies, 1 MiB each and 8 MiB total. Look for `[truncated]`,
+`[expired]` or `[not retained]` when content is unavailable. Thinking
+shows elapsed time only. Browsing adds nothing to a saved conversation.
