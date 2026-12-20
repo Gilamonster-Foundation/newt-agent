@@ -25,6 +25,9 @@ pub(crate) fn rich_startup_case() {
             .unwrap();
     }
     presenter.draw().unwrap();
+    // #3793. The normal scroller stays on the primary screen. Only a
+    // deliberate inspection can isolate live rows from terminal reflow.
+    assert!(!tty.painted().contains("\x1b[?1049h"));
     tty.type_bytes(b"\x1b[17~\x1b[5~");
     presenter.poll_keys().unwrap();
     assert!(presenter.session.as_ref().unwrap().inspecting());
@@ -35,6 +38,14 @@ pub(crate) fn rich_startup_case() {
     assert!(presenter.editor.draft().is_empty());
     assert_eq!(presenter.queued.len(), 0);
     presenter.draw().unwrap();
+    // #3793. tmux keeps the cursor on a vertical shrink. Leaving the
+    // invisible caret at the editor scrolls inspected rows into history.
+    assert!(tty.wait_for_painted_after(0, "\x1b[?1049h", Duration::from_secs(2)));
+    let screen = &presenter.screen;
+    assert_eq!(
+        screen.caret_frame.map(|c| (c.x, c.y)),
+        Some((0, screen.top))
+    );
     for (cols, rows) in [(34, 13), (80, 24)] {
         let size = libc::winsize {
             ws_row: rows,
@@ -57,6 +68,16 @@ pub(crate) fn rich_startup_case() {
     tty.type_bytes(b"\x1b");
     presenter.poll_keys().unwrap();
     assert!(!presenter.session.as_ref().unwrap().inspecting());
+    presenter.draw().unwrap();
+    assert!(tty.wait_for_painted_after(0, "\x1b[?1049l", Duration::from_secs(2)));
+    let term = tty.painted();
+    assert_eq!(
+        term.matches("\x1b[?1049h").count(),
+        term.matches("\x1b[?1049l").count()
+    );
+    // #3793. Do not restore and displace the primary transcript while
+    // resizing an inspector. A single visit gets a single temporary screen.
+    assert_eq!(term.matches("\x1b[?1049h").count(), 1);
     tty.type_bytes(b"accepted");
     presenter.poll_keys().unwrap();
     assert_eq!(presenter.editor.draft(), "accepted");
