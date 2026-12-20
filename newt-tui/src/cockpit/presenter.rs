@@ -300,6 +300,9 @@ struct CaretFrame {
 /// Split from [`Presenter`] so the editor can be handed `&mut Screen` as its
 /// [`ScrollbackSink`] while the presenter still borrows the editor.
 struct Screen<W: Write = File> {
+    /// Declared first so unwinding releases the inspector before the
+    /// underlying terminal, its region or its raw-mode guard.
+    inspection: Option<session_rows::Inspection>,
     tty: WrapFence<W>,
     term: Terminal<CaretBackend<W>>,
     caret: CaretCell,
@@ -310,6 +313,8 @@ struct Screen<W: Write = File> {
     can_query_cursor: bool,
     /// The session frame reserves a footer at the bottom through reflow.
     anchor_footer: bool,
+    /// Whole transcript lines temporarily covered by the session window.
+    covered: Vec<Row>,
     cols: u16,
     rows: u16,
     /// First row of the block (0-based).
@@ -359,6 +364,25 @@ fn block_region(top: u16, block_h: u16) -> newt_core::tty::Region {
         top,
         height: block_h,
     }
+}
+
+/// Erasing from home with ED 0 makes some terminals save the entire screen
+/// into scrollback, including the draft. Erase the first line separately.
+fn erase_block(buf: &mut Vec<u8>, top: u16, rows: u16) -> io::Result<()> {
+    if top == 0 {
+        queue!(buf, MoveTo(0, 0), Clear(ClearType::CurrentLine))?;
+        if rows > 1 {
+            queue!(
+                buf,
+                MoveTo(0, 1),
+                Clear(ClearType::FromCursorDown),
+                MoveTo(0, 0)
+            )?;
+        }
+    } else {
+        queue!(buf, MoveTo(0, top), Clear(ClearType::FromCursorDown))?;
+    }
+    Ok(())
 }
 
 /// The rows a blocking window holds, bottom-anchored. It is a value the screen hands back
@@ -444,6 +468,9 @@ fn modal_cleanup_bytes(start: u16) -> io::Result<Vec<u8>> {
     Ok(buf)
 }
 
+#[path = "presenter_session_rows.rs"]
+mod session_rows;
+
 impl Screen {
     fn terminal_size(&self) -> io::Result<(u16, u16)> {
         use std::os::fd::AsRawFd;
@@ -502,6 +529,8 @@ impl<W: Write> Screen<W> {
     /// then preserve any covered transcript in scrollback. The draft stays in
     /// memory and is painted again only after this window releases input.
     fn reserve_modal_rows(&mut self, requested: u16) -> io::Result<ModalReservation> {
+        self.primary()?;
+        self.uncover()?;
         #[cfg(feature = "live-spill")]
         self.make_room(requested.min(self.rows))?;
         self.moved_cursor()?;
@@ -581,6 +610,12 @@ impl<W: Write> Screen<W> {
     /// re-seats the block viewport at its new top. All arithmetic, no queries —
     /// see the module docs.
     fn insert_rows(&mut self, rows: Vec<Row>) -> io::Result<()> {
+        self.primary()?;
+        self.uncover()?;
+        self.write_rows(rows)
+    }
+
+    fn write_rows(&mut self, rows: Vec<Row>) -> io::Result<()> {
         self.moved_cursor()?;
         let cols = self.cols as usize;
         let phys: Vec<Row> = rows.iter().flat_map(|r| wrap_row(r, cols)).collect();
@@ -646,12 +681,14 @@ impl<W: Write> Screen<W> {
             return Ok(());
         }
         // From here the rows move.
+        self.uncover()?;
         self.moved_cursor()?;
         self.status_lingers = false;
         #[cfg(feature = "live-spill")]
         self.make_room(new_h.saturating_sub(self.block_h))?;
+        self.cover(new_h, status_rows);
         let mut buf = Vec::new();
-        queue!(buf, MoveTo(0, self.top), Clear(ClearType::FromCursorDown))?;
+        erase_block(&mut buf, self.top, self.rows)?;
         if self.top + new_h > self.rows {
             let d = self.top + new_h - self.rows;
             queue!(buf, MoveTo(0, self.rows.saturating_sub(1)))?;
@@ -663,8 +700,11 @@ impl<W: Write> Screen<W> {
             // up. Left where it was, the prompt sat mid-screen over blank rows.
             let d = self.block_h - new_h;
             queue!(buf, crossterm::terminal::ScrollDown(d))?;
+            self.clip_visible(self.top);
             self.top += d;
-            buf.extend(reveal_bytes(&self.tail, self.cols, self.top, self.top - d)?);
+            if !self.anchor_footer {
+                buf.extend(reveal_bytes(&self.tail, self.cols, self.top, self.top - d)?);
+            }
         }
         self.tty.write_all(&buf)?;
         self.tty.flush()?;
@@ -690,6 +730,9 @@ impl<W: Write> Screen<W> {
         status_rows: u16,
         measured_top: Option<u16>,
     ) -> io::Result<()> {
+        if self.inspection.is_some() {
+            return self.fit_inspection(cols.max(1), rows.max(1), editor_rows, status_rows);
+        }
         // The terminal has reflowed every row already: a highlight cannot be put back where
         // it was painted, and repainting by the old geometry would scribble on the new one.
         #[cfg(feature = "live-spill")]
@@ -721,6 +764,13 @@ impl<W: Write> Screen<W> {
         });
         let painted = self.painted_widths.len() as u16;
         let old_top = measured_top.unwrap_or_else(|| {
+            // An erased session block leaves its cursor on the first
+            // free row. A shorter terminal keeps that cursor on screen,
+            // at most on its last row. A one-past-the-end estimate would
+            // skip the lift below and wipe the last transcript rows.
+            if self.anchor_footer && painted == 0 {
+                return self.top.min(rows.saturating_sub(1));
+            }
             (self.top.saturating_add(painted))
                 .min(rows.max(1))
                 .saturating_sub(painted.saturating_add(growth(&self.painted_widths)))
@@ -766,7 +816,7 @@ impl<W: Write> Screen<W> {
             resize_erase_from(old_top, self.top, self.rows)
         };
         let mut buf = Vec::new();
-        queue!(buf, MoveTo(0, erase_from), Clear(ClearType::FromCursorDown))?;
+        erase_block(&mut buf, erase_from, self.rows)?;
         if lift > 0 {
             queue!(buf, MoveTo(0, self.rows.saturating_sub(1)))?;
             buf.extend(std::iter::repeat_n(b'\n', usize::from(lift)));
@@ -780,7 +830,10 @@ impl<W: Write> Screen<W> {
         let gap = self.top.saturating_sub(old_top);
         if gap > 0 {
             queue!(buf, crossterm::terminal::ScrollDown(gap))?;
-            buf.extend(reveal_bytes(&self.tail, self.cols, self.top, old_top)?);
+            self.clip_visible(old_top);
+            if !self.anchor_footer {
+                buf.extend(reveal_bytes(&self.tail, self.cols, self.top, old_top)?);
+            }
         }
         self.tty.write_all(&buf)?;
         self.tty.flush()?;
@@ -789,17 +842,23 @@ impl<W: Write> Screen<W> {
         // committed form rather than be scrolled by a model that may be off.
         #[cfg(feature = "live-spill")]
         self.fold_all()?;
+        if !self.covered.is_empty() {
+            self.uncover()?;
+            self.relayout(editor_rows, status_rows)?;
+        }
         Ok(())
     }
 
     /// Leave the terminal as a plain shell expects it: block erased, cursor
     /// at the block's top-left, wrap and cooked mode restored.
     fn shutdown(&mut self, trailing: &[u8]) -> io::Result<()> {
+        self.primary()?;
+        self.uncover()?;
         #[cfg(feature = "live-spill")]
         self.fold_all()?;
         self.moved_cursor()?;
         let mut buf = Vec::new();
-        queue!(buf, MoveTo(0, self.top), Clear(ClearType::FromCursorDown))?;
+        erase_block(&mut buf, self.top, self.rows)?;
         if !trailing.is_empty() {
             buf.extend_from_slice(trailing);
             buf.extend_from_slice(b"\x1b[0m\r\n");
@@ -896,7 +955,15 @@ impl<W: Write> Screen<W> {
             }
         })?;
         let area = frame.area;
-        let placed = self.caret.load(Ordering::Relaxed);
+        // While the editor has no caret, anchor the terminal at the top
+        // of the inspector. tmux preserves that row through a shrink. A
+        // cursor left near the bottom would push live detail into history.
+        let placed = if session.is_some_and(|(s, _)| s.inspecting() || s.starting()) {
+            queue!(self.tty, crossterm::cursor::Hide, MoveTo(0, self.top))?;
+            u32::from(self.top) << 16
+        } else {
+            self.caret.load(Ordering::Relaxed)
+        };
         self.caret_frame = (placed != NO_CARET).then_some(CaretFrame {
             top: self.top,
             block_h: self.block_h,
@@ -955,7 +1022,7 @@ fn render_insert(
     let k = phys.len() as u16;
     let plan = plan_insert(top, block_h, rows, k);
     let mut buf = Vec::with_capacity(phys.iter().map(Vec::len).sum::<usize>() + 64);
-    queue!(buf, MoveTo(0, top), Clear(ClearType::FromCursorDown))?;
+    erase_block(&mut buf, top, rows)?;
     for (i, row) in phys.iter().enumerate() {
         if i > 0 {
             // Between rows, not after the last one.
@@ -1387,6 +1454,8 @@ impl Presenter {
             caret_frame: None,
             can_query_cursor: true,
             anchor_footer: false,
+            covered: Vec::new(),
+            inspection: None,
             cols,
             rows,
             top,
@@ -1813,6 +1882,7 @@ impl Presenter {
                 if self.dirty {
                     self.draw()?;
                 }
+                self.screen.primary()?;
                 let mut rows = match mode {
                     PanelMode::Inline(requested) => self.take_modal_rows(requested)?,
                     PanelMode::Transcript(requested) => ModalRows {
@@ -2043,7 +2113,11 @@ impl Presenter {
             y: frame.y,
             x: frame.x,
         };
-        if self.chat_inactive || !screen.can_query_cursor || frame != current {
+        if screen.inspection.is_some()
+            || self.chat_inactive
+            || !screen.can_query_cursor
+            || frame != current
+        {
             return None;
         }
         let offset = frame.y.checked_sub(frame.top)?;
@@ -2062,7 +2136,10 @@ impl Presenter {
         #[cfg(feature = "live-spill")]
         if let Event::Mouse(mouse) = &evt {
             if mouse.kind == crossterm::event::MouseEventKind::Moved {
-                if !self.chat_inactive && self.screen.pointer_moved(mouse.row)? {
+                if !self.chat_inactive
+                    && self.screen.inspection.is_none()
+                    && self.screen.pointer_moved(mouse.row)?
+                {
                     self.dirty = true;
                 }
                 return Ok(());
@@ -2209,6 +2286,7 @@ impl Presenter {
     /// operation, a clarification, a prompt at startup) reserves rows under the transcript,
     /// which stays in view (`plain_scroller_tui.md`).
     fn take_modal_rows(&mut self, requested: u16) -> io::Result<ModalRows> {
+        self.screen.primary()?;
         let (reservation, alternate) = if self.serving_command && self.turn.is_none() {
             let out = crate::inline_viewport::PanelOut::Tty(self.screen.tty.try_clone()?);
             let screen = crate::transcript_pager::AltScreenGuard::enter_on(out, None)?;
@@ -2341,6 +2419,7 @@ impl Presenter {
         self.drain_pty()?;
         let result = (|| {
             let _window = Self::suspend_terminal(self.screen.tty.try_clone()?);
+            self.screen.primary()?;
             let _cooked = self._raw.suspend()?;
             let mut modes_output = self.screen.tty.try_clone()?;
             let _modes = crate::RestoreOnDrop {
@@ -2705,7 +2784,15 @@ impl Presenter {
             .into_bytes();
         }
         let (editor_rows, status_rows) = self.block_heights(self.screen.cols, self.screen.rows);
-        self.screen.relayout(editor_rows, status_rows)?;
+        if !self.chat_inactive
+            && self.closing.is_none()
+            && self.session.as_ref().is_some_and(Session::inspecting)
+        {
+            self.screen.inspect_on(editor_rows, status_rows)?;
+        } else {
+            self.screen.primary()?;
+            self.screen.relayout(editor_rows, status_rows)?;
+        }
         let chrome = self.surface.chrome();
         #[cfg(feature = "live-spill")]
         let chrome = Chrome {
@@ -2981,6 +3068,8 @@ mod tests {
             }),
             can_query_cursor: true,
             anchor_footer: false,
+            covered: Vec::new(),
+            inspection: None,
             cols,
             rows,
             top,
@@ -2998,6 +3087,45 @@ mod tests {
             #[cfg(feature = "live-spill")]
             pointer: Default::default(),
         }
+    }
+
+    /// #3793. An inspector can fill the entire pane. Closing it or
+    /// publishing the next line must leave one copy of each committed row
+    /// across the visible screen and native history, and no live editor.
+    #[test]
+    #[ignore = "real tmux terminal; weekly/release real-resource tier"]
+    fn a_real_terminal_keeps_session_history_once_across_inspection() {
+        let Some(term) = RealTerminal::open() else {
+            return;
+        };
+        let mut screen = screen_on((term.tty(), term.tty()), 80, 24, 0, 3, &[2, 2, 2], (2, 1));
+        screen.anchor_footer = true;
+        screen
+            .insert_rows((0..35).map(|n| format!("T{n:02}").into_bytes()).collect())
+            .unwrap();
+        for extra in [5, 21, 21] {
+            screen.relayout(2 + extra, 1).unwrap();
+            term.paint_block(screen.top, screen.block_h);
+            if extra == 21 {
+                screen.insert_rows(vec![b"progress".to_vec()]).unwrap();
+            }
+            screen.relayout(2, 1).unwrap();
+        }
+        term.paint_block(screen.top, 3);
+        let history = term.history(|rows| rows.len() == 24 && rows[23] == "B2");
+        let expected: Vec<String> = (0..35).map(|n| format!("T{n:02}")).collect();
+        assert_eq!(transcript_rows(&history), expected, "{history:?}");
+        assert_eq!(
+            history.iter().filter(|r| r.as_str() == "progress").count(),
+            2,
+            "{history:?}"
+        );
+        assert_eq!(
+            history.iter().filter(|r| r.starts_with('B')).count(),
+            3,
+            "{history:?}"
+        );
+        assert_eq!(history[history.len() - 4], "progress", "{history:?}");
     }
 
     /// A real terminal for grounding the mocked resize and relayout tests: a detached
