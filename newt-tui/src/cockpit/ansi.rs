@@ -346,7 +346,7 @@ pub(crate) fn visible_width(row: &[u8]) -> usize {
 
 /// The characters of a row as the terminal shows them, each with its width,
 /// styling dropped: what a selection over the row copies (#3474).
-#[cfg(feature = "live-spill")]
+#[cfg(unix)]
 pub(crate) fn plain_cells(row: &[u8]) -> Vec<(char, usize)> {
     let (tokens, _) = scan(row);
     tokens
