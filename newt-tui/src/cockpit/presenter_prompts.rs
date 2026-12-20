@@ -75,7 +75,24 @@ pub(crate) fn rich_prompts_case() {
         .map(|i| format!("paste {i:03}"))
         .collect::<Vec<_>>()
         .join("\n");
-    keys(&mut p, format!("\x1b[200~{large}\x1b[201~").as_bytes());
+    // A 200-line paste fills the macOS PTY before a synchronous write
+    // returns. The decoder can also wait for the closing bracket. Run
+    // the terminal and the presenter concurrently as in a live session.
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            tty.type_bytes(b"\x1b[200~");
+            for chunk in large.as_bytes().chunks(256) {
+                tty.type_bytes(chunk);
+            }
+            tty.type_bytes(b"\x1b[201~");
+        });
+        let end = Instant::now() + Duration::from_secs(2);
+        while p.editor.draft().is_empty() && Instant::now() < end {
+            p.poll_keys().unwrap();
+        }
+        // The first visible change must be one complete paste (#3794).
+        assert_eq!(p.editor.draft(), large);
+    });
     p.draw().unwrap();
     assert_eq!(p.editor.draft(), large);
     assert_eq!(p.screen.viewport_rect().bottom(), 24);
