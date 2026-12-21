@@ -4,6 +4,86 @@ use super::super::tests::{
 };
 use super::*;
 
+/// Restoring a pinned header after writing one row into the space it
+/// vacated overwrote the first transcript line instead of scrolling it.
+#[test]
+#[serial_test::serial(tty_arbiter)]
+fn header_reclaims_padding_before_scrolling_the_next_row() {
+    let (mut s, log) = screen_with_block(80, 24, 21, 3, &[], (0, 21));
+    let mut session = Session::new(false);
+    session.signal(Signal::Configure {
+        sticky: true,
+        percent: 40,
+        preview: 3,
+        color: newt_core::ColorMode::Mono,
+    });
+    session.transition(Phase::Ready);
+    session.finished_lines();
+    session.measure(80, 24, 3);
+    s.anchor_footer = true;
+    s.padding = 7;
+    s.tail
+        .extend((0..14).map(|n| format!("T{n:02}").into_bytes()));
+    s.paint_banner(&session, "test", false).unwrap();
+    let bytes = log.text();
+    assert!(bytes.contains("\x1b[7M"), "{bytes:?}");
+    assert!(bytes.contains("\x1b[8T"), "{bytes:?}");
+    assert_eq!(s.padding, 0);
+}
+
+/// Even one column of width change used to turn every unused layout row
+/// into a blank line in the shell's history. Exercise the primary path
+/// with mouse reporting disabled, in both header modes.
+#[test]
+#[serial_test::serial(tty_arbiter)]
+#[ignore = "real tmux terminal; weekly/release real-resource tier"]
+fn resizing_the_ready_prompt_preserves_empty_space_as_layout() {
+    for sticky in [true, false] {
+        let Some(term) = RealTerminal::open() else {
+            return;
+        };
+        let mut s = screen_on((term.tty(), term.tty()), 80, 24, 0, 24, &[], (0, 0));
+        s.anchor_footer = true;
+        let mut session = Session::new(false);
+        session.signal(Signal::Configure {
+            sticky,
+            percent: 40,
+            preview: 3,
+            color: newt_core::ColorMode::Mono,
+        });
+        session.transition(Phase::Ready);
+        let editor =
+            MountedEditor::new(crate::rich_input::Edit::Emacs, Some(0), Vec::new(), "draft");
+        s.relayout(session.measure(80, 24, 3), 0).unwrap();
+        for i in 0..2 {
+            s.draw(&editor, test_chrome(), false, Some((&session, false)))
+                .unwrap();
+            if i == 0 {
+                let shown = term.screen(|r| r.iter().any(|l| l.contains("draft")));
+                assert!(shown.iter().any(|l| l.contains("draft")), "{shown:?}");
+                term.tmux(&["resize-window", "-x", "81"]);
+                s.resize(81, 24, session.measure(81, 24, 3), 0, Some(s.top))
+                    .unwrap();
+            }
+        }
+        s.insert_rows(
+            session
+                .finished_lines()
+                .into_iter()
+                .map(String::into_bytes)
+                .collect(),
+        )
+        .unwrap();
+        s.shutdown(b"done").unwrap();
+        let all = term.history(|r| r.iter().any(|l| l == "done"));
+        assert_eq!(
+            &all[..2],
+            ["▶ Initialization · Session ready", "done"],
+            "{all:?}"
+        );
+    }
+}
+
 /// A short scroll-away session used to archive the screenful of blank
 /// layout rows between the artwork and the first committed prompt. A
 /// draft height change could even split the logo between two lines.
