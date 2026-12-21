@@ -203,10 +203,10 @@ fn vi_ex_command_renders_on_a_bottom_row_when_multiline() {
     // #531: a `:`-command on a multi-line buffer belongs on its own bottom
     // row, vi-style — not glued to the first row's prompt.
     let mut ed = vi_editor();
-    let mut ta = TextArea::new(vec!["hello".to_string(), "world".to_string()]);
-    ed.input(special(KeyCode::Esc), &mut ta); // INSERT → NORMAL
-    ed.input(key(':'), &mut ta); // open the ex line
-    type_chars(&mut ed, &mut ta, "wq");
+    let ta = TextArea::new(vec!["hello".to_string(), "world".to_string()]);
+    ed.input(special(KeyCode::Esc)); // INSERT → NORMAL
+    ed.input(key(':')); // open the ex line
+    type_chars(&mut ed, "wq");
     assert!(
         ex_bottom_line(&ed, &ta).is_some(),
         "multi-line ex → bottom row"
@@ -244,10 +244,10 @@ fn vi_ex_command_renders_on_a_bottom_row_when_multiline() {
 fn vi_ex_command_stays_inline_on_a_single_line() {
     // Single line keeps the inline chevron↔`:` swap (the part the user likes).
     let mut ed = vi_editor();
-    let mut ta = TextArea::new(vec!["hi".to_string()]);
-    ed.input(special(KeyCode::Esc), &mut ta);
-    ed.input(key(':'), &mut ta);
-    type_chars(&mut ed, &mut ta, "wq");
+    let ta = TextArea::new(vec!["hi".to_string()]);
+    ed.input(special(KeyCode::Esc));
+    ed.input(key(':'));
+    type_chars(&mut ed, "wq");
     assert!(
         ex_bottom_line(&ed, &ta).is_none(),
         "single-line stays inline"
@@ -264,10 +264,10 @@ fn vi_ex_command_bottom_row_in_wide_gutter_mode() {
     // Same as the overhang case but through the wide-gutter render path
     // (gutter >= GUTTER_W) — the `:command` still lands on the bottom row.
     let mut ed = vi_editor();
-    let mut ta = TextArea::new(vec!["hello".to_string(), "world".to_string()]);
-    ed.input(special(KeyCode::Esc), &mut ta);
-    ed.input(key(':'), &mut ta);
-    type_chars(&mut ed, &mut ta, "wq");
+    let ta = TextArea::new(vec!["hello".to_string(), "world".to_string()]);
+    ed.input(special(KeyCode::Esc));
+    ed.input(key(':'));
+    type_chars(&mut ed, "wq");
     let mut term = Terminal::new(TestBackend::new(80, 4)).unwrap();
     term.draw(|f| draw(f, &ta, &ed, Some(25), RichStatus::default()))
         .unwrap(); // 25 >= GUTTER_W (19)
@@ -891,8 +891,7 @@ fn the_footer_shows_datetime_mode_and_model_endpoint() {
     );
     // NORMAL flips the mode word live.
     let mut normal = vi_editor();
-    let mut ta = TextArea::default();
-    normal.input(special(KeyCode::Esc), &mut ta);
+    normal.input(special(KeyCode::Esc));
     assert!(footer_text(&normal, "m", "e").contains("vi --NORMAL--"));
     // emacs/nano show the bare editor name; empty model omits the `@`.
     assert!(footer_text(&emacs_editor(), "m", "e").contains("emacs"));
@@ -921,14 +920,12 @@ fn preference_scope_hints_point_to_the_live_edit_mode_command() {
 /// stays in both modes, and the `:` appears exactly when `:` is pressed.
 #[test]
 fn only_an_open_ex_line_shows_the_colon() {
-    let mut ta = TextArea::default();
-
     // INSERT: the chevron.
     assert!(row_text(&vi_editor()).starts_with('❯'));
 
     // NORMAL: still the chevron, and NOT a command line.
     let mut normal = vi_editor();
-    normal.input(special(KeyCode::Esc), &mut ta); // INSERT → NORMAL
+    normal.input(special(KeyCode::Esc)); // INSERT → NORMAL
     let row = row_text(&normal);
     assert!(
         row.starts_with('❯'),
@@ -951,15 +948,15 @@ fn only_an_open_ex_line_shows_the_colon() {
 
     // `:` opens the ex line, and THEN the colon shows with the command.
     let mut ex = vi_editor();
-    ex.input(special(KeyCode::Esc), &mut ta);
-    ex.input(key(':'), &mut ta);
-    ex.input(key('w'), &mut ta);
+    ex.input(special(KeyCode::Esc));
+    ex.input(key(':'));
+    ex.input(key('w'));
     let exrow = row_text(&ex);
     assert!(exrow.contains(":w"), "ex line shows the command: {exrow:?}");
     assert!(!exrow.contains('❯'), "the ex line owns the row: {exrow:?}");
 
     // Esc closes the ex line and lands back in NORMAL — chevron, no colon.
-    ex.input(special(KeyCode::Esc), &mut ta);
+    ex.input(special(KeyCode::Esc));
     let back = row_text(&ex);
     assert!(
         back.starts_with('❯') && !back.contains(":w"),

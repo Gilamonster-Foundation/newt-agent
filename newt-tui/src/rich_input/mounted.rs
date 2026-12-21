@@ -3,18 +3,18 @@
 use std::io;
 
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
+use newtui::editor::Vi;
 use ratatui::Frame;
-use tui_textarea::TextArea;
 
+use super::{editor::tab_action, AgentEditor};
 use crate::chat::BackgroundJob;
 use crate::palette::{palette_step, ArgCompletions, PaletteState, PaletteStep};
 use crate::rich_input::{
     bang_view, buffer_is_empty, cancel_hidden_bang_selection, command_line, draw_in, echo_command,
-    echo_note, echo_submitted, ex_bottom_line, history_step, new_textarea, overhang_rows,
-    prompt_line, resolve_gutter, textarea_with, Chrome, CommandKind, Edit, Editor, RichStatus,
-    ScrollbackSink, Step, GUTTER_W, MAX_INPUT_ROWS,
+    echo_note, echo_submitted, ex_bottom_line, history_step, overhang_rows, prompt_line,
+    resolve_gutter, Chrome, CommandKind, Edit, Editor, RichStatus, ScrollbackSink, Step, GUTTER_W,
+    MAX_INPUT_ROWS,
 };
-use crate::vi::Vi;
 
 /// The note an exit key earns while a turn is running (#2010): the key is
 /// inert here, and silence was the defect.
@@ -47,9 +47,10 @@ pub(crate) enum EditorOutcome {
 /// whatever frame it is handed, and turns events into [`EditorOutcome`]s; the
 /// two drivers differ only in what they wrap around those three calls.
 pub(crate) struct MountedEditor {
-    edit: Edit,
     gutter: Option<u16>,
-    pub(super) textarea: TextArea<'static>,
+    // The actual input rectangle and vertical scroll from the last
+    // paint, excluding the palette, session header, footer and tabs.
+    drawn_input: std::cell::Cell<(ratatui::layout::Rect, u16)>,
     pub(super) editor: Editor,
     /// The exact `:wq`/`:x` spelling held while its confirmation is visible.
     /// The vi state machine consumes the ex line before the answer arrives, but
@@ -140,7 +141,7 @@ impl MountedEditor {
 
     /// Nothing is typed.
     pub(crate) fn is_blank(&self) -> bool {
-        self.textarea.lines().iter().all(|l| l.is_empty())
+        self.editor.lines().iter().all(|l| l.is_empty())
     }
     pub(crate) fn new(
         edit: Edit,
@@ -148,23 +149,19 @@ impl MountedEditor {
         history: Vec<String>,
         prefill: &str,
     ) -> Self {
-        let textarea = if prefill.is_empty() {
-            new_textarea(edit)
-        } else {
-            textarea_with(edit, prefill)
-        };
+        let mut editor = Editor::new(edit);
+        editor.set_text(prefill);
         let hist_pos = history.len();
         let mut palette = PaletteState::from_corpus();
         // A `/` that arrived as a PREFILL (typed while the last turn ran) must
         // open the palette exactly as a live keypress would — run the same
         // buffer sync over it (review of #1674). A longer prefilled `/cmd…`
         // line follows the same rule as any non-`/` edit: it does not open.
-        palette.on_buffer_change("", &textarea.lines().join("\n"));
+        palette.on_buffer_change("", &editor.text());
         Self {
-            edit,
             gutter,
-            textarea,
-            editor: Editor::new(edit),
+            drawn_input: Default::default(),
+            editor,
             pending_ex_echo: None,
             history,
             hist_pos,
@@ -187,14 +184,14 @@ impl MountedEditor {
     /// the same seam. The cockpit's steady state needs neither — its editor
     /// stays mounted.
     pub(crate) fn adopt_vi(&mut self, vi: Vi) {
-        self.editor.vi = vi;
+        self.editor.restore_vi(vi);
     }
 
     /// Hand this mount's vi state to the mount replacing it; see
     /// [`MountedEditor::adopt_vi`]. What is left behind is a fresh `Vi`, so a
     /// spent mount cannot keep driving stale state.
     pub(crate) fn take_vi(&mut self) -> Vi {
-        std::mem::replace(&mut self.editor.vi, Vi::new())
+        self.editor.take_vi()
     }
 
     /// Which Esc-ladder claimants this mount has live right now (#2005).
@@ -252,7 +249,7 @@ impl MountedEditor {
     /// [`MountedEditor::set_history`].
     #[cfg(unix)]
     pub(crate) fn draft(&self) -> String {
-        self.textarea.lines().join("\n")
+        self.editor.text()
     }
 
     /// The rows the whole inline region needs at this size: the input rows,
@@ -267,15 +264,16 @@ impl MountedEditor {
         // row count (not the logical-line count); the wide-gutter widget path
         // is one row per logical line.
         // #531: a multi-line `:`-command reserves an extra bottom row.
-        let ex_extra = u16::from(ex_bottom_line(&self.editor, &self.textarea).is_some());
+        let textarea = self.editor.presentation();
+        let ex_extra = u16::from(ex_bottom_line(&self.editor, &textarea).is_some());
         let single_line_ex = self.editor.ex().is_some() && ex_extra == 0;
         let bang = self
             .editor
             .ex()
             .is_none()
-            .then(|| bang_view(&self.textarea))
+            .then(|| bang_view(&textarea))
             .flatten();
-        let shown = bang.as_ref().map_or(&self.textarea, |view| &view.textarea);
+        let shown = bang.as_ref().map_or(&textarea, |view| &view.textarea);
         let rows = if single_line_ex {
             1
         } else if bang.is_some() {
@@ -375,10 +373,10 @@ impl MountedEditor {
         chrome: Chrome<'_>,
         chat_inactive: bool,
     ) {
-        draw_in(
+        let drawn = draw_in(
             f,
             area,
-            &self.textarea,
+            &self.editor.presentation(),
             &self.editor,
             self.gutter,
             RichStatus {
@@ -401,6 +399,26 @@ impl MountedEditor {
                 turn_running: self.turn_running,
             },
         );
+        self.drawn_input.set(drawn);
+    }
+
+    /// Ask the parent for focus only on a hit. A disabled prompt can
+    /// reject the request without disturbing the caret or selection.
+    #[cfg(all(unix, feature = "live-spill"))]
+    pub(crate) fn click(&mut self, col: u16, row: u16, focus: impl FnOnce() -> bool) -> bool {
+        if self.agent_focus.is_some() {
+            return false;
+        }
+        let Some(byte) = super::geometry::prompt_byte(
+            &self.editor,
+            self.gutter,
+            self.drawn_input.get(),
+            col,
+            row,
+        ) else {
+            return false;
+        };
+        focus() && self.editor.set_cursor_byte(byte)
     }
 
     /// Feed one terminal event. `Some` when the driver must act; `None` when
@@ -410,21 +428,20 @@ impl MountedEditor {
         evt: Event,
         sink: &mut dyn ScrollbackSink,
     ) -> io::Result<Option<EditorOutcome>> {
+        self.drawn_input.take();
         // Bracketed paste: insert the whole block at the cursor — newlines
         // become real line breaks in the buffer, and NOTHING is submitted
         // (only an explicit Enter keypress submits). Normalize CRLF/CR so a
         // paste from any platform lands as clean `\n` lines.
         if let Event::Paste(text) = evt {
-            let before = self.textarea.lines().join("\n");
-            cancel_hidden_bang_selection(&mut self.textarea);
-            let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
-            self.textarea.insert_str(normalized);
-            cancel_hidden_bang_selection(&mut self.textarea);
+            let before = self.editor.text();
+            cancel_hidden_bang_selection(&mut self.editor);
+            self.editor.insert(&text);
+            cancel_hidden_bang_selection(&mut self.editor);
             // A paste can open the palette only as a literal lone `/`;
             // pasting anything into an open palette re-filters or (multi-
             // line / slash gone) closes it.
-            self.palette
-                .on_buffer_change(&before, &self.textarea.lines().join("\n"));
+            self.palette.on_buffer_change(&before, &self.editor.text());
             return Ok(None);
         }
         let Event::Key(key) = evt else {
@@ -436,7 +453,7 @@ impl MountedEditor {
         // A bang row has no visible selection projection. Clear any lingering
         // selection before the key can destructively replace hidden text, then
         // normalize again after Shift-based motions below.
-        cancel_hidden_bang_selection(&mut self.textarea);
+        cancel_hidden_bang_selection(&mut self.editor);
         // #3334: while the sub-agent list has the keys, every key is its.
         if self.agent_focus.is_some() {
             return Ok(self.agent_key(&key));
@@ -449,7 +466,7 @@ impl MountedEditor {
             PaletteStep::Swallowed => return Ok(None),
             PaletteStep::CompleteTo(text) => {
                 // A COMPLETION into the prompt — never a submit.
-                self.textarea = textarea_with(self.edit, &text);
+                self.editor.set_text(&text);
                 return Ok(None);
             }
             PaletteStep::Submit(line) => return self.submit(sink, line).map(Some),
@@ -462,10 +479,10 @@ impl MountedEditor {
         if key.code == KeyCode::Down
             && key.modifiers.is_empty()
             && self.editor.ex().is_none()
-            && self.editor.confirm_prompt().is_none()
+            && !self.editor.confirming()
             && self.hist_pos == self.history.len()
             && !self.agents.is_empty()
-            && self.textarea.cursor().0 == self.textarea.lines().len().saturating_sub(1)
+            && self.editor.cursor().0 == self.editor.lines().len().saturating_sub(1)
         {
             self.agent_focus = Some(crate::agent_list::Focus::entering(&self.agents));
             return Ok(None);
@@ -477,11 +494,11 @@ impl MountedEditor {
         if matches!(key.code, KeyCode::Up | KeyCode::Down)
             && key.modifiers.is_empty()
             && self.editor.ex().is_none()
-            && self.editor.confirm_prompt().is_none()
+            && !self.editor.confirming()
             && !self.history.is_empty()
         {
-            let (row, _) = self.textarea.cursor();
-            let last_row = self.textarea.lines().len().saturating_sub(1);
+            let (row, _) = self.editor.cursor();
+            let last_row = self.editor.lines().len().saturating_sub(1);
             let at_edge = (key.code == KeyCode::Up && row == 0)
                 || (key.code == KeyCode::Down && row == last_row);
             if at_edge {
@@ -489,7 +506,7 @@ impl MountedEditor {
                 if let Some(next) = history_step(self.hist_pos, self.history.len(), up) {
                     // Stash the in-progress line when first leaving it.
                     if self.hist_pos == self.history.len() {
-                        self.stash = self.textarea.lines().join("\n");
+                        self.stash = self.editor.text();
                     }
                     self.hist_pos = next;
                     let content = if self.hist_pos == self.history.len() {
@@ -497,12 +514,12 @@ impl MountedEditor {
                     } else {
                         self.history[self.hist_pos].clone()
                     };
-                    self.textarea = textarea_with(self.edit, &content);
+                    self.editor.set_text(&content);
                 }
                 return Ok(None);
             }
         }
-        let before = self.textarea.lines().join("\n");
+        let before = self.editor.text();
         // Capture the ex-line before `Enter` consumes it. It is UI control, not
         // model text, so commit it with command chrome before any resulting
         // note or submitted draft. Colon text typed in INSERT never populates
@@ -511,8 +528,9 @@ impl MountedEditor {
             && !key.modifiers.contains(KeyModifiers::SHIFT))
         .then(|| self.editor.ex().map(str::to_string))
         .flatten();
-        let confirmation_was_pending = self.editor.confirm_prompt().is_some();
-        let step = match self.editor.input(key, &mut self.textarea) {
+        let confirmation_was_pending = self.editor.confirming();
+        let mut note = None;
+        let step = match self.editor.input(key) {
             // #2010: an exit key (Ctrl-D, nano `^X`, emacs `C-x C-c`, vi
             // `:q`) while a turn runs has nobody to deliver an EOF to — the
             // session is not reading — and used to be dropped on the floor.
@@ -521,24 +539,24 @@ impl MountedEditor {
             // escalate to an interrupt is the operator's call (#2010 item 3),
             // so this pins only that the press is heard.
             Step::Eof if self.turn_running => {
-                self.editor.vi.msg = Some(TURN_RUNNING_EXIT_NOTE.to_string());
+                note = Some(TURN_RUNNING_EXIT_NOTE.to_owned());
                 Step::Continue
             }
             step => step,
         };
-        cancel_hidden_bang_selection(&mut self.textarea);
+        cancel_hidden_bang_selection(&mut self.editor);
         if let Some(ex) = executed_ex {
             // `:wq`/`:x` has only requested confirmation at this point; it has
             // not executed yet. Do not put an unconfirmed command in durable
             // scrollback. Immediate ex commands (including help, write and
             // quit) are committed before any note or submitted draft.
-            if self.editor.confirm_prompt().is_none() {
+            if !self.editor.confirming() {
                 echo_command(sink, &format!(":{ex}"), CommandKind::Ex)?;
             } else {
                 self.pending_ex_echo = Some(format!(":{ex}"));
             }
         }
-        if confirmation_was_pending && self.editor.confirm_prompt().is_none() {
+        if confirmation_was_pending && !self.editor.confirming() {
             let pending = self.pending_ex_echo.take();
             if step == Step::SubmitQuit {
                 if let Some(ex) = pending {
@@ -548,27 +566,26 @@ impl MountedEditor {
         }
         // A command (e.g. `:jumps`) may have queued a note to print above the
         // input region, into real scrollback.
-        if let Some(note) = self.editor.take_msg() {
+        if let Some(note) = note.or_else(|| self.editor.take_message()) {
             echo_note(sink, &note)?;
         }
         Ok(match step {
-            Step::Continue => {
+            Step::Continue | Step::Ignored => {
                 // #1674: track the edit — `/` typed at an empty prompt
                 // opens the palette; edits re-filter it; backspacing the
                 // leading `/` (or clearing the line) closes it.
-                self.palette
-                    .on_buffer_change(&before, &self.textarea.lines().join("\n"));
+                self.palette.on_buffer_change(&before, &self.editor.text());
                 None
             }
             Step::Submit => {
-                let body = self.textarea.lines().join("\n");
+                let body = self.editor.text();
                 if body.trim().is_empty() {
                     return Ok(None);
                 }
                 Some(self.submit(sink, body)?)
             }
             Step::SubmitQuit => {
-                let body = self.textarea.lines().join("\n");
+                let body = self.editor.text();
                 // `:wq` on an empty buffer has nothing to send — treat it
                 // as a plain `:q` (end + quit, no turn).
                 if body.trim().is_empty() {
@@ -580,7 +597,7 @@ impl MountedEditor {
             // #1669 16.3: a tab motion leaves the editor immediately —
             // it is not an edit, and the session owns what happens next.
             // The buffer is left intact so the draft survives the switch.
-            Step::Tab(action) => Some(EditorOutcome::Tab(action)),
+            Step::Tab(action) => Some(EditorOutcome::Tab(tab_action(action))),
             Step::Eof => Some(EditorOutcome::Eof),
         })
     }
@@ -621,8 +638,8 @@ impl MountedEditor {
     }
 
     fn reset_after_submit(&mut self) {
-        self.textarea = new_textarea(self.edit);
-        self.editor.reset_for_new_line();
+        self.drawn_input.take();
+        self.editor.set_text("");
         self.pending_ex_echo = None;
         self.hist_pos = self.history.len();
         self.stash.clear();

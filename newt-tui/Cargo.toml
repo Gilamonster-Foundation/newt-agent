@@ -41,7 +41,7 @@ tempfile.workspace = true
 precedence-ladder = { workspace = true, optional = true }
 # Shared key and close vocabulary for the rich panels; the host retains all
 # terminal ownership and event decoding. No renderer feature is needed.
-newtui = { workspace = true, optional = true }
+newtui = { workspace = true, optional = true, features = ["editor"] }
 # The TUI's `McpTools` bridge impl (the newt_core::agentic seam) is an
 # async trait — see newt-tui/src/mcp.rs.
 async-trait.workspace = true

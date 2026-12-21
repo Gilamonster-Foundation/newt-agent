@@ -475,7 +475,7 @@ pub enum TabAction {
     Next,
     /// `n` tabs back, wrapping.
     Prev(usize),
-    /// Activate tab `n` (1-based).
+    /// Activate a zero-based index. Both numbered entry points convert once.
     Goto(usize),
     /// Close tab `n`, or the active tab when `None`.
     Close(Option<usize>),

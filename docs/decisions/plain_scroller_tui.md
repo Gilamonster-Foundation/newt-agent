@@ -551,3 +551,29 @@ History reuses the bounded, sanitized spill archive. Authored text stays
 out of `/spill` suggestions. Opening an entry cannot submit it or persist
 an additional turn. The ordinary reply renderer still writes Newt's answer
 once. Plain and piped chat keep the full line-oriented transcript.
+
+## Editing prompts and answers
+
+Choose `/settings edit-mode vi`, `/settings edit-mode emacs` or
+`/settings edit-mode nano` during a session. For one run, set
+`NEWT_EDIT_MODE` before launch. To keep a preference, set `edit_mode`
+under `[tui]` in your configuration.
+
+In the Rich TUI, each prompt, typed clarification and ordinary visible
+text field gets its own NewtUI editor. Editing an answer leaves the
+draft and its undo history alone. With mouse reporting on, click the
+draft to put the caret at a visible character or return from the plan
+or history. A drag over the transcript still selects text.
+
+Vi starts in Insert. Type a few words, press **Esc**, then use **0** to
+go to the beginning and **cw** to replace a word. **v** starts a visual
+selection. In a field, **Esc** cancels the active editing step first.
+Press **Esc** in Normal, or with an empty answer, to go back. Emacs and
+Nano stay modeless. **Enter** accepts the answer. In the multiline
+prompt, **Ctrl+O** inserts a line break in either modeless preset.
+
+The dialog keeps its own controls. For example, **Space** toggles a
+clarification option until you start typing. A paste into a single-line
+answer cannot press Enter. Secrets, approval decisions and command
+reviews keep their existing input handlers. The plain and piped readers
+are unchanged.

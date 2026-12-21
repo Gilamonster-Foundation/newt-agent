@@ -273,8 +273,6 @@ mod backend_chooser;
 /// one seat, this session.
 #[cfg(feature = "rich-tui")]
 mod seat_picker;
-#[cfg(feature = "rich-tui")]
-mod vi;
 // #2005: the Esc / Ctrl-C precedence table (`assets/esc_ladder.toml`) plus the
 // key→trigger-name mapping the `precedence-ladder` crate deliberately does not
 // own. Gated with the surfaces whose claimants it ranks — palette, vi, cockpit

@@ -187,6 +187,26 @@ pub(crate) fn rich_prompts_case() {
     p.draw().unwrap();
     assert!(!p.session.as_ref().unwrap().inspecting());
     assert_eq!(p.queued.len(), 0);
+    // A prompt click used to be offered only to transcript folds. From
+    // history, click between two words and type without sending a turn.
+    p.capture_mouse(true).unwrap();
+    keys(&mut p, b"\x1b[17~");
+    assert!(p.session.as_ref().unwrap().inspecting());
+    let frame = paint(&mut p);
+    let (row, before) = frame
+        .lines()
+        .enumerate()
+        .find_map(|(row, line)| {
+            line.split_once("next my draft")
+                .map(|(before, _)| (row + 1, before))
+        })
+        .expect("the draft stays visible while inspecting");
+    let col = newt_core::tty::str_width(before) + "next ".len() + 1;
+    let click = format!("\x1b[<0;{col};{row}M\x1b[<0;{col};{row}mown ");
+    keys(&mut p, click.as_bytes());
+    assert!(!p.session.as_ref().unwrap().inspecting());
+    assert_eq!(p.editor.draft(), "next own my draft");
+    assert_eq!(p.queued.len(), 0);
     p.show(b"reply once\r\n").unwrap();
     p.show(b"another line\r\n").unwrap();
     let tail = p
@@ -199,6 +219,6 @@ pub(crate) fn rich_prompts_case() {
     for marker in ["check both runners", "paste 001", "197 more", "reply once"] {
         assert_eq!(tail.matches(marker).count(), 1, "{marker}: {tail}");
     }
-    assert!(!tail.contains("paste 004") && !tail.contains("next my draft"));
+    assert!(!tail.contains("paste 004") && !tail.contains("next own my draft"));
     p.finish().unwrap();
 }

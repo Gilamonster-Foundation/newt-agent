@@ -45,8 +45,8 @@ pub(super) struct Pointer {
 /// What a release of the left button asks the presenter to do.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Release {
-    /// A press and release without a drag: a click on this screen row.
-    Click(u16),
+    /// Keep the pressed cell so a release can place the draft caret.
+    Click(u16, u16),
     /// A drag selected this text.
     Copy(String),
     Nothing,
@@ -174,7 +174,7 @@ impl<W: Write> Screen<W> {
             return Ok(Release::Nothing);
         };
         let Some(head) = head.filter(|head| *head != press) else {
-            return Ok(Release::Click(press.row));
+            return Ok(Release::Click(press.col, press.row));
         };
         let (from, to) = (press.min(head), press.max(head));
         let mut text = String::new();
@@ -393,13 +393,15 @@ mod tests {
         );
     }
 
+    /// Discarding the column turned every click on a prompt into a
+    /// request to fold the entire row.
     #[serial_test::serial(tty_arbiter)]
     #[test]
-    fn a_press_and_release_without_a_drag_is_a_click() {
+    fn a_press_and_release_without_a_drag_keeps_both_coordinates() {
         let (mut screen, _) = screen_with(&["alpha"]);
         let y = row_of(&screen, "alpha");
         screen.pointer_down(2, y).unwrap();
-        assert_eq!(screen.pointer_up().unwrap(), Release::Click(y));
+        assert_eq!(screen.pointer_up().unwrap(), Release::Click(2, y));
         assert_eq!(screen.pointer_up().unwrap(), Release::Nothing);
     }
 

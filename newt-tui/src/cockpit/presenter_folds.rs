@@ -528,7 +528,19 @@ impl Presenter {
                 self.screen.pointer_drag(mouse.column, mouse.row)
             }
             MouseEventKind::Up(MouseButton::Left) => match self.screen.pointer_up()? {
-                Release::Click(row) => {
+                Release::Click(col, row) => {
+                    if (col, row) != (mouse.column, mouse.row) {
+                        return Ok(());
+                    }
+                    if self.mouse.is_some()
+                        && self.closing.is_none()
+                        && self.editor.click(col, row, || {
+                            self.session.as_mut().is_none_or(Session::focus_prompt)
+                        })
+                    {
+                        self.screen.blur()?;
+                        return Ok(());
+                    }
                     let lines = self.spill_lines();
                     self.screen.fold_click(row, &lines)
                 }

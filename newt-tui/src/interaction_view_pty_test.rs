@@ -488,6 +488,10 @@ fn spawn_child(pty: &Pty, mode: &str) -> std::process::Child {
             | "cockpit_psyche"
     ) {
         child.env("NEWT_EDIT_MODE", "emacs");
+    } else if mode == "cockpit_agent_list" {
+        // This case waits for the Vi INSERT badge. Neither a developer's
+        // Nano setting nor an Emacs CI override should change its fixture.
+        child.env("NEWT_EDIT_MODE", "vi");
     }
     child.spawn().expect("spawn the pty child")
 }
@@ -1853,43 +1857,66 @@ fn inspect_pending_grant_returns_without_answering() {
     assert!(!f.tail.contains("Answer(\"allow_once\")"));
 }
 
+/// Review frames can take longer than a fixed drain to appear on a busy
+/// runner. Wait for each decision or inspection to be visible before sending
+/// its keys. Always reap the reader, even if the first frame never arrives.
+fn drive_review(mode: &str, steps: &[(&str, &[&str])], submit: &str, answer: &str) {
+    const ROWS: usize = 32;
+    let pty = Pty::open();
+    pty.resize(ROWS as u16, 100);
+    let mut child = spawn_child(&pty, mode);
+    let mut pump = crate::panel_raw_mode_pty_test::Pump::new(&pty, true, ROWS);
+    let result = (|| -> Result<(), String> {
+        for &(keys, markers) in steps {
+            if !keys.is_empty() {
+                pty.type_in(keys);
+            }
+            if !painted(&mut pump, markers) {
+                return Err(format!("missing {markers:?} after {keys:?}"));
+            }
+            if !pty.is_raw() || pump.transcript.contains("OUTCOME:") {
+                return Err(format!("review answered early after {keys:?}"));
+            }
+        }
+        pty.type_in(submit);
+        pump.until("OUTCOME:").ok_or("missing review outcome")?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = child.kill();
+    }
+    let status = wait_for_child(&mut child, EXIT_TIMEOUT);
+    let raw_after = pty.is_raw();
+    let mut screen = pump.transcript;
+    screen.push_str(&pty.screen_when_finished(status.is_some()));
+    assert!(result.is_ok(), "{mode}: {result:?}, screen={screen:?}");
+    assert!(status.is_some_and(|s| s.success()), "{mode}: {status:?}");
+    assert!(screen.contains(answer), "{mode}: {screen:?}");
+    assert!(!raw_after);
+}
+
 #[serial_test::serial(interaction_pty)]
 #[test]
 #[ignore = "real-PTY acceptance tier"]
 fn script_review_pages_to_last_source_line_and_returns_to_decision() {
-    let pty = Pty::open();
-    pty.resize(32, 100);
-    let mut child = spawn_child(&pty, "script-review");
-    let mut screen = collect(&pty, 35);
-    assert!(pty.is_raw());
-    for (keys, marker) in [
-        ("\x1bOSG", "source-line-40"),
-        ("\t\r", "reviewed-argument"),
-        ("\x1bOS", "F4 review script"),
-    ] {
-        pty.type_in(keys);
-        screen.push_str(&collect(&pty, 10));
-        let visible = screen_grid(&screen).join("\n");
-        assert!(visible.contains(marker), "{marker}: {visible}");
-        assert!(pty.is_raw());
-    }
-    pty.type_in("d\r");
-    screen.push_str(&collect(&pty, 10));
-    assert!(wait_for_child(&mut child, EXIT_TIMEOUT).is_some_and(|status| status.success()));
-    assert!(screen.contains("Answer(\"deny\")"));
-    assert!(!pty.is_raw());
+    drive_review(
+        "script-review",
+        &[
+            ("", &["F4 review script"]),
+            ("\x1bOSG", &["source-line-40"]),
+            ("\t\r", &["reviewed-argument"]),
+            ("\x1bOS", &["F4 review script"]),
+        ],
+        "d\r",
+        "Answer(\"deny\")",
+    );
 }
 
 #[serial_test::serial(interaction_pty)]
 #[test]
 #[ignore = "real-PTY acceptance tier; weekly, release, and scoped PTY CI only"]
 fn review_git_loop_can_inspect_without_approving_then_allow_once() {
-    let pty = Pty::open();
-    pty.resize(32, 100);
-    let mut child = spawn_child(&pty, "git-loop-review");
-    let mut screen = collect(&pty, 35);
-    let visible = screen_grid(&screen).join("\n");
-    for marker in [
+    let decision = &[
         "F4 review loop",
         "for d in */",
         "/project",
@@ -1897,25 +1924,17 @@ fn review_git_loop_can_inspect_without_approving_then_allow_once() {
         "fi; done",
         "Deny",
         "> Allow once",
-    ] {
-        assert!(visible.contains(marker), "{marker}: {visible}");
-    }
-    pty.type_in("\x1bOSa\r");
-    screen.push_str(&collect(&pty, 10));
-    let inspection = screen_grid(&screen).join("\n");
-    assert!(
-        inspection.contains("Git loop") && inspection.contains("fi; done"),
-        "{inspection}"
+    ];
+    drive_review(
+        "git-loop-review",
+        &[
+            ("", decision),
+            ("\x1bOSa\r", &["Git loop", "fi; done"]),
+            ("\x1bOS", decision),
+        ],
+        "\r",
+        "Answer(\"allow_once\")",
     );
-    assert!(pty.is_raw() && !screen.contains("OUTCOME:"));
-    pty.type_in("\x1bOS");
-    screen.push_str(&collect(&pty, 10));
-    assert!(screen_grid(&screen).join("\n").contains("F4 review loop"));
-    pty.type_in("\r");
-    screen.push_str(&collect(&pty, 10));
-    assert!(wait_for_child(&mut child, EXIT_TIMEOUT).is_some_and(|status| status.success()));
-    assert!(screen.contains("Answer(\"allow_once\")"), "{screen}");
-    assert!(!pty.is_raw());
 }
 
 #[serial_test::serial(interaction_pty)]
@@ -2035,17 +2054,18 @@ fn a_narrow_terminal_wraps_rather_than_overflowing() {
     assert!(f.tail.contains("OUTCOME:"), "the frame did not answer");
 }
 
-/// Pump until `needle` is on the REPLAYED screen. Not on the byte stream: a
+/// Wait for all markers on the same replayed screen. In the byte stream a
 /// fresh frame is painted against an empty back buffer, so ratatui skips the
 /// blank cells and emits each word as its own run with a cursor move before
 /// it; a two-word label never arrives as one run of bytes.
-fn painted(pump: &mut crate::panel_raw_mode_pty_test::Pump<'_>, needle: &str, rows: usize) -> bool {
+fn painted(pump: &mut crate::panel_raw_mode_pty_test::Pump<'_>, markers: &[&str]) -> bool {
     let deadline = Instant::now() + REACH_TIMEOUT;
     loop {
         pump.pump();
-        if erasing_grid(&pump.transcript, rows)
+        let grid = erasing_grid(&pump.transcript, pump.rows);
+        if markers
             .iter()
-            .any(|row| row.contains(needle))
+            .all(|m| grid.iter().any(|row| row.contains(m)))
         {
             return true;
         }
@@ -2079,7 +2099,7 @@ fn drive_committed_frame(mode: &str, answer_queries: bool) -> Committed {
     let mut open_grid = Vec::new();
     let result = (|| -> Result<(), String> {
         // The deny option, as the frame spells it: `[d]eny (default)`.
-        if !painted(&mut pump, "(default)", ROWS) {
+        if !painted(&mut pump, &["(default)"]) {
             return Err("the frame never painted its options".into());
         }
         open_grid = erasing_grid(&pump.transcript, ROWS);

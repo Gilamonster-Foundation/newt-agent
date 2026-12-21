@@ -7,11 +7,11 @@ use test_support::{ctrl, key, special, type_chars, vi_editor};
 ///
 /// The leading Esc is not decoration: `Editor::new(Edit::Vi)` starts in
 /// INSERT, so a helper that skips it tests nothing but typing.
-fn normal_keys(ed: &mut Editor, ta: &mut TextArea, keys: &str) -> Step {
-    ed.input(special(KeyCode::Esc), ta); // INSERT → NORMAL
+fn normal_keys(ed: &mut Editor, keys: &str) -> Step {
+    ed.input(special(KeyCode::Esc)); // INSERT → NORMAL
     let mut last = Step::Continue;
     for c in keys.chars() {
-        last = ed.input(key(c), ta);
+        last = ed.input(key(c));
     }
     last
 }
@@ -23,10 +23,9 @@ fn normal_keys(ed: &mut Editor, ta: &mut TextArea, keys: &str) -> Step {
 #[test]
 fn bare_gt_is_next_not_goto_one() {
     let mut ed = vi_editor();
-    let mut ta = TextArea::default();
     assert_eq!(
-        normal_keys(&mut ed, &mut ta, "gt"),
-        Step::Tab(crate::tabs::TabAction::Next)
+        normal_keys(&mut ed, "gt"),
+        Step::Tab(newtui::editor::Tab::Next)
     );
 }
 
@@ -36,17 +35,15 @@ fn bare_gt_is_next_not_goto_one() {
 #[test]
 fn a_counted_gt_goes_to_that_tab_absolutely() {
     let mut ed = vi_editor();
-    let mut ta = TextArea::default();
     assert_eq!(
-        normal_keys(&mut ed, &mut ta, "2gt"),
-        Step::Tab(crate::tabs::TabAction::Goto(2))
+        normal_keys(&mut ed, "2gt"),
+        Step::Tab(newtui::editor::Tab::Goto(2))
     );
     // Multi-digit counts accumulate the same way every other vi count does.
     let mut ed = vi_editor();
-    let mut ta = TextArea::default();
     assert_eq!(
-        normal_keys(&mut ed, &mut ta, "12gt"),
-        Step::Tab(crate::tabs::TabAction::Goto(12))
+        normal_keys(&mut ed, "12gt"),
+        Step::Tab(newtui::editor::Tab::Goto(12))
     );
 }
 
@@ -55,16 +52,14 @@ fn a_counted_gt_goes_to_that_tab_absolutely() {
 #[test]
 fn gt_capital_is_relative_in_both_forms() {
     let mut ed = vi_editor();
-    let mut ta = TextArea::default();
     assert_eq!(
-        normal_keys(&mut ed, &mut ta, "gT"),
-        Step::Tab(crate::tabs::TabAction::Prev(1))
+        normal_keys(&mut ed, "gT"),
+        Step::Tab(newtui::editor::Tab::Prev(1))
     );
     let mut ed = vi_editor();
-    let mut ta = TextArea::default();
     assert_eq!(
-        normal_keys(&mut ed, &mut ta, "3gT"),
-        Step::Tab(crate::tabs::TabAction::Prev(3))
+        normal_keys(&mut ed, "3gT"),
+        Step::Tab(newtui::editor::Tab::Prev(3))
     );
 }
 
@@ -76,13 +71,13 @@ fn gt_capital_is_relative_in_both_forms() {
 #[test]
 fn gg_still_jumps_to_the_top_and_is_not_a_tab_motion() {
     let mut ed = vi_editor();
-    let mut ta = textarea_with(Edit::Vi, "one\ntwo\nthree");
+    ed.set_text("one\ntwo\nthree");
     assert_eq!(
-        normal_keys(&mut ed, &mut ta, "gg"),
+        normal_keys(&mut ed, "gg"),
         Step::Continue,
         "gg is a cursor jump, never a tab action"
     );
-    assert_eq!(ta.cursor().0, 0, "cursor is on the first line");
+    assert_eq!(ed.cursor().0, 0, "cursor is on the first line");
 }
 
 /// An unknown `g`-suffix is swallowed, as before — it must not leak a tab
@@ -90,12 +85,11 @@ fn gg_still_jumps_to_the_top_and_is_not_a_tab_motion() {
 #[test]
 fn an_unknown_g_suffix_stays_inert() {
     let mut ed = vi_editor();
-    let mut ta = TextArea::default();
-    assert_eq!(normal_keys(&mut ed, &mut ta, "gz"), Step::Continue);
+    assert_eq!(normal_keys(&mut ed, "gz"), Step::Continue);
     // The count from a previous attempt must not survive into the next.
     assert_eq!(
-        normal_keys(&mut ed, &mut ta, "gt"),
-        Step::Tab(crate::tabs::TabAction::Next),
+        normal_keys(&mut ed, "gt"),
+        Step::Tab(newtui::editor::Tab::Next),
         "a stale count would have made this a Goto"
     );
 }
@@ -108,10 +102,9 @@ fn an_unknown_g_suffix_stays_inert() {
 #[test]
 fn gt_in_insert_mode_is_just_text() {
     let mut ed = vi_editor(); // starts in INSERT
-    let mut ta = TextArea::default();
-    type_chars(&mut ed, &mut ta, "gt");
+    type_chars(&mut ed, "gt");
     assert_eq!(
-        ta.lines(),
+        ed.lines(),
         &["gt".to_string()],
         "insert mode types the characters"
     );
@@ -120,122 +113,116 @@ fn gt_in_insert_mode_is_just_text() {
 #[test]
 fn vi_o_opens_line_below_and_enters_insert() {
     let mut ed = vi_editor();
-    let mut ta = TextArea::default();
     // Start in INSERT (vi default), type, Esc to NORMAL.
-    type_chars(&mut ed, &mut ta, "first");
-    ed.input(special(KeyCode::Esc), &mut ta);
+    type_chars(&mut ed, "first");
+    ed.input(special(KeyCode::Esc));
     assert_eq!(ed.label(), "vi N");
     // `o` opens a line below and returns to INSERT.
-    ed.input(key('o'), &mut ta);
+    ed.input(key('o'));
     assert_eq!(ed.label(), "vi I");
-    type_chars(&mut ed, &mut ta, "second");
-    assert_eq!(ta.lines(), &["first".to_string(), "second".to_string()]);
+    type_chars(&mut ed, "second");
+    assert_eq!(ed.lines(), &["first".to_string(), "second".to_string()]);
 }
 
 #[test]
 fn vi_uppercase_o_opens_line_above() {
     let mut ed = vi_editor();
-    let mut ta = TextArea::default();
-    type_chars(&mut ed, &mut ta, "below");
-    ed.input(special(KeyCode::Esc), &mut ta);
-    ed.input(key('O'), &mut ta);
-    type_chars(&mut ed, &mut ta, "above");
-    assert_eq!(ta.lines(), &["above".to_string(), "below".to_string()]);
+    type_chars(&mut ed, "below");
+    ed.input(special(KeyCode::Esc));
+    ed.input(key('O'));
+    type_chars(&mut ed, "above");
+    assert_eq!(ed.lines(), &["above".to_string(), "below".to_string()]);
 }
 
 #[test]
 fn vi_dd_deletes_the_line() {
     let mut ed = vi_editor();
-    let mut ta = TextArea::default();
-    type_chars(&mut ed, &mut ta, "doomed");
-    ed.input(special(KeyCode::Esc), &mut ta);
-    ed.input(key('d'), &mut ta);
-    ed.input(key('d'), &mut ta);
-    assert_eq!(ta.lines(), &[String::new()], "dd cleared the only line");
+    type_chars(&mut ed, "doomed");
+    ed.input(special(KeyCode::Esc));
+    ed.input(key('d'));
+    ed.input(key('d'));
+    assert_eq!(ed.lines(), &[String::new()], "dd cleared the only line");
 }
 
 #[test]
 fn vi_x_with_count_deletes_n_chars() {
     let mut ed = vi_editor();
-    let mut ta = TextArea::default();
-    type_chars(&mut ed, &mut ta, "abcdef");
-    ed.input(special(KeyCode::Esc), &mut ta); // NORMAL, cursor on 'f'
-    ed.input(key('0'), &mut ta); // head
-    type_chars(&mut ed, &mut ta, "3x"); // delete 3 chars
-    assert_eq!(ta.lines(), &["def".to_string()]);
+    type_chars(&mut ed, "abcdef");
+    ed.input(special(KeyCode::Esc)); // NORMAL, cursor on 'f'
+    ed.input(key('0')); // head
+    type_chars(&mut ed, "3x"); // delete 3 chars
+    assert_eq!(ed.lines(), &["def".to_string()]);
 }
 
 /// Build a multi-line buffer in vi: type lines separated by Shift-Enter
 /// (which inserts a newline in every mode), then Esc to NORMAL at the top.
-fn vi_buffer(lines: &[&str]) -> (Editor, TextArea<'static>) {
+fn vi_buffer(lines: &[&str]) -> Editor {
     let mut ed = vi_editor();
-    let mut ta = TextArea::default();
     for (i, l) in lines.iter().enumerate() {
         if i > 0 {
-            ed.input(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT), &mut ta);
+            ed.input(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
         }
-        type_chars(&mut ed, &mut ta, l);
+        type_chars(&mut ed, l);
     }
-    ed.input(special(KeyCode::Esc), &mut ta); // NORMAL
-    ed.input(key('g'), &mut ta);
-    ed.input(key('g'), &mut ta); // top
-    (ed, ta)
+    ed.input(special(KeyCode::Esc)); // NORMAL
+    ed.input(key('g'));
+    ed.input(key('g')); // top
+    ed
 }
 
 #[test]
 fn vi_uppercase_j_joins_line_below() {
-    let (mut ed, mut ta) = vi_buffer(&["foo", "bar"]);
-    ed.input(key('J'), &mut ta);
-    assert_eq!(ta.lines(), &["foo bar".to_string()], "J joins with a space");
+    let mut ed = vi_buffer(&["foo", "bar"]);
+    ed.input(key('J'));
+    assert_eq!(ed.lines(), &["foo bar".to_string()], "J joins with a space");
     // J on the only remaining line is a no-op (nothing below).
-    ed.input(key('J'), &mut ta);
-    assert_eq!(ta.lines(), &["foo bar".to_string()]);
+    ed.input(key('J'));
+    assert_eq!(ed.lines(), &["foo bar".to_string()]);
 }
 
 #[test]
 fn vi_count_j_joins_multiple_lines() {
-    let (mut ed, mut ta) = vi_buffer(&["a", "b", "c"]);
+    let mut ed = vi_buffer(&["a", "b", "c"]);
     // 3J joins this line + 2 below → one line.
-    ed.input(key('3'), &mut ta);
-    ed.input(key('J'), &mut ta);
-    assert_eq!(ta.lines(), &["a b c".to_string()]);
+    ed.input(key('3'));
+    ed.input(key('J'));
+    assert_eq!(ed.lines(), &["a b c".to_string()]);
 }
 
 #[test]
 fn vi_insert_normal_ctrl_o_runs_one_command() {
     let mut ed = vi_editor();
-    let mut ta = TextArea::default();
-    type_chars(&mut ed, &mut ta, "hello"); // INSERT, cursor at end
-                                           // i_CTRL-O: one Normal command (`0` → head) then back to INSERT.
-    ed.input(ctrl('o'), &mut ta);
+    type_chars(&mut ed, "hello"); // INSERT, cursor at end
+                                  // i_CTRL-O: one Normal command (`0` → head) then back to INSERT.
+    ed.input(ctrl('o'));
     assert_eq!(ed.label(), "vi N", "Ctrl-O drops to NORMAL");
-    ed.input(key('0'), &mut ta);
+    ed.input(key('0'));
     assert_eq!(ed.label(), "vi I", "resumes INSERT after one command");
-    type_chars(&mut ed, &mut ta, "X");
-    assert_eq!(ta.lines(), &["Xhello".to_string()], "inserted at head");
+    type_chars(&mut ed, "X");
+    assert_eq!(ed.lines(), &["Xhello".to_string()], "inserted at head");
 }
 
 #[test]
 fn vi_esc_cancels_incomplete_command() {
     // A pending operator is cancelled by Esc — the next key is a fresh
     // command, not the operator's motion.
-    let (mut ed, mut ta) = vi_line("hello world");
-    ed.input(key('d'), &mut ta); // pending d
-    ed.input(special(KeyCode::Esc), &mut ta); // cancel
-    ed.input(key('w'), &mut ta); // plain motion now, not `dw`
+    let mut ed = vi_line("hello world");
+    ed.input(key('d')); // pending d
+    ed.input(special(KeyCode::Esc)); // cancel
+    ed.input(key('w')); // plain motion now, not `dw`
     assert_eq!(
-        ta.lines(),
+        ed.lines(),
         &["hello world".to_string()],
         "Esc cancelled the d operator"
     );
 
     // A building count is cancelled by Esc.
-    let (mut ed, mut ta) = vi_line("abcdef");
-    ed.input(key('3'), &mut ta); // count = 3
-    ed.input(special(KeyCode::Esc), &mut ta); // cancel count
-    ed.input(key('x'), &mut ta); // deletes 1, not 3
+    let mut ed = vi_line("abcdef");
+    ed.input(key('3')); // count = 3
+    ed.input(special(KeyCode::Esc)); // cancel count
+    ed.input(key('x')); // deletes 1, not 3
     assert_eq!(
-        ta.lines(),
+        ed.lines(),
         &["bcdef".to_string()],
         "Esc cancelled the count"
     );
@@ -243,87 +230,86 @@ fn vi_esc_cancels_incomplete_command() {
 
 #[test]
 fn vi_jumplist_back_and_forward() {
-    let (mut ed, mut ta) = vi_buffer(&["one", "two", "three"]);
+    let mut ed = vi_buffer(&["one", "two", "three"]);
     // We're at the top (gg recorded a jump from the bottom line).
-    assert_eq!(ta.cursor().0, 0, "gg → row 0");
+    assert_eq!(ed.cursor().0, 0, "gg → row 0");
     // Ctrl-O jumps back to the pre-gg position (the last line).
-    ed.input(ctrl('o'), &mut ta);
-    assert_eq!(ta.cursor().0, 2, "Ctrl-O → back to row 2");
+    ed.input(ctrl('o'));
+    assert_eq!(ed.cursor().0, 2, "Ctrl-O → back to row 2");
     // Ctrl-I (Tab) jumps forward again to the top.
-    ed.input(special(KeyCode::Tab), &mut ta);
-    assert_eq!(ta.cursor().0, 0, "Ctrl-I → forward to row 0");
+    ed.input(special(KeyCode::Tab));
+    assert_eq!(ed.cursor().0, 0, "Ctrl-I → forward to row 0");
 }
 
 /// A single-line vi buffer at NORMAL, cursor at head.
-fn vi_line(s: &str) -> (Editor, TextArea<'static>) {
+fn vi_line(s: &str) -> Editor {
     let mut ed = vi_editor();
-    let mut ta = TextArea::default();
-    type_chars(&mut ed, &mut ta, s);
-    ed.input(special(KeyCode::Esc), &mut ta);
-    ed.input(key('0'), &mut ta); // head
-    (ed, ta)
+    type_chars(&mut ed, s);
+    ed.input(special(KeyCode::Esc));
+    ed.input(key('0')); // head
+    ed
 }
 
 #[test]
 fn vi_f_and_semicolon_and_comma_char_search() {
-    let (mut ed, mut ta) = vi_line("a.b.c.d");
+    let mut ed = vi_line("a.b.c.d");
     // f. → first dot (col 1).
-    ed.input(key('f'), &mut ta);
-    ed.input(key('.'), &mut ta);
-    assert_eq!(ta.cursor().1, 1, "f. → first dot");
+    ed.input(key('f'));
+    ed.input(key('.'));
+    assert_eq!(ed.cursor().1, 1, "f. → first dot");
     // ; → next dot (col 3).
-    ed.input(key(';'), &mut ta);
-    assert_eq!(ta.cursor().1, 3, "; → next dot");
+    ed.input(key(';'));
+    assert_eq!(ed.cursor().1, 3, "; → next dot");
     // , → previous dot (col 1).
-    ed.input(key(','), &mut ta);
-    assert_eq!(ta.cursor().1, 1, ", → previous dot");
+    ed.input(key(','));
+    assert_eq!(ed.cursor().1, 1, ", → previous dot");
 }
 
 #[test]
 fn vi_t_and_capital_f_char_search() {
-    let (mut ed, mut ta) = vi_line("abcXdef");
+    let mut ed = vi_line("abcXdef");
     // tX → just before X (col 2).
-    ed.input(key('t'), &mut ta);
-    ed.input(key('X'), &mut ta);
-    assert_eq!(ta.cursor().1, 2, "tX → col before X");
+    ed.input(key('t'));
+    ed.input(key('X'));
+    assert_eq!(ed.cursor().1, 2, "tX → col before X");
     // Move to end, then FX → back onto X (col 3).
-    ed.input(key('$'), &mut ta);
-    ed.input(key('F'), &mut ta);
-    ed.input(key('X'), &mut ta);
-    assert_eq!(ta.cursor().1, 3, "FX → onto X");
+    ed.input(key('$'));
+    ed.input(key('F'));
+    ed.input(key('X'));
+    assert_eq!(ed.cursor().1, 3, "FX → onto X");
 }
 
 #[test]
 fn vi_operator_motions_dw_d_dollar_d0_yy() {
     // dw deletes to the start of the next word.
-    let (mut ed, mut ta) = vi_line("foo bar baz");
-    ed.input(key('d'), &mut ta);
-    ed.input(key('w'), &mut ta);
-    assert_eq!(ta.lines(), &["bar baz".to_string()], "dw");
+    let mut ed = vi_line("foo bar baz");
+    ed.input(key('d'));
+    ed.input(key('w'));
+    assert_eq!(ed.lines(), &["bar baz".to_string()], "dw");
 
     // d$ deletes to end of line.
-    let (mut ed, mut ta) = vi_line("keep DROP this");
-    ed.input(key('f'), &mut ta);
-    ed.input(key('D'), &mut ta); // f D → cursor on the 'D' of DROP
-    ed.input(key('d'), &mut ta);
-    ed.input(key('$'), &mut ta);
-    assert_eq!(ta.lines(), &["keep ".to_string()], "d$");
+    let mut ed = vi_line("keep DROP this");
+    ed.input(key('f'));
+    ed.input(key('D')); // f D → cursor on the 'D' of DROP
+    ed.input(key('d'));
+    ed.input(key('$'));
+    assert_eq!(ed.lines(), &["keep ".to_string()], "d$");
 
     // d0 deletes from the cursor back to the beginning of the line.
-    let (mut ed, mut ta) = vi_line("alpha beta");
-    ed.input(key('f'), &mut ta);
-    ed.input(key('b'), &mut ta); // f b → col 6 ('b' of "beta")
-    ed.input(key('d'), &mut ta);
-    ed.input(key('0'), &mut ta);
-    assert_eq!(ta.lines(), &["beta".to_string()], "d0 deletes to BOL");
+    let mut ed = vi_line("alpha beta");
+    ed.input(key('f'));
+    ed.input(key('b')); // f b → col 6 ('b' of "beta")
+    ed.input(key('d'));
+    ed.input(key('0'));
+    assert_eq!(ed.lines(), &["beta".to_string()], "d0 deletes to BOL");
 
     // yy then p duplicates the line.
-    let (mut ed, mut ta) = vi_line("dup");
-    ed.input(key('y'), &mut ta);
-    ed.input(key('y'), &mut ta);
-    ed.input(key('p'), &mut ta);
+    let mut ed = vi_line("dup");
+    ed.input(key('y'));
+    ed.input(key('y'));
+    ed.input(key('p'));
     assert!(
-        ta.lines().iter().filter(|l| l.contains("dup")).count() >= 1,
+        ed.lines().iter().filter(|l| l.contains("dup")).count() >= 1,
         "yy+p yanks and pastes the line"
     );
 }

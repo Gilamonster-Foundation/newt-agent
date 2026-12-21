@@ -480,35 +480,9 @@ const CATEGORIES: &[Category] = &[
         name: "prompt confirm helpers",
         count: |f| count_sites(&f.squeezed, "fn confirm_prompt("),
         destinations: &[],
-        baseline: &[
-            // `newt-core/src/sas_confirm.rs` was here at 1 until F0c (#1928)
-            // FIXED it: the `[y/N]` string builder and its
-            // `matches!("y" | "yes")` verdict — the last inline yes/no parser
-            // A0 §9 listed — are gone, and the ceremony asks through
-            // `interaction_form::confirm` + `confirmed_on_terminal`.
-            //
-            // ACCEPTED RESIDUAL. `rich_input::confirm_prompt` is not a
-            // confirm-prompt BUILDER; it is a ratatui `Line` for the vi
-            // status row, returning `Option<&'static str>` that
-            // `prompt_line` styles and draws. Nothing reads an answer through
-            // it — the vi key handler does that, keystroke by keystroke, with
-            // the surface still live.
-            //
-            // It therefore cannot go through the shared adapter, and the
-            // reason is structural rather than a matter of effort:
-            // `present_on_terminal` SUSPENDS the surface to own the terminal
-            // for one line read. Suspending the rich input surface to ask it
-            // a question it is already displaying would tear down the thing
-            // asking. Accepted as chrome, not as an un-migrated prompt.
-            //
-            // Left COUNTED rather than renamed out of the needle. D1b-2 and
-            // F0c both renamed a helper that genuinely was not a bespoke
-            // builder (`write_confirm`, `confirm_question`); this one keeps
-            // the name because a reader looking for "where does the vi mode
-            // ask for confirmation" should find it under that name, and the
-            // row is the record of that trade.
-            ("newt-tui/src/rich_input.rs", 1),
-        ],
+        // The shared editor exposes pending confirmation as state.
+        // The host only draws the status line. Keep this category at zero.
+        baseline: &[],
         rationale: "bespoke confirm-prompt builders beside the Question path",
     },
     Category {
@@ -1137,7 +1111,6 @@ fn action_model_registry_is_exact() {
         ("newt-core/src/ocap_policy.rs", "Verdict", 1),
         ("newt-core/src/tty/modal.rs", "PromptLine", 1),
         ("newt-core/src/sas_confirm.rs", "SasVerdict", 1),
-        ("newt-tui/src/vi.rs", "Confirm", 1),
         ("newt-tui/src/setup/mod.rs", "BackendChoice", 1),
         ("newt-tui/src/setup/mod.rs", "HostedProviderChoice", 1),
         ("newt-cli/src/dgx.rs", "ReconcileAction", 1),
@@ -1145,6 +1118,8 @@ fn action_model_registry_is_exact() {
     let root = workspace_root();
     let mut defs: BTreeMap<(String, &'static str), usize> = BTreeMap::new();
     let mut names: Vec<&'static str> = REGISTRY.iter().map(|(_, n, _)| *n).collect();
+    // NewtUI owns Vi confirmation. Catch a second implementation anywhere here.
+    names.push("Confirm");
     names.sort_unstable();
     names.dedup();
     for_each_production_line(

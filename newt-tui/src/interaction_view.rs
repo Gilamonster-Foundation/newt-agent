@@ -37,6 +37,7 @@ pub(crate) use terminal::{
 pub(crate) use terminal::InlineGuard;
 
 mod terminal {
+    use crate::rich_input::{current_edit, Answer, Edit, TextField};
     use newt_core::interaction_view::{InteractionView, RowKind, ViewRow};
     use newt_core::markup::spans::Emphasis;
 
@@ -194,7 +195,8 @@ mod terminal {
         interaction: &SurfaceInteraction,
         (cols, rows): (u16, u16),
     ) -> u16 {
-        let input = ModalInput::new(interaction);
+        // Measuring does not need to load the operator's editing preference.
+        let input = ModalInput::with_edit(interaction, Edit::default);
         let body: usize = input
             .rows
             .iter()
@@ -271,7 +273,9 @@ mod terminal {
         let overflows = total > visible;
         input.scroll = input.scroll.min(total.saturating_sub(visible) as u16);
         let top = usize::from(input.scroll);
-        let keys = if free_text {
+        let keys = if input.field.as_ref().is_some_and(TextField::editing) {
+            "Enter send · Esc normal"
+        } else if free_text {
             "Enter send · Esc cancel"
         } else {
             "↑↓ select · Enter confirm · Esc cancel"
@@ -314,6 +318,11 @@ mod terminal {
                 ""
             };
             format!("F4 review {what} · {controls}{sizing}")
+        } else if let Some(field) = &input.field {
+            format!(
+                "{keys}{scroll} · {} · Ctrl-C exit · F4 inspect",
+                field.label()
+            )
         } else {
             format!("{keys}{scroll} · Ctrl-C exit · F4 inspect")
         };
@@ -362,32 +371,39 @@ mod terminal {
             // The chat prompt's own chevron and colours: this row is where
             // the operator types, the same as that one.
             let chevron = crate::rich_input::ECHO_CHEVRON;
-            let shown = input.echo.display(&input.answer);
-            let fitted = newt_core::tty::fit_line(
-                &format!("{chevron}{shown}"),
-                usize::from(answer_area.width),
-            );
-            let shown = format!("{}{}{}", fitted.head, fitted.fade, fitted.ellipsis);
-            // A row cut inside the chevron has no chevron left to colour, and
-            // a byte offset into it can land inside the ellipsis.
-            let (mark, typed) = match shown.strip_prefix(chevron) {
-                Some(typed) => (chevron, typed),
-                None => ("", shown.as_str()),
-            };
-            let role = |role| crate::theme::style(role);
-            frame.render_widget(
-                Paragraph::new(Line::from(vec![
-                    TuiSpan::styled(mark.to_string(), role(newt_core::tty::theme::Role::Accent)),
-                    TuiSpan::styled(typed.to_string(), role(newt_core::tty::theme::Role::Text)),
-                ])),
-                answer_area,
-            );
-            if answer_area.width > 0 && answer_area.height > 0 {
-                frame.set_cursor_position((
-                    answer_area.x
-                        + (newt_core::tty::str_width(&shown) as u16).min(answer_area.width - 1),
-                    answer_area.y,
-                ));
+            if let Some(field) = &input.field {
+                field.draw(frame, answer_area, chevron);
+            } else {
+                let shown = input.echo.display(&input.answer);
+                let fitted = newt_core::tty::fit_line(
+                    &format!("{chevron}{shown}"),
+                    usize::from(answer_area.width),
+                );
+                let shown = format!("{}{}{}", fitted.head, fitted.fade, fitted.ellipsis);
+                // A row cut inside the chevron has no chevron left to colour, and
+                // a byte offset into it can land inside the ellipsis.
+                let (mark, typed) = match shown.strip_prefix(chevron) {
+                    Some(typed) => (chevron, typed),
+                    None => ("", shown.as_str()),
+                };
+                let role = |role| crate::theme::style(role);
+                frame.render_widget(
+                    Paragraph::new(Line::from(vec![
+                        TuiSpan::styled(
+                            mark.to_string(),
+                            role(newt_core::tty::theme::Role::Accent),
+                        ),
+                        TuiSpan::styled(typed.to_string(), role(newt_core::tty::theme::Role::Text)),
+                    ])),
+                    answer_area,
+                );
+                if answer_area.width > 0 && answer_area.height > 0 {
+                    frame.set_cursor_position((
+                        answer_area.x
+                            + (newt_core::tty::str_width(&shown) as u16).min(answer_area.width - 1),
+                        answer_area.y,
+                    ));
+                }
             }
             body
         } else if pinned > 0 {
@@ -497,6 +513,9 @@ mod terminal {
         /// [`boxed_rows`] of `view`, which never change while it is open.
         rows: Vec<ViewRow>,
         options: Option<Vec<newt_interaction::ChoiceOption>>,
+        // Only a visible free-text control gets editing history, motions
+        // and a selection. Decisions and masked answers keep their reader.
+        field: Option<TextField>,
         answer: String,
         echo: Echo,
         scroll: u16,
@@ -514,6 +533,15 @@ mod terminal {
 
     impl ModalInput {
         fn new(interaction: &SurfaceInteraction) -> Self {
+            Self::with_edit(interaction, current_edit)
+        }
+
+        fn with_edit(interaction: &SurfaceInteraction, edit: impl FnOnce() -> Edit) -> Self {
+            let echo = newt_core::interaction_terminal::echo_for(&interaction.definition);
+            let field = (echo == Echo::Chars
+                && interaction.command_review.is_none()
+                && matches!(interaction.definition.controls.as_slice(), [control] if matches!(control.kind, ControlKind::Text)))
+                .then(|| TextField::new(edit()));
             let view = initial_view(interaction);
             let mut rows = boxed_rows(&view);
             if let Some(CommandReview::Script(script)) = &interaction.command_review {
@@ -559,8 +587,9 @@ mod terminal {
                     },
                     _ => None,
                 },
+                field,
                 answer: String::new(),
-                echo: newt_core::interaction_terminal::echo_for(&interaction.definition),
+                echo,
                 scroll: 0,
                 armed: true,
                 inspection: None,
@@ -727,6 +756,19 @@ mod terminal {
                 self.open_inspection(area);
                 return None;
             }
+            if let Some(field) = &mut self.field {
+                match &event {
+                    Event::Paste(text) => {
+                        field.paste(text);
+                        return None;
+                    }
+                    Event::Mouse(mouse) => {
+                        field.mouse(*mouse);
+                        return None;
+                    }
+                    _ => {}
+                }
+            }
             if let Event::Paste(text) = event {
                 self.answer
                     .extend(text.chars().filter(|ch| !ch.is_control()));
@@ -739,10 +781,20 @@ mod terminal {
                 return None;
             }
             let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+            // Ctrl-C and Ctrl-D belong to the parent, as in the plain modal.
+            if ctrl && matches!(key.code, KeyCode::Char('c' | 'd')) {
+                return Some(PromptLine::Exit);
+            }
+            if let Some(field) = &mut self.field {
+                if !matches!(key.code, KeyCode::PageUp | KeyCode::PageDown) {
+                    return match field.key(key) {
+                        Answer::Accept => Some(PromptLine::Line(field.text().to_owned())),
+                        Answer::Cancel => Some(PromptLine::Back),
+                        Answer::Editing => None,
+                    };
+                }
+            }
             match key.code {
-                // Ctrl-C / Ctrl-D exit; Esc backs out. Same vocabulary as the
-                // plain modal, so the controls do not change with the surface.
-                KeyCode::Char('c' | 'd') if ctrl => return Some(PromptLine::Exit),
                 KeyCode::Esc => return Some(PromptLine::Back),
                 KeyCode::Up | KeyCode::Down if self.options.is_some() => {
                     if let Some(selection) = self.selection() {
@@ -1474,6 +1526,32 @@ mod terminal {
             }
         }
 
+        /// Visible text controls used to append every character, even after
+        /// moving left to correct a word. Check both a question and a form.
+        #[test]
+        fn embedded_editor_inserts_in_the_middle_of_questions_and_form_fields() {
+            for form in [
+                crate::permissions::free_text_form("Name this task"),
+                newt_core::interaction_form::text_field("Deployment label", "Optional"),
+            ] {
+                let interaction = SurfaceInteraction::blocking(form);
+                let mut input = ModalInput::new(&interaction);
+                let area = Rect::new(0, 0, 60, 12);
+                for code in [
+                    KeyCode::Char('a'),
+                    KeyCode::Char('c'),
+                    KeyCode::Left,
+                    KeyCode::Char('b'),
+                ] {
+                    assert_eq!(input.event(key(code, KeyModifiers::NONE), area), None);
+                }
+                assert_eq!(
+                    input.event(key(KeyCode::Enter, KeyModifiers::NONE), area),
+                    Some(PromptLine::Line("abc".into()))
+                );
+            }
+        }
+
         #[test]
         fn modal_input_edits_and_submits_free_text_without_consuming_ordinary_letters() {
             let interaction =
@@ -1732,6 +1810,10 @@ mod terminal {
             let interaction = SurfaceInteraction::blocking(definition);
             let mut input = ModalInput::new(&interaction);
             let area = Rect::new(0, 0, 60, 12);
+            assert!(
+                input.field.is_none(),
+                "masked input must never enter a reusable draft"
+            );
             let secret = "synthetic-secret";
             for ch in secret.chars() {
                 assert_eq!(

@@ -27,6 +27,33 @@ fn sink_text(sink: &RecordingSink) -> String {
         .join("\n")
 }
 
+/// Deleting the previous glyph left combining accents or part of a
+/// joined emoji in the submitted draft. Exercise each real prompt preset.
+#[test]
+fn embedded_editor_backspace_removes_whole_glyphs_in_every_prompt() {
+    for edit in [Edit::Emacs, Edit::Nano, Edit::Vi] {
+        let mut mounted = MountedEditor::new(edit, None, vec![], "a👩‍🔬e\u{301}");
+        let mut sink = RecordingSink::default();
+        mounted_key(&mut mounted, &mut sink, special(KeyCode::Backspace));
+        assert_eq!(mounted.editor.lines(), ["a👩‍🔬"]);
+        mounted_key(&mut mounted, &mut sink, special(KeyCode::Backspace));
+        assert_eq!(mounted.editor.lines(), ["a"]);
+    }
+}
+
+/// A Vi change in a prompt used to join the new text to the next
+/// word. Drive the mounted editor so host key routing is covered too.
+#[test]
+fn embedded_editor_change_word_preserves_the_next_separator() {
+    let mut mounted = MountedEditor::new(Edit::Vi, None, vec![], "Verify the health checks.");
+    let mut sink = RecordingSink::default();
+    mounted_key(&mut mounted, &mut sink, special(KeyCode::Esc));
+    mounted_chars(&mut mounted, &mut sink, "0cwRun");
+    assert_eq!(mounted.editor.lines(), ["Run the health checks."]);
+    assert_eq!(mounted.editor.cursor(), (0, 3));
+    assert!(sink.batches.is_empty());
+}
+
 #[test]
 fn vi_mode_survives_a_submit() {
     // #2006: Enter sends a line; it does not put the operator back in
@@ -69,7 +96,7 @@ fn vi_last_find_survives_a_submit() {
     let mut sink = RecordingSink::default();
     mounted_key(&mut mounted, &mut sink, special(KeyCode::Esc)); // → NORMAL
     mounted_chars(&mut mounted, &mut sink, "0fw"); // find 'w'
-    assert_eq!(mounted.textarea.cursor().1, 6, "`fw` landed on the 'w'");
+    assert_eq!(mounted.editor.cursor().1, 6, "`fw` landed on the 'w'");
     mounted_key(&mut mounted, &mut sink, special(KeyCode::Enter)); // submit
     mounted_key(&mut mounted, &mut sink, special(KeyCode::Esc)); // NORMAL either way
     mounted_chars(&mut mounted, &mut sink, "i"); // → INSERT
@@ -77,7 +104,7 @@ fn vi_last_find_survives_a_submit() {
     mounted_key(&mut mounted, &mut sink, special(KeyCode::Esc)); // → NORMAL
     mounted_chars(&mut mounted, &mut sink, "0;"); // repeat the find
     assert_eq!(
-        mounted.textarea.cursor().1,
+        mounted.editor.cursor().1,
         6,
         "`;` still knows what `f` was looking for"
     );
@@ -95,7 +122,7 @@ fn vi_pending_sequence_does_not_survive_a_submit() {
     mounted_key(&mut mounted, &mut sink, special(KeyCode::Enter)); // submit
     mounted_chars(&mut mounted, &mut sink, "iabc");
     assert_eq!(
-        mounted.textarea.lines(),
+        mounted.editor.lines(),
         ["abc"],
         "`i` opened INSERT; it was not swallowed as a stale search target"
     );
@@ -106,11 +133,10 @@ fn vi_ctrl_c_at_an_idle_prompt_keeps_the_mode() {
     // #2006: `self.vi = Vi::new()` flipped a NORMAL operator into INSERT.
     // Real vim's `i_CTRL-C` is insert→normal; it is never normal→insert.
     let mut ed = vi_editor();
-    let mut ta = new_textarea(Edit::Vi);
-    type_chars(&mut ed, &mut ta, "hi");
-    ed.input(special(KeyCode::Esc), &mut ta); // → NORMAL
-    ed.input(ctrl('c'), &mut ta);
-    assert_eq!(ta.lines(), [""], "Ctrl-C still clears the draft");
+    type_chars(&mut ed, "hi");
+    ed.input(special(KeyCode::Esc)); // → NORMAL
+    ed.input(ctrl('c'));
+    assert_eq!(ed.lines(), [""], "Ctrl-C still clears the draft");
     assert_eq!(ed.label(), "vi N", "…and leaves the mode alone");
 }
 
@@ -119,14 +145,13 @@ fn vi_ctrl_c_still_cancels_a_pending_sequence() {
     // Guards the replacement for the deleted `Vi::new()`: the draft is
     // gone, so an operator/search pending against it must go too.
     let mut ed = vi_editor();
-    let mut ta = new_textarea(Edit::Vi);
-    type_chars(&mut ed, &mut ta, "hi");
-    ed.input(special(KeyCode::Esc), &mut ta); // → NORMAL
-    ed.input(key('f'), &mut ta); // awaiting a search target
-    ed.input(ctrl('c'), &mut ta);
-    type_chars(&mut ed, &mut ta, "iabc");
+    type_chars(&mut ed, "hi");
+    ed.input(special(KeyCode::Esc)); // → NORMAL
+    ed.input(key('f')); // awaiting a search target
+    ed.input(ctrl('c'));
+    type_chars(&mut ed, "iabc");
     assert_eq!(
-        ta.lines(),
+        ed.lines(),
         ["abc"],
         "`i` opened INSERT; the pending `f` did not eat it"
     );
@@ -154,7 +179,7 @@ fn vi_state_hands_off_across_a_remount() {
     assert_eq!(new.editor.label(), "vi N", "the mode came across");
     mounted_chars(&mut new, &mut sink, "0;");
     assert_eq!(
-        new.textarea.cursor().1,
+        new.editor.cursor().1,
         6,
         "…and so did the `;` repeat target"
     );
@@ -179,8 +204,7 @@ fn mode_hint_promises_an_interrupt_only_while_a_turn_runs() {
         );
     }
     let mut normal = vi_editor();
-    let mut ta = new_textarea(Edit::Vi);
-    normal.input(special(KeyCode::Esc), &mut ta);
+    normal.input(special(KeyCode::Esc));
     assert!(normal.mode_hint(false, false).contains("^C clear"));
 }
 
@@ -259,7 +283,7 @@ fn vi_unbound_normal_keys_do_not_stack_hints_in_scrollback() {
     );
     mounted_key(&mut mounted, &mut sink, key('l')); // a bound key clears it
     assert!(
-        mounted.editor.vi.hint.is_none(),
+        mounted.editor.hint().is_none(),
         "the next key clears the hint"
     );
 }
@@ -270,8 +294,7 @@ fn vi_unbound_normal_keys_do_not_stack_hints_in_scrollback() {
 #[test]
 fn mode_hint_names_the_key_to_the_agent_list_only_while_agents_exist() {
     let mut normal = vi_editor();
-    let mut ta = new_textarea(Edit::Vi);
-    normal.input(special(KeyCode::Esc), &mut ta);
+    normal.input(special(KeyCode::Esc));
     for editor in [vi_editor(), normal, emacs_editor(), nano_editor()] {
         let with = editor.mode_hint(true, true);
         assert!(with.contains("↓ agents"), "{with:?}");
@@ -312,7 +335,7 @@ fn down_from_the_prompt_reaches_the_agent_list_and_up_from_main_returns() {
 
     // Recalling history: ↑ shows the earlier line, ↓ returns to the draft.
     mounted_key(&mut mounted, &mut sink, up);
-    assert_eq!(mounted.textarea.lines(), ["earlier"]);
+    assert_eq!(mounted.editor.lines(), ["earlier"]);
     mounted_key(&mut mounted, &mut sink, down);
     assert!(
         !listed(&mounted),
@@ -341,7 +364,7 @@ fn down_from_the_prompt_reaches_the_agent_list_and_up_from_main_returns() {
     assert!(!listed(&mounted));
     assert!(mounted.is_blank());
     mounted_key(&mut mounted, &mut sink, up);
-    assert_eq!(mounted.textarea.lines(), ["earlier"]);
+    assert_eq!(mounted.editor.lines(), ["earlier"]);
 }
 
 // ── Palette argument completions reach the session as an ordinary line ──
@@ -358,7 +381,7 @@ fn enter_on_a_palette_value_row_submits_the_completed_line() {
 
     mounted_chars(&mut mounted, &mut sink, "/mode ");
     mounted_key(&mut mounted, &mut sink, special(KeyCode::Tab));
-    assert_eq!(mounted.textarea.lines(), ["/mode chat"]);
+    assert_eq!(mounted.editor.lines(), ["/mode chat"]);
     assert!(sink.batches.is_empty(), "Tab completes; it sends nothing");
 
     // A submit keeps the tables: the next `/mode ` lists the values again.
@@ -375,4 +398,17 @@ fn enter_on_a_palette_value_row_submits_the_completed_line() {
     );
     assert!(sink_text(&sink).contains("/mode dev"), "the line is echoed");
     assert!(mounted.is_blank(), "the editor starts fresh");
+}
+
+/// A counted Vi tab motion used to activate the next tab past its target.
+/// The keyboard and the numbered /tab command must agree at the host boundary.
+#[test]
+fn embedded_editor_counted_gt_matches_the_numbered_command() {
+    let mut mounted = MountedEditor::new(Edit::Vi, None, vec![], "");
+    let mut sink = RecordingSink::default();
+    mounted_key(&mut mounted, &mut sink, special(KeyCode::Esc));
+    mounted_chars(&mut mounted, &mut sink, "2g");
+    let outcome = mounted.on_event(Event::Key(key('t')), &mut sink).unwrap();
+    let expected = crate::tabs::parse_tab_command("2").unwrap();
+    assert_eq!(outcome, Some(EditorOutcome::Tab(expected)));
 }

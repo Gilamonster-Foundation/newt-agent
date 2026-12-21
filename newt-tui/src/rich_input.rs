@@ -9,16 +9,9 @@
 //! replaces the lean surface; everywhere else (piped, headless, wyvern) the
 //! lean crossterm surface handles input.
 //!
-//! ## There's a nice crate hiding in here
-//!
-//! This module + its sibling [`vi`](crate::vi) are, between them, a complete
-//! multi-mode line editor over `tui-textarea`: a modeless emacs/nano path (here)
-//! and a faithful modal vi state machine (in `vi.rs`). None of it is tied to
-//! newt's chat loop except through the [`InputSurface`] seam. Lifted out, it
-//! would be a reusable, separately branded editor crate — the vi/emacs/nano
-//! bindings are the interesting, portable part. Kept here for now; the split
-//! into `vi.rs` (#1096 functional-cohesion pass) is the first cut along that
-//! seam.
+//! The NewtUI editor owns the text, selection, editing mode and undo stack.
+//! This host handles history, session navigation, continuation lines and
+//! rendering above native scrollback.
 //!
 //! ## Submit semantics (parity with the lean path)
 //! - **Enter** submits — unless the line is mid-continuation
@@ -39,43 +32,30 @@
 //!   then **end the conversation and quit** (behind a `[y/N]` confirm; the `!`
 //!   forms skip it); `:q`/`:q!` quit without sending.
 //!
-//! ## Vi gaps (future faithful-keymap work, issue #416 follow-up)
-//! - **`.` repeat** (replay the last change, incl. insert sessions) — not yet.
-//! - **`df{c}` / `dt{c}`** (char-search as an operator target) — `f/F/t/T` work
-//!   as standalone motions, but not yet after an operator.
-//! - **`R` overwrite**, exact **`P`**, operator counts (`d2w`), big-word
-//!   distinction (`W`/`B`/`E` alias the small-word motions today).
-//!
-//! ## Not yet (documented limitations of v1)
-//! - No in-session history recall (Up/Down navigate the buffer, not history);
-//!   submitted entries are still **persisted** to the shared history file so the
-//!   lean path sees them next session.
-//! - Harness background jobs share a final liveness row below the input. The
-//!   surface owns its rendering; workers publish state but never terminal bytes.
-//! - The per-turn event loop (`read_line`) needs a real TTY and is exercised by
-//!   creature-testing, not unit tests; the editing/state logic below is fully
-//!   unit-tested.
-
 use std::cell::Cell;
 use std::io::{self, Write as _};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crossterm::event::{
-    self, DisableBracketedPaste, EnableBracketedPaste, KeyCode, KeyEvent, KeyModifiers,
-};
+use crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste};
+#[cfg(test)]
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use newt_core::tty::raw_mode::RawModeGuard;
 use newt_core::tty::str_width;
+pub(crate) use newtui::editor::Edit;
+use newtui::editor::{Editor, Step, Vi};
 use ratatui::layout::{Constraint, Layout};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Widget};
 use ratatui::Frame;
-use tui_textarea::{CursorMove, TextArea};
+#[cfg(test)]
+use tui_textarea::CursorMove;
+use tui_textarea::TextArea;
 
 use crate::chat::BackgroundJob;
 use crate::palette::{palette_lines, PaletteState};
-use crate::{footer_continues, InputSurface, ReadOutcome};
+use crate::{InputSurface, ReadOutcome};
 
 mod command;
 use command::{
@@ -95,364 +75,16 @@ pub(crate) use mounted::{EditorOutcome, MountedEditor};
 const MAX_INPUT_ROWS: u16 = 8;
 type Term = crate::inline_viewport::InlineTerm;
 
-/// One step of the editor: what the loop should do after handling a key.
-#[derive(Clone, PartialEq, Debug)]
-pub(crate) enum Step {
-    /// #1669 16.3: the operator asked for a tab action from the KEYBOARD.
-    ///
-    /// The terminal recognises the gesture; the session applies it — tabs are
-    /// session state. Carrying the same `TabAction` the `/tab` text engine
-    /// parses is deliberate: one vocabulary, so a key and a slash command
-    /// cannot drift into meaning different things.
-    ///
-    /// `Step` gave up `Copy` for this (`TabAction::Rename` owns a `String`).
-    /// That cost nothing — no call site depended on it.
-    Tab(crate::tabs::TabAction),
-    /// Keep editing.
-    Continue,
-    /// Accept the buffer as this turn's input.
-    Submit,
-    /// vi `:wq`/`:x` (confirmed) — submit this turn, run it to completion, then
-    /// END the conversation and exit (the next launch starts fresh). Distinct
-    /// from [`Step::Submit`] (stay) and [`Step::Eof`] (suspend & resume later).
-    SubmitQuit,
-    /// End of input — clean exit (Ctrl-D on empty, `:q`, `C-x C-c`, nano `^X`).
-    Eof,
-}
+mod editor;
+mod field;
+use editor::AgentEditor;
+pub(crate) use field::{Answer, TextField};
 
-// The vi state machine (`Vi`, `Mode`, `Pending`, `Confirm`, motions) lives in
-// `vi.rs` — the one modal editor, big enough to warrant its own file. Emacs &
-// nano are the modeless default path handled inline below. There's a clean,
-// reusable line-editor crate hiding in this pair of files.
-use crate::vi::{Confirm, Mode, Vi};
-
-/// Move the cursor by an `f`/`F`/`t`/`T` char-search on the current line:
-/// `f` lands on the next `target`, `t` just before it; `F` lands on the previous
-/// `target`, `T` just after it. No move if the target isn't found on the line.
-pub(crate) fn char_search(ta: &mut TextArea, kind: char, target: char) {
-    let (row, col) = ta.cursor();
-    let chars: Vec<char> = ta.lines()[row].chars().collect();
-    let dest = match kind {
-        'f' => (col + 1..chars.len()).find(|&i| chars[i] == target),
-        't' => (col + 1..chars.len())
-            .find(|&i| chars[i] == target)
-            .map(|i| i - 1),
-        'F' => (0..col).rev().find(|&i| chars[i] == target),
-        'T' => (0..col).rev().find(|&i| chars[i] == target).map(|i| i + 1),
-        _ => None,
-    };
-    if let Some(i) = dest {
-        ta.move_cursor(CursorMove::Jump(row as u16, i as u16));
-    }
-}
-
-/// The opposite search kind, for `,` (repeat reversed): `f`↔`F`, `t`↔`T`.
-pub(crate) fn reverse_find(kind: char) -> char {
-    match kind {
-        'f' => 'F',
-        'F' => 'f',
-        't' => 'T',
-        'T' => 't',
-        other => other,
-    }
-}
-
-/// A compact, mode-specific cheatsheet printed into scrollback by the
-/// mode-idiomatic help key (nano `^G`, emacs `Ctrl-h`, vi `:help`). Kept to a
-/// few short lines so it stays legible in narrow tmux/ssh panes — this is
-/// scrollback output, not a pager (a full scrollable help viewer is a separate
-/// surface decision).
-pub(crate) fn help_text(edit: Edit) -> String {
-    match edit {
-        Edit::Vi => [
-            "vi  Esc=NORMAL · i I a A o O=insert · :w=send · :wq=send+end · :q=quit · :jumps :help",
-            "    move: h j k l · w b e · 0 ^ $ · gg G · f F t T ; , · Ctrl-O/Ctrl-I jumps",
-            "    edit: x X · dd dw D C s S r · yy p · J join · u Ctrl-R · d/c/y+motion",
-        ]
-        .join("\n"),
-        Edit::Nano => {
-            "nano  Enter=submit · Ctrl-O or Shift-Enter=newline · ^X=exit · ^G=help".to_string()
-        }
-        Edit::Emacs => {
-            "emacs  Enter=submit · Ctrl-O or Shift-Enter=newline · C-x C-c=exit · Ctrl-h=help"
-                .to_string()
-        }
-    }
-}
-
-/// The editor mode. **Default is Nano** (modeless, tui-textarea's native
-/// emacs-style bindings — the most approachable); Emacs is the same bindings
-/// under a different label, and Vi is opt-in via `[tui] edit_mode` / `/vi`. Read
-/// from the shared edit-mode source ([`crate::resolve_edit_mode`]).
-#[derive(Clone, Copy, PartialEq)]
-pub(crate) enum Edit {
-    Emacs,
-    Nano,
-    Vi,
-}
-
-impl Edit {
-    /// Whether this mode uses tui-textarea's native (modeless, emacs-style)
-    /// bindings — true for both Emacs and Nano.
-    fn is_modeless(self) -> bool {
-        matches!(self, Self::Emacs | Self::Nano)
-    }
-}
-
-fn current_edit() -> Edit {
+pub(crate) fn current_edit() -> Edit {
     match crate::resolve_edit_mode() {
         newt_core::EditMode::Vi => Edit::Vi,
         newt_core::EditMode::Nano => Edit::Nano,
         newt_core::EditMode::Emacs => Edit::Emacs,
-    }
-}
-
-/// Per-turn editor: the edit mode plus (for vi) the mode/operator state.
-struct Editor {
-    edit: Edit,
-    vi: Vi,
-    /// emacs `C-x` prefix is armed, awaiting the second key (`C-c` to quit).
-    cx_pending: bool,
-}
-
-impl Editor {
-    fn new(edit: Edit) -> Self {
-        Self {
-            edit,
-            vi: Vi::new(),
-            cx_pending: false,
-        }
-    }
-
-    /// The line is over — sent, or abandoned with Ctrl-C. Drops the
-    /// mid-sequence scratch of BOTH modal layers (emacs' armed `C-x` prefix,
-    /// vi's pending operator/count/ex) and keeps everything that is session
-    /// state; see [`Vi::reset_for_new_line`] for what that is and why.
-    fn reset_for_new_line(&mut self) {
-        self.cx_pending = false;
-        self.vi.reset_for_new_line();
-    }
-
-    // `unix` with the ladder it feeds (`lib.rs` `mod esc_ladder`): the only
-    // non-test consumer is the cockpit presenter, whose live half is unix-only,
-    // so on Windows this accessor would compile with no caller and `-D
-    // warnings` would fail the build on the dead code.
-    #[cfg(unix)]
-    /// Register this editor's Esc-ladder claims (#2005).
-    ///
-    /// **The `edit` gate is mandatory, not defensive.** `Editor` carries a
-    /// `Vi` in ALL modes — `Editor::new` builds one unconditionally and
-    /// `Vi::new` starts in `Mode::Insert` — and `Editor::input` gates every vi
-    /// dispatch on `self.edit == Edit::Vi`. Without the same gate here,
-    /// `vi-insert` would claim Esc permanently under emacs and nano, where the
-    /// key is a silent no-op and rung 7 is exactly what should own it.
-    ///
-    /// emacs' armed `C-x` prefix needs no rung: the only key that completes it
-    /// is Ctrl-C, which the hatch reserves, so the ladder preserves today's
-    /// behaviour (the presenter's interrupt already preempted `C-x C-c`
-    /// mid-turn) without a row.
-    fn claims(&self, c: &mut precedence_ladder::ClaimSet) {
-        if self.edit == Edit::Vi {
-            self.vi.claims(c);
-        }
-    }
-
-    /// Handle one key. Submit / interrupt / EOF and the continuation-aware Enter
-    /// are shared by both modes via the [`crate::footer_continues`] classifier.
-    fn input(&mut self, key: KeyEvent, ta: &mut TextArea) -> Step {
-        // A pending vi `[y/N]` confirmation (e.g. `:wq`) owns the next key
-        // outright — it must run BEFORE the shared Enter/Ctrl handling, or
-        // Enter would submit and Ctrl-C would clear the line instead of
-        // answering the prompt.
-        if self.edit == Edit::Vi && self.vi.confirm.is_some() {
-            return self.vi.input(key, ta);
-        }
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        // Mode-idiomatic exit. emacs: `C-x C-c` (the `C-x` prefix is armed here
-        // and must be checked BEFORE the bare `Ctrl-C` interrupt below). nano:
-        // `^X` exits directly. vi uses `:q`/`:wq`.
-        if self.cx_pending {
-            self.cx_pending = false;
-            if ctrl && key.code == KeyCode::Char('c') {
-                return Step::Eof;
-            }
-            // Any other key cancels the prefix and is handled normally below.
-        }
-        if ctrl && key.code == KeyCode::Char('x') {
-            match self.edit {
-                Edit::Emacs => {
-                    self.cx_pending = true;
-                    return Step::Continue;
-                }
-                Edit::Nano => return Step::Eof,
-                Edit::Vi => {}
-            }
-        }
-        if ctrl {
-            match key.code {
-                // Ctrl-C at the prompt abandons the current line (clear it, fresh
-                // start) and stays in the session — it does NOT exit. During a
-                // turn Ctrl-C interrupts (see `watch_for_interrupt`); exit is
-                // Ctrl-D / `:q` / `/exit`. The hint makes the mapping discoverable
-                // (repeated Ctrl-C just re-shows it). Matches a shell's "^C gives
-                // me a clean line" reflex.
-                KeyCode::Char('c') => {
-                    *ta = new_textarea(self.edit);
-                    self.reset_for_new_line();
-                    self.vi.msg = Some("Ctrl-C to interrupt · Ctrl-D to exit".to_string());
-                    return Step::Continue;
-                }
-                KeyCode::Char('d') => {
-                    return if buffer_is_empty(ta) {
-                        Step::Eof
-                    } else {
-                        Step::Submit
-                    };
-                }
-                // Ctrl-O inserts a newline ONLY in the modeless modes
-                // (emacs/nano) — in emacs this is idiomatic (`open-line`). In
-                // vi, Ctrl-O is the jumplist "jump back" command (Ctrl-I forward,
-                // `:jumps` to view), so we must NOT hijack it; vi users open
-                // lines with `o`/`O` (and Shift-Enter still works). The jumplist
-                // itself is a documented vi gap (TODO), so Ctrl-O is a no-op in
-                // vi for now rather than wrongly inserting a newline.
-                KeyCode::Char('o') if self.edit.is_modeless() => {
-                    ta.insert_newline();
-                    return Step::Continue;
-                }
-                // Mode-idiomatic help → print a cheatsheet to scrollback. nano
-                // uses `^G`, emacs uses `Ctrl-h` (terminal permitting: some send
-                // Backspace for Ctrl-h, in which case the hint key just no-ops).
-                KeyCode::Char('g') if self.edit == Edit::Nano => {
-                    self.vi.msg = Some(help_text(self.edit));
-                    return Step::Continue;
-                }
-                KeyCode::Char('h') if self.edit == Edit::Emacs => {
-                    self.vi.msg = Some(help_text(self.edit));
-                    return Step::Continue;
-                }
-                _ => {}
-            }
-        }
-        // Shift-Enter — explicit newline without submitting (terminal
-        // permitting: many terminals send a bare CR, indistinguishable from
-        // Enter, so Ctrl-O is the reliable fallback). Shared across all edit
-        // modes since this runs before the per-mode dispatch.
-        //
-        // Ctrl-Enter is deliberately NOT bound: on macOS terminals Ctrl-Return
-        // is intercepted at the terminal/OS layer (it opens a popup) and never
-        // reaches us cleanly, so it is unusable cross-platform. Ctrl-O is the
-        // portable newline key.
-        if key.code == KeyCode::Enter && key.modifiers.contains(KeyModifiers::SHIFT) {
-            ta.insert_newline();
-            return Step::Continue;
-        }
-        // Plain Enter: submit, unless mid-continuation, and not while a vi
-        // `:`-command line is being typed (that Enter executes the command).
-        if key.code == KeyCode::Enter && self.ex().is_none() {
-            let body = ta.lines().join("\n");
-            if footer_continues(&body) {
-                ta.insert_newline();
-                return Step::Continue;
-            }
-            return Step::Submit;
-        }
-        if self.edit.is_modeless() {
-            // Emacs / nano: hand the key to tui-textarea's built-in bindings.
-            ta.input(key);
-            return Step::Continue;
-        }
-        self.vi.input(key, ta)
-    }
-
-    /// Short mode label — test-only mode introspection; the live status row
-    /// shows the mode through its `❯`/`:` indicator + dim hint.
-    #[cfg(test)]
-    fn label(&self) -> &'static str {
-        match self.edit {
-            Edit::Emacs => "emacs",
-            Edit::Nano => "nano",
-            Edit::Vi => self.vi.mode_label(),
-        }
-    }
-
-    fn ex(&self) -> Option<&str> {
-        if self.edit == Edit::Vi {
-            self.vi.ex.as_deref()
-        } else {
-            None
-        }
-    }
-
-    /// The dim, clears-on-type hint shown on an empty line — the editor mode plus
-    /// how to switch. vi is the default; `/nano` and `/emacs` are advertised.
-    ///
-    /// The `^C` half is **turn-conditional** (#2006, contract doc §3 item 4):
-    /// Ctrl-C only interrupts while a turn is running, and at an idle prompt it
-    /// clears the draft (see the `KeyCode::Char('c')` arm in [`Editor::input`]).
-    /// The hint used to promise `^C interrupt` at both, so the affordance and
-    /// the behavior now share one condition instead of drifting apart.
-    ///
-    /// The `^D` half is **idle-only** by the same rule (#2010): the session
-    /// reads a line only between turns, so mid-turn Ctrl-D exits nothing —
-    /// it is answered with a note instead (see [`MountedEditor::on_event`]).
-    /// The hint used to promise `^D exit` during a turn too.
-    ///
-    /// While the session has sub-agents (#3334) the hint leads with the key
-    /// that reaches their list, in place of the editor-switch commands: the
-    /// list is the thing on screen the operator cannot otherwise discover.
-    fn mode_hint(&self, turn_running: bool, agents: bool) -> String {
-        let head = match (self.edit, agents) {
-            (Edit::Vi, false) => match self.vi.mode {
-                Mode::Insert => "vi INSERT — Esc: NORMAL · :help · /settings edit-mode",
-                Mode::Normal => "vi NORMAL — i: insert · :cmd · /settings edit-mode",
-            },
-            (Edit::Vi, true) => match self.vi.mode {
-                Mode::Insert => "vi INSERT — ↓ agents · Esc: NORMAL · :help",
-                Mode::Normal => "vi NORMAL — ↓ agents · i: insert · :cmd",
-            },
-            (Edit::Emacs, false) => "emacs — Enter sends · Ctrl-h help · /settings edit-mode",
-            (Edit::Emacs, true) => "emacs — ↓ agents · Enter sends · Ctrl-h help",
-            (Edit::Nano, false) => "nano — Enter sends · ^G help · /settings edit-mode",
-            (Edit::Nano, true) => "nano — ↓ agents · Enter sends · ^G help",
-        };
-        let keys = if turn_running {
-            "^C interrupt"
-        } else {
-            "^C clear · ^D exit"
-        };
-        format!("{head} · {keys}")
-    }
-
-    /// The status-header mode word (issue #527): `vi --INSERT--` / `vi --NORMAL--`
-    /// for vi, else the bare editor name. Reflects the LIVE mode — the surface
-    /// redraws every frame, so the header tracks Esc/i with no extra machinery.
-    fn header_mode(&self) -> &'static str {
-        match self.edit {
-            Edit::Emacs => "emacs",
-            Edit::Nano => "nano",
-            Edit::Vi => match self.vi.mode {
-                Mode::Insert => "vi --INSERT--",
-                Mode::Normal => "vi --NORMAL--",
-            },
-        }
-    }
-
-    /// The `[y/N]` question to render while a confirmation is pending (vi only),
-    /// e.g. after `:wq`. `None` when nothing is awaiting an answer.
-    fn confirm_prompt(&self) -> Option<&'static str> {
-        if self.edit != Edit::Vi {
-            return None;
-        }
-        match self.vi.confirm {
-            Some(Confirm::SubmitQuit) => Some("send prompt then quit? [y/N] "),
-            None => None,
-        }
-    }
-
-    /// Take a one-shot message to print to scrollback (e.g. `:jumps` output).
-    fn take_msg(&mut self) -> Option<String> {
-        self.vi.msg.take()
     }
 }
 
@@ -471,32 +103,6 @@ fn make_terminal(height: u16) -> io::Result<Term> {
     let lease =
         crate::inline_viewport::lease_bottom_rows(height, newt_core::tty::OnCollision::Refuse)?;
     crate::inline_viewport::inline_terminal(lease)
-}
-
-fn new_textarea(edit: Edit) -> TextArea<'static> {
-    let mut ta = TextArea::default();
-    // Mode-aware hint, including the mode-idiomatic help key. In vi, Ctrl-O is
-    // reserved (jumplist / insert-normal), so we advertise vi-native `o`/`O`.
-    let hint = match edit {
-        Edit::Vi => "type…  (Esc=NORMAL · o/O open line · Enter submit · :help · :q quit)",
-        Edit::Nano => "type…  (Enter submit · Ctrl-O/Shift-Enter newline · ^G help · ^X exit)",
-        Edit::Emacs => {
-            "type…  (Enter submit · Ctrl-O/Shift-Enter newline · Ctrl-h help · C-x C-c exit)"
-        }
-    };
-    ta.set_placeholder_text(hint);
-    // Block (reverse) cursor; no cursor-line underline.
-    ta.set_cursor_style(Style::default().add_modifier(Modifier::REVERSED));
-    ta.set_cursor_line_style(Style::default());
-    ta
-}
-
-/// A fresh editor textarea pre-filled with `content`, cursor at the end — used
-/// when recalling a history entry into the input.
-fn textarea_with(edit: Edit, content: &str) -> TextArea<'static> {
-    let mut ta = new_textarea(edit);
-    ta.insert_str(content);
-    ta
 }
 
 /// Pure ↑/↓ history step. `pos == len` is the fresh (un-recalled) line; `up`
@@ -657,7 +263,7 @@ fn footer_line(
         format!(" {}", editor.header_mode()),
         if active { accent } else { dim },
     ));
-    if let Some(hint) = editor.vi.hint {
+    if let Some(hint) = editor.hint() {
         spans.push(Span::styled(format!(" — {hint}"), accent));
     }
     if !model.is_empty() {
@@ -720,10 +326,10 @@ fn prompt_line(editor: &Editor, ex_inline: bool) -> Line<'static> {
 /// temporarily leaves the mounted chat editor visible underneath it; dimming
 /// this marker makes the modal's accented chevron the only active prompt.
 fn prompt_line_with_focus(editor: &Editor, ex_inline: bool, focused: bool) -> Line<'static> {
-    if let Some(question) = editor.confirm_prompt() {
+    if editor.confirming() {
         // A pending [y/N] confirmation replaces the input-row prompt until answered.
         return Line::from(Span::styled(
-            question.to_string(),
+            "send prompt then quit? [y/N] ",
             Style::default()
                 .fg(if focused {
                     Color::LightYellow
@@ -877,7 +483,7 @@ fn draw_in(
     editor: &Editor,
     gutter: Option<u16>,
     status: RichStatus<'_>,
-) {
+) -> (ratatui::layout::Rect, u16) {
     let input_focused = !status.chat_inactive;
     // A wide-gutter TextArea paints its own reversed cursor cell. Neutralize
     // that projection while a modal owns the keyboard, just as the overhang
@@ -1100,7 +706,7 @@ fn draw_in(
         if input_focused && cx <= ex_area.right().saturating_sub(1) {
             f.set_cursor_position((cx, ex_area.y));
         }
-        return;
+        return Default::default();
     }
 
     // A single-line ex command owns the input row. The draft is still held in
@@ -1119,7 +725,7 @@ fn draw_in(
         if input_focused && cx <= input_area.right().saturating_sub(1) {
             f.set_cursor_position((cx, input_area.y));
         }
-        return;
+        return Default::default();
     }
 
     // `!` is a prompt marker while the line is a real shell escape, not a chat
@@ -1136,7 +742,7 @@ fn draw_in(
         // Command syntax owns the row, so it never inherits the chat surface's
         // optional 19-column gutter. The marker and body stay adjacent at every
         // configured gutter width.
-        draw_overhang(
+        let scroll = draw_overhang(
             f,
             input_area,
             &prompt,
@@ -1148,7 +754,7 @@ fn draw_in(
         if input_focused && bang.cursor_on_marker && input_area.width > 0 && input_area.height > 0 {
             f.set_cursor_position((input_area.x, input_area.y));
         }
-        return;
+        return (input_area, scroll);
     }
     let prompt = prompt_line_with_focus(editor, true, input_focused);
     let hint = empty.then(|| editor.mode_hint(status.turn_running, !status.agents.is_empty()));
@@ -1159,10 +765,11 @@ fn draw_in(
             Layout::horizontal([Constraint::Length(g), Constraint::Min(1)]).areas(input_area);
         f.render_widget(Paragraph::new(prompt), gutter_area);
         f.render_widget(shown, input);
+        (input_area, 0)
     } else {
         // Overhang (the default): the prompt prefixes the FIRST input row inline
         // (`❯ this`); continuation rows hang-indent by `g` columns (default 1).
-        draw_overhang(
+        let scroll = draw_overhang(
             f,
             input_area,
             &prompt,
@@ -1171,6 +778,7 @@ fn draw_in(
             hint.as_deref(),
             input_focused,
         );
+        (input_area, scroll)
     }
 }
 
@@ -1402,8 +1010,7 @@ pub(crate) struct RichSurface {
     /// way they do under the cockpit — the surface holds them instead, and
     /// [`RichSurface::event_loop`] hands them to each mount and takes them
     /// back. `Cell` for the same reason `pending_end_quit` is one: the event
-    /// loop runs behind `&self`. `Cell::take` needs only `Option`'s `Default`,
-    /// so `Vi` stays non-`Clone`.
+    /// loop runs behind `&self`. Taking the cell transfers ownership once.
     vi: Cell<Option<Vi>>,
     /// #3022: the retained-output archive, for `/spill open ` completion.
     #[cfg(feature = "live-spill")]
