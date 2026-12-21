@@ -70,7 +70,11 @@ You can also press **F6**, **Home**, then **Right**. **Esc** returns to the draf
 | Behavior | Built-in layout in `~/.newt/config.toml` under `[tui]` | Custom layout on `banner` |
 | --- | --- | --- |
 | Keep the header at the top | `scroll_banner = false` | `pin: on_reach` |
-| Fold the header into Initialization on the first turn | `scroll_banner = true` | `pin: scroll` |
+| Let the logo scroll with the first turn | `scroll_banner = true` | `pin: scroll` |
+
+In a scrolling session, the logo and version mark the start of the run in
+terminal history. The startup messages fold into **▶ Initialization** just
+below the logo. Scroll back to find the start even after Newt exits.
 
 When using `NEWT_TUI_LAYOUT`, change `pin` and reload with **Ctrl+Space**
 then **l** to switch during a chat. Re-enable `on_reach` to bring the

@@ -626,6 +626,32 @@ impl<W: Write> Screen<W> {
         }
     }
 
+    fn commit_session(&mut self, session: &mut Session, model: &str) -> io::Result<()> {
+        // Capture the ready view before publishing the first summary
+        // releases its layout region. Both enter native history together.
+        let mut rows = session
+            .launch_banner(model)
+            .iter()
+            .map(|line| Ok(clip_to_width(&line_to_ansi(line)?, usize::from(self.cols))))
+            .collect::<io::Result<Vec<Row>>>()?;
+        let lines = session.finished_lines();
+        if !lines.is_empty() {
+            #[cfg(feature = "live-spill")]
+            let count = lines.len();
+            rows.extend(lines.into_iter().map(String::into_bytes));
+            self.insert_rows(rows)?;
+            // Inserting output can fold an earlier excerpt. Anchor to
+            // the end after the write, even when the tail was trimmed.
+            #[cfg(feature = "live-spill")]
+            for (index, entry) in session.take_disclosures() {
+                if let Some(i) = self.tail.len().checked_sub(count - index) {
+                    self.disclosures.push((self.tail_base + i as u64, entry));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Insert finished rows into the transcript above the block.
     ///
     /// The byte plan is [`render_insert`] (pure, testable); this writes it and
@@ -1628,23 +1654,8 @@ impl Presenter {
 
     fn publish_session(&mut self) -> io::Result<()> {
         if let Some(session) = &mut self.session {
-            let lines = session.finished_lines();
-            if !lines.is_empty() {
-                #[cfg(feature = "live-spill")]
-                let count = lines.len();
-                self.screen
-                    .insert_rows(lines.into_iter().map(String::into_bytes).collect())?;
-                // Inserting output can fold an earlier excerpt. Anchor to
-                // the end after the write, even when the tail was trimmed.
-                #[cfg(feature = "live-spill")]
-                for (index, entry) in session.take_disclosures() {
-                    if let Some(i) = self.screen.tail.len().checked_sub(count - index) {
-                        self.screen
-                            .disclosures
-                            .push((self.screen.tail_base + i as u64, entry));
-                    }
-                }
-            }
+            self.screen
+                .commit_session(session, self.surface.chrome().model)?;
         }
         Ok(())
     }
