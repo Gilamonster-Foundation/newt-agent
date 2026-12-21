@@ -39,7 +39,9 @@ fn fast_and_slow_launch_accept_no_typeahead_before_success() {
             assert_eq!(window(&s).end, n);
         }
         if n == 75 {
-            assert_eq!(window(&s), 68..75);
+            // At 80x24 the eight-row logo leaves 13 body rows. Forty
+            // percent gives the handle and the last four preamble lines.
+            assert_eq!(window(&s), 71..75);
         }
         assert!(s.transition(Phase::Ready));
         assert!(!s.transition(Phase::Ready));

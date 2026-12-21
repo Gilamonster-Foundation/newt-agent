@@ -46,39 +46,11 @@ impl Session {
         let editor = inline.editor;
         let banner = inline.banner.height;
         let line = |n: u16| Rect::new(area.x, area.y + n, area.width, 1).intersection(area);
-        let state = match self.phase {
-            Phase::Ready if working => "Working",
-            Phase::Ready => "Ready",
-            Phase::Starting => "Starting",
-            Phase::Failed => "Failed",
-            Phase::Cancelled => "Cancelled",
-        };
         if banner > 0 {
-            let title = if area.width < 14 {
-                state.to_owned()
-            } else {
-                let label = self
-                    .ui
-                    .layout()
-                    .node("banner")
-                    .and_then(|node| node.label.as_deref())
-                    .unwrap_or("Newt");
-                format!(" {label}  {state}  {model}")
-            };
             frame.render_widget(
-                Paragraph::new(title).style(Style::default().add_modifier(Modifier::BOLD)),
-                line(0),
+                Paragraph::new(self.banner_lines(model, working)),
+                inline.banner,
             );
-        }
-        if banner > 1 {
-            let mut hints = String::from(" ");
-            for id in [HISTORY, PLAN] {
-                if let Some(key) = self.focus_keys.keys_for(&id).next() {
-                    let _ = write!(hints, "{key} {id}   ");
-                }
-            }
-            hints.push_str("Esc return");
-            frame.render_widget(Paragraph::new(hints), line(1));
         }
         self.paint_plan(frame, inline.plan);
         let list = self.ui.list(HISTORY).expect("history binding");
@@ -148,7 +120,11 @@ impl Session {
             frame.render_widget(Paragraph::new(text).style(style), line(position));
         }
         let style = input_style(self.color);
-        frame.render_widget(Block::default().style(style), editor);
+        // In monochrome, bold padding is invisible and some terminals
+        // discard it during reflow. Style the cue, leave the blanks bare.
+        if style.bg.is_some() {
+            frame.render_widget(Block::default().style(style), editor);
+        }
         if self.phase == Phase::Ready {
             return Some(editor);
         }

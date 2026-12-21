@@ -46,6 +46,7 @@ impl<W: Write> Screen<W> {
         let overlap = self
             .top
             .saturating_sub(self.rows - height)
+            .min(self.top.saturating_sub(self.banner.height()))
             .min(height.saturating_sub(status + 1));
         if overlap == 0 {
             return;
