@@ -4,6 +4,9 @@ The `newt-agent` crate provides the `newt` command and CLI entry points for the
 local coding agent. The [workspace README](../README.md) covers installation,
 configuration, and interactive use.
 
+The [optional voice launcher](../newt-voice/README.md) installs local speech
+through `newt_cli::run_with` and then enters the normal CLI session.
+
 With Smart Harness enabled, `newt --resume <conversation> --adopt-frame`
 explicitly admits that selected saved conversation into Frame. The saved
 history is verified and retained as quoted historical context; old tool claims

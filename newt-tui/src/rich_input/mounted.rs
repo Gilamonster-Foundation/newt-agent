@@ -143,6 +143,17 @@ impl MountedEditor {
     pub(crate) fn is_blank(&self) -> bool {
         self.editor.lines().iter().all(|l| l.is_empty())
     }
+
+    #[cfg(all(unix, feature = "speech"))]
+    pub(crate) fn accepts_dictation(&self) -> bool {
+        self.is_blank()
+            && self.editor.lines().len() == 1
+            && self.agent_focus.is_none()
+            && !self.palette.is_open()
+            && self.editor.ex().is_none()
+            && !self.editor.confirming()
+            && !self.editor.pending()
+    }
     pub(crate) fn new(
         edit: Edit,
         gutter: Option<u16>,

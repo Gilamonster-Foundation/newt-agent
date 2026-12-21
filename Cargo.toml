@@ -91,6 +91,8 @@ default-members = [
 # See docs/decisions/mesh_integration.md for the full rationale.
 exclude = [
     "newt-mesh",
+    # Optional native launcher uses the sibling agent-voice checkout.
+    "newt-voice",
     "newt-web",
 ]
 

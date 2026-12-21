@@ -17,6 +17,8 @@ pub mod crew_runner;
 mod dgx;
 mod dgx_card;
 mod dgx_pull;
+mod entrypoint;
+pub use entrypoint::run_with;
 pub mod dgx_registry;
 pub mod dgx_status;
 pub mod dgx_vllm;

@@ -1,0 +1,24 @@
+# Draw controls in this order. Remove either toggle to omit the action.
+# Function keys 4, 6 and 7 belong to the cockpit. Esc always interrupts.
+[status]
+listening = "listening (stop)"
+waiting = "waiting"
+speaking = "speaking (interrupt)"
+failed = "voice failed (retry)"
+
+[[control]]
+key = 8
+action = "dictate"
+label = "dictate"
+
+[[control]]
+key = 9
+action = "toggle_hands_free"
+label = "hands-free off"
+active_label = "hands-free ON"
+
+[[control]]
+key = 10
+action = "toggle_replies"
+label = "read off"
+active_label = "read ON"

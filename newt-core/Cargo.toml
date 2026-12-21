@@ -310,6 +310,7 @@ rustix.workspace = true
 rustix.workspace = true
 
 [features]
+speech = []
 default = ["markdown", "confine"]
 # The confinement layer (#3160): every use of agent-bridle in this crate. On
 # by default; its three normal dependencies are optional and activated here.

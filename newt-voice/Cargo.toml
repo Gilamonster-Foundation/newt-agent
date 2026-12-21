@@ -1,0 +1,38 @@
+# Native adapter built separately so stock Newt requires no model libraries.
+[workspace]
+
+[package]
+name = "newt-voice"
+version = "0.9.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Local speech plugin and Rich launcher for Newt Agent"
+publish = false
+
+[dependencies]
+anyhow = "1"
+agent-voice = { path = "../../agent-voice/agent-voice" }
+newt-core = { path = "../newt-core", version = ">=0.9, <0.11", features = ["speech"] }
+newt-cli = { package = "newt-agent", path = "../newt-cli", version = ">=0.9, <0.11", optional = true, default-features = false, features = ["speech", "live-spill", "ast"] }
+newt-tui = { path = "../newt-tui", version = ">=0.9, <0.11", optional = true, features = ["speech"] }
+
+[features]
+default = ["terminal"]
+terminal = ["dep:newt-cli", "dep:newt-tui"]
+embedded = ["terminal", "newt-cli/embedded"]
+
+[dev-dependencies]
+async-trait = "0.1"
+tokio = { version = "1", features = ["macros", "rt", "time"] }
+
+[[example]]
+name = "voice_replay"
+required-features = ["terminal"]
+
+[[bin]]
+name = "newt-voice"
+path = "src/main.rs"
+required-features = ["terminal"]
+
+[patch.crates-io]
+crossterm = { git = "https://github.com/hartsock/crossterm", rev = "129014d64a449646a09b6da1cc6e05af69bd4cb4" }

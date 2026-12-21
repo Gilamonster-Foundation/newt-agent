@@ -218,6 +218,8 @@ mod rich_input;
 /// this site as safe; it was safe against the error path only.
 #[cfg(all(test, unix, feature = "rich-tui"))]
 mod rich_input_pty_test;
+#[cfg(all(unix, feature = "speech"))]
+pub mod speech;
 // The harness config panel (#14) — a severable, TTY-only overlay for the psyche
 // operator dials. Gated with the other rich TTY surfaces so wyvern/lean strip it.
 #[cfg(feature = "rich-tui")]

@@ -483,6 +483,12 @@ fn modal_cleanup_bytes(start: u16) -> io::Result<Vec<u8>> {
 mod banner;
 #[path = "presenter_session_rows.rs"]
 mod session_rows;
+#[cfg(feature = "speech")]
+#[path = "presenter_voice.rs"]
+mod voice;
+#[cfg(all(test, feature = "speech"))]
+#[path = "presenter_voice_tests.rs"]
+pub(crate) mod voice_tests;
 
 impl Screen {
     fn terminal_size(&self) -> io::Result<(u16, u16)> {
@@ -959,12 +965,7 @@ impl<W: Write> Screen<W> {
             buf.extend_from_slice(trailing);
             buf.extend_from_slice(b"\x1b[0m\r\n");
         }
-        queue!(
-            buf,
-            EnableLineWrap,
-            crossterm::event::DisableBracketedPaste,
-            crossterm::cursor::Show
-        )?;
+        write_mode_restores(&mut buf)?;
         self.tty.write_all(&buf)?;
         self.tty.flush()?;
         // Raw mode is NOT released here. The session guard's doc already says
@@ -1168,6 +1169,10 @@ fn write_mode_restores(w: &mut impl io::Write) -> io::Result<()> {
     // then write it — so this composes over any `Write`, `io::stdout()` or a
     // test's `Vec`, without depending on the macro's reborrow of a `&mut`.
     let mut buf = Vec::new();
+    #[cfg(feature = "speech")]
+    if crate::speech::installed() {
+        queue!(buf, crossterm::event::DisableFocusChange)?;
+    }
     queue!(
         buf,
         EnableLineWrap,
@@ -1392,6 +1397,8 @@ pub(crate) struct Presenter {
     capture: PtyCapture,
     stream: TranscriptStream,
     pending_read: Option<SyncSender<anyhow::Result<ReadOutcome>>>,
+    #[cfg(feature = "speech")]
+    voice: Option<crate::speech::MountedVoice>,
     #[cfg(feature = "live-spill")]
     spills: Option<Arc<crate::completed_spill::CompletedSpillArchive>>,
     /// Mouse reports, on the `[tui] mouse_viewport` setting; see [`Self::capture_mouse`].
@@ -1549,6 +1556,10 @@ impl Presenter {
         let restore: crate::RestoreOnDrop<fn()> = crate::RestoreOnDrop {
             restore: restore_terminal_modes,
         };
+        #[cfg(feature = "speech")]
+        if crate::speech::installed() {
+            execute!(stdout, crossterm::event::EnableFocusChange)?;
+        }
         let capture = PtyCapture::install(cols, rows)?;
         let tty = WrapFence::new(capture.tty().try_clone()?);
         let caret: CaretCell = Arc::new(std::sync::atomic::AtomicU32::new(NO_CARET));
@@ -1615,6 +1626,8 @@ impl Presenter {
             capture,
             stream: TranscriptStream::new(),
             pending_read: None,
+            #[cfg(feature = "speech")]
+            voice: crate::speech::registered(),
             #[cfg(feature = "live-spill")]
             spills: None,
             #[cfg(feature = "live-spill")]
@@ -1681,6 +1694,8 @@ impl Presenter {
             self.drain_pty()?;
             self.poll_keys()?;
             self.sync_queued();
+            #[cfg(feature = "speech")]
+            self.pump_voice()?;
             if let Some(reply) = self
                 .pending_read
                 .take_if(|_| self.surface.take_idle_wake(&self.editor))
@@ -1711,7 +1726,29 @@ impl Presenter {
         Ok(())
     }
 
+    fn offer_read(&mut self, reply: SyncSender<anyhow::Result<ReadOutcome>>) {
+        self.serving_command = false;
+        // A confirmed `:wq` submitted its turn last time; now that the
+        // turn has run, end the conversation and exit before reading
+        // anything new — same order as the classic surface.
+        if self.surface.take_end_quit() {
+            let _ = reply.send(Ok(ReadOutcome::EndAndQuit));
+        } else if self.closing.is_some() {
+            // The turn in the way has stopped; this read is the exit.
+            let _ = reply.send(Ok(ReadOutcome::Eof));
+        } else if let Some(line) = self.queued.pop() {
+            self.screen.queued = self.queued.len();
+            self.hand_over(&line);
+            let _ = reply.send(Ok(ReadOutcome::Line(line)));
+        } else {
+            self.pending_read = Some(reply);
+        }
+        self.dirty = true;
+    }
+
     pub(crate) fn handle_request(&mut self, req: SurfaceRequest) -> io::Result<()> {
+        #[cfg(feature = "speech")]
+        self.voice_request(&req);
         match req {
             SurfaceRequest::Startup(signal) => {
                 if matches!(signal, Signal::Finish(_)) {
@@ -1726,25 +1763,9 @@ impl Presenter {
                 }
                 self.dirty = true;
             }
-            SurfaceRequest::ReadLine { prompt: _, reply } => {
-                self.serving_command = false;
-                // A confirmed `:wq` submitted its turn last time; now that the
-                // turn has run, end the conversation and exit before reading
-                // anything new — same order as the classic surface.
-                if self.surface.take_end_quit() {
-                    let _ = reply.send(Ok(ReadOutcome::EndAndQuit));
-                } else if self.closing.is_some() {
-                    // The turn in the way has stopped; this read is the exit.
-                    let _ = reply.send(Ok(ReadOutcome::Eof));
-                } else if let Some(line) = self.queued.pop() {
-                    self.screen.queued = self.queued.len();
-                    self.hand_over(&line);
-                    let _ = reply.send(Ok(ReadOutcome::Line(line)));
-                } else {
-                    self.pending_read = Some(reply);
-                }
-                self.dirty = true;
-            }
+            SurfaceRequest::ReadLine { reply, .. } => self.offer_read(reply),
+            #[cfg(feature = "speech")]
+            SurfaceRequest::ReadChat { reply, .. } => self.offer_read(reply),
             // #2524 item 7: the cockpit's own terminal handoff, mirroring
             // `Interact` below rather than `ReadLine` above — a pending
             // clarification takes the modal's reserved rows the same way a
@@ -2095,6 +2116,8 @@ impl Presenter {
                 modal_cleanup?;
                 repaint?;
             }
+            #[cfg(feature = "speech")]
+            SurfaceRequest::SpokenReply(reply) => self.speak_reply(reply),
             SurfaceRequest::TurnEnded => {
                 self.drain_pty()?;
                 self.publish_session()?;
@@ -2285,6 +2308,10 @@ impl Presenter {
             }
         }
         self.dirty = true;
+        #[cfg(feature = "speech")]
+        if self.voice_input(&evt) {
+            return Ok(());
+        }
         #[cfg(feature = "live-spill")]
         if self.take_mouse_back(&evt)? {
             return Ok(());
@@ -2577,6 +2604,10 @@ impl Presenter {
             let _modes = crate::RestoreOnDrop {
                 restore: move || {
                     let _ = execute!(modes_output, crossterm::event::EnableBracketedPaste);
+                    #[cfg(feature = "speech")]
+                    if crate::speech::installed() {
+                        let _ = execute!(modes_output, crossterm::event::EnableFocusChange);
+                    }
                 },
             };
             self.screen.begin_command()?;
@@ -2882,6 +2913,8 @@ impl Presenter {
     /// no input and the status row says so until the session has ended. An
     /// exit typed mid-turn used to wait in the queue as one more chat line.
     fn close(&mut self) {
+        #[cfg(feature = "speech")]
+        self.stop_voice();
         self.closing = Some(Instant::now());
         if let Some(reply) = self.pending_read.take() {
             let _ = reply.send(Ok(ReadOutcome::Eof));

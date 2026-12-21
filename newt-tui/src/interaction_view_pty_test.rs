@@ -221,6 +221,8 @@ fn interaction_view_child() {
         "cockpit_agent_list" => {
             crate::cockpit::presenter::cockpit_agent_list_case();
         }
+        #[cfg(feature = "speech")]
+        "voice_composer" => crate::cockpit::presenter::voice_tests::composer_case(),
         "flock_exit_idle" | "flock_exit_busy" => {
             crate::cockpit::presenter::flock_exit_case(mode == "flock_exit_busy");
         }

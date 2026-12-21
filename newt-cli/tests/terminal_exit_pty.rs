@@ -341,6 +341,121 @@ async fn piped_chat_keeps_one_prompt_one_answer_and_no_preview() {
     }
 }
 
+/// Ground the fake-provider composer test in real F8/F10 escape sequences,
+/// the pinned startup view, Whisper and Piper. Observe the exact edited
+/// prompt at the mock backend. The ordinary CLI needs no audio devices.
+#[cfg(feature = "speech")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial(terminal_exit_pty)]
+#[ignore = "requires the voice_replay example plus local Whisper and Piper models"]
+async fn voice_replay_reviews_edits_then_sends_one_approved_turn() {
+    let required = |name: &str| {
+        PathBuf::from(std::env::var_os(name).unwrap_or_else(|| panic!("set {name}")))
+            .canonicalize()
+            .unwrap()
+    };
+    let binary = required("NEWT_VOICE_REPLAY_BIN");
+    assert_eq!(binary.file_name().unwrap(), "voice_replay");
+    let input = required("NEWT_VOICE_TEST_WAV");
+    let models = required("NEWT_VOICE_TEST_MODELS");
+    let (server, root, config) = provider_fixture().await;
+    let data = if cfg!(target_os = "macos") {
+        "Library/Application Support"
+    } else {
+        ".local/share"
+    };
+    let local = root.path().join(data).join("agent-voice");
+    std::fs::create_dir_all(&local).unwrap();
+    std::os::unix::fs::symlink(models, local.join("models")).unwrap();
+    let output = root.path().join("reply.wav");
+    let pty = Pty::open_with_cursor_reply(1, 1);
+    let baseline = seed_baseline(&pty, true);
+    let mut cmd = Command::new(binary);
+    common::isolate(&mut cmd, root.path());
+    Surface::Cockpit.configure(&mut cmd);
+    cmd.args(["--no-splash", "--ephemeral", "--no-prompt-for-permissions"])
+        .arg("--config")
+        .arg(config)
+        .env("NEWT_VOICE_TEST_WAV", input)
+        .env("NEWT_VOICE_TEST_REPLY", &output)
+        .env("NEWT_EDIT_MODE", "emacs")
+        .env("NEWT_NO_MODEL_PULL", "1")
+        .env("TERM", "xterm-256color")
+        .stdin(pty.slave_stdio())
+        .stdout(pty.slave_stdio())
+        .stderr(pty.slave_stdio())
+        .kill_on_drop(true);
+    if std::env::var_os("AGENT_VOICE_CONFIG").is_some() {
+        cmd.env("AGENT_VOICE_CONFIG", required("AGENT_VOICE_CONFIG"));
+    }
+    let mut child = cmd.spawn().unwrap();
+    drop(cmd);
+    let expect = |marker: &str| {
+        assert!(pty.wait_for_screen(marker, BUDGET), "missing {marker:?}");
+    };
+    // Newt also sends a startup probe. Snapshot it before pressing a key,
+    // then check every generation request throughout the review.
+    let sent = || async {
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.url.path() == "/v1/chat/completions")
+            .map(|r| serde_json::from_slice::<serde_json::Value>(&r.body).unwrap())
+            .collect::<Vec<_>>()
+    };
+    expect("F8 dictate");
+    let startup = sent().await;
+    pty.type_in("\x1b[21~\x1b[19~"); // F10 enables the file sink, F8 dictates.
+    expect("ready for review");
+    assert_eq!(sent().await, startup);
+    pty.type_in("\x1b[200~ EDITEDVOICE\x1b[201~");
+    expect("EDITEDVOICE");
+    assert_eq!(sent().await, startup);
+    assert!(!output.exists());
+    pty.type_in("\r");
+    expect("TERM_EXIT_ANSWER.");
+    expect(TURN_METRICS);
+    let requests = sent().await;
+    assert_eq!(requests.len(), startup.len() + 1);
+    let messages = requests.last().unwrap()["messages"].as_array().unwrap();
+    let submitted = messages
+        .iter()
+        .rev()
+        .find(|msg| msg["role"] == "user")
+        .unwrap();
+    assert_eq!(
+        submitted["content"],
+        "The voice plugin is ready for review. EDITEDVOICE"
+    );
+    tokio::time::timeout(BUDGET, async {
+        loop {
+            if let Ok(bytes) = std::fs::read(&output) {
+                if bytes.len() > 44
+                    && &bytes[..4] == b"RIFF"
+                    && &bytes[8..12] == b"WAVE"
+                    && u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize + 8
+                        == bytes.len()
+                {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("Piper reply WAV");
+    pty.type_in("\x1b[200~/exit\x1b[201~\r");
+    let status = tokio::time::timeout(BUDGET, child.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(sent().await.len(), requests.len());
+    assert_eq!(pty.termios_snapshot(), baseline);
+}
+
 async fn run_case(surface: Surface, customized: bool, provider_turn: bool, resize_editor: bool) {
     let (server, root, config) = provider_fixture().await;
     let pty = if resize_editor {
