@@ -42,6 +42,8 @@ const TURN_METRICS: &str = " 32 in / 12 out · ~$0.0440";
 #[derive(Clone, Copy, Debug)]
 enum Surface {
     Lean,
+    Dumb,
+    Short,
     #[cfg(feature = "rich-tui")]
     RichPerTurn,
     #[cfg(feature = "rich-tui")]
@@ -62,6 +64,14 @@ impl Surface {
             Self::Lean => {
                 cmd.env("NEWT_FOOTER", "off").env("NEWT_NO_COCKPIT", "1");
             }
+            Self::Dumb | Self::Short => {
+                cmd.env("NEWT_FOOTER", "on");
+                #[cfg(feature = "rich-tui")]
+                cmd.arg("--splash");
+                if matches!(self, Self::Dumb) {
+                    cmd.env("TERM", "dumb");
+                }
+            }
             #[cfg(feature = "rich-tui")]
             Self::RichPerTurn => {
                 cmd.env("NEWT_FOOTER", "on").env("NEWT_NO_COCKPIT", "1");
@@ -75,7 +85,7 @@ impl Surface {
 
     fn ready_marker(self) -> &'static str {
         match self {
-            Self::Lean => LEAN_READY,
+            Self::Lean | Self::Dumb | Self::Short => LEAN_READY,
             #[cfg(feature = "rich-tui")]
             // The classic editor exists only between turns. In the cockpit
             // this hint follows the turn flag, not whether ReadLine is pending:
@@ -88,12 +98,16 @@ impl Surface {
         let cockpit = screen.contains("\x1b[?7l"); // Presenter::open disables wrap.
         assert!(!screen.contains("cockpit unavailable"), "{screen:?}");
         match self {
-            Self::Lean => {
+            Self::Lean | Self::Dumb | Self::Short => {
                 assert!(
                     screen.contains(LEAN_READY),
                     "lean editor missing: {screen:?}"
                 );
                 assert!(!cockpit, "lean case selected the cockpit");
+                assert!(
+                    !screen.contains("\x1b[?1049h"),
+                    "stream entered the alternate screen"
+                );
             }
             #[cfg(feature = "rich-tui")]
             Self::RichPerTurn => {
@@ -338,6 +352,9 @@ async fn run_case(surface: Surface, customized: bool, provider_turn: bool, resiz
         Pty::open()
     };
     let baseline = seed_baseline(&pty, customized);
+    if matches!(surface, Surface::Short) {
+        pty.resize(4, 80);
+    }
     let binary = std::env::var_os("NEWT_TERMINAL_EXIT_TEST_BIN")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_newt")));
@@ -439,7 +456,7 @@ async fn run_case(surface: Surface, customized: bool, provider_turn: bool, resiz
             // Enter completes rather than submits. Paste the complete command
             // so Enter is a submission, just as an operator's full-line paste.
             match surface {
-                Surface::Lean => pty.type_in("/exit\r"),
+                Surface::Lean | Surface::Dumb | Surface::Short => pty.type_in("/exit\r"),
                 #[cfg(feature = "rich-tui")]
                 Surface::RichPerTurn | Surface::Cockpit => {
                     pty.type_in("\x1b[200~/exit\x1b[201~\r");
@@ -567,6 +584,16 @@ async fn operator_exit_after_a_provider_turn_preserves_full_termios() {
         for customized in [false, true] {
             run_case(surface, customized, true, false).await;
         }
+    }
+}
+
+/// #3805. Forcing a footer used to start a cockpit on a terminal without
+/// cursor support or space for the editor. Both still owe a complete turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial(terminal_exit_pty)]
+async fn limited_terminals_use_stream_and_restore_termios() {
+    for surface in [Surface::Dumb, Surface::Short] {
+        run_case(surface, false, true, false).await;
     }
 }
 

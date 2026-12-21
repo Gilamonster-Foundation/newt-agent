@@ -276,6 +276,23 @@ fn a_live_layout_can_pin_or_release_the_session_header() {
     }
 }
 
+/// #3805. A compact terminal needs the space for the editor and body.
+/// Restore a requested frame after growth without recommitting the turn.
+#[test]
+fn resize_releases_and_restores_the_requested_frame() {
+    let mut s = Session::new(false);
+    s.configure(true, 40, 3);
+    s.transition(Phase::Ready);
+    s.measure(80, 24, 3);
+    s.finished_lines();
+    for (cols, rows, height) in [(80, 24, 8), (19, 8, 0), (80, 7, 0), (20, 8, 1), (80, 24, 8)] {
+        s.measure(cols, rows, 3);
+        assert_eq!(s.top_rows(), height, "{cols} x {rows}");
+        assert!(s.finished_lines().is_empty());
+        assert_eq!(s.ui.focused(), Some(PROMPT));
+    }
+}
+
 /// Model changes and ledger progress must update the live text without
 /// replacing the artwork or leaving stale steps after a dismissal.
 #[test]

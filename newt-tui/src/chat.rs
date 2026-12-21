@@ -2915,14 +2915,7 @@ pub(crate) fn run_chat(
     let mut surface: Box<dyn InputSurface> = {
         #[cfg(feature = "rich-tui")]
         {
-            // The rich-surface gate (`rich_surface_selected`): footer resolves
-            // rich AND both input and output are terminals. Kept as a named pure predicate so the
-            // #1674 palette's gating test pins exactly this composition.
-            if rich_surface_selected(
-                footer_mode(),
-                io::stdin().is_terminal(),
-                io::stdout().is_terminal(),
-            ) {
+            if crate::presentation::can_draw(footer_mode()) {
                 surface_is_rich = true;
                 Box::new(rich_input::RichSurface::new(history_path.clone())?)
             } else {

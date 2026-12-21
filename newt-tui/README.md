@@ -59,18 +59,28 @@ actions or dialogs.
 explicit file supplies those settings itself. Lean, per-turn and piped
 sessions ignore the file.
 
-### Keep the header visible or let it scroll
+### Choose a terminal presentation
 
-The Rich session keeps the Newt logo at the top by default. Beside it
-you can see the current model, plan progress, version and whether Newt
-is starting, ready or working. Small panes use a shorter header. Open
+On a capable Unix terminal, Newt starts in **Docked** mode. The logo
+scrolls up with the first reply and the editor stays at the bottom.
+Use **Framed** mode to keep the header visible with the model, plan
+progress, version and current state. The header steps aside below 20
+columns or 8 available rows and returns when the pane grows. Resizing
+keeps the same session, editor and draft.
+
+Use `--plain` or `NEWT_FOOTER=off` for **Stream**. Newt also uses Stream
+for redirected input or output, `TERM=dumb`, unknown terminal size, or
+when starting with fewer than 12 columns or 5 rows. If you start in
+Stream, enlarge the pane and start another session to use the Rich UI.
+
+Small panes use a shorter header. Open
 **▶ Initialization** to read the startup messages and see the logo again.
 You can also press **F6**, **Home**, then **Right**. **Esc** returns to the draft.
 
 | Behavior | Built-in layout in `~/.newt/config.toml` under `[tui]` | Custom layout on `banner` |
 | --- | --- | --- |
-| Keep the header at the top | `scroll_banner = false` | `pin: on_reach` |
-| Let the logo scroll with the first turn | `scroll_banner = true` | `pin: scroll` |
+| Docked (default) | `scroll_banner = true` | `pin: scroll` |
+| Framed | `scroll_banner = false` | `pin: on_reach` |
 
 In a scrolling session, the logo and version mark the start of the run in
 terminal history. The startup messages fold into **▶ Initialization** just

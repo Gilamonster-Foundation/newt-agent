@@ -566,8 +566,8 @@ pub struct TuiConfig {
     #[serde(default)]
     pub no_splash: bool,
 
-    /// Let the Rich TUI banner scroll away when it reaches the top.
-    #[serde(default)]
+    /// The default Docked presentation scrolls the launch logo with the
+    /// transcript. Set false for a pinned header when there is room.
     pub scroll_banner: bool,
 
     /// Live activity height as a share of the available body including its handle.
@@ -997,7 +997,7 @@ impl Default for TuiConfig {
         Self {
             prompt: None,
             no_splash: false,
-            scroll_banner: false,
+            scroll_banner: true,
             spill_window_percent: default_spill_window_percent(),
             prompt_preview_rows: default_prompt_preview_rows(),
             mouse_viewport: default_mouse_viewport(),

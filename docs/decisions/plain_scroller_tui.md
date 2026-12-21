@@ -490,7 +490,8 @@ the presenter keeps the keyboard and the live session. It restores the
 primary screen for transcript writes, questions and exit. Startup and
 ordinary editing stay inline.
 
-The default Rich header stays at the top. It shows the logo and build
+The default Docked session lets the logo scroll. Opting into Framed mode
+keeps the header at the top when space permits. It shows the logo and build
 version beside live session status, model and plan progress. Small panes
 get a compact view, and the history reader normally gets one status line. The
 presenter moves the pinned rows aside while writing to native scrollback.
@@ -507,13 +508,21 @@ let it scroll away. When using the built-in layout, configure it here.
 
 ```toml
 [tui]
-scroll_banner = true       # defaults to false
+scroll_banner = true       # default Docked mode, false requests Framed
 spill_window_percent = 40  # includes the handle, clamped to 1 through 100
 ```
 
 The presenter commits one summary when later output needs the space. The
 same terminal writer owns the live rows throughout. Plain sessions, pipes
 and headless builds keep the ordinary line-oriented startup.
+
+Before mounting the editor, require terminal input and output, cursor
+support and a known size of at least 12 columns by 5 rows. Otherwise use
+Stream. A running presenter keeps its lease across resizes. Below 20
+columns or 8 available rows, it temporarily removes the pinned header
+through the same layout reconciliation that handles a file reload.
+Growing the pane restores the chosen layout. A valid reload while small
+replaces the old choice. No multiplexer-specific rule is needed.
 
 ## Browsing actions (#3792)
 

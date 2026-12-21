@@ -120,6 +120,8 @@ mod live_spill;
 #[cfg(all(test, unix, feature = "rich-tui"))]
 mod panel_raw_mode_pty_test;
 mod permissions;
+#[cfg(feature = "rich-tui")]
+mod presentation;
 mod prompt;
 /// §6.5 — the PTY regression proof that a permission prompt stays VISIBLE when
 /// the harness blocks on a human. Its own file because it needs crate-private
@@ -359,12 +361,12 @@ use help::{print_command_help, render_help_for_tui};
 use newt_core::agentic::newt_line;
 use newt_core::agentic::{print_harness_notice, print_newt, ChatCtx, NEWT_ORANGE_CT};
 use newt_core::recover_context_window_400;
+#[cfg(feature = "rich-tui")]
+pub use presentation::splash_supported;
 #[cfg(test)]
 use prompt::expand_prompt_tokens;
 #[cfg(feature = "rich-tui")]
 use prompt::resolve_gutter_setting;
-#[cfg(feature = "rich-tui")]
-use prompt::rich_surface_selected;
 use prompt::{
     debug_mode, footer_mode, footer_rich_enabled, prompt_str, resolve_edit_mode, trace_mode,
     verbose_mode,
@@ -741,7 +743,7 @@ pub fn run_code(
     }
     let workspace = resolve_workspace(path);
 
-    // `no_splash` is already resolved by the caller (CLI flags + config).
+    // The CLI resolves splash preference and terminal capabilities.
     let inline = no_splash;
 
     if !inline {
@@ -928,11 +930,7 @@ fn spawn_backend_prewarm(
 /// The Rich presenter paints its own live copy from the first frame.
 fn print_inline_header(workspace: &str, color: bool) {
     #[cfg(all(unix, feature = "rich-tui"))]
-    let starting = rich_surface_selected(
-        footer_mode(),
-        io::stdin().is_terminal(),
-        io::stdout().is_terminal(),
-    ) && crate::cockpit::presenter::supported();
+    let starting = presentation::can_draw(footer_mode()) && crate::cockpit::presenter::supported();
     #[cfg(not(all(unix, feature = "rich-tui")))]
     let starting = false;
     if !starting {

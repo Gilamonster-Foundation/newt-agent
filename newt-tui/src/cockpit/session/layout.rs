@@ -110,7 +110,28 @@ fn read_file(path: &Path) -> io::Result<Bound> {
 }
 
 impl Session {
+    /// Resize within the same terminal lease. Reconcile only when crossing
+    /// a size boundary, so the draft, list selections and open folds survive.
+    pub(super) fn fit_header(&mut self, cols: u16, rows: u16) {
+        use crate::presentation::Presentation;
+        if Presentation::at_size(cols, rows, true) == Presentation::Framed {
+            if let Some(frame) = self.suspended_frame.take() {
+                self.install(frame);
+            }
+        } else if self.pinned() {
+            let frame = self.ui.layout().clone();
+            let mut compact = frame.definition().clone();
+            if let Control::Frame(children) = &mut compact.root.control {
+                children.retain(|node| node.slot != Some(Slot::Header));
+            }
+            self.install(compact.bind(&sources()).expect("optional session header"));
+            self.suspended_frame = Some(frame);
+        }
+    }
+
     fn install(&mut self, layout: Bound) {
+        // A successful reload while small replaces the saved preference.
+        self.suspended_frame = None;
         self.ui
             .reconcile(layout, &self.inputs, self.ui.viewport())
             .expect("the current occurrence IDs are unique");
