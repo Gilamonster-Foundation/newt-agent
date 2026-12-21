@@ -59,6 +59,22 @@ actions or dialogs.
 explicit file supplies those settings itself. Lean, per-turn and piped
 sessions ignore the file.
 
+### Keep the header visible or let it scroll
+
+The Rich session keeps the Newt logo at the top by default. Beside it
+you can see the current model, plan progress, version and whether Newt
+is starting, ready or working. Small panes use a shorter header. **F6**
+uses one status line to leave more room for history.
+
+| Behavior | Built-in layout in `~/.newt/config.toml` under `[tui]` | Custom layout on `banner` |
+| --- | --- | --- |
+| Keep the header at the top | `scroll_banner = false` | `pin: on_reach` |
+| Let the header scroll with the conversation | `scroll_banner = true` | `pin: scroll` |
+
+When using `NEWT_TUI_LAYOUT`, change `pin` and reload with **Ctrl+Space**
+then **l** to switch during a chat. Re-enable `on_reach` to bring the
+header back. Remove the `banner` node to start without a header.
+
 ## Backend failover in interactive chat
 
 A backend can name up to three other configured backends in priority order.
