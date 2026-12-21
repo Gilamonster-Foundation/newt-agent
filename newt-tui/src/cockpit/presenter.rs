@@ -313,6 +313,9 @@ struct Screen<W: Write = File> {
     can_query_cursor: bool,
     /// The session frame reserves a footer at the bottom through reflow.
     anchor_footer: bool,
+    /// Blank lines inserted at the top by folding the inline plan. Valid
+    /// until another operation moves or repaints the transcript.
+    plan_padding: u16,
     /// Whole transcript lines temporarily covered by the session window.
     covered: Vec<Row>,
     cols: u16,
@@ -505,6 +508,7 @@ impl<W: Write> Screen<W> {
     /// or selection highlight is put back (#3474), while its rows are still where it was
     /// painted: scrollback must never receive a highlighted row.
     fn moved_cursor(&mut self) -> io::Result<()> {
+        self.plan_padding = 0;
         #[cfg(feature = "live-spill")]
         self.unpaint_pointer()?;
         self.forget_caret();
@@ -659,6 +663,15 @@ impl<W: Write> Screen<W> {
     /// Scrolls the transcript up if the taller block would not fit below it, and
     /// slides it back down when a block on the bottom row gets shorter.
     fn relayout(&mut self, editor_rows: u16, status_rows: u16) -> io::Result<()> {
+        self.relayout_with_plan(editor_rows, status_rows, 0)
+    }
+
+    fn relayout_with_plan(
+        &mut self,
+        editor_rows: u16,
+        status_rows: u16,
+        plan_rows: u16,
+    ) -> io::Result<()> {
         self.forget_caret();
         let new_h = (editor_rows + status_rows).clamp(1, self.rows.max(1));
         if new_h == self.block_h && status_rows == self.status_rows {
@@ -682,17 +695,31 @@ impl<W: Write> Screen<W> {
         }
         // From here the rows move.
         self.uncover()?;
+        let padding = self.plan_padding;
         self.moved_cursor()?;
         self.status_lingers = false;
         #[cfg(feature = "live-spill")]
         self.make_room(new_h.saturating_sub(self.block_h))?;
-        self.cover(new_h, status_rows);
+        // A plan can stay open across turns. Give its rows real space by
+        // scrolling the transcript up, leaving the latest reply visible.
+        // Only temporary growth such as a taller editor may borrow rows.
+        self.cover(new_h.saturating_sub(plan_rows), status_rows);
         let mut buf = Vec::new();
+        let mut inserted = 0;
         erase_block(&mut buf, self.top, self.rows)?;
         if self.top + new_h > self.rows {
             let d = self.top + new_h - self.rows;
-            queue!(buf, MoveTo(0, self.rows.saturating_sub(1)))?;
-            buf.extend(std::iter::repeat_n(b'\n', d as usize));
+            // Delete only blanks we just inserted with ScrollDown. Ordinary
+            // bottom-row line feeds would send them into native history.
+            let remove = d.min(padding);
+            if remove > 0 {
+                queue!(buf, MoveTo(0, 0))?;
+                write!(buf, "\x1b[{remove}M")?;
+            }
+            if d > remove {
+                queue!(buf, MoveTo(0, self.rows.saturating_sub(1)))?;
+                buf.extend(std::iter::repeat_n(b'\n', usize::from(d - remove)));
+            }
             self.top = self.rows - new_h;
         } else if new_h < self.block_h && self.top + self.block_h == self.rows {
             // A block on the bottom row stays there when it gets shorter (the palette
@@ -700,6 +727,9 @@ impl<W: Write> Screen<W> {
             // up. Left where it was, the prompt sat mid-screen over blank rows.
             let d = self.block_h - new_h;
             queue!(buf, crossterm::terminal::ScrollDown(d))?;
+            if self.anchor_footer && plan_rows > 0 {
+                inserted = d;
+            }
             self.clip_visible(self.top);
             self.top += d;
             if !self.anchor_footer {
@@ -716,7 +746,9 @@ impl<W: Write> Screen<W> {
             newt_core::tty::OnCollision::SuspendHolder,
         );
         self.status_rows = status_rows;
-        self.rebuild_term()
+        self.rebuild_term()?;
+        self.plan_padding = inserted;
+        Ok(())
     }
 
     /// The terminal changed size: a grow pins the block to the new bottom
@@ -1478,6 +1510,7 @@ impl Presenter {
             caret_frame: None,
             can_query_cursor: true,
             anchor_footer: false,
+            plan_padding: 0,
             covered: Vec::new(),
             inspection: None,
             cols,
@@ -1534,6 +1567,12 @@ impl Presenter {
 
     /// Mount the disabled footer before the session thread can emit a byte.
     pub(crate) fn begin_session(&mut self, color: bool) -> io::Result<()> {
+        let mut session = Session::new(color);
+        if let Some(path) = std::env::var_os("NEWT_TUI_LAYOUT").filter(|path| !path.is_empty()) {
+            session
+                .load_layout(std::path::Path::new(&path))
+                .map_err(|e| io::Error::new(e.kind(), format!("NEWT_TUI_LAYOUT: {e}")))?;
+        }
         // Typeahead collected by the splash predates actual readiness.
         self.editor = MountedEditor::new(
             self.surface.edit(),
@@ -1542,7 +1581,7 @@ impl Presenter {
             "",
         );
         self.screen.anchor_footer = true;
-        self.session = Some(Session::new(color));
+        self.session = Some(session);
         self.draw()
     }
 
@@ -2275,9 +2314,13 @@ impl Presenter {
             Step::Pass(_) => return Ok(false),
             Step::Armed | Step::Cancelled => return Ok(true),
             Step::Act(MetaAction::Redraw) => {
+                let layout = self.session.as_mut().map_or(Ok(()), Session::reload_layout);
                 self.screen.term.clear()?;
                 self.draw()?;
-                return Ok(true);
+                match layout {
+                    Ok(()) => return Ok(true),
+                    Err(e) => format!("NEWT_TUI_LAYOUT: {e}. Keeping the previous layout."),
+                }
             }
             // #3334: the sub-agent list. Its keys never reach a sub-agent.
             Step::Act(MetaAction::Agents) => {
@@ -2863,12 +2906,14 @@ impl Presenter {
         let (editor_rows, status_rows) = self.block_heights(self.screen.cols, self.screen.rows);
         if !self.chat_inactive
             && self.closing.is_none()
-            && self.session.as_ref().is_some_and(Session::inspecting)
+            && self.session.as_ref().is_some_and(Session::reading_history)
         {
             self.screen.inspect_on(editor_rows, status_rows)?;
         } else {
             self.screen.primary()?;
-            self.screen.relayout(editor_rows, status_rows)?;
+            let plan_rows = self.session.as_ref().map_or(0, Session::plan_rows);
+            self.screen
+                .relayout_with_plan(editor_rows, status_rows, plan_rows)?;
         }
         let chrome = self.surface.chrome();
         #[cfg(feature = "live-spill")]
@@ -3160,6 +3205,7 @@ mod tests {
             }),
             can_query_cursor: true,
             anchor_footer: false,
+            plan_padding: 0,
             covered: Vec::new(),
             inspection: None,
             cols,
@@ -3179,6 +3225,26 @@ mod tests {
             #[cfg(feature = "live-spill")]
             pointer: Default::default(),
         }
+    }
+
+    /// Expanding the plan used to cover the newest reply, even when the
+    /// transcript had room to move. The plan stays in the main viewport.
+    #[test]
+    fn plan_growth_keeps_the_last_reply_in_the_primary_transcript() {
+        let (mut screen, log) = screen_with_block(40, 14, 10, 4, &[], (0, 10));
+        screen.anchor_footer = true;
+        screen
+            .tail
+            .extend([b"question".to_vec(), b"reply".to_vec()]);
+        for _ in 0..3 {
+            screen.relayout_with_plan(8, 1, 6).unwrap();
+            assert!(screen.covered.is_empty());
+            assert_eq!(screen.tail.back().unwrap(), b"reply");
+            assert_eq!(screen.top, 5);
+            screen.relayout_with_plan(3, 1, 1).unwrap();
+            assert_eq!(screen.top, 10);
+        }
+        assert!(!log.text().contains("reply"), "never print a second copy");
     }
 
     /// #3793. An inspector can fill the entire pane. Closing it or
@@ -3218,6 +3284,43 @@ mod tests {
             "{history:?}"
         );
         assert_eq!(history[history.len() - 4], "progress", "{history:?}");
+    }
+
+    /// Reopening a folded plan used to send five blank rows to native
+    /// history on every click. Preserve the complete transcript and its
+    /// length, including when a reply arrives between clicks.
+    #[test]
+    #[ignore = "real tmux terminal; weekly/release real-resource tier"]
+    fn a_real_terminal_does_not_archive_padding_when_toggling_a_plan() {
+        let Some(term) = RealTerminal::open() else {
+            return;
+        };
+        let mut screen = screen_on((term.tty(), term.tty()), 80, 24, 0, 8, &[], (0, 1));
+        screen.anchor_footer = true;
+        screen
+            .insert_rows((0..30).map(|n| format!("T{n:02}").into_bytes()).collect())
+            .unwrap();
+        term.paint_block(screen.top, screen.block_h);
+        let before = term.history(|rows| rows[23] == "B7");
+        for _ in 0..3 {
+            screen.relayout_with_plan(2, 1, 1).unwrap();
+            term.paint_block(screen.top, screen.block_h);
+            screen.relayout_with_plan(7, 1, 6).unwrap();
+            term.paint_block(screen.top, screen.block_h);
+        }
+        let after = term.history(|rows| rows[23] == "B7");
+        assert_eq!(after, before);
+        screen.relayout_with_plan(2, 1, 1).unwrap();
+        screen
+            .insert_rows((30..38).map(|n| format!("T{n:02}").into_bytes()).collect())
+            .unwrap();
+        screen.relayout_with_plan(7, 1, 6).unwrap();
+        term.paint_block(screen.top, screen.block_h);
+        let rows = term.history(|rows| rows[15] == "T37" && rows[23] == "B7");
+        assert_eq!(
+            transcript_rows(&rows),
+            (0..38).map(|n| format!("T{n:02}")).collect::<Vec<_>>()
+        );
     }
 
     /// A real terminal for grounding the mocked resize and relayout tests: a detached
