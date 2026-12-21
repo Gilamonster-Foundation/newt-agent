@@ -24,7 +24,7 @@ fn resize(p: &mut Presenter, cols: u16, rows: u16) {
     assert_eq!(unsafe { libc::ioctl(0, libc::TIOCSWINSZ, &size) }, 0);
     tests_pty::signal_winch(std::process::id());
     let end = Instant::now() + Duration::from_secs(2);
-    while p.screen.cols != cols && Instant::now() < end {
+    while (p.screen.cols, p.screen.rows) != (cols, rows) && Instant::now() < end {
         p.poll_keys().unwrap();
     }
     p.draw().unwrap();
@@ -46,6 +46,20 @@ pub(crate) fn rich_prompts_case() {
     .unwrap();
     p.handle_request(SurfaceRequest::Startup(Signal::Finish(Phase::Ready)))
         .unwrap();
+    // A resize at the ready prompt used to archive the full logo and
+    // every unused row before Initialization. Keep this transient view
+    // separate until the first real transcript write.
+    p.capture_mouse(true).unwrap();
+    p.draw().unwrap();
+    assert!(
+        p.screen.inspection.is_some(),
+        "the ready screen can leak on shrink"
+    );
+    resize(&mut p, 80, 16);
+    resize(&mut p, 80, 24);
+    p.capture_mouse(false).unwrap();
+    p.draw().unwrap();
+    assert!(p.screen.inspection.is_none());
     let keys = |p: &mut Presenter, bytes: &[u8]| {
         tty.type_bytes(bytes);
         p.poll_keys().unwrap();
@@ -209,10 +223,14 @@ pub(crate) fn rich_prompts_case() {
     assert_eq!(p.queued.len(), 0);
     p.show(b"reply once\r\n").unwrap();
     p.show(b"another line\r\n").unwrap();
+    // A resize can move a row from the visible primary suffix into
+    // the older part of the same bounded transcript. Count both.
     let tail = p
         .screen
-        .tail
+        .scrollback
+        .older
         .iter()
+        .chain(&p.screen.tail)
         .map(|b| String::from_utf8_lossy(b))
         .collect::<Vec<_>>()
         .join("\n");
@@ -249,6 +267,7 @@ pub(crate) fn rich_prompts_case() {
 
     // The completed turn no longer belongs to the live accordion.
     // Its visible disclosure must still open exactly that prompt in place.
+    resize(&mut p, 80, 44);
     assert_eq!(
         log.prompt("one\ntwo\nthree\nfour", || true),
         crate::session_history::Submission::Recorded
@@ -258,6 +277,16 @@ pub(crate) fn rich_prompts_case() {
     // transcript rows the pointer code uses after the terminal scrolled.
     let visible = |p: &mut Presenter| {
         paint(p);
+        if p.screen.scrollback.active {
+            let page = &p.screen.scrollback.page;
+            return (
+                page.iter()
+                    .map(|(_, row, _, _)| String::from_utf8_lossy(row))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                page.iter().map(|p| p.0).collect::<Vec<_>>(),
+            );
+        }
         let (first, ys) = p.screen.on_screen();
         let rows = p
             .screen
@@ -269,6 +298,7 @@ pub(crate) fn rich_prompts_case() {
         (rows, ys)
     };
     let (preview, ys) = visible(&mut p);
+    assert!(p.screen.inspection.is_none());
     assert!(preview.contains("| one\n| two\n▸ more..."), "{preview}");
     let click_at = |p: &mut Presenter, text: &str, ys: &[u16], label: &str| {
         let i = text
@@ -310,5 +340,65 @@ pub(crate) fn rich_prompts_case() {
     );
     assert_eq!(folded.matches("reply underneath").count(), 1);
     assert_eq!(p.editor.draft(), "next own my draft");
+
+    // The pinned header used to hand the wheel to the terminal. The
+    // first tick did nothing, and the next click could not reach a
+    // disclosure without a key first. Run genuine mouse reports through
+    // the event decoder, including a thumb drag outside its column.
+    resize(&mut p, 80, 24);
+    let (preview, ys) = visible(&mut p);
+    let (expanded, ys) = click_at(&mut p, &preview, &ys, "▸ more...");
+    assert!(
+        expanded.contains("| three\n| four\n▾ less..."),
+        "{expanded}"
+    );
+    let (folded, _) = click_at(&mut p, &expanded, &ys, "▾ less");
+    assert!(
+        folded.contains("reply underneath") && !folded.contains("| four"),
+        "{folded}"
+    );
+    let history = (1..=50)
+        .map(|n| format!("history {n:02}\r\n"))
+        .collect::<String>();
+    p.show(history.as_bytes()).unwrap();
+    paint(&mut p);
+    assert!(
+        p.screen.inspection.is_some(),
+        "a live scrollbar leaked onto the primary screen"
+    );
+    assert!(!p.screen.scrollback.reading());
+    let tail = p.screen.tail.clone();
+    let first = tty.painted().len();
+    keys(&mut p, b"\x1b[<64;15;11M");
+    paint(&mut p);
+    assert!(!p.mouse_handed_back && p.screen.inspection.is_some());
+    assert!(tty.painted()[first..].contains('▓'));
+    keys(&mut p, b"\x1b[H");
+    paint(&mut p);
+    let first = tty.painted().len();
+    let y = p.session.as_ref().unwrap().top_rows() + 2;
+    let bottom = p.screen.top;
+    keys(
+        &mut p,
+        format!("\x1b[<0;80;{y}M\x1b[<32;66;{bottom}M\x1b[<0;66;{bottom}m").as_bytes(),
+    );
+    paint(&mut p);
+    assert!(
+        !p.screen.scrollback.reading(),
+        "drag should return to the live prompt"
+    );
+    assert!(p.screen.inspection.is_some());
+    assert!(!tty.painted()[first..].contains("\x1b[?1049l"));
+    assert!(p
+        .screen
+        .scrollback
+        .page
+        .last()
+        .unwrap()
+        .1
+        .starts_with(b"history 50"));
+    assert_eq!(p.editor.draft(), "next own my draft");
+    assert_eq!(p.screen.tail, tail);
+    assert_eq!(p.screen.viewport_rect().bottom(), p.screen.rows);
     p.finish().unwrap();
 }
