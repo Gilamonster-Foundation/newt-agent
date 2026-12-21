@@ -21,16 +21,17 @@
 use std::io;
 use std::time::Duration;
 
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind};
 use newt_core::tty::raw_mode::RawModeGuard;
 use newt_core::tty::OnCollision;
-use ratatui::layout::{Constraint, Layout};
+use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
-use ratatui::widgets::{Paragraph, Wrap};
+use ratatui::widgets::Paragraph;
 
 use crate::chat::ReadOutcome;
 use crate::inline_viewport::InlineTerm;
+use crate::modal::{Detail, Regions};
 use crate::rich_input::{current_edit, Answer, Edit, TextField};
 
 /// The keys, most needed first: the legend is one row and is cut on the right.
@@ -59,6 +60,8 @@ struct Dialog {
     cursor: usize,
     ticked: Vec<bool>,
     answer: TextField,
+    /// Start at the question. Arrow navigation follows the selected row.
+    top: Option<usize>,
 }
 
 /// What one key/paste event did to the read in progress.
@@ -79,6 +82,7 @@ impl Dialog {
             cursor: 0,
             ticked: vec![false; options.len()],
             answer: TextField::new(edit),
+            top: Some(0),
         }
     }
 
@@ -169,10 +173,12 @@ impl Dialog {
                     }
                     KeyCode::Up => {
                         self.cursor = (self.cursor + rows - 1) % rows;
+                        self.top = None;
                         Step::Continue
                     }
                     KeyCode::Down => {
                         self.cursor = (self.cursor + 1) % rows;
+                        self.top = None;
                         Step::Continue
                     }
                     // Space ticks the option under the cursor; once an answer
@@ -182,6 +188,7 @@ impl Dialog {
                     {
                         if let Some(ticked) = self.ticked.get_mut(self.cursor) {
                             *ticked = !*ticked;
+                            self.top = None;
                         }
                         Step::Continue
                     }
@@ -204,36 +211,98 @@ impl Dialog {
     }
 }
 
-/// Draw the chrome, the question and list, and the answer line into `frame`.
-fn draw(frame: &mut ratatui::Frame, batch: &str, input: &Dialog) {
+/// The visible page of the question. Wrapping uses the same unit and width
+/// as requested_rows so the selection never drifts from the painted text.
+#[derive(Default)]
+struct Page {
+    top: usize,
+    last: usize,
+    body: Rect,
+}
+
+impl Page {
+    fn wrap(input: &Dialog, batch: &str, body: Rect) -> (Self, Vec<Line<'static>>) {
+        let selected = batch.lines().count() + 1 + input.cursor;
+        let height = usize::from(body.height);
+        let mut lines = Vec::new();
+        let mut reveal = 0;
+        for (index, line) in input.body(batch).into_iter().enumerate() {
+            let wrapped = newt_core::tty::wrap_line(&line, usize::from(body.width));
+            if index == selected {
+                // A long option may be taller than the viewport. Keep its
+                // marker visible and let the operator page through the rest.
+                reveal = (lines.len() + wrapped.len())
+                    .saturating_sub(height)
+                    .min(lines.len());
+            }
+            lines.extend(wrapped.into_iter().map(|line| {
+                if index == selected {
+                    Line::styled(line, Style::new().add_modifier(Modifier::BOLD))
+                } else {
+                    Line::from(line)
+                }
+            }));
+        }
+        let last = lines.len().saturating_sub(height);
+        let top = input.top.unwrap_or(reveal).min(last);
+        let visible = lines.into_iter().skip(top).take(height).collect();
+        (Self { top, last, body }, visible)
+    }
+
+    fn scroll(&self, event: &Event) -> Option<usize> {
+        if self.last == 0 || self.body.is_empty() {
+            return None;
+        }
+        let page = usize::from(self.body.height);
+        Some(match event {
+            Event::Key(key) if key.kind == KeyEventKind::Press && key.modifiers.is_empty() => {
+                match key.code {
+                    KeyCode::PageUp => self.top.saturating_sub(page),
+                    KeyCode::PageDown => self.top.saturating_add(page).min(self.last),
+                    _ => return None,
+                }
+            }
+            Event::Mouse(mouse) if self.body.contains((mouse.column, mouse.row).into()) => {
+                match mouse.kind {
+                    MouseEventKind::ScrollUp => self.top.saturating_sub(1),
+                    MouseEventKind::ScrollDown => self.top.saturating_add(1).min(self.last),
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        })
+    }
+}
+
+/// Draw the question and return the page that owns the next scroll event.
+fn draw(frame: &mut ratatui::Frame, batch: &str, input: &Dialog) -> Page {
+    let regions = Regions::new(frame.area(), Detail::Answer);
+    let (page, visible) = Page::wrap(input, batch, regions.body);
     let legend = if input.answer.editing() {
         format!("Enter confirm · Esc normal · {}", input.answer.label())
     } else {
         format!("{LEGEND} · {}", input.answer.label())
     };
-    let body = crate::modal::frame(
+    let subtitle = (page.last > 0 && !page.body.is_empty()).then(|| {
+        let height = usize::from(page.body.height);
+        format!(
+            "· lines {}–{} of {} · PgUp/PgDn",
+            page.top + 1,
+            page.top + height,
+            page.last + height
+        )
+    });
+    regions.draw(
         frame,
-        frame.area(),
         &crate::modal::Chrome {
             title: "decision required",
+            subtitle,
             hint: Some(&legend),
-            ..Default::default()
         },
     );
-    let [text, answer_area] =
-        Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(body);
-    let question_rows = batch.lines().count() + 1;
-    let lines: Vec<Line<'static>> = input
-        .body(batch)
-        .into_iter()
-        .enumerate()
-        .map(|(row, line)| match row == question_rows + input.cursor {
-            true => Line::styled(line, Style::new().add_modifier(Modifier::BOLD)),
-            false => Line::from(line),
-        })
-        .collect();
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), text);
-    input.answer.draw(frame, answer_area, "> ");
+    frame.render_widget(Paragraph::new(visible), regions.body);
+    input.answer.draw(frame, regions.detail, "> ");
+    page
 }
 
 /// Run the modal's event loop on an already-positioned terminal (the
@@ -275,13 +344,18 @@ fn read_until_resize(
     input: &mut Dialog,
 ) -> io::Result<Option<ReadOutcome>> {
     loop {
-        terminal.draw(|f| draw(f, batch, input))?;
+        let mut page = Page::default();
+        terminal.draw(|f| page = draw(f, batch, input))?;
         if !event::poll(Duration::from_millis(250))? {
             continue;
         }
         match event::read()? {
             Event::Resize(..) => return Ok(None),
             event => {
+                if let Some(top) = page.scroll(&event) {
+                    input.top = Some(top);
+                    continue;
+                }
                 if let Step::Done(outcome) = input.event(event) {
                     return Ok(Some(outcome));
                 }
@@ -385,7 +459,10 @@ mod tests {
 
     fn rendered(batch: &str, input: &Dialog, w: u16, h: u16) -> Vec<String> {
         let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
-        term.draw(|f| draw(f, batch, input)).unwrap();
+        term.draw(|f| {
+            draw(f, batch, input);
+        })
+        .unwrap();
         let buf = term.backend().buffer().clone();
         (0..h)
             .map(|y| {
@@ -483,6 +560,71 @@ mod tests {
         typed(&mut input, "2");
         let rows = rendered("Which database?", &input, 60, 9);
         assert!(rows.iter().any(|r| r.contains("> 2")), "{rows:?}");
+    }
+
+    /// A short dialog used to confirm an option that had scrolled off the
+    /// bottom. Moving the selection must bring it back above the editor.
+    #[test]
+    fn short_question_keeps_the_selected_answer_and_draft_visible() {
+        let question = "Storage choice\nThe first option is local. The second option is a server.";
+        let mut input = Dialog::new(&options());
+        input.event(key(KeyCode::Down));
+        typed(&mut input, "draft");
+        for width in [42, 23, 80] {
+            let rows = rendered(question, &input, width, 6);
+            assert!(
+                rows[1..3]
+                    .iter()
+                    .any(|row| row.contains("› 2 (•) Postgres")),
+                "{rows:?}"
+            );
+            assert!(rows[3].contains("> draft"), "{rows:?}");
+            assert!(rows[4].contains("Enter"), "{rows:?}");
+        }
+        assert_eq!(input.line(), "1: draft");
+    }
+
+    #[test]
+    fn paging_a_wrapped_question_keeps_the_selection_and_draft() {
+        let batch = "First row\n一二三四五六七八九十".repeat(3);
+        let mut input = Dialog::new(&options());
+        let body = Rect::new(3, 5, 18, 2);
+        input.event(key(KeyCode::Down));
+        typed(&mut input, "draft");
+        let (page, lines) = Page::wrap(&input, &batch, body);
+        assert!(lines
+            .iter()
+            .any(|line| line.to_string().contains("Postgres")));
+        for _ in 0..12 {
+            let (page, _) = Page::wrap(&input, &batch, body);
+            input.top = page.scroll(&key(KeyCode::PageUp));
+        }
+        let (first, lines) = Page::wrap(&input, &batch, body);
+        assert_eq!(lines[0].to_string(), "First row");
+        assert_eq!(first.scroll(&key(KeyCode::PageDown)), Some(2));
+        assert_eq!(page.scroll(&key(KeyCode::Enter)), None);
+        let wheel = |kind, row| {
+            Event::Mouse(event::MouseEvent {
+                kind,
+                row,
+                column: body.x,
+                modifiers: KeyModifiers::NONE,
+            })
+        };
+        assert_eq!(
+            first.scroll(&wheel(MouseEventKind::ScrollDown, body.y)),
+            Some(1)
+        );
+        assert_eq!(
+            page.scroll(&wheel(MouseEventKind::ScrollUp, body.y)),
+            Some(page.top - 1)
+        );
+        assert_eq!(
+            first.scroll(&wheel(MouseEventKind::ScrollDown, body.bottom())),
+            None
+        );
+        assert_eq!(input.cursor, 1);
+        assert_eq!(input.line(), "1: draft");
     }
 
     #[test]
