@@ -11,11 +11,12 @@
 //! when they push past the bottom the terminal scrolls them into history
 //! exactly as a plain `println!` would have.
 //!
-//! **One cursor query at start, one per resize.** Once fd 1 is on the pty, a plain
+//! **Measure at startup, resize and terminal handoff.** Once fd 1 is on the pty, a plain
 //! `ESC[6n` would go to the pty and its answer would never come — so the viewport is
 //! [`Viewport::Fixed`], placed by arithmetic, and the position query happens in
-//! [`Presenter::open`] before the capture is installed. The only later query is the one a
-//! terminal resize needs (#3014): terminals disagree on what a grow does to the screen, so the
+//! [`Presenter::open`] before the capture is installed. After a foreground command the
+//! position identifies the end of the child's output. On resize (#3014) terminals
+//! disagree on what a grow does to the screen, so the
 //! block's new top is MEASURED, by asking the real terminal where its cursor is
 //! ([`PtyCapture::query_cursor`] writes the query to the saved terminal handle, not fd 1) and
 //! subtracting where the caret sits in the block. No answer means the old guess
@@ -812,7 +813,12 @@ impl<W: Write> Screen<W> {
             return self.fit_inspection(cols.max(1), rows.max(1), editor_rows, status_rows);
         }
         #[cfg(feature = "live-spill")]
-        self.scrollback.resize();
+        {
+            self.scrollback.resize();
+            if cols != self.cols {
+                self.scrollback.prior_targets.clear();
+            }
+        }
         // The terminal has reflowed every row already: a highlight cannot be put back where
         // it was painted, and repainting by the old geometry would scribble on the new one.
         #[cfg(feature = "live-spill")]
@@ -947,7 +953,8 @@ impl<W: Write> Screen<W> {
         self.moved_cursor()?;
         let mut buf = Vec::new();
         let removed = self.park_header(&mut buf)?;
-        erase_block(&mut buf, self.top - removed, self.rows)?;
+        self.top -= removed;
+        erase_block(&mut buf, self.top, self.rows)?;
         if !trailing.is_empty() {
             buf.extend_from_slice(trailing);
             buf.extend_from_slice(b"\x1b[0m\r\n");
@@ -2572,21 +2579,15 @@ impl Presenter {
                     let _ = execute!(modes_output, crossterm::event::EnableBracketedPaste);
                 },
             };
-            self.screen.shutdown(&[])?;
+            self.screen.begin_command()?;
             Ok(crate::run_bang_escape_unix(command, &shell, color, verbose))
         })();
-        // Keep the child's output above the editor, even if the command
-        // changed terminal dimensions. No cursor query or second input reader.
+        // The foreground process and its terminal lease have both gone
+        // away. Use the same exclusive reader as a primary-screen resize.
         let resumed = (|| {
             let (cols, rows) = self.screen.terminal_size()?;
-            let height = (self.editor.wanted_rows(cols, rows, &self.surface.chrome())
-                + self.status_rows())
-            .clamp(1, rows);
-            execute!(self.screen.tty, MoveTo(0, rows - 1))?;
-            self.screen
-                .tty
-                .write_all(&vec![b'\n'; usize::from(height)])?;
-            self.screen.top = rows - height;
+            let cursor = self.screen.primary_cursor();
+            self.screen.finish_command(rows, cursor)?;
             self.on_event(Event::Resize(cols, rows))?;
             self.draw()
         })();

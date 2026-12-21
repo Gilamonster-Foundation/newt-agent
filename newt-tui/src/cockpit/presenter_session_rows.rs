@@ -5,6 +5,53 @@
 use super::*;
 
 impl<W: Write> Screen<W> {
+    /// A terminal without cursor reports cannot tell us how many rows
+    /// the child wrote. Start it at the bottom with the preceding text
+    /// immediately above it so even one line stays beside the footer.
+    pub(super) fn begin_command(&mut self) -> io::Result<()> {
+        self.shutdown(&[])?;
+        if self.anchor_footer && (!cfg!(crossterm_position_to) || !self.can_query_cursor) {
+            let last = self.rows - 1;
+            if self.top < last {
+                execute!(
+                    self.tty,
+                    crossterm::terminal::ScrollDown(last - self.top),
+                    MoveTo(0, last)
+                )?;
+                self.top = last;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish_command(
+        &mut self,
+        rows: u16,
+        cursor: Option<(u16, u16)>,
+    ) -> io::Result<()> {
+        // A child can end on an empty row or in the middle of a line.
+        // Feed the first free row into the normal resize path. It moves
+        // short output down and scrolls only what the whole footer needs.
+        // The foreground process wrote to the tty directly. Old in-place
+        // hit targets no longer describe the rows immediately above it.
+        if self.anchor_footer {
+            #[cfg(feature = "live-spill")]
+            self.mark_command(rows, cursor);
+            self.clip_visible(0);
+        }
+        let last = rows - 1;
+        let (column, row) = cursor.unwrap_or((1, last));
+        self.top = row.min(last);
+        if column != 0 {
+            if cursor.is_none() {
+                execute!(self.tty, MoveTo(0, last))?;
+            }
+            self.tty.write_all(b"\r\n")?;
+            self.top = self.top.saturating_add(1).min(last);
+        }
+        Ok(())
+    }
+
     /// Clip the cache before making space below it. This prevents a later
     /// click from referring to an excerpt that already scrolled away.
     pub(super) fn clip_visible(&mut self, rows: u16) {
@@ -213,16 +260,23 @@ impl<W: Write> Screen<W> {
         self.rebuild_term()
     }
 
-    fn restored_top(&mut self, rows: u16) -> u16 {
+    pub(super) fn primary_cursor(&mut self) -> Option<(u16, u16)> {
         if self.can_query_cursor {
             if let Some(_reader) = newt_core::tty::try_watch_stdin() {
                 match PtyCapture::query_cursor_on(&mut self.tty) {
-                    Ok((_, y)) => return y,
+                    Ok(position) => return Some(position),
                     Err(_) => self.can_query_cursor = false,
                 }
             }
         }
-        self.top.saturating_add(rows.saturating_sub(self.rows))
+        None
+    }
+
+    fn restored_top(&mut self, rows: u16) -> u16 {
+        self.primary_cursor().map_or_else(
+            || self.top.saturating_add(rows.saturating_sub(self.rows)),
+            |(_, y)| y,
+        )
     }
 }
 
@@ -230,6 +284,87 @@ impl<W: Write> Screen<W> {
 mod tests {
     use super::super::tests::screen_with_block;
     use super::*;
+
+    /// A one-line !date used to leave a screenful of blank lines before
+    /// the plan. The space below the child belongs to the layout again.
+    #[test]
+    #[serial_test::serial(tty_arbiter)]
+    fn short_shell_output_stays_next_to_the_plan() {
+        let (mut screen, log) = screen_with_block(100, 57, 48, 9, &[], (0, 55));
+        screen.anchor_footer = true;
+        screen.padding = 26;
+        screen.shutdown(&[]).unwrap();
+        screen.finish_command(57, Some((0, 23))).unwrap();
+        screen.resize(100, 57, 9, 0, None).unwrap();
+        assert_eq!(screen.padding, 25, "{}", log.text());
+        assert_eq!(screen.viewport_rect().bottom(), 57);
+        assert!(!log.text().contains('\n'), "{}", log.text());
+    }
+
+    /// A second command must neither archive the first command's lower
+    /// gap nor erase an unterminated last line when restoring the footer.
+    #[test]
+    #[ignore = "real tmux terminal; weekly/release real-resource tier"]
+    #[serial_test::serial(tty_arbiter)]
+    fn consecutive_shell_commands_leave_no_layout_rows_in_history() {
+        use super::super::tests::{screen_on, RealTerminal};
+        let Some(term) = RealTerminal::open() else {
+            return;
+        };
+        let mut screen = screen_on((term.tty(), term.tty()), 80, 24, 0, 24, &[], (0, 0));
+        screen.anchor_footer = true;
+        screen.relayout(8, 0).unwrap();
+        for (i, (output, x)) in [("Monday\r\n", 0), ("Tuesday", 7)].into_iter().enumerate() {
+            screen
+                .insert_rows(vec![format!("cmd{i}").into_bytes()])
+                .unwrap();
+            screen.shutdown(&[]).unwrap();
+            term.tty().write_all(output.as_bytes()).unwrap();
+            let page = term.screen(|p| p.iter().any(|l| l == output.trim_end()));
+            assert!(page.iter().any(|l| l == output.trim_end()), "{page:?}");
+            screen
+                .finish_command(24, Some((x, term.cursor_row())))
+                .unwrap();
+            screen.resize(80, 24, 8, 0, None).unwrap();
+            let page = term.screen(|p| p[15] == output.trim_end());
+            assert_eq!(page[15], output.trim_end(), "{page:?}");
+        }
+        screen.shutdown(b"done").unwrap();
+        let history = term.history(|p| p.iter().any(|l| l == "done"));
+        assert_eq!(
+            &history[..5],
+            ["cmd0", "Monday", "cmd1", "Tuesday", "done"],
+            "{history:?}"
+        );
+    }
+
+    /// On a terminal without cursor reports, an unknown last column may
+    /// reserve one line. It must never reserve the entire unused pane.
+    #[test]
+    #[ignore = "real tmux terminal; weekly/release real-resource tier"]
+    #[serial_test::serial(tty_arbiter)]
+    fn quiet_terminal_keeps_command_output_by_the_footer() {
+        use super::super::tests::{screen_on, RealTerminal};
+        let Some(term) = RealTerminal::open() else {
+            return;
+        };
+        let mut s = screen_on((term.tty(), term.tty()), 80, 24, 0, 24, &[], (0, 0));
+        s.anchor_footer = true;
+        s.can_query_cursor = false;
+        s.relayout(8, 0).unwrap();
+        for line in ["Monday\r\n", "Tuesday"] {
+            s.insert_rows(vec![b"!date".to_vec()]).unwrap();
+            s.begin_command().unwrap();
+            term.tty().write_all(line.as_bytes()).unwrap();
+            s.finish_command(24, None).unwrap();
+            s.resize(80, 24, 8, 0, None).unwrap();
+            let page = term.screen(|p| p[14..16].iter().any(|l| l == line.trim_end()));
+            assert!(
+                page[14..16].iter().any(|l| l == line.trim_end()),
+                "{page:?}"
+            );
+        }
+    }
 
     /// #3793. Do not reveal old scrollback or a clipped part of a line
     /// when a draft or an inspection window gives back its rows.
