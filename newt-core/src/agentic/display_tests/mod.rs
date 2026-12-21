@@ -9,6 +9,8 @@ pub(crate) use super::super::observability::ErrorClass;
 pub(crate) use super::*;
 
 #[cfg(test)]
+mod actions;
+#[cfg(test)]
 #[path = "cadence.rs"]
 mod cadence;
 #[cfg(test)]

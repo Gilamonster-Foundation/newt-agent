@@ -73,12 +73,15 @@ pub mod live_progress;
 mod output_budget;
 mod output_limit_recovery;
 mod output_stream;
+/// Existing occurrence key exposed for display-only action sinks.
+pub use content_addressable::ContentId;
 pub use generation_policy::{
     preview_chat_generation, projected_cognition, validate_output_allowance, ChatGenerationPreview,
 };
 use output_stream::CompletedSpillDismissGuard;
 pub use output_stream::{
-    CompletedSpillRenderer, LiveToolOutput, RoundObservation, ToolOutputStream,
+    ActionOutcome, CompletedSpillRenderer, LiveToolOutput, RoundObservation, ToolActivity,
+    ToolOutputStream,
 };
 mod git_tool;
 pub mod openai_sse;
@@ -14654,7 +14657,9 @@ fn commit_reasoning_fold(
     retain: Option<&dyn CompletedSpillRenderer>,
     color: bool,
 ) {
-    if display::with_migration_notices(thinking_mode) == crate::ThinkingMode::Off {
+    if display::with_migration_notices(thinking_mode) == crate::ThinkingMode::Off
+        || retain.is_some_and(|r| r.record_thought(elapsed))
+    {
         return;
     }
     let Some(reasoning) = reasoning.filter(|r| !r.trim().is_empty()) else {
@@ -14825,7 +14830,7 @@ impl ReasoningTrickle {
             let tail = std::mem::take(&mut self.partial);
             self.fold.offer(tail.trim_end(), 0);
         }
-        if self.fold.is_empty() {
+        if self.fold.is_empty() || retain.is_some_and(|r| r.record_thought(elapsed)) {
             return;
         }
         // Retain FIRST: the handle the line prints has to name a body that is

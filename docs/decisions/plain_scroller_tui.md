@@ -503,3 +503,51 @@ spill_window_percent = 40  # includes the handle, clamped to 1 through 100
 The presenter commits one summary when later output needs the space. The
 same terminal writer owns the live rows throughout. Plain sessions, pipes
 and headless builds keep the ordinary line-oriented startup.
+
+## Browsing actions (#3792)
+
+With the default Rich TUI and live spill features, each started call has
+its own position in **F6** history. Opening a row reads the retained
+display. It cannot run the tool. **Tab** and **Shift+Tab** move between
+entries. **Enter**, **Space** or a header click toggles detail. **Right**
+and **Left** open and close it. Use arrows or paging to scroll. **Home**
+selects startup, **End** follows the latest activity and **Esc** returns
+to the same draft. Approval questions keep priority over inspection.
+
+A running action shows a bounded tail. Completion folds it unless you
+chose to keep reading. A manual fold also lasts through updates. Identical
+commands and concurrent calls keep separate reading positions, even
+when they share the same saved display. The presenter releases completed
+summaries to ordinary scrollback once, in start order. **F4** and
+`/spill open` remain available for their existing spill workflows.
+
+The in-memory view keeps at most 512 entries. Details share the session
+archive of 64 bodies, 1 MiB each and 8 MiB total. Look for `[truncated]`,
+`[expired]` or `[not retained]` when content is unavailable. Thinking
+shows elapsed time only. Browsing adds nothing to a saved conversation.
+
+## Prompts, drafts and plans (#3794)
+
+In the Unix Rich TUI the bottom editor keeps its own text, selection and
+cursor through status updates, resize and inspection. Enter clears the
+draft only after the session, queue or selected member accepts it. A failed
+handoff leaves it editable. **End** in the editor remains an editing key.
+
+With the default live spill feature, **F6** also visits conversation
+landmarks. A **>** marks your message and **\*** marks Newt's reply. The
+first three wrapped rows of a long message stay visible. **Right** opens
+the full retained text, **Left** restores its preview, and the page keys
+move within it. A click on the disclosure opens it too. Short messages
+keep their line breaks and spacing. Change the limit under `[tui]` with
+`prompt_preview_rows = 5`, or use `0` to show all rows.
+
+**F7** visits the plan above the draft when there is one. Its fold and
+scroll position are independent of history. A completed plan becomes one
+summary unless you kept it open. Use **Delete** there to dismiss it.
+Replacement or removal returns focus to the enclosing view. **Esc** backs
+out one level. A permission question has priority in every view.
+
+History reuses the bounded, sanitized spill archive. Authored text stays
+out of `/spill` suggestions. Opening an entry cannot submit it or persist
+an additional turn. The ordinary reply renderer still writes Newt's answer
+once. Plain and piped chat keep the full line-oriented transcript.

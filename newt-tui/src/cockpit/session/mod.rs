@@ -1,6 +1,14 @@
 //! Session state for the Unix presenter. This layer retains only preamble
 //! rows already approved for display and never writes them to a conversation.
+#[cfg(feature = "live-spill")]
+mod actions;
+#[cfg(all(test, feature = "live-spill"))]
+mod actions_test;
+mod inspect;
 mod paint;
+pub(crate) mod plan;
+#[cfg(test)]
+mod plan_test;
 #[cfg(test)]
 mod tests;
 
@@ -20,6 +28,7 @@ use std::collections::VecDeque;
 
 const START: &str = "startup";
 const SOURCE: &str = "preamble";
+const PLAN: &str = "plan";
 const HISTORY: &str = "history";
 const PROMPT: &str = "prompt";
 
@@ -43,20 +52,23 @@ impl Phase {
 }
 
 /// Messages from the session thread, over the existing surface channel.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 pub(crate) enum Signal {
+    Plan(plan::Reader),
     Configure {
         sticky: bool,
         percent: u8,
+        preview: u16,
         color: ColorMode,
     },
     Finish(Phase),
 }
 
-fn layout(sticky: bool, percent: u8) -> newtui::interface::Bound {
+fn layout(sticky: bool, percent: u8, preview: u16) -> newtui::interface::Bound {
     let pin = if sticky { Pin::OnReach } else { Pin::Scroll };
     let policy = Policy {
         window_percent: percent.clamp(1, 100),
+        preview_rows: preview,
         ..Policy::default()
     };
     Definition::new(Node::frame(
@@ -66,6 +78,16 @@ fn layout(sticky: bool, percent: u8) -> newtui::interface::Bound {
                 .at(Slot::Header)
                 .style(Role::Status),
             Node::accordion(HISTORY, "events", policy).at(Slot::Body),
+            Node::accordion(
+                PLAN,
+                "steps",
+                Policy {
+                    window_percent: 30,
+                    hide_when_empty: true,
+                    ..Policy::default()
+                },
+            )
+            .at(Slot::AboveInput),
             Node::gated_input(PROMPT, "draft", u16::MAX, "ready")
                 .at(Slot::Footer)
                 .style(Role::Input),
@@ -74,6 +96,7 @@ fn layout(sticky: bool, percent: u8) -> newtui::interface::Bound {
     .bind(&Bindings::from([
         ("status", Source::Status),
         ("events", Source::Entries),
+        ("steps", Source::Entries),
         ("draft", Source::Editor),
         ("ready", Source::Flag),
     ]))
@@ -136,6 +159,13 @@ pub(super) struct Session {
     inputs: Inputs,
     phase: Phase,
     preamble: Preamble,
+    plan: plan::Plan,
+    #[cfg(feature = "live-spill")]
+    actions: actions::Actions,
+    #[cfg(feature = "live-spill")]
+    preview: u16,
+    #[cfg(feature = "live-spill")]
+    pressed: Option<(u16, u16, String)>,
     color: ColorMode,
     committed: bool,
     editor_rows: u16,
@@ -145,10 +175,17 @@ pub(super) struct Session {
 impl Session {
     pub(super) fn new(color: bool) -> Self {
         Self {
-            ui: Runtime::new(layout(true, 40), PROMPT),
+            ui: Runtime::new(layout(true, 40, 3), PROMPT),
             inputs: Inputs::default(),
             phase: Phase::Starting,
             preamble: Preamble::default(),
+            plan: plan::Plan::default(),
+            #[cfg(feature = "live-spill")]
+            actions: actions::Actions::default(),
+            #[cfg(feature = "live-spill")]
+            preview: 3,
+            #[cfg(feature = "live-spill")]
+            pressed: None,
             color: if color {
                 ColorMode::Auto
             } else {
@@ -162,14 +199,24 @@ impl Session {
 
     pub(super) fn signal(&mut self, signal: Signal) {
         match signal {
+            Signal::Plan(read) => self.plan.read = Some(read),
             Signal::Configure {
                 sticky,
                 percent,
+                preview,
                 color,
             } => {
                 self.color = color;
+                #[cfg(feature = "live-spill")]
+                {
+                    self.preview = preview;
+                }
                 self.ui
-                    .reconcile(layout(sticky, percent), &self.inputs, Rect::default())
+                    .reconcile(
+                        layout(sticky, percent, preview),
+                        &self.inputs,
+                        Rect::default(),
+                    )
                     .expect("unique startup occurrence");
             }
             Signal::Finish(phase) => {
@@ -201,20 +248,23 @@ impl Session {
     /// Publish one summary when the first subsequent output displaces it.
     /// Before readiness a disconnect means failure, never implicit success.
     pub(super) fn finished_lines(&mut self) -> Vec<String> {
-        if self.committed {
-            return Vec::new();
+        let mut lines = Vec::new();
+        if !self.committed {
+            self.committed = true;
+            self.transition(Phase::Failed);
+            lines.push(self.phase.label().into());
+            if self.phase != Phase::Ready {
+                lines.extend(self.preamble.lines.iter().cloned());
+            }
         }
-        self.committed = true;
-        self.transition(Phase::Failed);
-        let mut lines = vec![self.phase.label().into()];
-        if self.phase != Phase::Ready {
-            lines.extend(self.preamble.lines.iter().cloned());
-        }
+        #[cfg(feature = "live-spill")]
+        self.actions
+            .publish(self.preamble.width.unwrap_or(80), self.preview, &mut lines);
         lines
     }
 
     pub(super) fn inspecting(&self) -> bool {
-        self.ui.focused() == Some(HISTORY)
+        matches!(self.ui.focused(), Some(HISTORY | PLAN))
     }
 
     /// The mounted editor still handles its full native event vocabulary.
@@ -231,15 +281,43 @@ impl Session {
         if event.kind != KeyEventKind::Press {
             return self.inspecting() || self.phase != Phase::Ready;
         }
-        if event.code == KeyCode::F(6) {
-            if self.inspecting() {
+        if event.code == KeyCode::F(7) {
+            if self.ui.focused() == Some(PLAN) {
                 self.ui.back();
-            } else {
-                self.ui.enter(HISTORY);
+            } else if self.ui.enter(PLAN)
+                && self
+                    .ui
+                    .list(PLAN)
+                    .is_some_and(|l| l.selected_id().is_none())
+            {
+                // A replaced list drops its old selection. Select the new
+                // plan on entry so the very first Left or Enter works.
+                self.ui.dispatch(Key::End);
+            }
+            return true;
+        }
+        if event.code == KeyCode::F(6) {
+            if self.ui.focused() == Some(HISTORY) {
+                self.ui.back();
+            } else if self.ui.enter(HISTORY) && self.ui.list(HISTORY).is_some_and(|l| l.following())
+            {
+                // Following the tail and keyboard selection are independent.
+                // F6 starts on the newest live action unless the reader
+                // already chose a position to keep.
+                self.inspect(Key::End);
             }
             return true;
         }
         if self.inspecting() {
+            if self.ui.focused() == Some(PLAN) && event.code == KeyCode::Delete {
+                if self
+                    .plan
+                    .dismiss(self.inputs.entries.entry("steps".into()).or_default())
+                {
+                    self.ui.back();
+                }
+                return true;
+            }
             let key = match event.code {
                 KeyCode::BackTab => Key::BackTab,
                 KeyCode::End => Key::End,
@@ -248,24 +326,24 @@ impl Session {
                 KeyCode::PageDown => Key::PageDown,
                 code => crate::panel::key_from_event(code, ctrl),
             };
-            match self.ui.dispatch(key).effect {
-                Effect::List(Action::Scrolled(row)) => {
-                    self.preamble.anchor = self.preamble.rows.get(row).map(|r| r.0);
-                }
-                Effect::List(Action::Following) if self.starting() => self.preamble.anchor = None,
-                _ => {}
-            }
+            self.inspect(key);
             return true;
         }
         self.phase != Phase::Ready && event.code != KeyCode::Esc
     }
 
     pub(super) fn measure(&mut self, cols: u16, rows: u16, editor: u16) -> u16 {
+        let editor = editor.min((rows / 2).max(3)).min(rows);
         self.preamble.wrap(cols);
+        let steps = self.inputs.entries.entry("steps".into()).or_default();
+        if self.plan.measure(steps) && self.ui.focused() == Some(PLAN) {
+            self.ui.back();
+        }
         let count = self.preamble.rows.len();
         let status = format!(
-            "{} lines{}",
+            "{} {}{}",
             count,
+            if count == 1 { "line" } else { "lines" },
             if self.preamble.omitted > 0 {
                 " (truncated)"
             } else {
@@ -286,15 +364,17 @@ impl Session {
             .insert("ready".into(), self.phase == Phase::Ready);
         metrics.anchors.insert(
             "session".into(),
-            if self.phase == Phase::Starting {
+            if self.phase == Phase::Starting || self.committed {
                 Anchor::Tail
             } else {
                 Anchor::Body(0)
             },
         );
-        self.inputs
-            .entries
-            .insert("events".into(), vec![Entry::Activity(startup)]);
+        let events = self.inputs.entries.entry("events".into()).or_default();
+        events.clear();
+        events.push(Entry::Activity(startup));
+        #[cfg(feature = "live-spill")]
+        self.actions.extend(events, &self.ui, cols);
         self.ui
             .refresh(
                 &self.inputs,
@@ -314,8 +394,13 @@ impl Session {
             self.ui
                 .restore_row(&Address::node(HISTORY).occurrence(START), SOURCE, row);
         }
+        #[cfg(feature = "live-spill")]
+        self.actions.restore(&mut self.ui);
         self.editor_rows = self.region_height(PROMPT);
-        let visible = self.region_height("banner") + self.history_rows() + self.editor_rows;
+        let visible = self.region_height("banner")
+            + self.history_rows()
+            + self.region_height(PLAN)
+            + self.editor_rows;
         self.height = if self.starting() {
             rows
         } else {
@@ -325,12 +410,9 @@ impl Session {
     }
 
     fn history_rows(&self) -> u16 {
-        if self.committed && !self.inspecting() {
-            return 0;
-        }
-        self.ui
-            .region(HISTORY)
-            .map_or(0, |p| p.region.rows.len() as u16)
+        self.ui.region(HISTORY).map_or(0, |p| {
+            p.region.rows.len().saturating_sub(self.skipped()) as u16
+        })
     }
 
     fn region_height(&self, node: &str) -> u16 {

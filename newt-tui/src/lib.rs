@@ -79,6 +79,8 @@ pub(crate) use persona_route::apply_persona_backend;
 mod commands;
 #[cfg(feature = "live-spill")]
 mod completed_spill;
+#[cfg(all(unix, feature = "rich-tui", feature = "live-spill"))]
+mod session_history;
 use newt_policy::danger;
 pub mod dgx_probe;
 /// #2085 PR-E2: where a non-setting state mutator's journal event is named,

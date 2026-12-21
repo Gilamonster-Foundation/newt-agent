@@ -1,0 +1,171 @@
+//! #3792. The archive, runtime and paint path see the same ordered
+//! occurrences as the presenter. No test runs a command.
+use super::*;
+use crate::completed_spill::CompletedSpillArchive;
+use crossterm::event::{KeyEvent, MouseButton, MouseEvent, MouseEventKind};
+use newt_core::agentic::{ActionOutcome, CompletedSpillRenderer, ToolOutputStream};
+use ratatui::{backend::TestBackend, Terminal};
+use std::sync::Arc;
+
+fn setup(cap: usize) -> (Session, Arc<CompletedSpillArchive>) {
+    let mut s = Session::new(false);
+    let archive = Arc::new(CompletedSpillArchive::with_limits(cap, 32768, 8192));
+    s.set_history(archive.enable_history());
+    s.capture(&[b"opening workspace".to_vec()]);
+    s.measure(80, 24, 2);
+    s.transition(Phase::Ready);
+    s.measure(80, 24, 2);
+    (s, archive)
+}
+
+fn outcome(ok: bool) -> ActionOutcome {
+    ActionOutcome::Returned {
+        ok,
+        execution: None,
+        exit_code: Some(if ok { 0 } else { 101 }),
+    }
+}
+
+fn press(s: &mut Session, code: KeyCode) {
+    assert!(s.intercept(&Event::Key(KeyEvent::new(code, KeyModifiers::NONE))));
+}
+
+fn frame(s: &mut Session, w: u16, h: u16) -> String {
+    let size = s.measure(w, h, 2);
+    let mut t = Terminal::new(TestBackend::new(w, size)).unwrap();
+    t.draw(|f| {
+        let editor = s.paint(f, "fixture", true).unwrap();
+        assert_eq!(editor.bottom(), size);
+    })
+    .unwrap();
+    t.backend()
+        .buffer()
+        .content()
+        .chunks(w as usize)
+        .map(|row| row.iter().map(|c| c.symbol()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn output() -> String {
+    (1..=60)
+        .map(|n| format!("failure {n:02} expected one result but got another\n"))
+        .collect()
+}
+
+#[test]
+fn inspect_a_failure_while_a_retry_finishes_and_a_new_action_starts() {
+    let (mut s, a) = setup(8);
+    let first = a.begin_action(None, "run_command", "cargo test").unwrap();
+    frame(&mut s, 80, 24);
+    first.complete(outcome(false), &output(), None);
+    let retry = a.begin_action(None, "run_command", "cargo test").unwrap();
+    retry.start(7);
+    retry.write(7, ToolOutputStream::Stdout, b"running 42 tests\n");
+    let initial = frame(&mut s, 80, 24);
+    assert!(
+        initial.contains("exit 101") && initial.contains("running 42 tests"),
+        "{initial}"
+    );
+    let entries = a.enable_history().entries();
+    let old = &entries[0].id;
+    let live = &entries[1].id;
+    press(&mut s, KeyCode::F(6));
+    press(&mut s, KeyCode::BackTab);
+    press(&mut s, KeyCode::Right);
+    let opened = frame(&mut s, 80, 24);
+    assert!(opened.contains("failure 01"), "{opened}");
+    press(&mut s, KeyCode::PageDown);
+    let before = frame(&mut s, 80, 24);
+    let held = s.ui.list(HISTORY).unwrap().window(old).unwrap().start;
+    assert!(held > 0);
+    retry.complete(outcome(true), "42 passed", None);
+    let next = a.begin_action(None, "read_file", "state.rs").unwrap();
+    frame(&mut s, 29, 17);
+    let after = frame(&mut s, 80, 24);
+    let list = s.ui.list(HISTORY).unwrap();
+    assert_eq!(list.selected_id(), Some(old.as_str()));
+    assert!(list.reading(old).unwrap().expanded);
+    assert!(!list.reading(live).unwrap().expanded);
+    assert_eq!(list.window(old).unwrap().start, held);
+    let mark = format!("failure {held:02}");
+    assert!(
+        before.contains(&mark) && after.contains(&mark),
+        "{before}\n---\n{after}"
+    );
+    assert!(s.intercept(&Event::Paste("no edit".into())));
+    press(&mut s, KeyCode::Esc);
+    assert!(!s.inspecting());
+    assert!(!s.intercept(&Event::Key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE))));
+    next.complete(outcome(true), "read", None);
+}
+
+#[test]
+fn older_history_includes_expired_rows_and_end_restores_following() {
+    let (mut s, a) = setup(3);
+    for i in 0..26 {
+        a.begin_action(None, "read_file", &format!("file-{i}.rs"))
+            .unwrap()
+            .complete(outcome(true), &format!("contents {i}"), None);
+    }
+    let transcript = s.finished_lines();
+    assert_eq!(transcript.len(), 27);
+    assert!(s.finished_lines().is_empty());
+    assert!(!frame(&mut s, 42, 12).contains("file-"));
+    press(&mut s, KeyCode::F(6));
+    frame(&mut s, 42, 12);
+    press(&mut s, KeyCode::Home);
+    press(&mut s, KeyCode::Tab);
+    press(&mut s, KeyCode::Enter);
+    let older = frame(&mut s, 42, 12);
+    assert!(
+        older.contains("expired") && older.contains("file-0.rs"),
+        "{older}"
+    );
+    press(&mut s, KeyCode::End);
+    assert!(s.ui.list(HISTORY).unwrap().following());
+    press(&mut s, KeyCode::Char(' '));
+    let newest = frame(&mut s, 42, 12);
+    assert!(newest.contains("contents 25"), "{newest}");
+    press(&mut s, KeyCode::Left);
+    assert!(!frame(&mut s, 42, 12).contains("contents 25"));
+}
+
+#[test]
+fn only_a_click_on_the_same_visible_header_toggles_its_action() {
+    let (mut s, a) = setup(3);
+    let call = a.begin_action(None, "run_command", "slow").unwrap();
+    call.start(1);
+    call.write(1, ToolOutputStream::Stderr, b"working\n");
+    s.finished_lines();
+    let visible = frame(&mut s, 70, 19);
+    let row = visible
+        .lines()
+        .position(|s| s.contains("Running slow"))
+        .unwrap() as u16;
+    let view = ratatui::layout::Rect::new(0, 5, 70, s.height);
+    let mouse = |kind, y| MouseEvent {
+        kind,
+        column: 3,
+        row: y + view.y,
+        modifiers: KeyModifiers::NONE,
+    };
+    let down = MouseEventKind::Down(MouseButton::Left);
+    let up = MouseEventKind::Up(MouseButton::Left);
+    assert!(!s.pointer(mouse(down, row + 1), view));
+    assert!(s.pointer(mouse(down, row), view));
+    assert!(s.pointer(mouse(up, row + 1), view));
+    assert!(frame(&mut s, 70, 19).contains("working"));
+    assert!(s.pointer(mouse(down, row), view));
+    assert!(s.pointer(mouse(up, row), view));
+    call.write(1, ToolOutputStream::Stdout, b"later\n");
+    assert!(!frame(&mut s, 70, 19).contains("later"));
+    assert!(s.inspecting());
+    press(&mut s, KeyCode::Right);
+    frame(&mut s, 70, 19);
+    call.complete(outcome(true), "final", None);
+    assert!(frame(&mut s, 70, 19).contains("final"));
+}
+
+mod combined;
+mod landmarks;

@@ -158,3 +158,17 @@ fn raw_ranges_are_validated_before_a_longer_control_escaped_override() {
     assert!(!visible.contains('\r'));
     assert!(!visible.contains("```diff"));
 }
+
+/// #3792. Keep the receipt boundary on its own line. An unrelated
+/// replacement has no authority to redisplay the captured file.
+#[test]
+fn an_action_only_attaches_a_diff_to_its_permitted_result() {
+    let (raw, hint) = fixture("wrote state.rs", "\nverification failed");
+    let (body, counts) = hint.activity_diff(&raw, &raw).unwrap();
+    assert_eq!(counts, (1, 1));
+    assert!(body.contains("wrote state.rs\n--- "), "{}", body);
+    assert!(body.contains("+let new = 2;"));
+    assert!(body.ends_with("verification failed"));
+    assert!(hint.activity_diff(&raw, "display override").is_none());
+    assert!(hint.activity_diff("another file", "another file").is_none());
+}

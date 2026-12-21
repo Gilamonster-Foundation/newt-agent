@@ -20,6 +20,9 @@ const MAX_ENTRY_BYTES: usize = 1024 * 1024;
 pub(crate) struct CompletedSpill {
     #[cfg_attr(not(feature = "rich-tui"), allow(dead_code))]
     id: SpillCid,
+    // Authored text shares the byte and eviction budget, but cannot
+    // become the result of F4 or a /spill lookup or completion.
+    listed: bool,
     lines: Arc<[String]>,
     #[cfg_attr(not(feature = "rich-tui"), allow(dead_code))]
     dropped_lines: usize,
@@ -37,6 +40,11 @@ impl CompletedSpill {
 
     pub(crate) fn dropped_lines(&self) -> usize {
         self.dropped_lines
+    }
+
+    #[cfg(all(unix, feature = "rich-tui"))]
+    pub(crate) fn shared_lines(&self) -> Arc<[String]> {
+        self.lines.clone()
     }
 
     fn bytes(&self) -> usize {
@@ -82,6 +90,8 @@ struct ArchiveState {
 #[derive(Debug)]
 pub(crate) struct CompletedSpillArchive {
     state: Mutex<ArchiveState>,
+    #[cfg(all(unix, feature = "rich-tui"))]
+    history: std::sync::OnceLock<Arc<crate::session_history::History>>,
     max_entries: usize,
     max_total_bytes: usize,
     max_entry_bytes: usize,
@@ -102,8 +112,21 @@ impl Default for CompletedSpillArchive {
 }
 
 impl CompletedSpillArchive {
-    fn with_limits(max_entries: usize, max_total_bytes: usize, max_entry_bytes: usize) -> Self {
+    #[cfg(all(unix, feature = "rich-tui"))]
+    pub(crate) fn enable_history(self: &Arc<Self>) -> Arc<crate::session_history::History> {
+        self.history
+            .get_or_init(|| crate::session_history::History::new(Arc::downgrade(self)))
+            .clone()
+    }
+
+    pub(crate) fn with_limits(
+        max_entries: usize,
+        max_total_bytes: usize,
+        max_entry_bytes: usize,
+    ) -> Self {
         Self {
+            #[cfg(all(unix, feature = "rich-tui"))]
+            history: std::sync::OnceLock::new(),
             state: Mutex::new(ArchiveState {
                 nonce: session_nonce(),
                 inspection_available: false,
@@ -117,6 +140,24 @@ impl CompletedSpillArchive {
     }
 
     pub(crate) fn retain(&self, output: &str) -> Option<SpillCid> {
+        self.store(output, true)
+    }
+
+    #[cfg(all(unix, feature = "rich-tui"))]
+    pub(crate) fn retain_landmark(&self, body: &str) -> Option<SpillCid> {
+        // The stream decoder consumes a final line separator. Terminate
+        // the last authored row explicitly, including an empty last row.
+        self.store(&format!("{}\n", newt_core::redact_secrets(body)), false)
+    }
+
+    #[cfg(all(unix, feature = "rich-tui"))]
+    pub(crate) fn reply(&self, display: &str) {
+        if let Some(history) = self.history.get() {
+            history.reply(display);
+        }
+    }
+
+    fn store(&self, output: &str, listed: bool) -> Option<SpillCid> {
         let mut view = SpillView::with_limits(80, 1, SANITIZE_HISTORY_LINES, SANITIZE_LINE_CHARS);
         view.push_stream_bytes(SpillStream::Stdout, output.as_bytes());
         view.finish();
@@ -147,12 +188,18 @@ impl CompletedSpillArchive {
         // Same bytes, same handle: a repeat result moves to the newest slot
         // instead of leaving two entries that answer to one id.
         if let Some(at) = state.entries.iter().position(|spill| spill.id == id) {
+            if !listed && state.entries[at].listed {
+                // Repeating a command's exact output in a prompt cannot
+                // change which tool the ordinary spill controls select.
+                return Some(id);
+            }
             if let Some(old) = state.entries.remove(at) {
                 state.bytes = state.bytes.saturating_sub(old.bytes());
             }
         }
         let spill = CompletedSpill {
             id,
+            listed,
             lines: retained.into(),
             dropped_lines: view.dropped_line_count() + omitted_for_bytes,
         };
@@ -164,6 +211,19 @@ impl CompletedSpillArchive {
             }
         }
         Some(id)
+    }
+
+    /// Direct lookup for the owned view. Avoid encoding every archive
+    /// handle on every keystroke when a full, typed key is already known.
+    #[cfg(all(unix, feature = "rich-tui"))]
+    pub(crate) fn retained(&self, id: &SpillCid) -> Option<CompletedSpill> {
+        self.state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .entries
+            .iter()
+            .find(|b| &b.id == id)
+            .cloned()
     }
 
     /// Resolve a full handle or a unique suffix of at least
@@ -184,7 +244,7 @@ impl CompletedSpillArchive {
         let mut hits = state
             .entries
             .iter()
-            .filter(|spill| spill.id.to_handle().ends_with(tail));
+            .filter(|spill| spill.listed && spill.id.to_handle().ends_with(tail));
         match (hits.next(), hits.next()) {
             (Some(spill), None) => Ok(spill.clone()),
             (None, _) => Err(SpillLookupError::Unknown),
@@ -200,11 +260,16 @@ impl CompletedSpillArchive {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let choices = state.entries.iter().rev().map(|spill| {
-            let first = spill.lines.iter().find(|l| !l.trim().is_empty());
-            let label: String = first.map_or("", |l| l.trim()).chars().take(40).collect();
-            (spill.id.tail(), label)
-        });
+        let choices = state
+            .entries
+            .iter()
+            .rev()
+            .filter(|s| s.listed)
+            .map(|spill| {
+                let first = spill.lines.iter().find(|l| !l.trim().is_empty());
+                let label: String = first.map_or("", |l| l.trim()).chars().take(40).collect();
+                (spill.id.tail(), label)
+            });
         crate::palette::ArgCompletions {
             cmd: "/spill open".to_string(),
             choices: choices.collect(),
@@ -241,7 +306,9 @@ impl CompletedSpillArchive {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .entries
-            .back()
+            .iter()
+            .rev()
+            .find(|s| s.listed)
             .cloned()
     }
 }
@@ -266,6 +333,23 @@ impl CompletedSpillArchive {
 /// `render_completed` returns 0, which the trait already defines as "the
 /// viewport could not take the screen". That is the truth here, not a stub.
 impl newt_core::agentic::CompletedSpillRenderer for CompletedSpillArchive {
+    #[cfg(all(unix, feature = "rich-tui"))]
+    fn begin_action(
+        &self,
+        invocation: Option<&newt_core::agentic::ContentId>,
+        name: &str,
+        detail: &str,
+    ) -> Option<Arc<dyn newt_core::agentic::ToolActivity>> {
+        self.history.get()?.begin(invocation, name, detail)
+    }
+
+    #[cfg(all(unix, feature = "rich-tui"))]
+    fn record_thought(&self, elapsed: std::time::Duration) -> bool {
+        self.history
+            .get()
+            .is_some_and(|history| history.thought(elapsed))
+    }
+
     fn recovery_hint(&self, id: &SpillCid) -> String {
         let available = self
             .state

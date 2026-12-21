@@ -84,6 +84,33 @@ pub trait LiveToolOutput: Send + Sync {
     fn abandon(&self, generation: u64);
 }
 
+/// One display-only result, classified by the dispatcher's existing rules.
+/// A cancelled call never started. An interrupted one may have had effects.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ActionOutcome {
+    /// The call returned. An execution outcome outranks printed text.
+    Returned {
+        /// Success under the same rules used by the conversation event.
+        ok: bool,
+        /// Native outcome when the tool has one.
+        execution: Option<crate::ExecOutcome>,
+        /// Only the observed exit code, if available.
+        exit_code: Option<i64>,
+    },
+    /// The cancellation flag was set before dispatch.
+    Cancelled,
+    /// No return was observed before interruption.
+    Interrupted,
+}
+
+/// An individual, transient display occurrence. Each start receives its
+/// own consumer, even when two calls share the same content handle.
+pub trait ToolActivity: LiveToolOutput {
+    /// Finish once with the permitted display projection. No model envelope,
+    /// permission object, command callback or conversation is handed over.
+    fn complete(&self, outcome: ActionOutcome, body: &str, changes: Option<(usize, usize)>);
+}
+
 /// Renderer-neutral, turn-scoped consumer for COMPLETED tool output spill view.
 ///
 /// This is the Rich TUI's completed spill renderer — an interactive, scrollable
@@ -107,6 +134,22 @@ pub trait LiveToolOutput: Send + Sync {
 /// - Bounded — max 50% of screen height so a single spill can't flood a tmux
 /// - Delimited — visual boundaries (⎵/⎶/⎴) mark scrollable region extents
 pub trait CompletedSpillRenderer: Send + Sync {
+    /// Accept ownership of one tool's summary and detail. Declining keeps
+    /// the existing line-oriented header, excerpt and retention path.
+    fn begin_action(
+        &self,
+        _invocation: Option<&content_addressable::ContentId>,
+        _name: &str,
+        _detail: &str,
+    ) -> Option<std::sync::Arc<dyn ToolActivity>> {
+        None
+    }
+
+    /// Claim a timing-only summary. This interface never receives reasoning.
+    fn record_thought(&self, _elapsed: std::time::Duration) -> bool {
+        false
+    }
+
     /// Retain a completed result for an on-demand, session-scoped viewer.
     ///
     /// Returns the content-derived handle that committed collapse markers

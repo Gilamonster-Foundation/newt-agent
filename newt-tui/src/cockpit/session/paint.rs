@@ -1,6 +1,6 @@
 //! Paint only the rows the cockpit owns. The existing editor draws itself
 //! into the returned rectangle with its normal modes, selection and caret.
-use super::{Phase, Session, HISTORY};
+use super::{Phase, Session, HISTORY, PLAN};
 use newt_core::ColorMode;
 use newtui::components::fold_list::FoldRow;
 use ratatui::{
@@ -59,23 +59,34 @@ impl Session {
             );
         }
         if banner > 1 {
-            frame.render_widget(Paragraph::new(" F6 history   Esc return"), line(1));
+            frame.render_widget(
+                Paragraph::new(" F6 history   F7 plan   Esc return"),
+                line(1),
+            );
         }
+        let top = editor
+            .y
+            .saturating_sub(self.region_height(PLAN))
+            .max(area.y);
+        self.paint_plan(frame, Rect::new(area.x, top, area.width, editor.y - top));
         let list = self.ui.list(HISTORY).expect("history binding");
         for (i, row) in list
             .layout()
             .into_iter()
+            .skip(self.skipped())
             .take(self.history_rows().into())
             .enumerate()
         {
             let position = banner + i as u16;
-            if area.y.saturating_add(position) >= editor.y {
+            if area.y.saturating_add(position) >= top {
                 break;
             }
             let (text, style) = match row {
                 FoldRow::Header { item, selected, .. } => {
                     let data = &list.items()[item];
-                    let mark = if list.reading(&data.id).is_some_and(|r| r.expanded) {
+                    let mark = if data.detail.is_none() {
+                        "-"
+                    } else if list.reading(&data.id).is_some_and(|r| r.expanded) {
                         "v"
                     } else {
                         ">"
@@ -85,29 +96,54 @@ impl Session {
                     } else {
                         "F6 inspect"
                     };
-                    let text = format!("{mark} {}   {}   {hint}", data.summary, data.status);
-                    let style = if selected && self.inspecting() {
+                    let text = if item == 0 {
+                        format!("{mark} {}   {}   {hint}", data.summary, data.status)
+                    } else {
+                        format!("{mark} {}", data.summary)
+                    };
+                    let style = if selected && self.ui.focused() == Some(HISTORY) {
                         Style::default().add_modifier(Modifier::REVERSED)
                     } else {
                         Style::default()
                     };
                     (text, style)
                 }
-                FoldRow::Body { line, .. } => {
+                FoldRow::Body { item: 0, line, .. } => {
                     let Some((_, text)) = self.preamble.rows.get(line) else {
                         continue;
                     };
                     (format!(" | {text}"), Style::default())
                 }
+                #[cfg(feature = "live-spill")]
+                FoldRow::Body { item, line, .. } => {
+                    use crate::session_history::Voice;
+                    let Some((text, voice)) = self.actions.text(item, line, list) else {
+                        continue;
+                    };
+                    let mut style = match voice {
+                        Some(Voice::Human) => input_style(self.color).add_modifier(Modifier::BOLD),
+                        Some(Voice::Assistant) => Style::default().add_modifier(Modifier::ITALIC),
+                        None => Style::default(),
+                    };
+                    if voice.is_some()
+                        && self.ui.focused() == Some(HISTORY)
+                        && list.selected_id() == Some(&list.items()[item].id)
+                    {
+                        style = style.add_modifier(Modifier::REVERSED);
+                    }
+                    (text, style)
+                }
+                #[cfg(not(feature = "live-spill"))]
+                FoldRow::Body { .. } => continue,
                 FoldRow::Hint { .. } => continue,
             };
             frame.render_widget(Paragraph::new(text).style(style), line(position));
         }
+        let style = input_style(self.color);
+        frame.render_widget(Block::default().style(style), editor);
         if self.phase == Phase::Ready {
             return Some(editor);
         }
-        let style = input_style(self.color);
-        frame.render_widget(Block::default().style(style), editor);
         let cue = match (self.phase, area.width) {
             (Phase::Starting, 0..=11) => "Disabled",
             (Phase::Starting, 12..=27) => "Starting [disabled]",
@@ -120,6 +156,49 @@ impl Session {
             Rect::new(editor.x, editor.y, editor.width, 1),
         );
         None
+    }
+
+    fn paint_plan(&self, frame: &mut Frame<'_>, area: Rect) {
+        if area.is_empty() {
+            return;
+        }
+        let Some(list) = self.ui.list(PLAN) else {
+            return;
+        };
+        for (i, row) in list
+            .layout()
+            .into_iter()
+            .take(area.height.into())
+            .enumerate()
+        {
+            let (text, style) = match row {
+                FoldRow::Header { item, .. } => {
+                    let item = &list.items()[item];
+                    let mark = if list.reading(&item.id).is_some_and(|r| r.expanded) {
+                        "v"
+                    } else {
+                        ">"
+                    };
+                    let style = if self.ui.focused() == Some(PLAN) {
+                        Style::default().add_modifier(Modifier::REVERSED)
+                    } else {
+                        Style::default().add_modifier(Modifier::BOLD)
+                    };
+                    (format!("{mark} {}", item.summary), style)
+                }
+                FoldRow::Body { line, .. } => {
+                    let Some(label) = self.plan.rows.get(line) else {
+                        continue;
+                    };
+                    (label.clone(), Style::default())
+                }
+                FoldRow::Hint { .. } => continue,
+            };
+            frame.render_widget(
+                Paragraph::new(text).style(style),
+                Rect::new(area.x, area.y + i as u16, area.width, 1),
+            );
+        }
     }
 }
 

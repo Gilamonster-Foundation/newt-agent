@@ -87,6 +87,11 @@ pub(crate) struct ToolInvocation<'a> {
 }
 
 impl ToolInvocation<'_> {
+    /// Existing journal occurrence, independent of the result's retained content.
+    pub(crate) fn occurrence(&self) -> &ContentId {
+        &self.id
+    }
+
     pub(crate) fn execution_slot(&self) -> &std::sync::OnceLock<crate::ExecOutcome> {
         &self.execution
     }

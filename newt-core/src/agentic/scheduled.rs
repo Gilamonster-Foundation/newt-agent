@@ -171,7 +171,31 @@ pub trait StepLedger: Send + Sync {
 /// order; deterministic (no clock/uuid) for stable tests.
 #[derive(Default)]
 pub struct SessionStepLedger {
-    state: Mutex<PlanSnapshot>,
+    state: Mutex<CurrentPlan>,
+}
+
+#[derive(Default)]
+struct CurrentPlan {
+    plan: PlanSnapshot,
+    // In-memory mount only. Never serialized into a plan or conversation.
+    mount: u64,
+}
+
+impl SessionStepLedger {
+    /// Read the current plan and progress under the same lock. The display
+    /// receives only labels and states, even if the plan carries commands,
+    /// results or a pinned workspace. Setting the same list again starts
+    /// a fresh instance for presentation.
+    pub fn display_plan(&self) -> (u64, Vec<(String, StepStatus)>) {
+        let current = self.state.lock().unwrap();
+        let rows = current
+            .plan
+            .steps
+            .iter()
+            .map(|s| (s.description.clone(), s.status))
+            .collect();
+        (current.mount, rows)
+    }
 }
 
 impl StepLedger for SessionStepLedger {
@@ -187,13 +211,15 @@ impl StepLedger for SessionStepLedger {
             first.status = StepStatus::Active;
         }
         let n = built.len();
-        self.state.lock().unwrap().steps = built;
+        let mut current = self.state.lock().unwrap();
+        current.mount += 1;
+        current.plan.steps = built;
         n
     }
 
     fn advance(&self) -> Option<String> {
         let mut state = self.state.lock().unwrap();
-        let steps = &mut state.steps;
+        let steps = &mut state.plan.steps;
         // Finish the current Active step (if any).
         if let Some(active) = steps.iter_mut().find(|s| s.status == StepStatus::Active) {
             active.status = StepStatus::Done;
@@ -208,28 +234,43 @@ impl StepLedger for SessionStepLedger {
     }
 
     fn steps(&self) -> Vec<Step> {
-        self.state.lock().unwrap().steps.clone()
+        self.state.lock().unwrap().plan.steps.clone()
     }
     fn count(&self) -> u64 {
-        self.state.lock().unwrap().steps.len() as u64
+        self.state.lock().unwrap().plan.steps.len() as u64
     }
     fn done_count(&self) -> u64 {
         self.state
             .lock()
             .unwrap()
+            .plan
             .steps
             .iter()
             .filter(|s| s.status == StepStatus::Done)
             .count() as u64
     }
     fn clear(&self) {
-        *self.state.lock().unwrap() = PlanSnapshot::default();
+        let mut current = self.state.lock().unwrap();
+        current.mount += 1;
+        current.plan = PlanSnapshot::default();
     }
     fn snapshot(&self) -> PlanSnapshot {
-        self.state.lock().unwrap().clone()
+        self.state.lock().unwrap().plan.clone()
     }
     fn restore(&self, snap: &PlanSnapshot) {
-        *self.state.lock().unwrap() = snap.clone();
+        let mut current = self.state.lock().unwrap();
+        // Restoring a result or normalizing a verification command
+        // updates the existing plan without disturbing a reader.
+        if !current
+            .plan
+            .steps
+            .iter()
+            .map(|s| &s.description)
+            .eq(snap.steps.iter().map(|s| &s.description))
+        {
+            current.mount += 1;
+        }
+        current.plan = snap.clone();
     }
 }
 
@@ -840,6 +881,44 @@ pub(crate) fn execute_plan_get(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #3794. A reader keeps its place through progress, but a fresh
+    /// copy of the same task is a different mount. No plan metadata
+    /// or commands are part of this two-column view.
+    #[test]
+    fn display_plan_changes_mount_only_on_replacement() {
+        let ledger = SessionStepLedger::default();
+        let labels = ["one".to_owned(), "two".to_owned()];
+        ledger.set_plan(&labels);
+        let (first, rows) = ledger.display_plan();
+        assert_eq!(
+            rows,
+            vec![
+                ("one".into(), StepStatus::Active),
+                ("two".into(), StepStatus::Todo)
+            ]
+        );
+        ledger.advance();
+        let mut copy = ledger.snapshot();
+        copy.steps[1].verify = Some("not for display".into());
+        ledger.restore(&copy);
+        assert_eq!(
+            ledger.display_plan(),
+            (
+                first,
+                vec![
+                    ("one".into(), StepStatus::Done),
+                    ("two".into(), StepStatus::Active)
+                ]
+            )
+        );
+        ledger.set_plan(&labels);
+        assert_ne!(ledger.display_plan().0, first);
+        let next = ledger.display_plan().0;
+        ledger.clear();
+        ledger.restore(&copy);
+        assert_ne!(ledger.display_plan().0, next);
+    }
 
     /// #3409 slice 1b: the role field appears only when the operator has
     /// roles, and it lists them by name: live, a 35B planner used the

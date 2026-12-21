@@ -431,6 +431,23 @@ async fn wait_for_tool_cancellation(cancel: Option<&std::sync::atomic::AtomicBoo
     }
 }
 
+type LiveSink = std::sync::Arc<dyn agentic::LiveToolOutput>;
+
+/// Choose who owns the in-flight row before starting a spinner. The guard
+/// must live until just before the final display, even for a silent tool.
+fn tool_feedback(
+    activity: Option<LiveSink>,
+    fallback: Option<LiveSink>,
+    start: impl FnOnce() -> ToolSpinner,
+) -> (Option<ToolSpinner>, Option<LiveSink>) {
+    if activity.is_some() {
+        return (None, activity);
+    }
+    let spinner = start();
+    let live = spinner.wrap(fallback);
+    (Some(spinner), live)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn execute_tool_with_display_cancellable<'a, W: std::io::Write + Send>(
     display: &mut ToolDisplay<W>,
@@ -462,8 +479,13 @@ pub(super) async fn execute_tool_with_display_cancellable<'a, W: std::io::Write 
         std::path::Path::new(workspace),
         &caveats.fs_read,
     );
-    display.call(&presentation_name, &presentation_detail);
     let invocation = collab.invocation;
+    let cancelled_before_start = agentic::is_cancelled(cancel);
+    display.call_for(
+        invocation.map(|call| call.occurrence()),
+        &presentation_name,
+        &presentation_detail,
+    );
     let execution = collab
         .execution
         .or_else(|| invocation.map(|call| call.execution_slot()));
@@ -482,14 +504,15 @@ pub(super) async fn execute_tool_with_display_cancellable<'a, W: std::io::Write 
     }
     let spill = collab.spill_store;
     let result = {
-        // #1727: the row under the header is never silent while the tool is
-        // in flight. The spinner is scoped to this block, so it is erased
-        // before `display.result` below on every path — return, cancel, or
-        // panic — and the session's live sink is wrapped so the FIRST live
-        // chunk takes the row over from it. See `ToolSpinner`.
-        let spinner = ToolSpinner::start(&presentation_name, color);
+        // #1727: when the host does not own this action, the first live
+        // chunk takes over the spinner's row. Drop the guard on every path
+        // before `display.result` below.
+        let (_spinner, live_tool_output) =
+            tool_feedback(display.activity_stream(), collab.live_tool_output, || {
+                ToolSpinner::start(&presentation_name, color)
+            });
         let collab = ToolCollaborators {
-            live_tool_output: spinner.wrap(collab.live_tool_output),
+            live_tool_output,
             permission_gate: permission_gate
                 .as_mut()
                 .map(|gate| &mut **gate as &mut dyn PermissionGate),
@@ -540,6 +563,7 @@ pub(super) async fn execute_tool_with_display_cancellable<'a, W: std::io::Write 
     };
     match result {
         Some(mut result) => {
+            display.execution(execution.and_then(|slot| slot.get().copied()));
             if let Some(cause) = permission_gate
                 .as_mut()
                 .and_then(|gate| gate.take_refusal_cause())
@@ -572,6 +596,7 @@ pub(super) async fn execute_tool_with_display_cancellable<'a, W: std::io::Write 
             // here would outlive every dismiss hook (the provider loops
             // return immediately) and strand a dead frame above the caller's
             // interrupt notice. Static excerpt only.
+            display.interrupt(cancelled_before_start);
             display.drop_completed_spill_renderer();
             let result = format!("error: {name} interrupted — tool cancelled before completion");
             display.result(&result);
@@ -583,6 +608,32 @@ pub(super) async fn execute_tool_with_display_cancellable<'a, W: std::io::Write 
 #[cfg(test)]
 mod stack_tests {
     use super::*;
+
+    /// #3792. A spinner written to the same PTY as an owned action
+    /// used to become a second label when a permission notice arrived.
+    #[test]
+    fn owned_action_never_starts_an_inline_spinner() {
+        struct Sink;
+        impl agentic::LiveToolOutput for Sink {
+            fn start(&self, _: u64) {}
+            fn write(&self, _: u64, _: agentic::ToolOutputStream, _: &[u8]) {}
+            fn finish(&self, _: u64) {}
+            fn abandon(&self, _: u64) {}
+        }
+        let owner: LiveSink = std::sync::Arc::new(Sink);
+        let other: LiveSink = std::sync::Arc::new(Sink);
+        let (guard, live) = tool_feedback(Some(owner.clone()), Some(other.clone()), || {
+            panic!("duplicate tool spinner")
+        });
+        assert!(guard.is_none());
+        assert!(std::sync::Arc::ptr_eq(&owner, &live.unwrap()));
+
+        let (guard, live) = tool_feedback(None, Some(other.clone()), || {
+            ToolSpinner::from_spinner(None)
+        });
+        assert!(guard.is_some());
+        assert!(std::sync::Arc::ptr_eq(&other, &live.unwrap()));
+    }
 
     /// #2831: inline tool futures overflowed the provider cancellation stack
     /// under coverage. Keep dispatch state bounded independently of tool growth.

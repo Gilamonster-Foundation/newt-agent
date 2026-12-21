@@ -1,0 +1,231 @@
+//! Presentation-only action history for the Unix cockpit. The log owns
+//! summaries in invocation order. Only the session spill archive owns
+//! completed detail, and the presenter holds a snapshot for one paint.
+mod call;
+mod landmarks;
+pub(crate) use landmarks::{Submission, Voice};
+mod summary;
+#[cfg(test)]
+mod tests;
+
+use crate::completed_spill::CompletedSpillArchive;
+use call::{Call, Stream};
+use newt_core::agentic::{ActionOutcome, ContentId, SpillCid, ToolActivity, ToolOutputStream};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex, MutexGuard, Weak},
+    time::Duration,
+};
+
+const MAX_ACTIONS: usize = 512;
+
+#[derive(Debug)]
+pub(crate) struct History {
+    archive: Weak<CompletedSpillArchive>,
+    log: Mutex<Log>,
+}
+
+#[derive(Default, Debug)]
+struct Log {
+    next: u64,
+    items: VecDeque<Entry>,
+}
+
+#[derive(Debug)]
+struct Entry {
+    id: String,
+    summary: String,
+    voice: Option<Voice>,
+    command: Option<String>,
+    detail: Detail,
+    committed: bool,
+}
+
+#[derive(Debug)]
+enum Detail {
+    Live(Arc<Stream>),
+    Retained(SpillCid),
+    Missing,
+    Empty,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Row {
+    pub(crate) id: String,
+    pub(crate) summary: String,
+    pub(crate) voice: Option<Voice>,
+    pub(crate) active: bool,
+    pub(crate) committed: bool,
+    pub(crate) command: Option<String>,
+    pub(crate) lines: Arc<[String]>,
+    pub(crate) omitted: usize,
+}
+
+impl Log {
+    fn insert(
+        &mut self,
+        invocation: Option<&ContentId>,
+        summary: String,
+        command: Option<String>,
+        detail: Detail,
+    ) -> Option<String> {
+        if self.items.len() >= MAX_ACTIONS {
+            // If every slot belongs to an unprinted occurrence, decline
+            // ownership. The ordinary display remains a lossless fallback.
+            if !self.items.front()?.committed {
+                return None;
+            }
+            self.items.pop_front();
+        }
+        // Local mount positions only. A replay of the same journal fact
+        // still gets its own controls. No slot is stored or sent anywhere.
+        let slot = self.next;
+        self.next += 1;
+        let id = match invocation {
+            Some(key) => format!("call-{slot}-{key}"),
+            None => format!("activity-{slot}"),
+        };
+        self.items.push_back(Entry {
+            id: id.clone(),
+            summary,
+            voice: None,
+            command,
+            detail,
+            committed: false,
+        });
+        Some(id)
+    }
+}
+
+impl History {
+    pub(crate) fn new(archive: Weak<CompletedSpillArchive>) -> Arc<Self> {
+        Arc::new(Self {
+            archive,
+            log: Mutex::default(),
+        })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Log> {
+        self.log.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub(crate) fn begin(
+        self: &Arc<Self>,
+        invocation: Option<&ContentId>,
+        name: &str,
+        detail: &str,
+    ) -> Option<Arc<dyn ToolActivity>> {
+        let label = summary::Label::new(name, detail);
+        let stream = Arc::new(Stream::default());
+        let id = self.lock().insert(
+            invocation,
+            label.active(),
+            label.command(),
+            Detail::Live(stream.clone()),
+        )?;
+        Some(Arc::new(Call::new(self.clone(), id, label, stream)))
+    }
+
+    pub(crate) fn thought(&self, elapsed: Duration) -> bool {
+        let seconds = elapsed.as_secs();
+        let duration = if seconds == 0 {
+            "<1s".into()
+        } else {
+            format!("{seconds}s")
+        };
+        self.lock()
+            .insert(
+                None,
+                format!("+ Thought for {duration}"),
+                None,
+                Detail::Empty,
+            )
+            .is_some()
+    }
+
+    fn complete(&self, id: &str, summary: String, body: &str) {
+        let detail = if body.is_empty() {
+            Detail::Empty
+        } else {
+            self.archive
+                .upgrade()
+                .and_then(|a| a.retain(&newt_core::redact_secrets(body)))
+                .map_or(Detail::Missing, Detail::Retained)
+        };
+        if let Some(item) = self.lock().items.iter_mut().find(|e| e.id == id) {
+            item.summary = summary;
+            item.detail = detail;
+        }
+    }
+
+    pub(crate) fn entries(&self) -> Vec<Row> {
+        let archive = self.archive.upgrade();
+        self.lock()
+            .items
+            .iter()
+            .map(|e| e.row(archive.as_deref()))
+            .collect()
+    }
+
+    /// Only the contiguous, settled prefix can leave the owned viewport.
+    /// A later success cannot overtake the earlier failure in scrollback.
+    pub(crate) fn take_completed(&self) -> Vec<Row> {
+        let archive = self.archive.upgrade();
+        let mut rows = Vec::new();
+        for item in self.lock().items.iter_mut().filter(|item| !item.committed) {
+            if matches!(item.detail, Detail::Live(_)) {
+                break;
+            }
+            rows.push(item.row(archive.as_deref()));
+            item.committed = true;
+        }
+        rows
+    }
+
+    #[cfg(test)]
+    pub(crate) fn commit(&self) -> Vec<String> {
+        self.take_completed()
+            .into_iter()
+            .map(|r| r.summary)
+            .collect()
+    }
+}
+
+impl Entry {
+    fn row(&self, archive: Option<&CompletedSpillArchive>) -> Row {
+        let mut row = Row {
+            id: self.id.clone(),
+            summary: self.summary.clone(),
+            voice: self.voice,
+            active: false,
+            committed: self.committed,
+            command: self.command.clone(),
+            lines: Arc::default(),
+            omitted: 0,
+        };
+        match &self.detail {
+            Detail::Live(stream) => {
+                row.active = true;
+                (row.lines, row.omitted) = stream.snapshot();
+            }
+            Detail::Retained(id) => {
+                if let Some(body) = archive.and_then(|a| a.retained(id)) {
+                    row.lines = body.shared_lines();
+                    row.omitted = body.dropped_lines();
+                } else {
+                    row.command = None;
+                    row.summary.push_str(" [expired]");
+                }
+            }
+            Detail::Missing => {
+                row.command = None;
+                row.summary.push_str(" [not retained]");
+            }
+            Detail::Empty => {}
+        }
+        if row.omitted > 0 {
+            row.summary.push_str(" [truncated]");
+        }
+        row
+    }
+}
