@@ -156,6 +156,16 @@ Permissions, Audit, Backends, Themes, MCP, Inference, and Workspaces. Commands
 such as `/model`, `/backends`, and `/permissions` remain available as direct
 shortcuts.
 
+Rich panels and dialogs use the bundled [NewtUI layout](assets/modal.yaml).
+The bottom row shows the available keys, a command or a status message.
+In a short pane the theme preview shrinks to keep the selected field visible.
+
+In a clarification dialog, use **↑** and **↓** to follow the selected
+option. **Page Up**, **Page Down** or the mouse wheel let you reread a
+long question while keeping your draft. The answer stays above the key
+legend. `NEWT_TUI_LAYOUT` only changes the session. Requests for permission
+always use the bundled dialog layout.
+
 ### Shepherd mode and the sub-agent list
 
 `/flock shepherd on|off` decides who implements an approved plan. With `on`,
@@ -336,6 +346,14 @@ activity indicator. Other editable roles include `human-text`,
 Use `/settings edit-mode vi` to switch the editor for this session. Add
 `--save` to make it your personal default. The same commands accept `emacs`
 and `nano`. Applying changes in `/settings` updates the next prompt.
+
+The Rich prompt uses the bundled [composer layout](assets/composer.yaml)
+for the conversation title, command suggestions, draft, vi command line,
+activity, agent list, status and tabs. When space is tight, the slash
+menu keeps the highlighted command above your draft. If only one row
+is available, look for **↵** beside the draft. Closing the menu
+restores the surrounding information. The editor keeps its own keys
+and selection when the layout changes.
 
 Open `/model` or `/status models` and highlight a model with the arrow keys.
 
