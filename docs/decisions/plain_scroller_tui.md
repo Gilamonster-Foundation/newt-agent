@@ -494,10 +494,11 @@ The default Rich header stays at the top. It shows the logo and build
 version beside live session status, model and plan progress. Small panes
 get a compact view, and the history reader normally gets one status line. The
 presenter moves the pinned rows aside while writing to native scrollback.
-With a scrolling header the first committed output folds the artwork and
-startup messages into **▶ Initialization · Session ready**. Click that
-row or press **F6**, **Home**, **Right** to inspect them. Closing the
-reader returns to the same draft. Only the summary goes to native history.
+With a scrolling header the presenter writes the ready artwork and version
+once, directly above **▶ Initialization · Session ready**. Both scroll with
+the conversation. The logo marks the launch in native history. Click the
+summary or press **F6**, **Home**, **Right** to inspect startup messages.
+Closing the reader returns to the same draft.
 The presenter discards the padding it added for the footer before scrolling.
 
 In a [custom session layout](../../newt-tui/assets/session.yaml), set
