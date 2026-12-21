@@ -166,6 +166,16 @@ impl Session {
         view: ratatui::layout::Rect,
     ) -> bool {
         match mouse.kind {
+            // The focused accordion owns navigation. Falling through here
+            // would release mouse reporting on the first upward tick.
+            MouseEventKind::ScrollUp if self.inspecting() => {
+                self.inspect(Key::Up);
+                true
+            }
+            MouseEventKind::ScrollDown if self.inspecting() => {
+                self.inspect(Key::Down);
+                true
+            }
             MouseEventKind::Down(MouseButton::Left) => {
                 self.pressed = self
                     .hit(mouse, view)
