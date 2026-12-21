@@ -7,7 +7,7 @@
 //!
 //! - A frame only grows while its first row stays on the screen. Growing
 //!   scrolls the rows above it into scrollback, in order, exactly as new
-//!   output would; folding moves the block up and leaves blank rows below it.
+//!   output would. An anchored footer keeps its place when a frame folds.
 //!   Nothing is ever repainted over rows the terminal has already taken.
 //! - An open frame is folded before anything pushes it off the top
 //!   ([`Screen::make_room`]), so scrollback only ever receives the committed
@@ -19,6 +19,7 @@ use newtui::Key;
 
 use super::*;
 use crate::cockpit::folds::{excerpts, Window, MIN_WINDOW};
+use crate::cockpit::session::Disclosure;
 
 /// Body lines for a spill handle, if the archive still retains them.
 pub(super) type Lookup<'a> = &'a dyn Fn(&str) -> Option<Arc<[String]>>;
@@ -49,6 +50,8 @@ struct Frame {
 enum Kind {
     /// A committed excerpt, naming its spill handle.
     Committed(String),
+    /// A session entry whose preview has been committed.
+    Entry(Disclosure),
     /// An entry of `Screen::open`.
     Open(usize),
 }
@@ -101,6 +104,24 @@ impl<W: Write> Screen<W> {
                 }
             })
             .collect();
+        for (at, entry) in &self.disclosures {
+            if self.open.iter().any(|o| o.at == *at) {
+                continue;
+            }
+            if let Some(idx) = at
+                .checked_sub(self.tail_base)
+                .and_then(|i| usize::try_from(i).ok())
+                .filter(|i| *i >= first && *i < self.tail.len())
+            {
+                frames.push(Frame {
+                    idx,
+                    len: 1,
+                    y: ys[idx - first],
+                    height: height(idx, 1),
+                    kind: Kind::Entry(entry.clone()),
+                });
+            }
+        }
         for (n, open) in self.open.iter().enumerate() {
             let len = open.window.height();
             let idx = open
@@ -140,6 +161,7 @@ impl<W: Write> Screen<W> {
         let free = self.rows.saturating_sub(self.top + self.block_h);
         // Rows the screen must scroll up to fit the taller frame.
         let push = grow.saturating_sub(free);
+        let slide = if self.anchor_footer { shrink } else { 0 };
         if push > y.saturating_sub(self.banner.height()) {
             return Ok(false);
         }
@@ -156,15 +178,22 @@ impl<W: Write> Screen<W> {
             for row in y..self.rows {
                 queue!(buf, MoveTo(0, row), Clear(ClearType::CurrentLine))?;
             }
-            if push > 0 {
+            if push > 0 || slide > 0 {
                 let held = self.banner.lift(&mut buf, self.top)?;
-                queue!(buf, MoveTo(0, self.rows.saturating_sub(1)))?;
-                buf.extend(std::iter::repeat_n(b'\n', usize::from(push)));
+                let removed = self.consume_padding(&mut buf, 0, push)?;
+                if push > removed {
+                    queue!(buf, MoveTo(0, self.rows.saturating_sub(1)))?;
+                    buf.extend(std::iter::repeat_n(b'\n', usize::from(push - removed)));
+                }
+                if slide > 0 {
+                    queue!(buf, crossterm::terminal::ScrollDown(slide))?;
+                    self.padding += slide;
+                }
                 self.banner.restore(&mut buf, held)?;
             }
             let mut paint = fresh;
             paint.extend(self.phys(self.tail.range(idx + len..)));
-            (y - push, paint)
+            (y - push + slide, paint)
         };
         for (row, text) in (from..).zip(&paint) {
             queue!(buf, MoveTo(0, row), Clear(ClearType::CurrentLine))?;
@@ -184,12 +213,15 @@ impl<W: Write> Screen<W> {
         for open in self.open.iter_mut().filter(|open| open.at > here) {
             open.at = open.at.saturating_add_signed(moved);
         }
+        for (at, _) in self.disclosures.iter_mut().filter(|(at, _)| *at > here) {
+            *at = at.saturating_add_signed(moved);
+        }
         self.trim_tail();
 
         if in_place {
             return Ok(true);
         }
-        self.top = self.top + grow - push - shrink;
+        self.top = self.top + grow - push - shrink + slide;
         // FORCED: the rows have already moved on the terminal.
         self.region.relocate(
             block_region(self.top, self.block_h),
@@ -201,7 +233,8 @@ impl<W: Write> Screen<W> {
 
     /// Open a window over `lines` where the excerpt at `idx` sits. `false`
     /// when the screen has no room to show more than the excerpt already does.
-    fn unfold(&mut self, idx: usize, len: usize, lines: Arc<[String]>) -> io::Result<bool> {
+    fn unfold(&mut self, frame: &Frame, lines: Arc<[String]>) -> io::Result<bool> {
+        let (idx, len) = (frame.idx, frame.len);
         let (first, ys) = self.on_screen();
         if idx < first {
             return Ok(false);
@@ -222,7 +255,11 @@ impl<W: Write> Screen<W> {
         if body < MIN_WINDOW.min(lines.len()) {
             return Ok(false);
         }
-        let window = Window::new(lines, body);
+        let window = if matches!(frame.kind, Kind::Entry(_)) {
+            Window::prompt(lines, body)
+        } else {
+            Window::new(lines, body)
+        };
         // Expanding can push an earlier window into history just like new
         // output. Folding those windows moves this excerpt, but leaves the
         // rows from here to the end of the transcript unchanged.
@@ -330,9 +367,17 @@ impl<W: Write> Screen<W> {
                 Ok(true)
             }
             Kind::Committed(handle) => match lines(handle) {
-                Some(lines) => self.unfold(frame.idx, frame.len, lines),
+                Some(lines) => self.unfold(frame, lines),
                 None => Ok(false),
             },
+            Kind::Entry(Disclosure::Initialization) => Ok(false),
+            Kind::Entry(Disclosure::Prompt(tail)) => {
+                let width = usize::from(self.cols.saturating_sub(5).max(1));
+                let rest = tail
+                    .remaining(width)
+                    .unwrap_or_else(|| Arc::from(["[prompt expired]".into()]));
+                self.unfold(frame, rest)
+            }
         }
     }
 
@@ -389,7 +434,7 @@ impl<W: Write> Screen<W> {
     }
 
     /// Screen rows a click on row `y` would act on (#3474): every row of a
-    /// committed excerpt, or an open window's top row, whose own styling the
+    /// committed excerpt, or an open window's control, whose own styling the
     /// window keeps. Empty where nothing answers a click.
     pub(super) fn click_target(&self, y: u16) -> Vec<u16> {
         let frame = self
@@ -398,10 +443,17 @@ impl<W: Write> Screen<W> {
             .find(|frame| (frame.y..frame.y + frame.height).contains(&y));
         match frame {
             Some(Frame {
-                kind: Kind::Open(_),
-                y,
+                kind: Kind::Open(n),
+                y: start,
                 ..
-            }) => vec![y],
+            }) => {
+                let control = self.open[n].window.control_row() as u16;
+                if control == 0 || start + control == y {
+                    vec![start + control]
+                } else {
+                    Vec::new()
+                }
+            }
             Some(frame) => (frame.y..frame.y + frame.height).collect(),
             None => Vec::new(),
         }
@@ -409,7 +461,11 @@ impl<W: Write> Screen<W> {
 
     /// A press on screen row `y`: fold the open frame there, or unfold and
     /// focus the excerpt there.
-    pub(super) fn fold_click(&mut self, y: u16, lines: Lookup<'_>) -> io::Result<()> {
+    pub(super) fn fold_click(
+        &mut self,
+        y: u16,
+        lines: Lookup<'_>,
+    ) -> io::Result<Option<Disclosure>> {
         let frame = self
             .frames()
             .into_iter()
@@ -417,11 +473,22 @@ impl<W: Write> Screen<W> {
         match frame {
             Some(Frame {
                 kind: Kind::Open(n),
+                y: start,
                 ..
-            }) => self.fold(n),
-            Some(frame) => self.focus(&frame, lines).map(|_| ()),
-            None => Ok(()),
+            }) => {
+                let control = self.open[n].window.control_row() as u16;
+                if control == 0 || start + control == y {
+                    self.fold(n)?;
+                }
+            }
+            Some(frame) if !self.focus(&frame, lines)? => {
+                if let Kind::Entry(entry) = frame.kind {
+                    return Ok(Some(entry));
+                }
+            }
+            _ => {}
         }
+        Ok(None)
     }
 
     /// The wheel over screen row `y`: scroll the open frame there.
@@ -549,7 +616,12 @@ impl Presenter {
                         return Ok(());
                     }
                     let lines = self.spill_lines();
-                    self.screen.fold_click(row, &lines)
+                    if let Some(entry) = self.screen.fold_click(row, &lines)? {
+                        if let Some(session) = &mut self.session {
+                            session.expand_entry(&entry);
+                        }
+                    }
+                    Ok(())
                 }
                 Release::Copy(text) => self.copy(&text),
                 Release::Nothing => Ok(()),
