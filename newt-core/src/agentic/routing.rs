@@ -215,44 +215,172 @@ pub(crate) struct RouteTable {
 
 const WRAPPED_BUILD_REFUSAL: &str =
     "capability denied: build authority requires a standalone Cargo invocation with literal arguments; no command ran";
-const BUILD_ENV_REFUSAL: &str =
-    "capability denied: build authority permits only build jobs, incremental compilation and empty compiler wrapper assignments; no command ran";
-
 fn word(s: &str) -> (&str, &str) {
     let (first, tail) = split_first_token(s).unwrap_or_default();
     (first, tail.trim_start())
 }
 
-/// Consume the same literal assignments for routed and shell builds. Check
-/// each one before a repeated name can replace its value in the routed map.
+/// Accept one whole quoted value. Brush must decode it as a literal, and
+/// none of the existing exclusions for build arguments are relaxed inside it.
+fn quoted_assignment(raw: &str, quote: char) -> Option<(String, &str)> {
+    let end = raw[1..].find(quote)? + 2;
+    let (quoted, tail) = raw.split_at(end);
+    if (!tail.is_empty() && !tail.starts_with([' ', '\t']))
+        || quoted[1..end - 1].contains(BUILD_UNSAFE)
+    {
+        return None;
+    }
+    Some((
+        crate::shell_inspect::literal_shell_word(quoted).ok()?,
+        tail.trim_start(),
+    ))
+}
+
+/// Consume leading assignments, and say whether their spelling is literal
+/// enough to hand to a program without a shell.
 fn build_assignments(mut rest: &str, mut record: impl FnMut(&str, &str)) -> (&str, bool) {
     let source = rest;
-    let mut allowed = true;
+    let mut literal = true;
     while let Some((name, value)) = word(rest).0.split_once('=') {
         if !crate::shell_env::is_env_name(name) {
             break;
         }
-        allowed &= matches!(
-            (name, value),
-            ("CARGO_INCREMENTAL" | "CARGO_BUILD_JOBS", _)
-                | ("RUSTC_WRAPPER" | "RUSTC_WORKSPACE_WRAPPER", "")
-        );
-        record(name, value);
-        rest = word(rest).1;
+        if let Some(quote @ ('\'' | '"')) = value.chars().next() {
+            let Some((decoded, tail)) = quoted_assignment(&rest[name.len() + 1..], quote) else {
+                return (rest, false);
+            };
+            record(name, &decoded);
+            rest = tail;
+        } else {
+            literal &= !value.contains(BUILD_UNSAFE);
+            record(name, value);
+            rest = word(rest).1;
+        }
     }
     let prefix = &source[..source.len() - rest.len()];
-    allowed &= !prefix.contains(SHELL_META)
-        && !prefix.contains(BUILD_UNSAFE)
+    literal &= !prefix.contains(SHELL_META)
         && !prefix.contains(['{', '}'])
         && !prefix.contains(|c: char| c.is_whitespace() && !matches!(c, ' ' | '\t'));
-    (rest, allowed)
+    (rest, literal)
+}
+
+/// Names that would run code in a process newt starts ahead of the build.
+fn loader_variables() -> Vec<String> {
+    // Without `confine` (#3160) the build lane has no backend and spawns nothing.
+    #[cfg(feature = "confine")]
+    return agent_bridle::default_env_denylist();
+    #[cfg(not(feature = "confine"))]
+    Vec::new()
+}
+
+fn shell_assignment_allowed(name: &str, value: &str, loaders: &[String]) -> bool {
+    (matches!(name, "RUSTC_WRAPPER" | "RUSTC_WORKSPACE_WRAPPER") && value.is_empty())
+        || (!crate::confined_exec::is_build_env_pin(name)
+            && !loaders
+                .iter()
+                .any(|loader| loader.eq_ignore_ascii_case(name)))
+}
+
+/// The shell evaluates its own assignments after the build request has
+/// installed its grants. Admit only prefixes whose targets are known, and
+/// require declaration builtins to preserve those same grants at every stage.
+#[cfg(feature = "confine")]
+pub(super) fn preserves_build_environment(source: &str) -> bool {
+    let loaders = loader_variables();
+    let Ok(inspection) = inspect_shell(source) else {
+        return false;
+    };
+    inspection.constructs.is_empty()
+        && inspection.commands.iter().all(|stage| {
+            let mut safe = true;
+            let mut check =
+                |name: &str, value: &str| safe &= shell_assignment_allowed(name, value, &loaders);
+            let (body, literal) = build_assignments(&stage.source, &mut check);
+            if !literal {
+                return false;
+            }
+            let Some(program) = stage.program.as_deref() else {
+                return body.is_empty() && safe;
+            };
+            if !stage
+                .argv
+                .first()
+                .is_some_and(|word| body.starts_with(word))
+            {
+                return false;
+            }
+            match program {
+                "export" => {
+                    let (tail, literal) = build_assignments(word(body).1, &mut check);
+                    literal && tail.is_empty() && safe
+                }
+                "unset" | "declare" | "typeset" | "readonly" | "local" | "read" | "readarray"
+                | "mapfile" | "getopts" | "let" => false,
+                _ => safe,
+            }
+        })
+}
+
+/// When the inspector rejects a dispatcher, establish a single, literal
+/// non-build program after the wrapper. This can only retain ordinary Exec.
+/// Never pass the probe or its words to a build selector or executor.
+fn ordinary_wrapped_command(source: &str) -> bool {
+    use crate::shell_inspect::literal_shell_word;
+    let body = match split_leading_cd(source) {
+        Some((dir, body)) if literal_shell_word(dir).is_ok() => body,
+        Some(_) => return false,
+        None => source,
+    };
+    let probe = format!(": {body}");
+    let Ok(parsed) = inspect_shell(&probe) else {
+        return false;
+    };
+    let [stage] = parsed.commands.as_slice() else {
+        return false;
+    };
+    if source.contains(['\n', '\r'])
+        || stage.source != probe
+        || !stage.redirects.is_empty()
+        || !parsed.constructs.is_empty()
+    {
+        return false;
+    }
+    let mut words = stage.argv.iter().skip(1).peekable();
+    if words.next_if(|w| *w == "env").is_some() {
+        while words.next_if(|w| *w == "-u").is_some() {
+            if !words
+                .next()
+                .is_some_and(|w| crate::shell_env::is_env_name(w))
+            {
+                return false;
+            }
+        }
+    }
+    while words
+        .next_if(|w| {
+            w.split_once('=')
+                .is_some_and(|(name, _)| crate::shell_env::is_env_name(name))
+        })
+        .is_some()
+    {}
+    let Some(program) = words.next().and_then(|w| literal_shell_word(w).ok()) else {
+        return false;
+    };
+    if program.is_empty()
+        || program.starts_with('-')
+        || crate::confined_exec::is_build_tool_exec(&program)
+    {
+        return false;
+    }
+    // Dispatchers with their own option grammars remain opaque. Interpreter
+    // arguments are data for routing; the original shell retains its fence.
+    crate::shell_inspect::ordinary_exec_program(&program)
+        && words.all(|w| literal_shell_word(w).is_ok())
 }
 
 /// A leading wrapper that failed literal translation cannot carry Cargo.
-/// Otherwise check the prefix of every Cargo stage before shell dispatch.
-fn check_cargo_stages(source: &str, wrapped: bool) -> Result<(), &'static str> {
-    let candidate =
-        |s: &str| s.contains("cargo") && (wrapped || s.contains('=') || s.contains("env"));
+fn check_wrapped_cargo(source: &str) -> Result<(), &'static str> {
+    let candidate = |s: &str| s.contains("cargo");
     if !candidate(source) && !source.contains(['\'', '"', '\\']) {
         return Ok(());
     }
@@ -260,38 +388,18 @@ fn check_cargo_stages(source: &str, wrapped: bool) -> Result<(), &'static str> {
         // The inspector rejects dispatchers (including env) and subshells.
         // Use unquoted text only to refuse a possible opaque Cargo invocation.
         let plain = brush_parser::unquote_str(&source.replace("\\\n", ""));
-        if candidate(&plain) {
+        if candidate(&plain) && !ordinary_wrapped_command(source) {
             return Err(WRAPPED_BUILD_REFUSAL);
         }
         return Ok(());
     };
-    let refused = find_program(&inspection, |program, _, stage| {
-        if Path::new(program.trim())
+    let cargo = find_program(&inspection, |program, _, _| {
+        Path::new(program.trim())
             .file_name()
-            .is_none_or(|p| p != "cargo")
-        {
-            return false;
-        }
-        if wrapped {
-            return true;
-        }
-        if !stage.source.contains('=') || stage.checked_argv(true).is_ok() {
-            return false;
-        }
-        // Bare assignments are in the stage source but omitted from argv.
-        let (rest, allowed) = build_assignments(&stage.source, |_, _| {});
-        !allowed
-            || stage
-                .argv
-                .first()
-                .is_none_or(|program| word(rest).0 != program)
+            .is_some_and(|p| p == "cargo")
     });
-    if refused.is_some() {
-        return Err(if wrapped {
-            WRAPPED_BUILD_REFUSAL
-        } else {
-            BUILD_ENV_REFUSAL
-        });
+    if cargo.is_some() {
+        return Err(WRAPPED_BUILD_REFUSAL);
     }
     Ok(())
 }
@@ -318,7 +426,17 @@ impl WrappedCargo {
         &self,
         mut request: crate::confined_exec::ExecRequest,
     ) -> Result<crate::confined_exec::ExecRequest, String> {
+        let loaders = loader_variables();
         for (name, value) in &self.env {
+            // A loader variable would run code in newt's own network guard
+            // before the build starts, outside what Build approves.
+            if value.is_some()
+                && loaders
+                    .iter()
+                    .any(|denied| denied.eq_ignore_ascii_case(name))
+            {
+                return Err(format!("capability denied: build authority does not pass the loader variable {name}; no command ran"));
+            }
             let pinned = request
                 .env_grants()
                 .iter()
@@ -346,10 +464,32 @@ impl RouteTable {
         }
     }
 
+    /// `export A=1; cargo test` is the same build as `env A=1 cargo test`.
+    /// `None` leaves the line on the path it already had, never a refusal.
+    fn exported_cargo(&self, source: &str) -> Option<WrappedCargo> {
+        let after = source.strip_prefix("export ")?;
+        let (names, tail) = after.split_at(after.find([';', '&'])?);
+        let rest = tail.strip_prefix(';').or_else(|| tail.strip_prefix("&&"))?;
+        let (names, loaders) = (names.trim(), loader_variables());
+        let (mut count, mut settable) = (0, true);
+        let (unread, literal) = build_assignments(names, |name, value| {
+            count += 1;
+            settable &= shell_assignment_allowed(name, value, &loaders);
+        });
+        if count == 0 || !unread.is_empty() || !literal || !settable {
+            return None;
+        }
+        let same = format!("env {names} {}", rest.trim_start());
+        self.wrapped_cargo(&same).ok().flatten()
+    }
+
     /// Bind a wrapped Cargo invocation to the same literal build argv as a
     /// plain call. The original wrapper is never evaluated with build authority.
     pub(super) fn wrapped_cargo(&self, source: &str) -> Result<Option<WrappedCargo>, &'static str> {
         let source = source.trim();
+        if let Some(build) = self.exported_cargo(source) {
+            return Ok(Some(build));
+        }
         let cd = split_leading_cd(source);
         let body = cd.map_or(source, |(_, body)| body);
         let (first, tail) = word(body);
@@ -365,19 +505,21 @@ impl RouteTable {
             env.insert(name.to_owned(), None);
             cargo = tail;
         }
-        let (cargo, assignments_allowed) = build_assignments(cargo, |name, value| {
+        let (cargo, literal_prefix) = build_assignments(cargo, |name, value| {
             env.insert(name.to_owned(), Some(value.to_owned()));
         });
-        let wrapped = uses_env || starts_cd || !env.is_empty();
+        let wrapped = uses_env || starts_cd || !env.is_empty() || !literal_prefix;
         // Let the existing timeout grammar identify the executable. Keep the
         // wrapper in `cargo` so the build route also retains its time limit.
         let cargo_command = strip_leading_timeout(cargo).map_or(cargo, |(_, rest)| rest);
         if !wrapped || word(cargo_command).0 != "cargo" {
-            check_cargo_stages(source, wrapped)?;
+            if wrapped {
+                check_wrapped_cargo(source)?;
+            }
             return Ok(None);
         }
-        if !assignments_allowed {
-            return Err(BUILD_ENV_REFUSAL);
+        if !literal_prefix {
+            return Err(WRAPPED_BUILD_REFUSAL);
         }
         let cwd = cd
             .map(|(dir, _)| {
@@ -399,9 +541,10 @@ impl RouteTable {
             args,
         } = self.classify_after_cd(cargo)
         else {
-            // The shell evaluates the original prefix, so unsets must preserve its pins.
-            if env.iter().all(|(name, value)| {
-                value.is_some() || !crate::confined_exec::is_build_env_pin(name)
+            let loaders = loader_variables();
+            if env.iter().all(|(name, value)| match value {
+                Some(value) => shell_assignment_allowed(name, value, &loaders),
+                None => !crate::confined_exec::is_build_env_pin(name),
             }) && cargo_shell_fallback(cargo_command)
             {
                 return Ok(None);

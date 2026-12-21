@@ -219,6 +219,27 @@ fn overhang_rows_cursor_sits_on_the_hint_not_after_it() {
     );
 }
 
+/// The draft used to jump one cell left after the first newline.
+/// The continuation cursor and the displayed text must share the first
+/// content column, including on a row created by wrapping.
+#[test]
+fn default_indent_lines_up_a_four_line_draft_and_its_cursor() {
+    let prompt = Line::from("❯ ");
+    let gutter = resolve_gutter(Some(crate::prompt::DEFAULT_DRAFT_INDENT), 80);
+    let lines = ["one", "two", "three", "four"].map(String::from);
+    for i in 0..lines.len() {
+        let (rows, x, y) = overhang_rows(&prompt, &lines, (i, 0), gutter, 80, None);
+        assert_eq!((x, y), (2, i as u16));
+        let row = rows[i].to_string();
+        assert_eq!(
+            row,
+            format!("{}{}", if i == 0 { "❯ " } else { "  " }, lines[i])
+        );
+    }
+    let (wrapped, _, _) = overhang_rows(&prompt, &["1234567".into()], (0, 0), gutter, 8, None);
+    assert_eq!(wrapped[1].to_string(), "  7");
+}
+
 #[test]
 fn resolve_gutter_auto_off_and_fixed() {
     // auto (None): prompt-width gutter when it fits, else 0.

@@ -329,6 +329,9 @@ impl PaletteState {
         }
         if self.open {
             match now.strip_prefix('/') {
+                // /vi is a complete session shortcut. A substring match
+                // in a different command's description must not steal Enter.
+                Some("vi") => self.close(),
                 Some(rest) if !now.contains('\n') => self.set_filter(rest),
                 _ => self.close(),
             }
@@ -1243,6 +1246,21 @@ mod tests {
                 "closed palette must not swallow {code:?}"
             );
         }
+    }
+
+    /// The live menu used to replace /vi with /context request because
+    /// its description also matched "vi". One Enter should reach dispatch.
+    #[test]
+    fn typing_the_vi_shortcut_leaves_enter_to_the_editor() {
+        let mut s = PaletteState::from_corpus();
+        s.on_buffer_change("", "/");
+        s.on_buffer_change("/", "/v");
+        s.on_buffer_change("/v", "/vi");
+        assert!(!s.is_open());
+        assert_eq!(
+            palette_step(&mut s, &KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            PaletteStep::PassThrough
+        );
     }
 
     /// Review finding 4 (#1674): the event-loop interception contracts, unit-

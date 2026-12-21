@@ -81,7 +81,7 @@ impl<W: Write> Screen<W> {
     ) -> io::Result<u16> {
         // During resize the blank rows still precede the old block,
         // even when the new block begins further up the screen.
-        let n = wanted.min(self.padding);
+        let n = wanted.min(self.padding).min(self.top.saturating_sub(start));
         if n > 0 {
             queue!(buf, MoveTo(0, start))?;
             write!(buf, "\x1b[{n}M")?;
@@ -244,6 +244,7 @@ impl<W: Write> Screen<W> {
                 queue!(buf, MoveTo(0, self.rows.saturating_sub(1)))?;
                 buf.extend(std::iter::repeat_n(b'\n', usize::from(shift)));
                 queue!(buf, crossterm::terminal::ScrollDown(shift + old + returned))?;
+                self.padding = 0;
             }
         }
         if self.anchor_footer {

@@ -787,6 +787,8 @@ impl<W: Write> Screen<W> {
         }
         #[cfg(feature = "live-spill")]
         self.scrollback.resize();
+        // Native reflow may pull older rows into the space we owned.
+        self.padding = 0;
         // The terminal has reflowed every row already: a highlight cannot be put back where
         // it was painted, and repainting by the old geometry would scribble on the new one.
         #[cfg(feature = "live-spill")]
@@ -890,7 +892,7 @@ impl<W: Write> Screen<W> {
         if gap > 0 {
             queue!(buf, crossterm::terminal::ScrollDown(gap))?;
             if self.anchor_footer {
-                self.padding = self.padding.saturating_add(gap).min(self.top);
+                self.padding = gap.min(self.top);
             }
             self.clip_visible(old_top);
             if !self.anchor_footer {

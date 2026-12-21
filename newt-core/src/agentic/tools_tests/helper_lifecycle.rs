@@ -829,7 +829,6 @@ fn issue_3675_no_build_authority_for_extra_programs() {
         "cd x && cargo run && evil",
         "env cargo build; other-command",
         "cd task && cargo test && other-command",
-        "env PATH=alternate cargo test",
         "env -S 'cargo test'",
         "cd\ttask && cargo test && other-command",
         "cd task || cargo test",
@@ -846,46 +845,11 @@ fn issue_3675_no_build_authority_for_extra_programs() {
         "env -i cargo build",
         "env -- cargo build",
         "env -C task cargo build",
-        "env RUSTFLAGS=alternate cargo build",
-        "env CARGO_HOME=alternate cargo build",
-        "env RUSTC=alternate cargo build",
         "env CARGO_BUILD_JOBS='$(x)' cargo build",
         "env /tmp/cargo test",
         "env \"cargo\" test",
-        "env PATH=alternate cargo",
-        "env PATH=alternate cargo run",
-        "env PATH=alternate cargo build && cargo test",
-        "env PATH=alternate cargo t'es't 2>&1",
         "env cargo test --config alternate",
         "env cargo test -Zunstable-options 2>&1",
-        "env RUSTFLAGS=alternate cargo t",
-        "env RUSTC_WRAPPER=/x cargo b",
-        "cd x && CARGO_HOME=/x cargo c",
-        "RUSTFLAGS=alternate cargo t",
-        "env RUSTFMT=/ws/x cargo fmt",
-        "env RUSTC_WRAPPER=/ws/x cargo metadata",
-        "env CARGO_HOME=/x cargo tree",
-        "env RUSTDOC=/x cargo doc",
-        "env RUSTC=/x cargo metadata",
-        "RUSTFMT=/x cargo fmt",
-        "env RUSTC_WRAPPER=/x RUSTC_WRAPPER= cargo fmt",
-        "env FOO=1 cargo locate-project",
-        "env FOO=1 cargo pkgid",
-        "env FOO=1 cargo version",
-        "env FOO=1 cargo help",
-        "FOO=1 cargo run",
-        "env FOO=1 cargo run",
-        "env FOO=1 cargo r",
-        "env FOO=1 cargo doc",
-        "env FOO=1 cargo d",
-        "env FOO=1 cargo bench",
-        "env FOO=1 cargo install",
-        "env FOO=1 cargo rustc",
-        "env FOO=1 cargo rustdoc",
-        "env FOO=1 cargo fix",
-        "env FOO=1 cargo custom",
-        "env FOO=1 cargo fmt && cargo t",
-        "env FOO=1 timeout 5 cargo run",
         "env -u RUSTC_WRAPPER cargo run",
         "env -u CARGO_NET_OFFLINE cargo run",
         "env -u PATH cargo fmt",
@@ -893,32 +857,108 @@ fn issue_3675_no_build_authority_for_extra_programs() {
     ]);
 }
 
+/// #3778: a Build grant already lets a build script run any code, so an
+/// environment variable is not a reason to refuse a command. The #3741 and
+/// #3774 allow-list refused these.
 #[test]
-fn issue_3766_cargo_env_is_checked_in_every_stage() {
-    assert_build_refusals(&[
-        "true; env RUSTFMT=/x cargo fmt",
-        "command env RUSTC_WRAPPER=/x cargo metadata",
-        "env 'RUSTFMT=/x' cargo fmt",
-        "true && env RUSTC=/x cargo metadata",
-        "(env RUSTDOC=/x cargo doc)",
-        "env \"CARGO_HOME=/x\" cargo tree",
-        "false || RUSTC=/x cargo check",
-        "true | env RUSTC=/x cargo check",
-        "true\nRUSTDOC=/x cargo doc",
-        "exec env RUSTC=/x cargo run",
-        "builtin command env RUSTFMT=/x cargo fmt",
-        "nice -n 10 env RUSTC=/x cargo check",
-        "timeout 5 env RUSTC=/x cargo test",
-        "true; env -u PATH cargo test",
-        "true; env -S 'RUSTC=/x cargo check'",
-        r"env RUSTFMT\=/x cargo fmt",
-        "true; env -- 'RUSTFMT=/x' cargo fmt",
-        "cargo test && RUSTC=/x cargo check",
-        "true; RUSTC=/x timeout 5 cargo test",
-        "true; RUSTC_WRAPPER=/x RUSTC_WRAPPER= cargo metadata",
-        "true; RUSTC=/x 'car'go check",
-        "echo $(RUSTC=/x cargo metadata)",
-    ]);
+fn issue_3778_cargo_environment_is_not_refused_by_name() {
+    use crate::agentic::routing::RouteTable;
+    let refused: Vec<_> = [
+        "FOO=1 cargo run",
+        "env RUSTFLAGS=-Dwarnings cargo build",
+        "true; RUST_BACKTRACE=1 cargo test",
+        "true && env RUST_LOG=debug cargo metadata",
+        "cargo test && RUSTFLAGS=-Dwarnings cargo check",
+        "nice -n 5 cargo test -- --test-threads=1",
+    ]
+    .into_iter()
+    .filter(|cmd| {
+        RouteTable::builtin()
+            .execution_route(
+                &serde_json::json!({"command": cmd}),
+                std::path::Path::new("."),
+                &crate::Scope::none(),
+                true,
+                true,
+            )
+            .is_err()
+    })
+    .collect();
+    assert!(refused.is_empty(), "refused: {refused:?}");
+}
+
+/// #3778: the literal lane's environment also reaches newt's network guard,
+/// which starts before the build, so a loader variable is still refused.
+#[cfg(feature = "confine")]
+#[test]
+fn issue_3778_loader_variables_never_reach_the_build_lane() {
+    use crate::agentic::routing::RouteTable;
+    for name in ["LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH"] {
+        let build = RouteTable::builtin()
+            .wrapped_cargo(&format!("{name}=/x cargo test"))
+            .unwrap()
+            .expect("wrapped Cargo");
+        let request = crate::confined_exec::build_tool_request(
+            std::path::Path::new("."),
+            std::path::Path::new("."),
+            "cargo",
+            ["test"],
+            &crate::Scope::none(),
+        );
+        assert!(
+            build
+                .apply_env(request)
+                .is_err_and(|why| why.contains(name)),
+            "{name}"
+        );
+    }
+}
+
+/// #3778: `export` then cargo ran the whole line in the shell under the build
+/// profile. A literal one is now a single build call. Anything the call could
+/// not reproduce keeps its old path, with no new refusal.
+#[test]
+fn issue_3778_exported_cargo_is_a_literal_build_call() {
+    use crate::agentic::routing::{RouteDecision, RouteTable};
+    let route = |source: &str| {
+        RouteTable::builtin()
+            .execution_route(
+                &serde_json::json!({ "command": source }),
+                std::path::Path::new("."),
+                &crate::Scope::none(),
+                true,
+                true,
+            )
+            .unwrap_or_else(|why| panic!("{source}: {why}"))
+    };
+    for source in [
+        "export RUST_BACKTRACE=1; cargo test",
+        "export RUST_BACKTRACE=1 RUST_LOG=debug && cargo test",
+    ] {
+        let (decision, build) = route(source);
+        assert!(build.is_some(), "{source}");
+        assert_eq!(
+            decision,
+            RouteDecision::Route {
+                tool: "build_exec",
+                args: serde_json::json!({ "argv": ["cargo", "test"] }),
+            },
+            "{source}"
+        );
+    }
+    for source in [
+        "export PATH=/x; cargo test",
+        "export A=$B; cargo test",
+        "export A='x;y'; cargo test",
+        "export A; cargo test",
+        "export A=1; cargo test | grep x",
+        "export A=1; cargo test; ls",
+        "export A=1\ncargo test",
+    ] {
+        assert!(route(source).1.is_none(), "{source}");
+    }
+    #[cfg(feature = "confine")]
+    assert!(route("export LD_PRELOAD=/x; cargo test").1.is_none());
 }
 
 fn assert_build_refusals(sources: &[&str]) {
@@ -1012,6 +1052,17 @@ fn issue_3675_only_the_requested_argv_and_environment_reach_cargo() {
         );
         Ok::<_, String>((args, build.apply_env(request)?))
     };
+    for source in [
+        "RUSTFLAGS='-D warnings' cargo clippy",
+        "env RUSTFLAGS=\"-D warnings\" cargo clippy",
+        "export RUSTFLAGS='-D warnings'; cargo clippy",
+    ] {
+        let (args, request) = prepare(source).unwrap();
+        assert_eq!(args["argv"], serde_json::json!(["cargo", "clippy"]));
+        assert!(request
+            .env_grants()
+            .contains(&("RUSTFLAGS".into(), "-D warnings".into())));
+    }
     // Ground the shell unset check against the grants of a real build request.
     let (_, request) = prepare("env cargo test").unwrap();
     for (name, _) in request.env_grants() {
@@ -1037,6 +1088,12 @@ fn issue_3675_only_the_requested_argv_and_environment_reach_cargo() {
         assert_eq!(vars["RUSTC_WORKSPACE_WRAPPER"], "");
         assert_eq!(vars["CARGO_INCREMENTAL"], "0");
         assert_eq!(vars["CARGO_BUILD_JOBS"], "3");
+    }
+    for source in ["env PATH=alternate cargo test", "HOME=/x cargo test"] {
+        assert!(
+            prepare(source).is_err_and(|why| why.contains("build authority")),
+            "{source}"
+        );
     }
     for name in ["PATH", "HOME", "CARGO_HOME", "CARGO_TARGET_DIR"] {
         let source = format!("env -u {name} cargo test");

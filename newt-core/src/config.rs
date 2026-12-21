@@ -603,12 +603,10 @@ pub struct TuiConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefix_key: Option<String>,
 
-    /// Rich-tui (issue #416) input gutter width, in columns. Unset = `auto`
-    /// (the responsive default: a prompt gutter when it fits under ~1/3 of the
-    /// width, else a stacked prompt row). `0` turns the gutter off (prompt on
-    /// its own row, input flush-left); a positive value indents the input that
-    /// many columns (a value wide enough to hold the prompt renders it inline).
-    /// No effect on the lean surface.
+    /// Rich input gutter width in columns. By default continuation lines
+    /// align with the text after `❯ `. Zero starts continuations at the left
+    /// edge. An explicit positive value sets the indent. Wide gutters put
+    /// the marker in its own column. The lean surface ignores this setting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gutter: Option<u16>,
 

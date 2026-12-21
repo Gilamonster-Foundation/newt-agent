@@ -148,10 +148,12 @@ fields is bound into its content address. The alias actually typed
   `--max-rounds` is a flag, already recorded by the invocation carrying it. It
   closes when solve grows turn persistence, and the comment in that file says
   so on purpose.
-- The ratchet comes **down** by four tokens and one command when the editor
-  shims (`/vi`, `/emacs`, `/nano`, `/edit-mode`) retire at the end of the
-  deprecation window. Until then the surface is deliberately one command
-  larger, and the ratchet comment says so.
+
+## Editor shortcut
+
+Type `/vi` to switch the current session to Vi. This alias of
+`/settings edit-mode vi` records the editor change through the same setter.
+Use `/settings edit-mode vi --save` to change the default.
 
 ## The table
 
@@ -167,7 +169,7 @@ UPDATE_DOCS=1 cargo test -p newt-tui the_target_set_doc_is_generated_from_this_r
 <!-- BEGIN GENERATED: slash_registry::COMMANDS -->
 | command | also typed as | reached by | family | disposition | receipt |
 |---|---|---|---|---|---|
-| `/edit-mode` | `/vi` `/emacs` `/nano` | retired → `/settings edit-mode` | Editor | absorb → `/settings edit-mode` | `~/.newt/receipts.jsonl` |
+| `/edit-mode` | `/emacs` `/nano` | retired → `/settings edit-mode` | Editor | absorb → `/settings edit-mode` | `~/.newt/receipts.jsonl` |
 | `/memory` | — | retired → `/status memory` | Memory | keep — it performs | — read-only |
 | `/recall` | — | retired → `/resume find` | Memory | keep — it performs | — read-only |
 | `/remember` | — | `/` command | Memory | keep — it performs | `~/.newt/events.jsonl` (chained) |
@@ -178,7 +180,7 @@ UPDATE_DOCS=1 cargo test -p newt-tui the_target_set_doc_is_generated_from_this_r
 | `/exit` | `/quit` | `/` command | Meta | keep — it performs | — read-only |
 | `/help` | — | `/` command | Meta | keep — it performs | — read-only |
 | `/info` | — | retired → `/status` | Meta | keep — it performs | — read-only |
-| `/settings` | — | `/` command | Meta | keep — it performs | `~/.newt/receipts.jsonl` |
+| `/settings` | `/vi` | `/` command | Meta | keep — it performs | `~/.newt/receipts.jsonl` |
 | `/setup` | — | `/` command | Meta | keep — it performs | **none — #1965** |
 | `/status` | `/doctor` | `/` command | Meta | keep — it performs | — read-only |
 | `/version` | — | retired → `/status version` | Meta | keep — it performs | — read-only |
@@ -263,7 +265,7 @@ UPDATE_DOCS=1 cargo test -p newt-tui the_target_set_doc_is_generated_from_this_r
 | `/thinking` | — | retired → `/settings thinking` | Tuning | absorb → `/settings thinking` | `~/.newt/receipts.jsonl` |
 | `/settings tools` | — | field of `/settings` | Tuning | absorb → `/settings tools` | `~/.newt/receipts.jsonl` |
 
-**95 registered, 35 of them typed as `/` commands (43 tokens).** Absorb 26 · keep 65 · panel 4. Receipts: settings 27 · events 9 · workspace policies 1 · read-only 39 · **missing 19**.
+**95 registered, 35 of them typed as `/` commands (44 tokens).** Absorb 26 · keep 65 · panel 4. Receipts: settings 27 · events 9 · workspace policies 1 · read-only 39 · **missing 19**.
 
 <!-- END GENERATED -->
 
