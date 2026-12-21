@@ -211,13 +211,16 @@ impl Session {
     }
 
     /// Publish one summary when the first subsequent output displaces it.
-    /// Before readiness a disconnect means failure, never implicit success.
+    /// MCP setup also ends an interruptible turn. Keep capturing its output
+    /// until the session reports readiness, cancellation or a disconnect.
     pub(super) fn finished_lines(&mut self) -> Vec<String> {
+        if self.starting() {
+            return Vec::new();
+        }
         let mut lines = Vec::new();
         let first = !self.committed;
         if first {
             self.committed = true;
-            self.transition(Phase::Failed);
             if self.phase == Phase::Ready {
                 lines.push(format!("▶ {}", self.phase.label()));
             } else {
@@ -271,7 +274,10 @@ impl Session {
                 && (self.phase != Phase::Ready || self.inspecting());
         };
         let ctrl = event.modifiers.contains(KeyModifiers::CONTROL);
-        if ctrl && event.code == KeyCode::Char('c') {
+        if ctrl
+            && (event.code == KeyCode::Char('c')
+                || (self.starting() && event.code == KeyCode::Char('d')))
+        {
             return false;
         }
         if event.kind != KeyEventKind::Press {
@@ -404,4 +410,23 @@ impl Session {
         };
         self.height
     }
+}
+
+/// MCP connection tracking ends a turn before the chat loop signals readiness.
+/// Publishing at that boundary used to freeze the disabled editor in Failed.
+#[test]
+fn publishing_during_setup_does_not_finish_the_session() {
+    let mut session = Session::new(false);
+    let enter = Event::Key(KeyCode::Enter.into());
+    assert!(session.capture(&[b"connecting".to_vec()]));
+    assert!(session.finished_lines().is_empty());
+    assert!(session.capture(&[b"1 skipped".to_vec()]));
+    assert!(session.intercept(&enter));
+    assert!(session.transition(Phase::Ready));
+    assert!(!session.intercept(&enter));
+    assert_eq!(
+        session.finished_lines(),
+        ["▶ Initialization · Session ready"]
+    );
+    assert!(session.finished_lines().is_empty());
 }
