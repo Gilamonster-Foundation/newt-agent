@@ -63,6 +63,18 @@ struct OnScreen {
 impl<W: Write> Screen<W> {
     /// Every transcript row wholly on the screen, one per screen row.
     fn transcript_rows(&self) -> Vec<OnScreen> {
+        if self.inspection.is_some() && self.scrollback.active {
+            return self
+                .scrollback
+                .page
+                .iter()
+                .map(|(y, bytes, continues, _)| OnScreen {
+                    y: *y,
+                    bytes: bytes.clone(),
+                    continues: *continues,
+                })
+                .collect();
+        }
         let (first, ys) = self.on_screen();
         let cols = usize::from(self.cols);
         let mut out = Vec::new();
@@ -130,7 +142,7 @@ impl<W: Write> Screen<W> {
         if target == self.pointer.hover {
             return Ok(false);
         }
-        let cols = usize::from(self.cols);
+        let cols = usize::from(self.cols) - usize::from(self.scrollback.active);
         let rows: Vec<(u16, Row)> = self
             .transcript_rows()
             .into_iter()

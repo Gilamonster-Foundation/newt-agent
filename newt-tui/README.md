@@ -76,6 +76,18 @@ When using `NEWT_TUI_LAYOUT`, change `pin` and reload with **Ctrl+Space**
 then **l** to switch during a chat. Re-enable `on_reach` to bring the
 header back. Remove the `banner` node to start without a header.
 
+### Scroll under a pinned header
+
+In a Rich session with mouse support and live spills, a scrollbar appears
+beside the transcript when it outgrows the space above the prompt. Turn
+the wheel, click either arrow or the track, or drag the thumb. The plan,
+draft and footer stay in place.
+
+Once you scroll up, use **Page Up**, **Page Down** or **Home** to read
+the most recent 512 transcript rows. **End** or **Esc** returns to the
+latest reply. Typing resumes your draft. Choose `pin: scroll` or turn
+off mouse reporting to use terminal scrollback throughout the session.
+
 ### Read a long prompt
 
 The default preview of a four-line prompt looks like this

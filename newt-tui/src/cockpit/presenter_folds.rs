@@ -433,10 +433,36 @@ impl<W: Write> Screen<W> {
         Ok(())
     }
 
+    /// The reader reserves a column, so a spill can wrap differently
+    /// there. Resolve it by the original transcript rows before returning
+    /// to the live fold. Never match an old click by screen position.
+    fn reader_spill(&self, y: u16) -> Option<std::ops::Range<u64>> {
+        let at = self.scrollback.page.iter().find(|p| p.0 == y)?.3;
+        self.frames().into_iter().find_map(|frame| {
+            let start = self.tail_base + frame.idx as u64;
+            let range = start..start + frame.len as u64;
+            (matches!(frame.kind, Kind::Committed(_)) && range.contains(&at)).then_some(range)
+        })
+    }
+
     /// Screen rows a click on row `y` would act on (#3474): every row of a
     /// committed excerpt, or an open window's control, whose own styling the
     /// window keeps. Empty where nothing answers a click.
     pub(super) fn click_target(&self, y: u16) -> Vec<u16> {
+        if self.scrollback.active {
+            if self.scrollback.targets.iter().any(|(line, _)| *line == y) {
+                return vec![y];
+            }
+            if let Some(range) = self.reader_spill(y) {
+                return self
+                    .scrollback
+                    .page
+                    .iter()
+                    .filter_map(|p| range.contains(&p.3).then_some(p.0))
+                    .collect();
+            }
+            return Vec::new();
+        }
         let frame = self
             .frames()
             .into_iter()
@@ -537,6 +563,21 @@ impl Presenter {
         }
     }
 
+    fn resume_folds(&mut self) -> io::Result<()> {
+        if self.screen.scrollback.active {
+            self.screen.scrollback.close();
+            self.screen.primary()?;
+            if let Some(session) = &self.session {
+                self.screen.paint_banner(
+                    session,
+                    self.surface.chrome().model,
+                    self.turn.is_some(),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     /// F4: unfold and focus the newest excerpt on the screen, where it sits,
     /// or fold the window that has the keys. With nothing to unfold it says
     /// where the rest is, and changes nothing else.
@@ -544,6 +585,7 @@ impl Presenter {
         if self.chat_inactive {
             return Ok(());
         }
+        self.resume_folds()?;
         if self.screen.fold_focused() {
             return self.screen.fold_focused_frame();
         }
@@ -606,6 +648,21 @@ impl Presenter {
                     if (col, row) != (mouse.column, mouse.row) {
                         return Ok(());
                     }
+                    if self.screen.scrollback.active && row < self.screen.top {
+                        if let Some(range) = self.screen.reader_spill(row) {
+                            self.resume_folds()?;
+                            if let Some(frame) = self.screen.frames().into_iter().find(|frame| {
+                                matches!(frame.kind, Kind::Committed(_))
+                                    && self.screen.tail_base + frame.idx as u64 == range.start
+                            }) {
+                                let lines = self.spill_lines();
+                                self.screen.focus(&frame, &lines)?;
+                            }
+                        } else {
+                            self.click_history(row);
+                        }
+                        return Ok(());
+                    }
                     if self.mouse.is_some()
                         && self.closing.is_none()
                         && self.editor.click(col, row, || {
@@ -635,12 +692,8 @@ impl Presenter {
         }
     }
 
-    /// A wheel-up over no open window is the operator reaching for the
-    /// terminal's history, which only the terminal can scroll: give it the
-    /// mouse, so the next wheel turns scroll it. The keyboard takes the mouse
-    /// back ([`Self::take_mouse_back`]). The cockpit cannot scroll that history
-    /// itself; the alternative, a cockpit that draws its own scrollback, is
-    /// #3509.
+    /// Outside the pinned reader or an open fold, let the terminal scroll
+    /// its own history. The keyboard takes the mouse back on the next key.
     fn hand_back_mouse(&mut self) -> io::Result<()> {
         if self.mouse.is_none() {
             return Ok(());

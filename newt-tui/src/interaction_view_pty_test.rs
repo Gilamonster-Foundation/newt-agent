@@ -200,6 +200,8 @@ fn interaction_view_child() {
         "rich_actions" => crate::cockpit::presenter::rich_actions_case(),
         #[cfg(feature = "live-spill")]
         "rich_prompts" => crate::cockpit::presenter::rich_prompts_case(),
+        #[cfg(feature = "live-spill")]
+        "rich_scrollback" => crate::cockpit::presenter::rich_scrollback_case(),
         "rich_startup" => crate::cockpit::presenter::rich_startup_case(),
         "startup_migration" => {
             crate::cockpit::presenter::startup_migration_case();
@@ -477,6 +479,7 @@ fn spawn_child(pty: &Pty, mode: &str) -> std::process::Child {
         "rich_startup"
             | "rich_actions"
             | "rich_prompts"
+            | "rich_scrollback"
             | "cockpit_bang"
             | "cockpit_buffered_input"
             | "cockpit_pager"
