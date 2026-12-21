@@ -114,8 +114,9 @@ impl OutputView {
         }
     }
 
-    pub(crate) fn draw(&mut self, frame: &mut ratatui::Frame, area: ratatui::layout::Rect) {
-        let rows = usize::from(area.height.saturating_sub(1));
+    pub(crate) fn draw(&mut self, frame: &mut ratatui::Frame, regions: crate::modal::Regions) {
+        let area = regions.body;
+        let rows = usize::from(area.height);
         self.scroll = self
             .scroll
             .min(self.lines.len().saturating_sub(rows.max(1)));
@@ -129,10 +130,7 @@ impl OutputView {
         let more = visible
             .iter()
             .any(|line| line.width() > usize::from(area.width));
-        frame.render_widget(
-            ratatui::widgets::Paragraph::new(visible),
-            ratatui::layout::Rect::new(area.x, area.y, area.width, rows as u16),
-        );
+        frame.render_widget(ratatui::widgets::Paragraph::new(visible), area);
         let hint = self.query.as_ref().map_or_else(
             || {
                 let left = if self.horizontal > 0 {
@@ -150,12 +148,7 @@ impl OutputView {
             },
             |query| format!("/{query} · Enter search · Esc cancel search"),
         );
-        if area.height > 0 {
-            frame.render_widget(
-                ratatui::widgets::Paragraph::new(hint),
-                ratatui::layout::Rect::new(area.x, area.bottom() - 1, area.width, 1),
-            );
-        }
+        frame.render_widget(ratatui::widgets::Paragraph::new(hint), regions.legend);
     }
 
     /// Returns true only to close the inspector, never to approve its contents.
@@ -763,9 +756,9 @@ mod terminal {
         loop {
             let mut page_rows = 1usize;
             terminal.draw(|f| {
-                let body = crate::modal::frame(
+                let regions = crate::modal::Regions::new(f.area(), crate::modal::Detail::None);
+                regions.draw(
                     f,
-                    f.area(),
                     &crate::modal::Chrome {
                         title: &title,
                         subtitle: Some(subtitle.clone()),
@@ -773,8 +766,8 @@ mod terminal {
                         hint: None,
                     },
                 );
-                page_rows = usize::from(body.height.saturating_sub(1)).max(1);
-                view.draw(f, body);
+                page_rows = usize::from(regions.body.height).max(1);
+                view.draw(f, regions);
             })?;
             let Event::Key(key) = event::read()? else {
                 continue;
@@ -817,18 +810,18 @@ mod terminal {
             terminal.draw(|f| {
                 // The view's own legend is the only one: the frame's would
                 // be a second, saying the same keys differently.
-                let body = crate::modal::frame(
+                let regions = crate::modal::Regions::new(f.area(), crate::modal::Detail::None);
+                regions.draw(
                     f,
-                    f.area(),
                     &crate::modal::Chrome {
                         title,
                         subtitle: Some(subtitle.clone()),
                         hint: None,
                     },
                 );
-                page_rows = usize::from(body.height.saturating_sub(1)).max(1);
-                page_cols = usize::from(body.width).max(1);
-                view.draw(f, body);
+                page_rows = usize::from(regions.body.height).max(1);
+                page_cols = usize::from(regions.body.width).max(1);
+                view.draw(f, regions);
             })?;
             if event::poll(due.saturating_duration_since(std::time::Instant::now()))? {
                 if let Event::Key(key) = event::read()? {
@@ -910,10 +903,15 @@ mod tests {
         let rows = 3;
         let mut view = OutputView::new(lines(5)).at_end();
         let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, rows as u16 + 1))
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, rows as u16 + 3))
                 .unwrap();
         terminal
-            .draw(|frame| view.draw(frame, frame.area()))
+            .draw(|frame| {
+                view.draw(
+                    frame,
+                    crate::modal::Regions::new(frame.area(), crate::modal::Detail::None),
+                );
+            })
             .unwrap();
         assert_eq!(view.scroll, 2, "it opens at the last page");
         view.replace(lines(8), rows);
@@ -947,9 +945,14 @@ mod tests {
         view.find(false);
         assert_eq!(view.scroll, 1);
         let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 5)).unwrap();
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 7)).unwrap();
         terminal
-            .draw(|frame| view.draw(frame, frame.area()))
+            .draw(|frame| {
+                view.draw(
+                    frame,
+                    crate::modal::Regions::new(frame.area(), crate::modal::Detail::None),
+                );
+            })
             .unwrap();
         view.find(true);
         assert_eq!(view.scroll, 2);
