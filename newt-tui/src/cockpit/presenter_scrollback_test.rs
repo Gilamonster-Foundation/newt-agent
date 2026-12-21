@@ -5,6 +5,88 @@ use super::super::tests::{
 };
 use super::*;
 
+/// After !date, the earlier controls were visible but their click
+/// targets had been discarded with the old primary replay area.
+#[test]
+#[serial_test::serial(tty_arbiter)]
+fn a_short_command_keeps_earlier_disclosures_clickable() {
+    let (mut s, _) = screen_with_block(80, 24, 21, 3, &[], (0, 21));
+    s.anchor_footer = true;
+    s.padding = 17;
+    s.tail
+        .extend(["init", "first", "!date", ""].map(|r| r.as_bytes().to_vec()));
+    s.disclosures.push((0, Disclosure::Initialization));
+    for (end, y) in [(5, 15), (7, 13)] {
+        s.shutdown(&[]).unwrap();
+        s.finish_command(24, Some((0, end))).unwrap();
+        s.resize(80, 24, 3, 0, None).unwrap();
+        s.insert_rows(vec![vec![]]).unwrap();
+        assert!(matches!(
+            s.fold_click(y, &|_| None).unwrap(),
+            Some(Disclosure::Initialization)
+        ));
+        assert!(s.fold_click(y + 1, &|_| None).unwrap().is_none());
+        assert!(s.fold_click(19, &|_| None).unwrap().is_none());
+    }
+}
+
+/// A long pinned conversation used to cover the real output of !date
+/// with an older page as soon as the child returned the terminal.
+#[test]
+#[serial_test::serial(tty_arbiter)]
+fn foreground_output_remains_on_the_live_primary_screen() {
+    let (mut s, _) = screen_with_block(80, 24, 21, 3, &[], (0, 21));
+    s.anchor_footer = true;
+    s.tail
+        .extend((0..30).map(|i| format!("T{i:02}").into_bytes()));
+    assert!(s.overflows(13));
+    s.shutdown(&[]).unwrap();
+    s.finish_command(24, Some((0, 22))).unwrap();
+    s.resize(80, 24, 3, 0, None).unwrap();
+    assert!(!s.overflows(13), "the child owns the last row");
+    assert!(
+        s.tail.is_empty(),
+        "stale targets must not cover shell output"
+    );
+    s.read_page(8, 79);
+    s.scrollback.step(-3);
+    s.read_page(8, 79);
+    assert!(s.scrollback.page.iter().any(|p| p.1 == b"T24"));
+    s.scrollback.close();
+    s.insert_rows(vec![b"next".to_vec(); 12]).unwrap();
+    assert!(!s.overflows(13));
+    s.insert_rows(vec![b"new end".to_vec()]).unwrap();
+    assert!(s.overflows(13));
+    s.read_page(8, 79);
+    assert_eq!(s.scrollback.page.last().unwrap().1, b"new end");
+}
+
+/// Repainting a pinned header must scroll a full screen of terminal
+/// output first, including rows that never passed through the presenter.
+#[test]
+#[serial_test::serial(tty_arbiter)]
+fn the_pinned_header_protects_rows_written_by_the_shell() {
+    let (mut s, log) = screen_with_block(80, 24, 21, 3, &[], (0, 21));
+    s.anchor_footer = true;
+    let mut session = Session::new(false);
+    session.signal(Signal::Configure {
+        sticky: true,
+        percent: 40,
+        preview: 3,
+        color: newt_core::ColorMode::Mono,
+    });
+    session.transition(Phase::Ready);
+    session.finished_lines();
+    session.measure(80, 24, 3);
+    s.shutdown(&[]).unwrap();
+    s.finish_command(24, Some((0, 21))).unwrap();
+    s.paint_banner(&session, "local", false).unwrap();
+    assert_eq!(
+        log.text().matches('\n').count(),
+        usize::from(session.top_rows())
+    );
+}
+
 /// A reader painted over empty terminal cells left a track and parts of
 /// the resized header interleaved with completed turns on the primary screen.
 #[test]
