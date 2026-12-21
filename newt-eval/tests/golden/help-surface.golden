@@ -67,7 +67,7 @@
   /auth                     - choose MCP servers to sign in
   /spill [status|N|reset|summary|excerpt|last|open [ID]] - tool output
   /settings prompt "<template>" - set the prompt for this session; reset to revert
-  /settings edit-mode <vi|emacs|nano> [--save] - switch now and optionally save your default
+  /settings edit-mode <vi|emacs|nano> [--save] - switch now or use /vi for this session
   ! <command>              - run a host command interactively (e.g. ! pa login) — you, not the agent
   /cd [dir]                - change the session working dir (shown in prompt), confined below the start dir; bare /cd returns to the root — use ! for pwd/ls/rm/…
   Esc                      - while the agent is working: interrupt the turn, back to your prompt
@@ -171,7 +171,7 @@ auto-resuming the folder's latest with [conversations] resume = true.)
   /auth                     - choose MCP servers to sign in
   /spill [status|N|reset|summary|excerpt|last|open [ID]] - tool output
   /settings prompt "<template>" - set the prompt for this session; reset to revert
-  /settings edit-mode <vi|emacs|nano> [--save] - switch now and optionally save your default
+  /settings edit-mode <vi|emacs|nano> [--save] - switch now or use /vi for this session
   ! <command>              - run a host command interactively (e.g. ! pa login) — you, not the agent
   /cd [dir]                - change the session working dir (shown in prompt), confined below the start dir; bare /cd returns to the root — use ! for pwd/ls/rm/…
   Esc                      - while the agent is working: interrupt the turn, back to your prompt
