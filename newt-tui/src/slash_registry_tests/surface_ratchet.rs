@@ -231,6 +231,11 @@ use super::*;
 ///
 /// The shell command is `newt doctor`. Keep the familiar spelling available
 /// inside a broken chat session, sharing the read-only status handler.
+///
+/// # 35/44: /vi switches the current prompt to Vi
+///
+/// Restore the familiar editor shortcut on the existing settings row.
+/// Only this alias returns. Changing a default still requires /settings.
 #[test]
 fn the_registered_surface_only_shrinks() {
     assert!(
@@ -241,8 +246,9 @@ fn the_registered_surface_only_shrinks() {
         slash_commands().count()
     );
     assert_eq!(lookup("doctor").unwrap().name, "status");
+    assert_eq!(lookup("vi").unwrap().name, "settings");
     assert!(
-        slash_tokens().len() <= 43,
+        slash_tokens().len() <= 44,
         "the slash surface GREW to {} tokens",
         slash_tokens().len()
     );

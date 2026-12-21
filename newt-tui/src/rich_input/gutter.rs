@@ -3,7 +3,7 @@
 // Opt-in wide-gutter width (`NEWT_GUTTER=auto`/`tui.gutter=N`): a fixed left
 // column for the input-row indicator. Since #527 the clock/mode/model live on the
 // status header row, so the gutter only carries `❯`/`:` — this stays a generous
-// fixed width for the opt-in aligned layout; the default is the 1-col overhang.
+// fixed width for the opt-in wide layout. The default follows the marker width.
 pub(super) const GUTTER_W: u16 = 19;
 /// Auto-gutter threshold: use the left gutter only while it stays under this
 /// fraction of the terminal width; on a squished terminal, drop it and stack
@@ -17,12 +17,11 @@ pub(super) fn use_gutter(width: u16) -> bool {
 /// Resolve the effective gutter / input-indent width (columns) from the
 /// `[tui] gutter` setting and the terminal width:
 /// - `None` (auto): a prompt-width gutter (`GUTTER_W`) when it stays under ~1/3
-///   of the width, else `0` (stacked prompt).
+///   of the width, else `0` (flush continuations).
 /// - `Some(n)`: exactly `n`, clamped so it can't consume the whole line.
 ///
-/// A result `>= GUTTER_W` is wide enough to hold the inline prompt; a smaller
-/// result (including `0`) stacks the prompt on its own row and indents the input
-/// that many columns.
+/// A result `>= GUTTER_W` gives the prompt a fixed left column. A smaller
+/// value controls the indent of continuation rows after the inline prompt.
 pub(super) fn resolve_gutter(setting: Option<u16>, width: u16) -> u16 {
     match setting {
         None => {

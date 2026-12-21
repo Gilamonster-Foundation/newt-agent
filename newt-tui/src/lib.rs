@@ -10351,6 +10351,18 @@ fn dispatch_slash_with_ask(
         "models" | "probe" | "model" | "backend" | "backends" | "summarizer" => {
             commands::model::dispatch(cmd, arg1, arg2, color, verbose)
         }
+        // Keep the shortcut session-scoped. The settings form owns --save.
+        "vi" => {
+            let message = if arg1.is_empty() {
+                settings_form::apply_and_record(settings_form::Field::EditMode, "vi", "/vi")
+                    .unwrap_or_else(|err| err)
+            } else {
+                "Use /vi for this session or /settings edit-mode vi --save for your default."
+                    .to_owned()
+            };
+            print_newt(&message, color, verbose);
+            Ok(true)
+        }
         // #1981: the typed settings form. Absorbs the knob verbs; every route
         // — form, deep link, deprecated verb — lands on `settings_form::apply`.
         "settings" => {

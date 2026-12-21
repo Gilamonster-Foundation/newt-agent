@@ -1849,7 +1849,23 @@ fn retired_dials_through_the_real_router_mutate_nothing() {
     assert_eq!(cli_tenacity(), Some(Tenacity::Relentless));
 }
 
-/// #3571: six value-setting shims retire to pointers at their `/settings`
+/// A bare /vi used to print the retirement notice and leave the next
+/// prompt in Emacs mode. The shortcut must use the real edit-mode setter.
+#[test]
+fn vi_shortcut_switches_the_next_prompt_without_saving() {
+    let _guard = newt_core::test_guard::GlobalSettingsGuard::acquire();
+    let choose = |line| dispatch_slash(line, "/ws", false, false, false).unwrap();
+    assert!(choose("/settings edit-mode emacs"));
+    assert_eq!(resolve_edit_mode(), newt_core::EditMode::Emacs);
+    assert!(choose("/vi on"));
+    assert_eq!(resolve_edit_mode(), newt_core::EditMode::Emacs);
+    assert!(choose("/vi"));
+    assert_eq!(resolve_edit_mode(), newt_core::EditMode::Vi);
+    assert!(choose("/settings edit-mode nano"));
+    assert_eq!(resolve_edit_mode(), newt_core::EditMode::Nano);
+}
+
+/// #3571: the remaining value-setting shims point to their `/settings`
 /// fields. Each token answers with its new home, the field it names really
 /// exists, the receipt still lands in the settings journal where it did before,
 /// and the retired spelling through the real router changes nothing.
@@ -1860,7 +1876,6 @@ fn retired_value_shims_point_at_a_real_field_and_mutate_nothing() {
     let markdown_before = std::env::var("NEWT_MARKDOWN").ok();
     for (token, field) in [
         ("edit-mode", "edit-mode"),
-        ("vi", "edit-mode"),
         ("emacs", "edit-mode"),
         ("nano", "edit-mode"),
         ("detail", "detail"),

@@ -138,7 +138,7 @@ fn a_section_action_names_the_door_it_is_behind() {
 #[test]
 fn lookup_resolves_aliases_and_is_case_insensitive() {
     assert_eq!(lookup("quit").map(|c| c.name), Some("exit"));
-    assert_eq!(lookup("vi").map(|c| c.name), Some("edit-mode"));
+    assert_eq!(lookup("vi").map(|c| c.name), Some("settings"));
     assert_eq!(lookup("NUDGE").map(|c| c.name), Some("nudge"));
     assert!(lookup("zzznotacommand").is_none());
 }
