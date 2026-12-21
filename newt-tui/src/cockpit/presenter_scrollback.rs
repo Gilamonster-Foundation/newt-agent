@@ -19,6 +19,10 @@ pub(super) struct Scrollback {
     // Rows clipped by primary-screen relayout are still readable. The
     // combined cache never exceeds TAIL_ROWS, even over repeated resizes.
     pub(super) older: VecDeque<Row>,
+    // First row owned by Newt after a child wrote to the tty directly.
+    after_command: Option<u64>,
+    // Distances above the last child output. No terminal bytes are saved.
+    pub(super) prior_targets: Vec<(u16, u64)>,
     pub(super) active: bool,
     // None follows live output. An explicit offset holds the reader still.
     offset: Option<usize>,
@@ -96,6 +100,88 @@ impl Scrollback {
 }
 
 impl<W: Write> Screen<W> {
+    /// Mark the boundary for inspection only. Never capture or replay
+    /// bytes from an interactive child such as a login program.
+    pub(super) fn mark_command(&mut self, rows: u16, cursor: Option<(u16, u16)>) {
+        let previous = std::mem::take(&mut self.scrollback.prior_targets);
+        // Once the terminal has scrolled there is no reliable position
+        // for an earlier control. A short command leaves them measurable.
+        if let Some((x, y)) =
+            cursor.filter(|&(_, y)| rows == self.rows && y < rows - 1 && y >= self.top)
+        {
+            let end = y + u16::from(x != 0);
+            let (first, ys) = self.on_screen();
+            let base = self.tail_base + first as u64;
+            let targets = &mut self.scrollback.prior_targets;
+            for (at, _) in &self.disclosures {
+                if let Some(y) = at.checked_sub(base).and_then(|i| ys.get(i as usize)) {
+                    targets.push((end - y, *at));
+                }
+            }
+            if first == 0 && self.scrollback.after_command == Some(self.tail_base) {
+                let shift = end - ys.first().copied().unwrap_or(self.top);
+                targets.extend(previous.into_iter().filter_map(|(n, at)| {
+                    n.checked_add(shift).filter(|n| *n <= end).map(|n| (n, at))
+                }));
+            }
+        }
+        self.scrollback.close();
+        self.tail
+            .push_back(b"[output in terminal scrollback]".to_vec());
+        self.trim_tail();
+        self.scrollback.after_command = Some(self.tail_base + self.tail.len() as u64);
+    }
+
+    /// An earlier prompt can still open in history. Repainting it inline
+    /// would require rewriting the shell's output underneath it.
+    pub(super) fn prior_entry(&self, row: u16) -> Option<Disclosure> {
+        let r = &self.scrollback;
+        if r.prior_targets.is_empty()
+            || r.after_command != Some(self.tail_base)
+            || row < self.banner.height()
+            || row >= self.top
+            || self.inspection.is_some()
+        {
+            return None;
+        }
+        let (first, ys) = self.on_screen();
+        if first != 0 {
+            return None;
+        }
+        let distance = ys.first().copied().unwrap_or(self.top).checked_sub(row)?;
+        let (_, at) = r.prior_targets.iter().find(|(n, _)| *n == distance)?;
+        self.entry(*at).cloned()
+    }
+
+    /// Keep the actual primary screen visible at the live end until
+    /// enough newer rows fill the body, even across a pane resize.
+    fn showing_command(&self, height: u16) -> bool {
+        let Some(after) = self.scrollback.after_command else {
+            return false;
+        };
+        let retained = self.scrollback.older.len();
+        let base = self.tail_base - retained as u64;
+        if after <= base {
+            return false;
+        }
+        let mut free = usize::from(height);
+        let newer = self
+            .scrollback
+            .older
+            .iter()
+            .skip((after - base) as usize)
+            .chain(&self.tail)
+            .chain(&self.covered);
+        for row in newer.rev() {
+            let n = wrap_row(row, usize::from(self.cols)).len();
+            if n >= free {
+                return false;
+            }
+            free -= n;
+        }
+        true
+    }
+
     fn entry(&self, at: u64) -> Option<&Disclosure> {
         self.disclosures
             .iter()
@@ -106,6 +192,9 @@ impl<W: Write> Screen<W> {
     /// Count only far enough back to decide whether the current layout
     /// needs a rail. Reserve its column without clipping wide characters.
     fn overflows(&self, height: u16) -> bool {
+        if self.showing_command(height) {
+            return false;
+        }
         let mut available = usize::from(height);
         if self.scrollback.older.len() + self.tail.len() + self.covered.len() > available {
             return true;
@@ -335,6 +424,22 @@ impl Presenter {
                     MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
                 ) {
                     if !self.screen.scrollback.active {
+                        // At a native command boundary the live end is
+                        // primary. The first wheel tick can still open
+                        // earlier replies in the bounded reader.
+                        if mouse.kind == MouseEventKind::ScrollUp
+                            && self.screen.open.is_empty()
+                            && self.turn.is_none()
+                            && self.screen.cols >= 4
+                            && self.screen.scrollback.after_command.is_some()
+                        {
+                            let start = self.session.as_ref().map_or(0, Session::top_rows);
+                            if start < self.screen.top {
+                                self.screen
+                                    .read_page(start, usize::from(self.screen.cols - 1));
+                                self.screen.scrollback.step(-3);
+                            }
+                        }
                         return Ok(self.screen.open.is_empty() && self.turn.is_none());
                     }
                     let delta = if mouse.kind == MouseEventKind::ScrollUp {
