@@ -10,8 +10,10 @@ dependencies accept 0.9 and 0.10. Recheck compatibility against the released
 
 ## Try it
 
-Use sibling checkouts of Newt (`step-0.10-realtime-voice`) and
-`agent-voice` (`feat/realtime-harness-adapters`, tested at `90d0c79`). Install
+Check out `newt-agent` and [`agent-voice`](https://github.com/Gilamonster-Foundation/agent-voice)
+under the same parent directory. The adapter uses the
+[realtime voice controller](https://github.com/Gilamonster-Foundation/agent-voice/blob/main/docs/FRONTENDS.md)
+from that sibling checkout. Install
 the [native dependencies and local models](https://github.com/Gilamonster-Foundation/agent-voice#build)
 first. The bundled launcher supports the Unix Rich cockpit. From Newt's root,
 run the following commands in an interactive terminal.
