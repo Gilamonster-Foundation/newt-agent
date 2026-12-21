@@ -63,6 +63,7 @@ use command::{
     command_line_with_focus, is_bang_escape, CommandKind, COMMAND_BG,
 };
 
+mod composer;
 mod geometry;
 use geometry::{draw_overhang, overhang_rows, wrap_segments};
 
@@ -497,7 +498,7 @@ fn draw_in(
     // "active" = the line has content, so the header mode word brightens and the
     // dim mode hint clears as you type. The hint shows only on an empty line.
     let empty = buffer_is_empty(textarea);
-    // SIX rows, top to bottom: activity, header, textarea, modal, footer, tabs.
+    // The nested layout in assets/composer.yaml groups these regions.
     //
     //   ⠋ thinking                              only while something runs
     //   [session] a conversation                identity
@@ -538,19 +539,25 @@ fn draw_in(
         })
         .collect();
     let listed: Vec<&crate::agent_list::ListLine> = status.agents.iter().chain(&dock).collect();
-    let agent_rows = listed.len() as u16;
-    let rows = [
-        Constraint::Length(u16::from(activity.is_some())),
-        Constraint::Length(header_rows),
-        Constraint::Min(1),
-        Constraint::Length(agent_rows),
-        Constraint::Length(modal_rows),
-        Constraint::Length(1),
-        Constraint::Length(tab_rows),
-    ];
-    let [activity_area, header_area, body_area, agent_area, modal_area, footer_area, tab_area] =
-        Layout::vertical(rows).areas(area);
-    if agent_rows > 0 {
+    let palette = status.palette.filter(|p| p.is_open());
+    let ex = ex_bottom_line(editor, textarea);
+    let layout = composer::ChromeRows {
+        activity: activity.is_some(),
+        identity: header_rows,
+        agents: listed.len(),
+        message: modal_rows,
+        tabs: tab_rows,
+    }
+    .project(
+        area,
+        palette.map_or(0, PaletteState::viewport),
+        ex.is_some(),
+    );
+    let agent_area = layout.area("agents");
+    let modal_area = layout.area("message");
+    let tab_area = layout.area("tabs");
+    let footer_area = layout.area("status");
+    if !agent_area.is_empty() {
         let lines: Vec<Line<'static>> = listed
             .iter()
             .map(|line| {
@@ -587,7 +594,7 @@ fn draw_in(
     //
     // It grows downward from the input and pushes the block's top into
     // scrollback, so the prompt stays where the hands are.
-    if modal_rows > 0 {
+    if !modal_area.is_empty() {
         if let Some(lines) = status.modal {
             f.render_widget(
                 Paragraph::new(lines.to_vec()).wrap(ratatui::widgets::Wrap { trim: false }),
@@ -595,7 +602,7 @@ fn draw_in(
             );
         }
     }
-    if tab_rows > 0 {
+    if !tab_area.is_empty() {
         if let Some(line) = crate::tab_bar::layout_tab_cells(status.tabs, tab_area.width) {
             f.render_widget(
                 Paragraph::new(Line::from(Span::styled(
@@ -607,12 +614,12 @@ fn draw_in(
         }
     }
     if let Some(line) = activity {
-        f.render_widget(Paragraph::new(line), activity_area);
+        f.render_widget(Paragraph::new(line), layout.area("activity"));
     }
     f.render_widget(
         Paragraph::new(header_line(status.session, status.headline))
             .wrap(ratatui::widgets::Wrap { trim: false }),
-        header_area,
+        layout.area("identity"),
     );
     let mut footer = footer_line(
         editor,
@@ -662,35 +669,36 @@ fn draw_in(
     f.render_widget(Paragraph::new(footer), footer_area);
     // The slash-command palette (#1674) sits directly above the input row,
     // inside the same inline region — no second surface, no second event loop.
-    let body_area = match status.palette.filter(|p| p.is_open()) {
-        Some(p) if p.viewport() > 0 => {
-            let rows = (p.viewport() as u16).min(body_area.height.saturating_sub(1));
-            let [palette_area, rest] =
-                Layout::vertical([Constraint::Length(rows), Constraint::Min(1)]).areas(body_area);
-            f.render_widget(Paragraph::new(palette_lines(p)), palette_area);
-            rest
+    let mut input_area = layout.area("draft");
+    if let Some(palette) = palette {
+        let menu = layout.area("palette");
+        if !menu.is_empty() {
+            f.render_widget(Paragraph::new(palette_lines(palette, menu.height)), menu);
+        } else if input_focused && input_area.height == 1 {
+            // The session can lend a single row when a plan is open. Keep
+            // the active completion visible and outside the draft's hit area.
+            if let Some((draft, cue, preview)) = composer::inline_menu(input_area, palette) {
+                f.render_widget(preview, cue);
+                input_area = draft;
+            }
         }
-        _ => body_area,
-    };
-    // The activity row and the tab bar are their own regions above, so the
-    // input keeps the whole remainder rather than giving up its last line.
-    let input_area = body_area;
+    }
     let g = resolve_gutter(gutter, input_area.width);
 
     // #531: a `:`-command on a multi-line buffer renders on its own row at the
     // bottom of the input area, vi-style — not glued to the first row's chevron.
     // The message above keeps its normal prompt; the real cursor sits on the
     // command line.
-    if let Some(ex) = ex_bottom_line(editor, textarea) {
-        let [msg_area, ex_area] =
-            Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(input_area);
+    if let Some(ex) = ex {
+        let msg_area = input_area;
+        let ex_area = layout.area("command");
         let prompt = prompt_line_with_focus(editor, false, input_focused);
-        if g >= GUTTER_W {
+        if !msg_area.is_empty() && g >= GUTTER_W {
             let [gutter_area, input] =
                 Layout::horizontal([Constraint::Length(g), Constraint::Min(1)]).areas(msg_area);
             f.render_widget(Paragraph::new(prompt), gutter_area);
             f.render_widget(textarea, input);
-        } else {
+        } else if !msg_area.is_empty() {
             draw_overhang(f, msg_area, &prompt, textarea, g, None, input_focused);
         }
         f.render_widget(
@@ -703,12 +711,15 @@ fn draw_in(
         );
         let tail_width = u16::try_from(str_width(&ex)).unwrap_or(u16::MAX);
         let cx = ex_area.x.saturating_add(1).saturating_add(tail_width);
-        if input_focused && cx <= ex_area.right().saturating_sub(1) {
+        if input_focused && !ex_area.is_empty() && cx < ex_area.right() {
             f.set_cursor_position((cx, ex_area.y));
         }
         return Default::default();
     }
 
+    if input_area.is_empty() {
+        return Default::default();
+    }
     // A single-line ex command owns the input row. The draft is still held in
     // the textarea for `:w`, but it must not be concatenated after `:cmd`.
     if let Some(ex) = editor.ex() {

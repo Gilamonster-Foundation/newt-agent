@@ -286,9 +286,9 @@ impl MountedEditor {
                 None,
             )
             .0
-            .len() as u16
+            .len()
         } else if resolve_gutter(self.gutter, term_w) >= GUTTER_W {
-            shown.lines().len() as u16
+            shown.lines().len()
         } else {
             let empty = buffer_is_empty(shown);
             let prompt = prompt_line(&self.editor, ex_extra == 0);
@@ -306,26 +306,8 @@ impl MountedEditor {
                     .as_deref(),
             )
             .0
-            .len() as u16
+            .len()
         };
-        // #531 ex-bottom row + the two chrome rows (header above the input,
-        // footer below it) + an optional activity row all contribute to the
-        // inline viewport.
-        let background_extra = u16::from(
-            chrome
-                .background_jobs
-                .iter()
-                .any(BackgroundJob::shows_activity_row),
-        );
-        // #1669 PR-B: the tab bar is the LAST row of the inline region —
-        // bottom-anchored, below the background row. 0 rows for fewer than
-        // two tabs, which is what keeps the single-conversation surface
-        // byte-identical.
-        let tab_extra = crate::tab_bar::bar_rows(chrome.tabs);
-        // `+ 2`, not `+ 1`: the header and the footer are separate regions
-        // now. Counting one would let the footer eat the input's last row on
-        // a tight terminal — which is precisely how the layout change first
-        // showed up in the tests.
         // #3334: the sub-agent list sits under the prompt. Laid out here, for
         // this size, so `draw` paints exactly the rows counted. No members →
         // no lines → the height math is the pre-list shape.
@@ -344,21 +326,34 @@ impl MountedEditor {
             .iter()
             .map(|job| job.dock_lines().len().min(self.dock_cap))
             .sum();
-        let agent_extra = (self.agent_lines.len() + dock_extra) as u16;
-        let base = (rows + ex_extra).clamp(1, MAX_INPUT_ROWS)
-            + 2
-            + background_extra
-            + tab_extra
-            + agent_extra;
+        let around = super::composer::ChromeRows {
+            activity: chrome
+                .background_jobs
+                .iter()
+                .any(BackgroundJob::shows_activity_row),
+            identity: super::header_height(chrome.session, chrome.headline, term_w),
+            agents: self.agent_lines.len().saturating_add(dock_extra),
+            message: super::modal_height(chrome.modal, term_w),
+            tabs: crate::tab_bar::bar_rows(chrome.tabs),
+        };
+        let draft = u16::try_from(rows)
+            .unwrap_or(u16::MAX)
+            .saturating_add(ex_extra);
+        let base = around
+            .total()
+            .saturating_add(draft.clamp(1, MAX_INPUT_ROWS));
         // #1674: the palette viewport gets what the terminal can spare
         // above the input (capped inside `viewport_rows`), never squeezing
         // the input's own rows. 0 while closed → the height math (and the
         // whole surface) is exactly the pre-palette shape.
+        // With room for only the menu and draft, let the layout temporarily
+        // fold the title so Enter's target is still visible.
+        let spare = term_h.saturating_sub(base.saturating_add(1));
         let pal_rows = self
             .palette
-            .viewport_rows(term_h.saturating_sub(base + 1) as usize);
+            .viewport_rows(usize::from(spare.max(u16::from(term_h > 1))));
         self.palette.set_viewport(pal_rows);
-        (base + pal_rows as u16).min(term_h.max(1))
+        base.saturating_add(pal_rows as u16).min(term_h.max(1))
     }
 
     pub(crate) fn draw(&self, f: &mut Frame, chrome: Chrome<'_>, chat_inactive: bool) {
