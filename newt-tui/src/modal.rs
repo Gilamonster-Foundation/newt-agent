@@ -27,7 +27,9 @@
 //! shared "scroller" that fit all three would fit none of them well. The win
 //! is one edge, not one widget.
 
-use ratatui::layout::{Constraint, Layout, Rect};
+mod layout;
+pub(crate) use layout::{Detail, Regions};
+use ratatui::layout::Rect;
 
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
@@ -56,44 +58,49 @@ pub(crate) struct Chrome<'a> {
 /// The caller renders whatever it likes into the returned [`Rect`]; this owns
 /// only the parts that should look the same everywhere.
 pub(crate) fn frame(f: &mut Frame, area: Rect, chrome: &Chrome<'_>) -> Rect {
-    // A modal owns these cells as well as the keyboard. Empty body cells
-    // must occlude the editor or transcript painted underneath the window.
-    f.render_widget(Clear, area);
-    // The title carries the subtitle so both ride the border rather than
-    // spending a body row — the pagers used to spend one, which is why a
-    // 3-row terminal showed them one line of content.
-    let mut spans = vec![Span::styled(
-        format!(" {} ", chrome.title),
-        crate::theme::style(Role::ModalTitle),
-    )];
-    if let Some(subtitle) = &chrome.subtitle {
-        spans.push(Span::styled(
-            format!("{subtitle} "),
-            crate::theme::style(Role::Muted),
-        ));
+    let regions = Regions::project(area, Detail::None, chrome.hint.is_some());
+    regions.draw(f, chrome);
+    regions.body
+}
+
+impl Regions {
+    /// Paint the border and optional key hint. Panels with styled status or
+    /// command lines can paint those into the same legend row themselves.
+    pub(crate) fn draw(&self, f: &mut Frame, chrome: &Chrome<'_>) {
+        let area = self.outer;
+        // A modal owns these cells as well as the keyboard. Empty body cells
+        // must occlude the editor or transcript painted underneath the window.
+        f.render_widget(Clear, area);
+        // The title carries the subtitle so both ride the border rather than
+        // spending a body row — the pagers used to spend one, which is why a
+        // 3-row terminal showed them one line of content.
+        let mut spans = vec![Span::styled(
+            format!(" {} ", chrome.title),
+            crate::theme::style(Role::ModalTitle),
+        )];
+        if let Some(subtitle) = &chrome.subtitle {
+            spans.push(Span::styled(
+                format!("{subtitle} "),
+                crate::theme::style(Role::Muted),
+            ));
+        }
+
+        let block = Block::default()
+            .borders(Borders::ALL)
+            // Rounded, because a modal is the one surface allowed to look like a
+            // separate thing sitting on top of the transcript.
+            .border_type(BorderType::Rounded)
+            .border_style(crate::theme::style(Role::ModalBorder))
+            .title(Line::from(spans));
+        f.render_widget(block, area);
+
+        if let Some(hint) = chrome.hint {
+            f.render_widget(
+                Paragraph::new(Span::styled(hint, crate::theme::style(Role::Dim))),
+                self.legend,
+            );
+        }
     }
-
-    let block = Block::default()
-        .borders(Borders::ALL)
-        // Rounded, because a modal is the one surface allowed to look like a
-        // separate thing sitting on top of the transcript.
-        .border_type(BorderType::Rounded)
-        .border_style(crate::theme::style(Role::ModalBorder))
-        .title(Line::from(spans));
-    let inner = block.inner(area);
-    f.render_widget(block, area);
-
-    let Some(hint) = chrome.hint else {
-        return inner;
-    };
-    // The legend takes the last inner row, so the body never has to know the
-    // hint exists.
-    let [body, legend] = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(inner);
-    f.render_widget(
-        Paragraph::new(Span::styled(hint, crate::theme::style(Role::Dim))),
-        legend,
-    );
-    body
 }
 
 #[cfg(test)]

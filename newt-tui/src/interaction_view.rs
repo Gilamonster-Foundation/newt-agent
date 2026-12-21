@@ -41,13 +41,14 @@ mod terminal {
     use newt_core::interaction_view::{InteractionView, RowKind, ViewRow};
     use newt_core::markup::spans::Emphasis;
 
+    use crate::modal::{Detail, Regions};
     use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
     use newt_core::interaction_surface::{CommandReview, SurfaceInteraction};
     use newt_core::tty::raw_mode::RawModeGuard;
     use newt_core::tty::{ControlReader, Echo, PromptLine};
     use newt_interaction::{ControlKind, SemanticRole};
     use newt_policy::HumanQuestionOutcome;
-    use ratatui::layout::{Constraint, Layout, Rect};
+    use ratatui::layout::Rect;
     use ratatui::style::{Modifier, Style};
     use ratatui::text::{Line, Span as TuiSpan};
     use ratatui::widgets::{Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, Wrap};
@@ -218,21 +219,21 @@ mod terminal {
     fn draw(frame: &mut ratatui::Frame, input: &mut ModalInput, waiting: Option<&str>) {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if let Some(files) = &mut input.files {
-            let body = crate::modal::frame(
+            let regions = files.regions(frame.area());
+            regions.draw(
                 frame,
-                frame.area(),
                 &crate::modal::Chrome {
                     title: "Related files · read only",
                     ..Default::default()
                 },
             );
-            files.draw(frame, body);
+            files.draw(frame, regions);
             return;
         }
         if let Some(inspection) = &mut input.inspection {
-            let body = crate::modal::frame(
+            let regions = Regions::new(frame.area(), Detail::None);
+            regions.draw(
                 frame,
-                frame.area(),
                 &crate::modal::Chrome {
                     title: match &input.review {
                         Some(CommandReview::GitReadLoop { .. }) => "Git loop · read only",
@@ -249,7 +250,7 @@ mod terminal {
                     ..Default::default()
                 },
             );
-            inspection.draw(frame, body);
+            inspection.draw(frame, regions);
             return;
         }
         let free_text = input.options.is_none();
@@ -258,17 +259,12 @@ mod terminal {
             .iter()
             .map(|row| line_of(row, input.selection()))
             .collect();
-        // What the body can show, so the chrome can say where it is: two
-        // borders, the legend, and the answer row of a free-text question.
-        let area = frame.area();
-        let (split, pinned) = input.review_choices(area);
-        let visible = usize::from(
-            area.height
-                .saturating_sub(3 + u16::from(free_text) + pinned),
-        );
+        let (split, regions) = input.regions(frame.area());
+        let body = regions.body;
+        let visible = usize::from(body.height);
         let total: usize = input.rows[..split]
             .iter()
-            .map(|row| physical_rows(row, area.width.saturating_sub(2)))
+            .map(|row| physical_rows(row, body.width))
             .sum();
         let overflows = total > visible;
         input.scroll = input.scroll.min(total.saturating_sub(visible) as u16);
@@ -336,9 +332,8 @@ mod terminal {
         // survives a terminal that discards every colour. The hue is additive:
         // the rows still tell their roles apart by modifier alone, over the
         // theme's one body colour (`style_of`).
-        let body = crate::modal::frame(
+        regions.draw(
             frame,
-            frame.area(),
             &crate::modal::Chrome {
                 // A free-text question is not a list to pick from: its chrome
                 // names the question and the keys that answer it, nothing
@@ -365,9 +360,8 @@ mod terminal {
                 hint: Some(&hint),
             },
         );
-        let body = if input.options.is_none() {
-            let [body, answer_area] =
-                Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(body);
+        if free_text {
+            let answer_area = regions.detail;
             // The chat prompt's own chevron and colours: this row is where
             // the operator types, the same as that one.
             let chevron = crate::rich_input::ECHO_CHEVRON;
@@ -405,18 +399,12 @@ mod terminal {
                     ));
                 }
             }
-            body
-        } else if pinned > 0 {
-            let [body, choices] =
-                Layout::vertical([Constraint::Min(0), Constraint::Length(pinned)]).areas(body);
+        } else if split < lines.len() {
             frame.render_widget(
                 Paragraph::new(lines.split_off(split)).wrap(Wrap { trim: false }),
-                choices,
+                regions.detail,
             );
-            body
-        } else {
-            body
-        };
+        }
         frame.render_widget(
             Paragraph::new(lines)
                 .wrap(Wrap { trim: false })
@@ -626,10 +614,15 @@ mod terminal {
         /// Keep the decision below the scrollable command whenever at least
         /// three rows remain to read it. On smaller screens the border names
         /// the Enter action and the choices scroll with the request.
-        fn review_choices(&self, area: Rect) -> (usize, u16) {
-            let inline = (self.rows.len(), 0);
-            if self.review.is_none() {
-                return inline;
+        fn regions(&self, area: Rect) -> (usize, Regions) {
+            let detail = if self.options.is_none() {
+                Detail::Answer
+            } else {
+                Detail::None
+            };
+            let inline = Regions::new(area, detail);
+            if self.review.is_none() || self.options.is_none() {
+                return (self.rows.len(), inline);
             }
             let split = self
                 .rows
@@ -638,12 +631,12 @@ mod terminal {
                 .map_or(0, |last| last + 1);
             let height: usize = self.rows[split..]
                 .iter()
-                .map(|row| physical_rows(row, area.width.saturating_sub(2)))
+                .map(|row| physical_rows(row, inline.body.width))
                 .sum();
-            if height <= usize::from(area.height.saturating_sub(6)) {
-                (split, height as u16)
+            if height > 0 && height <= usize::from(inline.body.height.saturating_sub(3)) {
+                (split, Regions::new(area, Detail::Preview(height as u16)))
             } else {
-                inline
+                (self.rows.len(), inline)
             }
         }
 
@@ -703,7 +696,7 @@ mod terminal {
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             if let Event::Key(key) = event {
                 if let Some(files) = &mut self.files {
-                    if files.key(key, usize::from(area.height.saturating_sub(3))) {
+                    if files.key(key, usize::from(files.regions(area).body.height)) {
                         self.files = None;
                     }
                     return None;
@@ -743,7 +736,10 @@ mod terminal {
             }
             if let Some(inspection) = &mut self.inspection {
                 if let Event::Key(key) = event {
-                    if inspection.key(key, usize::from(area.height.saturating_sub(3))) {
+                    if inspection.key(
+                        key,
+                        usize::from(Regions::new(area, Detail::None).body.height),
+                    ) {
                         self.inspection = None;
                         self.other_inspection = None;
                     }
@@ -804,16 +800,16 @@ mod terminal {
                     }
                     self.answer.clear();
                     self.armed = true;
-                    let (_, pinned) = self.review_choices(area);
+                    let (split, regions) = self.regions(area);
                     let (view, scroll) = (&mut self.view, &mut self.scroll);
                     view.move_selection(if key.code == KeyCode::Up { -1 } else { 1 });
-                    if pinned > 0 {
+                    if split < self.rows.len() {
                         return None;
                     }
-                    let visible = usize::from(area.height.saturating_sub(3));
+                    let visible = usize::from(regions.body.height);
                     let mut before = 0;
                     for row in &self.rows {
-                        let count = physical_rows(row, area.width.saturating_sub(2));
+                        let count = physical_rows(row, regions.body.width);
                         if matches!(row.kind, RowKind::Option { index } if Some(index) == view.selected())
                         {
                             if before < usize::from(*scroll) {
@@ -828,16 +824,12 @@ mod terminal {
                 }
                 KeyCode::PageUp => self.scroll = self.scroll.saturating_sub(5),
                 KeyCode::PageDown => {
-                    // Stop at the last full page, as `draw` lays it out: two
-                    // borders, the legend, and a free-text answer row.
-                    let chrome = 3 + u16::from(self.options.is_none());
-                    let total: usize = self
-                        .rows
+                    let (split, regions) = self.regions(area);
+                    let total: usize = self.rows[..split]
                         .iter()
-                        .map(|row| physical_rows(row, area.width.saturating_sub(2)))
+                        .map(|row| physical_rows(row, regions.body.width))
                         .sum();
-                    let last =
-                        total.saturating_sub(usize::from(area.height.saturating_sub(chrome)));
+                    let last = total.saturating_sub(usize::from(regions.body.height));
                     self.scroll = self.scroll.saturating_add(5).min(last as u16);
                 }
                 KeyCode::Backspace => {

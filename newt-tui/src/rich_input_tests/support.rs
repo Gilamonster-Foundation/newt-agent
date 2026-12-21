@@ -5,6 +5,7 @@ use super::*;
 pub(super) fn production() -> &'static str {
     concat!(
         include_str!("../rich_input/command.rs"),
+        include_str!("../rich_input/composer.rs"),
         include_str!("../rich_input/editor.rs"),
         include_str!("../rich_input/geometry.rs"),
         include_str!("../rich_input/gutter.rs"),

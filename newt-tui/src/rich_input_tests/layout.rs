@@ -1,6 +1,221 @@
 use super::*;
 use test_support::{emacs_editor, key, nano_editor, special, type_chars, vi_editor};
 
+/// The editor used to request a fixed two rows of chrome even when the
+/// headline wrapped or a message appeared below the prompt. The painter
+/// then laid out more than it had asked the terminal for.
+#[test]
+fn composer_reserves_the_wrapped_identity_and_message_it_paints() {
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+    let headline = "a long conversation title on a narrow screen";
+    let message = [Line::from("read this note"), Line::from("then this one")];
+    let mut editor = MountedEditor::new(Edit::Emacs, Some(1), Vec::new(), "draft");
+    let chrome = Chrome {
+        mouse_handed_back: false,
+        headline,
+        modal: Some(&message),
+        model: "demo",
+        endpoint: "",
+        gauge: None,
+        session: "session",
+        background_jobs: &[],
+        tabs: &[],
+        tools: "",
+    };
+    for width in [80, 23, 28, 80] {
+        let head = header_height(chrome.session, chrome.headline, width);
+        let rows = editor.wanted_rows(width, 30, &chrome);
+        assert_eq!(rows, head + 4, "width {width}");
+        let mut term = Terminal::new(TestBackend::new(width, rows + 6)).unwrap();
+        let area = ratatui::layout::Rect::new(0, 3, width, rows);
+        term.draw(|f| editor.draw_in(f, area, chrome, false))
+            .unwrap();
+        let line = |y| {
+            (0..width)
+                .map(|x| term.backend().buffer()[(x, y)].symbol())
+                .collect::<String>()
+        };
+        let input_y = area.y + head;
+        assert!(line(input_y).contains("❯ draft"), "{}", line(input_y));
+        assert!(line(input_y + 1).contains("read this note"));
+        assert!(line(input_y + 2).contains("then this one"));
+        assert!(line(area.bottom() - 1).starts_with('['));
+        #[cfg(all(unix, feature = "live-spill"))]
+        {
+            assert!(!editor.click(3, input_y + 1, || true));
+            assert!(editor.click(3, input_y, || true));
+        }
+    }
+}
+
+/// Shrinking to a single row must leave the draft visible even when the
+/// activity, status and tab rows all want the same space.
+#[test]
+fn composer_keeps_the_input_when_only_one_row_fits() {
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+    let cell = |number| crate::tab_bar::TabCell {
+        number,
+        label: "tab".into(),
+        active: number == 1,
+        degraded: false,
+        pending: false,
+    };
+    let mut term = Terminal::new(TestBackend::new(42, 1)).unwrap();
+    term.draw(|frame| {
+        draw(
+            frame,
+            &TextArea::new(vec!["keep me".into()]),
+            &emacs_editor(),
+            Some(1),
+            RichStatus {
+                session: "session",
+                tabs: &[cell(1), cell(2)],
+                ..Default::default()
+            },
+        );
+    })
+    .unwrap();
+    let text: String = term
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(text.contains("❯ keep me"), "{text}");
+}
+
+/// A session may lend the composer fewer rows than the editor measured.
+/// Cropping the first page used to hide the command that Enter would take.
+#[test]
+fn composer_shows_the_selected_command_in_a_reduced_viewport() {
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+    let mut palette = PaletteState::from_corpus();
+    palette.on_buffer_change("", "/");
+    palette.set_viewport(6);
+    for _ in 0..5 {
+        palette.move_down();
+    }
+    let expected = palette.completion().unwrap();
+    for (height, row) in [(4, 1), (3, 0), (2, 0)] {
+        let mut term = Terminal::new(TestBackend::new(80, height)).unwrap();
+        term.draw(|frame| {
+            draw(
+                frame,
+                &TextArea::new(vec!["/".into()]),
+                &emacs_editor(),
+                Some(1),
+                RichStatus {
+                    session: "session",
+                    palette: Some(&palette),
+                    ..Default::default()
+                },
+            );
+        })
+        .unwrap();
+        let selected: String = (0..80)
+            .map(|x| term.backend().buffer()[(x, row)].symbol())
+            .collect();
+        assert!(
+            selected.starts_with(&format!("❯ {}", expected.trim())),
+            "{selected:?} should show {expected:?} at height {height}"
+        );
+    }
+    assert_eq!(
+        palette.viewport(),
+        6,
+        "painting cannot change editing state"
+    );
+}
+
+/// An open plan can leave one row for the entire prompt. It used to show
+/// only the slash, even as the arrow keys changed Enter's target.
+#[test]
+fn a_one_row_palette_previews_the_selection_outside_the_clickable_draft() {
+    use ratatui::{backend::TestBackend, layout::Rect, Terminal};
+    let mut palette = PaletteState::from_corpus();
+    palette.on_buffer_change("", "/");
+    for _ in 0..5 {
+        palette.move_down();
+    }
+    let expected = palette.completion().unwrap();
+    for gutter in [None, Some(1), Some(19)] {
+        let mut term = Terminal::new(TestBackend::new(90, 6)).unwrap();
+        let area = Rect::new(4, 3, 80, 1);
+        let mut input = Rect::default();
+        term.draw(|frame| {
+            (input, _) = draw_in(
+                frame,
+                area,
+                &TextArea::new(vec!["/".into()]),
+                &emacs_editor(),
+                gutter,
+                RichStatus {
+                    session: "session",
+                    palette: Some(&palette),
+                    ..Default::default()
+                },
+            );
+        })
+        .unwrap();
+        let text = |from, to| {
+            (from..to)
+                .map(|x| term.backend().buffer()[(x, 3)].symbol())
+                .collect::<String>()
+        };
+        assert_eq!(input.x, area.x);
+        assert!(text(area.x, input.right()).trim().ends_with('/'));
+        let preview = text(input.right(), area.right());
+        assert!(
+            preview.contains(expected.trim()),
+            "expected {expected:?} in {preview:?}"
+        );
+        assert_eq!(palette.completion().as_ref(), Some(&expected));
+    }
+}
+
+#[test]
+fn composer_regions_cover_only_the_lent_rows_at_every_height() {
+    use ratatui::layout::Rect;
+    let regions = [
+        "activity", "identity", "palette", "draft", "command", "agents", "message", "status",
+        "tabs",
+    ];
+    let rows = composer::ChromeRows {
+        activity: true,
+        identity: 3,
+        agents: 4,
+        message: 2,
+        tabs: 1,
+    };
+    assert_eq!(rows.total(), 12);
+    for height in 0..=22 {
+        for (menu, ex) in [(0, false), (0, true), (5, false)] {
+            let area = Rect::new(6, 9, 40, height);
+            let layout = rows.project(area, menu, ex);
+            let mut occupied = Vec::new();
+            for id in regions {
+                let region = layout.area(id);
+                if !region.is_empty() {
+                    assert_eq!(region.x, area.x, "{id}");
+                    assert_eq!(region.width, area.width, "{id}");
+                    occupied.extend(region.y..region.bottom());
+                }
+            }
+            assert_eq!(occupied, (area.y..area.bottom()).collect::<Vec<_>>());
+            if height > 0 {
+                assert!(!layout.area(if ex { "command" } else { "draft" }).is_empty());
+            }
+            if height > 1 && menu > 0 {
+                assert!(!layout.area("palette").is_empty(), "height {height}");
+            }
+        }
+    }
+}
+
 /// Replace a footer `[YYYY-MM-DD HH:MM:SS]` stamp with fixed digits.
 ///
 /// For frame comparisons that must not depend on the wall clock. Narrow on
