@@ -4,6 +4,67 @@ use super::super::tests::{
 };
 use super::*;
 
+/// A short scroll-away session used to archive the screenful of blank
+/// layout rows between the artwork and the first committed prompt. A
+/// draft height change could even split the logo between two lines.
+#[test]
+#[serial_test::serial(tty_arbiter)]
+#[ignore = "real tmux terminal; weekly/release real-resource tier"]
+fn a_real_terminal_commits_initialization_without_layout_padding() {
+    for sticky in [true, false] {
+        let Some(term) = RealTerminal::open() else {
+            return;
+        };
+        let mut s = screen_on((term.tty(), term.tty()), 80, 24, 0, 24, &[], (0, 0));
+        s.anchor_footer = true;
+        let mut session = Session::new(false);
+        session.signal(Signal::Configure {
+            sticky,
+            percent: 40,
+            preview: 3,
+            color: newt_core::ColorMode::Mono,
+        });
+        session.capture(&[b"checking local configuration".to_vec()]);
+        session.transition(Phase::Ready);
+        let editor =
+            MountedEditor::new(crate::rich_input::Edit::Emacs, Some(0), Vec::new(), "draft");
+        for lines in [3, 6, 3] {
+            s.relayout(session.measure(80, 24, lines), 0).unwrap();
+            s.draw(&editor, test_chrome(), false, Some((&session, false)))
+                .unwrap();
+        }
+        let init = session.finished_lines();
+        s.insert_rows(init.iter().map(|line| line.as_bytes().to_vec()).collect())
+            .unwrap();
+        for i in 0..32 {
+            s.insert_rows(vec![format!("T{i:02}").into_bytes()])
+                .unwrap();
+            s.relayout(session.measure(80, 24, 3 + i % 2), 0).unwrap();
+            s.draw(&editor, test_chrome(), false, Some((&session, false)))
+                .unwrap();
+        }
+        // The last taller draft borrowed one transcript row. Give it
+        // back before reading the entire native transcript.
+        s.relayout(session.measure(80, 24, 3), 0).unwrap();
+        s.draw(&editor, test_chrome(), false, Some((&session, false)))
+            .unwrap();
+        let all = term.history(|r| r.iter().any(|line| line == "T31"));
+        let start = all
+            .iter()
+            .position(|l| l.contains("Session ready"))
+            .unwrap();
+        assert_eq!(start, 0, "blank rows or startup art in scrollback: {all:?}");
+        assert!(all[start].starts_with("▶ Initialization"), "{all:?}");
+        assert_eq!(
+            all.iter().filter(|l| l.contains("New Tech Agent")).count(),
+            usize::from(sticky)
+        );
+        let expected: Vec<_> = (0..32).map(|i| format!("T{i:02}")).collect();
+        assert_eq!(transcript_rows(&all), expected, "{all:?}");
+        assert_eq!(s.viewport_rect().bottom(), 24);
+    }
+}
+
 /// The launch art used to scroll away before the first prompt and
 /// leave a stale starting message in the transcript. The Rich session
 /// should hold one live header above the whole conversation.
@@ -92,7 +153,7 @@ fn a_real_terminal_pins_or_releases_the_header_without_losing_replies() {
         assert_eq!(transcript_rows(&archive), expected, "{archive:?}");
         assert_eq!(
             archive.join("\n").matches("New Tech Agent").count(),
-            1,
+            usize::from(sticky),
             "{archive:?}"
         );
         for (cols, rows) in [(80, 24), (80, 21), (39, 13), (80, 24), (100, 35)] {
