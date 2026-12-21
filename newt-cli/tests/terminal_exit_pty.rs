@@ -214,7 +214,7 @@ fn exercise_rich_resizes(pty: &Pty, pid: u32, screen: &mut String) -> Result<Str
     Ok(expected)
 }
 
-async fn run_case(surface: Surface, customized: bool, provider_turn: bool, resize_editor: bool) {
+async fn provider_fixture() -> (MockServer, tempfile::TempDir, PathBuf) {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/v1/models"))
@@ -259,6 +259,76 @@ net = []
     )
     .expect("isolated config");
 
+    (server, root, config)
+}
+
+/// #3794. Run the real chat loop with a real pipe, both with and without
+/// --plain. Long input is echoed once. No Rich TUI projection may leak
+/// into a log, including the disclosure handle on the third wrapped row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial(terminal_exit_pty)]
+async fn piped_chat_keeps_one_prompt_one_answer_and_no_preview() {
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
+    for plain in [true, false] {
+        let (_server, root, config) = provider_fixture().await;
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_newt"));
+        common::isolate(&mut cmd, root.path());
+        if plain {
+            cmd.arg("--plain");
+        }
+        let mut child = cmd
+            .args(["--no-splash", "--ephemeral", "--no-prompt-for-permissions"])
+            .arg("--config")
+            .arg(config)
+            .env("TERM", "xterm-256color")
+            .env("NEWT_NO_MODEL_PULL", "1")
+            .env("NEWT_PROMPT", LEAN_READY)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let line = format!(
+            "START_MARKER  {}  {PROMPT}  END_MARKER",
+            "context ".repeat(55)
+        );
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(format!("{line}\n/exit\n").as_bytes())
+            .await
+            .unwrap();
+        let out = tokio::time::timeout(BUDGET, child.wait_with_output())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{:?}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(text.contains(&line), "{text}");
+        for expected in ["START_MARKER", "END_MARKER", "TERM_EXIT_ANSWER."] {
+            assert_eq!(text.matches(expected).count(), 1, "{text}");
+        }
+        for excluded in [
+            "F6 history",
+            "F7 plan",
+            "Session ready",
+            " more\n",
+            "input disabled",
+        ] {
+            assert!(!text.contains(excluded), "{text}");
+        }
+    }
+}
+
+async fn run_case(surface: Surface, customized: bool, provider_turn: bool, resize_editor: bool) {
+    let (server, root, config) = provider_fixture().await;
     let pty = if resize_editor {
         // Resize rebuilds the inline viewport and asks for the cursor again.
         // Supply the terminal half of that protocol while testing input and

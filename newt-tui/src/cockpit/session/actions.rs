@@ -1,7 +1,9 @@
 //! Bridge the process-local spill archive to the mounted session. The only
 //! transcript write happens in the presenter, after a call has settled.
 use super::{Address, Entry, Item, Runtime, HISTORY};
-use crate::session_history::{History, Row};
+use crate::cockpit::ansi::{clip_to_width, visible_width};
+use crate::session_history::{History, Row, Voice};
+use newtui::components::accordion::{Accordion, AccordionSpec, EntryWindow, Presentation};
 use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Default)]
@@ -48,11 +50,13 @@ impl Body {
             .get(index + 1)
             .filter(|p| p.0 == n)
             .map_or(line.len(), |p| p.1);
-        Some(format!(
-            " {} {}",
-            if n == 0 && start == 0 { "$" } else { "|" },
-            line.get(start..end)?
-        ))
+        let mark = match (self.row.voice, index) {
+            (Some(Voice::Human), 0) => ">  ",
+            (Some(Voice::Assistant), 0) => "*  ",
+            (None, _) if n == 0 && start == 0 => " $ ",
+            _ => " | ",
+        };
+        Some(format!("{mark}{}", line.get(start..end)?))
     }
 
     fn item(&self) -> Entry {
@@ -63,7 +67,48 @@ impl Body {
             // the full retained body on expansion, before the next paint.
             item = item.detail(&row.id, self.starts.len().max(1));
         }
-        Entry::Activity(item)
+        match row.voice {
+            Some(Voice::Human) => Entry::Authored(item),
+            Some(Voice::Assistant) => Entry::Text(item),
+            None => Entry::Activity(item),
+        }
+    }
+
+    fn display(&self, line: usize, window: &EntryWindow) -> Option<String> {
+        let mut text = self.text(line)?;
+        if line == 0 && self.row.voice.is_some() && self.row.omitted > 0 {
+            text.insert_str(3, "[truncated] ");
+        }
+        let handle = |n| format!(" > {n} more");
+        let cells = visible_width(text.as_bytes()).saturating_sub(3);
+        if let Some(d) = window
+            .disclosure(self.width, cells, |n| handle(n).len())
+            .filter(|d| d.row == line)
+        {
+            let bytes = clip_to_width(text.as_bytes(), d.text_cells + 3);
+            text = String::from_utf8_lossy(&bytes).into_owned();
+            text.push_str(&handle(d.unread_rows));
+        }
+        Some(text)
+    }
+
+    // Native scrollback receives the original preview exactly once. A
+    // manual expansion in the live view cannot change the transcript.
+    fn publish(self, preview_rows: u16, out: &mut Vec<String>) {
+        let Entry::Authored(item) = self.item() else {
+            return;
+        };
+        if self.starts.is_empty() {
+            out.push(self.row.summary);
+            return;
+        }
+        let n = self.starts.len();
+        let mut list = Accordion::new(AccordionSpec::new(n, n), []).expect("empty list");
+        list.refresh_entries([(item, Presentation::Authored { preview_rows })])
+            .expect("one prompt");
+        if let Some(window) = list.entry_window(&self.row.id) {
+            out.extend(window.rows.clone().filter_map(|i| self.display(i, &window)));
+        }
     }
 }
 
@@ -96,7 +141,8 @@ impl Actions {
             .retain(|id, _| history.iter().any(|r| &r.id == id));
         for row in history {
             let reading = list.and_then(|l| l.reading(&row.id));
-            let open = reading.is_some_and(|r| r.expanded)
+            let open = row.voice.is_some()
+                || reading.is_some_and(|r| r.expanded)
                 || (row.active && !reading.is_some_and(|r| r.manual == Some(false)));
             let cached = old.remove(&row.id).filter(|b| {
                 b.width == width
@@ -123,8 +169,27 @@ impl Actions {
             .is_some_and(|b| b.row.committed)
     }
 
-    pub(super) fn text(&self, index: usize, line: usize) -> Option<String> {
-        self.visible.get(index.checked_sub(1)?)?.text(line)
+    pub(super) fn text(
+        &self,
+        index: usize,
+        line: usize,
+        list: &Accordion,
+    ) -> Option<(String, Option<Voice>)> {
+        let body = self.visible.get(index.checked_sub(1)?)?;
+        let text = body.display(line, &list.entry_window(&body.row.id)?)?;
+        Some((text, body.row.voice))
+    }
+
+    pub(super) fn publish(&self, cols: u16, preview: u16, out: &mut Vec<String>) {
+        let Some(log) = &self.log else { return };
+        let width = usize::from(cols.saturating_sub(3)).max(1);
+        for row in log.take_completed() {
+            if row.voice == Some(Voice::Human) {
+                Body::measure(row, width, true).publish(preview, out);
+            } else {
+                out.push(row.summary);
+            }
+        }
     }
 
     /// A first inspection starts with the command. A previous read wins

@@ -145,3 +145,16 @@ fn live_session_defaults_stick_and_the_banner_can_scroll_away() {
     assert!(scroll.scroll_banner);
     assert_eq!(scroll.spill_window_percent, 60);
 }
+
+/// #3794. Zero selects the whole prompt and positive values count wrapped
+/// rows. The default leaves the first three visible in the history.
+#[test]
+fn preview_rows_for_a_submitted_prompt_are_a_tui_setting() {
+    let defaults: TuiConfig = toml::from_str("").unwrap();
+    assert_eq!(defaults.prompt_preview_rows, 3);
+    assert_eq!(TuiConfig::default().prompt_preview_rows, 3);
+    for rows in [0, 1, 6] {
+        let custom: TuiConfig = toml::from_str(&format!("prompt_preview_rows = {rows}")).unwrap();
+        assert_eq!(custom.prompt_preview_rows, rows);
+    }
+}

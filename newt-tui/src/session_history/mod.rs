@@ -2,6 +2,8 @@
 //! summaries in invocation order. Only the session spill archive owns
 //! completed detail, and the presenter holds a snapshot for one paint.
 mod call;
+mod landmarks;
+pub(crate) use landmarks::{Submission, Voice};
 mod summary;
 #[cfg(test)]
 mod tests;
@@ -33,6 +35,7 @@ struct Log {
 struct Entry {
     id: String,
     summary: String,
+    voice: Option<Voice>,
     command: Option<String>,
     detail: Detail,
     committed: bool,
@@ -50,6 +53,7 @@ enum Detail {
 pub(crate) struct Row {
     pub(crate) id: String,
     pub(crate) summary: String,
+    pub(crate) voice: Option<Voice>,
     pub(crate) active: bool,
     pub(crate) committed: bool,
     pub(crate) command: Option<String>,
@@ -84,6 +88,7 @@ impl Log {
         self.items.push_back(Entry {
             id: id.clone(),
             summary,
+            voice: None,
             command,
             detail,
             committed: false,
@@ -164,17 +169,25 @@ impl History {
 
     /// Only the contiguous, settled prefix can leave the owned viewport.
     /// A later success cannot overtake the earlier failure in scrollback.
-    pub(crate) fn commit(&self) -> Vec<String> {
+    pub(crate) fn take_completed(&self) -> Vec<Row> {
         let archive = self.archive.upgrade();
         let mut rows = Vec::new();
         for item in self.lock().items.iter_mut().filter(|item| !item.committed) {
             if matches!(item.detail, Detail::Live(_)) {
                 break;
             }
-            rows.push(item.row(archive.as_deref()).summary);
+            rows.push(item.row(archive.as_deref()));
             item.committed = true;
         }
         rows
+    }
+
+    #[cfg(test)]
+    pub(crate) fn commit(&self) -> Vec<String> {
+        self.take_completed()
+            .into_iter()
+            .map(|r| r.summary)
+            .collect()
     }
 }
 
@@ -183,6 +196,7 @@ impl Entry {
         let mut row = Row {
             id: self.id.clone(),
             summary: self.summary.clone(),
+            voice: self.voice,
             active: false,
             committed: self.committed,
             command: self.command.clone(),

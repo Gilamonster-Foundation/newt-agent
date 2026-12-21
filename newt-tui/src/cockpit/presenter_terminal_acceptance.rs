@@ -243,7 +243,9 @@ pub(crate) fn flock_wq_case() {
         reply,
     };
     cockpit.handle_request(request).unwrap();
-    cockpit.on_outcome(EditorOutcome::LineThenQuit("hi".into()));
+    cockpit
+        .on_outcome(EditorOutcome::LineThenQuit("hi".into()))
+        .unwrap();
     assert!(matches!(read.try_recv(), Ok(Ok(ReadOutcome::EndAndQuit))));
     assert!(!cockpit.surface.take_end_quit());
     assert!(cockpit.queued.is_empty());
@@ -568,7 +570,9 @@ fn buffered_input_case() {
         })
         .unwrap();
     cockpit.pending_read = None;
-    cockpit.on_outcome(EditorOutcome::Line("steer the turn".into()));
+    cockpit
+        .on_outcome(EditorOutcome::Line("steer the turn".into()))
+        .unwrap();
     cockpit.sync_queued();
     assert_eq!(cockpit.screen.queued, 1, "it shows as queued until read");
     {
@@ -582,8 +586,12 @@ fn buffered_input_case() {
         cockpit.dirty,
         "the chip must redraw without a key or a request"
     );
-    cockpit.on_outcome(EditorOutcome::Line("typed in the last round".into()));
-    cockpit.on_outcome(EditorOutcome::Line("/status".into()));
+    cockpit
+        .on_outcome(EditorOutcome::Line("typed in the last round".into()))
+        .unwrap();
+    cockpit
+        .on_outcome(EditorOutcome::Line("/status".into()))
+        .unwrap();
     cockpit.handle_request(SurfaceRequest::TurnEnded).unwrap();
     assert_eq!(inbox.pending(), 0, "a later turn must not read it as well");
     for expected in ["typed in the last round", "/status"] {
@@ -615,9 +623,13 @@ fn buffered_input_case() {
         .unwrap();
     // The session is in its turn, not waiting on a read.
     cockpit.pending_read = None;
-    cockpit.on_outcome(EditorOutcome::Line("typed before leaving".into()));
+    cockpit
+        .on_outcome(EditorOutcome::Line("typed before leaving".into()))
+        .unwrap();
     assert_eq!(cockpit.queued.len(), 1);
-    cockpit.on_outcome(EditorOutcome::Line("/exit".into()));
+    cockpit
+        .on_outcome(EditorOutcome::Line("/exit".into()))
+        .unwrap();
     assert!(
         cancel.load(Ordering::SeqCst),
         "an exit typed mid-turn must stop the turn"
@@ -1512,7 +1524,9 @@ fn operator_typed(cockpit: &mut Presenter, line: &str) {
             reply,
         })
         .unwrap();
-    cockpit.on_outcome(EditorOutcome::Line(line.into()));
+    cockpit
+        .on_outcome(EditorOutcome::Line(line.into()))
+        .unwrap();
 }
 
 /// Present the optional decision first, then one
