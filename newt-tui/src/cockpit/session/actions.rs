@@ -1,6 +1,6 @@
 //! Bridge the process-local spill archive to the mounted session. The only
 //! transcript write happens in the presenter, after a call has settled.
-use super::{Address, Entry, Item, Runtime, HISTORY};
+use super::{paint::COLLAPSED, Address, Entry, Item, Runtime, HISTORY};
 use crate::cockpit::ansi::{clip_to_width, visible_width};
 use crate::session_history::{History, Row, Voice};
 use newtui::components::accordion::{Accordion, AccordionSpec, EntryWindow, Presentation};
@@ -79,10 +79,10 @@ impl Body {
         if line == 0 && self.row.voice.is_some() && self.row.omitted > 0 {
             text.insert_str(3, "[truncated] ");
         }
-        let handle = |n| format!(" > {n} more");
+        let handle = |n| format!(" {COLLAPSED} {n} more");
         let cells = visible_width(text.as_bytes()).saturating_sub(3);
         if let Some(d) = window
-            .disclosure(self.width, cells, |n| handle(n).len())
+            .disclosure(self.width, cells, |n| visible_width(handle(n).as_bytes()))
             .filter(|d| d.row == line)
         {
             let bytes = clip_to_width(text.as_bytes(), d.text_cells + 3);
