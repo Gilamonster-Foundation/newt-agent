@@ -653,7 +653,8 @@ macros there to dodge TOML escaping)."
         "editor" => {
             "\
 /settings edit-mode <vi|emacs|nano> [--save] — switch now and optionally save your default
-(/vi · /emacs · /nano · /edit-mode are retired, #3571: they answer with a pointer here.)
+/vi switches the next prompt to Vi for this session.
+Use /settings edit-mode emacs or /settings edit-mode nano to switch back.
 
   vi      modal vi keys (Esc=NORMAL; i/a/o insert; :w send, :wq send+end+quit)
   emacs   emacs/readline keys (Enter sends; Ctrl-O newline; C-x C-c exit)
@@ -909,7 +910,7 @@ pub(crate) fn help_lines_for(in_herdr: bool) -> &'static [&'static str] {
         "  /auth                     - choose MCP servers to sign in",
         "  /spill [status|N|reset|summary|excerpt|last|open [ID]] - tool output",
         "  /settings prompt \"<template>\" - set the prompt for this session; reset to revert",
-        "  /settings edit-mode <vi|emacs|nano> [--save] - switch now and optionally save your default",
+        "  /settings edit-mode <vi|emacs|nano> [--save] - switch now or use /vi for this session",
         "  ! <command>              - run a host command interactively (e.g. ! pa login) — you, not the agent",
         "  /cd [dir]                - change the session working dir (shown in prompt), confined below the start dir; bare /cd returns to the root — use ! for pwd/ls/rm/…",
         "  Esc                      - while the agent is working: interrupt the turn, back to your prompt",
