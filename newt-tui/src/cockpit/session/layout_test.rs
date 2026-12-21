@@ -49,7 +49,7 @@ fn render_follows_slots_instead_of_declaration_order() {
         .map(|row| row.iter().map(|c| c.symbol()).collect())
         .collect();
     assert!(rows[0].starts_with("▼ Plan 0/2"), "{rows:?}");
-    assert!(rows[usize::from(height - 5)].starts_with("▶ Session ready"));
+    assert!(rows[usize::from(height - 5)].starts_with("▶ Initialization · Session ready"));
 }
 
 /// The old pointer dispatched to history when a plan occupied the first row.
@@ -364,7 +364,7 @@ fn remapping_the_inspectors_updates_keys_and_their_hints() {
 /// Publication to scrollback must use the same preview as the live prompt.
 #[cfg(feature = "live-spill")]
 #[test]
-fn prompt_disclosure_uses_the_file_limit_and_measures_the_triangle_in_cells() {
+fn prompt_disclosure_reserves_a_row_inside_the_file_limit() {
     use crate::{completed_spill::CompletedSpillArchive, session_history::Submission};
     let mut s = plan_first();
     let archive = Arc::new(CompletedSpillArchive::default());
@@ -376,6 +376,6 @@ fn prompt_disclosure_uses_the_file_limit_and_measures_the_triangle_in_cells() {
     );
     s.measure(20, 24, 1);
     let rows = s.finished_lines();
-    assert_eq!(rows.last().unwrap(), " | 12345678 ▶ 2 more");
+    assert_eq!(rows.last().unwrap(), "▸ more...");
     assert!(s.finished_lines().is_empty());
 }
