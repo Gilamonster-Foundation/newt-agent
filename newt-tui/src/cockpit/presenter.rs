@@ -787,8 +787,6 @@ impl<W: Write> Screen<W> {
         }
         #[cfg(feature = "live-spill")]
         self.scrollback.resize();
-        // Native reflow may pull older rows into the space we owned.
-        self.padding = 0;
         // The terminal has reflowed every row already: a highlight cannot be put back where
         // it was painted, and repainting by the old geometry would scribble on the new one.
         #[cfg(feature = "live-spill")]
