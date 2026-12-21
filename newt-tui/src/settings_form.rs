@@ -33,12 +33,8 @@
 //! "instrument one", and making the mutation unreachable without the recorder
 //! is what stops the thirty-fifth from reintroducing the gap.
 //!
-//! # The deprecated verbs still work
-//!
-//! Operators have muscle memory. `/vi` does not become "unknown command" and
-//! does not become a lecture — it applies the setting AND names where the
-//! setting now lives. Routing it through [`apply`] rather than leaving the old
-//! arm in place is what keeps "one mutation path" true rather than aspirational.
+//! The session shortcut `/vi` uses [`apply_and_record`] with the typed
+//! spelling. Only an explicit `/settings edit-mode … --save` writes a default.
 
 use newt_core::interaction_surface::SurfaceInteraction;
 use newt_core::settings_receipt::SettingChange;
