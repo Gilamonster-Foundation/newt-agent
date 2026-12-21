@@ -341,6 +341,94 @@ async fn piped_chat_keeps_one_prompt_one_answer_and_no_preview() {
     }
 }
 
+fn terminal_command(
+    surface: Surface,
+    root: &std::path::Path,
+    config: &std::path::Path,
+    pty: &Pty,
+) -> Command {
+    let binary = std::env::var_os("NEWT_TERMINAL_EXIT_TEST_BIN")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_newt")));
+    let mut cmd = Command::new(binary);
+    // The hermetic setup (#2665) starts from a cleared environment: no
+    // ambient helper/reporting connection, proxy, permission bypass or input
+    // mode reaches the child. Child-only; sibling tests keep their environment.
+    common::isolate(&mut cmd, root);
+    cmd.args(["--no-splash", "--ephemeral", "--no-prompt-for-permissions"])
+        .arg("--config")
+        .arg(config)
+        .env("NEWT_DISABLE_OCAP", "0")
+        .env("NEWT_FULL_ACCESS", "0")
+        .env("NEWT_EDIT_MODE", "emacs")
+        .env("NEWT_NO_MODEL_PULL", "1")
+        .env("NEWT_PROMPT", LEAN_READY)
+        .env("TERM", "xterm-256color")
+        .stdin(pty.slave_stdio())
+        .stdout(pty.slave_stdio())
+        .stderr(pty.slave_stdio())
+        .kill_on_drop(true);
+    surface.configure(&mut cmd);
+    cmd
+}
+
+// Always reap, including timeout cases. A killed child never proves clean exit.
+async fn wait_for_exit(
+    mut child: tokio::process::Child,
+    requested: bool,
+) -> Option<std::process::ExitStatus> {
+    if requested {
+        if let Ok(Ok(status)) = tokio::time::timeout(BUDGET, child.wait()).await {
+            return Some(status);
+        }
+    }
+    let _ = child.start_kill();
+    tokio::time::timeout(BUDGET, child.wait())
+        .await
+        .expect("stalled fixture child did not reap within its budget")
+        .expect("reap stalled fixture child");
+    None
+}
+
+/// Ground the startup gate with real MCP discovery. Even a skipped server
+/// ended the interruptible turn early, leaving the prompt disabled forever.
+#[cfg(feature = "rich-tui")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial(terminal_exit_pty)]
+async fn skipped_mcp_server_allows_ready_prompt_and_ctrl_d() {
+    let (_server, root, config) = provider_fixture().await;
+    std::fs::write(
+        root.path().join(".mcp.json"),
+        r#"{"mcpServers":{"startup-probe":{"command":"never-run-this-fixture"}}}"#,
+    )
+    .unwrap();
+    let pty = Pty::open_with_cursor_reply(1, 1);
+    let baseline = seed_baseline(&pty, false);
+    let child = terminal_command(Surface::Cockpit, root.path(), &config, &pty)
+        .spawn()
+        .unwrap();
+    let ready = pty.wait_for_screen(Surface::Cockpit.ready_marker(), BUDGET);
+    let mut screen = pty.screen();
+    if ready {
+        // Open Initialization to prove this launch actually ran MCP setup.
+        pty.type_in("\x1b[17~\x1b[C");
+    }
+    let skipped = ready && pty.wait_for_screen_after("startup-probe", "skipped", BUDGET);
+    if skipped {
+        pty.type_in("\x1b[17~\x04");
+    }
+    let status = wait_for_exit(child, skipped).await;
+    let restored = pty.termios_snapshot();
+    screen.push_str(&pty.screen_to_eof());
+    assert!(
+        status.is_some_and(|s| s.success()),
+        "ready={ready}, skipped={skipped}, exit={status:?}: {screen:?}"
+    );
+    assert!(!screen.contains("Startup failed"), "{screen:?}");
+    Surface::Cockpit.assert_selected(&screen);
+    assert_eq!(restored, baseline);
+}
+
 async fn run_case(surface: Surface, customized: bool, provider_turn: bool, resize_editor: bool) {
     let (server, root, config) = provider_fixture().await;
     let pty = if resize_editor {
@@ -355,28 +443,7 @@ async fn run_case(surface: Surface, customized: bool, provider_turn: bool, resiz
     if matches!(surface, Surface::Short) {
         pty.resize(4, 80);
     }
-    let binary = std::env::var_os("NEWT_TERMINAL_EXIT_TEST_BIN")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_newt")));
-    let mut cmd = Command::new(binary);
-    // The hermetic setup (#2665) starts from a cleared environment: no
-    // ambient helper/reporting connection, proxy, permission bypass or input
-    // mode reaches the child. Child-only; sibling tests keep their environment.
-    common::isolate(&mut cmd, root.path());
-    cmd.args(["--no-splash", "--ephemeral", "--no-prompt-for-permissions"])
-        .arg("--config")
-        .arg(&config)
-        .env("NEWT_DISABLE_OCAP", "0")
-        .env("NEWT_FULL_ACCESS", "0")
-        .env("NEWT_EDIT_MODE", "emacs")
-        .env("NEWT_NO_MODEL_PULL", "1")
-        .env("NEWT_PROMPT", LEAN_READY)
-        .env("TERM", "xterm-256color")
-        .stdin(pty.slave_stdio())
-        .stdout(pty.slave_stdio())
-        .stderr(pty.slave_stdio())
-        .kill_on_drop(true);
-    surface.configure(&mut cmd);
+    let mut cmd = terminal_command(surface, root.path(), &config, &pty);
     // Classic and lean surfaces must ignore even a missing cockpit layout.
     let layout = root.path().join("session.yaml");
     if customized {
@@ -387,7 +454,7 @@ async fn run_case(surface: Surface, customized: bool, provider_turn: bool, resiz
         let template = include_str!("../../newt-tui/assets/session.yaml");
         std::fs::write(&layout, template.replace("label: Newt", "label: Opening")).unwrap();
     }
-    let mut child = cmd.spawn().expect("spawn real CLI on the owned PTY");
+    let child = cmd.spawn().expect("spawn real CLI on the owned PTY");
     // Command retains its reusable Stdio handles after spawn. Drop those
     // parent-side slave duplicates so child exit can produce real PTY EOF.
     drop(cmd);
@@ -465,23 +532,7 @@ async fn run_case(surface: Surface, customized: bool, provider_turn: bool, resiz
         }
     }
 
-    // Always reap before asserting, including startup/answer timeout cases.
-    // A killed child is diagnostic failure, never evidence of clean /exit.
-    let status = if ready && resized.is_ok() && ready_after_answer {
-        match tokio::time::timeout(BUDGET, child.wait()).await {
-            Ok(Ok(status)) => Some(status),
-            _ => None,
-        }
-    } else {
-        None
-    };
-    if status.is_none() {
-        let _ = child.start_kill();
-        tokio::time::timeout(BUDGET, child.wait())
-            .await
-            .expect("stalled fixture child did not reap within its budget")
-            .expect("reap stalled fixture child");
-    }
+    let status = wait_for_exit(child, ready && resized.is_ok() && ready_after_answer).await;
     let restored = pty.termios_snapshot();
     screen.push_str(&pty.screen_to_eof());
     let case = format!(
