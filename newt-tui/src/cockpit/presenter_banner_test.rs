@@ -247,3 +247,60 @@ fn a_real_terminal_returns_the_header_and_prompt_after_inline_questions() {
         );
     }
 }
+
+/// A scrolling logo used to flash on startup and disappear on the first
+/// turn. The launching command, complete artwork and Initialization must
+/// stay together after a short conversation, a long one and exit.
+#[test]
+#[ignore = "real tmux terminal; weekly/release real-resource tier"]
+#[serial_test::serial(tty_arbiter)]
+fn scrolling_logo_marks_the_launch_once_in_native_history() {
+    let Some(term) = RealTerminal::open() else {
+        return;
+    };
+    let mut s = screen_on((term.tty(), term.tty()), 80, 24, 0, 24, &[], (0, 0));
+    s.anchor_footer = true;
+    let mut session = Session::new(false);
+    session.signal(Signal::Configure {
+        sticky: false,
+        percent: 40,
+        preview: 3,
+        color: newt_core::ColorMode::Mono,
+    });
+    session.transition(Phase::Ready);
+    let editor = MountedEditor::new(crate::rich_input::Edit::Emacs, Some(0), Vec::new(), "draft");
+    s.relayout(session.measure(80, 24, 3), 0).unwrap();
+    s.insert_rows(vec![b"LAUNCH".to_vec()]).unwrap();
+    s.draw(&editor, test_chrome(), false, Some((&session, false)))
+        .unwrap();
+    let mark: Vec<_> = session
+        .banner_lines("local", false)
+        .iter()
+        .map(|line| line.to_string().trim_end().to_owned())
+        .collect();
+    assert_eq!(mark.len(), 8);
+    s.commit_session(&mut session, "local").unwrap();
+    s.commit_session(&mut session, "local").unwrap();
+    s.insert_rows(vec![b"FIRST".to_vec()]).unwrap();
+    s.relayout(session.measure(80, 24, 3), 0).unwrap();
+    s.draw(&editor, test_chrome(), false, Some((&session, false)))
+        .unwrap();
+    let live = term.screen(|r| r[20] == "FIRST");
+    assert_eq!(live[10], "LAUNCH", "{live:?}");
+    assert_eq!(live[11..19], mark, "{live:?}");
+    assert_eq!(live[19], "▶ Initialization · Session ready");
+    #[cfg(feature = "live-spill")]
+    assert!(s.click_target(19).contains(&19));
+    s.insert_rows((0..32).map(|n| format!("T{n:02}").into_bytes()).collect())
+        .unwrap();
+    s.shutdown(b"done").unwrap();
+    let all = term.history(|r| r.iter().any(|l| l == "done"));
+    assert_eq!(all[0], "LAUNCH", "{all:?}");
+    assert_eq!(all[1..9], mark, "{all:?}");
+    assert_eq!(all[9..11], ["▶ Initialization · Session ready", "FIRST"]);
+    assert_eq!(
+        all.iter().filter(|l| l.contains("New Tech Agent")).count(),
+        1
+    );
+    assert_eq!(transcript_rows(&all).len(), 32);
+}
