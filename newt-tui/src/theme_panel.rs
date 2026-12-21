@@ -1,7 +1,7 @@
 //! Hosted theme editor. Draft styles are confined to preview rows until apply.
+use crate::modal::{Detail, Regions};
 use crossterm::style::{Attribute, Color};
 use newt_core::tty::theme::{active, parse_color, preferences, role_name, Theme, ALL_ROLES};
-use ratatui::layout::{Constraint, Layout};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
@@ -171,20 +171,15 @@ impl Screen for ThemePanel {
         } else {
             status_line(&self.status)
         };
-        let inner = crate::modal::frame(
+        let regions = Regions::new(frame.area(), Detail::Preview(6));
+        regions.draw(
             frame,
-            frame.area(),
             &crate::modal::Chrome {
                 title: "themes · draft preview",
                 ..Default::default()
             },
         );
-        let [form, preview, footer] = Layout::vertical([
-            Constraint::Min(1),
-            Constraint::Length(6),
-            Constraint::Length(1),
-        ])
-        .areas(inner);
+        let form = regions.body;
         let rows = self.rows();
         let cursor = crate::list_cursor::ListCursor::new(
             rows.len(),
@@ -243,8 +238,8 @@ impl Screen for ThemePanel {
                 styled(Role::Spill, "57 lines hidden · /spill open 20"),
             ]),
         ];
-        frame.render_widget(Paragraph::new(previews), preview);
-        frame.render_widget(Paragraph::new(bottom), footer);
+        frame.render_widget(Paragraph::new(previews), regions.detail);
+        frame.render_widget(Paragraph::new(bottom), regions.legend);
     }
 
     fn key(&mut self, key: Key) -> Flow {
@@ -499,6 +494,32 @@ mod tests {
                     screen.contains(expected),
                     "{expected} missing at height {height}"
                 );
+            }
+        }
+    }
+
+    /// At four rows the preview used to push the selected field or the
+    /// key legend out of the window when the terminal shrank.
+    #[test]
+    fn a_small_theme_preview_yields_to_the_active_field_and_exit_keys() {
+        let original = Theme::builtin();
+        let mut panel = ThemePanel::from_themes(original.clone(), vec![original], String::new());
+        panel.selected = LABELS.len() - 1;
+        for height in 4..=10 {
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(90, height)).unwrap();
+            terminal.draw(|frame| panel.draw(frame)).unwrap();
+            let rows: Vec<String> = terminal
+                .backend()
+                .buffer()
+                .content
+                .chunks(90)
+                .map(|row| row.iter().map(|cell| cell.symbol()).collect())
+                .collect();
+            assert!(rows[1].contains("Save name"), "{rows:?}");
+            assert!(rows[rows.len() - 2].contains("Esc"), "{rows:?}");
+            if height > 4 {
+                assert!(rows[2].contains("Preview:"), "{rows:?}");
             }
         }
     }

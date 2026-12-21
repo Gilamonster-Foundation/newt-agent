@@ -1,0 +1,36 @@
+# Rich dialogs. The host supplies measurements, never the request or answer.
+# Reserve the legend first, then the editor, then the scrollable content.
+version: 1
+root:
+  id: window
+  kind: frame
+  children:
+    - id: form
+      slot: body
+      kind: frame
+      children:
+        - id: heading
+          slot: header
+          kind: status
+          source: heading
+          visible: has_heading
+        - id: content
+          slot: body
+          kind: host
+          source: content
+        - id: preview
+          slot: above_input
+          kind: host
+          source: preview
+          visible: has_preview
+        - id: answer
+          slot: footer
+          kind: input
+          source: answer
+          visible: has_answer
+          max_rows: 1
+    - id: legend
+      slot: footer
+      kind: host
+      source: legend
+      visible: has_legend

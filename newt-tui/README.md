@@ -139,6 +139,16 @@ Permissions, Audit, Backends, Themes, MCP, Inference, and Workspaces. Commands
 such as `/model`, `/backends`, and `/permissions` remain available as direct
 shortcuts.
 
+Rich panels and dialogs use the bundled [NewtUI layout](assets/modal.yaml).
+The bottom row shows the available keys, a command or a status message.
+In a short pane the theme preview shrinks to keep the selected field visible.
+
+In a clarification dialog, use **↑** and **↓** to follow the selected
+option. **Page Up**, **Page Down** or the mouse wheel let you reread a
+long question while keeping your draft. The answer stays above the key
+legend. `NEWT_TUI_LAYOUT` only changes the session. Requests for permission
+always use the bundled dialog layout.
+
 ### Shepherd mode and the sub-agent list
 
 `/flock shepherd on|off` decides who implements an approved plan. With `on`,

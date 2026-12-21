@@ -1087,19 +1087,16 @@ pub(crate) fn render_panel_with_styles(
     val_w: usize,
     styles: impl Fn(&RowView) -> (Style, Style),
 ) {
-    // The edge comes from `modal::frame`, which every dialog now shares. The
-    // panel used to own the only border in the crate; making it the SHARED one
-    // is how the pagers and the permission prompt got an edge at all.
-    let inner = crate::modal::frame(
+    let regions = crate::modal::Regions::new(f.area(), crate::modal::Detail::None);
+    regions.draw(
         f,
-        f.area(),
         &crate::modal::Chrome {
             title: title.trim(),
             ..crate::modal::Chrome::default()
         },
     );
 
-    let visible = usize::from(inner.height.saturating_sub(1));
+    let visible = usize::from(regions.body.height);
     let selected = rows.iter().position(|row| row.selected).unwrap_or(0);
     let top = crate::list_cursor::ListCursor::new(rows.len(), visible, selected).top();
     let mut lines: Vec<Line> = Vec::new();
@@ -1132,22 +1129,15 @@ pub(crate) fn render_panel_with_styles(
         }
         lines.push(Line::from(spans));
     }
-    // The hint sits on the box's last line, not under the last row: a hint
-    // floating mid-box reads as "that is everything" when the list scrolls.
-    lines.resize(visible, Line::default());
-    lines.push(bottom);
-    render_scroll_gutter(f, inner, rows.len(), top, visible);
-
-    let para = Paragraph::new(lines);
-    f.render_widget(
-        para,
-        Rect {
-            x: inner.x + 1,
-            y: inner.y,
-            width: inner.width.saturating_sub(1),
-            height: inner.height,
-        },
-    );
+    render_scroll_gutter(f, regions.body, rows.len(), top, visible);
+    // The command line aligns with the rows, even when the list is short.
+    let inset = |rect: Rect| Rect {
+        x: rect.x.saturating_add(1),
+        width: rect.width.saturating_sub(1),
+        ..rect
+    };
+    f.render_widget(Paragraph::new(lines), inset(regions.body));
+    f.render_widget(Paragraph::new(bottom), inset(regions.legend));
 }
 
 /// A left-edge scrollbar in the column `render_panel` leaves free, drawn only
