@@ -314,9 +314,9 @@ struct Screen<W: Write = File> {
     /// The session frame reserves a footer at the bottom through reflow.
     anchor_footer: bool,
     banner: banner::Banner,
-    /// Blank lines inserted at the top by folding the inline plan. Valid
-    /// until another operation moves or repaints the transcript.
-    plan_padding: u16,
+    /// Empty rows we inserted just below the banner to anchor the footer.
+    /// Consume them with DL before any line feed can archive them.
+    padding: u16,
     /// Whole transcript lines temporarily covered by the session window.
     covered: Vec<Row>,
     cols: u16,
@@ -354,6 +354,10 @@ struct Screen<W: Write = File> {
     /// Spill excerpts unfolded on the screen; see `presenter_folds.rs`.
     #[cfg(feature = "live-spill")]
     open: Vec<folds_on_screen::OpenFold>,
+    /// Absolute transcript rows with genuine session disclosures. Text
+    /// printed by an assistant or tool cannot create a click target.
+    #[cfg(feature = "live-spill")]
+    disclosures: Vec<(u64, super::session::Disclosure)>,
     /// Hover and selection highlights; see `presenter_pointer.rs`.
     #[cfg(feature = "live-spill")]
     pointer: pointer_on_screen::Pointer,
@@ -511,7 +515,6 @@ impl<W: Write> Screen<W> {
     /// or selection highlight is put back (#3474), while its rows are still where it was
     /// painted: scrollback must never receive a highlighted row.
     fn moved_cursor(&mut self) -> io::Result<()> {
-        self.plan_padding = 0;
         #[cfg(feature = "live-spill")]
         self.unpaint_pointer()?;
         self.forget_caret();
@@ -583,7 +586,7 @@ impl<W: Write> Screen<W> {
                 .write_all(&modal_cleanup_bytes(reservation.start)?)?;
             self.tty.flush()?;
         }
-        if self.anchor_footer && self.banner.pinned() {
+        if self.anchor_footer {
             self.restore_footer(reservation.transcript_end)?;
         } else if self.reclaim_modal_rows(reservation) {
             self.rebuild_term()?;
@@ -611,6 +614,8 @@ impl<W: Write> Screen<W> {
         let excess = self.tail.len().saturating_sub(TAIL_ROWS);
         self.tail.drain(..excess);
         self.tail_base += excess as u64;
+        #[cfg(feature = "live-spill")]
+        self.disclosures.retain(|(at, _)| *at >= self.tail_base);
     }
 
     /// Insert finished rows into the transcript above the block.
@@ -640,7 +645,14 @@ impl<W: Write> Screen<W> {
         // for these rows: they are written over it, and it is no longer the block's.
         let lingering = self.status_lingers;
         let block_h = self.block_h - u16::from(lingering);
-        let (buf, plan) = self.banner.insert(self.top, block_h, self.rows, &phys)?;
+        let mut buf = Vec::new();
+        self.release_startup_banner(&mut buf)?;
+        let push = (phys.len() as u16).saturating_sub(self.rows - self.top - block_h);
+        let removed = self.consume_padding(&mut buf, self.banner.height(), push)?;
+        let (insert, plan) = self
+            .banner
+            .insert(self.top - removed, block_h, self.rows, &phys)?;
+        buf.extend(insert);
         self.tty.write_all(&buf)?;
         self.tty.flush()?;
         if lingering {
@@ -700,7 +712,6 @@ impl<W: Write> Screen<W> {
         }
         // From here the rows move.
         self.uncover()?;
-        let padding = self.plan_padding;
         self.moved_cursor()?;
         self.status_lingers = false;
         #[cfg(feature = "live-spill")]
@@ -710,18 +721,13 @@ impl<W: Write> Screen<W> {
         // Only temporary growth such as a taller editor may borrow rows.
         self.cover(new_h.saturating_sub(plan_rows), status_rows);
         let mut buf = Vec::new();
-        let mut inserted = 0;
         erase_block(&mut buf, self.top, self.rows)?;
         let held = self.banner.lift(&mut buf, self.top)?;
         if self.top + new_h > self.rows {
             let d = self.top + new_h - self.rows;
             // Delete only blanks we just inserted with ScrollDown. Ordinary
             // bottom-row line feeds would send them into native history.
-            let remove = d.min(padding);
-            if remove > 0 {
-                queue!(buf, MoveTo(0, 0))?;
-                write!(buf, "\x1b[{remove}M")?;
-            }
+            let remove = self.consume_padding(&mut buf, 0, d)?;
             if d > remove {
                 queue!(buf, MoveTo(0, self.rows.saturating_sub(1)))?;
                 buf.extend(std::iter::repeat_n(b'\n', usize::from(d - remove)));
@@ -733,8 +739,8 @@ impl<W: Write> Screen<W> {
             // up. Left where it was, the prompt sat mid-screen over blank rows.
             let d = self.block_h - new_h;
             queue!(buf, crossterm::terminal::ScrollDown(d))?;
-            if self.anchor_footer && plan_rows > 0 {
-                inserted = d;
+            if self.anchor_footer {
+                self.padding += d;
             }
             self.clip_visible(self.top.saturating_sub(held));
             self.top += d;
@@ -754,7 +760,6 @@ impl<W: Write> Screen<W> {
         );
         self.status_rows = status_rows;
         self.rebuild_term()?;
-        self.plan_padding = inserted;
         Ok(())
     }
 
@@ -772,6 +777,8 @@ impl<W: Write> Screen<W> {
         if self.inspection.is_some() {
             return self.fit_inspection(cols.max(1), rows.max(1), editor_rows, status_rows);
         }
+        // Native reflow may pull older rows into the space we owned.
+        self.padding = 0;
         // The terminal has reflowed every row already: a highlight cannot be put back where
         // it was painted, and repainting by the old geometry would scribble on the new one.
         #[cfg(feature = "live-spill")]
@@ -873,6 +880,9 @@ impl<W: Write> Screen<W> {
         let gap = self.top.saturating_sub(old_top);
         if gap > 0 {
             queue!(buf, crossterm::terminal::ScrollDown(gap))?;
+            if self.anchor_footer {
+                self.padding = gap;
+            }
             self.clip_visible(old_top);
             if !self.anchor_footer {
                 buf.extend(reveal_bytes(&self.tail, self.cols, self.top, old_top)?);
@@ -901,7 +911,8 @@ impl<W: Write> Screen<W> {
         self.fold_all()?;
         self.moved_cursor()?;
         let mut buf = Vec::new();
-        erase_block(&mut buf, self.top, self.rows)?;
+        let removed = self.consume_padding(&mut buf, self.banner.height(), self.top)?;
+        erase_block(&mut buf, self.top - removed, self.rows)?;
         if !trailing.is_empty() {
             buf.extend_from_slice(trailing);
             buf.extend_from_slice(b"\x1b[0m\r\n");
@@ -1525,7 +1536,7 @@ impl Presenter {
             can_query_cursor: true,
             anchor_footer: false,
             banner: Default::default(),
-            plan_padding: 0,
+            padding: 0,
             covered: Vec::new(),
             inspection: None,
             cols,
@@ -1542,6 +1553,8 @@ impl Presenter {
             tail_base: 0,
             #[cfg(feature = "live-spill")]
             open: Vec::new(),
+            #[cfg(feature = "live-spill")]
+            disclosures: Vec::new(),
             #[cfg(feature = "live-spill")]
             pointer: Default::default(),
         };
@@ -1604,8 +1617,20 @@ impl Presenter {
         if let Some(session) = &mut self.session {
             let lines = session.finished_lines();
             if !lines.is_empty() {
+                #[cfg(feature = "live-spill")]
+                let count = lines.len();
                 self.screen
                     .insert_rows(lines.into_iter().map(String::into_bytes).collect())?;
+                // Inserting output can fold an earlier excerpt. Anchor to
+                // the end after the write, even when the tail was trimmed.
+                #[cfg(feature = "live-spill")]
+                for (index, entry) in session.take_disclosures() {
+                    if let Some(i) = self.screen.tail.len().checked_sub(count - index) {
+                        self.screen
+                            .disclosures
+                            .push((self.screen.tail_base + i as u64, entry));
+                    }
+                }
             }
         }
         Ok(())
@@ -3222,7 +3247,7 @@ mod tests {
             can_query_cursor: true,
             anchor_footer: false,
             banner: Default::default(),
-            plan_padding: 0,
+            padding: 0,
             covered: Vec::new(),
             inspection: None,
             cols,
@@ -3239,6 +3264,8 @@ mod tests {
             tail_base: 0,
             #[cfg(feature = "live-spill")]
             open: Vec::new(),
+            #[cfg(feature = "live-spill")]
+            disclosures: Vec::new(),
             #[cfg(feature = "live-spill")]
             pointer: Default::default(),
         }
