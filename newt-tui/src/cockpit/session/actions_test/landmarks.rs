@@ -38,8 +38,108 @@ fn a_prompt_precedes_work_it_wakes_and_never_becomes_a_spill_choice() {
     );
 }
 
+/// A disclosure used to cover the end of the third line. Its own row
+/// must replace that whole line, in the live view and the transcript.
 #[test]
-fn three_wrapped_rows_expand_reflow_reopen_and_expire() {
+fn a_long_prompt_has_two_quoted_lines_and_a_separate_more_row() {
+    let (mut s, archive) = setup(4);
+    assert_eq!(
+        archive
+            .enable_history()
+            .prompt("one\ntwo\nthree\nfour", || true),
+        Submission::Recorded
+    );
+    let folded = frame(&mut s, 50, 20);
+    let expected = "| one\n| two\n▸ more...";
+    assert!(
+        folded
+            .lines()
+            .map(str::trim_end)
+            .collect::<Vec<_>>()
+            .join("\n")
+            .contains(expected),
+        "{folded}"
+    );
+    assert!(!folded.contains("three"));
+    assert!(s.finished_lines().join("\n").ends_with(expected));
+}
+
+/// Once the startup row and two identical previews had been committed
+/// there used to be no way to address their original details by click.
+#[test]
+fn committed_disclosures_reopen_the_right_occurrence_and_keep_startup_compact() {
+    let (mut s, archive) = setup(4);
+    s.signal(Signal::Configure {
+        sticky: false,
+        percent: 60,
+        preview: 3,
+        color: ColorMode::Mono,
+    });
+    for word in ["first", "second"] {
+        archive
+            .enable_history()
+            .prompt(&format!("one\ntwo\n{word}\nfour"), || true);
+    }
+    frame(&mut s, 100, 32);
+    let rows = s.finished_lines();
+    let handles = s.take_disclosures();
+    assert_eq!(rows[0], "▶ Initialization · Session ready");
+    assert_eq!(handles.len(), 3);
+    for (i, entry) in handles {
+        s.expand_entry(&entry);
+        let view = frame(&mut s, 100, 32);
+        match entry {
+            Disclosure::Initialization => {
+                assert!(
+                    view.contains("New Tech Agent") && view.contains("opening workspace"),
+                    "{view}"
+                );
+            }
+            Disclosure::Prompt(tail) => {
+                assert_eq!(rows[i], "▸ more...");
+                let rest = tail.remaining(80).unwrap();
+                assert_eq!(rest[0], if i == 3 { "first" } else { "second" });
+                assert!(view.contains(&rest[0]), "{view}");
+            }
+        }
+        press(&mut s, KeyCode::Left);
+        press(&mut s, KeyCode::Esc);
+        assert!(!s.inspecting());
+    }
+    assert!(s.finished_lines().is_empty());
+}
+
+/// Esc from an earlier entry left the history list detached. Its
+/// committed rows then appeared a second time above the live editor.
+#[test]
+fn leaving_initialization_never_repeats_the_committed_transcript() {
+    let (mut s, archive) = setup(8);
+    let history = archive.enable_history();
+    assert_eq!(
+        history.prompt("first prompt", || true),
+        Submission::Recorded
+    );
+    assert!(s.finished_lines().join("\n").contains("first prompt"));
+    frame(&mut s, 96, 30);
+    s.expand_entry(&Disclosure::Initialization);
+    assert!(frame(&mut s, 96, 30).contains("opening workspace"));
+    press(&mut s, KeyCode::Esc);
+    assert_eq!(
+        history.prompt("second prompt", || true),
+        Submission::Recorded
+    );
+    let inline = frame(&mut s, 96, 30);
+    assert!(
+        !inline.contains("first prompt") && !inline.contains("Initialization"),
+        "{inline}"
+    );
+    assert!(inline.contains("second prompt"), "{inline}");
+    s.finished_lines();
+    assert!(!frame(&mut s, 96, 30).contains("second prompt"));
+}
+
+#[test]
+fn two_preview_lines_expand_reflow_reopen_and_expire() {
     let (mut s, archive) = setup(2);
     let log = archive.enable_history();
     let body = (1..=200)
@@ -49,7 +149,7 @@ fn three_wrapped_rows_expand_reflow_reopen_and_expire() {
     assert_eq!(log.prompt(&body, || true), Submission::Recorded);
     let folded = frame(&mut s, 60, 20);
     assert!(
-        folded.contains(">    line 001") && folded.contains("197 more"),
+        folded.contains("|   line 001") && folded.contains("▸ more..."),
         "{folded}"
     );
     assert!(!folded.contains("line 004"));
@@ -75,13 +175,13 @@ fn three_wrapped_rows_expand_reflow_reopen_and_expire() {
     press(&mut s, KeyCode::PageDown);
     assert!(frame(&mut s, 34, 12).contains("line 200"));
     press(&mut s, KeyCode::Left);
-    assert!(frame(&mut s, 60, 20).contains("197 more"));
+    assert!(frame(&mut s, 60, 20).contains("▸ more..."));
     press(&mut s, KeyCode::Enter);
     assert!(frame(&mut s, 60, 20).contains("line 200"));
     let transcript = s.finished_lines().join("\n");
     assert_eq!(transcript.matches("line 001").count(), 1);
     assert!(
-        transcript.contains("197 more") && !transcript.contains("line 004"),
+        transcript.contains("▸ more...") && !transcript.contains("line 004"),
         "{transcript}"
     );
     archive.retain("other one");
@@ -101,7 +201,10 @@ fn zero_preview_shows_all_rows_and_a_click_only_operates_the_handle() {
     let body = "one\ntwo\nthree\nfour\nfive";
     assert_eq!(log.prompt(body, || true), Submission::Recorded);
     let preview = frame(&mut s, 48, 17);
-    let y = preview.lines().position(|l| l.contains("2 more")).unwrap() as u16;
+    let y = preview
+        .lines()
+        .position(|l| l.contains("▸ more..."))
+        .unwrap() as u16;
     let view = ratatui::layout::Rect::new(0, 6, 48, s.height);
     for kind in [
         MouseEventKind::Down(MouseButton::Left),
