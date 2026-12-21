@@ -492,10 +492,13 @@ ordinary editing stay inline.
 
 The default Rich header stays at the top. It shows the logo and build
 version beside live session status, model and plan progress. Small panes
-get a compact view, and the history reader gets one status line. The
+get a compact view, and the history reader normally gets one status line. The
 presenter moves the pinned rows aside while writing to native scrollback.
-With a scrolling header the first committed output releases those rows
-to the terminal instead.
+With a scrolling header the first committed output folds the artwork and
+startup messages into **▶ Initialization · Session ready**. Click that
+row or press **F6**, **Home**, **Right** to inspect them. Closing the
+reader returns to the same draft. Only the summary goes to native history.
+The presenter discards the padding it added for the footer before scrolling.
 
 In a [custom session layout](../../newt-tui/assets/session.yaml), set
 `pin: on_reach` on the banner to keep it visible or `pin: scroll` to
@@ -541,11 +544,14 @@ draft only after the session, queue or selected member accepts it. A failed
 handoff leaves it editable. **End** in the editor remains an editing key.
 
 With the default live spill feature, **F6** also visits conversation
-landmarks. A **>** marks your message and **\*** marks Newt's reply. The
-first three wrapped rows of a long message stay visible. **Right** opens
-the full retained text, **Left** restores its preview, and the page keys
-move within it. A click on the disclosure opens it too. Short messages
-keep their line breaks and spacing. Change the limit under `[tui]` with
+landmarks. A **>** marks a short prompt and **\*** marks Newt's reply. The
+default preview of a long prompt shows two lines and a separate
+**▸ more...** row. Each multiline row starts with `| `. Click to read the
+rest. Use **▾ less...** below the text to fold it. The presenter binds a
+disclosure to the retained occurrence when it writes the preview. Matching
+words in a reply cannot create a control. In history, **Right** opens the
+retained text, **Left** restores its preview and the page keys scroll.
+Short messages keep their line breaks and spacing. Change the limit under `[tui]` with
 `prompt_preview_rows = 5`, or use `0` to show all rows.
 
 **F7** visits the plan above the draft when there is one. Its fold and
