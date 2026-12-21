@@ -9,7 +9,7 @@ use tui_textarea::TextArea;
 use crate::chat::BackgroundJob;
 use crate::palette::{palette_step, ArgCompletions, PaletteState, PaletteStep};
 use crate::rich_input::{
-    bang_view, buffer_is_empty, cancel_hidden_bang_selection, command_line, draw, echo_command,
+    bang_view, buffer_is_empty, cancel_hidden_bang_selection, command_line, draw_in, echo_command,
     echo_note, echo_submitted, ex_bottom_line, history_step, new_textarea, overhang_rows,
     prompt_line, resolve_gutter, textarea_with, Chrome, CommandKind, Edit, Editor, RichStatus,
     ScrollbackSink, Step, GUTTER_W, MAX_INPUT_ROWS,
@@ -364,8 +364,20 @@ impl MountedEditor {
     }
 
     pub(crate) fn draw(&self, f: &mut Frame, chrome: Chrome<'_>, chat_inactive: bool) {
-        draw(
+        self.draw_in(f, f.area(), chrome, chat_inactive);
+    }
+
+    /// Draw inside the assigned footer without changing the editor's state.
+    pub(crate) fn draw_in(
+        &self,
+        f: &mut Frame,
+        area: ratatui::layout::Rect,
+        chrome: Chrome<'_>,
+        chat_inactive: bool,
+    ) {
+        draw_in(
             f,
+            area,
             &self.textarea,
             &self.editor,
             self.gutter,

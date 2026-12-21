@@ -195,12 +195,19 @@ impl PtyCapture {
     /// Only newt's crossterm fork has `position_to` (`build.rs`). A crates.io build gets
     /// stock crossterm and answers `Unsupported`, so the presenter keeps its guess.
     pub(crate) fn query_cursor(&self) -> io::Result<(u16, u16)> {
+        Self::query_cursor_on(&mut &self.tty)
+    }
+
+    /// The presenter's own saved terminal also restores the primary
+    /// cursor after inspecting a differently sized temporary screen.
+    pub(super) fn query_cursor_on(out: &mut dyn io::Write) -> io::Result<(u16, u16)> {
         #[cfg(crossterm_position_to)]
         {
-            crossterm::cursor::position_to(&mut &self.tty)
+            crossterm::cursor::position_to(out)
         }
         #[cfg(not(crossterm_position_to))]
         {
+            let _ = out;
             Err(io::ErrorKind::Unsupported.into())
         }
     }

@@ -196,6 +196,7 @@ fn interaction_view_child() {
         "cockpit_acceptance" => {
             crate::cockpit::presenter::cockpit_acceptance_case();
         }
+        "rich_startup" => crate::cockpit::presenter::rich_startup_case(),
         "startup_migration" => {
             crate::cockpit::presenter::startup_migration_case();
         }
@@ -468,7 +469,8 @@ fn spawn_child(pty: &Pty, mode: &str) -> std::process::Child {
         .stderr(std::process::Stdio::null());
     if matches!(
         mode,
-        "cockpit_bang"
+        "rich_startup"
+            | "cockpit_bang"
             | "cockpit_buffered_input"
             | "cockpit_pager"
             | "cockpit_panel_loop"

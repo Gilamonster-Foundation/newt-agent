@@ -112,6 +112,8 @@ pub(crate) enum SurfaceRequest {
         gauge: Option<(u32, Option<u32>)>,
         session: String,
     },
+    #[cfg(all(unix, feature = "rich-tui"))]
+    Startup(crate::cockpit::session::Signal),
     SetWaker(crate::flock_intake::Wake),
     SetBackgroundJobs(Vec<BackgroundJob>),
     /// #3334: the roster the sub-agent list under the prompt reads. Sent
@@ -638,6 +640,8 @@ pub(crate) fn pump_surface(
                 gauge,
                 session,
             } => surface.set_runtime_context(&model, &endpoint, gauge, &session),
+            #[cfg(all(unix, feature = "rich-tui"))]
+            SurfaceRequest::Startup(_) => {}
             SurfaceRequest::SetWaker(wake) => surface.set_waker(wake),
             SurfaceRequest::SetBackgroundJobs(jobs) => surface.set_background_jobs(jobs),
             SurfaceRequest::SetAgents(roster) => surface.set_agents(roster),

@@ -859,6 +859,7 @@ struct RichStatus<'a> {
     turn_running: bool,
 }
 
+#[cfg(test)]
 fn draw(
     f: &mut Frame,
     textarea: &TextArea,
@@ -866,7 +867,17 @@ fn draw(
     gutter: Option<u16>,
     status: RichStatus<'_>,
 ) {
-    let area = f.area();
+    draw_in(f, f.area(), textarea, editor, gutter, status);
+}
+
+fn draw_in(
+    f: &mut Frame,
+    area: ratatui::layout::Rect,
+    textarea: &TextArea,
+    editor: &Editor,
+    gutter: Option<u16>,
+    status: RichStatus<'_>,
+) {
     let input_focused = !status.chat_inactive;
     // A wide-gutter TextArea paints its own reversed cursor cell. Neutralize
     // that projection while a modal owns the keyboard, just as the overhang

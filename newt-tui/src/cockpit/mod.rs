@@ -47,6 +47,8 @@ mod backlog;
 pub(crate) mod presenter;
 #[cfg(unix)]
 pub(crate) mod pty;
+#[cfg(unix)]
+pub(crate) mod session;
 // The cockpit's test terminal is `openpty`/termios too, so it follows `pty`
 // onto unix only. Without this the spike's relaxed module gate (below) would
 // pull it into the Windows build, where it cannot compile.

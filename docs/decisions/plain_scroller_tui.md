@@ -464,3 +464,42 @@ This narrows two earlier non-goals rather than removing them:
 committed to terminal scrollback") still holds for scrollback, and its "no
 promise that an ended tool remains interactively scrollable" now reads "only
 while its excerpt is on the screen".
+
+## Rich startup and inspection (#3793)
+
+On Unix the Rich TUI reserves its input area before the session thread
+starts. A disabled cue stays visible through setup. Ordinary text, paste
+and Enter during this period are discarded. Setup questions still own their
+input and Ctrl-C can interrupt startup. A completed setup explicitly enables
+the editor. If setup stops early, the presenter shows failure or cancellation
+and the retained diagnostics.
+
+**F6** moves between the editor and session history. Use **Right** to open
+the startup summary, the arrow or page keys to read, **Left** to fold, and
+**Esc** to leave history. Inspecting earlier lines keeps them open through
+readiness and resize. The presenter retains up to 512 display lines of
+startup output in memory, strips terminal controls, and identifies an
+evicted prefix. Reopening the preamble reads that memory. It never repeats
+setup, appends to a saved conversation or rewrites native scrollback.
+
+Only an explicitly focused inspector uses the Rich pager's temporary
+screen. Some terminals save live rows to native scrollback before reporting
+a resize. The temporary screen keeps those rows, including the unsubmitted
+draft, out of that history. As with F4 inspection during a turn (#2444),
+the presenter keeps the keyboard and the live session. It restores the
+primary screen for transcript writes, questions and exit. Startup and
+ordinary editing stay inline.
+
+The default banner condenses to one status line as output fills the body.
+To let it scroll away or change the fraction available to an open entry,
+set the following in the existing configuration file.
+
+```toml
+[tui]
+scroll_banner = true       # defaults to false
+spill_window_percent = 40  # includes the handle, clamped to 1 through 100
+```
+
+The presenter commits one summary when later output needs the space. The
+same terminal writer owns the live rows throughout. Plain sessions, pipes
+and headless builds keep the ordinary line-oriented startup.

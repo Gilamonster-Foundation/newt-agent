@@ -78,6 +78,7 @@ use ratatui::{Terminal, TerminalOptions, Viewport};
 
 use super::ansi::{clip_to_width, visible_width, wrap_row, Row, TranscriptStream};
 use super::pty::PtyCapture;
+use super::session::{Phase, Session, Signal};
 use crate::rich_input::{Chrome, EditorOutcome, MountedEditor, RichSurface, ScrollbackSink};
 use crate::session_worker::{PanelMode, SurfaceRequest};
 use crate::{InputSurface, ReadOutcome};
@@ -299,6 +300,9 @@ struct CaretFrame {
 /// Split from [`Presenter`] so the editor can be handed `&mut Screen` as its
 /// [`ScrollbackSink`] while the presenter still borrows the editor.
 struct Screen<W: Write = File> {
+    /// Declared first so unwinding releases the inspector before the
+    /// underlying terminal, its region or its raw-mode guard.
+    inspection: Option<session_rows::Inspection>,
     tty: WrapFence<W>,
     term: Terminal<CaretBackend<W>>,
     caret: CaretCell,
@@ -307,6 +311,10 @@ struct Screen<W: Write = File> {
     /// Cleared the first time the terminal fails to answer a cursor query, so a terminal
     /// without DSR support pays for one wait, not one per resize.
     can_query_cursor: bool,
+    /// The session frame reserves a footer at the bottom through reflow.
+    anchor_footer: bool,
+    /// Whole transcript lines temporarily covered by the session window.
+    covered: Vec<Row>,
     cols: u16,
     rows: u16,
     /// First row of the block (0-based).
@@ -348,7 +356,7 @@ struct Screen<W: Write = File> {
 }
 
 /// Transcript rows kept for [`reveal_bytes`]: more than any screen is tall.
-const TAIL_ROWS: usize = 512;
+pub(super) const TAIL_ROWS: usize = 512;
 
 /// The block's rows, as the arbiter names them.
 fn block_region(top: u16, block_h: u16) -> newt_core::tty::Region {
@@ -356,6 +364,25 @@ fn block_region(top: u16, block_h: u16) -> newt_core::tty::Region {
         top,
         height: block_h,
     }
+}
+
+/// Erasing from home with ED 0 makes some terminals save the entire screen
+/// into scrollback, including the draft. Erase the first line separately.
+fn erase_block(buf: &mut Vec<u8>, top: u16, rows: u16) -> io::Result<()> {
+    if top == 0 {
+        queue!(buf, MoveTo(0, 0), Clear(ClearType::CurrentLine))?;
+        if rows > 1 {
+            queue!(
+                buf,
+                MoveTo(0, 1),
+                Clear(ClearType::FromCursorDown),
+                MoveTo(0, 0)
+            )?;
+        }
+    } else {
+        queue!(buf, MoveTo(0, top), Clear(ClearType::FromCursorDown))?;
+    }
+    Ok(())
 }
 
 /// The rows a blocking window holds, bottom-anchored. It is a value the screen hands back
@@ -441,6 +468,9 @@ fn modal_cleanup_bytes(start: u16) -> io::Result<Vec<u8>> {
     Ok(buf)
 }
 
+#[path = "presenter_session_rows.rs"]
+mod session_rows;
+
 impl Screen {
     fn terminal_size(&self) -> io::Result<(u16, u16)> {
         use std::os::fd::AsRawFd;
@@ -499,6 +529,8 @@ impl<W: Write> Screen<W> {
     /// then preserve any covered transcript in scrollback. The draft stays in
     /// memory and is painted again only after this window releases input.
     fn reserve_modal_rows(&mut self, requested: u16) -> io::Result<ModalReservation> {
+        self.primary()?;
+        self.uncover()?;
         #[cfg(feature = "live-spill")]
         self.make_room(requested.min(self.rows))?;
         self.moved_cursor()?;
@@ -578,6 +610,12 @@ impl<W: Write> Screen<W> {
     /// re-seats the block viewport at its new top. All arithmetic, no queries —
     /// see the module docs.
     fn insert_rows(&mut self, rows: Vec<Row>) -> io::Result<()> {
+        self.primary()?;
+        self.uncover()?;
+        self.write_rows(rows)
+    }
+
+    fn write_rows(&mut self, rows: Vec<Row>) -> io::Result<()> {
         self.moved_cursor()?;
         let cols = self.cols as usize;
         let phys: Vec<Row> = rows.iter().flat_map(|r| wrap_row(r, cols)).collect();
@@ -643,12 +681,14 @@ impl<W: Write> Screen<W> {
             return Ok(());
         }
         // From here the rows move.
+        self.uncover()?;
         self.moved_cursor()?;
         self.status_lingers = false;
         #[cfg(feature = "live-spill")]
         self.make_room(new_h.saturating_sub(self.block_h))?;
+        self.cover(new_h, status_rows);
         let mut buf = Vec::new();
-        queue!(buf, MoveTo(0, self.top), Clear(ClearType::FromCursorDown))?;
+        erase_block(&mut buf, self.top, self.rows)?;
         if self.top + new_h > self.rows {
             let d = self.top + new_h - self.rows;
             queue!(buf, MoveTo(0, self.rows.saturating_sub(1)))?;
@@ -660,8 +700,11 @@ impl<W: Write> Screen<W> {
             // up. Left where it was, the prompt sat mid-screen over blank rows.
             let d = self.block_h - new_h;
             queue!(buf, crossterm::terminal::ScrollDown(d))?;
+            self.clip_visible(self.top);
             self.top += d;
-            buf.extend(reveal_bytes(&self.tail, self.cols, self.top, self.top - d)?);
+            if !self.anchor_footer {
+                buf.extend(reveal_bytes(&self.tail, self.cols, self.top, self.top - d)?);
+            }
         }
         self.tty.write_all(&buf)?;
         self.tty.flush()?;
@@ -687,6 +730,9 @@ impl<W: Write> Screen<W> {
         status_rows: u16,
         measured_top: Option<u16>,
     ) -> io::Result<()> {
+        if self.inspection.is_some() {
+            return self.fit_inspection(cols.max(1), rows.max(1), editor_rows, status_rows);
+        }
         // The terminal has reflowed every row already: a highlight cannot be put back where
         // it was painted, and repainting by the old geometry would scribble on the new one.
         #[cfg(feature = "live-spill")]
@@ -718,6 +764,13 @@ impl<W: Write> Screen<W> {
         });
         let painted = self.painted_widths.len() as u16;
         let old_top = measured_top.unwrap_or_else(|| {
+            // An erased session block leaves its cursor on the first
+            // free row. A shorter terminal keeps that cursor on screen,
+            // at most on its last row. A one-past-the-end estimate would
+            // skip the lift below and wipe the last transcript rows.
+            if self.anchor_footer && painted == 0 {
+                return self.top.min(rows.saturating_sub(1));
+            }
             (self.top.saturating_add(painted))
                 .min(rows.max(1))
                 .saturating_sub(painted.saturating_add(growth(&self.painted_widths)))
@@ -729,7 +782,11 @@ impl<W: Write> Screen<W> {
         self.block_h = new_h;
         self.status_rows = status_rows;
         self.status_lingers = false;
-        self.top = resize_new_top(old_top, old_rows, self.rows, new_h);
+        self.top = if self.anchor_footer {
+            self.rows.saturating_sub(new_h)
+        } else {
+            resize_new_top(old_top, old_rows, self.rows, new_h)
+        };
         self.caret_frame = None;
         // FORCED: the TERMINAL resized; the block's new position is a
         // consequence, not a request.
@@ -759,7 +816,7 @@ impl<W: Write> Screen<W> {
             resize_erase_from(old_top, self.top, self.rows)
         };
         let mut buf = Vec::new();
-        queue!(buf, MoveTo(0, erase_from), Clear(ClearType::FromCursorDown))?;
+        erase_block(&mut buf, erase_from, self.rows)?;
         if lift > 0 {
             queue!(buf, MoveTo(0, self.rows.saturating_sub(1)))?;
             buf.extend(std::iter::repeat_n(b'\n', usize::from(lift)));
@@ -773,7 +830,10 @@ impl<W: Write> Screen<W> {
         let gap = self.top.saturating_sub(old_top);
         if gap > 0 {
             queue!(buf, crossterm::terminal::ScrollDown(gap))?;
-            buf.extend(reveal_bytes(&self.tail, self.cols, self.top, old_top)?);
+            self.clip_visible(old_top);
+            if !self.anchor_footer {
+                buf.extend(reveal_bytes(&self.tail, self.cols, self.top, old_top)?);
+            }
         }
         self.tty.write_all(&buf)?;
         self.tty.flush()?;
@@ -782,17 +842,23 @@ impl<W: Write> Screen<W> {
         // committed form rather than be scrolled by a model that may be off.
         #[cfg(feature = "live-spill")]
         self.fold_all()?;
+        if !self.covered.is_empty() {
+            self.uncover()?;
+            self.relayout(editor_rows, status_rows)?;
+        }
         Ok(())
     }
 
     /// Leave the terminal as a plain shell expects it: block erased, cursor
     /// at the block's top-left, wrap and cooked mode restored.
     fn shutdown(&mut self, trailing: &[u8]) -> io::Result<()> {
+        self.primary()?;
+        self.uncover()?;
         #[cfg(feature = "live-spill")]
         self.fold_all()?;
         self.moved_cursor()?;
         let mut buf = Vec::new();
-        queue!(buf, MoveTo(0, self.top), Clear(ClearType::FromCursorDown))?;
+        erase_block(&mut buf, self.top, self.rows)?;
         if !trailing.is_empty() {
             buf.extend_from_slice(trailing);
             buf.extend_from_slice(b"\x1b[0m\r\n");
@@ -821,9 +887,10 @@ impl<W: Write> Screen<W> {
         editor: &MountedEditor,
         chrome: Chrome<'_>,
         chat_inactive: bool,
+        session: Option<(&Session, bool)>,
     ) -> io::Result<()> {
         self.tty.begin_frame();
-        let drawn = self.draw_frame(editor, chrome, chat_inactive);
+        let drawn = self.draw_frame(editor, chrome, chat_inactive, session);
         let sent = self.tty.end_frame();
         drawn.and(sent)
     }
@@ -835,6 +902,7 @@ impl<W: Write> Screen<W> {
         editor: &MountedEditor,
         chrome: Chrome<'_>,
         chat_inactive: bool,
+        session: Option<(&Session, bool)>,
     ) -> io::Result<()> {
         let mut widths = Vec::with_capacity(self.block_h as usize);
         if self.status_rows == 1 {
@@ -877,9 +945,25 @@ impl<W: Write> Screen<W> {
             self.tty.flush()?;
         }
         self.caret.store(NO_CARET, Ordering::Relaxed);
-        let frame = self.term.draw(|f| editor.draw(f, chrome, chat_inactive))?;
+        let frame = self.term.draw(|f| {
+            if let Some((session, working)) = session {
+                if let Some(area) = session.paint(f, chrome.model, working) {
+                    editor.draw_in(f, area, chrome, chat_inactive || session.inspecting());
+                }
+            } else {
+                editor.draw(f, chrome, chat_inactive);
+            }
+        })?;
         let area = frame.area;
-        let placed = self.caret.load(Ordering::Relaxed);
+        // While the editor has no caret, anchor the terminal at the top
+        // of the inspector. tmux preserves that row through a shrink. A
+        // cursor left near the bottom would push live detail into history.
+        let placed = if session.is_some_and(|(s, _)| s.inspecting() || s.starting()) {
+            queue!(self.tty, crossterm::cursor::Hide, MoveTo(0, self.top))?;
+            u32::from(self.top) << 16
+        } else {
+            self.caret.load(Ordering::Relaxed)
+        };
         self.caret_frame = (placed != NO_CARET).then_some(CaretFrame {
             top: self.top,
             block_h: self.block_h,
@@ -888,10 +972,11 @@ impl<W: Write> Screen<W> {
             y: (placed >> 16) as u16,
             x: (placed & 0xFFFF) as u16,
         });
+        let colors = !crossterm::style::Colored::ansi_color_disabled_memoized();
         widths.extend((area.top()..area.bottom()).map(|y| {
             (area.left()..area.right())
                 .rev()
-                .find(|&x| frame.buffer[(x, y)].symbol() != " ")
+                .find(|&x| reflows(&frame.buffer[(x, y)], colors))
                 .map_or(0, |x| usize::from(x - area.left()) + 1)
         }));
         self.painted_widths = widths;
@@ -938,7 +1023,7 @@ fn render_insert(
     let k = phys.len() as u16;
     let plan = plan_insert(top, block_h, rows, k);
     let mut buf = Vec::with_capacity(phys.iter().map(Vec::len).sum::<usize>() + 64);
-    queue!(buf, MoveTo(0, top), Clear(ClearType::FromCursorDown))?;
+    erase_block(&mut buf, top, rows)?;
     for (i, row) in phys.iter().enumerate() {
         if i > 0 {
             // Between rows, not after the last one.
@@ -1067,6 +1152,12 @@ fn resize_erase_from(old_top: u16, new_top: u16, rows: u16) -> u16 {
     old_top.min(new_top).min(rows.saturating_sub(1))
 }
 
+/// Tmux reflows a styled space, but discards unstyled trailing blanks.
+/// Crossterm can suppress colors while still writing bold and reverse.
+fn reflows(cell: &Cell, colors: bool) -> bool {
+    cell.symbol() != " " || !cell.modifier.is_empty() || (colors && *cell != Cell::EMPTY)
+}
+
 /// How many rows the old block grows by when a terminal reflows it at `cols`:
 /// each row `w` wide now takes `ceil(w / cols)` rows instead of one.
 fn reflow_growth(widths: &[usize], cols: u16) -> u16 {
@@ -1177,6 +1268,7 @@ fn hold_until(capture: &PtyCapture, stop: &AtomicBool) -> Vec<u8> {
 /// The cockpit's owner of the terminal, the keyboard and the editor.
 pub(crate) struct Presenter {
     surface: RichSurface,
+    session: Option<Session>,
     editor: MountedEditor,
     screen: Screen,
     capture: PtyCapture,
@@ -1368,6 +1460,9 @@ impl Presenter {
             caret,
             caret_frame: None,
             can_query_cursor: true,
+            anchor_footer: false,
+            covered: Vec::new(),
+            inspection: None,
             cols,
             rows,
             top,
@@ -1390,6 +1485,7 @@ impl Presenter {
         let arbiter = newt_core::tty::Terminal::register_ephemeral(&ephemeral);
         Ok(Self {
             surface,
+            session: None,
             editor,
             screen,
             capture,
@@ -1417,6 +1513,31 @@ impl Presenter {
             _restore: restore,
             _raw: raw,
         })
+    }
+
+    /// Mount the disabled footer before the session thread can emit a byte.
+    pub(crate) fn begin_session(&mut self, color: bool) -> io::Result<()> {
+        // Typeahead collected by the splash predates actual readiness.
+        self.editor = MountedEditor::new(
+            self.surface.edit(),
+            self.surface.gutter(),
+            self.surface.history(),
+            "",
+        );
+        self.screen.anchor_footer = true;
+        self.session = Some(Session::new(color));
+        self.draw()
+    }
+
+    fn publish_startup(&mut self) -> io::Result<()> {
+        if let Some(session) = &mut self.session {
+            let lines = session.finished_lines();
+            if !lines.is_empty() {
+                self.screen
+                    .insert_rows(lines.into_iter().map(String::into_bytes).collect())?;
+            }
+        }
+        Ok(())
     }
 
     /// Serve the session until it drops its end of the channel, then leave
@@ -1456,6 +1577,7 @@ impl Presenter {
                 std::thread::sleep(Duration::from_millis(5));
             }
         }
+        self.publish_startup()?;
         let trailing = self.stream.partial().to_vec();
         self.screen.shutdown(&trailing)?;
         // `capture` drops after this returns: fd 1/2 restored.
@@ -1464,6 +1586,19 @@ impl Presenter {
 
     pub(crate) fn handle_request(&mut self, req: SurfaceRequest) -> io::Result<()> {
         match req {
+            SurfaceRequest::Startup(signal) => {
+                if matches!(signal, Signal::Finish(_)) {
+                    // Requests and PTY output arrive independently. Drain the
+                    // preceding preamble and already parsed keys under the
+                    // disabled gate before enabling the mounted editor.
+                    self.drain_pty()?;
+                    self.poll_keys()?;
+                }
+                if let Some(session) = &mut self.session {
+                    session.signal(signal);
+                }
+                self.dirty = true;
+            }
             SurfaceRequest::ReadLine { prompt: _, reply } => {
                 self.serving_command = false;
                 // A confirmed `:wq` submitted its turn last time; now that the
@@ -1600,7 +1735,7 @@ impl Presenter {
             SurfaceRequest::SetSpillArchive(archive) => {
                 archive.enable_inspection();
                 self.spills = Some(archive);
-                self.screen.insert_rows(vec![
+                self.transcript(vec![
                     b"F4 unfolds the newest spill on screen (/spill open <id> reopens any)"
                         .to_vec(),
                 ])?;
@@ -1754,6 +1889,7 @@ impl Presenter {
                 if self.dirty {
                     self.draw()?;
                 }
+                self.screen.primary()?;
                 let mut rows = match mode {
                     PanelMode::Inline(requested) => self.take_modal_rows(requested)?,
                     PanelMode::Transcript(requested) => ModalRows {
@@ -1855,12 +1991,20 @@ impl Presenter {
         Ok(any)
     }
 
+    fn transcript(&mut self, lines: Vec<Row>) -> io::Result<()> {
+        if self.session.as_mut().is_some_and(|s| s.capture(&lines)) {
+            return Ok(());
+        }
+        self.publish_startup()?;
+        self.screen.insert_rows(lines)
+    }
+
     /// Show what the session printed: finished lines into the transcript,
     /// passthrough bytes to the terminal, the in-progress row as the status.
     fn show(&mut self, bytes: &[u8]) -> io::Result<()> {
         let drained = self.stream.feed(bytes);
         if !drained.lines.is_empty() {
-            self.screen.insert_rows(drained.lines)?;
+            self.transcript(drained.lines)?;
             self.dirty = true;
         }
         if !drained.passthrough.is_empty() {
@@ -1917,6 +2061,9 @@ impl Presenter {
                 // The terminal's own resize arrives here, and only here: measure where it
                 // left the block rather than guess. Internal re-layouts keep the guess.
                 self.dirty = true;
+                // With output captured, crossterm can report the slave's
+                // old size. Read the real viewport on the saved descriptor.
+                let (cols, rows) = self.screen.terminal_size().unwrap_or((cols, rows));
                 let measured = self.measure_block_top();
                 self.resize_to(cols, rows, measured)?;
                 continue;
@@ -1936,10 +2083,23 @@ impl Presenter {
     /// is (#3014); `None` keeps the arithmetic guess ([`resize_new_top`]).
     fn resize_to(&mut self, cols: u16, rows: u16, measured_top: Option<u16>) -> io::Result<()> {
         self.capture.resize(cols, rows);
-        let status_rows = self.status_rows();
-        let editor_rows = self.editor.wanted_rows(cols, rows, &self.surface.chrome());
+        let (editor_rows, status_rows) = self.block_heights(cols.max(1), rows.max(1));
         self.screen
             .resize(cols, rows, editor_rows, status_rows, measured_top)
+    }
+
+    /// A resize and the next draw must reserve exactly the same rows.
+    fn block_heights(&mut self, cols: u16, rows: u16) -> (u16, u16) {
+        let status = self.status_rows().min(rows.saturating_sub(1));
+        let available = rows.saturating_sub(status);
+        let draft = self
+            .editor
+            .wanted_rows(cols, available, &self.surface.chrome());
+        let height = self
+            .session
+            .as_mut()
+            .map_or(draft, |s| s.measure(cols, available, draft));
+        (height, status)
     }
 
     /// Where the block's top is now, MEASURED: ask the terminal where its cursor is and
@@ -1960,7 +2120,11 @@ impl Presenter {
             y: frame.y,
             x: frame.x,
         };
-        if self.chat_inactive || !screen.can_query_cursor || frame != current {
+        if screen.inspection.is_some()
+            || self.chat_inactive
+            || !screen.can_query_cursor
+            || frame != current
+        {
             return None;
         }
         let offset = frame.y.checked_sub(frame.top)?;
@@ -1979,7 +2143,10 @@ impl Presenter {
         #[cfg(feature = "live-spill")]
         if let Event::Mouse(mouse) = &evt {
             if mouse.kind == crossterm::event::MouseEventKind::Moved {
-                if !self.chat_inactive && self.screen.pointer_moved(mouse.row)? {
+                if !self.chat_inactive
+                    && self.screen.inspection.is_none()
+                    && self.screen.pointer_moved(mouse.row)?
+                {
                     self.dirty = true;
                 }
                 return Ok(());
@@ -1989,6 +2156,25 @@ impl Presenter {
         #[cfg(feature = "live-spill")]
         if self.take_mouse_back(&evt)? {
             return Ok(());
+        }
+        if !self.chat_inactive && self.closing.is_none() {
+            if let Some(session) = &mut self.session {
+                if session.intercept(&evt) {
+                    return Ok(());
+                }
+                if let Event::Key(key) = &evt {
+                    if key.kind == KeyEventKind::Press && session.starting() {
+                        session.transition(Phase::Cancelled);
+                        self.close();
+                        return Ok(());
+                    }
+                    if key.kind == KeyEventKind::Press
+                        && key.code == crossterm::event::KeyCode::Enter
+                    {
+                        self.publish_startup()?;
+                    }
+                }
+            }
         }
         match evt {
             #[cfg(feature = "live-spill")]
@@ -2107,6 +2293,7 @@ impl Presenter {
     /// operation, a clarification, a prompt at startup) reserves rows under the transcript,
     /// which stays in view (`plain_scroller_tui.md`).
     fn take_modal_rows(&mut self, requested: u16) -> io::Result<ModalRows> {
+        self.screen.primary()?;
         let (reservation, alternate) = if self.serving_command && self.turn.is_none() {
             let out = crate::inline_viewport::PanelOut::Tty(self.screen.tty.try_clone()?);
             let screen = crate::transcript_pager::AltScreenGuard::enter_on(out, None)?;
@@ -2239,6 +2426,7 @@ impl Presenter {
         self.drain_pty()?;
         let result = (|| {
             let _window = Self::suspend_terminal(self.screen.tty.try_clone()?);
+            self.screen.primary()?;
             let _cooked = self._raw.suspend()?;
             let mut modes_output = self.screen.tty.try_clone()?;
             let _modes = crate::RestoreOnDrop {
@@ -2602,18 +2790,25 @@ impl Presenter {
             )
             .into_bytes();
         }
-        let status_rows = self.status_rows();
-        let editor_rows =
-            self.editor
-                .wanted_rows(self.screen.cols, self.screen.rows, &self.surface.chrome());
-        self.screen.relayout(editor_rows, status_rows)?;
+        let (editor_rows, status_rows) = self.block_heights(self.screen.cols, self.screen.rows);
+        if !self.chat_inactive
+            && self.closing.is_none()
+            && self.session.as_ref().is_some_and(Session::inspecting)
+        {
+            self.screen.inspect_on(editor_rows, status_rows)?;
+        } else {
+            self.screen.primary()?;
+            self.screen.relayout(editor_rows, status_rows)?;
+        }
         let chrome = self.surface.chrome();
         #[cfg(feature = "live-spill")]
         let chrome = Chrome {
             mouse_handed_back: self.mouse_handed_back && self.closing.is_none(),
             ..chrome
         };
-        self.screen.draw(&self.editor, chrome, self.chat_inactive)?;
+        let live = self.session.as_ref().map(|s| (s, self.turn.is_some()));
+        self.screen
+            .draw(&self.editor, chrome, self.chat_inactive, live)?;
         self.dirty = false;
         self.last_draw = Instant::now();
         Ok(())
@@ -2879,6 +3074,9 @@ mod tests {
                 x: caret_x,
             }),
             can_query_cursor: true,
+            anchor_footer: false,
+            covered: Vec::new(),
+            inspection: None,
             cols,
             rows,
             top,
@@ -2896,6 +3094,45 @@ mod tests {
             #[cfg(feature = "live-spill")]
             pointer: Default::default(),
         }
+    }
+
+    /// #3793. An inspector can fill the entire pane. Closing it or
+    /// publishing the next line must leave one copy of each committed row
+    /// across the visible screen and native history, and no live editor.
+    #[test]
+    #[ignore = "real tmux terminal; weekly/release real-resource tier"]
+    fn a_real_terminal_keeps_session_history_once_across_inspection() {
+        let Some(term) = RealTerminal::open() else {
+            return;
+        };
+        let mut screen = screen_on((term.tty(), term.tty()), 80, 24, 0, 3, &[2, 2, 2], (2, 1));
+        screen.anchor_footer = true;
+        screen
+            .insert_rows((0..35).map(|n| format!("T{n:02}").into_bytes()).collect())
+            .unwrap();
+        for extra in [5, 21, 21] {
+            screen.relayout(2 + extra, 1).unwrap();
+            term.paint_block(screen.top, screen.block_h);
+            if extra == 21 {
+                screen.insert_rows(vec![b"progress".to_vec()]).unwrap();
+            }
+            screen.relayout(2, 1).unwrap();
+        }
+        term.paint_block(screen.top, 3);
+        let history = term.history(|rows| rows.len() == 24 && rows[23] == "B2");
+        let expected: Vec<String> = (0..35).map(|n| format!("T{n:02}")).collect();
+        assert_eq!(transcript_rows(&history), expected, "{history:?}");
+        assert_eq!(
+            history.iter().filter(|r| r.as_str() == "progress").count(),
+            2,
+            "{history:?}"
+        );
+        assert_eq!(
+            history.iter().filter(|r| r.starts_with('B')).count(),
+            3,
+            "{history:?}"
+        );
+        assert_eq!(history[history.len() - 4], "progress", "{history:?}");
     }
 
     /// A real terminal for grounding the mocked resize and relayout tests: a detached
@@ -3391,6 +3628,83 @@ mod tests {
             .collect()
     }
 
+    fn test_chrome() -> crate::rich_input::Chrome<'static> {
+        crate::rich_input::Chrome {
+            mouse_handed_back: false,
+            model: "m",
+            endpoint: "e",
+            gauge: None,
+            session: "s",
+            headline: "",
+            modal: None,
+            background_jobs: &[],
+            tabs: &[],
+            tools: "",
+        }
+    }
+
+    fn draw_ready_prompt<W: Write>(screen: &mut Screen<W>, color: bool) {
+        let mut session = Session::new(color);
+        session.signal(Signal::Finish(Phase::Ready));
+        assert_eq!(session.measure(80, 24, 3), 5);
+        screen.anchor_footer = true;
+        screen.status_rows = 0;
+        let editor = MountedEditor::new(crate::rich_input::Edit::Emacs, Some(0), Vec::new(), "hi");
+        screen
+            .draw(&editor, test_chrome(), false, Some((&session, false)))
+            .unwrap();
+    }
+
+    /// #3793. The terminal wraps the title's styled spaces, but the
+    /// unstyled space after the ready summary occupies no terminal cells.
+    #[test]
+    fn styled_prompt_widths_distinguish_paint_from_empty_cells() {
+        let mut padding = Cell::EMPTY;
+        padding.set_bg(ratatui::style::Color::Blue);
+        assert!(reflows(&padding, true));
+        assert!(!reflows(&padding, false));
+        padding.modifier = Modifier::BOLD;
+        assert!(reflows(&padding, false));
+
+        for color in [true, false] {
+            let (mut screen, _) = screen_with_block(80, 24, 19, 5, &[], (0, 0));
+            draw_ready_prompt(&mut screen, color);
+            assert_eq!(screen.painted_widths[0], 80);
+            assert!(screen.painted_widths[1] < 39);
+            assert_eq!(reflow_growth(&screen.painted_widths[..2], 39), 2);
+        }
+    }
+
+    /// #3793. Narrowing an active prompt used to leave a second banner
+    /// above the live one. Erase the old block and preserve every transcript row.
+    #[test]
+    #[ignore = "real tmux terminal; weekly/release real-resource tier"]
+    fn a_real_terminal_reflows_a_styled_prompt_without_leaking_chrome() {
+        let Some(term) = RealTerminal::open() else {
+            return;
+        };
+        let expected: Vec<String> = (0..19).map(|n| format!("T{n:02}")).collect();
+        term.write(&format!("\x1b[H\x1b[J{}", expected.join("\r\n")));
+        let mut screen = screen_on((term.tty(), term.tty()), 80, 24, 19, 5, &[], (0, 0));
+        draw_ready_prompt(&mut screen, true);
+        let ready = term.screen(|rows| rows[22].contains("hi"));
+        assert!(ready[19].contains("Newt") && ready[20].contains("Session ready"));
+
+        term.tmux(&["resize-window", "-x", "39", "-y", "13"]);
+        let frame = screen.caret_frame.unwrap();
+        let measured = block_top_from_reply(term.cursor_row(), frame.y - frame.top);
+        screen.resize(39, 13, 5, 0, measured).unwrap();
+        term.paint_block(screen.top, screen.block_h);
+        let history = term.history(|rows| rows.len() == 13 && rows[12] == "B4");
+        assert_eq!(transcript_rows(&history), expected, "{history:?}");
+        assert!(
+            !history
+                .iter()
+                .any(|r| r.contains("Ready") || r.contains("Session ready")),
+            "{history:?}"
+        );
+    }
+
     /// #3041: split (narrow), draw, close the split (widen), draw. A screen part-filled
     /// with transcript keeps the block where it is through both reflows, so no erase may
     /// start above row 10: rows 0..10 are transcript.
@@ -3879,19 +4193,8 @@ mod tests {
         screen.caret_frame = None;
         screen.status = b"working".to_vec();
         let editor = MountedEditor::new(crate::rich_input::Edit::Emacs, None, Vec::new(), "hi");
-        let chrome = crate::rich_input::Chrome {
-            mouse_handed_back: false,
-            model: "m",
-            endpoint: "e",
-            gauge: None,
-            session: "s",
-            headline: "",
-            modal: None,
-            background_jobs: &[],
-            tabs: &[],
-            tools: "",
-        };
-        screen.draw(&editor, chrome, false).unwrap();
+        let chrome = test_chrome();
+        screen.draw(&editor, chrome, false, None).unwrap();
 
         let log = log.0.lock().unwrap();
         let writes: Vec<&Vec<u8>> = log.iter().flatten().collect();
@@ -4089,6 +4392,12 @@ mod tests {
 /// behaviours have to be proven by ONE cockpit, in sequence, which is what the
 /// single test below does. The panic path is proven separately against the
 /// modes guard itself, which is the mechanism that makes the guarantee.
+#[cfg(test)]
+#[path = "presenter_startup.rs"]
+mod startup_acceptance;
+#[cfg(test)]
+pub(crate) use startup_acceptance::rich_startup_case;
+
 #[cfg(test)]
 #[path = "presenter_terminal_acceptance.rs"]
 mod terminal_acceptance;

@@ -566,6 +566,14 @@ pub struct TuiConfig {
     #[serde(default)]
     pub no_splash: bool,
 
+    /// Let the Rich TUI banner scroll away when it reaches the top.
+    #[serde(default)]
+    pub scroll_banner: bool,
+
+    /// Live activity height as a share of the available body including its handle.
+    #[serde(default = "default_spill_window_percent")]
+    pub spill_window_percent: u8,
+
     /// The mouse-driven spill-viewport tier (#1303): a click folds or unfolds a
     /// spill excerpt, the wheel scrolls an open one, and the live-spill
     /// viewport takes wheel/click scroll. Default **on** (operator decision,
@@ -878,6 +886,10 @@ fn default_shepherd_worktree() -> bool {
     true
 }
 
+fn default_spill_window_percent() -> u8 {
+    40
+}
+
 fn default_mouse_viewport() -> bool {
     true
 }
@@ -979,6 +991,8 @@ impl Default for TuiConfig {
         Self {
             prompt: None,
             no_splash: false,
+            scroll_banner: false,
+            spill_window_percent: default_spill_window_percent(),
             mouse_viewport: default_mouse_viewport(),
             edit_mode: EditMode::Nano,
             prefix_key: None,

@@ -2950,7 +2950,10 @@ pub(crate) fn run_chat(
             .map_err(|e| io::Error::other(e.to_string()))
             .and_then(crate::cockpit::Presenter::open)
         {
-            Ok(p) => Some(p),
+            Ok(mut p) => {
+                p.begin_session(color)?;
+                Some(p)
+            }
             Err(err) => {
                 eprintln!("⚠ cockpit unavailable ({err}) — using the per-turn surface");
                 None
@@ -3080,6 +3083,15 @@ fn session_body(
             .open_panel(PanelMode::Inline(rows))
     };
 
+    #[cfg(all(unix, feature = "rich-tui"))]
+    let startup = {
+        let tx = to_ui.clone();
+        move |signal| {
+            if terminal_owns_turn {
+                let _ = tx.send(crate::session_worker::SurfaceRequest::Startup(signal));
+            }
+        }
+    };
     // The session's only route to the terminal.
     let mut surface: Box<dyn InputSurface> =
         Box::new(crate::session_worker::RemoteSurface::new(to_ui));
@@ -3098,6 +3110,15 @@ fn session_body(
         // other restriction the operator wrote, and the session would go on.
         Err(e) => anyhow::bail!("config resolution failed: {e:#}; no session was started"),
     };
+    #[cfg(all(unix, feature = "rich-tui"))]
+    {
+        let tui = resolve_tui(&cfg).unwrap_or_default();
+        startup(crate::cockpit::session::Signal::Configure {
+            sticky: !tui.scroll_banner,
+            percent: tui.spill_window_percent,
+            color: crate::color::resolve_color_mode(&|key| std::env::var(key).ok(), tui.color),
+        });
+    }
     // The active profile is resolved just below, AFTER the model is known — a
     // `--bundle`/inferred bundle picks its profile from the model id.
 
@@ -3517,11 +3538,19 @@ fn session_body(
     let bang_escape_enabled = resolve_tui(&cfg)
         .map(|t| t.allow_bang_escape)
         .unwrap_or(true);
-    print_newt(
-        &ready_line(VERSION, &inf_model, &inf_url, inf_kind),
-        color,
-        verbose,
-    );
+    if terminal_owns_turn {
+        print_newt(
+            &format!("v{VERSION} starting — {inf_model} ({})", inf_kind.label()),
+            color,
+            verbose,
+        );
+    } else {
+        print_newt(
+            &ready_line(VERSION, &inf_model, &inf_url, inf_kind),
+            color,
+            verbose,
+        );
+    }
     // N7 (#261 review): the conversation store's WAL→DELETE fallback notice
     // must actually reach the user. Shown ONCE, here at session start — the
     // store is re-created after slash commands (config refresh) but only this
@@ -3784,6 +3813,10 @@ fn session_body(
         Ok(mcp)
     })?;
     if startup_exit.load(std::sync::atomic::Ordering::Relaxed) {
+        #[cfg(all(unix, feature = "rich-tui"))]
+        startup(crate::cockpit::session::Signal::Finish(
+            crate::cockpit::session::Phase::Cancelled,
+        ));
         return Ok(());
     }
     // Startup grants stay on the terminal: a new conversation has no persisted
@@ -4892,6 +4925,11 @@ fn session_body(
         }};
     }
     surface.set_waker(mcp.login_waker());
+    // A completed setup, not a quiet PTY, enables the mounted editor.
+    #[cfg(all(unix, feature = "rich-tui"))]
+    startup(crate::cockpit::session::Signal::Finish(
+        crate::cockpit::session::Phase::Ready,
+    ));
     'session: loop {
         if mcp.login_work_ready() {
             manage_mcp!(crate::mcp_manager::finish_logins);
