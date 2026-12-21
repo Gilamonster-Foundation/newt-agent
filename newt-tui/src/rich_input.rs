@@ -1014,6 +1014,8 @@ pub(crate) struct RichSurface {
     tabs: Vec<crate::tab_bar::TabCell>,
     /// #1671: the session display name shown in the header, refreshed per turn.
     session: String,
+    #[cfg(all(unix, feature = "speech"))]
+    pub(crate) voice_headline: String,
     /// #2006: the vi session state, parked between reads.
     ///
     /// The classic driver rebuilds its whole editor once per read *by design*,
@@ -1123,6 +1125,8 @@ impl RichSurface {
             tools: String::new(),
             tabs: Vec::new(),
             session: String::new(),
+            #[cfg(all(unix, feature = "speech"))]
+            voice_headline: String::new(),
             vi: Cell::new(None),
             #[cfg(feature = "live-spill")]
             spills: None,
@@ -1181,9 +1185,9 @@ impl RichSurface {
             endpoint: &self.endpoint,
             gauge: self.gauge,
             session: &self.session,
-            // Empty for now: this change is the LAYOUT. Giving the header
-            // prose in the same commit would make a re-arrangement and a new
-            // content source one diff, and the second one invisible.
+            #[cfg(all(unix, feature = "speech"))]
+            headline: &self.voice_headline,
+            #[cfg(not(all(unix, feature = "speech")))]
             headline: "",
             // The presenter still reserves its own rows above the block;
             // moving it into this slot is the next step, and doing both in one

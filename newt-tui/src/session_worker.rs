@@ -82,6 +82,12 @@ pub(crate) enum PanelMode {
 /// a question (the two that carry a reply channel) or a notification.
 #[derive(Debug)]
 pub(crate) enum SurfaceRequest {
+    #[cfg(all(unix, feature = "speech"))]
+    ReadChat {
+        conversation: String,
+        prompt: String,
+        reply: SyncSender<anyhow::Result<ReadOutcome>>,
+    },
     /// "Read me one turn." The session parks on `reply` until the operator
     /// submits, interrupts, or the surface degrades.
     ReadLine {
@@ -140,6 +146,8 @@ pub(crate) enum SurfaceRequest {
     },
     /// The turn is over: whatever Ctrl-C meant, it means nothing now.
     TurnEnded,
+    #[cfg(all(unix, feature = "speech"))]
+    SpokenReply(newt_core::speech::Reply),
     /// The UI owner lends its terminal to an operator's foreground command.
     RunBang {
         command: crate::OperatorCommand,
@@ -327,6 +335,10 @@ impl SurfaceRequest {
     /// what keeps a turn from round-tripping to the UI thread for every status
     /// update it publishes.
     pub(crate) fn expects_reply(&self) -> bool {
+        #[cfg(all(unix, feature = "speech"))]
+        if matches!(self, Self::ReadChat { .. }) {
+            return true;
+        }
         // A panel request parks the PRESENTER on rows the session must give
         // back, so it expects a reply for a stronger reason than the rest:
         // getting this one wrong is a hang, not a missing value.
@@ -414,6 +426,20 @@ impl RemoteSurface {
 }
 
 impl crate::chat::InputSurface for RemoteSurface {
+    #[cfg(all(unix, feature = "speech"))]
+    fn read_chat(&mut self, prompt: &str, conversation: &str) -> anyhow::Result<ReadOutcome> {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        self.ask(
+            |reply| SurfaceRequest::ReadChat {
+                conversation: conversation.to_owned(),
+                prompt: prompt.to_owned(),
+                reply,
+            },
+            rx,
+            tx,
+        )?
+    }
+
     fn read_line(&mut self, prompt: &str) -> anyhow::Result<ReadOutcome> {
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         self.ask(
@@ -535,6 +561,11 @@ impl crate::chat::InputSurface for RemoteSurface {
         self.notify(SurfaceRequest::TurnEnded);
     }
 
+    #[cfg(all(unix, feature = "speech"))]
+    fn spoken_reply(&mut self, reply: newt_core::speech::Reply) {
+        self.notify(SurfaceRequest::SpokenReply(reply));
+    }
+
     fn run_bang_escape(&mut self, command: &str, color: bool, verbose: bool) -> anyhow::Result<()> {
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         self.ask(
@@ -613,6 +644,14 @@ pub(crate) fn pump_surface(
 ) {
     for request in requests {
         match request {
+            #[cfg(all(unix, feature = "speech"))]
+            SurfaceRequest::ReadChat {
+                prompt,
+                reply,
+                conversation,
+            } => {
+                let _ = reply.send(surface.read_chat(&prompt, &conversation));
+            }
             SurfaceRequest::ReadLine { prompt, reply } => {
                 // A dropped reply means the session vanished mid-read; the
                 // next `recv` ends the loop, so there is nothing to do here.
@@ -655,6 +694,8 @@ pub(crate) fn pump_surface(
             SurfaceRequest::CaptureMouse(on) => surface.capture_mouse(on),
             SurfaceRequest::TurnStarted { cancel } => surface.turn_started(cancel),
             SurfaceRequest::TurnEnded => surface.turn_ended(),
+            #[cfg(all(unix, feature = "speech"))]
+            SurfaceRequest::SpokenReply(reply) => surface.spoken_reply(reply),
             SurfaceRequest::RunBang {
                 command,
                 color,

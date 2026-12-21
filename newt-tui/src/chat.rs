@@ -2490,6 +2490,12 @@ pub(crate) trait InputSurface {
     /// the rich default's timestamp is current). Returns a [`ReadOutcome`];
     /// only an *unexpected* editor error propagates as `Err`.
     fn read_line(&mut self, prompt: &str) -> anyhow::Result<ReadOutcome>;
+
+    /// The sole prompt at which a frontend may offer voice input.
+    #[cfg(all(unix, feature = "speech"))]
+    fn read_chat(&mut self, prompt: &str, _conversation: &str) -> anyhow::Result<ReadOutcome> {
+        self.read_line(prompt)
+    }
     /// Present a pending clarification and read the operator's answer
     /// (#2524 item 7): `batch` is the question, `options` the answers on
     /// offer with it.
@@ -2594,6 +2600,9 @@ pub(crate) trait InputSurface {
     fn turn_started(&mut self, _cancel: std::sync::Arc<std::sync::atomic::AtomicBool>) {}
     /// The turn is over: whatever Ctrl-C meant, it means nothing now.
     fn turn_ended(&mut self) {}
+
+    #[cfg(all(unix, feature = "speech"))]
+    fn spoken_reply(&mut self, _reply: newt_core::speech::Reply) {}
 
     /// Run an operator's host command while this surface lends it the terminal.
     fn run_bang_escape(&mut self, command: &str, color: bool, verbose: bool) -> anyhow::Result<()> {
@@ -5405,6 +5414,9 @@ fn session_body(
                     color,
                     verbose,
                 )?,
+                #[cfg(all(unix, feature = "speech"))]
+                None => surface.read_chat(&prompt, &active_conversation_id)?,
+                #[cfg(not(all(unix, feature = "speech")))]
                 None => surface.read_line(&prompt)?,
             };
             (outcome, origin)
@@ -12120,6 +12132,22 @@ fn session_body(
                                 // fallback below, including the pause footer.
                                 #[cfg(all(unix, feature = "rich-tui", feature = "live-spill"))]
                                 completed_spills.reply(&display_reply);
+                                // Only the permitted final answer is eligible. Never feed
+                                // raw reasoning, tool streams or terminal output to TTS.
+                                #[cfg(all(unix, feature = "speech"))]
+                                if !paused
+                                    && hallucinations == 0
+                                    && display_reply == reply
+                                    && newt_core::agentic::split_observed_report(&reply).is_none()
+                                {
+                                    if let Some(spoken) = newt_core::speech::Reply::from_turn(
+                                        &reply,
+                                        turn_capabilities.emits_leading_reasoning(),
+                                        turn_end_reason,
+                                    ) {
+                                        surface.spoken_reply(spoken);
+                                    }
+                                }
                                 if was_streamed && paused {
                                     // The model text was emitted incrementally;
                                     // only the deterministic footer remains to be

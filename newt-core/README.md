@@ -2,6 +2,9 @@
 
 Newt-Agent core types and errors.
 
+The optional `speech` feature exposes a [session controller and media
+port](../docs/design/voice-integration.md) shared by graphical and terminal views.
+
 The tier router is the `newt-router` crate. It is the NeMoCode inheritance: it
 classifies an incoming turn into a `Tier` (FAST / STANDARD / COMPLEX / REVIEW)
 and the configured backends are asked which can serve that tier. `newt-core`

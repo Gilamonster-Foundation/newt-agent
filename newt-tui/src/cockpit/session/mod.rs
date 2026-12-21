@@ -194,6 +194,11 @@ impl Session {
         self.phase == Phase::Starting
     }
 
+    #[cfg(feature = "speech")]
+    pub(super) fn prompt_focused(&self) -> bool {
+        self.phase == Phase::Ready && !self.inspecting()
+    }
+
     pub(super) fn transition(&mut self, phase: Phase) -> bool {
         if !self.starting() || phase == Phase::Starting {
             return false;

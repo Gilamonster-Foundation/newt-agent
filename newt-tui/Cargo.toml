@@ -104,6 +104,8 @@ flock = ["dep:newt-flock"]
 # lean crossterm box is the only surface compiled unless this is enabled, and
 # the `is_terminal()` runtime gate still applies on top of the feature.
 rich-tui = ["dep:tui-textarea", "dep:precedence-ladder", "dep:newtui", "newt-core/markdown-syntect"]
+# The Rich host contract is independent of the provider's native libraries.
+speech = ["rich-tui", "newt-core/speech"]
 
 # In-process candle summarizer (#661 group C): routes the (now DEFAULT) embedded
 # summarizer through newt-inference's engine. Enabled by the workspace default

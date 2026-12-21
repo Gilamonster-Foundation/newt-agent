@@ -80,6 +80,7 @@ tracing-subscriber.workspace = true
 # `--no-default-features` (install-lean) remains the explicit zero-candle opt-out.
 default = ["rich-tui", "live-spill", "embedded", "ast"]
 rich-tui = ["newt-tui/rich-tui"]
+speech = ["rich-tui", "newt-tui/speech"]
 live-spill = ["newt-tui/live-spill"]
 
 # Tree-sitter outline for aged Rust `read_file` results (#2557). Forwards to

@@ -2,6 +2,9 @@
 
 Newt-Agent's terminal-facing chat, input, and active-tool presentation layer.
 
+The optional [voice launcher](../newt-voice/README.md) adds reviewed dictation
+to the Rich composer and uses the shared speech controller in Newt Core.
+
 A lean chat + agentic-coding TUI in the spirit of Codex / Claude Code,
 deliberately scoped to chat and agentic coding — not feature-rich. Splash +
 chat REPL + slash commands + ocap-gated tool use. Durable configuration lives
