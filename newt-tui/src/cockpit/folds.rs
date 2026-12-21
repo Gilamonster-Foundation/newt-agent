@@ -98,6 +98,7 @@ pub(crate) fn excerpts<'a>(rows: impl IntoIterator<Item = &'a [u8]>) -> Vec<Exce
 pub(crate) struct Window {
     lines: Arc<[String]>,
     fold: FoldList,
+    prompt: bool,
 }
 
 impl Window {
@@ -113,7 +114,18 @@ impl Window {
             },
         );
         fold.set_expanded(0, true);
-        Self { lines, fold }
+        Self {
+            lines,
+            fold,
+            prompt: false,
+        }
+    }
+
+    pub(crate) fn prompt(lines: Arc<[String]>, rows: usize) -> Self {
+        Self {
+            prompt: true,
+            ..Self::new(lines, rows)
+        }
     }
 
     /// The body lines in view.
@@ -124,6 +136,16 @@ impl Window {
     /// Rows this window draws: its header, then the lines in view.
     pub(crate) fn height(&self) -> usize {
         1 + self.shown().len()
+    }
+
+    /// Spill controls lead the result. A prompt keeps its quoted text
+    /// contiguous, with its only control just below the last visible line.
+    pub(crate) fn control_row(&self) -> usize {
+        if self.prompt {
+            self.shown().len()
+        } else {
+            0
+        }
     }
 
     /// Scroll with a key. `true` when the view moved.
@@ -150,28 +172,33 @@ impl Window {
         } else {
             " · F4 focuses"
         };
-        let head = format!(
-            "▾ lines {}-{} of {total}{keys}",
-            (shown.start + 1).min(total),
-            shown.end
-        );
-        let mut head = clip_to_width(head.as_bytes(), cols.saturating_sub(1));
-        if focused {
-            head.splice(0..0, *b"\x1b[7m");
+        let mut rows = Vec::with_capacity(self.height());
+        if !self.prompt {
+            let head = format!(
+                "▾ lines {}-{} of {total}{keys}",
+                (shown.start + 1).min(total),
+                shown.end
+            );
+            let mut head = clip_to_width(head.as_bytes(), cols.saturating_sub(1));
+            if focused {
+                head.splice(0..0, *b"\x1b[7m");
+            }
+            rows.push(head);
         }
         // Indent, text, one blank, the scrollbar, and the last column left
         // free: a glyph there is where a miscounted width would wrap.
         let text_cols = cols.saturating_sub(5).max(1);
-        let mut rows = vec![head];
         for (at, line) in shown.clone().zip(&self.lines[shown.clone()]) {
             let safe: String = line
                 .chars()
                 .map(|c| if c.is_control() { ' ' } else { c })
                 .collect();
-            let mut row = b"  ".to_vec();
+            let mut row = if self.prompt { b"| " } else { b"  " }.to_vec();
             row.extend(clip_to_width(safe.as_bytes(), text_cols));
-            let pad = (text_cols + 3).saturating_sub(visible_width(&row));
-            row.extend(std::iter::repeat_n(b' ', pad));
+            if bar.is_some() || !self.prompt {
+                let pad = (text_cols + 3).saturating_sub(visible_width(&row));
+                row.extend(std::iter::repeat_n(b' ', pad));
+            }
             match &bar {
                 None => {}
                 Some(thumb) if thumb.contains(&(at - shown.start)) => {
@@ -180,6 +207,12 @@ impl Window {
                 Some(_) => row.extend_from_slice("\x1b[90m░".as_bytes()),
             }
             rows.push(row);
+        }
+        if self.prompt {
+            rows.push(clip_to_width(
+                "▾ less...".as_bytes(),
+                cols.saturating_sub(1),
+            ));
         }
         rows
     }
@@ -199,6 +232,23 @@ mod tests {
 
     fn text(rows: &[Row]) -> Vec<String> {
         rows.iter().map(|r| plain(r)).collect()
+    }
+
+    /// The collapse affordance used to split the quoted paragraph in
+    /// half and append key hints even after focus returned to the draft.
+    #[test]
+    fn prompt_window_keeps_the_quote_together_and_ends_with_less() {
+        let mut w = Window::prompt(body(3), 2);
+        for focused in [true, false] {
+            let rows = text(&w.rows(80, focused));
+            assert!(rows[0].starts_with("| line 1"));
+            assert!(rows[1].starts_with("| line 2"));
+            assert_eq!(rows[2], "▾ less...");
+        }
+        assert!(w.key(Key::End));
+        let rows = text(&w.rows(80, true));
+        assert!(rows[1].starts_with("| line 3"));
+        assert_eq!(rows[2], "▾ less...");
     }
 
     #[test]

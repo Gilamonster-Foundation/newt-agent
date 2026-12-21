@@ -1,7 +1,7 @@
 //! Bridge the process-local spill archive to the mounted session. The only
 //! transcript write happens in the presenter, after a call has settled.
-use super::{paint::COLLAPSED, Address, Entry, Item, Runtime, HISTORY};
-use crate::cockpit::ansi::{clip_to_width, visible_width};
+use super::{Address, Entry, Item, Runtime, HISTORY};
+use crate::cockpit::ansi::{clip_to_width, wrap_row};
 use crate::session_history::{History, Row, Voice};
 use newtui::components::accordion::{Accordion, AccordionSpec, EntryWindow, Presentation};
 use std::{collections::BTreeMap, sync::Arc};
@@ -11,6 +11,48 @@ pub(super) struct Actions {
     pub(super) log: Option<Arc<History>>,
     visible: Vec<Body>,
     anchors: BTreeMap<String, Position>,
+    pub(super) disclosures: Vec<(usize, Disclosure)>,
+}
+
+/// Only the publisher can register a control on a transcript row.
+#[derive(Clone)]
+pub(in crate::cockpit) enum Disclosure {
+    Initialization,
+    Prompt(PromptTail),
+}
+
+impl Disclosure {
+    pub(super) fn occurrence(&self) -> &str {
+        match self {
+            Self::Initialization => super::START,
+            Self::Prompt(tail) => &tail.id,
+        }
+    }
+}
+
+/// A committed preview borrows its original text from the bounded archive.
+/// A resize changes wrapping, so retain the first unread byte, not a row count.
+#[derive(Clone)]
+pub(in crate::cockpit) struct PromptTail {
+    id: String,
+    lines: std::sync::Weak<[String]>,
+    line: usize,
+    byte: usize,
+}
+
+impl PromptTail {
+    pub(in crate::cockpit) fn remaining(&self, width: usize) -> Option<Arc<[String]>> {
+        let lines = self.lines.upgrade()?;
+        let mut rest = lines.get(self.line..)?.iter();
+        let first = rest.next()?.get(self.byte..)?;
+        Some(
+            std::iter::once(first)
+                .chain(rest.map(String::as_str))
+                .flat_map(|line| wrap_row(line.as_bytes(), width))
+                .map(|row| String::from_utf8_lossy(&row).into_owned())
+                .collect(),
+        )
+    }
 }
 
 /// Original line and byte, independent of viewport width. Line zero is
@@ -51,12 +93,18 @@ impl Body {
             .filter(|p| p.0 == n)
             .map_or(line.len(), |p| p.1);
         let mark = match (self.row.voice, index) {
+            (Some(Voice::Human), _) if self.starts.len() > 1 => "| ",
             (Some(Voice::Human), 0) => ">  ",
             (Some(Voice::Assistant), 0) => "*  ",
             (None, _) if n == 0 && start == 0 => " $ ",
             _ => " | ",
         };
-        Some(format!("{mark}{}", line.get(start..end)?))
+        let truncated = if index == 0 && self.row.voice.is_some() && self.row.omitted > 0 {
+            "[truncated] "
+        } else {
+            ""
+        };
+        Some(format!("{mark}{truncated}{}", line.get(start..end)?))
     }
 
     fn item(&self) -> Entry {
@@ -75,26 +123,24 @@ impl Body {
     }
 
     fn display(&self, line: usize, window: &EntryWindow) -> Option<String> {
-        let mut text = self.text(line)?;
-        if line == 0 && self.row.voice.is_some() && self.row.omitted > 0 {
-            text.insert_str(3, "[truncated] ");
-        }
-        let handle = |n| format!(" {COLLAPSED} {n} more");
-        let cells = visible_width(text.as_bytes()).saturating_sub(3);
-        if let Some(d) = window
-            .disclosure(self.width, cells, |n| visible_width(handle(n).as_bytes()))
-            .filter(|d| d.row == line)
+        if window
+            .disclosure(0, 0, |_| 0)
+            .is_some_and(|d| d.row == line)
         {
-            let bytes = clip_to_width(text.as_bytes(), d.text_cells + 3);
-            text = String::from_utf8_lossy(&bytes).into_owned();
-            text.push_str(&handle(d.unread_rows));
+            let bytes = clip_to_width("▸ more...".as_bytes(), self.width + 3);
+            return Some(String::from_utf8_lossy(&bytes).into_owned());
         }
-        Some(text)
+        self.text(line)
     }
 
     // Native scrollback receives the original preview exactly once. A
     // manual expansion in the live view cannot change the transcript.
-    fn publish(self, preview_rows: u16, out: &mut Vec<String>) {
+    fn publish(
+        self,
+        preview_rows: u16,
+        out: &mut Vec<String>,
+        handles: &mut Vec<(usize, Disclosure)>,
+    ) {
         let Entry::Authored(item) = self.item() else {
             return;
         };
@@ -107,6 +153,18 @@ impl Body {
         list.refresh_entries([(item, Presentation::Authored { preview_rows })])
             .expect("one prompt");
         if let Some(window) = list.entry_window(&self.row.id) {
+            if let Some(d) = window.disclosure(0, 0, |_| 0) {
+                let Position(line, byte) = self.starts[d.row];
+                handles.push((
+                    out.len() + d.row,
+                    Disclosure::Prompt(PromptTail {
+                        id: self.row.id.clone(),
+                        lines: Arc::downgrade(&self.row.lines),
+                        line: line.saturating_sub(self.row.omitted + 1),
+                        byte,
+                    }),
+                ));
+            }
             out.extend(window.rows.clone().filter_map(|i| self.display(i, &window)));
         }
     }
@@ -180,12 +238,13 @@ impl Actions {
         Some((text, body.row.voice))
     }
 
-    pub(super) fn publish(&self, cols: u16, preview: u16, out: &mut Vec<String>) {
+    pub(super) fn publish(&mut self, cols: u16, preview: u16, out: &mut Vec<String>) {
+        self.disclosures.clear();
         let Some(log) = &self.log else { return };
         let width = usize::from(cols.saturating_sub(3)).max(1);
         for row in log.take_completed() {
             if row.voice == Some(Voice::Human) {
-                Body::measure(row, width, true).publish(preview, out);
+                Body::measure(row, width, true).publish(preview, out, &mut self.disclosures);
             } else {
                 out.push(row.summary);
             }

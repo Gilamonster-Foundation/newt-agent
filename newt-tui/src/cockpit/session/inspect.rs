@@ -6,6 +6,26 @@ use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use newtui::components::fold_list::FoldRow;
 
 impl Session {
+    /// A committed startup summary (or a prompt too close to the top
+    /// edge to unfold in place) opens its own accordion occurrence.
+    #[cfg(feature = "live-spill")]
+    pub(in crate::cockpit) fn expand_entry(&mut self, entry: &super::Disclosure) {
+        let Some(index) = self.ui.list(HISTORY).and_then(|l| {
+            l.items()
+                .iter()
+                .position(|item| item.id == entry.occurrence())
+        }) else {
+            return;
+        };
+        if self.ui.enter(HISTORY) {
+            self.ui
+                .list_command(newtui::components::accordion::Command::Select(index));
+            if self.ui.list(HISTORY).and_then(|l| l.selected_id()) == Some(entry.occurrence()) {
+                self.inspect(Key::Right);
+            }
+        }
+    }
+
     /// A click on the mounted input returns directly from the plan or
     /// history. Leave both reading positions and their folds untouched.
     #[cfg(feature = "live-spill")]
@@ -21,13 +41,13 @@ impl Session {
         self.actions.log = Some(log);
     }
 
-    /// The editor need not repeat the prefix already committed to the
-    /// terminal. While detached, keep showing the selected history window.
+    /// Only the history reader may replay a committed row. Its reading
+    /// position can outlive the reader when Esc returns to the editor.
     pub(super) fn skipped(&self) -> usize {
         let Some(list) = self.ui.list(HISTORY) else {
             return 0;
         };
-        if self.ui.focused() == Some(HISTORY) || !list.following() {
+        if self.reading_history() {
             return 0;
         }
         list.layout()

@@ -70,7 +70,7 @@ impl Session {
                 } => {
                     let data = &list.items()[item];
                     let mark = disclosure(state);
-                    let text = if item == 0 {
+                    let text = if item == 0 && (self.inspecting() || self.phase != Phase::Ready) {
                         let mut title = format!("{mark} {}   {}", data.summary, data.status);
                         if self.inspecting() {
                             title.push_str("   Esc return");

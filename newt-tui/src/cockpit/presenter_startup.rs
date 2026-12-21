@@ -85,7 +85,7 @@ pub(crate) fn rich_startup_case() {
     let tail = &presenter.screen.tail;
     assert_eq!(
         tail.iter()
-            .filter(|row| row.as_slice() == b"Session ready")
+            .filter(|row| row.as_slice() == "▶ Initialization · Session ready".as_bytes())
             .count(),
         1
     );
