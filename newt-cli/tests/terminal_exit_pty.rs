@@ -360,6 +360,16 @@ async fn run_case(surface: Surface, customized: bool, provider_turn: bool, resiz
         .stderr(pty.slave_stdio())
         .kill_on_drop(true);
     surface.configure(&mut cmd);
+    // Classic and lean surfaces must ignore even a missing cockpit layout.
+    let layout = root.path().join("session.yaml");
+    if customized {
+        cmd.env("NEWT_TUI_LAYOUT", &layout);
+    }
+    #[cfg(feature = "rich-tui")]
+    if customized && matches!(surface, Surface::Cockpit) {
+        let template = include_str!("../../newt-tui/assets/session.yaml");
+        std::fs::write(&layout, template.replace("label: Newt", "label: Opening")).unwrap();
+    }
     let mut child = cmd.spawn().expect("spawn real CLI on the owned PTY");
     // Command retains its reusable Stdio handles after spawn. Drop those
     // parent-side slave duplicates so child exit can produce real PTY EOF.
@@ -384,6 +394,18 @@ async fn run_case(surface: Surface, customized: bool, provider_turn: bool, resiz
     if ready && resized.is_ok() {
         if provider_turn {
             if resize_editor {
+                pty.type_in("\r");
+            } else if layout.exists() {
+                // The prefix and redraw key must neither edit nor submit the
+                // draft. The provider count and exact prompt below check both.
+                pty.type_in(PROMPT);
+                let edited = std::fs::read_to_string(&layout)
+                    .unwrap()
+                    .replace("Opening", "Revised");
+                std::fs::write(&layout, edited).unwrap();
+                pty.type_in("\x00l");
+                pty.wait_for_screen("Revised", BUDGET);
+                screen.push_str(&pty.screen());
                 pty.type_in("\r");
             } else {
                 pty.type_in(&format!("{PROMPT}\r"));
@@ -464,6 +486,18 @@ async fn run_case(surface: Surface, customized: bool, provider_turn: bool, resiz
     });
     assert!(status.success(), "{case}: CLI exited {status}: {screen:?}");
     surface.assert_selected(&screen);
+    if layout.exists() {
+        assert!(
+            screen.contains("Opening"),
+            "{case}: layout not loaded: {screen:?}"
+        );
+        if provider_turn {
+            assert!(
+                screen.contains("Revised"),
+                "{case}: layout not reloaded: {screen:?}"
+            );
+        }
+    }
     if resize_editor {
         assert!(
             !screen.contains("terminal did not report the cursor position"),

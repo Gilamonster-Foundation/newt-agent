@@ -467,6 +467,7 @@ fn spawn_child(pty: &Pty, mode: &str) -> std::process::Child {
     child
         .args(["--exact", CHILD_TEST, "--ignored", "--nocapture"])
         .env("NEWT_INTERACTION_PTY_CHILD", mode)
+        .env_remove("NEWT_TUI_LAYOUT")
         .env("TERM", "xterm-256color")
         .stdin(pty.slave_stdio())
         .stdout(pty.slave_stdio())

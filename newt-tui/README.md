@@ -12,6 +12,69 @@ operator's `~/.newt/backends/` is read: a project's `.newt/backends/` and
 `.newt/dgx/` are ignored with a warning, and its `.newt/providers/` is never
 read, so a cloned repository cannot supply an inference endpoint.
 
+## Edit the Rich session layout
+
+On Unix, the Rich cockpit uses NewtUI 0.2 to arrange the status banner,
+history, plan and prompt. Try a copy of the [default layout](assets/session.yaml)
+from the repository root.
+
+```sh
+cp newt-tui/assets/session.yaml session.yaml
+NEWT_FOOTER=on NEWT_TUI_LAYOUT="$PWD/session.yaml" \
+  cargo run --locked -p newt-agent --bin newt -- --ephemeral
+```
+
+Change the banner's `label`, save, then press **Ctrl+Space** followed by
+**l** at the prompt. This is the redraw command, so use your configured
+prefix if you changed it. The draft, open folds and reading positions
+survive a reload. A broken edit leaves the previous layout in place and
+reports the error. An invalid file at startup stops the session.
+
+For a compact view, start with [plan-first.json](assets/plan-first.json).
+It omits the banner and puts the plan above history. Click **▶** to expand
+or **▼** to fold. **F6** opens history, **F7** opens the plan and **Esc**
+returns to the previous control.
+
+If you are building a different keyboard scheme, change `focus_keys` in
+[`Session::new`](src/cockpit/session/mod.rs). For example,
+`focus_keys.replace(HISTORY, [KeyCode::F(8), KeyCode::F(9)])` makes F8
+the displayed shortcut and F9 an alias. An empty list disables the shortcut.
+The layout file has no access to the editor's keys.
+
+| Control | Binding | What you can change |
+| --- | --- | --- |
+| `banner` | `status` in `header` | Omit it, change the label, or set `pin` to `scroll` or `on_reach`. |
+| `history` | `events` | Set `window_percent` and `preview_rows`. Zero preview rows lets you scroll the whole prompt. |
+| `plan` | `steps` | Set `window_percent` and `hide_when_empty`. |
+| `prompt` | `draft` in `footer` | Set a positive `max_rows`. Newt also limits the editor to about half the screen. |
+
+Keep the `session` frame and assign `body` and `above_input` to history and
+plan in either order. Keep `enabled: ready` on the prompt. Newt controls
+readiness, keyboard handling, colors and permissions. The file cannot add
+actions or dialogs.
+
+`NEWT_TUI_LAYOUT` accepts a regular `.yaml`, `.yml` or `.json` file up to
+64 KiB. Without it, the built-in layout uses `[tui]` preferences
+`scroll_banner`, `spill_window_percent` and `prompt_preview_rows`. An
+explicit file supplies those settings itself. Lean, per-turn and piped
+sessions ignore the file.
+
+### Keep the header visible or let it scroll
+
+The Rich session keeps the Newt logo at the top by default. Beside it
+you can see the current model, plan progress, version and whether Newt
+is starting, ready or working. Small panes use a shorter header. **F6**
+uses one status line to leave more room for history.
+
+| Behavior | Built-in layout in `~/.newt/config.toml` under `[tui]` | Custom layout on `banner` |
+| --- | --- | --- |
+| Keep the header at the top | `scroll_banner = false` | `pin: on_reach` |
+| Let the header scroll with the conversation | `scroll_banner = true` | `pin: scroll` |
+
+When using `NEWT_TUI_LAYOUT`, change `pin` and reload with **Ctrl+Space**
+then **l** to switch during a chat. Re-enable `on_reach` to bring the
+header back. Remove the `banner` node to start without a header.
+
 ## Backend failover in interactive chat
 
 A backend can name up to three other configured backends in priority order.
@@ -279,7 +342,8 @@ configuration. Use `/model` to change the model for the active conversation.
 The rich panels share NewtUI's key and close vocabulary. Newt retains event
 decoding, terminal ownership, settings validation and writes. The
 [first adoption step](../docs/ROADMAP.md#step-131--shared-panel-key-and-close-vocabulary)
-records the immutable dependency pin and the boundary for later component moves.
+records the original boundary for component moves. The [Rich session
+layout](#edit-the-rich-session-layout) now uses the published NewtUI crate.
 
 File edits in the rich surface show NewtUI's numbered added and removed rows,
 with syntax foregrounds and semantic backgrounds, in committed scrollback and

@@ -490,9 +490,16 @@ the presenter keeps the keyboard and the live session. It restores the
 primary screen for transcript writes, questions and exit. Startup and
 ordinary editing stay inline.
 
-The default banner condenses to one status line as output fills the body.
-To let it scroll away or change the fraction available to an open entry,
-set the following in the existing configuration file.
+The default Rich header stays at the top. It shows the logo and build
+version beside live session status, model and plan progress. Small panes
+get a compact view, and the history reader gets one status line. The
+presenter moves the pinned rows aside while writing to native scrollback.
+With a scrolling header the first committed output releases those rows
+to the terminal instead.
+
+In a [custom session layout](../../newt-tui/assets/session.yaml), set
+`pin: on_reach` on the banner to keep it visible or `pin: scroll` to
+let it scroll away. When using the built-in layout, configure it here.
 
 ```toml
 [tui]

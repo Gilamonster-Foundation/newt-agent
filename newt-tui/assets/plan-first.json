@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "root": {
+    "id": "session",
+    "kind": "frame",
+    "children": [
+      {
+        "id": "history",
+        "kind": "accordion",
+        "slot": "above_input",
+        "source": "events",
+        "window_percent": 60,
+        "preview_rows": 2
+      },
+      {
+        "id": "plan",
+        "kind": "accordion",
+        "slot": "body",
+        "source": "steps",
+        "window_percent": 100,
+        "hide_when_empty": true
+      },
+      {
+        "id": "prompt",
+        "kind": "input",
+        "slot": "footer",
+        "source": "draft",
+        "enabled": "ready",
+        "max_rows": 4,
+        "role": "input"
+      }
+    ]
+  }
+}

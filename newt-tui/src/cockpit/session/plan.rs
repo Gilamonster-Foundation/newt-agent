@@ -20,6 +20,7 @@ pub(crate) fn reader(ledger: Arc<SessionStepLedger>) -> Reader {
 pub(super) struct Plan {
     pub(super) read: Option<Reader>,
     pub(super) rows: Vec<String>,
+    pub(super) progress: Option<String>,
     previous: Option<(u64, Vec<StepStatus>)>,
     dismissed: bool,
     complete: bool,
@@ -67,7 +68,9 @@ impl Plan {
         if !self.complete {
             self.dismissed = false;
         }
-        if count > 0 && !self.dismissed {
+        self.progress =
+            (count > 0 && !self.dismissed).then(|| format!("{done} of {count} steps done"));
+        if self.progress.is_some() {
             let label = format!("Plan {done}/{count} done{active}");
             let item = Item::new(&format!("plan-{mount}"), &label, "")
                 .active(!self.complete)
@@ -81,6 +84,7 @@ impl Plan {
     pub(super) fn dismiss(&mut self, items: &mut Vec<Entry>) -> bool {
         if self.complete {
             self.dismissed = true;
+            self.progress = None;
             items.clear();
         }
         self.complete

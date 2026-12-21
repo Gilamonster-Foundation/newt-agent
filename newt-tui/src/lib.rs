@@ -925,7 +925,7 @@ fn spawn_backend_prewarm(
 /// Compact inline header — the session preamble.
 /// Prints LOGO_20 with text to the right using ANSI column-move escapes,
 /// then scrolls naturally into history. No alt screen, no raw mode.
-/// Printed in BOTH splash and no-splash modes (see `run_code`).
+/// The Rich presenter paints its own live copy from the first frame.
 fn print_inline_header(workspace: &str, color: bool) {
     #[cfg(all(unix, feature = "rich-tui"))]
     let starting = rich_surface_selected(
@@ -935,7 +935,9 @@ fn print_inline_header(workspace: &str, color: bool) {
     ) && crate::cockpit::presenter::supported();
     #[cfg(not(all(unix, feature = "rich-tui")))]
     let starting = false;
-    print!("{}", render_inline_header(workspace, color, starting));
+    if !starting {
+        print!("{}", render_inline_header(workspace, color, false));
+    }
 }
 
 /// Render the inline header to a string. Pure — unit-testable.

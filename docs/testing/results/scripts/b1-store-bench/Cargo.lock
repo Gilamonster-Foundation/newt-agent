@@ -2248,6 +2248,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
+name = "httpdate"
+version = "1.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "62d75c6c4b2ce8385bdbe2bd2355b3df6a50f75d42b18d460d05c6e094c025b3"
+
+[[package]]
 name = "hybrid-array"
 version = "0.4.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3308,6 +3314,7 @@ dependencies = [
  "hickory-resolver",
  "htmd",
  "httparse",
+ "httpdate",
  "ignore",
  "libc",
  "newt-harness",
@@ -3423,8 +3430,9 @@ dependencies = [
 
 [[package]]
 name = "newtui"
-version = "0.1.1"
-source = "git+https://github.com/Gilamonster-Foundation/newtui?rev=c3c837a37eb8dce8a925cdb7e9c3e33e91090718#c3c837a37eb8dce8a925cdb7e9c3e33e91090718"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8bad62e9f3a82a74f942de99ddd58e612dac510b3270844f13d2db4658a25fc6"
 
 [[package]]
 name = "nix"

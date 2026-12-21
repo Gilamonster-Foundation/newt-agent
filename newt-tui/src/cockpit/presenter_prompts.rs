@@ -220,5 +220,31 @@ pub(crate) fn rich_prompts_case() {
         assert_eq!(tail.matches(marker).count(), 1, "{marker}: {tail}");
     }
     assert!(!tail.contains("paste 004") && !tail.contains("next own my draft"));
+
+    // Focusing the plan used to hide every committed line on the history
+    // viewer's blank screen. Growing it again also covered the latest reply.
+    ledger.set_plan(&["Read".into(), "Check".into(), "Finish".into()]);
+    let opened = paint(&mut p);
+    let row = opened
+        .lines()
+        .position(|l| l.contains("▼ Plan 0/3"))
+        .unwrap()
+        + 1;
+    let click = format!("\x1b[<0;1;{row}M\x1b[<0;1;{row}m");
+    keys(&mut p, click.as_bytes());
+    let folded = paint(&mut p);
+    assert!(folded.contains("▶ Plan 0/3"), "{folded}");
+    assert!(p.screen.inspection.is_none(), "a plan must stay inline");
+    keys(&mut p, b"\x1b[C");
+    let expanded = paint(&mut p);
+    assert!(expanded.contains("▼ Plan 0/3"), "{expanded}");
+    assert!(p.screen.inspection.is_none());
+    assert!(
+        p.screen.covered.is_empty(),
+        "the reply must stay above the plan"
+    );
+    assert!(p.screen.tail.back().unwrap().starts_with(b"another line"));
+    keys(&mut p, b"\x1b");
+    assert_eq!(p.editor.draft(), "next own my draft");
     p.finish().unwrap();
 }
