@@ -1,7 +1,7 @@
 //! A pinned banner shares the primary screen with the terminal transcript.
 //! Remove just the banner rows before scrolling and insert them back after
 //! the write. Real text can leave through the top exactly once. A scrolling
-//! banner instead becomes ordinary terminal content on the first write.
+//! banner folds into the initialization entry on the first write.
 use super::*;
 
 #[derive(Default)]
@@ -12,10 +12,6 @@ pub(super) struct Banner {
 }
 
 impl Banner {
-    pub(super) fn pinned(&self) -> bool {
-        self.pinned
-    }
-
     pub(super) fn invalidate(&mut self) {
         self.stale = true;
     }
@@ -60,9 +56,6 @@ impl Banner {
         rows: u16,
         phys: &[Row],
     ) -> io::Result<(Vec<u8>, InsertPlan)> {
-        if !self.pinned {
-            self.rows.clear();
-        }
         if self.rows.is_empty() {
             return render_insert(top, block, rows, phys);
         }
@@ -77,11 +70,39 @@ impl Banner {
 }
 
 impl<W: Write> Screen<W> {
+    /// Discard only known layout rows. Native history may already hold
+    /// part of a conversation and has no way to take a blank line back.
+    /// Callers that have lifted the header pass zero for `start`.
+    pub(super) fn consume_padding(
+        &mut self,
+        buf: &mut Vec<u8>,
+        start: u16,
+        wanted: u16,
+    ) -> io::Result<u16> {
+        let n = wanted.min(self.padding).min(self.top.saturating_sub(start));
+        if n > 0 {
+            queue!(buf, MoveTo(0, start))?;
+            write!(buf, "\x1b[{n}M")?;
+            self.padding -= n;
+        }
+        Ok(n)
+    }
+
+    pub(super) fn release_startup_banner(&mut self, buf: &mut Vec<u8>) -> io::Result<()> {
+        if !self.banner.pinned && !self.banner.rows.is_empty() {
+            let n = self.banner.height().min(self.top);
+            self.banner.rows.clear();
+            self.banner.paint(buf, n)?;
+            self.padding = self.padding.saturating_add(n).min(self.top);
+        }
+        Ok(())
+    }
+
     /// Inline questions may borrow the space occupied by the footer and
     /// some transcript rows. A tall question can also cover the entire
     /// logo. Remove that copy before the terminal starts scrolling.
     pub(super) fn reserve_under_banner(&mut self, plan: &ModalReservation) -> io::Result<Vec<u8>> {
-        if self.banner.height() == 0 || plan.start >= self.top {
+        if plan.start >= self.top {
             return modal_reserve_bytes(self.top, self.rows, plan);
         }
         let mut buf = Vec::new();
@@ -94,7 +115,9 @@ impl<W: Write> Screen<W> {
         };
         let room = plan.start - keep;
         let adjusted = plan_modal_reservation(self.top - held, self.rows, self.rows - room);
-        buf.extend(modal_reserve_bytes(self.top - held, self.rows, &adjusted)?);
+        let top = self.top - held;
+        let removed = self.consume_padding(&mut buf, 0, top.saturating_sub(room))?;
+        buf.extend(modal_reserve_bytes(top - removed, self.rows, &adjusted)?);
         self.banner.restore(&mut buf, keep)?;
         Ok(buf)
     }
@@ -111,6 +134,7 @@ impl<W: Write> Screen<W> {
             self.tty.write_all(&buf)?;
             self.tty.flush()?;
             self.clip_visible(end.saturating_sub(held));
+            self.padding += gap;
         }
         Ok(())
     }
@@ -164,7 +188,6 @@ impl<W: Write> Screen<W> {
             queue!(buf, crossterm::terminal::ScrollDown(above))?;
         }
         self.banner.rows.clear();
-        self.plan_padding = 0;
         Ok(())
     }
 
@@ -208,8 +231,15 @@ impl<W: Write> Screen<W> {
                 queue!(buf, MoveTo(0, self.rows.saturating_sub(1)))?;
                 buf.extend(std::iter::repeat_n(b'\n', usize::from(shift)));
                 queue!(buf, crossterm::terminal::ScrollDown(shift + old))?;
-                self.plan_padding = 0;
+                self.padding = 0;
             }
+        }
+        if self.anchor_footer {
+            self.padding = self
+                .padding
+                .saturating_add(old)
+                .saturating_sub(next)
+                .min(self.top - next);
         }
         self.banner.rows = rows;
         self.banner.paint(&mut buf, old.max(next))?;
