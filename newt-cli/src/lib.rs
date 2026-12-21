@@ -1950,6 +1950,9 @@ pub async fn dispatch(mut cli: Cli) -> anyhow::Result<()> {
                 .map(|t| t.no_splash)
                 .unwrap_or(false);
             let no_splash = (cli.no_splash || config_no_splash) && !cli.splash;
+            // A splash preference cannot provide cursor control or space.
+            #[cfg(feature = "rich-tui")]
+            let no_splash = no_splash || !newt_tui::splash_supported();
             // The loadout's `role` is the persona when `--persona` was not given.
             let persona = cli.persona.as_deref().or(loadout_role.as_deref());
             // #479 part 2 — the crew/team runner: BUILT HERE (newt-cli owns
