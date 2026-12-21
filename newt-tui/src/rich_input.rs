@@ -768,7 +768,7 @@ fn draw_in(
         (input_area, 0)
     } else {
         // Overhang (the default): the prompt prefixes the FIRST input row inline
-        // (`❯ this`); continuation rows hang-indent by `g` columns (default 1).
+        // (`❯ this`); continuation rows hang-indent by `g` columns (default 2).
         let scroll = draw_overhang(
             f,
             input_area,
@@ -912,7 +912,7 @@ fn note_rows(note: &str, width: usize) -> Vec<String> {
 /// Emit a submitted turn into real scrollback (above the inline region), so the
 /// conversation log shows what the user typed — the inline widget itself is
 /// cleared on submit. Continuation lines hang-indent by the SAME gutter the
-/// input used (default 1), so a multi-line prompt reads back exactly as typed
+/// input used (default 2), so a multi-line prompt reads back exactly as typed
 /// rather than being re-flowed to a different indent on submit.
 fn echo_submitted(
     sink: &mut dyn ScrollbackSink,
