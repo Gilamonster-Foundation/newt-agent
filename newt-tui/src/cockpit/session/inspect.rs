@@ -106,24 +106,14 @@ impl Session {
 
     #[cfg(feature = "live-spill")]
     fn hit(&self, mouse: MouseEvent, view: ratatui::layout::Rect) -> Option<(String, u16)> {
-        if !view.contains((mouse.column, mouse.row).into()) {
-            return None;
-        }
-        let local = mouse.row.checked_sub(view.y)?;
-        let editor_top = view.height.saturating_sub(self.editor_rows);
-        if local >= editor_top {
-            return None;
-        }
-        let start = editor_top.saturating_sub(self.region_height(PLAN));
-        let (target, index) = if local >= start {
-            (PLAN, usize::from(local - start))
-        } else {
-            let y = local.checked_sub(self.region_height("banner"))?;
-            if y >= self.history_rows() {
-                return None;
-            }
-            (HISTORY, self.skipped() + usize::from(y))
-        };
+        let inline = self.inline(view);
+        let (target, area, skipped) = [
+            (PLAN, inline.plan, 0),
+            (HISTORY, inline.history, inline.skipped),
+        ]
+        .into_iter()
+        .find(|(_, area, _)| area.contains((mouse.column, mouse.row).into()))?;
+        let index = skipped + usize::from(mouse.row - area.y);
         let list = self.ui.list(target)?;
         let item = match *list.layout().get(index)? {
             FoldRow::Header { item, .. } => item,
@@ -173,7 +163,7 @@ impl Session {
                 if (x, y) == (mouse.column, mouse.row) {
                     if let Some((id, row)) = self.hit(mouse, view) {
                         if id == expected {
-                            let effect = self.ui.click(x, row).effect;
+                            let effect = self.ui.click(x - view.x, row).effect;
                             if self.ui.focused() == Some(HISTORY) {
                                 self.observe(effect);
                             }
