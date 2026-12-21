@@ -361,6 +361,8 @@ struct Screen<W: Write = File> {
     /// Hover and selection highlights; see `presenter_pointer.rs`.
     #[cfg(feature = "live-spill")]
     pointer: pointer_on_screen::Pointer,
+    #[cfg(feature = "live-spill")]
+    scrollback: reader::Scrollback,
 }
 
 /// Transcript rows kept for [`reveal_bytes`]: more than any screen is tall.
@@ -615,7 +617,13 @@ impl<W: Write> Screen<W> {
         self.tail.drain(..excess);
         self.tail_base += excess as u64;
         #[cfg(feature = "live-spill")]
-        self.disclosures.retain(|(at, _)| *at >= self.tail_base);
+        {
+            let older = &mut self.scrollback.older;
+            let limit = TAIL_ROWS.saturating_sub(self.tail.len());
+            older.drain(..older.len().saturating_sub(limit));
+            let base = self.tail_base - older.len() as u64;
+            self.disclosures.retain(|(at, _)| *at >= base);
+        }
     }
 
     /// Insert finished rows into the transcript above the block.
@@ -777,8 +785,8 @@ impl<W: Write> Screen<W> {
         if self.inspection.is_some() {
             return self.fit_inspection(cols.max(1), rows.max(1), editor_rows, status_rows);
         }
-        // Native reflow may pull older rows into the space we owned.
-        self.padding = 0;
+        #[cfg(feature = "live-spill")]
+        self.scrollback.resize();
         // The terminal has reflowed every row already: a highlight cannot be put back where
         // it was painted, and repainting by the old geometry would scribble on the new one.
         #[cfg(feature = "live-spill")]
@@ -822,7 +830,7 @@ impl<W: Write> Screen<W> {
                 .saturating_sub(painted.saturating_add(growth(&self.painted_widths)))
         });
         let mut buf = Vec::new();
-        if self.banner.height() > 0 {
+        if self.banner.height() > 0 || self.padding > 0 {
             erase_block(&mut buf, old_top, rows.max(1))?;
             self.detach_resized_banner(&mut buf, cols.max(1), rows.max(1), old_top)?;
         }
@@ -868,8 +876,9 @@ impl<W: Write> Screen<W> {
         };
         erase_block(&mut buf, erase_from, self.rows)?;
         if lift > 0 {
+            let removed = self.consume_padding(&mut buf, 0, lift)?;
             queue!(buf, MoveTo(0, self.rows.saturating_sub(1)))?;
-            buf.extend(std::iter::repeat_n(b'\n', usize::from(lift)));
+            buf.extend(std::iter::repeat_n(b'\n', usize::from(lift - removed)));
         }
         // A block that moved DOWN left blank rows between the transcript and itself.
         // Slide the transcript down onto them, so the blanks sit at the top of the screen
@@ -881,7 +890,7 @@ impl<W: Write> Screen<W> {
         if gap > 0 {
             queue!(buf, crossterm::terminal::ScrollDown(gap))?;
             if self.anchor_footer {
-                self.padding = gap;
+                self.padding = self.padding.saturating_add(gap).min(self.top);
             }
             self.clip_visible(old_top);
             if !self.anchor_footer {
@@ -911,7 +920,7 @@ impl<W: Write> Screen<W> {
         self.fold_all()?;
         self.moved_cursor()?;
         let mut buf = Vec::new();
-        let removed = self.consume_padding(&mut buf, self.banner.height(), self.top)?;
+        let removed = self.park_header(&mut buf)?;
         erase_block(&mut buf, self.top - removed, self.rows)?;
         if !trailing.is_empty() {
             buf.extend_from_slice(trailing);
@@ -961,6 +970,8 @@ impl<W: Write> Screen<W> {
         let mut widths = Vec::with_capacity(self.block_h as usize);
         if let Some((session, working)) = session {
             self.paint_banner(session, chrome.model, working)?;
+            #[cfg(feature = "live-spill")]
+            self.paint_scrollback(session, chrome.model, working)?;
         }
         if self.status_rows == 1 {
             let cols = self.cols as usize;
@@ -1557,6 +1568,8 @@ impl Presenter {
             disclosures: Vec::new(),
             #[cfg(feature = "live-spill")]
             pointer: Default::default(),
+            #[cfg(feature = "live-spill")]
+            scrollback: Default::default(),
         };
         screen.term.clear()?;
         let ephemeral: Arc<dyn newt_core::tty::Ephemeral> = Arc::new(NoOpEphemeral);
@@ -2245,7 +2258,7 @@ impl Presenter {
         if let Event::Mouse(mouse) = &evt {
             if mouse.kind == crossterm::event::MouseEventKind::Moved {
                 if !self.chat_inactive
-                    && self.screen.inspection.is_none()
+                    && (self.screen.inspection.is_none() || self.screen.scrollback.active)
                     && self.screen.pointer_moved(mouse.row)?
                 {
                     self.dirty = true;
@@ -2256,6 +2269,10 @@ impl Presenter {
         self.dirty = true;
         #[cfg(feature = "live-spill")]
         if self.take_mouse_back(&evt)? {
+            return Ok(());
+        }
+        #[cfg(feature = "live-spill")]
+        if self.scroll_event(&evt)? {
             return Ok(());
         }
         if !self.chat_inactive && self.closing.is_none() {
@@ -2945,10 +2962,10 @@ impl Presenter {
             .into_bytes();
         }
         let (editor_rows, status_rows) = self.block_heights(self.screen.cols, self.screen.rows);
-        if !self.chat_inactive
-            && self.closing.is_none()
-            && self.session.as_ref().is_some_and(Session::reading_history)
-        {
+        let reading = self.session.as_ref().is_some_and(Session::reading_history);
+        #[cfg(feature = "live-spill")]
+        let reading = self.use_reader(editor_rows, status_rows)? || reading;
+        if !self.chat_inactive && self.closing.is_none() && reading {
             self.screen.inspect_on(editor_rows, status_rows)?;
         } else {
             self.screen.primary()?;
@@ -3268,6 +3285,8 @@ mod tests {
             disclosures: Vec::new(),
             #[cfg(feature = "live-spill")]
             pointer: Default::default(),
+            #[cfg(feature = "live-spill")]
+            scrollback: Default::default(),
         }
     }
 
@@ -4642,6 +4661,8 @@ mod tests {
 mod prompt_acceptance;
 #[cfg(all(test, feature = "live-spill"))]
 pub(crate) use prompt_acceptance::rich_prompts_case;
+#[cfg(all(test, feature = "live-spill"))]
+pub(crate) use reader::tests::rich_scrollback_case;
 
 #[cfg(all(test, feature = "live-spill"))]
 #[path = "presenter_actions.rs"]
@@ -4680,6 +4701,10 @@ mod folds_on_screen;
 #[cfg(feature = "live-spill")]
 #[path = "presenter_pointer.rs"]
 mod pointer_on_screen;
+
+#[cfg(feature = "live-spill")]
+#[path = "presenter_scrollback.rs"]
+mod reader;
 
 #[cfg(test)]
 #[path = "presenter_migration_acceptance.rs"]
