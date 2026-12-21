@@ -127,6 +127,7 @@ pub(super) struct Session {
     ui: Runtime,
     focus_keys: Keymap<KeyCode, &'static str>,
     layout_path: Option<std::path::PathBuf>,
+    suspended_frame: Option<newtui::interface::Bound>,
     inputs: Inputs,
     phase: Phase,
     preamble: Preamble,
@@ -152,6 +153,7 @@ impl Session {
             ui: Runtime::new(layout::BUILTIN.clone(), PROMPT),
             focus_keys,
             layout_path: None,
+            suspended_frame: None,
             inputs: Inputs::default(),
             phase: Phase::Starting,
             preamble: Preamble::default(),
@@ -315,6 +317,7 @@ impl Session {
     }
 
     pub(super) fn measure(&mut self, cols: u16, rows: u16, editor: u16) -> u16 {
+        self.fit_header(cols, rows);
         let editor = editor.min((rows / 2).max(3)).min(rows);
         self.preamble.wrap(cols);
         let steps = self.inputs.entries.entry("steps".into()).or_default();
