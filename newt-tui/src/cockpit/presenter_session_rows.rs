@@ -134,6 +134,7 @@ impl<W: Write> Screen<W> {
 pub(super) struct Inspection {
     guard: crate::transcript_pager::AltScreenGuard,
     size: (u16, u16),
+    resized: bool,
     top: u16,
     parked: u16,
     height: u16,
@@ -173,6 +174,7 @@ impl Screen {
             self.inspection = Some(Inspection {
                 guard: crate::transcript_pager::AltScreenGuard::enter_on(out, None)?,
                 size: (self.cols, self.rows),
+                resized: false,
                 top: self.top,
                 parked,
                 height: self.block_h,
@@ -207,6 +209,11 @@ impl<W: Write> Screen<W> {
         ) == (cols, rows, top, height, status)
         {
             return Ok(());
+        }
+        if let Some(saved) = &mut self.inspection {
+            // Shrinking and growing back can pull primary transcript rows
+            // down even though the final dimensions match the saved size.
+            saved.resized |= (cols, rows) != saved.size;
         }
         self.cols = cols;
         self.rows = rows;
@@ -245,7 +252,7 @@ impl<W: Write> Screen<W> {
         self.block_h = saved.height;
         self.status_rows = saved.status;
         self.status_lingers = saved.lingers;
-        if saved.size != (cols, rows) {
+        if saved.resized {
             // Before entering the temporary screen we left the primary
             // cursor at column zero just below the last transcript line.
             // A grow can pull rows back down from native scrollback.
