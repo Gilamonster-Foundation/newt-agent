@@ -1,4 +1,5 @@
 //! Read-only navigation rooted at the reviewed script's containing directory.
+use crate::modal::{Detail, Regions};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
 use newt_core::{fs_cap::WorkspaceDir, markup::spans::Span};
 use ratatui::{
@@ -47,9 +48,18 @@ impl Files {
         Ok(())
     }
 
-    pub(crate) fn draw(&mut self, frame: &mut Frame, area: Rect) {
+    pub(crate) fn regions(&self, area: Rect) -> Regions {
+        let detail = if self.viewer.is_some() {
+            Detail::None
+        } else {
+            Detail::Heading
+        };
+        Regions::new(area, detail)
+    }
+
+    pub(crate) fn draw(&mut self, frame: &mut Frame, regions: Regions) {
         if let Some(viewer) = &mut self.viewer {
-            viewer.draw(frame, area);
+            viewer.draw(frame, regions);
             return;
         }
         let rows = self
@@ -63,12 +73,6 @@ impl Files {
             .error
             .as_deref()
             .unwrap_or("↑↓ select · Enter open · Backspace parent · Esc return to script");
-        let [header, list_area, footer] = ratatui::layout::Layout::vertical([
-            ratatui::layout::Constraint::Length(1),
-            ratatui::layout::Constraint::Min(0),
-            ratatui::layout::Constraint::Length(1),
-        ])
-        .areas(area);
         let position = self
             .selected
             .selected()
@@ -78,9 +82,9 @@ impl Files {
             self.names.len(),
             display_path(&self.dir)
         );
-        frame.render_widget(ratatui::widgets::Paragraph::new(label), header);
-        frame.render_stateful_widget(list, list_area, &mut self.selected);
-        frame.render_widget(ratatui::widgets::Paragraph::new(hint), footer);
+        frame.render_widget(ratatui::widgets::Paragraph::new(label), regions.detail);
+        frame.render_stateful_widget(list, regions.body, &mut self.selected);
+        frame.render_widget(ratatui::widgets::Paragraph::new(hint), regions.legend);
     }
 
     pub(crate) fn key(&mut self, key: KeyEvent, rows: usize) -> bool {
@@ -106,7 +110,7 @@ impl Files {
             {
                 let current = self.selected.selected().unwrap_or(0);
                 let last = self.names.len() - 1;
-                let page = rows.saturating_sub(1).max(1);
+                let page = rows.max(1);
                 let next = match key.code {
                     KeyCode::Home => 0,
                     KeyCode::End => last,
