@@ -4,6 +4,7 @@
 mod actions;
 #[cfg(all(test, feature = "live-spill"))]
 mod actions_test;
+mod banner;
 mod inline;
 mod inspect;
 mod layout;
@@ -120,6 +121,7 @@ impl Preamble {
 }
 
 pub(super) struct Session {
+    brand: banner::Brand,
     ui: Runtime,
     focus_keys: Keymap<KeyCode, &'static str>,
     layout_path: Option<std::path::PathBuf>,
@@ -144,6 +146,7 @@ impl Session {
         focus_keys.bind(KeyCode::F(6), HISTORY);
         focus_keys.bind(KeyCode::F(7), PLAN);
         Self {
+            brand: banner::Brand::load(),
             ui: Runtime::new(layout::BUILTIN.clone(), PROMPT),
             focus_keys,
             layout_path: None,
@@ -316,7 +319,12 @@ impl Session {
         let startup = Item::new(START, self.phase.label(), &status)
             .active(self.starting())
             .detail(SOURCE, count);
-        let banner = if cols >= 30 && rows >= 10 { 3 } else { 1 };
+        let banner = if self.reading_history() {
+            1
+        } else {
+            self.brand.height(cols, rows)
+        };
+        let pinned = self.pinned();
         let metrics = &mut self.inputs.metrics;
         metrics
             .sizes
@@ -327,10 +335,13 @@ impl Session {
             .insert("ready".into(), self.phase == Phase::Ready);
         metrics.anchors.insert(
             "session".into(),
-            if self.phase == Phase::Starting || self.committed {
+            if !pinned && self.committed {
+                Anchor::Body(0)
+            } else if self.phase == Phase::Starting && (banner < 8 || !pinned) {
                 Anchor::Tail
             } else {
-                Anchor::Body(0)
+                // Transcript rows scroll independently below a fixed header.
+                Anchor::Flow(0)
             },
         );
         let events = self.inputs.entries.entry("events".into()).or_default();
@@ -359,7 +370,7 @@ impl Session {
         }
         #[cfg(feature = "live-spill")]
         self.actions.restore(&mut self.ui);
-        self.height = if self.starting() {
+        self.height = if self.starting() || self.reading_history() {
             rows
         } else {
             self.inline(ratatui::layout::Rect::new(0, 0, cols, rows))
