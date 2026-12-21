@@ -492,6 +492,9 @@ impl<W: Write> Screen<W> {
         y: u16,
         lines: Lookup<'_>,
     ) -> io::Result<Option<Disclosure>> {
+        if let Some(entry) = self.prior_entry(y) {
+            return Ok(Some(entry));
+        }
         let frame = self
             .frames()
             .into_iter()
