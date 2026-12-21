@@ -198,6 +198,121 @@ fn reject_banner_controls() {
     assert!(layout::parse(&text, Format::Yaml).is_err());
 }
 
+/// Flattening the braille cells to one orange lost the original shadows,
+/// highlights and background. Check the same RGB samples as the inline logo.
+#[test]
+fn the_live_logo_keeps_the_inline_artwork_palette_and_text_styles() {
+    use ratatui::style::{Color, Modifier};
+    let mut s = Session::new(true);
+    for phase in [Phase::Starting, Phase::Ready] {
+        s.transition(phase);
+        s.measure(100, 32, 3);
+        let mut term = Terminal::new(TestBackend::new(100, 8)).unwrap();
+        term.draw(|f| {
+            f.render_widget(
+                ratatui::widgets::Paragraph::new(s.banner_lines("local", false)),
+                f.area(),
+            );
+        })
+        .unwrap();
+        let buf = term.backend().buffer();
+        for (col, rgb) in [
+            (0, (69, 40, 31)),
+            (1, (211, 38, 9)),
+            (2, (255, 62, 21)),
+            (5, (194, 21, 2)),
+        ] {
+            let cell = &buf[(col, 1)];
+            assert_eq!(cell.fg, Color::Rgb(rgb.0, rgb.1, rgb.2));
+            assert_eq!(cell.bg, Color::Rgb(20, 20, 20));
+            assert_eq!(cell.modifier, Modifier::empty());
+        }
+        assert_eq!(buf[(22, 3)].fg, Color::Reset);
+        assert_eq!(buf[(22, 3)].modifier, Modifier::empty());
+        for y in [4, 6] {
+            assert_eq!(buf[(22, y)].fg, Color::Rgb(100, 100, 100));
+            assert_eq!(buf[(22, y)].modifier, Modifier::empty());
+        }
+        assert_eq!(buf[(20, 1)].bg, Color::Reset, "logo background ended");
+    }
+    s.color = ColorMode::Mono;
+    assert!(s
+        .banner_lines("local", false)
+        .iter()
+        .flat_map(|line| &line.spans)
+        .all(|span| span.style.fg.is_none() && span.style.bg.is_none()));
+}
+
+/// A preference or a live edit changes the same header. The first write
+/// releases a scrolling banner and leaves the user's draft area intact.
+#[test]
+fn a_live_layout_can_pin_or_release_the_session_header() {
+    let yaml = include_str!("../../../assets/session.yaml");
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("session.yaml");
+    let mut s = Session::new(false);
+    s.configure(false, 40, 3);
+    s.transition(Phase::Ready);
+    s.measure(80, 24, 3);
+    assert_eq!(s.top_rows(), 8);
+    assert!(!s.pinned());
+    s.finished_lines();
+    assert_eq!(s.measure(80, 24, 3), 3);
+    assert_eq!(s.top_rows(), 0);
+    std::fs::write(&file, yaml).unwrap();
+    s.load_layout(&file).unwrap();
+    for (policy, height) in [("on_reach", 8), ("scroll", 0), ("on_reach", 8)] {
+        std::fs::write(
+            &file,
+            yaml.replace("pin: on_reach", &format!("pin: {policy}")),
+        )
+        .unwrap();
+        s.reload_layout().unwrap();
+        s.configure(policy == "scroll", 40, 3);
+        assert_eq!(s.measure(80, 24, 3), 3);
+        assert_eq!(s.top_rows(), height);
+        assert_eq!(s.pinned(), height != 0);
+        assert_eq!(s.ui.focused(), Some(PROMPT));
+    }
+}
+
+/// Model changes and ledger progress must update the live text without
+/// replacing the artwork or leaving stale steps after a dismissal.
+#[test]
+fn the_header_tracks_plan_progress_and_compacts_for_inspection() {
+    let ledger = Arc::new(newt_core::SessionStepLedger::default());
+    let mut s = Session::new(false);
+    s.signal(Signal::Plan(plan::reader(ledger.clone())));
+    s.transition(Phase::Ready);
+    ledger.set_plan(&["edit".into(), "verify".into()]);
+    s.measure(100, 30, 3);
+    let text = |s: &Session, model: &str| {
+        s.banner_lines(model, false)
+            .into_iter()
+            .map(|line| line.to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert!(text(&s, "local").contains("local  ·  0 of 2 steps done"));
+    ledger.advance();
+    s.measure(100, 30, 3);
+    assert!(text(&s, "updated").contains("updated  ·  1 of 2 steps done"));
+    assert!(s.ui.enter(HISTORY));
+    s.measure(100, 30, 3);
+    assert_eq!(s.region_height("banner"), 1);
+    assert_eq!(s.top_rows(), 0);
+    s.ui.back();
+    ledger.clear();
+    s.measure(100, 30, 3);
+    assert!(!text(&s, "updated").contains("steps done"));
+    assert_eq!(s.top_rows(), 8);
+    for (cols, rows, height) in [(32, 16, 3), (20, 8, 1), (100, 30, 8)] {
+        s.measure(cols, rows, 3);
+        assert_eq!(s.top_rows(), height);
+        assert_eq!(s.banner_lines("local", false).len(), usize::from(height));
+    }
+}
+
 /// The plan-first example should keep short plans completely visible.
 #[test]
 fn a_small_plan_uses_the_available_body() {
@@ -217,10 +332,13 @@ fn remapping_the_inspectors_updates_keys_and_their_hints() {
     s.focus_keys.replace(PLAN, []);
     s.transition(Phase::Ready);
     s.finished_lines();
-    let height = s.measure(80, 24, 3);
-    let mut term = Terminal::new(TestBackend::new(80, height)).unwrap();
+    s.measure(80, 24, 3);
+    let mut term = Terminal::new(TestBackend::new(80, s.top_rows())).unwrap();
     term.draw(|frame| {
-        s.paint(frame, "fixture", false);
+        frame.render_widget(
+            ratatui::widgets::Paragraph::new(s.banner_lines("fixture", false)),
+            frame.area(),
+        );
     })
     .unwrap();
     let text: String = term

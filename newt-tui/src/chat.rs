@@ -2955,6 +2955,7 @@ pub(crate) fn run_chat(
                 Some(p)
             }
             Err(err) => {
+                print!("{}", crate::render_inline_header(workspace, color, false));
                 eprintln!("⚠ cockpit unavailable ({err}) — using the per-turn surface");
                 None
             }

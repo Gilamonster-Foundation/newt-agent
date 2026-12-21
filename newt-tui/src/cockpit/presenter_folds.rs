@@ -70,7 +70,7 @@ impl<W: Write> Screen<W> {
         let mut rows = Vec::new();
         for row in self.tail.iter().rev() {
             let height = wrap_row(row, cols).len();
-            if height > y {
+            if height > y.saturating_sub(usize::from(self.banner.height())) {
                 break;
             }
             y -= height;
@@ -140,7 +140,7 @@ impl<W: Write> Screen<W> {
         let free = self.rows.saturating_sub(self.top + self.block_h);
         // Rows the screen must scroll up to fit the taller frame.
         let push = grow.saturating_sub(free);
-        if push > y {
+        if push > y.saturating_sub(self.banner.height()) {
             return Ok(false);
         }
         self.moved_cursor()?;
@@ -157,8 +157,10 @@ impl<W: Write> Screen<W> {
                 queue!(buf, MoveTo(0, row), Clear(ClearType::CurrentLine))?;
             }
             if push > 0 {
+                let held = self.banner.lift(&mut buf, self.top)?;
                 queue!(buf, MoveTo(0, self.rows.saturating_sub(1)))?;
                 buf.extend(std::iter::repeat_n(b'\n', usize::from(push)));
+                self.banner.restore(&mut buf, held)?;
             }
             let mut paint = fresh;
             paint.extend(self.phys(self.tail.range(idx + len..)));
@@ -209,8 +211,13 @@ impl<W: Write> Screen<W> {
         let free = usize::from(self.rows.saturating_sub(self.top + self.block_h));
         // The frame may grow until the row above it reaches the top of the
         // screen, and never past half of what the transcript has.
-        let room = old_h + free + usize::from(y.saturating_sub(1));
-        let half = usize::from(self.rows.saturating_sub(self.block_h)) / 2;
+        let header = self.banner.height();
+        let room = old_h + free + usize::from(y.saturating_sub(header).saturating_sub(1));
+        let half = usize::from(
+            self.rows
+                .saturating_sub(self.block_h)
+                .saturating_sub(header),
+        ) / 2;
         let body = room.saturating_sub(1).min(half.max(MIN_WINDOW));
         if body < MIN_WINDOW.min(lines.len()) {
             return Ok(false);
@@ -277,7 +284,7 @@ impl<W: Write> Screen<W> {
                 frames
                     .iter()
                     .find(|frame| matches!(frame.kind, Kind::Open(open) if open == n))
-                    .is_none_or(|frame| frame.y < push)
+                    .is_none_or(|frame| frame.y.saturating_sub(self.banner.height()) < push)
             });
             let Some(n) = leaving else {
                 return Ok(());

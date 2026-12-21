@@ -27,6 +27,7 @@ impl Session {
         let band = |y: u16, height| Rect::new(view.x, y, view.width, height).intersection(view);
         let footer = self.region_height(PROMPT).min(view.height);
         let editor = band(view.bottom() - footer, footer);
+        let detached = self.top_rows();
         let list = |id, skip| {
             let Some(p) = self.ui.region(id) else {
                 return Rect::default();
@@ -34,13 +35,18 @@ impl Session {
             let rows = p.region.rows.len().saturating_sub(skip) as u16;
             let top = match self.ui.layout().node(id).and_then(|n| n.slot) {
                 Some(Slot::AboveInput) => editor.y.saturating_sub(rows),
-                _ => view.y.saturating_add(p.region.area.y),
+                _ => view
+                    .y
+                    .saturating_add(p.region.area.y.saturating_sub(detached)),
             };
             band(top, rows)
         };
         let skipped = self.skipped();
         Inline {
-            banner: band(view.y, self.region_height("banner")),
+            banner: band(
+                view.y,
+                self.region_height("banner").saturating_sub(detached),
+            ),
             history: list(HISTORY, skipped),
             plan: list(PLAN, 0),
             editor,

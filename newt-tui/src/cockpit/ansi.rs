@@ -398,6 +398,23 @@ pub(crate) fn clip_to_width(row: &[u8], cols: usize) -> Row {
 struct SgrState(std::collections::BTreeMap<u16, Vec<u16>>);
 
 impl SgrState {
+    /// A host-rendered illustration can carry the same foreground and
+    /// background as the terminal asset without replaying any escapes.
+    fn color(&self, family: u16) -> Option<ratatui::style::Color> {
+        use ratatui::style::Color;
+        match self.0.get(&family)?.as_slice() {
+            [_, 2, r, g, b] => Some(Color::Rgb(
+                (*r).try_into().ok()?,
+                (*g).try_into().ok()?,
+                (*b).try_into().ok()?,
+            )),
+            [_, 5, index] => Some(Color::Indexed((*index).try_into().ok()?)),
+            [code @ (30..=37 | 40..=47)] => Some(Color::Indexed((code % 10) as u8)),
+            [code @ (90..=97 | 100..=107)] => Some(Color::Indexed(8 + (code % 10) as u8)),
+            _ => None,
+        }
+    }
+
     fn apply(&mut self, seq: &[u8]) {
         let Ok(body) = std::str::from_utf8(&seq[2..seq.len() - 1]) else {
             return;
@@ -492,6 +509,50 @@ impl SgrState {
             .join(";");
         format!("\x1b[{params}m").into_bytes()
     }
+}
+
+/// Decode color runs once when mounting the brand. Never let a logo
+/// override change cursor position, modes, or the next column's style.
+pub(super) fn artwork_row(row: &str, width: usize) -> ratatui::text::Line<'static> {
+    use ratatui::{
+        style::Style,
+        text::{Line, Span},
+    };
+    let mut colors = SgrState::default();
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut remaining = width;
+    'row: for token in scan(row.as_bytes()).0 {
+        match token {
+            Token::Sgr(seq) => colors.apply(&seq),
+            Token::Text(bytes) => {
+                let style = Style {
+                    fg: colors.color(38),
+                    bg: colors.color(48),
+                    ..Style::default()
+                };
+                for c in String::from_utf8_lossy(&bytes)
+                    .chars()
+                    .filter(|c| !c.is_control())
+                {
+                    let cells = newt_core::tty::ch_width(c);
+                    if cells > remaining {
+                        break 'row;
+                    }
+                    remaining -= cells;
+                    if let Some(last) = spans.last_mut().filter(|s| s.style == style) {
+                        last.content.to_mut().push(c);
+                    } else {
+                        spans.push(Span::styled(c.to_string(), style));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if remaining != 0 {
+        spans.push(Span::raw(" ".repeat(remaining)));
+    }
+    Line::from(spans)
 }
 
 /// Split one row into physical rows of at most `cols` visible columns, so
@@ -810,6 +871,23 @@ mod tests {
 
     /// The Unix presenter and all test targets need this projection.
     /// Gating it only on Unix broke the Windows test build for #3793.
+    /// The live header uses only graphic colors from an override. A
+    /// cursor command or color past the 20th column must stay inside it.
+    #[test]
+    fn artwork_preserves_colors_but_never_controls_or_half_a_cell() {
+        use ratatui::style::Color;
+        let row = artwork_row("\x1b[31;104mA\x1b[2J\x1b[38;5;42mB\x1b[mC字", 4);
+        assert_eq!(row.to_string(), "ABC ");
+        assert_eq!(row.spans[0].style.fg, Some(Color::Indexed(1)));
+        assert_eq!(row.spans[0].style.bg, Some(Color::Indexed(12)));
+        assert_eq!(row.spans[1].style.fg, Some(Color::Indexed(42)));
+        assert_eq!(row.spans[2].style, ratatui::style::Style::default());
+        assert!(artwork_row("\x1b[38;2;1;2;999mX", 1).spans[0]
+            .style
+            .fg
+            .is_none());
+    }
+
     #[test]
     fn plain_cells_drop_styling_and_keep_widths() {
         assert_eq!(
