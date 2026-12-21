@@ -1704,6 +1704,11 @@ impl Presenter {
                 std::thread::sleep(Duration::from_millis(5));
             }
         }
+        // Only a disconnect before readiness implies startup failure.
+        // Keep any explicit Ready or Cancelled result.
+        if let Some(session) = &mut self.session {
+            session.transition(Phase::Failed);
+        }
         self.publish_session()?;
         let trailing = self.stream.partial().to_vec();
         self.screen.shutdown(&trailing)?;
@@ -1877,6 +1882,11 @@ impl Presenter {
                 self.dirty = true;
             }
             SurfaceRequest::TurnStarted { cancel } => {
+                // The operator may already have closed the disabled prompt
+                // before the MCP worker registered its interrupt flag.
+                if self.closing.is_some() {
+                    cancel.store(true, Ordering::SeqCst);
+                }
                 self.turn = Some(Turn { cancel });
                 // #2006: the mode hint may advertise `^C interrupt` exactly
                 // while that is true.
@@ -2792,12 +2802,9 @@ impl Presenter {
                     let _ = reply.send(Ok(ReadOutcome::Tab(action)));
                 }
             }
-            EditorOutcome::Eof => {
-                if let Some(reply) = self.pending_read.take() {
-                    self.close();
-                    let _ = reply.send(Ok(ReadOutcome::Eof));
-                }
-            }
+            // The idle editor can paint before ReadLine arrives. close()
+            // answers a pending read or carries EOF to the next one.
+            EditorOutcome::Eof => self.close(),
         }
         Ok(())
     }
@@ -3016,6 +3023,16 @@ pub(crate) fn supported() -> bool {
 #[cfg_attr(test, serial_test::serial(tty_arbiter))]
 #[cfg(test)]
 mod tests {
+    /// A real Ctrl-D used to vanish during setup or before the first read.
+    /// Ground the input gate and verify that a true failure still prints.
+    #[test]
+    #[ignore = "real-PTY acceptance tier; weekly, release, and scoped PTY CI only"]
+    fn rich_startup_preserves_exit_and_reports_disconnects() {
+        for mode in ["before_connect", "connecting", "ready", "disconnect"] {
+            crate::interaction_view_pty_test::drive_cockpit_case(&format!("rich_exit_{mode}"));
+        }
+    }
+
     /// #3794. Queuing a long paste then shrinking below the width of
     /// the pending count used to underflow its right-aligned column.
     #[test]
@@ -4686,7 +4703,7 @@ pub(crate) use action_acceptance::rich_actions_case;
 #[path = "presenter_startup.rs"]
 mod startup_acceptance;
 #[cfg(test)]
-pub(crate) use startup_acceptance::rich_startup_case;
+pub(crate) use startup_acceptance::{rich_startup_case, rich_startup_exit_case};
 
 #[cfg(test)]
 #[path = "presenter_terminal_acceptance.rs"]
