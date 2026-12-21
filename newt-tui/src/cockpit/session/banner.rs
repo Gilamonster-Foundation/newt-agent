@@ -56,6 +56,16 @@ impl Brand {
 }
 
 impl Session {
+    /// The launch marker belongs to the ready session. A pinned header
+    /// keeps its live status and never contributes a second copy to the log.
+    pub(in crate::cockpit) fn launch_banner(&self, model: &str) -> Vec<Line<'_>> {
+        if self.phase == Phase::Ready && !self.committed && !self.pinned() {
+            self.banner_lines(model, false)
+        } else {
+            Vec::new()
+        }
+    }
+
     pub(in crate::cockpit) fn pinned(&self) -> bool {
         self.ui.layout().node("banner").is_some_and(|node| {
             matches!(
