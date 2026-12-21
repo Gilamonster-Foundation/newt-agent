@@ -2,6 +2,8 @@
 //! rows already approved for display and never writes them to a conversation.
 #[cfg(feature = "live-spill")]
 mod actions;
+#[cfg(feature = "live-spill")]
+pub(super) use actions::Disclosure;
 #[cfg(all(test, feature = "live-spill"))]
 mod actions_test;
 mod banner;
@@ -49,7 +51,7 @@ impl Phase {
     fn label(self) -> &'static str {
         match self {
             Self::Starting => "Starting session",
-            Self::Ready => "Session ready",
+            Self::Ready => "Initialization · Session ready",
             Self::Failed => "Startup failed",
             Self::Cancelled => "Startup cancelled",
         }
@@ -210,11 +212,14 @@ impl Session {
     /// Before readiness a disconnect means failure, never implicit success.
     pub(super) fn finished_lines(&mut self) -> Vec<String> {
         let mut lines = Vec::new();
-        if !self.committed {
+        let first = !self.committed;
+        if first {
             self.committed = true;
             self.transition(Phase::Failed);
-            lines.push(self.phase.label().into());
-            if self.phase != Phase::Ready {
+            if self.phase == Phase::Ready {
+                lines.push(format!("▶ {}", self.phase.label()));
+            } else {
+                lines.push(self.phase.label().into());
                 lines.extend(self.preamble.lines.iter().cloned());
             }
         }
@@ -224,7 +229,18 @@ impl Session {
             self.preview_rows(),
             &mut lines,
         );
+        #[cfg(feature = "live-spill")]
+        if first && self.phase == Phase::Ready {
+            self.actions
+                .disclosures
+                .push((0, Disclosure::Initialization));
+        }
         lines
+    }
+
+    #[cfg(feature = "live-spill")]
+    pub(super) fn take_disclosures(&mut self) -> Vec<(usize, Disclosure)> {
+        std::mem::take(&mut self.actions.disclosures)
     }
 
     pub(super) fn inspecting(&self) -> bool {
@@ -319,7 +335,14 @@ impl Session {
         let startup = Item::new(START, self.phase.label(), &status)
             .active(self.starting())
             .detail(SOURCE, count);
-        let banner = if self.reading_history() {
+        // Reopen the startup art with its messages, even after a
+        // scroll-away header has given its place to the transcript.
+        let initialization = self.committed
+            && self.reading_history()
+            && self.ui.list(HISTORY).is_some_and(|l| {
+                l.selected_id() == Some(START) && l.reading(START).is_some_and(|r| r.expanded)
+            });
+        let banner = if self.reading_history() && !initialization {
             1
         } else {
             self.brand.height(cols, rows)
@@ -335,7 +358,7 @@ impl Session {
             .insert("ready".into(), self.phase == Phase::Ready);
         metrics.anchors.insert(
             "session".into(),
-            if !pinned && self.committed {
+            if !pinned && self.committed && !initialization {
                 Anchor::Body(0)
             } else if self.phase == Phase::Starting && (banner < 8 || !pinned) {
                 Anchor::Tail
