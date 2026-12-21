@@ -12,6 +12,9 @@ impl<W: Write> Screen<W> {
             return;
         }
         let (first, _) = self.fitting_suffix(rows);
+        #[cfg(feature = "live-spill")]
+        self.scrollback.older.extend(self.tail.drain(..first));
+        #[cfg(not(feature = "live-spill"))]
         self.tail.drain(..first);
         self.tail_base += first as u64;
     }
@@ -85,14 +88,28 @@ pub(super) struct Inspection {
     guard: crate::transcript_pager::AltScreenGuard,
     size: (u16, u16),
     top: u16,
+    parked: u16,
     height: u16,
     status: u16,
     lingers: bool,
 }
 
+impl<W: Write> Screen<W> {
+    /// Remove the live header and its reserved space together. Otherwise
+    /// the next command or resize can archive them between two turns.
+    pub(super) fn park_header(&mut self, bytes: &mut Vec<u8>) -> io::Result<u16> {
+        if !self.anchor_footer {
+            return Ok(0);
+        }
+        let held = self.banner.lift(bytes, self.top)?;
+        self.banner = Default::default();
+        Ok(held + self.consume_padding(bytes, 0, self.top - held)?)
+    }
+}
+
 impl Screen {
     /// A terminal can move visible rows to scrollback *before* delivering
-    /// SIGWINCH. Only an explicit inspection gets the pager's screen.
+    /// SIGWINCH. Park the header and spacer before opening a reader.
     /// Keep the live session, keys and editor with the same presenter.
     pub(super) fn inspect_on(&mut self, editor: u16, status: u16) -> io::Result<()> {
         if self.inspection.is_none() {
@@ -101,7 +118,8 @@ impl Screen {
             self.fold_all()?;
             self.moved_cursor()?;
             let mut bytes = Vec::new();
-            erase_block(&mut bytes, self.top, self.rows)?;
+            let parked = self.park_header(&mut bytes)?;
+            erase_block(&mut bytes, self.top - parked, self.rows)?;
             self.tty.write_all(&bytes)?;
             self.tty.flush()?;
             let out = crate::inline_viewport::PanelOut::Tty(self.tty.try_clone()?);
@@ -109,6 +127,7 @@ impl Screen {
                 guard: crate::transcript_pager::AltScreenGuard::enter_on(out, None)?,
                 size: (self.cols, self.rows),
                 top: self.top,
+                parked,
                 height: self.block_h,
                 status: self.status_rows,
                 lingers: self.status_lingers,
@@ -147,6 +166,11 @@ impl<W: Write> Screen<W> {
         self.top = top;
         self.block_h = height;
         self.status_rows = status;
+        #[cfg(feature = "live-spill")]
+        {
+            self.forget_pointer();
+            self.scrollback.resize();
+        }
         let mut bytes = Vec::new();
         erase_block(&mut bytes, 0, rows)?;
         self.tty.write_all(&bytes)?;
@@ -162,6 +186,12 @@ impl<W: Write> Screen<W> {
         };
         let (cols, rows) = (self.cols, self.rows);
         drop(saved.guard);
+        #[cfg(feature = "live-spill")]
+        {
+            self.forget_pointer();
+            self.scrollback.active = false;
+            self.scrollback.resize();
+        }
         self.forget_caret();
         (self.cols, self.rows) = saved.size;
         self.top = saved.top;
@@ -172,10 +202,13 @@ impl<W: Write> Screen<W> {
             // Before entering the temporary screen we left the primary
             // cursor at column zero just below the last transcript line.
             // A grow can pull rows back down from native scrollback.
+            self.top -= saved.parked;
             self.top = self.restored_top(rows);
             let status = self.status_rows.min(rows.saturating_sub(1));
             let editor = (self.block_h - self.status_rows).min(rows - status);
             self.resize(cols, rows, editor, status, None)?;
+        } else if saved.parked > 0 {
+            self.restore_footer(saved.top - saved.parked)?;
         }
         self.rebuild_term()
     }
