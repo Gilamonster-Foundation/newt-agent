@@ -521,8 +521,7 @@ impl<W: Write> Screen<W> {
     }
 
     /// The wheel over screen row `y`: scroll the open frame there.
-    /// `false` when no open frame is there: the wheel was meant for the
-    /// terminal's own history.
+    /// Return false outside an open frame so history can take the wheel.
     pub(super) fn fold_wheel(&mut self, y: u16, delta: isize) -> io::Result<bool> {
         let frames = self.frames();
         let over = frames.iter().find_map(|frame| match frame.kind {
@@ -695,9 +694,9 @@ impl Presenter {
         }
     }
 
-    /// Outside the pinned reader or an open fold, let the terminal scroll
-    /// its own history. The keyboard takes the mouse back on the next key.
-    fn hand_back_mouse(&mut self) -> io::Result<()> {
+    /// Release mouse reports for terminal history on Alt+wheel up, or a
+    /// plain wheel-up when there is no session reader.
+    pub(super) fn hand_back_mouse(&mut self) -> io::Result<()> {
         if self.mouse.is_none() {
             return Ok(());
         }
