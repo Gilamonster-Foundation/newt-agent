@@ -1,0 +1,395 @@
+//! An explicit, bounded reader below a fixed header. The primary screen
+//! keeps receiving normal terminal output. Only the reader's temporary
+//! screen can repaint rows that have already left the live viewport.
+
+use super::*;
+use crate::cockpit::{folds::Window, session::Disclosure};
+use crate::scrollbar::{SCROLL_ABOVE, SCROLL_BELOW, SCROLL_THUMB, SCROLL_TRACK};
+use crossterm::event::{KeyCode, MouseButton, MouseEventKind};
+use newtui::interface::scrollbar::{Axis, Part, Scrollbar, Symbols};
+
+const SYMBOLS: Symbols = Symbols {
+    arrows: Some((SCROLL_ABOVE, SCROLL_BELOW)),
+    track: SCROLL_TRACK,
+    thumb: SCROLL_THUMB,
+};
+
+#[derive(Default)]
+pub(super) struct Scrollback {
+    // Rows clipped by primary-screen relayout are still readable. The
+    // combined cache never exceeds TAIL_ROWS, even over repeated resizes.
+    pub(super) older: VecDeque<Row>,
+    pub(super) active: bool,
+    // None follows live output. An explicit offset holds the reader still.
+    offset: Option<usize>,
+    end: usize,
+    bar: Option<Scrollbar>,
+    grabbed: Option<Scrollbar>,
+    anchor: Option<(u64, usize)>,
+    stale: bool,
+    expanded: Option<u64>,
+    pub(super) targets: Vec<(u16, u64)>,
+    pub(super) page: Vec<(u16, Row, bool, u64)>,
+}
+
+impl Scrollback {
+    pub(super) fn reading(&self) -> bool {
+        self.offset.is_some()
+    }
+
+    pub(super) fn resize(&mut self) {
+        self.stale = true;
+        self.grabbed = None;
+        self.bar = None;
+    }
+
+    pub(super) fn close(&mut self) {
+        self.offset = None;
+        self.expanded = None;
+        self.anchor = None;
+        self.stale = true;
+    }
+
+    fn seek(&mut self, next: usize) {
+        self.anchor = None;
+        self.stale = true;
+        if next >= self.end && self.expanded.is_none() {
+            self.close();
+        } else {
+            self.offset = Some(next.min(self.end));
+        }
+    }
+
+    fn step(&mut self, by: isize) {
+        self.seek(self.offset.unwrap_or(self.end).saturating_add_signed(by));
+    }
+
+    fn control(&mut self, kind: MouseEventKind, x: u16, y: u16) -> bool {
+        use MouseButton::Left;
+        use MouseEventKind::{Down, Drag, Up};
+        match kind {
+            Down(Left) => {
+                let Some(bar) = self.bar else {
+                    return false;
+                };
+                match bar.hit(x, y) {
+                    Some(Part::Backward) => self.step(-1),
+                    Some(Part::Forward) => self.step(1),
+                    Some(Part::Track) => self.seek(bar.seek(x, y)),
+                    Some(Part::Thumb) => self.grabbed = Some(bar),
+                    None => return false,
+                }
+            }
+            Drag(Left) | Up(Left) => {
+                let Some(bar) = self.grabbed else {
+                    return false;
+                };
+                self.seek(bar.drag_to(x, y));
+                if kind == Up(Left) {
+                    self.grabbed = None;
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
+impl<W: Write> Screen<W> {
+    fn entry(&self, at: u64) -> Option<&Disclosure> {
+        self.disclosures
+            .iter()
+            .find(|(i, _)| *i == at)
+            .map(|(_, entry)| entry)
+    }
+
+    /// Count only far enough back to decide whether the current layout
+    /// needs a rail. Reserve its column without clipping wide characters.
+    fn overflows(&self, height: u16) -> bool {
+        let mut available = usize::from(height);
+        if self.scrollback.older.len() + self.tail.len() + self.covered.len() > available {
+            return true;
+        }
+        for row in self
+            .scrollback
+            .older
+            .iter()
+            .chain(&self.tail)
+            .chain(&self.covered)
+            .rev()
+        {
+            let n = wrap_row(row, usize::from(self.cols - 1)).len();
+            if n > available {
+                return true;
+            }
+            available -= n;
+        }
+        false
+    }
+
+    /// Only controls emitted by the session can open a prompt. Preserve
+    /// occurrence and wrapped row together while output arrives or reflows.
+    fn read_page(&mut self, start: u16, width: usize) {
+        let base = self.tail_base - self.scrollback.older.len() as u64;
+        let mut lines = Vec::new();
+        let mut targets = Vec::new();
+        for (i, row) in self.scrollback.older.iter().chain(&self.tail).enumerate() {
+            let at = base + i as u64;
+            if let Some(entry) = self.entry(at) {
+                if self.scrollback.expanded == Some(at) {
+                    if let Disclosure::Prompt(prompt) = entry {
+                        let rest = prompt
+                            .remaining(width.saturating_sub(5).max(1))
+                            .unwrap_or_else(|| Arc::from(["[prompt expired]".to_owned()]));
+                        let len = rest.len();
+                        let body = Window::prompt(rest, len).rows(width, false);
+                        lines.extend(
+                            body.into_iter()
+                                .enumerate()
+                                .map(|(n, bytes)| ((at, n), bytes, false)),
+                        );
+                        targets.push((lines.len() - 1, at));
+                        continue;
+                    }
+                }
+                targets.push((lines.len(), at));
+            }
+            lines.extend(
+                wrap_row(row, width)
+                    .into_iter()
+                    .enumerate()
+                    .map(|(n, bytes)| ((at, n), bytes, n > 0)),
+            );
+        }
+        let height = usize::from(self.top - start);
+        let end = lines.len().saturating_sub(height);
+        let r = &mut self.scrollback;
+        r.end = end;
+        let mut offset = r.offset.unwrap_or(end).min(end);
+        if let Some(anchor) = r.anchor {
+            offset = lines
+                .partition_point(|(pos, _, _)| *pos <= anchor)
+                .saturating_sub(1)
+                .min(end);
+        }
+        if offset == end && r.expanded.is_none() {
+            r.offset = None;
+            r.anchor = None;
+        } else if r.reading() {
+            r.offset = Some(offset);
+            r.anchor = lines.get(offset).map(|line| line.0);
+        }
+        r.targets = targets
+            .into_iter()
+            .filter(|(i, _)| (offset..offset + height).contains(i))
+            .map(|(i, at)| (start + (i - offset) as u16, at))
+            .collect();
+        r.page = (start..self.top)
+            .zip(lines.into_iter().skip(offset))
+            .map(|(y, ((at, _), row, continues))| (y, row, continues, at))
+            .collect();
+        r.bar = Scrollbar::new(
+            Axis::Vertical,
+            newtui::layout::Rect {
+                x: width as u16,
+                y: start,
+                width: 1,
+                height: height as u16,
+            },
+            offset,
+            end,
+            SYMBOLS,
+        );
+    }
+
+    pub(super) fn paint_scrollback(
+        &mut self,
+        session: &Session,
+        model: &str,
+        working: bool,
+    ) -> io::Result<()> {
+        if !self.scrollback.active || self.inspection.is_none() {
+            return Ok(());
+        }
+        let start = session.top_rows().min(self.top);
+        let x = self.cols - 1;
+        let refresh =
+            self.scrollback.stale || self.scrollback.page.first().is_some_and(|p| p.0 != start);
+        if refresh {
+            self.forget_pointer();
+            self.read_page(start, usize::from(x));
+            self.scrollback.stale = false;
+        }
+        let mut buf = Vec::new();
+        for (y, line) in (0..start).zip(session.banner_lines(model, working)) {
+            queue!(buf, MoveTo(0, y), Clear(ClearType::CurrentLine))?;
+            buf.extend(clip_to_width(&line_to_ansi(&line)?, usize::from(self.cols)));
+        }
+        for y in start..self.top {
+            // Cursor and selection changes repaint their own rows. Leave
+            // those highlights alone while the page has not moved.
+            if refresh {
+                queue!(buf, MoveTo(0, y), Clear(ClearType::CurrentLine))?;
+                if let Some((_, text, _, _)) = self.scrollback.page.get(usize::from(y - start)) {
+                    buf.extend(text);
+                    buf.extend_from_slice(b"\x1b[0m");
+                }
+            }
+            if let Some(bar) = self.scrollback.bar {
+                if let Some(part) = bar.hit(x, y) {
+                    queue!(buf, MoveTo(x, y))?;
+                    write!(buf, "{}", bar.symbols.glyph(part))?;
+                }
+            }
+        }
+        self.tty.write_all(&buf)
+    }
+
+    fn toggle_history(&mut self, row: u16) -> Option<Disclosure> {
+        let &(_, at) = self.scrollback.targets.iter().find(|(y, _)| *y == row)?;
+        match self.entry(at)? {
+            Disclosure::Initialization => Some(Disclosure::Initialization),
+            Disclosure::Prompt(_) => {
+                let r = &mut self.scrollback;
+                r.expanded = (r.expanded != Some(at)).then_some(at);
+                if r.offset.is_none() {
+                    // A short quote should still fit above the last reply.
+                    // A long one should start at its preview, not its end.
+                    let lead = r.page.iter().position(|p| p.0 == row).unwrap_or(0);
+                    r.offset = Some(r.end + lead.saturating_sub(2));
+                }
+                r.stale = true;
+                None
+            }
+        }
+    }
+}
+
+impl Presenter {
+    /// Never draw the bar over terminal output. Even a blank last column
+    /// can enter scrollback before the presenter hears about a resize.
+    pub(super) fn use_reader(&mut self, editor: u16, status: u16) -> io::Result<bool> {
+        let screen = &mut self.screen;
+        let initial = screen.tail_base == 0 && screen.tail.is_empty() && screen.covered.is_empty();
+        let active = self.mouse.is_some()
+            && !self.chat_inactive
+            && self.closing.is_none()
+            && screen.cols >= 4
+            && screen.open.is_empty()
+            && self.session.as_ref().is_some_and(|s| {
+                let height = screen
+                    .rows
+                    .saturating_sub(editor + status)
+                    .saturating_sub(s.top_rows());
+                !s.inspecting()
+                    && s.top_rows() != 0
+                    && height > 0
+                    && (initial
+                        || (s.pinned()
+                            && (screen.scrollback.reading()
+                                || (self.turn.is_none() && screen.overflows(height)))))
+            });
+        // Before the first turn the entire area above the editor is
+        // transient, even with a scrolling banner. A vertical shrink can
+        // archive that artwork before SIGWINCH. Park a correctly sized
+        // primary editor now so the first real row has somewhere to go.
+        if active && initial && !screen.scrollback.active {
+            screen.primary()?;
+            screen.relayout(editor, status)?;
+        }
+        if !active {
+            screen.scrollback.close();
+            screen.scrollback.resize();
+            screen.scrollback.page.clear();
+            screen.scrollback.targets.clear();
+        }
+        screen.scrollback.active = active;
+        Ok(active)
+    }
+
+    /// The editor regains normal input on the first editing key. Only
+    /// explicit navigation and Escape belong to the reader.
+    pub(super) fn scroll_event(&mut self, event: &Event) -> io::Result<bool> {
+        if self.chat_inactive
+            || self.closing.is_some()
+            || self.mouse.is_none()
+            || !self
+                .session
+                .as_ref()
+                .is_some_and(|s| s.pinned() && s.top_rows() > 0 && !s.inspecting())
+        {
+            return Ok(false);
+        }
+        let reading = self.screen.scrollback.reading();
+        match event {
+            Event::Mouse(mouse) => {
+                if self
+                    .screen
+                    .scrollback
+                    .control(mouse.kind, mouse.column, mouse.row)
+                {
+                    return Ok(true);
+                }
+                if matches!(
+                    mouse.kind,
+                    MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+                ) {
+                    if !self.screen.scrollback.active {
+                        return Ok(self.screen.open.is_empty() && self.turn.is_none());
+                    }
+                    let delta = if mouse.kind == MouseEventKind::ScrollUp {
+                        -3
+                    } else {
+                        3
+                    };
+                    self.screen.scrollback.step(delta);
+                    return Ok(true);
+                }
+                if !reading
+                    || mouse.row < self.screen.top
+                    || !matches!(mouse.kind, MouseEventKind::Down(_))
+                {
+                    return Ok(false);
+                }
+            }
+            Event::Key(key) if reading && key.kind == KeyEventKind::Press => {
+                let page = self
+                    .screen
+                    .scrollback
+                    .bar
+                    .map_or(1, |bar| bar.area().height.saturating_sub(1).max(1))
+                    as isize;
+                match key.code {
+                    KeyCode::Up => self.screen.scrollback.step(-1),
+                    KeyCode::Down => self.screen.scrollback.step(1),
+                    KeyCode::PageUp => self.screen.scrollback.step(-page),
+                    KeyCode::PageDown => self.screen.scrollback.step(page),
+                    KeyCode::Home => self.screen.scrollback.seek(0),
+                    KeyCode::Esc | KeyCode::End => self.screen.scrollback.close(),
+                    _ => {
+                        self.screen.scrollback.close();
+                        return Ok(false);
+                    }
+                }
+                return Ok(true);
+            }
+            Event::Paste(_) if reading => {}
+            _ => return Ok(false),
+        }
+        self.screen.scrollback.close();
+        Ok(false)
+    }
+
+    pub(super) fn click_history(&mut self, row: u16) {
+        if let Some(entry) = self.screen.toggle_history(row) {
+            self.screen.scrollback.close();
+            if let Some(session) = &mut self.session {
+                session.expand_entry(&entry);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "presenter_scrollback_test.rs"]
+pub(super) mod tests;
