@@ -203,6 +203,11 @@ fn interaction_view_child() {
         #[cfg(feature = "live-spill")]
         "rich_scrollback" => crate::cockpit::presenter::rich_scrollback_case(),
         "rich_startup" => crate::cockpit::presenter::rich_startup_case(),
+        name if name.starts_with("rich_exit_") => {
+            crate::cockpit::presenter::rich_startup_exit_case(
+                name.trim_start_matches("rich_exit_"),
+            );
+        }
         "startup_migration" => {
             crate::cockpit::presenter::startup_migration_case();
         }
@@ -490,7 +495,8 @@ fn spawn_child(pty: &Pty, mode: &str) -> std::process::Child {
             | "cockpit_panel_gap"
             | "cockpit_panel_reopen"
             | "cockpit_psyche"
-    ) {
+    ) || mode.starts_with("rich_exit_")
+    {
         child.env("NEWT_EDIT_MODE", "emacs");
     } else if mode == "cockpit_agent_list" {
         // This case waits for the Vi INSERT badge. Neither a developer's
