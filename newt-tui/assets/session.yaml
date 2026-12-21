@@ -8,6 +8,7 @@ root:
       slot: header
       kind: status
       source: status
+      # Use scroll to let the header move into terminal history.
       pin: on_reach
       role: status
       label: Newt
