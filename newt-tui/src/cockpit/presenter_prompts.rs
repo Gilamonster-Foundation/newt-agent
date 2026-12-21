@@ -7,6 +7,8 @@ use newt_core::agentic::{ActionOutcome, CompletedSpillRenderer, ToolOutputStream
 use newt_core::StepLedger;
 use std::sync::mpsc::sync_channel;
 
+/// #3806. Scrolling back must keep the earlier disclosure clickable,
+/// even when more recent prompts have the same two preview lines.
 #[test]
 #[ignore = "real-PTY acceptance tier; weekly, release, and scoped PTY CI only"]
 fn rich_prompts_plan_and_draft_keep_separate_focus() {
@@ -399,6 +401,104 @@ pub(crate) fn rich_prompts_case() {
         .starts_with(b"history 50"));
     assert_eq!(p.editor.draft(), "next own my draft");
     assert_eq!(p.screen.tail, tail);
+    assert_eq!(p.screen.viewport_rect().bottom(), p.screen.rows);
+
+    // A Docked session used to release mouse capture on the first
+    // wheel tick. An older prompt then looked clickable but its click
+    // never reached Newt. Exercise real reports without a multiplexer.
+    p.session.as_mut().unwrap().signal(Signal::Configure {
+        sticky: false,
+        percent: 40,
+        preview: 3,
+        color: newt_core::ColorMode::Mono,
+    });
+    paint(&mut p);
+    assert!(p.screen.inspection.is_none());
+    for last in ["earlier", "later"] {
+        let message = format!("same\nsame\nthird\n{last}");
+        assert_eq!(
+            log.prompt(&message, || true),
+            crate::session_history::Submission::Recorded
+        );
+        p.show(b"reply\r\n").unwrap();
+    }
+    p.show(history.as_bytes()).unwrap();
+    paint(&mut p);
+    let tail = p.screen.tail.clone();
+    let mut seen = false;
+    for _ in 0..26 {
+        keys(&mut p, b"\x1b[<64;15;11M");
+        let (text, ys) = visible(&mut p);
+        assert!(!p.mouse_handed_back, "Docked sent the wheel to the host");
+        if text.matches("| same\n| same\n▸ more...").count() != 2 {
+            continue;
+        }
+        let row = text
+            .lines()
+            .position(|l| l.starts_with("▸ more..."))
+            .unwrap();
+        let y = ys[row] + 1;
+        let start = tty.painted().len();
+        keys(&mut p, format!("\x1b[<35;4;{y}M").as_bytes());
+        paint(&mut p);
+        assert!(tty.painted()[start..].contains("48;5;237"));
+        keys(&mut p, format!("\x1b[<0;4;{y}M\x1b[<0;4;{y}m").as_bytes());
+        let (open, ys) = visible(&mut p);
+        assert!(open.contains("| earlier\n▾ less..."), "{open}");
+        assert!(!open.contains("| later"), "{open}");
+        let (closed, _) = click_at(&mut p, &open, &ys, "▾ less...");
+        assert!(!closed.contains("| earlier"), "{closed}");
+        seen = true;
+        break;
+    }
+    assert!(seen, "the earlier prompt was unreachable");
+    keys(&mut p, b"\x1b[F");
+    paint(&mut p);
+    assert!(p.screen.inspection.is_none());
+    // The plan and history inspectors own their navigation. Neither
+    // should silently switch the terminal back to native scrollback.
+    for focus in [b"\x1b[18~", b"\x1b[17~"] {
+        keys(&mut p, focus);
+        paint(&mut p);
+        assert!(p.session.as_ref().unwrap().inspecting());
+        keys(&mut p, b"\x1b[<64;15;11M");
+        paint(&mut p);
+        assert!(p.mouse.is_some(), "inspector released mouse capture");
+        assert!(p.session.as_ref().unwrap().inspecting());
+        keys(&mut p, b"\x1b");
+        paint(&mut p);
+    }
+    keys(&mut p, b"\x1b[<64;15;11M");
+    paint(&mut p);
+    assert!(p.screen.scrollback.reading());
+    keys(&mut p, b"\x1b[<72;15;11M");
+    assert!(paint(&mut p).contains("Right arrow restores clicks"));
+    assert!(p.mouse.is_none() && p.screen.inspection.is_none());
+    keys(&mut p, b"\x1b[C");
+    paint(&mut p);
+    assert!(p.mouse.is_some() && !p.mouse_handed_back);
+    assert_eq!(p.screen.tail, tail);
+    assert_eq!(p.editor.draft(), "next own my draft");
+    assert_eq!(p.screen.viewport_rect().bottom(), p.screen.rows);
+    // #3806. Shrink and grow back to the opening size while scrolled
+    // up. The host can move the primary cursor even on this round trip.
+    // Using the old footer row used to erase the end of the latest reply.
+    keys(&mut p, b"\x1b[<64;15;11M");
+    paint(&mut p);
+    resize(&mut p, 64, 13);
+    resize(&mut p, 80, 24);
+    assert!(p.screen.inspection.is_some());
+    let start = tty.painted().len();
+    keys(&mut p, b"\x1b[F");
+    paint(&mut p);
+    if cfg!(crossterm_position_to) {
+        assert!(
+            tty.painted()[start..].contains("\x1b[6n"),
+            "stale primary row after resize"
+        );
+    }
+    assert!(p.screen.inspection.is_none());
+    assert_eq!(p.editor.draft(), "next own my draft");
     assert_eq!(p.screen.viewport_rect().bottom(), p.screen.rows);
     p.finish().unwrap();
 }

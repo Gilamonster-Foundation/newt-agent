@@ -1,9 +1,9 @@
-# Scrolling below a pinned Rich header
+# Interactive history in a Rich session
 
 Proposed for the Unix Rich session with mouse reporting and live spills.
 This narrows the primary-screen rule in [Plain scroller](plain_scroller_tui.md)
-for an overflowing pinned transcript. The broader renderer question in
-#3509 stays open.
+for an overflowing pinned transcript and for explicit review in Docked
+mode. The broader renderer question in #3509 stays open.
 
 ## Problem
 
@@ -25,6 +25,12 @@ It draws the header, recent transcript, scrollbar and existing editor
 there. Output, blocking questions and exit restore the primary screen.
 No scrollbar glyph is written to the log.
 
+In Docked mode the live prompt stays on the primary screen. A wheel-up
+outside an open result borrows the same reader until the operator returns
+to the live end. This keeps hover and click reports in the same coordinate
+space as the visible controls, including in a multiplexer pane. A terminal
+scrolled back through its own log cannot report which prompt was clicked.
+
 The reader shares the presenter's limit of 512 transcript rows. A row
 clipped from the live editor's replay area can still be read there. Clicks
 use the original session occurrence. Expanding a prompt borrows its text
@@ -39,8 +45,9 @@ own input rules.
 ## Trade-offs and exit
 
 Terminal search and older shell history belong to the primary screen.
-Choose `scroll_banner = true` under `[tui]`, use `pin: scroll` on a custom
-banner, or turn off mouse reporting to keep the native scroller throughout.
+Alt+wheel up releases mouse reporting for native scrolling. Right returns
+it to Newt without moving the caret. Disable mouse reporting to keep the
+native scroller throughout.
 Piped output, plain chat and the individual tools do not use this reader.
 The agent needs this view because prompt editing and approval are local
 interactions. It does not add a log format or a monitoring service.

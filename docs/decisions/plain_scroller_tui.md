@@ -438,10 +438,12 @@ in-app; a terminal's own modifier (usually Shift) still reaches them.
 Holding the mouse also takes the wheel from the terminal, and the cockpit cannot
 scroll the terminal's history for it: no escape sequence moves a terminal's
 viewport. A live run (2026-12-03) showed the cost: the operator could only reach
-history by dragging the multiplexer's scrollbar thumb. So a wheel-up over no
-open spill window hands the mouse back to the terminal, and the next key or
-paste takes it back. The first wheel turn is spent handing it over, and hover,
-click and selection pause until the operator types.
+history by dragging the multiplexer's scrollbar thumb. The original fix
+handed the mouse back to the terminal on wheel-up outside an open spill.
+That also disabled hover, clicks and selection on earlier prompts. Rich
+sessions now use a [bounded reader](pinned_session_history.md) for wheel-up.
+Alt+wheel up explicitly hands the mouse back to the terminal. Right restores
+clicks, and other keys and pastes restore them while keeping their usual action.
 
 That workaround is the latest in a line of costs that all come from drawing
 over rows the terminal owns: wheel and selection stop at the screen's edge,

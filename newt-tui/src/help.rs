@@ -623,10 +623,10 @@ Completed bodies are memory-only and bounded; older IDs can expire.
 
 The mouse is newt's by default ([tui] mouse_viewport): a click folds or unfolds
 an excerpt, the wheel scrolls an open one, and a drag selects text and copies
-it on release. Scrolling up outside an open result gives the terminal the
-mouse for scrollback. At the chat prompt, press Right arrow to restore clicks
-without moving the cursor. Other keys and pastes also resume mouse control
-and keep their usual actions.
+it on release. In a Rich session, wheel up outside an open result to browse
+recent rows and click older prompts. End or Esc returns to your draft.
+Alt+wheel up hands the mouse to the terminal for native scrollback.
+At the chat prompt, press Right to restore clicks without moving the cursor.
 mouse_viewport = false (or NEWT_MOUSE=0) gives the mouse back to the terminal."
         }
         "config" => {
