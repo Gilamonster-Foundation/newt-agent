@@ -39,9 +39,8 @@ tempfile.workspace = true
 # so a foreign TUI need not pin newt's release train has no business being
 # unconditional in newt's own headless tier.
 precedence-ladder = { workspace = true, optional = true }
-# Shared key and close vocabulary for the rich panels; the host retains all
-# terminal ownership and event decoding. No renderer feature is needed.
-newtui = { workspace = true, optional = true, features = ["editor"] }
+# The Rich session binds a NewtUI layout and owns terminal drawing and input.
+newtui = { workspace = true, optional = true, features = ["editor", "layout-documents"] }
 # The TUI's `McpTools` bridge impl (the newt_core::agentic seam) is an
 # async trait — see newt-tui/src/mcp.rs.
 async-trait.workspace = true
