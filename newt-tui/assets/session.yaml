@@ -1,0 +1,33 @@
+# Rich session for NewtUI. To edit a copy, set NEWT_TUI_LAYOUT to its path.
+version: 1
+root:
+  id: session
+  kind: frame
+  children:
+    - id: banner
+      slot: header
+      kind: status
+      source: status
+      pin: on_reach
+      role: status
+      label: Newt
+    - id: history
+      slot: body
+      kind: accordion
+      source: events
+      window_percent: 40
+      preview_rows: 3
+    - id: plan
+      slot: above_input
+      kind: accordion
+      source: steps
+      window_percent: 30
+      hide_when_empty: true
+    - id: prompt
+      slot: footer
+      kind: input
+      source: draft
+      enabled: ready
+      role: input
+      # Let the host cap the editor at half the available terminal.
+      max_rows: 65535
