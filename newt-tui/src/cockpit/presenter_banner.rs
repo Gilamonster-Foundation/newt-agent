@@ -79,7 +79,9 @@ impl<W: Write> Screen<W> {
         start: u16,
         wanted: u16,
     ) -> io::Result<u16> {
-        let n = wanted.min(self.padding).min(self.top.saturating_sub(start));
+        // During resize the blank rows still precede the old block,
+        // even when the new block begins further up the screen.
+        let n = wanted.min(self.padding);
         if n > 0 {
             queue!(buf, MoveTo(0, start))?;
             write!(buf, "\x1b[{n}M")?;
@@ -150,10 +152,10 @@ impl<W: Write> Screen<W> {
         rows: u16,
         old_top: u16,
     ) -> io::Result<()> {
-        if self.banner.rows.is_empty() {
-            return Ok(());
-        }
-        let body = self.top.saturating_sub(self.banner.height());
+        let body = self
+            .top
+            .saturating_sub(self.banner.height())
+            .saturating_sub(self.padding);
         let extra = |row: &Row| {
             if cols >= self.cols {
                 0
@@ -166,7 +168,8 @@ impl<W: Write> Screen<W> {
         let growth = visible_tail(&self.tail, self.cols, body)
             .map(|row| extra(&row))
             .fold(0u16, u16::saturating_add);
-        let above = old_top.saturating_sub(body.saturating_add(growth));
+        let space = old_top.saturating_sub(body.saturating_add(growth));
+        let above = space.saturating_sub(self.padding);
         let logo = self
             .banner
             .rows
@@ -188,6 +191,11 @@ impl<W: Write> Screen<W> {
             queue!(buf, crossterm::terminal::ScrollDown(above))?;
         }
         self.banner.rows.clear();
+        // Both the vacant logo rows and the known spacer now belong
+        // to layout. Repainting the banner claims only what it draws.
+        if self.anchor_footer {
+            self.padding = space;
+        }
         Ok(())
     }
 
@@ -224,14 +232,18 @@ impl<W: Write> Screen<W> {
         if next > old {
             // Enabling a header mid-conversation may need real space.
             // Only scroll the rows which do not fit below it.
-            let used = visible_tail(&self.tail, self.cols, self.top - old).count() as u16;
+            let available = (self.top - old).saturating_sub(self.padding);
+            let used = visible_tail(&self.tail, self.cols, available).count() as u16;
             let shift = used.saturating_sub(self.top - next);
             if shift > 0 {
                 self.banner.lift(&mut buf, self.top)?;
+                // The reader may have just returned space for the header.
+                // Delete those blank rows first, or a line feed archives
+                // a blank and painting the header erases the oldest reply.
+                let returned = self.consume_padding(&mut buf, 0, next - old)?;
                 queue!(buf, MoveTo(0, self.rows.saturating_sub(1)))?;
                 buf.extend(std::iter::repeat_n(b'\n', usize::from(shift)));
-                queue!(buf, crossterm::terminal::ScrollDown(shift + old))?;
-                self.padding = 0;
+                queue!(buf, crossterm::terminal::ScrollDown(shift + old + returned))?;
             }
         }
         if self.anchor_footer {
