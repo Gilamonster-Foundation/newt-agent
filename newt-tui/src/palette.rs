@@ -581,8 +581,9 @@ pub(crate) fn palette_step(state: &mut PaletteState, key: &KeyEvent) -> PaletteS
 /// their descriptions dimmed beside them. Empty when closed or the viewport is
 /// zero. Drawn by the rich surface inside its existing inline region — no
 /// second event loop, no new raw-mode surface.
-pub(crate) fn palette_lines(state: &PaletteState) -> Vec<Line<'static>> {
-    if !state.open || state.viewport == 0 {
+pub(crate) fn palette_lines(state: &PaletteState, height: u16) -> Vec<Line<'static>> {
+    let visible = state.viewport.min(usize::from(height));
+    if !state.open || visible == 0 {
         return Vec::new();
     }
     // Align descriptions in one column: pad to the widest `cmd args` head
@@ -608,13 +609,18 @@ pub(crate) fn palette_lines(state: &PaletteState) -> Vec<Line<'static>> {
     // duplication was fixed in `header_line` (#2019) and reappeared here,
     // because nothing NAMED the colour.
     let accent = crate::theme::style(crate::theme::Role::Accent);
-    let end = (state.scroll + state.viewport).min(state.matched.len());
-    state.matched[state.scroll..end]
+    // A parent frame may lend fewer rows than we measured. Reveal the
+    // highlighted command in those rows without changing the full viewport.
+    let start = state
+        .scroll
+        .max((state.highlight + 1).saturating_sub(visible));
+    let end = (start + visible).min(state.matched.len());
+    state.matched[start..end]
         .iter()
         .enumerate()
         .map(|(offset, &idx)| {
             let e = &state.list()[idx];
-            let hl = state.scroll + offset == state.highlight;
+            let hl = start + offset == state.highlight;
             let (marker, cmd_style, desc_style) = if hl {
                 (
                     Span::styled("❯ ", accent),
@@ -1399,7 +1405,7 @@ mod tests {
         for _ in 0..4 {
             s.move_down(); // highlight 4, scroll 2 → window rows 2,3,4
         }
-        let lines = palette_lines(&s);
+        let lines = palette_lines(&s, 3);
         assert_eq!(lines.len(), 3, "exactly the viewport rows render");
         let text = |l: &Line| -> String { l.spans.iter().map(|s| s.content.as_ref()).collect() };
         assert!(
@@ -1420,8 +1426,10 @@ mod tests {
             "descriptions ride beside the commands"
         );
         // Closed / zero-viewport palettes render nothing.
+        assert_eq!(palette_lines(&s, 1), lines[2..]);
+        assert!(palette_lines(&s, 0).is_empty());
         s.close();
-        assert!(palette_lines(&s).is_empty());
+        assert!(palette_lines(&s, 3).is_empty());
     }
 
     /// #1674 gating: the palette's ONLY construction site is the rich
