@@ -106,7 +106,7 @@ pub(crate) fn rich_prompts_case() {
     assert!(p.editor.draft().is_empty());
     let preview = paint(&mut p);
     assert!(
-        preview.contains("197 more") && !preview.contains("paste 004"),
+        preview.contains("▸ more...") && !preview.contains("paste 004"),
         "{preview}"
     );
     keys(&mut p, b"\x1b[17~\x1b[C");
@@ -124,7 +124,7 @@ pub(crate) fn rich_prompts_case() {
     resize(&mut p, 80, 24);
     keys(&mut p, b"\x1b[D");
     let folded = paint(&mut p);
-    assert!(folded.contains("197 more"), "{folded}");
+    assert!(folded.contains("▸ more..."), "{folded}");
     keys(&mut p, b"\r");
     let reopened = paint(&mut p);
     assert!(reopened.contains("paste 200"), "{reopened}");
@@ -216,7 +216,7 @@ pub(crate) fn rich_prompts_case() {
         .map(|b| String::from_utf8_lossy(b))
         .collect::<Vec<_>>()
         .join("\n");
-    for marker in ["check both runners", "paste 001", "197 more", "reply once"] {
+    for marker in ["check both runners", "paste 001", "▸ more...", "reply once"] {
         assert_eq!(tail.matches(marker).count(), 1, "{marker}: {tail}");
     }
     assert!(!tail.contains("paste 004") && !tail.contains("next own my draft"));
@@ -245,6 +245,70 @@ pub(crate) fn rich_prompts_case() {
     );
     assert!(p.screen.tail.back().unwrap().starts_with(b"another line"));
     keys(&mut p, b"\x1b");
+    assert_eq!(p.editor.draft(), "next own my draft");
+
+    // The completed turn no longer belongs to the live accordion.
+    // Its visible disclosure must still open exactly that prompt in place.
+    assert_eq!(
+        log.prompt("one\ntwo\nthree\nfour", || true),
+        crate::session_history::Submission::Recorded
+    );
+    p.show(b"reply underneath\r\n").unwrap();
+    // The test grid does not emulate DL/SD. Inspect the same visible
+    // transcript rows the pointer code uses after the terminal scrolled.
+    let visible = |p: &mut Presenter| {
+        paint(p);
+        let (first, ys) = p.screen.on_screen();
+        let rows = p
+            .screen
+            .tail
+            .range(first..)
+            .map(|row| String::from_utf8_lossy(row))
+            .collect::<Vec<_>>()
+            .join("\n");
+        (rows, ys)
+    };
+    let (preview, ys) = visible(&mut p);
+    assert!(preview.contains("| one\n| two\n▸ more..."), "{preview}");
+    let click_at = |p: &mut Presenter, text: &str, ys: &[u16], label: &str| {
+        let i = text
+            .lines()
+            .enumerate()
+            .filter(|(_, l)| l.contains(label))
+            .last()
+            .unwrap()
+            .0;
+        let y = ys[i] + 1;
+        keys(p, format!("\x1b[<0;4;{y}M\x1b[<0;4;{y}m").as_bytes());
+        visible(p)
+    };
+    let (expanded, ys) = click_at(&mut p, &preview, &ys, "▸ more...");
+    let quote = expanded
+        .lines()
+        .map(str::trim_end)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        quote.contains("| one\n| two\n| three\n| four\n▾ less..."),
+        "{quote}"
+    );
+    let less = expanded
+        .lines()
+        .position(|l| l.starts_with("▾ less"))
+        .unwrap();
+    assert_eq!(p.screen.click_target(ys[less]), [ys[less]]);
+    assert!(p.screen.click_target(ys[less - 1]).is_empty());
+    let (folded, _) = click_at(&mut p, &expanded, &ys, "▾ less");
+    assert_eq!(
+        p.screen.viewport_rect().bottom(),
+        p.screen.rows,
+        "folding left rows below the footer"
+    );
+    assert!(
+        folded.contains("▸ more...") && !folded.contains("| four"),
+        "{folded}"
+    );
+    assert_eq!(folded.matches("reply underneath").count(), 1);
     assert_eq!(p.editor.draft(), "next own my draft");
     p.finish().unwrap();
 }
