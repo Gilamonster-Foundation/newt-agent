@@ -1,0 +1,64 @@
+# Contents of the Rich session's prompt. Keep the clock and tab strip
+# outside the editor so opening a menu cannot move them into the draft.
+version: 1
+root:
+  id: composer
+  kind: frame
+  children:
+    - id: current_tab
+      slot: body
+      kind: frame
+      children:
+        - id: activity
+          slot: header
+          kind: status
+          source: activity
+          visible: has_activity
+        - id: conversation
+          slot: body
+          kind: frame
+          children:
+            - id: identity
+              slot: header
+              kind: status
+              source: identity
+              visible: has_identity
+            - id: prompt
+              slot: body
+              kind: frame
+              children:
+                - id: palette
+                  slot: header
+                  kind: host
+                  source: palette
+                  visible: has_palette
+                - id: draft
+                  slot: body
+                  kind: input
+                  source: draft
+                - id: command
+                  slot: footer
+                  kind: input
+                  source: command
+                  visible: has_command
+                  max_rows: 1
+            - id: agents
+              slot: above_input
+              kind: host
+              source: agents
+              visible: has_agents
+        - id: message
+          slot: above_input
+          kind: host
+          source: message
+          visible: has_message
+        - id: status
+          slot: footer
+          kind: host
+          source: status
+          visible: has_status
+    - id: tabs
+      slot: footer
+      kind: host
+      source: tabs
+      visible: has_tabs
