@@ -135,10 +135,15 @@ fn spill_lines_defaults_to_3_and_overrides() {
     assert_eq!(set.spill_lines, 7);
 }
 
+/// #3805. A missing setting must leave the header in ordinary history,
+/// including when the entire TUI section is absent.
 #[test]
-fn live_session_defaults_stick_and_the_banner_can_scroll_away() {
+fn live_session_defaults_to_docked_and_can_pin_the_banner() {
     let defaults: TuiConfig = toml::from_str("").unwrap();
-    assert!(!defaults.scroll_banner);
+    assert!(defaults.scroll_banner);
+    assert!(TuiConfig::default().scroll_banner);
+    let framed: TuiConfig = toml::from_str("scroll_banner = false").unwrap();
+    assert!(!framed.scroll_banner);
     assert_eq!(defaults.spill_window_percent, 40);
     let scroll: TuiConfig =
         toml::from_str("scroll_banner = true\nspill_window_percent = 60").unwrap();
