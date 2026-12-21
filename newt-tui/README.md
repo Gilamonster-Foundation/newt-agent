@@ -63,17 +63,34 @@ sessions ignore the file.
 
 The Rich session keeps the Newt logo at the top by default. Beside it
 you can see the current model, plan progress, version and whether Newt
-is starting, ready or working. Small panes use a shorter header. **F6**
-uses one status line to leave more room for history.
+is starting, ready or working. Small panes use a shorter header. Open
+**▶ Initialization** to read the startup messages and see the logo again.
+You can also press **F6**, **Home**, then **Right**. **Esc** returns to the draft.
 
 | Behavior | Built-in layout in `~/.newt/config.toml` under `[tui]` | Custom layout on `banner` |
 | --- | --- | --- |
 | Keep the header at the top | `scroll_banner = false` | `pin: on_reach` |
-| Let the header scroll with the conversation | `scroll_banner = true` | `pin: scroll` |
+| Fold the header into Initialization on the first turn | `scroll_banner = true` | `pin: scroll` |
 
 When using `NEWT_TUI_LAYOUT`, change `pin` and reload with **Ctrl+Space**
 then **l** to switch during a chat. Re-enable `on_reach` to bring the
 header back. Remove the `banner` node to start without a header.
+
+### Read a long prompt
+
+The default preview of a four-line prompt looks like this
+
+```text
+| one
+| two
+▸ more...
+```
+
+Click **▸ more...** to show the rest. Click **▾ less...** below the
+last visible line to fold it. The wheel scrolls a long open prompt.
+Use **F6** to revisit earlier entries. **Right** opens the selected
+prompt and **Left** folds it. Set `prompt_preview_rows` under `[tui]`
+to change the preview height, including the control. Zero shows all lines.
 
 ## Backend failover in interactive chat
 
