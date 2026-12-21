@@ -1,11 +1,11 @@
-//! An explicit, bounded reader below a fixed header. The primary screen
+//! A bounded reader with an optional fixed header. The primary screen
 //! keeps receiving normal terminal output. Only the reader's temporary
 //! screen can repaint rows that have already left the live viewport.
 
 use super::*;
 use crate::cockpit::{folds::Window, session::Disclosure};
 use crate::scrollbar::{SCROLL_ABOVE, SCROLL_BELOW, SCROLL_THUMB, SCROLL_TRACK};
-use crossterm::event::{KeyCode, MouseButton, MouseEventKind};
+use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEventKind};
 use newtui::interface::scrollbar::{Axis, Part, Scrollbar, Symbols};
 
 const SYMBOLS: Symbols = Symbols {
@@ -370,13 +370,15 @@ impl Presenter {
                     .rows
                     .saturating_sub(editor + status)
                     .saturating_sub(s.top_rows());
-                !s.inspecting()
-                    && s.top_rows() != 0
+                !s.starting()
+                    && !s.inspecting()
                     && height > 0
-                    && (initial
-                        || (s.pinned()
-                            && (screen.scrollback.reading()
-                                || (self.turn.is_none() && screen.overflows(height)))))
+                    && (screen.scrollback.reading()
+                        || (s.top_rows() != 0
+                            && (initial
+                                || (s.pinned()
+                                    && self.turn.is_none()
+                                    && screen.overflows(height)))))
             });
         // Before the first turn the entire area above the editor is
         // transient, even with a scrolling banner. A vertical shrink can
@@ -399,13 +401,14 @@ impl Presenter {
     /// The editor regains normal input on the first editing key. Only
     /// explicit navigation and Escape belong to the reader.
     pub(super) fn scroll_event(&mut self, event: &Event) -> io::Result<bool> {
+        let Some(session) = self.session.as_ref() else {
+            return Ok(false);
+        };
         if self.chat_inactive
             || self.closing.is_some()
             || self.mouse.is_none()
-            || !self
-                .session
-                .as_ref()
-                .is_some_and(|s| s.pinned() && s.top_rows() > 0 && !s.inspecting())
+            || session.starting()
+            || session.inspecting()
         {
             return Ok(false);
         }
@@ -423,30 +426,36 @@ impl Presenter {
                     mouse.kind,
                     MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
                 ) {
-                    if !self.screen.scrollback.active {
-                        // At a native command boundary the live end is
-                        // primary. The first wheel tick can still open
-                        // earlier replies in the bounded reader.
-                        if mouse.kind == MouseEventKind::ScrollUp
-                            && self.screen.open.is_empty()
-                            && self.turn.is_none()
-                            && self.screen.cols >= 4
-                            && self.screen.scrollback.after_command.is_some()
-                        {
-                            let start = self.session.as_ref().map_or(0, Session::top_rows);
-                            if start < self.screen.top {
-                                self.screen
-                                    .read_page(start, usize::from(self.screen.cols - 1));
-                                self.screen.scrollback.step(-3);
-                            }
-                        }
-                        return Ok(self.screen.open.is_empty() && self.turn.is_none());
-                    }
                     let delta = if mouse.kind == MouseEventKind::ScrollUp {
                         -3
                     } else {
                         3
                     };
+                    // Explicitly asking for terminal history releases the
+                    // mouse. An ordinary scroll must leave row clicks live.
+                    if delta < 0 && mouse.modifiers.contains(KeyModifiers::ALT) {
+                        self.screen.scrollback.close();
+                        self.screen.primary()?;
+                        self.hand_back_mouse()?;
+                        return Ok(true);
+                    }
+                    if !self.screen.scrollback.active {
+                        if !self.screen.open.is_empty() {
+                            if self.screen.fold_wheel(mouse.row, delta)? || delta > 0 {
+                                return Ok(true);
+                            }
+                            self.screen.fold_all()?;
+                        }
+                        // Docked and foreground commands keep the live end
+                        // on the primary screen. Borrow the inspection screen
+                        // only for the time the operator is reading history.
+                        let start = session.top_rows();
+                        if delta > 0 || self.screen.cols < 4 || start >= self.screen.top {
+                            return Ok(true);
+                        }
+                        self.screen
+                            .read_page(start, usize::from(self.screen.cols - 1));
+                    }
                     self.screen.scrollback.step(delta);
                     return Ok(true);
                 }
