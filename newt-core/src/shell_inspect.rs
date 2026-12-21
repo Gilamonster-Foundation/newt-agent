@@ -2399,6 +2399,11 @@ fn classification_basename(program: &str) -> String {
     lowercase
 }
 
+pub(crate) fn ordinary_exec_program(program: &str) -> bool {
+    unprojectable_program_reason(program).is_none()
+        || is_shell_or_interpreter(&classification_basename(program))
+}
+
 fn is_shell_or_interpreter(basename: &str) -> bool {
     matches!(
         basename,
