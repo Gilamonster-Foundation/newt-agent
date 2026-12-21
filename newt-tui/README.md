@@ -304,6 +304,14 @@ Use `/settings edit-mode vi` to switch the editor for this session. Add
 `--save` to make it your personal default. The same commands accept `emacs`
 and `nano`. Applying changes in `/settings` updates the next prompt.
 
+The Rich prompt uses the bundled [composer layout](assets/composer.yaml)
+for the conversation title, command suggestions, draft, vi command line,
+activity, agent list, status and tabs. When space is tight, the slash
+menu keeps the highlighted command above your draft. If only one row
+is available, look for **↵** beside the draft. Closing the menu
+restores the surrounding information. The editor keeps its own keys
+and selection when the layout changes.
+
 Open `/model` or `/status models` and highlight a model with the arrow keys.
 
 | Key | Effect |
