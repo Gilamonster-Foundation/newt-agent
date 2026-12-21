@@ -59,6 +59,21 @@ fn fast_and_slow_launch_accept_no_typeahead_before_success() {
     }
 }
 
+/// The disabled editor swallowed Ctrl-D even while MCP was connecting.
+#[test]
+fn startup_allows_exit_without_accepting_drafts() {
+    let mut s = Session::new(false);
+    let eof = Event::Key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+    assert!(s.intercept(&key(KeyCode::Char('d'))));
+    assert!(!s.intercept(&eof));
+    assert!(s.intercept(&key(KeyCode::F(6))));
+    assert!(!s.intercept(&eof));
+    assert!(s.transition(Phase::Ready));
+    assert!(s.intercept(&eof));
+    assert!(s.intercept(&key(KeyCode::Esc)));
+    assert!(!s.intercept(&eof));
+}
+
 #[test]
 fn reading_survives_readiness_and_rewrap_without_stealing_editor_focus() {
     let mut s = Session::new(true);
