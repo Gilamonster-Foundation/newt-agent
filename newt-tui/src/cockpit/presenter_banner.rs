@@ -233,7 +233,14 @@ impl<W: Write> Screen<W> {
             // Enabling a header mid-conversation may need real space.
             // Only scroll the rows which do not fit below it.
             let available = (self.top - old).saturating_sub(self.padding);
-            let used = visible_tail(&self.tail, self.cols, available).count() as u16;
+            // A foreground process writes directly to the terminal. Its
+            // rows are not in the replay cache. Only known layout padding
+            // is safe to claim when restoring a session header.
+            let used = if self.anchor_footer {
+                available
+            } else {
+                visible_tail(&self.tail, self.cols, available).count() as u16
+            };
             let shift = used.saturating_sub(self.top - next);
             if shift > 0 {
                 self.banner.lift(&mut buf, self.top)?;
