@@ -35,12 +35,9 @@ impl RunbookPanel {
     }
 
     fn rows(&self) -> Vec<RowView> {
-        let top = self.cursor.top();
         self.list
             .iter()
             .enumerate()
-            .skip(top)
-            .take(ROWS)
             .map(|(i, c)| RowView {
                 label: "",
                 value: format!(
@@ -67,7 +64,7 @@ impl RunbookPanel {
 }
 
 impl Screen for RunbookPanel {
-    fn draw(&self, frame: &mut ratatui::Frame) {
+    fn draw_in(&self, frame: crate::panel::Canvas<'_, '_>) {
         let bottom = if self.note.is_empty() {
             hint_line("↑↓ move · ←→ level · r read · t test · Enter save · Esc cancel")
         } else {
