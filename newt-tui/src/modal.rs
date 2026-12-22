@@ -1,34 +1,11 @@
-//! **The chrome every modal wears**, in one place.
-//!
-//! Before this, newt-tui drew four different dialogs four different ways and
-//! only one of them had a border at all:
-//!
-//! | surface | border | title | hint |
-//! |---|---|---|---|
-//! | `config_panel::render_panel` | plain, unstyled | plain | dim |
-//! | `transcript_pager::run_pager` | none | bold + grey | dim |
-//! | the spill pager | none | bold + grey | dim |
-//! | `interaction_view` | none | none | in the body |
-//!
-//! The two pagers were near-verbatim copies of each other, and the panel's
-//! border carried no `border_style` at all — so a dialog that had TAKEN THE
-//! KEYBOARD drew in whatever colour the terminal last set.
-//!
-//! [`frame`] is now the only thing that draws a modal's edge. It reads
-//! [`crate::theme`], so `NEWT_THEME='modal-border=cyan'` moves every dialog at
-//! once, and a fifth surface gets the house style by asking rather than by
-//! copying whichever neighbour it happened to read first.
-//!
-//! # What belongs here and what does not
-//!
-//! The chrome does: the border, the title, the subtitle register, the dim key
-//! legend. It does NOT own the body or the key loop — those differ honestly
-//! between a scrolling pager, a dial panel and a permission prompt, and a
-//! shared "scroller" that fit all three would fit none of them well. The win
-//! is one edge, not one widget.
+//! Shared presentation for Rich modal surfaces. [`window`] binds the NewtUI
+//! dialog and its parent. [`Regions`] reserves the editor, preview and legend
+//! inside its border. Each host paints the body and interprets its own input.
 
 mod layout;
+pub(crate) mod window;
 pub(crate) use layout::{Detail, Regions};
+#[cfg(test)]
 use ratatui::layout::Rect;
 
 use ratatui::text::{Line, Span};
@@ -57,7 +34,8 @@ pub(crate) struct Chrome<'a> {
 ///
 /// The caller renders whatever it likes into the returned [`Rect`]; this owns
 /// only the parts that should look the same everywhere.
-pub(crate) fn frame(f: &mut Frame, area: Rect, chrome: &Chrome<'_>) -> Rect {
+#[cfg(test)]
+fn frame(f: &mut Frame, area: Rect, chrome: &Chrome<'_>) -> Rect {
     let regions = Regions::project(area, Detail::None, chrome.hint.is_some());
     regions.draw(f, chrome);
     regions.body
