@@ -270,7 +270,7 @@ impl McpPanel {
             .collect()
     }
 
-    fn rows(&self) -> Vec<RowView> {
+    fn rows(&self, canvas: &mut crate::panel::Canvas<'_, '_>) -> Vec<RowView> {
         let row = |value: String, selected| RowView {
             label: "",
             value: clean(&value),
@@ -291,9 +291,11 @@ impl McpPanel {
             Page::Servers => {
                 let mut rows: Vec<_> = notices.collect();
                 rows.push(row("+ Add server (a)".into(), false));
+                canvas.targets.notes(0..rows.len());
                 let mut source = None;
                 for (i, server) in self.servers.iter().enumerate() {
                     if source != Some(server.source) {
+                        canvas.targets.notes(rows.len()..rows.len() + 1);
                         rows.push(row(source_label(server.source).into(), false));
                         source = Some(server.source);
                     }
@@ -345,6 +347,7 @@ impl McpPanel {
                     row(format!("OCAP: {ocap}"), false),
                     row(format!("Endpoint: {}", endpoint(&server.entry)), false),
                 ];
+                canvas.targets.notes(0..rows.len());
                 if let Some(winner) = &server.conflict {
                     rows.push(row(
                         format!(
@@ -369,6 +372,7 @@ impl McpPanel {
                 rows
             }
             Page::Tools => {
+                canvas.targets.notes(0..1);
                 let mut rows = vec![row(
                     format!(
                         "{} · effect hints are server metadata, not permission",
@@ -401,9 +405,10 @@ impl McpPanel {
 }
 
 impl Screen for McpPanel {
-    fn draw(&self, frame: &mut ratatui::Frame) {
+    fn draw_in(&self, mut frame: crate::panel::Canvas<'_, '_>) {
         self.width
-            .set(usize::from(frame.area().width.saturating_sub(7)).max(1));
+            .set(usize::from(frame.area.width.saturating_sub(7)).max(1));
+        let rows = self.rows(&mut frame);
         render_panel(
             frame,
             match self.page {
@@ -412,7 +417,7 @@ impl Screen for McpPanel {
                 Page::Tools => "MCP tools",
                 Page::Tool => "MCP tool details",
             },
-            &self.rows(),
+            &rows,
             if matches!(self.page, Page::Servers | Page::Server) && !self.message.is_empty() {
                 crate::config_panel::status_line(&format!("Esc back · {}", clean(&self.message)))
             } else {
