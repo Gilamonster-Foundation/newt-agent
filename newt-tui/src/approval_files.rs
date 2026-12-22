@@ -57,11 +57,58 @@ impl Files {
         Regions::new(area, detail)
     }
 
-    pub(crate) fn draw(&mut self, frame: &mut Frame, regions: Regions) {
+    pub(crate) fn mouse(
+        &mut self,
+        mouse: crossterm::event::MouseEvent,
+        pointer: crate::modal::window::Pointer,
+        area: Rect,
+    ) {
+        use crate::modal::window::Pointer;
+        use crossterm::event::{MouseButton, MouseEventKind};
+        let body = self.regions(area).body;
         if let Some(viewer) = &mut self.viewer {
-            viewer.draw(frame, regions);
+            if let Pointer::Scroll { top, left } = pointer {
+                viewer.scroll_to(top, left);
+            }
             return;
         }
+        let Some(at) = self.selected.selected() else {
+            return;
+        };
+        let index = match pointer {
+            Pointer::Scroll { top, .. } => {
+                *self.selected.offset_mut() = top;
+                at.clamp(top, top + usize::from(body.height.saturating_sub(1)))
+            }
+            Pointer::Body
+                if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+                    && body.contains((mouse.column, mouse.row).into()) =>
+            {
+                self.selected.offset() + usize::from(mouse.row - body.y)
+            }
+            _ => return,
+        };
+        if index < self.names.len() {
+            self.selected.select(Some(index));
+        }
+    }
+
+    pub(crate) fn draw(
+        &mut self,
+        frame: &mut Frame,
+        window: &mut crate::modal::window::Window<'_>,
+    ) {
+        let chrome = crate::modal::Chrome {
+            title: "Related files · read only",
+            ..Default::default()
+        };
+        if let Some(viewer) = &mut self.viewer {
+            viewer.draw_window(frame, window, &chrome);
+            return;
+        }
+        window.project(frame.area(), None, |_| self.names.len() + 1);
+        let regions = self.regions(window.area());
+        regions.draw(frame, &chrome);
         let rows = self
             .names
             .iter()
@@ -85,6 +132,8 @@ impl Files {
         frame.render_widget(ratatui::widgets::Paragraph::new(label), regions.detail);
         frame.render_stateful_widget(list, regions.body, &mut self.selected);
         frame.render_widget(ratatui::widgets::Paragraph::new(hint), regions.legend);
+        window.scroll_to(self.selected.offset());
+        window.paint(frame, None);
     }
 
     pub(crate) fn key(&mut self, key: KeyEvent, rows: usize) -> bool {
