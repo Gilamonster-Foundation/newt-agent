@@ -164,14 +164,16 @@ impl ThemePanel {
 }
 
 impl Screen for ThemePanel {
-    fn draw(&self, frame: &mut ratatui::Frame) {
+    fn draw_in(&self, frame: crate::panel::Canvas<'_, '_>) {
         use newt_core::tty::theme::Role;
         let bottom: Line = if self.status.is_empty() {
             hint_line("↑↓ field · ←→ / type color · Ctrl-S save · Enter apply · Esc discard/back")
         } else {
             status_line(&self.status)
         };
-        let regions = Regions::new(frame.area(), Detail::Preview(6));
+        let regions = Regions::new(frame.area, Detail::Preview(6));
+        let targets = frame.targets;
+        let frame = frame.frame;
         regions.draw(
             frame,
             &crate::modal::Chrome {
@@ -186,29 +188,30 @@ impl Screen for ThemePanel {
             usize::from(form.height),
             self.selected,
         );
+        targets.list(form, rows.len(), cursor.top(), Some(self.selected));
         let lines: Vec<_> = rows
             .iter()
             .skip(cursor.top())
             .take(usize::from(form.height))
             .map(|row| {
                 let (label_style, value_style) = row_styles(row.selected, row.editable);
+                let name = format!("{} {:10} ", if row.selected { "❯" } else { " " }, row.label);
+                let val = if row.selected && row.editable {
+                    targets.dial(1, &name, &row.value)
+                } else {
+                    row.value.clone()
+                };
                 Line::from(vec![
-                    Span::styled(
-                        format!("{} {:10} ", if row.selected { "❯" } else { " " }, row.label),
-                        label_style,
-                    ),
-                    Span::styled(
-                        if row.selected && row.editable {
-                            format!("‹ {} ›", row.value)
-                        } else {
-                            row.value.clone()
-                        },
-                        value_style,
-                    ),
+                    Span::styled(name, label_style),
+                    Span::styled(val, value_style),
                 ])
             })
             .collect();
-        frame.render_widget(Paragraph::new(lines), form);
+        targets.gutter(frame);
+        let mut fields = form;
+        fields.x = fields.x.saturating_add(1);
+        fields.width = fields.width.saturating_sub(1);
+        frame.render_widget(Paragraph::new(lines), fields);
         let styled = |role, text: &'static str| {
             Span::styled(text, crate::theme::content_style(self.draft.style(role)))
         };
