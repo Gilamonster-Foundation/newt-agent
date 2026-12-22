@@ -3,7 +3,7 @@
 use super::*;
 use crate::cockpit::test_tty::TestTty;
 
-/// #3793. Real crossterm paste bytes must not cross the readiness boundary.
+/// #3793. Ground the startup gate across MCP turn cleanup and real paste bytes.
 #[test]
 #[ignore = "real-PTY acceptance tier; weekly, release, and scoped PTY CI only"]
 fn rich_startup_keeps_input_disabled_through_resize() {
@@ -17,6 +17,16 @@ pub(crate) fn rich_startup_case() {
     assert_eq!((presenter.screen.cols, presenter.screen.rows), (80, 24));
     assert!(tty.wait_for_painted_after(0, "disabled", Duration::from_secs(2)));
     assert_eq!(presenter.screen.viewport_rect().bottom(), 24);
+    // MCP borrows the turn interrupt flag before the first ReadLine.
+    presenter
+        .handle_request(SurfaceRequest::TurnStarted {
+            cancel: Arc::new(AtomicBool::new(false)),
+        })
+        .unwrap();
+    presenter.show(b"Connecting MCP servers\r\n").unwrap();
+    presenter.handle_request(SurfaceRequest::TurnEnded).unwrap();
+    assert!(presenter.turn.is_none());
+    assert!(presenter.session.as_ref().unwrap().starting());
     tty.type_bytes(b"early\r\x1b[200~not a prompt\x1b[201~\r");
     presenter.poll_keys().unwrap();
     for n in 0..60 {
@@ -90,5 +100,52 @@ pub(crate) fn rich_startup_case() {
         1
     );
     assert!(!tail.iter().any(|row| row.starts_with(b"loading stage")));
+    presenter.finish().unwrap();
+}
+
+/// One presenter per child. A key can arrive on either side of the MCP
+/// interrupt watch, or after the first idle frame but before ReadLine.
+pub(crate) fn rich_startup_exit_case(mode: &str) {
+    let tty = TestTty::for_session();
+    let mut presenter = Presenter::open(RichSurface::new(None).unwrap()).unwrap();
+    presenter.begin_session(false).unwrap();
+    if mode == "disconnect" {
+        presenter.show(b"setup diagnostic\r\n").unwrap();
+        let start = tty.painted().len();
+        presenter.finish().unwrap();
+        assert!(tty.wait_for_painted_after(start, "Startup failed", Duration::from_secs(2)));
+        assert!(tty.wait_for_painted_after(start, "setup diagnostic", Duration::from_secs(2)));
+        return;
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
+    let connect = || SurfaceRequest::TurnStarted {
+        cancel: cancel.clone(),
+    };
+    match mode {
+        "before_connect" => {}
+        "connecting" => presenter.handle_request(connect()).unwrap(),
+        "ready" => presenter
+            .handle_request(SurfaceRequest::Startup(Signal::Finish(Phase::Ready)))
+            .unwrap(),
+        _ => panic!("unknown startup test {mode}"),
+    }
+    presenter.draw().unwrap();
+    tty.type_bytes(b"\x04");
+    presenter.poll_keys().unwrap();
+    if mode == "before_connect" {
+        presenter.handle_request(connect()).unwrap();
+    }
+    if mode != "ready" {
+        assert!(cancel.load(Ordering::SeqCst));
+        presenter.handle_request(SurfaceRequest::TurnEnded).unwrap();
+    }
+    let (reply, read) = std::sync::mpsc::sync_channel(1);
+    presenter
+        .handle_request(SurfaceRequest::ReadLine {
+            prompt: String::new(),
+            reply,
+        })
+        .unwrap();
+    assert!(matches!(read.try_recv(), Ok(Ok(ReadOutcome::Eof))));
     presenter.finish().unwrap();
 }

@@ -446,7 +446,7 @@ fn splash_wait_with_spinner(
 }
 
 /// Map a key event to splash intent: `true` = continue, `false` = quit.
-/// Any printable char or Enter continues; q / Esc / Ctrl-C quits.
+/// Any printable char or Enter continues. q, Esc, Ctrl-C and Ctrl-D quit.
 fn splash_key_action(ev: &Event) -> bool {
     match ev {
         Event::Key(KeyEvent {
@@ -457,7 +457,7 @@ fn splash_key_action(ev: &Event) -> bool {
             code: KeyCode::Esc, ..
         }) => false,
         Event::Key(KeyEvent {
-            code: KeyCode::Char('c'),
+            code: KeyCode::Char('c' | 'd'),
             modifiers,
             ..
         }) if modifiers.contains(KeyModifiers::CONTROL) => false,
@@ -582,6 +582,20 @@ mod tests {
             KeyCode::Char('c'),
             KeyModifiers::CONTROL
         ))));
+    }
+
+    /// Before the editor mounted, Ctrl-D used to launch chat instead of quitting.
+    #[test]
+    fn splash_ctrl_d_exits_without_treating_plain_d_as_eof() {
+        let key = |modifiers| Event::Key(KeyEvent::new(KeyCode::Char('d'), modifiers));
+        assert_eq!(
+            splash_handle_key(&key(KeyModifiers::CONTROL), None),
+            Some(false)
+        );
+        assert_eq!(
+            splash_handle_key(&key(KeyModifiers::NONE), None),
+            Some(true)
+        );
     }
 
     #[test]
