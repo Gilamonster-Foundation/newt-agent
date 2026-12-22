@@ -8927,10 +8927,15 @@ fn live_spill_capable_for(
 /// from the wyvern build).
 #[cfg(feature = "live-spill")]
 fn mouse_viewport(cfg: &newt_core::Config) -> bool {
+    mouse_setting(cfg.tui.as_ref().map(|t| t.mouse_viewport).unwrap_or(true))
+}
+
+#[cfg(any(feature = "live-spill", all(unix, feature = "rich-tui")))]
+fn mouse_setting(default: bool) -> bool {
     if let Ok(v) = std::env::var("NEWT_MOUSE") {
         return matches!(v.as_str(), "1" | "true" | "on" | "yes");
     }
-    cfg.tui.as_ref().map(|t| t.mouse_viewport).unwrap_or(true)
+    default
 }
 
 /// #1303: the mouse-tier capability gate — layered strictly ON TOP of
