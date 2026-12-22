@@ -162,8 +162,8 @@ pub(super) fn venv_env_map() -> std::collections::BTreeMap<String, String> {
 /// so a member resolves its own rather than inheriting its parent's.
 pub const CHILD_TMPDIR_ENV: &str = "NEWT_CHILD_TMPDIR";
 
-/// [`venv_env_map`] with the carried pack given.
-fn env_map(tools: Option<&std::path::Path>) -> std::collections::BTreeMap<String, String> {
+/// The shell's configured environment, before command-specific additions.
+fn imported_env() -> std::collections::BTreeMap<String, String> {
     let mut map = std::collections::BTreeMap::new();
 
     // Env passthrough: the confined shell has NO ambient shell variables, so
@@ -188,6 +188,12 @@ fn env_map(tools: Option<&std::path::Path>) -> std::collections::BTreeMap<String
     if let Some(config_path) = crate::Config::user_config_path() {
         map.extend(crate::shell_env::from_config_dir(&config_path));
     }
+    map
+}
+
+/// [`venv_env_map`] with the carried pack given.
+fn env_map(tools: Option<&std::path::Path>) -> std::collections::BTreeMap<String, String> {
+    let mut map = imported_env();
     // The child's temp dir, matching the write fence's scratch root. The brush
     // engine runs `do_not_inherit_env(true)`, so the ambient `TMPDIR` is not
     // inherited: this seam entry is what the child sees. Without it the child's
@@ -405,11 +411,35 @@ pub(super) fn split_leading_cd(cmd: &str) -> (Option<String>, String) {
         // the engine.
         return (None, cmd.to_string());
     };
+    // Folding takes the operand away from the shell before it can expand
+    // an unquoted tilde. Resolve it exactly once as a directory operand,
+    // never as shell source. Leave other expansions to the shell.
+    if rest.starts_with('~') {
+        return match home_operand(&path[1..]) {
+            Some(dir) => (Some(dir), remainder),
+            None => (None, cmd.to_owned()),
+        };
+    }
     (Some(path), remainder)
 }
 
+fn home_operand(suffix: &str) -> Option<String> {
+    if !suffix.is_empty() && crate::shell_inspect::literal_shell_word(suffix).ok()? != suffix {
+        return None;
+    }
+    let home = imported_env()
+        .remove("HOME")
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute());
+    super::path_suggest::under_home(suffix, home)
+        .ok()?
+        .into_os_string()
+        .into_string()
+        .ok()
+}
+
 /// Parse the first path token of a `cd` argument: a single/double-quoted string
-/// (returned unquoted) or an unquoted run up to the next whitespace. Returns
+/// (returned unquoted) or an unquoted run up to whitespace or a separator. Returns
 /// `(path, remainder_after_the_token)`.
 fn parse_cd_path(s: &str) -> (String, &str) {
     let first = s.chars().next();
@@ -418,7 +448,7 @@ fn parse_cd_path(s: &str) -> (String, &str) {
             return (s[1..=end].to_string(), &s[end + 2..]);
         }
     }
-    match s.find(char::is_whitespace) {
+    match s.find(|c: char| c.is_whitespace() || matches!(c, ';' | '&')) {
         Some(i) => (s[..i].to_string(), &s[i..]),
         None => (s.to_string(), ""),
     }
@@ -4701,6 +4731,57 @@ mod carried_tools_path_tests {
 #[cfg(test)]
 mod route_selection_tests {
     use super::{select_shell_route, ShellRoute};
+
+    /// A folded command used to probe `<workspace>/~/projects/.checkouts`
+    /// and report a missing directory that both ls and the file tools saw.
+    #[tokio::test]
+    async fn leading_cd_finds_the_hidden_directory_under_home() {
+        use super::{existing_exec_cwd, resolve_exec_cwd, split_leading_cd};
+        use crate::agentic::tools::disable_ocap_tests::{env_lock, EnvVar};
+        let _lock = env_lock().await;
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("operator home");
+        let workspace = home.join("projects");
+        let target = workspace.join(".checkouts");
+        std::fs::create_dir_all(&target).unwrap();
+        let _home = EnvVar::set("HOME", home.to_str().unwrap());
+        let _passthrough = EnvVar::set("NEWT_SHELL_ENV_PASSTHROUGH", "HOME");
+        let (dir, command) = split_leading_cd("cd ~/projects/.checkouts && pwd");
+        assert_eq!(command, "pwd");
+        let cwd = resolve_exec_cwd(workspace.to_str().unwrap(), dir.as_deref());
+        assert_eq!(
+            existing_exec_cwd(cwd.as_ref()).unwrap(),
+            target.canonicalize().unwrap()
+        );
+        for source in [
+            "cd ~//projects/.checkouts; pwd",
+            "cd ~/projects/.checkouts&& pwd",
+        ] {
+            assert_eq!(
+                split_leading_cd(source),
+                (Some(target.to_str().unwrap().into()), "pwd".into())
+            );
+        }
+        assert_eq!(
+            std::path::Path::new(&split_leading_cd("cd ~ && pwd").0.unwrap()),
+            home
+        );
+
+        // Quoting the tilde deliberately names a literal directory.
+        for source in ["cd '~/projects' && pwd", "cd \"~/projects\" && pwd"] {
+            assert_eq!(split_leading_cd(source).0.as_deref(), Some("~/projects"));
+        }
+        for source in [
+            "cd ~other/projects && pwd",
+            "cd ~/$name && pwd",
+            "cd ~/a* && pwd",
+        ] {
+            assert_eq!(split_leading_cd(source), (None, source.to_owned()));
+        }
+        let _blocked = EnvVar::set("NEWT_SHELL_ENV_PASSTHROUGH", "USER");
+        let command = "cd ~/projects && pwd";
+        assert_eq!(split_leading_cd(command), (None, command.to_owned()));
+    }
 
     #[test]
     fn bridled_is_selected_exactly_when_the_host_route_is_not_permitted() {
