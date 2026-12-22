@@ -8,7 +8,7 @@ pub(super) struct Label {
     target: String,
 }
 
-fn safe(text: &str, limit: usize) -> String {
+pub(super) fn safe(text: &str, limit: usize) -> String {
     let redacted = newt_core::redact_secrets(text);
     let cells = crate::cockpit::ansi::plain_cells(redacted.as_bytes());
     let mut out: String = cells
