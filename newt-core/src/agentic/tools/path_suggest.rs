@@ -9,28 +9,34 @@ use std::path::{Component, Path, PathBuf};
 /// had typed it out: expansion grants nothing. `~user` is refused, not looked
 /// up. Anything else joins the workspace, as before.
 pub(crate) fn resolve_tool_path(workspace: &Path, path: &str) -> Result<PathBuf, String> {
-    let Some(rest) = path.strip_prefix('~') else {
-        return Ok(workspace.join(path));
-    };
+    match path.strip_prefix('~') {
+        Some(rest) => under_home(rest, crate::config::home_dir()),
+        None => Ok(workspace.join(path)),
+    }
+}
+
+/// Shell commands can see a different home, or none, under the operator's
+/// environment policy. Keep the same path and platform rules in both cases.
+pub(super) fn under_home(rest: &str, home: Option<PathBuf>) -> Result<PathBuf, String> {
     if !rest.is_empty() && !rest.starts_with(std::path::is_separator) {
         return Err(format!(
-            "error: `{path}`: only a leading `~` or `~/` expands (to your home \
+            "error: `~{rest}`: only a leading `~` or `~/` expands (to your home \
              directory); `~user` forms are not expanded (#3039). Use the absolute path."
         ));
     }
     // Every separator after `~` goes (`~//x` is `~/x`). A rest that still
     // carries a root or prefix (Windows `C:`) would make `join` REPLACE home
     // and act on another file, so it is refused rather than joined.
-    let rest = Path::new(rest.trim_start_matches(std::path::is_separator));
-    if rest.has_root() || matches!(rest.components().next(), Some(Component::Prefix(_))) {
+    let relative = Path::new(rest.trim_start_matches(std::path::is_separator));
+    if relative.has_root() || matches!(relative.components().next(), Some(Component::Prefix(_))) {
         return Err(format!(
-            "error: `{path}`: the part after `~/` must be relative to your home directory"
+            "error: `~{rest}`: the part after `~/` must be relative to your home directory"
         ));
     }
-    let home = crate::config::home_dir().ok_or_else(|| {
-        format!("error: `{path}`: no home directory is set to expand `~`; use the absolute path")
+    let home = home.ok_or_else(|| {
+        format!("error: `~{rest}`: no home directory is set to expand `~`; use the absolute path")
     })?;
-    Ok(home.join(rest))
+    Ok(home.join(relative))
 }
 
 /// #3045 review: the provenance locator of a model-written path — resolved
