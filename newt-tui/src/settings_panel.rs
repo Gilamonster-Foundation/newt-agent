@@ -1,65 +1,24 @@
-//! `/settings` as a PANEL — the knob space, navigated with arrows.
+//! The Rich `/settings` index hosts the session dials, audit, theme and
+//! inference screens. Linked sections return to chat for their own workflows.
 //!
-//! The operator's ask, in their words: *"the /backends uses arrow navigation
-//! and that's what I want for settings"*. `/settings` shipped as a sequence of
-//! typed questions (#1981) because a chooser needs a usable region and there
-//! was none — `slash_registry` still classifies this family as
-//! `Disposition::Panel`, "a chooser that needs a region first". #1986 lent the
-//! region and #2020 got it onto the real terminal under the cockpit, so the
-//! region exists now and this is the chooser.
-//!
-//! # What this module is NOT allowed to be
-//!
-//! **A second settings vocabulary.** Every row here is a `settings_form::Field`
-//! rendered through that module's own `value_space` / `current` / `label` /
-//! `accepts` — widened to `pub(crate)` rather than copied. A panel that carried
-//! its own list of what `tenacity` accepts would be a second answer to "what is
-//! a valid setting", and the two would drift the first time a dial gained a
-//! level.
-//!
-//! **A second mutation path.** Nothing here writes a setting. Enter hands each
-//! changed field to `settings_form::apply_and_record`, which is the one place a
-//! setting changes and the one place a receipt is written (#1965). The panel
-//! decides WHICH changes to submit; it never performs one.
-//!
-//! **A third event loop.** The loop is `panel::drive` (#2024), shared with
-//! `/psyche` and `/backends`. This module is a `Screen`: rows, a key table, and
-//! what closing means.
-//!
-//! # Why the form stays
-//!
-//! The panel needs a TTY and the rich build. `newt solve` piped, the eval
-//! harness, `newt-acp-worker` and newt-as-a-wyvern-worker all run off one, and
-//! the plain-scroller rule (`docs/decisions/plain_scroller_tui.md`) is that
-//! those paths keep working. So a bare `/settings` opens the panel where it
-//! can and asks the questions where it cannot, and `/settings <field> <value>`
-//! stays a deep link on every surface.
+//! NewtUI owns the draft and cursor. [`Field`] defines the allowed values
+//! and `settings_form::apply_and_record` validates and records the changes.
+//! Leaving a section with Esc restores the last applied draft. The typed
+//! commands and the plain form use those same settings.
 
-use crate::panel::Key;
-use ratatui::text::Line;
+use newtui::{
+    components::settings_panel::{
+        Backend, Choice, Model, Setting, SettingsIntent, SettingsPanel as Dials, SettingsSeed,
+    },
+    Component, Key,
+};
 
-use crate::config_panel::{clamp_step, hint_line, render_panel, ModelChoice, RowView};
+use crate::config_panel::{hint_line, render_panel, ModelChoice, RowView};
 use crate::panel::{Flow, Screen};
 use crate::settings_form::{Field, ValueSpace};
 
-/// Bordered block (2) + one row per field + the model dial + the backend door
-/// + a hint row.
-///
-/// Derived from the field count rather than a constant, so adding a setting
-/// widens the panel instead of silently scrolling one off the bottom. When the
-/// field list outgrows a short terminal the reservation clamps it (the
-/// presenter gives what it can spare) — that is the point at which this grows
-/// tabs, and not before: today's six rows fit, and paging them behind a tab
-/// strip would be navigation cost for no gain.
-/// The cockpit's sections: name, accelerator, and the one-line summary the
-/// index shows.
-///
-/// **Data, not four literals inline in `run`.** The names and accelerators are
-/// vocabulary — the thing an operator learns — so they live in one place that
-/// a test can walk. The bodies cannot join them (a `Body::Screen` borrows a
-/// panel for the loop), which is exactly why the half that CAN be data is.
-///
-/// Order is the index order, and `SESSION_SECTION` indexes into it.
+/// Index order, shortcuts and summaries. The bodies borrow their screens in
+/// [`settings_shell`] for one call to the shared panel driver.
 const SECTIONS: &[(&str, char, &str)] = &[
     ("Session", 's', "dials, editor, reasoning, prompt"),
     (
@@ -93,226 +52,31 @@ pub(crate) fn panel_height() -> u16 {
         .max(17)
 }
 
-/// A row that ENTERS another panel instead of holding a value.
-///
-/// The operator's ask — *"I want to slide to the /backends as one of the
-/// settings I can choose"* — is a row, not a tab and not a nested pane. It
-/// renders without the `‹ ›` dial chrome (`editable: false`), which is the
-/// panel's existing way of saying "←→ does nothing here"; Enter opens the
-/// chooser.
-struct DrillIn {
-    label: &'static str,
-    /// What the setting is right now, so the row is worth reading before you
-    /// walk through it.
-    value: String,
-    hint: &'static str,
-}
-
-/// The model row: a dial over what the active backend actually serves.
-///
-/// Its own kind rather than a `Field`, because a model is not a knob with a
-/// closed vocabulary — the options are whatever the backend answered with when
-/// the panel opened, and applying one is a NETWORK-VALIDATED switch that
-/// `/model` already owns. Folding it into `settings_form` would drag a
-/// ten-second blocking fetch into the fully-mocked unit tier, which the testing
-/// strategy forbids for good reason.
-struct ModelRow {
-    /// What the backend serves, or `None` when it could not be reached. A
-    /// `None` row renders and refuses to dial — #1666's rule, so an
-    /// unreachable backend cannot silently look like "no models".
-    options: Option<Vec<ModelChoice>>,
-    at: usize,
-    /// The model the session resolved when the panel opened.
-    opened_as: String,
-}
-
-impl ModelRow {
-    fn new(options: Option<Vec<ModelChoice>>, current: String) -> Self {
-        // The ACTIVE model is always selectable, even when the served list
-        // omits it (stale list, model just unloaded) — otherwise opening the
-        // panel would silently reposition the dial and Enter could apply a
-        // model nobody chose. The same guarantee `/psyche`'s spinner makes.
-        let options = options.map(|mut list| {
-            if !current.is_empty() && !list.iter().any(|m| m.name == current) {
-                list.push(ModelChoice {
-                    name: current.clone(),
-                    tag: "(not served)".to_string(),
-                });
-            }
-            list
-        });
-        let at = options
-            .as_ref()
-            .and_then(|list| list.iter().position(|m| m.name == current))
-            .unwrap_or(0);
-        Self {
-            options,
-            at,
-            opened_as: current,
+/// Field owns the vocabulary and the NewtUI component owns the draft.
+fn setting(field: Field, current: String) -> Setting {
+    let (name, label) = (field.name(), field.label());
+    match field.value_space() {
+        ValueSpace::Choice(offers) => Setting::choice(
+            name,
+            label,
+            current,
+            offers
+                .into_iter()
+                .map(|(token, note)| Choice::new(token, note))
+                .collect(),
+        ),
+        ValueSpace::Number { release, min, max } => {
+            Setting::number(name, label, current, release, min, max)
         }
-    }
-
-    fn name(&self) -> String {
-        self.options
-            .as_ref()
-            .and_then(|list| list.get(self.at))
-            .map_or_else(|| self.opened_as.clone(), |m| m.name.clone())
-    }
-
-    fn tag(&self) -> String {
-        self.options
-            .as_ref()
-            .and_then(|list| list.get(self.at))
-            .map_or_else(String::new, |m| m.tag.clone())
-    }
-
-    fn is_dirty(&self) -> bool {
-        self.name() != self.opened_as
-    }
-
-    fn dialable(&self) -> bool {
-        self.options.as_ref().is_some_and(|list| list.len() > 1)
-    }
-
-    fn cycle(&mut self, dir: i32) {
-        if let Some(list) = self.options.as_ref().filter(|l| !l.is_empty()) {
-            self.at = clamp_step(self.at, dir, list.len());
-        }
-    }
-}
-
-/// One row: a field, and the value the operator has dialled to so far.
-struct SettingRow {
-    field: Field,
-    /// The vocabulary, when the field has one. Empty for a number.
-    options: Vec<&'static str>,
-    /// What each option MEANS, parallel to `options` — shown as the selected
-    /// row's provenance column so the panel explains a dial without a second
-    /// question, which is what the sequential form used a whole screen for.
-    describe: Vec<String>,
-    /// Index into `options`, or the number as typed, depending on the space.
-    value: String,
-    /// What the setting was when the panel opened. `value != opened_as` is the
-    /// whole definition of dirty — and only dirty rows are submitted, so a
-    /// browse-and-leave visit writes nothing and journals nothing.
-    opened_as: String,
-    bounds: Option<(usize, usize, &'static str)>,
-    /// Set for a row that cannot be dialled. The panel is a dial surface and
-    /// a template is not a vocabulary, so this row shows its value and names
-    /// the door that edits it. Silently ignoring ←/→ would read as a broken
-    /// row; the field editor that would make it dialable is PR8's.
-    not_dialable: Option<String>,
-}
-
-impl SettingRow {
-    fn new(field: Field) -> Self {
-        let current = field.current();
-        let (options, describe, bounds) = match field.value_space() {
-            ValueSpace::Choice(offers) => (
-                offers.iter().map(|(token, _)| *token).collect(),
-                offers.iter().map(|(_, what)| what.clone()).collect(),
-                None,
-            ),
-            ValueSpace::Number { release, min, max } => {
-                (Vec::new(), Vec::new(), Some((min, max, release)))
-            }
-            ValueSpace::Text { .. } => (Vec::new(), Vec::new(), None),
-        };
-        let not_dialable = matches!(field.value_space(), ValueSpace::Text { .. }).then(|| {
-            if field == Field::Tools {
-                "Enter opens the checklist · /settings tools <all|pi|a,b,c>".to_string()
+        ValueSpace::Text { .. } => {
+            let hint = if field == Field::Tools {
+                "Enter opens the checklist · /settings tools <all|pi|a,b,c>".to_owned()
             } else if field.shepherd_seat().is_some() {
-                format!(
-                    "Enter picks its backend and model once /settings closes · /settings {} session|backend=<name> model=<id>",
-                    field.name()
-                )
+                format!("Enter picks its backend and model once /settings closes · /settings {name} session|backend=<name> model=<id>")
             } else {
-                format!("edit with /settings {} \"<template>\"", field.name())
-            }
-        });
-        Self {
-            field,
-            options,
-            describe,
-            value: current.clone(),
-            opened_as: current,
-            bounds,
-            not_dialable,
-        }
-    }
-
-    fn is_dirty(&self) -> bool {
-        self.value != self.opened_as
-    }
-
-    /// Step the dial. A choice walks its vocabulary; a number walks its range
-    /// with the release token (`auto`) sitting one step below the floor, so the
-    /// operator can reach "let it derive again" with the same key rather than
-    /// learning a second gesture.
-    fn cycle(&mut self, dir: i32) {
-        if let Some((min, max, release)) = self.bounds {
-            let stepped = match self.value.parse::<usize>() {
-                Ok(n) => {
-                    let next = i64::from(n as u32) + i64::from(dir);
-                    if next < min as i64 {
-                        release.to_string()
-                    } else {
-                        next.clamp(min as i64, max as i64).to_string()
-                    }
-                }
-                // On the release token: stepping up enters the range at its
-                // floor, stepping down stays released.
-                Err(_) if dir > 0 => min.to_string(),
-                Err(_) => release.to_string(),
+                format!("edit with /settings {name} \"<template>\"")
             };
-            self.value = stepped;
-            return;
-        }
-        if self.options.is_empty() {
-            return;
-        }
-        let at = self
-            .options
-            .iter()
-            .position(|o| *o == self.value)
-            .unwrap_or(0);
-        self.value = self.options[clamp_step(at, dir, self.options.len())].to_string();
-    }
-
-    /// What this row's current value means, for the provenance column.
-    fn meaning(&self) -> String {
-        if let Some(hint) = &self.not_dialable {
-            return hint.clone();
-        }
-        self.options
-            .iter()
-            .position(|o| *o == self.value)
-            .and_then(|i| self.describe.get(i).cloned())
-            .unwrap_or_default()
-    }
-}
-
-/// Either kind of row, in one list, because ↑↓ walks them together.
-enum Row {
-    Setting(SettingRow),
-    Model(ModelRow),
-    Door(DrillIn),
-}
-
-impl Row {
-    fn label(&self) -> &'static str {
-        match self {
-            Self::Setting(row) => row.field.label(),
-            Self::Model(_) => "model",
-            Self::Door(door) => door.label,
-        }
-    }
-
-    fn value(&self) -> String {
-        match self {
-            Self::Setting(row) => row.value.clone(),
-            Self::Model(model) => model.name(),
-            Self::Door(door) => door.value.clone(),
+            Setting::fixed(name, label, current, hint)
         }
     }
 }
@@ -364,125 +128,93 @@ pub(crate) enum Outcome {
 }
 
 pub(crate) struct SettingsPanel {
-    rows: Vec<Row>,
-    sel: usize,
-    /// Set by Enter on a door; read by [`run`] once the panel closes.
-    walk_through: bool,
-    /// Set by Enter on a row that links to its picker: `tools` (#2932) and
-    /// the shepherd seats (#3370).
+    draft: Dials,
+    // Returning to the settings index keeps only edits accepted with Enter.
+    applied: Dials,
     walk_to: Option<Field>,
 }
 
 impl SettingsPanel {
-    /// `backend` is the session's current backend, for the door's value. `None`
-    /// when there is nothing to show — the row still opens the chooser, which
-    /// is exactly where an operator with no backend needs to go.
     pub(crate) fn new(
         backend: Option<String>,
         models: Option<Vec<ModelChoice>>,
         current_model: String,
     ) -> Self {
-        let mut rows: Vec<Row> = Field::ALL
+        let rows = Field::ALL
             .iter()
-            .copied()
-            .map(|field| Row::Setting(SettingRow::new(field)))
+            .map(|&field| setting(field, field.current()))
             .collect();
-        rows.push(Row::Model(ModelRow::new(models, current_model)));
-        rows.push(Row::Door(DrillIn {
-            label: "backend",
-            value: backend.unwrap_or_else(|| "(none)".to_string()),
-            hint: "Enter: choose, edit, add or remove a backend",
-        }));
-        Self {
+        let choices = models.map(|models| {
+            models
+                .into_iter()
+                .map(|model| Choice::new(model.name, model.tag))
+                .collect()
+        });
+        let draft = Dials::new(SettingsSeed::new(
             rows,
-            sel: 0,
-            walk_through: false,
+            Model::new(current_model, choices),
+            Backend::new(backend),
+        ));
+        Self {
+            applied: draft.clone(),
+            draft,
             walk_to: None,
         }
     }
 
-    fn settings(&self) -> impl Iterator<Item = &SettingRow> {
-        self.rows.iter().filter_map(|row| match row {
-            Row::Setting(row) => Some(row),
-            Row::Model(_) | Row::Door(_) => None,
-        })
+    fn picked_model(&self) -> Option<String> {
+        self.draft.picked_model()
     }
 
-    /// The model the operator dialled to, if they moved it.
-    fn picked_model(&self) -> Option<String> {
-        self.rows.iter().find_map(|row| match row {
-            Row::Model(model) if model.is_dirty() => Some(model.name()),
-            _ => None,
-        })
+    fn selected(&self) -> usize {
+        self.draft
+            .view()
+            .rows
+            .iter()
+            .position(|row| row.selected)
+            .expect("settings always has a model and backend")
+    }
+
+    fn walk_through(&self) -> bool {
+        matches!(
+            self.applied.intent(),
+            Some(SettingsIntent::OpenBackends { .. })
+        )
     }
 
     fn view_rows(&self) -> Vec<RowView> {
-        self.rows
-            .iter()
+        self.draft
+            .view()
+            .rows
+            .into_iter()
             .enumerate()
             .map(|(i, row)| {
-                let selected = i == self.sel;
-                let (provenance, editable) = match row {
-                    Row::Model(model) => (
-                        if selected && !model.dialable() {
-                            // Says WHY it will not dial. A row that simply
-                            // refused the arrow keys would read as broken.
-                            match model.options {
-                                None => "the active backend could not be listed".to_string(),
-                                Some(_) => "the backend serves only this one".to_string(),
-                            }
-                        } else if selected {
-                            model.tag()
-                        } else if model.is_dirty() {
-                            format!("was {}", model.opened_as)
-                        } else {
-                            model.tag()
-                        },
-                        model.dialable(),
-                    ),
-                    Row::Setting(setting) => (
-                        if selected {
-                            setting.meaning()
-                        } else if setting.is_dirty() {
-                            format!("was {}", setting.opened_as)
-                        } else {
-                            String::new()
-                        },
-                        // Dial chrome (`‹ value ›`) means ←→ moves this.
-                        true,
-                    ),
-                    Row::Door(door) => (
-                        if selected {
-                            door.hint.to_string()
-                        } else {
-                            String::new()
-                        },
-                        // No chrome: a door is walked through, not dialled.
-                        false,
-                    ),
+                let label = match Field::ALL.get(i) {
+                    Some(field) => field.label(),
+                    None if i == Field::ALL.len() => "model",
+                    None => "backend",
                 };
+                debug_assert_eq!(label, row.label);
                 RowView {
-                    label: row.label(),
-                    value: row.value(),
-                    provenance,
-                    selected,
-                    editable,
+                    label,
+                    value: row.value,
+                    provenance: row.note,
+                    selected: row.selected,
+                    editable: row.adjustable,
                 }
             })
             .collect()
     }
 
-    /// Submit every changed row, through the one mutation path.
-    ///
-    /// Returns the lines the caller prints. A refusal is reported and the rest
-    /// still apply: the fields are independent settings, and abandoning four
-    /// good changes because a fifth was malformed would be a transaction the
-    /// operator never asked for.
+    /// Commit through the same typed form as a direct slash command.
     fn commit(&self) -> Vec<String> {
-        self.settings()
-            .filter(|row| row.is_dirty())
-            .map(|row| {
-                match crate::settings_form::apply_and_record(row.field, &row.value, "/settings") {
+        self.draft
+            .changes()
+            .into_iter()
+            .map(|change| {
+                let field =
+                    Field::from_token(&change.key).expect("settings seeded from Field::ALL");
+                match crate::settings_form::apply_and_record(field, &change.value, "/settings") {
                     Ok(message) | Err(message) => message,
                 }
             })
@@ -491,72 +223,30 @@ impl SettingsPanel {
 }
 
 impl Screen for SettingsPanel {
-    fn draw(&self, frame: &mut ratatui::Frame) {
-        // A hint, and nothing else. There is deliberately no status line: this
-        // panel cannot fail while it is open. Every value it offers comes from
-        // the field's own vocabulary, so a dial cannot land on something to
-        // refuse, and the writes happen after it closes — a refusal there is
-        // the CALLER's line to print, where the operator is already looking.
-        //
-        // The first cut had a `status: Option<String>` that nothing ever set,
-        // which meant a `Some(..)` render arm that could not be reached. Found
-        // by three independent designs of the isolation harness, all asking the
-        // same question: which states can this component actually be in?
-        let bottom: Line = hint_line("↑↓ select · ←→ change · Enter apply · Esc cancel");
+    fn draw_in(&self, frame: crate::panel::Canvas<'_, '_>) {
+        let bottom = hint_line("↑↓ select · ←→ change · Enter apply · Esc cancel");
         render_panel(frame, " settings ", &self.view_rows(), bottom, 26, 12);
     }
 
     fn key(&mut self, key: Key) -> Flow {
-        match key {
-            Key::Up => self.sel = clamp_step(self.sel, -1, self.rows.len()),
-            Key::Down => self.sel = clamp_step(self.sel, 1, self.rows.len()),
-            Key::Left | Key::Right => {
-                let dir = if key == Key::Left { -1 } else { 1 };
-                match self.rows.get_mut(self.sel) {
-                    Some(Row::Setting(row)) => row.cycle(dir),
-                    Some(Row::Model(row)) => row.cycle(dir),
-                    // A door does not dial.
-                    Some(Row::Door(_)) | None => {}
-                }
+        let key = if key == Key::Char('q') { Key::Esc } else { key };
+        let flow = self.draft.handle(key);
+        match flow {
+            Flow::Close(true) => {
+                self.walk_to = Field::ALL
+                    .get(self.selected())
+                    .copied()
+                    .filter(|field| *field == Field::Tools || field.shepherd_seat().is_some());
+                self.applied = self.draft.clone();
             }
-            Key::Enter => {
-                // Enter on a door WALKS THROUGH it; Enter anywhere else applies
-                // and closes. Both close this panel — the difference is what
-                // the caller does next, which is why it is reported rather
-                // than acted on here.
-                self.walk_through = matches!(self.rows.get(self.sel), Some(Row::Door(_)));
-                self.walk_to = match self.rows.get(self.sel) {
-                    Some(Row::Setting(row))
-                        if row.field == Field::Tools || row.field.shepherd_seat().is_some() =>
-                    {
-                        Some(row.field)
-                    }
-                    _ => None,
-                };
-                return Flow::Close(true);
-            }
-            // `Char` is plain by construction, so Ctrl-Q no longer cancels —
-            // the flag used to be discarded here entirely.
-            Key::Esc | Key::Char('q') => return Flow::Close(false),
-            _ => {}
+            Flow::Close(false) => self.draft = self.applied.clone(),
+            Flow::Stay => {}
         }
-        Flow::Stay
+        flow
     }
 }
 
-/// Open the panel and report what changed.
-///
-/// `Some(lines)` when the panel ran; `None` when there is no region to draw in
-/// (no window, and the terminal refused an inline one) so the caller falls back
-/// to the typed form rather than printing nothing.
-///
-/// # Errors
-///
-/// The terminal could not be taken, built, polled, read or repainted.
-/// Build the `i`-th section from [`SECTIONS`] around a body.
-///
-/// The vocabulary comes from the table; only the body is supplied here, so a
-/// renamed section cannot rename in one place and not the other.
+/// Look up the visible name and shortcut for this body.
 fn section(i: usize, body: crate::shell::Body<'_>) -> crate::shell::Section<'_> {
     let (name, accel, summary) = SECTIONS[i];
     crate::shell::Section {
@@ -596,6 +286,11 @@ fn settings_shell<'a>(
     shell
 }
 
+/// Return the applied edits and any next workflow to the session.
+///
+/// # Errors
+///
+/// The terminal could not be acquired, read, painted or restored.
 pub(crate) fn run(
     backend: Option<String>,
     models: Option<Vec<ModelChoice>>,
@@ -611,22 +306,8 @@ pub(crate) fn run(
     window: Option<crate::session_worker::PanelWindow>,
 ) -> std::io::Result<Outcome> {
     let mut panel = SettingsPanel::new(backend, models, current_model);
-    // #2009 PR8/PR9: the panel is a SECTION of the shell rather than a panel
-    // on its own, and the index now has a second row.
-    //
-    // **Backends is a LINK row** (§3.5 answer 3), not a hosted section. Its
-    // commit path reads a dozen `run_chat` locals — cfg re-resolution, the
-    // wire target, the pinned choice — so hosting it inside the shell would
-    // mean relocating all of them (#1999) or duplicating that block. LINK mode
-    // is the doc's declared fallback for exactly that: the index entry and the
-    // receipts survive, only the single surface waits. Entering it closes the
-    // shell with the SAME `OpenBackends` outcome the panel's own door row has
-    // always produced, so the caller's path is unchanged.
-    //
-    // The panel is still owned HERE, so `commit()` and `picked_model()` below
-    // read it exactly as before; the shell borrows it for the loop.
-    // Permissions now also links: chat owns the live grant snapshot and the
-    // confirmation and persistence path, so this shell reports only intent.
+    // The shell borrows these panels. Chat owns live grants, backend changes
+    // and the other workflows that need access to session state.
     let mut audit_panel = crate::lines_panel::LinesPanel::new("audit", audit);
     let mut theme_panel = crate::theme_panel::ThemePanel::new();
     let mut inference_panel = crate::lines_panel::LinesPanel::with_columns(
@@ -683,7 +364,7 @@ pub(crate) fn run(
             model,
         });
     }
-    if panel.walk_through {
+    if panel.walk_through() {
         // Pending dial changes are applied on the way through, not discarded:
         // the operator asked for both, and dropping half of it because they
         // left by a different door would be a surprise.
@@ -765,58 +446,56 @@ mod tests {
 
     fn model_index(panel: &SettingsPanel) -> usize {
         panel
-            .rows
+            .view_rows()
             .iter()
-            .position(|r| matches!(r, Row::Model(_)))
-            .expect("the model row exists")
+            .position(|r| r.label == "model")
+            .unwrap()
     }
 
-    fn model_row(panel: &SettingsPanel) -> &ModelRow {
-        match &panel.rows[model_index(panel)] {
-            Row::Model(row) => row,
-            _ => unreachable!("model_index found it"),
-        }
+    fn model_row(panel: &SettingsPanel) -> RowView {
+        panel.view_rows().remove(model_index(panel))
     }
 
-    fn row_of(panel: &SettingsPanel, field: Field) -> &SettingRow {
-        panel
-            .settings()
-            .find(|r| r.field == field)
-            .expect("the field has a row")
+    fn row_of(panel: &SettingsPanel, field: Field) -> RowView {
+        panel.view_rows().remove(index_of(panel, field))
     }
 
     fn index_of(panel: &SettingsPanel, field: Field) -> usize {
         panel
-            .rows
+            .view_rows()
             .iter()
-            .position(|r| matches!(r, Row::Setting(row) if row.field == field))
-            .expect("the field has a row")
+            .position(|r| r.label == field.label())
+            .unwrap()
     }
 
-    /// The door is the LAST row, so ↓ from the bottom setting reaches it —
-    /// which is what "slide to the backends" means with a keyboard.
     fn door_index(panel: &SettingsPanel) -> usize {
         panel
-            .rows
+            .view_rows()
             .iter()
-            .position(|r| matches!(r, Row::Door(_)))
-            .expect("the backend door exists")
+            .position(|r| r.label == "backend")
+            .unwrap()
     }
 
-    /// Every field the form offers gets a row, in the form's order. A panel
-    /// that showed a subset would be a second, quieter answer to "what is
-    /// settable".
+    fn move_to(panel: &mut SettingsPanel, index: usize) {
+        let start = panel.selected();
+        for _ in 0..start.abs_diff(index) {
+            panel.key(if index > start { Key::Down } else { Key::Up });
+        }
+        assert_eq!(panel.selected(), index);
+    }
+
+    /// Every host field is offered in declaration order with its live value.
     #[test]
     fn every_field_has_a_row() {
         let _g = GlobalSettingsGuard::acquire();
         let panel = panel();
         assert_eq!(
-            panel.settings().count(),
+            panel.view_rows().len() - 2,
             Field::ALL.len(),
             "one row per field, plus the door"
         );
-        for (row, field) in panel.settings().zip(Field::ALL) {
-            assert_eq!(row.field, *field);
+        for (row, field) in panel.view_rows().iter().zip(Field::ALL) {
+            assert_eq!(row.label, field.label());
             assert_eq!(row.value, field.current(), "a row opens on the live value");
         }
     }
@@ -828,11 +507,15 @@ mod tests {
         let _g = GlobalSettingsGuard::acquire();
         let mut panel = panel();
         panel.key(Key::Up);
-        assert_eq!(panel.sel, 0, "already at the top");
-        for _ in 0..panel.rows.len() * 2 {
+        assert_eq!(panel.selected(), 0, "already at the top");
+        for _ in 0..panel.view_rows().len() * 2 {
             panel.key(Key::Down);
         }
-        assert_eq!(panel.sel, panel.rows.len() - 1, "stops at the bottom");
+        assert_eq!(
+            panel.selected(),
+            panel.view_rows().len() - 1,
+            "stops at the bottom"
+        );
     }
 
     /// ←→ walks a field's OWN vocabulary — the one `settings_form` publishes,
@@ -871,23 +554,35 @@ mod tests {
                 panic!("the round cap is a number")
             }
         };
-        let mut row = SettingRow::new(Field::Rounds);
-
-        row.value = min.to_string();
-        row.cycle(-1);
-        assert_eq!(row.value, release, "below the floor is `auto`");
-        row.cycle(-1);
-        assert_eq!(row.value, release, "and stays there");
-        row.cycle(1);
+        let dial = |initial: usize| {
+            Dials::new(SettingsSeed::new(
+                vec![setting(Field::Rounds, initial.to_string())],
+                Model::new("test", None),
+                Backend::new(None::<String>),
+            ))
+        };
+        let mut panel = dial(min);
+        panel.handle(Key::Left);
         assert_eq!(
-            row.value,
+            panel.view().rows[0].value,
+            release,
+            "below the floor is auto"
+        );
+        panel.handle(Key::Left);
+        assert_eq!(panel.view().rows[0].value, release, "and stays there");
+        panel.handle(Key::Right);
+        assert_eq!(
+            panel.view().rows[0].value,
             min.to_string(),
             "stepping up re-enters at the floor"
         );
-
-        row.value = max.to_string();
-        row.cycle(1);
-        assert_eq!(row.value, max.to_string(), "the ceiling clamps");
+        let mut panel = dial(max);
+        panel.handle(Key::Right);
+        assert_eq!(
+            panel.view().rows[0].value,
+            max.to_string(),
+            "the ceiling clamps"
+        );
 
         // Whatever the dial produces, the form must accept — this panel never
         // submits a value `/settings rounds` could refuse.
@@ -906,8 +601,46 @@ mod tests {
     fn an_untouched_panel_submits_nothing() {
         let _g = GlobalSettingsGuard::acquire();
         let panel = panel();
-        assert!(panel.settings().all(|r| !r.is_dirty()));
+        assert!(panel.draft.changes().is_empty());
         assert!(panel.commit().is_empty(), "nothing to apply");
+    }
+
+    /// A linked settings screen commits the parent's edits when it opens.
+    /// Esc in Session used to leave its abandoned draft in that commit.
+    #[test]
+    fn cancelling_session_discards_only_edits_since_the_last_apply() {
+        let _g = GlobalSettingsGuard::acquire();
+        let mut panel = panel();
+        let opened = panel.view_rows()[0].value.clone();
+        panel.key(Key::Right);
+        if panel.view_rows()[0].value == opened {
+            panel.key(Key::Left);
+        }
+        let changed = panel.view_rows()[0].value.clone();
+        assert_ne!(changed, opened);
+        assert_eq!(panel.key(Key::Esc), Flow::Close(false));
+        assert_eq!(panel.view_rows()[0].value, opened);
+        assert!(panel.commit().is_empty());
+        panel.key(Key::Right);
+        if panel.view_rows()[0].value == opened {
+            panel.key(Key::Left);
+        }
+        assert_eq!(panel.key(Key::Enter), Flow::Close(true));
+        panel.key(Key::Left);
+        if panel.view_rows()[0].value == changed {
+            panel.key(Key::Right);
+        }
+        assert_ne!(panel.view_rows()[0].value, changed);
+        assert_eq!(panel.key(Key::Esc), Flow::Close(false));
+        assert_eq!(panel.view_rows()[0].value, changed);
+    }
+
+    /// A tools checklist opens a picker and must not advertise inactive dials.
+    #[test]
+    fn picker_rows_have_no_fake_arrow_targets() {
+        let _g = GlobalSettingsGuard::acquire();
+        let panel = panel();
+        assert!(!panel.view_rows()[index_of(&panel, Field::Tools)].editable);
     }
 
     /// A dialled row is dirty, applies through the recorded path, and the
@@ -919,7 +652,10 @@ mod tests {
         // Move the edit-mode dial off whatever it opened on.
         let opened = row_of(&panel, Field::EditMode).value.clone();
         while row_of(&panel, Field::EditMode).value == opened {
-            panel.sel = index_of(&panel, Field::EditMode);
+            {
+                let index = index_of(&panel, Field::EditMode);
+                move_to(&mut panel, index);
+            }
             panel.key(Key::Right);
             if row_of(&panel, Field::EditMode).value == opened {
                 panel.key(Key::Left);
@@ -960,7 +696,7 @@ mod tests {
     #[test]
     fn the_panel_is_sized_by_its_row_count() {
         let _g = GlobalSettingsGuard::acquire();
-        let rows = u16::try_from(panel().rows.len()).expect("few rows");
+        let rows = u16::try_from(panel().view_rows().len()).expect("few rows");
         assert_eq!(panel_height(), rows + 3);
     }
 
@@ -974,10 +710,14 @@ mod tests {
         let _g = GlobalSettingsGuard::acquire();
         let mut panel = panel();
         let door = door_index(&panel);
-        assert_eq!(door, panel.rows.len() - 1, "the door is the last row");
+        assert_eq!(
+            door,
+            panel.view_rows().len() - 1,
+            "the door is the last row"
+        );
 
         // Slide to it.
-        while panel.sel < door {
+        while panel.selected() < door {
             panel.key(Key::Down);
         }
         let view = &panel.view_rows()[door];
@@ -992,7 +732,7 @@ mod tests {
         assert_eq!(panel.view_rows()[door].value, "sol");
 
         assert_eq!(panel.key(Key::Enter), Flow::Close(true));
-        assert!(panel.walk_through, "Enter on the door walks through it");
+        assert!(panel.walk_through(), "Enter on the door walks through it");
     }
 
     /// Enter on a SETTING is an apply, not a walk-through — the flag is set
@@ -1002,9 +742,12 @@ mod tests {
     fn enter_on_a_setting_does_not_open_the_chooser() {
         let _g = GlobalSettingsGuard::acquire();
         let mut panel = panel();
-        panel.sel = index_of(&panel, Field::Tenacity);
+        {
+            let index = index_of(&panel, Field::Tenacity);
+            move_to(&mut panel, index);
+        }
         assert_eq!(panel.key(Key::Enter), Flow::Close(true));
-        assert!(!panel.walk_through);
+        assert!(!panel.walk_through());
         assert_eq!(panel.walk_to, None);
     }
 
@@ -1021,7 +764,10 @@ mod tests {
         ] {
             let mut panel = panel();
             let at = index_of(&panel, field);
-            panel.sel = at;
+            {
+                let index = at;
+                move_to(&mut panel, index);
+            }
             let before = row_of(&panel, field).value.clone();
             panel.key(Key::Right);
             assert_eq!(row_of(&panel, field).value, before, "{field:?}");
@@ -1029,7 +775,7 @@ mod tests {
             assert!(provenance.contains(picker), "{field:?}: {provenance:?}");
             assert_eq!(panel.key(Key::Enter), Flow::Close(true));
             assert_eq!(panel.walk_to, Some(field));
-            assert!(!panel.walk_through);
+            assert!(!panel.walk_through());
         }
     }
 
@@ -1040,7 +786,10 @@ mod tests {
     fn changes_made_before_the_door_are_applied_on_the_way_through() {
         let _g = GlobalSettingsGuard::acquire();
         let mut panel = panel();
-        panel.sel = index_of(&panel, Field::Thinking);
+        {
+            let index = index_of(&panel, Field::Thinking);
+            move_to(&mut panel, index);
+        }
         let opened = row_of(&panel, Field::Thinking).value.clone();
         panel.key(Key::Right);
         panel.key(Key::Left);
@@ -1053,9 +802,12 @@ mod tests {
         }
         assert_ne!(row_of(&panel, Field::Thinking).value, opened);
 
-        panel.sel = door_index(&panel);
+        {
+            let index = door_index(&panel);
+            move_to(&mut panel, index);
+        }
         panel.key(Key::Enter);
-        assert!(panel.walk_through);
+        assert!(panel.walk_through());
         let applied = panel.commit();
         assert_eq!(applied.len(), 1, "the dialled row applied: {applied:?}");
         assert_eq!(
@@ -1075,27 +827,30 @@ mod tests {
     fn the_model_row_dials_the_served_list() {
         let _g = GlobalSettingsGuard::acquire();
         let mut panel = panel();
-        panel.sel = model_index(&panel);
+        {
+            let index = model_index(&panel);
+            move_to(&mut panel, index);
+        }
         assert_eq!(
-            model_row(&panel).name(),
+            model_row(&panel).value,
             "qwen3.5:397b",
             "opens on the active"
         );
-        assert!(!model_row(&panel).is_dirty());
+        assert!(panel.picked_model().is_none());
         assert_eq!(panel.picked_model(), None, "nothing picked yet");
 
         panel.key(Key::Right);
-        assert_eq!(model_row(&panel).name(), "nemotron:30b");
-        assert!(model_row(&panel).is_dirty());
+        assert_eq!(model_row(&panel).value, "nemotron:30b");
+        assert!(panel.picked_model().is_some());
         assert_eq!(panel.picked_model(), Some("nemotron:30b".to_string()));
 
         // Clamps rather than wrapping, like every other dial here.
         panel.key(Key::Right);
-        assert_eq!(model_row(&panel).name(), "nemotron:30b");
+        assert_eq!(model_row(&panel).value, "nemotron:30b");
         panel.key(Key::Left);
         panel.key(Key::Left);
-        assert_eq!(model_row(&panel).name(), "qwen3.5:397b");
-        assert!(!model_row(&panel).is_dirty(), "back where it started");
+        assert_eq!(model_row(&panel).value, "qwen3.5:397b");
+        assert!(panel.picked_model().is_none(), "back where it started");
         assert_eq!(panel.picked_model(), None, "so nothing is picked");
     }
 
@@ -1105,14 +860,12 @@ mod tests {
     /// nobody chose. `/psyche`'s spinner makes the same guarantee (#1666).
     #[test]
     fn an_unserved_active_model_is_still_the_opening_position() {
-        let row = ModelRow::new(models(&["a", "b"]), "gone-from-the-list".to_string());
-        assert_eq!(
-            row.name(),
-            "gone-from-the-list",
-            "opens on the active model"
-        );
-        assert!(!row.is_dirty(), "and that is not a change");
-        assert_eq!(row.tag(), "(not served)", "said out loud, not hidden");
+        let _g = GlobalSettingsGuard::acquire();
+        let panel = SettingsPanel::new(None, models(&["a", "b"]), "gone-from-the-list".to_string());
+        let row = model_row(&panel);
+        assert_eq!(row.value, "gone-from-the-list", "opens on the active model");
+        assert!(panel.picked_model().is_none(), "and that is not a change");
+        assert_eq!(row.provenance, "(not served)", "said out loud, not hidden");
     }
 
     /// A backend that could not be listed renders the row and REFUSES to dial,
@@ -1121,12 +874,15 @@ mod tests {
     fn an_unlistable_backend_shows_the_row_and_will_not_dial() {
         let _g = GlobalSettingsGuard::acquire();
         let mut panel = SettingsPanel::new(Some("sol".into()), None, "qwen3.5:397b".into());
-        panel.sel = model_index(&panel);
-        assert_eq!(model_row(&panel).name(), "qwen3.5:397b", "still shown");
-        assert!(!model_row(&panel).dialable());
+        {
+            let index = model_index(&panel);
+            move_to(&mut panel, index);
+        }
+        assert_eq!(model_row(&panel).value, "qwen3.5:397b", "still shown");
+        assert!(!model_row(&panel).editable);
 
         panel.key(Key::Right);
-        assert_eq!(model_row(&panel).name(), "qwen3.5:397b", "unmoved");
+        assert_eq!(model_row(&panel).value, "qwen3.5:397b", "unmoved");
         assert_eq!(panel.picked_model(), None);
 
         let view = &panel.view_rows()[model_index(&panel)];
@@ -1139,7 +895,7 @@ mod tests {
 
         // A single-model backend is the same shape: nothing to choose between.
         let one = SettingsPanel::new(Some("sol".into()), models(&["only"]), "only".into());
-        assert!(!model_row(&one).dialable());
+        assert!(!model_row(&one).editable);
     }
 
     /// A model pick is REPORTED, never applied here — `/model` validates the
@@ -1149,7 +905,10 @@ mod tests {
     fn the_model_pick_is_reported_not_applied() {
         let _g = GlobalSettingsGuard::acquire();
         let mut panel = panel();
-        panel.sel = model_index(&panel);
+        {
+            let index = model_index(&panel);
+            move_to(&mut panel, index);
+        }
         panel.key(Key::Right);
         // `commit` is the SETTINGS writer; it must not have touched the model.
         assert!(
