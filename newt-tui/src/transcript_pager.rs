@@ -27,6 +27,8 @@ use newt_core::ConversationTurn;
 #[cfg(feature = "rich-tui")]
 pub(crate) struct OutputView {
     lines: Vec<String>,
+    columns: usize,
+    visible: Option<usize>,
     scroll: usize,
     horizontal: usize,
     query: Option<String>,
@@ -54,6 +56,14 @@ fn escaped(lines: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<String> {
 }
 
 #[cfg(feature = "rich-tui")]
+fn max_width<'a>(lines: impl Iterator<Item = &'a str>) -> usize {
+    lines
+        .map(newt_core::tty::str_width)
+        .max()
+        .unwrap_or_default()
+}
+
+#[cfg(feature = "rich-tui")]
 impl OutputView {
     // A reviewed script line can exceed the u16 offset of Paragraph::scroll.
     // Slice on grapheme boundaries so a search can expose the entire line.
@@ -78,8 +88,11 @@ impl OutputView {
     }
 
     pub(crate) fn new(lines: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
+        let lines = escaped(lines);
         Self {
-            lines: escaped(lines),
+            columns: max_width(lines.iter().map(String::as_str)),
+            lines,
+            visible: None,
             scroll: 0,
             horizontal: 0,
             query: None,
@@ -109,14 +122,63 @@ impl OutputView {
         let rows = rows.max(1);
         let following = self.scroll >= self.lines.len().saturating_sub(rows);
         self.lines = escaped(lines);
+        self.columns = max_width(self.lines.iter().map(String::as_str));
         if following {
             self.scroll = self.lines.len().saturating_sub(rows);
         }
     }
 
-    pub(crate) fn draw(&mut self, frame: &mut ratatui::Frame, regions: crate::modal::Regions) {
+    pub(crate) fn draw_window(
+        &mut self,
+        frame: &mut ratatui::Frame,
+        window: &mut crate::modal::window::Window<'_>,
+        chrome: &crate::modal::Chrome<'_>,
+    ) -> ratatui::layout::Rect {
+        let regions = window.reader(
+            frame.area(),
+            self.columns,
+            self.lines.len(),
+            &mut self.scroll,
+            &mut self.horizontal,
+        );
+        regions.draw(frame, chrome);
+        self.draw(frame, regions);
+        window.paint(frame, None);
+        regions.body
+    }
+
+    pub(crate) fn scroll_to(&mut self, top: usize, left: usize) {
+        self.scroll = top;
+        self.horizontal = left;
+    }
+
+    #[cfg(any(unix, feature = "live-spill"))]
+    fn event(
+        &mut self,
+        event: crossterm::event::Event,
+        window: &mut crate::modal::window::Window<'_>,
+    ) -> bool {
+        use crate::modal::window::Pointer;
+        use crossterm::event::Event;
+        if let Event::Mouse(mouse) = event {
+            match window.pointer(mouse) {
+                Pointer::Close => return true,
+                Pointer::Scroll { top, left } => self.scroll_to(top, left),
+                _ => {}
+            }
+        } else {
+            window.cancel_press();
+            if let Event::Key(key) = event {
+                return self.key(key, self.visible.unwrap_or(1));
+            }
+        }
+        false
+    }
+
+    fn draw(&mut self, frame: &mut ratatui::Frame, regions: crate::modal::Regions) {
         let area = regions.body;
         let rows = usize::from(area.height);
+        self.visible = Some(rows);
         self.scroll = self
             .scroll
             .min(self.lines.len().saturating_sub(rows.max(1)));
@@ -182,7 +244,7 @@ impl OutputView {
             }
             return false;
         }
-        let rows = rows.max(1);
+        let rows = self.visible.unwrap_or(rows).max(1);
         let max = self.lines.len().saturating_sub(rows);
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') | KeyCode::F(4) => return true,
@@ -251,18 +313,8 @@ pub(crate) enum RowKind {
     Blank,
 }
 
-/// One flattened, styled-by-kind pager row. Long lines are CLIPPED by the
-/// renderer, not wrapped: the pager is a navigation surface, and exact
-/// row-per-line math is what keeps scrolling and jump targets testable.
-///
-/// Where the full text lives, stated accurately (#1677 review): for turns THIS
-/// terminal printed, it is in normal scrollback. For a **resumed** conversation
-/// it is not — those turns were never printed here — so the fallback for full
-/// text is `/conversation show <id>`, or `/transcript` on the LEAN surface,
-/// which prints the spine unclipped. The pager offers no wrap toggle and no
-/// horizontal scroll; a wrap mode is follow-up work on #1672. Saying
-/// "scrollback always has it" would be false for exactly the case this command
-/// exists to serve.
+/// One flattened, styled-by-kind pager row. Long lines can be panned to
+/// preserve exact row positions for message jumps and folding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PagerRow {
     pub kind: RowKind,
@@ -530,6 +582,10 @@ pub(crate) use terminal::AltScreenGuard;
 mod terminal {
     use super::{PagerState, RowKind};
     use crate::inline_viewport::PanelOut;
+    use crate::modal::{
+        window::{Layout, Pointer},
+        Chrome,
+    };
     use crate::session_worker::{PanelMode, PanelWindow};
     use crate::InputSurface;
 
@@ -576,6 +632,18 @@ mod terminal {
     }
 
     impl AltScreenGuard {
+        #[cfg(unix)]
+        fn capture(&self) -> io::Result<Option<crate::mouse::MouseCaptureGuard>> {
+            use crate::mouse::{MouseCaptureGuard, MouseSink};
+            Ok(MouseCaptureGuard::enable_drag(
+                match &self.out {
+                    PanelOut::Tty(tty) => MouseSink::Tty(tty.try_clone()?),
+                    PanelOut::Stdout(_) => MouseSink::Stdout,
+                },
+                self._window.as_ref().is_none_or(PanelWindow::mouse_enabled),
+            ))
+        }
+
         fn for_surface(
             surface: &mut dyn InputSurface,
             terminal_owns_turn: bool,
@@ -668,46 +736,73 @@ mod terminal {
         terminal_owns_turn: bool,
     ) -> io::Result<()> {
         let mut guard = AltScreenGuard::for_surface(surface, terminal_owns_turn)?;
+        #[cfg(unix)]
+        let _mouse = guard.capture()?;
+        let mut layout = Layout::viewer();
+        let mut window = layout.open();
         let mut terminal = ratatui::Terminal::new(CrosstermBackend::new(&mut guard.out))?;
         terminal.clear()?;
+        let mut left = 0;
+        let mut held = None;
         loop {
-            let mut page_rows = 1usize;
+            let rows = state.rows();
+            let width = super::max_width(rows.iter().map(|row| row.text.as_str()));
+            let mut body = ratatui::layout::Rect::default();
             terminal.draw(|f| {
-            let title = if state.title.is_empty() {
-                "transcript"
-            } else {
-                state.title.as_str()
-            };
-            let body = crate::modal::frame(
-                f,
-                f.area(),
-                &crate::modal::Chrome {
+                let regions = window.reader(f.area(), width, rows.len(), &mut state.scroll, &mut left);
+                body = regions.body;
+                // Terminal growth and keyboard navigation must have the same end rail.
+                state.clamp_scroll(usize::from(body.height).max(1));
+                let title = if state.title.is_empty() { "transcript" } else { state.title.as_str() };
+                regions.draw(f, &Chrome {
                     title,
                     subtitle: Some(format!("· {}", state.position())),
-                    hint: Some(
-                        "q quit · ↑↓ scroll · PgUp/PgDn page · n/p message · Enter fold · g/G top/bottom",
-                    ),
-                },
-            );
-            page_rows = body.height.max(1) as usize;
-
-            // #1677: re-clamp to the SAME end rail the keyboard uses. The
-            // renderer's own clamp used to be `len - 1`, one rail past the
-            // model's `len - page_rows`, so GROWING the terminal could strand
-            // the view in a position no keystroke can produce.
-            state.clamp_scroll(page_rows);
-            let rows = state.rows();
-            let theme = crate::theme::active();
-            let visible = rows
-                .iter()
-                .skip(state.scroll)
-                .take(page_rows)
-                .map(|row| Line::from(Span::styled(row.text.clone(), row_style(row.kind, &theme))))
-                .collect::<Vec<_>>();
-            f.render_widget(Paragraph::new(visible), body);
-        })?;
-
-            let Event::Key(key) = event::read()? else {
+                    hint: Some("q quit · ↑↓ scroll · ←→ pan · PgUp/PgDn page · n/p message · Enter fold · g/G top/bottom"),
+                });
+                let theme = crate::theme::active();
+                let visible = rows.iter()
+                    .skip(state.scroll)
+                    .take(usize::from(body.height))
+                    .map(|row| Line::from(Span::styled(
+                        super::OutputView::from_column(&row.text,left),
+                        row_style(row.kind,&theme),
+                    ))).collect::<Vec<_>>();
+                f.render_widget(Paragraph::new(visible),body);
+                window.paint(f,None);
+            })?;
+            let page_rows = usize::from(body.height).max(1);
+            let event = event::read()?;
+            let pressed = held.take();
+            if let Event::Mouse(mouse) = event {
+                use crossterm::event::{
+                    MouseButton::Left,
+                    MouseEventKind::{Down, Up},
+                };
+                match window.pointer(mouse) {
+                    Pointer::Close => return Ok(()),
+                    Pointer::Scroll { top, left: col } => {
+                        state.scroll = top;
+                        left = col;
+                    }
+                    Pointer::Body if body.contains((mouse.column, mouse.row).into()) => {
+                        let index = state.scroll + usize::from(mouse.row - body.y);
+                        if let Some(row) = rows.get(index).filter(|r| r.kind == RowKind::ToolFold) {
+                            match mouse.kind {
+                                Down(Left) => held = Some(row.turn),
+                                Up(Left) if pressed == Some(row.turn) => {
+                                    state.folded[row.turn] = !state.folded[row.turn];
+                                    state.clamp_scroll(page_rows);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            window.cancel_press();
+            let Event::Key(key) = event else {
                 continue;
             };
             if key.kind != KeyEventKind::Press {
@@ -724,7 +819,12 @@ mod terminal {
                 KeyCode::PageDown => state.scroll_by(page_rows as isize, page_rows),
                 KeyCode::Char('u') if ctrl => state.scroll_by(-half, page_rows),
                 KeyCode::Char('d') if ctrl => state.scroll_by(half, page_rows),
-                KeyCode::Char('g') | KeyCode::Home => state.home(),
+                KeyCode::Char('g') | KeyCode::Home => {
+                    state.home();
+                    left = 0;
+                }
+                KeyCode::Left => left = left.saturating_sub(8),
+                KeyCode::Right => left = left.saturating_add(8),
                 KeyCode::Char('G') | KeyCode::End => state.end(page_rows),
                 KeyCode::Char('n') => state.next_message(page_rows),
                 KeyCode::Char('p') => state.prev_message(),
@@ -744,6 +844,10 @@ mod terminal {
         terminal_owns_turn: bool,
     ) -> io::Result<()> {
         let mut guard = AltScreenGuard::for_surface(surface, terminal_owns_turn)?;
+        #[cfg(unix)]
+        let _mouse = guard.capture()?;
+        let mut layout = Layout::viewer();
+        let mut window = layout.open();
         let mut terminal = ratatui::Terminal::new(CrosstermBackend::new(&mut guard.out))?;
         terminal.clear()?;
         let mut view = super::OutputView::new(spill.lines());
@@ -754,25 +858,18 @@ mod terminal {
             retained + spill.dropped_lines()
         );
         loop {
-            let mut page_rows = 1usize;
             terminal.draw(|f| {
-                let regions = crate::modal::Regions::new(f.area(), crate::modal::Detail::None);
-                regions.draw(
+                view.draw_window(
                     f,
-                    &crate::modal::Chrome {
+                    &mut window,
+                    &Chrome {
                         title: &title,
                         subtitle: Some(subtitle.clone()),
-                        // The view draws its own keys on its last row.
                         hint: None,
                     },
                 );
-                page_rows = usize::from(regions.body.height).max(1);
-                view.draw(f, regions);
             })?;
-            let Event::Key(key) = event::read()? else {
-                continue;
-            };
-            if view.key(key, page_rows) {
+            if view.event(event::read()?, &mut window) {
                 return Ok(());
             }
         }
@@ -801,34 +898,33 @@ mod terminal {
             return Ok(());
         };
         let mut guard = AltScreenGuard::enter_on(PanelOut::Tty(output), None)?;
+        #[cfg(unix)]
+        let _mouse = guard.capture()?;
+        let mut layout = Layout::viewer();
+        let mut window = layout.open();
         let mut terminal = ratatui::Terminal::new(CrosstermBackend::new(&mut guard.out))?;
         terminal.clear()?;
         let mut view = super::OutputView::new(lines).at_end();
-        let mut page_rows = 1usize;
         let mut due = std::time::Instant::now() + refresh;
         loop {
+            let mut body = ratatui::layout::Rect::default();
             terminal.draw(|f| {
-                // The view's own legend is the only one: the frame's would
-                // be a second, saying the same keys differently.
-                let regions = crate::modal::Regions::new(f.area(), crate::modal::Detail::None);
-                regions.draw(
+                body = view.draw_window(
                     f,
-                    &crate::modal::Chrome {
+                    &mut window,
+                    &Chrome {
                         title,
                         subtitle: Some(subtitle.clone()),
                         hint: None,
                     },
                 );
-                page_rows = usize::from(regions.body.height).max(1);
-                page_cols = usize::from(regions.body.width).max(1);
-                view.draw(f, regions);
             })?;
-            if event::poll(due.saturating_duration_since(std::time::Instant::now()))? {
-                if let Event::Key(key) = event::read()? {
-                    if key.kind == KeyEventKind::Press && view.key(key, page_rows) {
-                        return Ok(());
-                    }
-                }
+            page_cols = usize::from(body.width).max(1);
+            let page_rows = usize::from(body.height).max(1);
+            if event::poll(due.saturating_duration_since(std::time::Instant::now()))?
+                && view.event(event::read()?, &mut window)
+            {
+                return Ok(());
             }
             // On time whatever the reader does: a held key or a stream of
             // resizes does not hold the view back.
