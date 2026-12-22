@@ -4734,6 +4734,7 @@ mod route_selection_tests {
 
     /// A folded command used to probe `<workspace>/~/projects/.checkouts`
     /// and report a missing directory that both ls and the file tools saw.
+    /// On Windows the shell's slashes can differ from the native separators.
     #[tokio::test]
     async fn leading_cd_finds_the_hidden_directory_under_home() {
         use super::{existing_exec_cwd, resolve_exec_cwd, split_leading_cd};
@@ -4746,20 +4747,24 @@ mod route_selection_tests {
         std::fs::create_dir_all(&target).unwrap();
         let _home = EnvVar::set("HOME", home.to_str().unwrap());
         let _passthrough = EnvVar::set("NEWT_SHELL_ENV_PASSTHROUGH", "HOME");
-        let (dir, command) = split_leading_cd("cd ~/projects/.checkouts && pwd");
-        assert_eq!(command, "pwd");
-        let cwd = resolve_exec_cwd(workspace.to_str().unwrap(), dir.as_deref());
-        assert_eq!(
-            existing_exec_cwd(cwd.as_ref()).unwrap(),
-            target.canonicalize().unwrap()
-        );
+        let expected = target.canonicalize().unwrap();
         for source in [
+            "cd ~/projects/.checkouts && pwd",
             "cd ~//projects/.checkouts; pwd",
             "cd ~/projects/.checkouts&& pwd",
         ] {
+            let (dir, command) = split_leading_cd(source);
+            assert_eq!(command, "pwd", "{source}");
             assert_eq!(
-                split_leading_cd(source),
-                (Some(target.to_str().unwrap().into()), "pwd".into())
+                dir.as_deref().map(std::path::Path::new),
+                Some(target.as_path()),
+                "{source}"
+            );
+            let cwd = resolve_exec_cwd(workspace.to_str().unwrap(), dir.as_deref());
+            assert_eq!(
+                existing_exec_cwd(cwd.as_ref()).unwrap(),
+                expected,
+                "{source}"
             );
         }
         assert_eq!(
