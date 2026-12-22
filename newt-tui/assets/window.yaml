@@ -1,0 +1,26 @@
+# Trusted window shell. The host supplies the visible request and its choices.
+# A parent placement keeps the window in the rows lent to the active item.
+version: 1
+root:
+  id: session
+  kind: frame
+  children:
+    - id: history
+      kind: accordion
+      slot: body
+      source: events
+      window_percent: 100
+      dialog:
+        title: Newt
+        placement: parent
+        modal: true
+        alignment: center
+        draggable: true
+        resizable: true
+        width: {unit: percent, value: 94}
+        height: {unit: percent, value: 88}
+        blocks:
+          - {source: content, format: preformatted, wrap: true, scroll: true, max_rows: 65535, max_columns: 65535}
+          - {source: legend, format: preformatted, wrap: false, scroll: false, max_rows: 1}
+        responses: []
+        on_close: dismiss
