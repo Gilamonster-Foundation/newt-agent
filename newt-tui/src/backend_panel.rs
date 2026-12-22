@@ -1175,7 +1175,7 @@ pub(crate) fn saved_note(name: &str, path: &std::path::Path, also_inline: bool) 
 /// Bordered block (2) + up to six rows + a hint/command/status row.
 pub(crate) const PANEL_HEIGHT: u16 = 10;
 
-fn draw(f: &mut ratatui::Frame, state: &PanelState) {
+fn draw(f: crate::panel::Canvas<'_, '_>, state: &PanelState) {
     let title = match &state.mode {
         Mode::Form(form) if form.editing.is_some() => " backend — edit ",
         Mode::Form(_) => " backend — add ",
@@ -1198,7 +1198,11 @@ fn draw(f: &mut ratatui::Frame, state: &PanelState) {
     } else {
         hint_line("←→ choose · ↓ edit · Enter apply · e edit · a add · d remove · Esc cancel")
     };
-    render_panel(f, title, &state.view_rows(), bottom, 9, 34);
+    let rows = state.view_rows();
+    if !state.in_form() {
+        f.targets.notes(1..rows.len());
+    }
+    render_panel(f, title, &rows, bottom, 9, 34);
 }
 
 /// The panel's exit contract, factored out of the raw-mode loop so it is
@@ -1358,7 +1362,7 @@ where
         form.models = Some(result);
     }
 
-    fn draw(&self, frame: &mut ratatui::Frame) {
+    fn draw_in(&self, frame: crate::panel::Canvas<'_, '_>) {
         draw(frame, &self.state);
     }
 
