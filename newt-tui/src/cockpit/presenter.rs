@@ -1803,9 +1803,17 @@ impl Presenter {
                     .try_clone()
                     .and_then(|out| crate::inline_viewport::cockpit_panel_terminal(out, area))
                     .and_then(|mut terminal| {
+                        let _mouse = crate::mouse::MouseCaptureGuard::enable_drag(
+                            crate::mouse::MouseSink::Tty(self.screen.tty.try_clone()?),
+                            self.dialog_mouse(),
+                        );
                         crate::clarification_modal::present_in(&mut terminal, &batch, &options)
                     });
                 drop(window);
+                #[cfg(feature = "live-spill")]
+                if let (Some(archive), Ok(outcome)) = (&self.spills, &result) {
+                    archive.enable_history().clarification(&batch, outcome);
+                }
                 let modal_cleanup = self.finish_modal(Some(rows));
                 let repaint = (|| -> io::Result<()> {
                     self.screen.term.clear()?;
@@ -1952,13 +1960,10 @@ impl Presenter {
                 let window = Self::suspend_terminal(prompt_output);
                 let rich = self.screen.tty.try_clone().and_then(|out| {
                     let terminal = crate::inline_viewport::cockpit_panel_terminal(out, area)?;
-                    let _mouse = if interaction.command_review.is_some() {
-                        Some(crate::mouse::MouseCaptureGuard::enable_drag(
-                            crate::mouse::MouseSink::Tty(self.screen.tty.try_clone()?),
-                        ))
-                    } else {
-                        None
-                    };
+                    let _mouse = crate::mouse::MouseCaptureGuard::enable_drag(
+                        crate::mouse::MouseSink::Tty(self.screen.tty.try_clone()?),
+                        self.dialog_mouse(),
+                    );
                     crate::interaction_view::present_in(terminal, &interaction, |height| {
                         let area = self.resize_review(&mut rows, height)?;
                         crate::inline_viewport::cockpit_panel_terminal(
@@ -1987,6 +1992,12 @@ impl Presenter {
                     ),
                 };
                 drop(window);
+                #[cfg(feature = "live-spill")]
+                if let Some(archive) = &self.spills {
+                    archive
+                        .enable_history()
+                        .decision(&interaction.definition, &outcome);
+                }
                 let modal_cleanup = self.finish_modal(Some(rows));
                 // The modal wrote outside ratatui's diff. Repaint the inline
                 // region from a clean buffer so focus returns to chat without
@@ -2065,7 +2076,8 @@ impl Presenter {
                     panel_output,
                     self.lent_area(&rows),
                     Some(release),
-                );
+                )
+                .with_presentation(rows.alternate.is_some(), self.dialog_mouse());
                 if reply.send(Some(window)).is_err() {
                     // The session vanished between asking and receiving. Undo
                     // the reservation rather than parking forever.
@@ -2520,6 +2532,17 @@ impl Presenter {
         let from = rows.reservation.as_ref().map_or(0, |r| r.start);
         self.screen.tty.write_all(&modal_cleanup_bytes(from)?)?;
         self.screen.tty.flush()
+    }
+
+    fn dialog_mouse(&self) -> bool {
+        #[cfg(feature = "live-spill")]
+        {
+            self.mouse.is_some()
+        }
+        #[cfg(not(feature = "live-spill"))]
+        {
+            true
+        }
     }
 
     /// Give a blocking window's rows back and the keyboard to chat. The alternate screen, if
