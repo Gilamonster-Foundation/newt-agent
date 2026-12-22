@@ -182,20 +182,45 @@ still apply. Later calls need standing authority or a fresh approval.
 
 ### Panels
 
-`/settings` is the primary entry point for harness controls: Session,
-Permissions, Audit, Backends, Themes, MCP, Inference, and Workspaces. Commands
-such as `/model`, `/backends`, and `/permissions` remain available as direct
-shortcuts.
+Open `/settings` for Session, Permissions, Audit, Backends, Themes, MCP,
+Inference and Workspaces. Click a section, press its letter or select it
+with the arrow keys and Enter. Type `/` to filter the index. Direct
+commands such as `/model`, `/backends` and `/permissions` still work.
 
-Rich panels and dialogs use the bundled [NewtUI layout](assets/modal.yaml).
-The bottom row shows the available keys, a command or a status message.
-In a short pane the theme preview shrinks to keep the selected field visible.
+In a Rich window, drag the title to move it or the lower-right **◢** to
+resize. Click **×** or press **Esc** to go back. The window stays within
+the space available to it. Operator panels can move around a temporary
+screen. A request that arrives during a turn stays inside its own rows.
 
-In a clarification dialog, use **↑** and **↓** to follow the selected
-option. **Page Up**, **Page Down** or the mouse wheel let you reread a
-long question while keeping your draft. The answer stays above the key
-legend. `NEWT_TUI_LAYOUT` only changes the session. Requests for permission
-always use the bundled dialog layout.
+In Session, click a row to select it and **‹** or **›** to change its
+value. The arrow keys also work. **Enter** applies the edits. **Esc**
+discards edits made since the last apply. In long lists, use the wheel,
+click the scrollbar or drag its thumb. **Shift+↑**, **Shift+↓** and
+**Ctrl+Z** change panel height or toggle zoom.
+
+### Decisions in the timeline
+
+Use **F6** or click the triangle beside **Pending request** to fold or
+reopen a choice or clarification. Newt keeps waiting. Enter on a folded
+request only reopens it.
+
+For a decision, **Page Up**, **Page Down** and the wheel scroll the details
+without changing the answer. Use the arrow keys or the displayed shortcut
+to select an answer, then press **Enter**. The buttons stay below the
+details. Narrow windows show the group containing the selection. Clicking
+a complete caption submits that choice. If the caption ends in **…**, the
+first click previews the action. Read its scope before clicking again or
+pressing Enter. **Esc** dismisses the request.
+
+For a clarification, click a row to select it or its checkbox to mark it.
+The answer stays above the key hint while you scroll. In a session with
+live spills, click a completed **Decision** to reread a short excerpt.
+You cannot submit another answer there.
+
+See the [widget catalog](WIDGETS.md) for the [window](assets/window.yaml),
+[interior layout](assets/modal.yaml) and the controls in each panel.
+`NEWT_TUI_LAYOUT` changes the session layout. Permission dialogs always
+use the bundled layout and the choices offered by the harness.
 
 ### Shepherd mode and the sub-agent list
 
@@ -312,7 +337,7 @@ Open `/settings` → **MCP**, or `/mcp`, to manage discovered servers. The list
 shows configuration sources, namespace conflicts, connection status, and tool
 counts. Enter opens a server, then its tools and each tool's description and
 parameter schema. Up/Down navigates; Esc returns one level and keeps selection.
-The conversation stays visible above the manager. Space toggles a connected
+Closing the manager restores the conversation. Space toggles a connected
 server's model-access checkbox and saves the choice for future sessions. `[x]`
 means saved On, `[ ]` saved Off, and `[~]` a session-only override; Space on
 `[~]` remembers its current state. `[-]` marks an unavailable checkbox.
@@ -405,11 +430,10 @@ while the model list loads. Esc returns to the chooser. Left/Right on the model
 field cycles through models discovered from that endpoint. Enter saves the backend
 configuration. Use `/model` to change the model for the active conversation.
 
-The rich panels share NewtUI's key and close vocabulary. Newt retains event
-decoding, terminal ownership, settings validation and writes. The
-[first adoption step](../docs/ROADMAP.md#step-131--shared-panel-key-and-close-vocabulary)
-records the original boundary for component moves. The [Rich session
-layout](#edit-the-rich-session-layout) now uses the published NewtUI crate.
+The [Rich session](#edit-the-rich-session-layout) uses NewtUI 0.2.0 for
+layout, dialogs and settings dials. Newt decodes terminal events, validates
+settings and performs the writes. See the [first adoption step](../docs/ROADMAP.md#step-131--shared-panel-key-and-close-vocabulary)
+for the original component boundary.
 
 File edits in the rich surface show NewtUI's numbered added and removed rows,
 with syntax foregrounds and semantic backgrounds, in committed scrollback and
@@ -450,9 +474,9 @@ Page Up, Page Down and the mouse wheel scroll the command without changing
 the decision. The choices stay visible when there is room. On a very short
 screen the top border tells you what Enter will confirm.
 
-F4 opens a read-only view. Use the arrow keys to
-scroll and `/` to search. When the footer says `→ more`, Right scrolls across
-long lines. Home returns to the top left. Esc returns to the pending decision.
+F4 opens a read-only view. Use the arrow keys to scroll and `/` to search.
+Drag the bottom scrollbar to read a wide line, or press Left and Right.
+Home returns to the top left. Esc returns to the pending decision.
 
 For a direct invocation such as `bash ./inventory.sh`, the interpreter prompt
 shows a source preview. F4 opens the numbered file and Tab switches between
