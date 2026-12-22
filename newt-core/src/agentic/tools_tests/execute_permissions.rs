@@ -4365,6 +4365,48 @@ async fn command_cwd_outside_default_is_denied_before_effects() {
     assert!(!workspace.join("marker").exists());
 }
 
+/// A folded cd used to look for a literal tilde below the selected directory.
+/// The expanded target must pass the ordinary cwd checks, including symlinks.
+#[cfg(all(unix, feature = "confine"))]
+#[tokio::test]
+async fn command_cwd_resolves_home_before_the_directory_check() {
+    use super::disable_ocap_tests::{env_lock, EnvVar};
+    let _lock = env_lock().await;
+    let _engine = EnvVar::set("NEWT_SHELL_ENGINE", "safe-subset");
+    let _ocap = EnvVar::unset("NEWT_DISABLE_OCAP");
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    let _home = EnvVar::set("HOME", home.to_str().unwrap());
+    let _passthrough = EnvVar::set("NEWT_SHELL_ENV_PASSTHROUGH", "HOME");
+    let workspace = home.join("projects");
+    let target = workspace.join(".checkouts");
+    std::fs::create_dir_all(&target).unwrap();
+    std::os::unix::fs::symlink(&home, workspace.join("link")).unwrap();
+    let caveats = Caveats {
+        fs_read: Scope::only([workspace.to_string_lossy().into_owned()]),
+        fs_write: Scope::only([workspace.to_string_lossy().into_owned()]),
+        ..Caveats::top()
+    };
+    for (dir, expected) in [
+        ("~/projects/.checkouts", ExecOutcome::Passed),
+        ("~/projects/gone", ExecOutcome::Unavailable),
+        ("~/projects/link", ExecOutcome::Denied),
+        ("~", ExecOutcome::Denied),
+    ] {
+        let (result, outcome) = command_cwd_fixture_call(
+            &workspace,
+            Some(&workspace),
+            serde_json::json!({"command": format!("cd {dir} && /bin/pwd")}),
+            &caveats,
+        )
+        .await;
+        assert_eq!(outcome, Some(expected), "{dir}: {result}");
+        if expected == ExecOutcome::Passed {
+            assert!(result.contains(target.to_str().unwrap()), "{result}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn command_cwd_does_not_change_file_tools_or_baseline_read_routing() {
     let _lock = super::disable_ocap_tests::env_lock().await;
