@@ -370,7 +370,7 @@ impl<W: Write> Screen<W> {
                 Some(lines) => self.unfold(frame, lines),
                 None => Ok(false),
             },
-            Kind::Entry(Disclosure::Initialization) => Ok(false),
+            Kind::Entry(Disclosure::Initialization | Disclosure::Decision(_)) => Ok(false),
             Kind::Entry(Disclosure::Prompt(tail)) => {
                 let width = usize::from(self.cols.saturating_sub(5).max(1));
                 let rest = tail
