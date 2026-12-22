@@ -29,9 +29,7 @@
 // ---------------------------------------------------------------------------
 #[cfg(unix)]
 pub(crate) use terminal::present_in;
-pub(crate) use terminal::{
-    present, reader_for_shared_decision, reader_for_shared_decision_on_terminal, requested_rows,
-};
+pub(crate) use terminal::{present, reader_for_shared_decision, requested_rows, Layouts};
 
 #[cfg(all(test, unix))]
 pub(crate) use terminal::InlineGuard;
@@ -41,7 +39,10 @@ mod terminal {
     use newt_core::interaction_view::{InteractionView, RowKind, ViewRow};
     use newt_core::markup::spans::Emphasis;
 
-    use crate::modal::{Detail, Regions};
+    use crate::modal::{
+        window::{Layout, Pointer, Window},
+        Detail, Regions,
+    };
     use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
     use newt_core::interaction_surface::{CommandReview, SurfaceInteraction};
     use newt_core::tty::raw_mode::RawModeGuard;
@@ -51,7 +52,8 @@ mod terminal {
     use ratatui::layout::Rect;
     use ratatui::style::{Modifier, Style};
     use ratatui::text::{Line, Span as TuiSpan};
-    use ratatui::widgets::{Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, Wrap};
+    use ratatui::widgets::{Paragraph, Wrap};
+    use std::cell::RefCell;
     use std::io;
     use std::time::Duration;
 
@@ -213,27 +215,83 @@ mod terminal {
         } else {
             rows
         };
-        needed.min(limit)
+        if input.timeline() {
+            // Give an open accordion its handle and a little space to move.
+            needed.saturating_add(2).max(10).min(limit)
+        } else {
+            needed.min(limit)
+        }
     }
 
+    /// Reacquiring a shared terminal creates a new reader, but keeps the same
+    /// live dialog. Only one reader borrows it during a draw or input event.
+    pub(crate) struct Layouts {
+        main: Layout,
+        inspect: Layout,
+    }
+
+    pub(crate) struct Windows<'a> {
+        main: RefCell<Window<'a>>,
+        inspect: RefCell<Window<'a>>,
+    }
+
+    impl Layouts {
+        pub(crate) fn new(interaction: &SurfaceInteraction) -> Self {
+            Self::for_input(&ModalInput::with_edit(interaction, Edit::default))
+        }
+
+        fn for_input(input: &ModalInput) -> Self {
+            Self {
+                main: if input.options.is_some() {
+                    Layout::choices(input.timeline(), &input.labels())
+                } else {
+                    Layout::question(input.timeline())
+                },
+                inspect: Layout::viewer(),
+            }
+        }
+
+        pub(crate) fn open(&mut self) -> Windows<'_> {
+            Windows {
+                main: RefCell::new(self.main.open()),
+                inspect: RefCell::new(self.inspect.open()),
+            }
+        }
+    }
+
+    impl<'a> Windows<'a> {
+        fn active(&self, input: &ModalInput) -> std::cell::RefMut<'_, Window<'a>> {
+            if input.inspection.is_some() {
+                self.inspect.borrow_mut()
+            } else {
+                self.main.borrow_mut()
+            }
+        }
+    }
+
+    #[cfg(test)]
     fn draw(frame: &mut ratatui::Frame, input: &mut ModalInput, waiting: Option<&str>) {
+        let mut layouts = Layouts::for_input(input);
+        let windows = layouts.open();
+        let mut window = windows.active(input);
+        draw_in(frame, input, waiting, &mut window);
+    }
+
+    fn draw_in(
+        frame: &mut ratatui::Frame,
+        input: &mut ModalInput,
+        waiting: Option<&str>,
+        window: &mut Window<'_>,
+    ) {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if let Some(files) = &mut input.files {
-            let regions = files.regions(frame.area());
-            regions.draw(
-                frame,
-                &crate::modal::Chrome {
-                    title: "Related files · read only",
-                    ..Default::default()
-                },
-            );
-            files.draw(frame, regions);
+            files.draw(frame, window);
             return;
         }
         if let Some(inspection) = &mut input.inspection {
-            let regions = Regions::new(frame.area(), Detail::None);
-            regions.draw(
+            inspection.draw_window(
                 frame,
+                window,
                 &crate::modal::Chrome {
                     title: match &input.review {
                         Some(CommandReview::GitReadLoop { .. }) => "Git loop · read only",
@@ -250,16 +308,30 @@ mod terminal {
                     ..Default::default()
                 },
             );
-            inspection.draw(frame, regions);
             return;
         }
+        let selected = input.selection();
+        window.project(frame.area(), selected, |width| input.body_height(width));
+        if !window.area().is_empty() {
+            draw_contents(frame, input, waiting, window);
+            window.scroll_to(input.scroll.into());
+        }
+        window.paint(frame, selected);
+    }
+
+    fn draw_contents(
+        frame: &mut ratatui::Frame,
+        input: &mut ModalInput,
+        waiting: Option<&str>,
+        window: &Window<'_>,
+    ) {
+        let area = window.area();
         let free_text = input.options.is_none();
-        let mut lines: Vec<Line<'static>> = input
-            .rows
+        let (split, regions) = input.regions(area);
+        let lines: Vec<Line<'static>> = input.rows[..split]
             .iter()
             .map(|row| line_of(row, input.selection()))
             .collect();
-        let (split, regions) = input.regions(frame.area());
         let body = regions.body;
         let visible = usize::from(body.height);
         let total: usize = input.rows[..split]
@@ -314,6 +386,13 @@ mod terminal {
                 ""
             };
             format!("F4 review {what} · {controls}{sizing}")
+        } else if let Some(choice) = input
+            .selection()
+            .filter(|&i| window.cropped(i))
+            .and_then(|i| input.options.as_ref()?.get(i))
+        {
+            let label = newt_core::markup::spans::Span::plain(&choice.label).text;
+            format!("Enter confirms {label} · Esc cancel{scroll} · F4 inspect")
         } else if let Some(field) = &input.field {
             format!(
                 "{keys}{scroll} · {} · Ctrl-C exit · F4 inspect",
@@ -399,11 +478,6 @@ mod terminal {
                     ));
                 }
             }
-        } else if split < lines.len() {
-            frame.render_widget(
-                Paragraph::new(lines.split_off(split)).wrap(Wrap { trim: false }),
-                regions.detail,
-            );
         }
         frame.render_widget(
             Paragraph::new(lines)
@@ -411,21 +485,6 @@ mod terminal {
                 .scroll((input.scroll, 0)),
             body,
         );
-        if overflows {
-            // On the border column, so the body keeps its width and the
-            // wrapping `physical_rows` measured.
-            let mut state = ScrollbarState::new(total.saturating_sub(visible)).position(top);
-            frame.render_stateful_widget(
-                Scrollbar::new(ScrollbarOrientation::VerticalRight).style(crate::theme::style(
-                    newt_core::tty::theme::Role::ModalBorder,
-                )),
-                Rect {
-                    width: body.width + 1,
-                    ..body
-                },
-                &mut state,
-            );
-        }
     }
 
     /// Present one interaction on the terminal and report what the operator
@@ -440,13 +499,22 @@ mod terminal {
     pub(crate) fn present(
         interaction: &SurfaceInteraction,
     ) -> io::Result<(HumanQuestionOutcome, String)> {
-        run(inline_reader(interaction)?)
+        let mut layouts = Layouts::new(interaction);
+        let windows = layouts.open();
+        #[cfg(unix)]
+        let _mouse =
+            crate::mouse::MouseCaptureGuard::enable_drag(crate::mouse::MouseSink::Stdout, true);
+        let reader = inline_reader(interaction, &windows)?;
+        run(reader)
     }
 
-    fn inline_reader(interaction: &SurfaceInteraction) -> io::Result<ModalReader> {
+    fn inline_reader<'a, 'r>(
+        interaction: &SurfaceInteraction,
+        windows: &'a Windows<'r>,
+    ) -> io::Result<ModalReader<'a, 'r>> {
         let guard = InlineGuard::enter()?;
         let (terminal, cleanup) = open_frame(interaction)?;
-        let mut reader = ModalReader::new(terminal, interaction, cleanup)?;
+        let mut reader = ModalReader::new(terminal, interaction, cleanup, windows)?;
         reader._inline = Some(guard);
         Ok(reader)
     }
@@ -485,7 +553,9 @@ mod terminal {
     ) -> io::Result<(HumanQuestionOutcome, String)> {
         let mut terminal = terminal;
         let height = terminal.get_frame().area().height;
-        let mut reader = reader(terminal, interaction)?;
+        let mut layouts = Layouts::new(interaction);
+        let windows = layouts.open();
+        let mut reader = ModalReader::new(terminal, interaction, Cleanup::Presenter, &windows)?;
         if interaction.command_review.is_some() {
             reader.size = Some(crate::modal_size::ModalSize::new(height));
             reader.input.resizable = true;
@@ -565,21 +635,29 @@ mod terminal {
                     }),
                 );
             }
+            let options = match interaction.definition.controls.as_slice() {
+                [control] => match &control.kind {
+                    ControlKind::Choice { options } => Some(options.clone()),
+                    _ => None,
+                },
+                _ => None,
+            };
+            // A cursor initially at index zero is not a host-supplied default.
+            // An affirmative choice needs an offered default or a deliberate pick.
+            let armed = interaction.default_choice().is_some()
+                || !options
+                    .as_ref()
+                    .and_then(|entries| entries.get(view.selected()?))
+                    .is_some_and(|choice| choice.role == SemanticRole::Allow);
             Self {
                 rows,
                 view,
-                options: match interaction.definition.controls.as_slice() {
-                    [control] => match &control.kind {
-                        ControlKind::Choice { options } => Some(options.clone()),
-                        _ => None,
-                    },
-                    _ => None,
-                },
+                options,
                 field,
                 answer: String::new(),
                 echo,
                 scroll: 0,
-                armed: true,
+                armed,
                 inspection: None,
                 other_inspection: None,
                 review: interaction.command_review.clone(),
@@ -611,33 +689,57 @@ mod terminal {
             options.iter().position(|option| option.id == id)
         }
 
-        /// Keep the decision below the scrollable command whenever at least
-        /// three rows remain to read it. On smaller screens the border names
-        /// the Enter action and the choices scroll with the request.
-        fn regions(&self, area: Rect) -> (usize, Regions) {
-            let detail = if self.options.is_none() {
-                Detail::Answer
-            } else {
-                Detail::None
+        /// The focused reviewer and text field use their own terminal loan.
+        fn timeline(&self) -> bool {
+            self.options.is_some() && self.review.is_none()
+        }
+
+        fn labels(&self) -> Vec<String> {
+            if self.options.is_none() {
+                return Vec::new();
+            }
+            self.rows
+                .iter()
+                .filter(|row| matches!(row.kind, RowKind::Option { .. }))
+                .map(|row| row.spans.iter().map(|span| span.text.as_str()).collect())
+                .collect()
+        }
+
+        fn split(&self, width: u16) -> usize {
+            let Some(options) = &self.options else {
+                return self.rows.len();
             };
-            let inline = Regions::new(area, detail);
-            if self.review.is_none() || self.options.is_none() {
-                return (self.rows.len(), inline);
-            }
-            let split = self
-                .rows
-                .iter()
-                .rposition(|row| !matches!(row.kind, RowKind::Option { .. }))
-                .map_or(0, |last| last + 1);
-            let height: usize = self.rows[split..]
-                .iter()
-                .map(|row| physical_rows(row, inline.body.width))
-                .sum();
-            if height > 0 && height <= usize::from(inline.body.height.saturating_sub(3)) {
-                (split, Regions::new(area, Detail::Preview(height as u16)))
+            let count = options.len();
+            let split = self.rows.len().saturating_sub(count);
+            // Keep unabridged labels available in the scrollable request when
+            // the button row would clip or page any of them.
+            let columns = usize::from(width) / count.max(1);
+            if columns < 12
+                || self.rows[split..]
+                    .iter()
+                    .any(|row| line_of(row, None).width() + 1 > columns)
+            {
+                self.rows.len()
             } else {
-                (self.rows.len(), inline)
+                split
             }
+        }
+
+        fn body_height(&self, width: u16) -> usize {
+            self.rows[..self.split(width)]
+                .iter()
+                .map(|row| physical_rows(row, width))
+                .sum()
+        }
+
+        fn regions(&self, area: Rect) -> (usize, Regions) {
+            if self.options.is_none() {
+                return (self.rows.len(), Regions::new(area, Detail::Answer));
+            }
+            let mut regions = Regions::new(area, Detail::Preview(1));
+            // NewtUI places the response buttons immediately above the grip.
+            std::mem::swap(&mut regions.legend, &mut regions.detail);
+            (self.split(regions.body.width), regions)
         }
 
         fn open_inspection(&mut self, area: Rect) {
@@ -672,6 +774,84 @@ mod terminal {
             self.inspection = Some(crate::transcript_pager::OutputView::new(
                 newt_core::notes_scan::neutralize_for_display(&text).lines(),
             ));
+        }
+
+        fn window_event(&mut self, event: Event, window: &mut Window<'_>) -> Option<PromptLine> {
+            let area = window.area();
+            if let Event::Mouse(mouse) = event {
+                let pointer = window.pointer(mouse);
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                if let Some(files) = &mut self.files {
+                    if pointer != Pointer::Close {
+                        files.mouse(mouse, pointer, area);
+                        return None;
+                    }
+                }
+                return match pointer {
+                    Pointer::Close if self.inspection.is_some() => self.event(
+                        Event::Key(event::KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+                        area,
+                    ),
+                    Pointer::Close => Some(PromptLine::Back),
+                    Pointer::Preview(i) => {
+                        let from = self.view.selected()?;
+                        self.view.move_selection(i as isize - from as isize);
+                        self.answer.clear();
+                        self.armed = true;
+                        None
+                    }
+                    Pointer::Chosen(i) => {
+                        let offered = self.options.as_ref()?.get(i)?;
+                        Some(PromptLine::Line(offered.id.as_str().to_owned()))
+                    }
+                    Pointer::Scroll { top, left } => {
+                        if let Some(inspection) = &mut self.inspection {
+                            inspection.scroll_to(top, left);
+                        } else {
+                            self.scroll = u16::try_from(top).unwrap_or(u16::MAX);
+                        }
+                        None
+                    }
+                    Pointer::Body => self.event(event, area),
+                    _ => None,
+                };
+            }
+            window.cancel_press();
+            if let Event::Key(key) = event {
+                if window.disclosure(key) {
+                    return None;
+                }
+                if window.folded() && key.kind == KeyEventKind::Press {
+                    match (key.code, key.modifiers) {
+                        (KeyCode::Esc, _) => return Some(PromptLine::Back),
+                        (KeyCode::Char('c' | 'd'), m) if m.contains(KeyModifiers::CONTROL) => {
+                            return Some(PromptLine::Exit)
+                        }
+                        _ => {}
+                    }
+                    return None;
+                }
+            }
+            if window.folded() {
+                return None;
+            }
+            if self.inspection.is_none() && self.options.is_some() {
+                if let Event::Key(mut key) = event {
+                    match key.code {
+                        // A resize must not turn an invisible choice into a grant.
+                        KeyCode::Enter
+                            if !window.has_buttons() || (!self.armed && self.answer.is_empty()) =>
+                        {
+                            return None
+                        }
+                        KeyCode::Left | KeyCode::BackTab => key.code = KeyCode::Up,
+                        KeyCode::Right | KeyCode::Tab => key.code = KeyCode::Down,
+                        _ => {}
+                    }
+                    return self.event(Event::Key(key), area);
+                }
+            }
+            self.event(event, area)
         }
 
         fn event(&mut self, event: Event, area: Rect) -> Option<PromptLine> {
@@ -878,7 +1058,8 @@ mod terminal {
 
     /// Pollable shared dialog: web verdicts and terminal answers keep their
     /// existing arbitration loop while drawing and decoding the same window.
-    pub(crate) struct ModalReader {
+    pub(crate) struct ModalReader<'a, 'r> {
+        windows: &'a Windows<'r>,
         /// `None` only after a resize closed the frame and re-opening failed.
         terminal: Option<crate::inline_viewport::InlineTerm>,
         input: ModalInput,
@@ -892,13 +1073,15 @@ mod terminal {
         _inline: Option<InlineGuard>,
     }
 
-    impl ModalReader {
+    impl<'a, 'r> ModalReader<'a, 'r> {
         fn new(
             terminal: crate::inline_viewport::InlineTerm,
             interaction: &SurfaceInteraction,
             cleanup: Cleanup,
+            windows: &'a Windows<'r>,
         ) -> io::Result<Self> {
             Ok(Self {
+                windows,
                 terminal: Some(terminal),
                 input: ModalInput::new(interaction),
                 size: None,
@@ -912,31 +1095,20 @@ mod terminal {
         }
     }
 
-    pub(crate) fn reader(
-        terminal: crate::inline_viewport::InlineTerm,
+    pub(crate) fn reader_for_shared_decision<'a, 'r>(
+        terminal: Option<crate::inline_viewport::InlineTerm>,
         interaction: &SurfaceInteraction,
-    ) -> io::Result<ModalReader> {
-        ModalReader::new(terminal, interaction, Cleanup::Presenter)
-    }
-
-    pub(crate) fn reader_for_shared_decision(
-        terminal: crate::inline_viewport::InlineTerm,
-        interaction: &SurfaceInteraction,
-    ) -> io::Result<ModalReader> {
-        let mut reader = reader(terminal, interaction)?;
+        windows: &'a Windows<'r>,
+    ) -> io::Result<ModalReader<'a, 'r>> {
+        let mut reader = match terminal {
+            Some(t) => ModalReader::new(t, interaction, Cleanup::Presenter, windows)?,
+            None => inline_reader(interaction, windows)?,
+        };
         reader.input = ModalInput::new_shared(interaction);
         Ok(reader)
     }
 
-    pub(crate) fn reader_for_shared_decision_on_terminal(
-        interaction: &SurfaceInteraction,
-    ) -> io::Result<ModalReader> {
-        let mut reader = inline_reader(interaction)?;
-        reader.input = ModalInput::new_shared(interaction);
-        Ok(reader)
-    }
-
-    impl Drop for ModalReader {
+    impl Drop for ModalReader<'_, '_> {
         fn drop(&mut self) {
             if self.cleanup == Cleanup::Viewport {
                 // A web verdict or unwind must erase the entire viewport
@@ -949,7 +1121,7 @@ mod terminal {
         }
     }
 
-    impl ControlReader for ModalReader {
+    impl ControlReader for ModalReader<'_, '_> {
         fn poll(&mut self, timeout: Duration) -> io::Result<Option<PromptLine>> {
             let terminal = self
                 .terminal
@@ -957,19 +1129,27 @@ mod terminal {
                 .ok_or_else(|| io::Error::other("the interaction frame has no viewport"))?;
             let input = &mut self.input;
             let waiting = newt_core::tty::Terminal::operator_wait_line();
-            terminal.draw(|f| draw(f, input, waiting.as_deref()))?;
+            let mut window = self.windows.active(input);
+            terminal.draw(|f| draw_in(f, input, waiting.as_deref(), &mut window))?;
             let area = terminal.get_frame().area();
             if !event::poll(timeout)? {
                 return Ok(None);
             }
             let event = event::read()?;
+            if matches!(event, Event::Resize(..)) {
+                window.cancel_press();
+            }
             if let Some(size) = &mut self.size {
                 use crate::modal_size::SizeKey;
                 let sizing = match event {
-                    Event::Mouse(mouse) => match self.controls.mouse(mouse, area) {
-                        crate::panel_controls::Effect::Size(key) => Some(key),
-                        _ => None,
-                    },
+                    Event::Mouse(mouse) if window.area().height == area.height => {
+                        match self.controls.mouse(mouse, area) {
+                            crate::panel_controls::Effect::Size(key) if mouse.row != area.y => {
+                                Some(key)
+                            }
+                            _ => None,
+                        }
+                    }
                     Event::Key(key) if key.kind == KeyEventKind::Press => {
                         match (key.code, key.modifiers) {
                             (KeyCode::Up, KeyModifiers::SHIFT) => Some(SizeKey::Grow),
@@ -985,6 +1165,7 @@ mod terminal {
                     _ => None,
                 };
                 if let Some(intent) = sizing {
+                    window.cancel_press();
                     self.resize_request = size.apply(intent, area.height);
                     return Ok(None);
                 }
@@ -1010,17 +1191,17 @@ mod terminal {
                 self.input.scroll = 0;
                 return Ok(None);
             }
-            Ok(self.input.event(event, area))
+            Ok(input.window_event(event, &mut window))
         }
     }
 
-    fn run(reader: ModalReader) -> io::Result<(HumanQuestionOutcome, String)> {
+    fn run(reader: ModalReader<'_, '_>) -> io::Result<(HumanQuestionOutcome, String)> {
         run_with(reader, |_, _| Ok(()))
     }
 
     fn run_with(
-        mut reader: ModalReader,
-        mut resize: impl FnMut(&mut ModalReader, u16) -> io::Result<()>,
+        mut reader: ModalReader<'_, '_>,
+        mut resize: impl FnMut(&mut ModalReader<'_, '_>, u16) -> io::Result<()>,
     ) -> io::Result<(HumanQuestionOutcome, String)> {
         let canonical = reader.input.view.fallback().to_string();
         loop {
@@ -1039,6 +1220,9 @@ mod terminal {
             return Ok((outcome, canonical));
         }
     }
+
+    #[cfg(test)]
+    mod decision_tests;
 
     #[cfg(test)]
     mod tests {
@@ -1070,6 +1254,133 @@ mod terminal {
         fn modal_default_selection_never_grants_authority() {
             let view = initial_view(&interaction());
             assert_eq!(view.answer_for_selection().as_deref(), Some("deny"));
+        }
+
+        #[test]
+        fn an_allow_only_request_never_picks_its_first_grant_by_position() {
+            let mut request = interaction();
+            let ControlKind::Choice { options } = &mut request.definition.controls[0].kind else {
+                unreachable!()
+            };
+            options.retain(|o| o.role == SemanticRole::Allow);
+            let mut input = ModalInput::new(&request);
+            let mut layouts = Layouts::for_input(&input);
+            let windows = layouts.open();
+            let mut window = windows.active(&input);
+            let mut term =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 14)).unwrap();
+            term.draw(|f| draw_in(f, &mut input, None, &mut window))
+                .unwrap();
+            let enter = key(KeyCode::Enter, KeyModifiers::NONE);
+            assert_eq!(input.selection(), None);
+            assert_eq!(input.window_event(enter.clone(), &mut window), None);
+            assert_eq!(
+                input.window_event(key(KeyCode::Char('a'), KeyModifiers::NONE), &mut window),
+                None
+            );
+            assert_eq!(
+                input.window_event(enter, &mut window),
+                Some(PromptLine::Line("once".into()))
+            );
+        }
+
+        #[test]
+        fn a_resize_hiding_all_buttons_must_not_accept_a_pending_grant() {
+            let request = interaction();
+            let mut input = ModalInput::new(&request);
+            let mut layouts = Layouts::for_input(&input);
+            let windows = layouts.open();
+            let mut window = windows.active(&input);
+            let enter = key(KeyCode::Enter, KeyModifiers::NONE);
+            input.event(
+                key(KeyCode::Char('a'), KeyModifiers::NONE),
+                Rect::new(0, 0, 80, 20),
+            );
+            assert_eq!(input.selection(), Some(0));
+            for (w, h) in [(6, 10), (50, 3)] {
+                let mut term =
+                    ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+                term.draw(|f| draw_in(f, &mut input, None, &mut window))
+                    .unwrap();
+                assert_eq!(input.window_event(enter.clone(), &mut window), None);
+            }
+            let mut term =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(90, 20)).unwrap();
+            term.draw(|f| draw_in(f, &mut input, None, &mut window))
+                .unwrap();
+            assert_eq!(
+                input.window_event(enter, &mut window),
+                Some(PromptLine::Line("once".into()))
+            );
+        }
+
+        #[test]
+        fn a_folded_live_request_keeps_its_selection_and_needs_a_second_enter() {
+            let mut input = ModalInput::new(&interaction());
+            let mut layouts = Layouts::for_input(&input);
+            let windows = layouts.open();
+            let mut window = windows.active(&input);
+            let mut term =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(90, 20)).unwrap();
+            for code in [KeyCode::F(6), KeyCode::Up, KeyCode::Enter] {
+                term.draw(|f| draw_in(f, &mut input, None, &mut window))
+                    .unwrap();
+                assert_eq!(
+                    input.window_event(key(code, KeyModifiers::NONE), &mut window),
+                    None
+                );
+                assert_eq!(input.selection(), Some(2));
+            }
+            assert!(!window.folded());
+            term.draw(|f| draw_in(f, &mut input, None, &mut window))
+                .unwrap();
+            assert_eq!(
+                input.window_event(key(KeyCode::Enter, KeyModifiers::NONE), &mut window),
+                Some(PromptLine::Line("deny".into()))
+            );
+        }
+
+        /// #3808: long requests used to scroll the offered answers out of view.
+        /// Check the same frame before and after scrolling, including the grip.
+        #[test]
+        fn decision_window_keeps_the_buttons_while_the_request_scrolls() {
+            let mut request = interaction();
+            request.definition.markdown = (0..80).map(|i| format!("Detail {i}\n\n")).collect();
+            let mut input = ModalInput::new(&request);
+            let mut term =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(102, 14)).unwrap();
+            let mut paint = |input: &mut ModalInput| {
+                term.draw(|f| draw(f, input, None)).unwrap();
+                term.backend()
+                    .buffer()
+                    .content
+                    .chunks(102)
+                    .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+                    .collect::<Vec<_>>()
+            };
+            let before = paint(&mut input);
+            assert!(before.iter().any(|line| line.contains("Detail 0")));
+            assert_eq!(
+                input.event(
+                    key(KeyCode::PageDown, KeyModifiers::NONE),
+                    Rect::new(0, 0, 102, 14)
+                ),
+                None
+            );
+            let after = paint(&mut input);
+            assert!(!after.iter().any(|line| line.contains("Detail 0")));
+            for rows in [before, after] {
+                assert!(
+                    rows.iter()
+                        .any(|row| row.contains("[a]llow once") && row.contains("[d]eny")),
+                    "{rows:?}"
+                );
+                assert!(rows
+                    .iter()
+                    .any(|row| row.contains('×') && row.contains("decision required")));
+                assert!(rows.iter().any(|row| row.contains('◢')));
+            }
+            assert_eq!(input.selection(), Some(2));
         }
 
         #[test]
@@ -1160,6 +1471,10 @@ mod terminal {
             };
             let initial = read(&[KeyCode::F(4)]);
             assert!(initial.contains("head") && !initial.contains("END_OF_LINE"));
+            assert!(
+                initial.contains('◀') && initial.contains('▶'),
+                "wide lines need a bottom scrollbar"
+            );
             let mut search = "/END_OF".chars().map(KeyCode::Char).collect::<Vec<_>>();
             search.push(KeyCode::Enter);
             assert!(read(&search).contains("END_OF_LINE"));
@@ -1215,8 +1530,8 @@ mod terminal {
                     .buffer()
                     .content
                     .iter()
-                    .skip(12 * 80)
-                    .take(2 * 80)
+                    .skip(14 * 80)
+                    .take(80)
                     .map(|cell| cell.symbol())
                     .collect();
                 assert!(
@@ -1578,11 +1893,14 @@ mod terminal {
                     ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height))
                         .unwrap();
                 let mut snapshots = Vec::new();
+                let mut layouts = Layouts::new(&interaction);
+                let windows = layouts.open();
+                let mut window = windows.active(&input);
                 let mut all_visible = String::new();
                 let mut reached_end = false;
                 for _ in 0..512 {
                     terminal
-                        .draw(|frame| draw(frame, &mut input, None))
+                        .draw(|frame| draw_in(frame, &mut input, None, &mut window))
                         .unwrap();
                     let buffer = terminal.backend().buffer();
                     let rows: Vec<String> = (0..height)
@@ -1592,8 +1910,9 @@ mod terminal {
                                 .collect()
                         })
                         .collect();
-                    for y in 1..height.saturating_sub(2) {
-                        for x in 1..width.saturating_sub(1) {
+                    let body = input.regions(window.area()).1.body;
+                    for y in body.y..body.bottom() {
+                        for x in body.x..body.right() {
                             all_visible.extend(
                                 buffer
                                     .cell((x, y))
@@ -1604,10 +1923,17 @@ mod terminal {
                             );
                         }
                     }
+                    // The fixed button row is also part of the visible review.
+                    let buttons = window.area().bottom() - 2;
+                    all_visible.extend(
+                        rows[usize::from(buttons)]
+                            .chars()
+                            .filter(|ch| !ch.is_whitespace()),
+                    );
                     snapshots.push(rows.join("\n"));
                     let before = input.scroll;
                     assert_eq!(
-                        input.event(key(KeyCode::PageDown, KeyModifiers::NONE), area),
+                        input.window_event(key(KeyCode::PageDown, KeyModifiers::NONE), &mut window),
                         None
                     );
                     if input.scroll == before {
@@ -1726,7 +2052,7 @@ mod terminal {
             assert!(top.contains("PgUp/PgDn scroll"), "{top}");
             assert!(top.contains("line 1") && !top.contains("line 20"), "{top}");
             assert!(
-                top.contains('█'),
+                top.contains(crate::scrollbar::SCROLL_THUMB),
                 "the right border carries a scrollbar: {top}"
             );
             // Narrower than the legend: the cut takes the tail, and the keys
