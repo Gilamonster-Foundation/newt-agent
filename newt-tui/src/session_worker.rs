@@ -213,6 +213,11 @@ pub(crate) struct PanelWindow {
     /// A `Cell` because the region follows the terminal (#2571): a resize
     /// re-measures it through [`Self::remeasure`] while panels hold `&self`.
     area: std::cell::Cell<ratatui::layout::Rect>,
+    /// Only an operator panel on a saved alternate buffer can move above
+    /// its initial rows. An inline lease never owns the transcript.
+    alternate: bool,
+    #[cfg(unix)]
+    mouse: bool,
     /// The parked presenter's channel. Dropping it is the release; a
     /// [`PanelSignal::Remeasure`] asks for the region again. `None` only in
     /// tests that build a window with nobody waiting on it. Unix-only with its
@@ -261,6 +266,8 @@ impl PanelWindow {
         Self {
             out,
             area: std::cell::Cell::new(area),
+            alternate: false,
+            mouse: true,
             signals,
         }
     }
@@ -294,6 +301,33 @@ impl PanelWindow {
     /// The region currently lent (the driver reads its granted height).
     pub(crate) fn area(&self) -> ratatui::layout::Rect {
         self.area.get()
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn with_presentation(mut self, alternate: bool, mouse: bool) -> Self {
+        self.alternate = alternate;
+        self.mouse = mouse;
+        self
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn mouse_enabled(&self) -> bool {
+        self.mouse
+    }
+
+    pub(crate) fn alternate(&self) -> bool {
+        self.alternate
+    }
+
+    /// The window starts at the granted size. On an alternate screen the
+    /// whole saved buffer is available for dragging and resizing.
+    pub(crate) fn canvas(&self) -> std::io::Result<crate::inline_viewport::InlineTerm> {
+        if !self.alternate {
+            return self.terminal();
+        }
+        let area = self.area();
+        let screen = ratatui::layout::Rect::new(area.x, 0, area.width, area.bottom());
+        crate::inline_viewport::cockpit_panel_terminal(self.output()?, screen)
     }
 
     /// A ratatui terminal fixed to exactly the lent rows.
