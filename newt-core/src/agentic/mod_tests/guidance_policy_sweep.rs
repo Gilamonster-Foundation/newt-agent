@@ -27,7 +27,6 @@ fn catalog_names() -> Vec<String> {
         true,
         true,
         true,
-        true,
         Default::default(),
         crate::agentic::shell_dialect_sentence(false, false),
     )
@@ -112,7 +111,7 @@ fn guidance_under(policy: &ExposureSettings, catalog: &[String]) -> Vec<(&'stati
         ),
         (
             "read_only_action_nudge",
-            read_only_action_nudge(3, Some(2), Some(ledger), None, policy),
+            read_only_action_nudge(3, Some(2), Some(ledger), policy),
         ),
         (
             "pending_plan_completion_nudge (plan update, pack hint)",
