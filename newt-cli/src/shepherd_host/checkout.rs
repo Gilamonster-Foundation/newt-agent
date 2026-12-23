@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use newt_core::{git_hardening, git_staging, Caveats};
 use newt_policy::caveats::permits_path;
 
-use crate::crew::git;
+use crate::flock_workspace::git;
 
 pub(super) fn plan_checkout(
     launch: &Path,
@@ -45,7 +45,7 @@ pub(super) fn plan_checkout(
         }
         Ok((repo, common))
     };
-    let mut pulls = crate::crew::github_refs(prompt);
+    let mut pulls = crate::flock_workspace::github_refs(prompt);
     pulls.retain(|(_, _, kind, _)| kind == "pull");
     pulls.sort();
     pulls.dedup();
@@ -114,7 +114,7 @@ pub(super) fn plan_checkout(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use crate::crew::WorktreeWorkspace;
+    use crate::flock_workspace::WorktreeWorkspace;
 
     /// Grounds the shepherd's mocked placement against independent repositories
     /// with distinct commits, plus a local PR ref behind the nested checkout.
