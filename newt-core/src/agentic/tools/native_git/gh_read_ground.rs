@@ -1,5 +1,85 @@
 // Included inside the existing PR-create broker's isolated resource fixture.
 
+/// A Keychain-backed login has an active account in hosts.yml and no inline
+/// token. Only the fixed credential lookup gets the operator's config. The
+/// read keeps its isolated HOME, config and approved socket.
+#[test]
+#[ignore = "isolated trusted gh and real subprocesses"]
+fn gh_read_keyring_uses_only_the_selected_host_after_approval() {
+    let env = BrokerEnv::new();
+    let repo = repo_on_feature_branch();
+    let config = env.home.path().join(".config/gh");
+    std::fs::create_dir_all(&config).unwrap();
+    let hosts = config.join("hosts.yml");
+    std::fs::write(
+        &hosts,
+        "github.com:\n  user: fixture\notherhost:\n  oauth_token: wrong-token\n",
+    )
+    .unwrap();
+    let record = env.home.path().join("lookups");
+    std::fs::write(
+        env.gh(),
+        format!(
+            r#"#!/bin/sh
+if [ "$*" = "auth token --hostname=github.com" ]; then
+    [ "$GH_CONFIG_DIR" -ef '{config}' ] || exit 31
+    echo lookup >> '{record}'
+    echo '{CANARY}' >&2
+    echo 'fixture-keyring-token'
+    if [ -f '{record}.broken' ]; then echo '{CANARY}'; fi
+    exit 0
+fi
+echo read >> '{record}'
+[ "$*" = "pr list --head feat/publish --state all --repo github.com/o/r" ] || exit 32
+[ "$HOME" -ef "$PWD" ] && [ "$GH_CONFIG_DIR" -ef "$PWD" ] || exit 33
+[ -S "$GH_CONFIG_DIR/http.sock" ] || exit 34
+[ "$GH_TOKEN" = fixture-keyring-token ] || exit 35
+echo '7 MERGED'
+"#,
+            config = config.display(),
+            record = record.display()
+        ),
+    )
+    .unwrap();
+    let mut gate = Gate {
+        allow: false,
+        requests: vec![],
+    };
+    let command = "gh pr list --head feat/publish --state all";
+    for approved in [false, true] {
+        let net = if approved {
+            Scope::only(["github.com".into(), "api.github.com".into()])
+        } else {
+            Scope::none()
+        };
+        let caveats = with_net(&[repo.path()], net);
+        let (out, terminal) =
+            dispatch_run_command_with_gate(repo.path(), command, &caveats, Some(&mut gate));
+        assert_eq!(out.contains("7 MERGED"), approved, "{out}");
+        assert_eq!(record.exists(), approved);
+        for secret in [CANARY, "fixture-keyring-token", "wrong-token"] {
+            assert!(!out.contains(secret) && !terminal.contains(secret));
+        }
+    }
+    assert_eq!(std::fs::read_to_string(&record).unwrap(), "lookup\nread\n");
+    // Never run the read with malformed or ambiguous credential output.
+    std::fs::write(record.with_extension("broken"), "").unwrap();
+    let caveats = with_net(
+        &[repo.path()],
+        Scope::only(["github.com".into(), "api.github.com".into()]),
+    );
+    let (out, terminal) =
+        dispatch_run_command_with_gate(repo.path(), command, &caveats, Some(&mut gate));
+    assert!(out.contains("credential read failed"), "{out}");
+    assert_eq!(
+        std::fs::read_to_string(&record).unwrap(),
+        "lookup\nread\nlookup\n"
+    );
+    for secret in [CANARY, "fixture-keyring-token"] {
+        assert!(!out.contains(secret) && !terminal.contains(secret));
+    }
+}
+
 /// Grounds the in-memory dispatch, host pinning, argv, denial, and output
 /// tests with authenticated executable resolution and a real child. The child
 /// is a stand-in gh: no live forge is contacted. Serial weekly/release tier.
@@ -68,6 +148,17 @@ echo '{}' >&2
     assert_eq!(
         std::fs::read_to_string(&record).unwrap(),
         "issue\nview\n1\n--repo\ngithub.com/o/r\n"
+    );
+    let (out, _) = dispatch_run_command_with_gate(
+        repo.path(),
+        "gh pr list --head feat/publish --state all",
+        &caveats,
+        Some(&mut gate),
+    );
+    assert!(out.contains("issue 1"), "{out}");
+    assert_eq!(
+        std::fs::read_to_string(&record).unwrap(),
+        "pr\nlist\n--head\nfeat/publish\n--state\nall\n--repo\ngithub.com/o/r\n"
     );
     std::fs::remove_file(&record).unwrap();
     let (out, _) = dispatch_run_command_with_gate(

@@ -236,27 +236,17 @@ pub(in crate::agentic::tools) async fn execute(
     }
 }
 
-// The authenticated child only reads the trusted gh credential store. It does
-// not receive the issue text or make the write. Nothing from its output is
-// shown to the model, even when the credential cannot be read.
 async fn github_authorization(
     tools: &TrustedTools,
     cwd: &Path,
 ) -> Result<header::HeaderValue, Failure> {
-    let argv = ["auth", "token", "--hostname=github.com"]
-        .map(String::from)
-        .to_vec();
     let unavailable = (
         "no credential available to trusted gh for github.com",
         ExecOutcome::Unavailable,
     );
-    let bytes = gh_merge::bounded_gh(tools, cwd, argv)
+    let token = super::gh_read::github_token(tools, cwd)
         .await
-        .map_err(|_| unavailable)?;
-    let token = std::str::from_utf8(&bytes).map_err(|_| unavailable)?.trim();
-    if token.is_empty() || !token.bytes().all(|c| c.is_ascii_graphic()) {
-        return Err(unavailable);
-    }
+        .ok_or(unavailable)?;
     let mut authorization =
         header::HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| unavailable)?;
     authorization.set_sensitive(true);

@@ -18,7 +18,14 @@ pub(crate) const PENDING_HINT: &str =
     "Some checks are still pending. Add --watch to this command to wait for them in one call; do not poll.";
 const WATCH_LIMIT: Duration = Duration::from_secs(40 * 60);
 
-pub(in crate::agentic::tools) const UNAVAILABLE: &str = "refused: this gh verb is not available to this session; use standalone `gh pr create` with the task worktree as cwd, `gh pr checks <n>` and `gh pr view <n>` to inspect a PR, or `gh pr merge <n>` to request a governed squash merge of this session's PR. To request issue publication, use standalone `gh issue create --title '<title>' --body '<body>'` from the workspace root or its active task worktree.";
+pub(in crate::agentic::tools) const UNAVAILABLE: &str = concat!(
+    "refused: this gh verb is not available to this session. With the task worktree as cwd, ",
+    "use standalone `gh pr list --head <branch> --state all` to check for existing PRs, ",
+    "`gh pr create` to request a PR, `gh pr checks <n>` and `gh pr view <n>` to inspect a PR, ",
+    "or `gh pr merge <n>` to request a governed squash merge of this session's PR. ",
+    "To request issue publication, use standalone `gh issue create --title '<title>' --body '<body>'` ",
+    "from the workspace root or its active task worktree."
+);
 
 /// Known gh calls with no governed route, including calls delegated to a
 /// shell child. This is routing guidance, not a new confinement boundary.
@@ -107,7 +114,7 @@ fn arguments(argv: &[String]) -> Result<(Vec<String>, Option<String>, bool), &'s
     }
     let (kind, verb) = (argv[1].as_str(), argv[2].as_str());
     let mut result = vec![kind.into(), verb.into()];
-    let (mut repo, mut number, mut watch) = (None, false, false);
+    let (mut repo, mut number, mut watch, mut head) = (None, false, false, false);
     let mut i = 3;
     while i < argv.len() {
         let word = &argv[i];
@@ -119,6 +126,10 @@ fn arguments(argv: &[String]) -> Result<(Vec<String>, Option<String>, bool), &'s
             (_, "--json") if verb != "diff" => "--json",
             ("list", "--limit" | "-L") => "--limit",
             ("list", "--state" | "-s") => "--state",
+            ("list", "--head" | "-H") if kind == "pr" && !head => {
+                head = true;
+                "--head"
+            }
             ("view", "--comments" | "-c") => "--comments",
             ("diff", "--name-only") => "--name-only",
             ("diff", "--patch") => "--patch",
@@ -150,7 +161,10 @@ fn arguments(argv: &[String]) -> Result<(Vec<String>, Option<String>, bool), &'s
             }
             _ => return Err("unsupported gh read argument"),
         };
-        if matches!(canonical, "--repo" | "--json" | "--limit" | "--state") {
+        if matches!(
+            canonical,
+            "--repo" | "--json" | "--limit" | "--state" | "--head"
+        ) {
             let value = match inline {
                 Some(v) => v,
                 None => {
@@ -174,6 +188,8 @@ fn arguments(argv: &[String]) -> Result<(Vec<String>, Option<String>, bool), &'s
                 "--limit" if !value.parse::<usize>().is_ok_and(|n| (1..=100).contains(&n)) => {
                     return Err("limit must be 1 through 100")
                 }
+                "--head" => staging::validate_branch_name(value)
+                    .map_err(|_| "expected a literal branch name for --head")?,
                 "--state"
                     if !matches!(value, "open" | "closed" | "all")
                         && !(kind == "pr" && value == "merged") =>
@@ -390,7 +406,7 @@ async fn run_staged_read(
     caveats: &Caveats,
 ) -> Result<ReadOutcome, String> {
     use std::os::unix::fs::PermissionsExt;
-    let prepare = || -> Result<_, String> {
+    let (_short, staging, child) = {
         step(
             "availability preflight",
             staging::preflight_availability(caveats),
@@ -418,7 +434,10 @@ async fn run_staged_read(
         )?;
         let mut child = step("trusted gh", tools.gh(argv))?;
         pin_environment(&mut child, staging.path(), host);
-        if let Some(token) = step("credential read", host_token(&tools, host))? {
+        if let Some(token) = step(
+            "credential read",
+            host_token(&tools, host, staging.path()).await,
+        )? {
             child.env(
                 if cloud_host(host) {
                     "GH_TOKEN"
@@ -428,9 +447,8 @@ async fn run_staged_read(
                 token,
             );
         }
-        Ok((short, staging, child))
+        (short, staging, child)
     };
-    let (_short, staging, child) = prepare()?;
     super::gh_http::with_approved_http(staging.path(), approved, async {
         let output = tokio::process::Command::from(child)
             .kill_on_drop(true)
@@ -445,13 +463,28 @@ async fn run_staged_read(
     .await
 }
 
-/// The selected host's token from gh's `hosts.yml`, read under HOST authority:
+/// The fixed host-side credential read shared with issue publication. No
+/// model arguments, shell, or raw diagnostics cross this boundary.
+pub(super) async fn github_token(tools: &staging::TrustedTools, cwd: &Path) -> Option<String> {
+    let argv = ["auth", "token", "--hostname=github.com"]
+        .map(String::from)
+        .to_vec();
+    let bytes = super::gh_merge::bounded_gh(tools, cwd, argv).await.ok()?;
+    let token = std::str::from_utf8(&bytes).ok()?.trim();
+    (!token.is_empty() && token.bytes().all(|c| c.is_ascii_graphic())).then(|| token.to_owned())
+}
+
+/// The selected host's login in gh's `hosts.yml`, read under HOST authority:
 /// the file is trust-checked, then opened beneath a handle on its own
 /// directory alone. The session's `fs_read` is neither consulted nor widened,
 /// so the model's file tools never gain access to the credential. Only the
 /// selected host's token is returned, never configuration or aliases.
 #[cfg(unix)]
-fn host_token(tools: &staging::TrustedTools, host: &str) -> Result<Option<String>, String> {
+async fn host_token(
+    tools: &staging::TrustedTools,
+    host: &str,
+    cwd: &Path,
+) -> Result<Option<String>, String> {
     let Some(dir) = staging::trusted_gh_config_dir(tools.ctx()).map_err(|e| e.to_string())? else {
         return Ok(None);
     };
@@ -468,11 +501,26 @@ fn host_token(tools: &staging::TrustedTools, host: &str) -> Result<Option<String
         .unwrap_or_default();
     let config: serde_yaml::Value =
         serde_yaml::from_str(&text).map_err(|_| "invalid gh credentials".to_string())?;
-    Ok(config
-        .get(host)
-        .and_then(|h| h.get("oauth_token"))
-        .and_then(serde_yaml::Value::as_str)
-        .map(str::to_owned))
+    let Some(login) = config.get(host) else {
+        return Ok(None);
+    };
+    if let Some(token) = login.get("oauth_token").and_then(serde_yaml::Value::as_str) {
+        return Ok(Some(token.to_owned()));
+    }
+    // A keyring-backed login records only the active account in hosts.yml.
+    // Keep the actual read inside its private HOME and HTTP socket even here.
+    if host == "github.com"
+        && login
+            .get("user")
+            .and_then(serde_yaml::Value::as_str)
+            .is_some_and(|u| !u.is_empty())
+    {
+        return github_token(tools, cwd)
+            .await
+            .map(Some)
+            .ok_or_else(|| "trusted gh cannot read the active login".into());
+    }
+    Ok(None)
 }
 
 #[cfg(not(unix))]
