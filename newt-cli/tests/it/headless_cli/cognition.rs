@@ -25,7 +25,6 @@ async fn assert_semantic_chat(allowance: Option<u32>, capable: bool) {
     std::fs::write(&instruction, "Finish without calling a tool.\n").unwrap();
     let mut command = common::newt();
     command
-        .env_remove("NEWT_TEAM")
         .args(["--cognition", "meticulous", "--config"])
         .arg(&config)
         .args(["headless", "--cwd"])
