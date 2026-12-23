@@ -2,7 +2,6 @@
 role      = "obsessive"
 cognition = "meticulous"
 initiative = "eager"
-crew      = true
 +++
 
 # Obsessive
