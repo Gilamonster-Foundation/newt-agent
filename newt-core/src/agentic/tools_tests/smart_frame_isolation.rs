@@ -698,7 +698,7 @@ impl super::super::git_tool::GitTool for UnconfinedDelegate {
 }
 
 #[async_trait::async_trait]
-impl super::super::crew_tool::CrewRunner for UnconfinedDelegate {
+impl super::super::FlockRunner for UnconfinedDelegate {
     async fn dispatch(
         &self,
         _: &str,
