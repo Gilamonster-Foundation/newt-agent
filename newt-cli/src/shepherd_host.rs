@@ -366,7 +366,7 @@ fn check_request(worktree: &Path, command: &str) -> Result<ExecRequest, ExecRefu
 }
 
 /// Run `plan` through shepherd members from a plain terminal: what
-/// `newt plan <file> --execute --shepherd` does. Each member start and end
+/// `newt plan <file> --execute` does. Each member start and end
 /// is one printed line; the run's trials are appended to the operator's
 /// trial file. With no session to follow, a seat that names no backend runs
 /// the one this command selects (see `selected_route`).
@@ -375,11 +375,12 @@ pub async fn run_plan_shepherded(
     caveats: &newt_core::Caveats,
     cfg: &newt_core::ResolvedConfig,
     dir: PathBuf,
+    default_check: Option<String>,
 ) -> anyhow::Result<newt_core::agentic::PlanRun> {
     use newt_core::agentic::roster::Roster;
     use newt_core::agentic::shepherd::{persist, run_members, trials_path, Roles, ShepherdRunner};
     let tui = cfg.tui.clone().unwrap_or_default();
-    let host = WorktreeHost::new(dir)?.with_default_check(tui.shepherd_check);
+    let host = WorktreeHost::new(dir)?.with_default_check(default_check);
     let roster = Roster::monotonic();
     let (roles, problems) = Roles::seated(cfg).map_err(anyhow::Error::msg)?;
     for problem in problems {
@@ -407,9 +408,8 @@ pub async fn run_plan_shepherded(
     if let Some(attempts) = tui.shepherd_attempts {
         runner = runner.with_attempts(attempts);
     }
-    // The operator handed this command a plan file and asked for it to be
-    // executed: the acceptance commands written in that file are theirs to
-    // have run, as `--locked-verify` is. They are shown before anything runs.
+    // Only commands from a reviewed file or --locked-verify reach this map.
+    // Show the operator exactly which commands will run.
     let checks: std::collections::BTreeMap<String, String> = plan
         .subtasks
         .iter()
@@ -1909,4 +1909,4 @@ mod tests {
     }
 }
 
-// Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:54 EST | Date: 2026-12-23
+// Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:55 EST | Date: 2026-12-23
