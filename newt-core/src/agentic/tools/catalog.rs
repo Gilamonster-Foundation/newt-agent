@@ -351,7 +351,6 @@ pub(crate) fn merged_tool_definitions(
     with_recall: bool,
     with_memory_fetch: bool,
     git_read_scope: Option<&newt_policy::caveats::Scope<String>>,
-    with_team: bool,
     with_scratchpad: bool,
     with_code_search: bool,
     with_experiential: bool,
@@ -373,7 +372,7 @@ pub(crate) fn merged_tool_definitions(
     // #891) carry `Gate::Always` and ride every session, degrading honestly
     // when their backing source is `None`; the
     // rest are gated on the matching injected `with_*` capability (git PR4,
-    // compose_roster+crew #479, scratchpad #583, code_search #582, experiential
+    // scratchpad #583, code_search #582, experiential
     // #585, scheduled #586/#715/#716). Adding a tool is one `ToolSpec`, which
     // updates this listing AND `ALL_TOOL_NAMES` together — no more drift.
     let mode_tools = mode_tools.into();
@@ -385,7 +384,6 @@ pub(crate) fn merged_tool_definitions(
             with_recall,
             with_memory_fetch,
             git_read_scope.is_some(),
-            with_team,
             with_scratchpad,
             with_code_search,
             with_experiential,
@@ -826,7 +824,6 @@ pub(super) enum Gate {
     Recall,
     MemoryFetch,
     Git,
-    Team,
     Scratchpad,
     CodeSearch,
     Experiential,
@@ -933,16 +930,6 @@ pub(super) const EXTENDED_TOOL_REGISTRY: &[ToolSpec] = &[
         name: "git",
         definition: super::super::git_tool::git_tool_definition,
         gate: Gate::Git,
-    },
-    ToolSpec {
-        name: "compose_roster",
-        definition: super::super::crew_tool::compose_roster_tool_definition,
-        gate: Gate::Team,
-    },
-    ToolSpec {
-        name: "crew",
-        definition: super::super::crew_tool::crew_tool_definition,
-        gate: Gate::Team,
     },
     ToolSpec {
         name: "state_set",
@@ -1133,7 +1120,6 @@ fn gate_satisfied(
     with_recall: bool,
     with_memory_fetch: bool,
     with_git: bool,
-    with_team: bool,
     with_scratchpad: bool,
     with_code_search: bool,
     with_experiential: bool,
@@ -1149,7 +1135,6 @@ fn gate_satisfied(
         Gate::Recall => with_recall,
         Gate::MemoryFetch => with_memory_fetch,
         Gate::Git => with_git,
-        Gate::Team => with_team,
         Gate::Scratchpad => with_scratchpad,
         Gate::CodeSearch => with_code_search,
         Gate::Experiential => with_experiential,
@@ -1307,19 +1292,6 @@ pub(crate) fn resolve_tool_alias(name: &str) -> Option<AliasOutcome> {
         "resume" | "where_were_we" | "where_did_we_leave_off" | "catch_me_up" | "recap" => {
             Some(AliasOutcome::Rewrite("resume_context"))
         }
-        // #716 CREW / DELEGATE — crew/team is the human-only `/team` toggle a
-        // model cannot self-enable, and the targets may be unadvertised, so this
-        // can only ever Correct (never silently Rewrite) and the message must NOT
-        // imply the model can invoke crew itself.
-        "delegate" | "spawn_agent" | "subagent" | "sub_agent" | "crew_dispatch" | "run_crew"
-        | "dispatch_crew" | "fork_agent" | "assign" | "team" => {
-            Some(AliasOutcome::Correct(format!(
-                "'{name}' is not a newt tool. Crew/team delegation is only available once the \
-                 human enables /team this session — you cannot turn it on yourself. When /team \
-                 is on, compose_roster ({{\"mode\"}}) proposes a roster and crew ({{\"task\"}}) \
-                 dispatches it."
-            )))
-        }
         // #725 TOOL-DISCOVERY — the instinctive "which tool does X?" reach. All
         // mean exactly tool_search (a `query` arg, or none — execute_tool_search
         // lists everything on an empty query), so silently Rewrite. `tool_search`
@@ -1328,10 +1300,10 @@ pub(crate) fn resolve_tool_alias(name: &str) -> Option<AliasOutcome> {
         "find_tool" | "search_tools" | "list_tools" | "which_tool" | "available_tools"
         | "what_tools" | "tools" => Some(AliasOutcome::Rewrite("tool_search")),
         // #716 WORKFLOW — no workflow/pipeline primitive exists; redirect to the
-        // plan tools (and crew/team, which needs /team).
+        // plan tools.
         "workflow" | "run_workflow" | "start_workflow" | "pipeline" => Some(AliasOutcome::Correct(
             "newt has no workflow tool; sequence the work with update_plan (the full ordered \
-                 plan with statuses), or delegate subtasks via crew/team (needs /team)."
+                 plan with statuses)."
                 .to_string(),
         )),
         // #727 BUDGET — "how much context do I have left" reaches. get_context_remaining
@@ -1425,33 +1397,6 @@ pub(crate) fn classify_phantom_reach(
     if name == "recall" && r.starts_with("no matches in past conversations") {
         return Some(crate::PhantomResolution::RealToolMiss(
             "recall returned no matches".into(),
-        ));
-    }
-    None
-}
-
-/// #479 (G4): classify a `crew`/`compose_roster` reach made while the crew/team
-/// surface is gated OFF (`advertise_team == false`, the default — the runner is
-/// only built when the operator sets `NEWT_TEAM`).
-///
-/// Pure: given the name the model called and whether the team surface is
-/// advertised this session, decide whether this is a gated-off delegation reach
-/// worth mining. Returns `None` for everything else (non-crew names, or crew
-/// names when the surface is ON — those dispatch normally).
-///
-/// This is a SEPARATE seam from [`classify_phantom_reach`] on purpose: `crew`
-/// and `compose_roster` stay real names in [`ALL_TOOL_NAMES`] (so the ON path is
-/// a normal dispatch and [`is_hallucination`] is unchanged), which means
-/// `classify_phantom_reach` never flags them. The gated-off detection needs the
-/// one fact that function does not have — `advertise_team` — which is known in
-/// the agent loop, so the loop composes the two seams there.
-pub(crate) fn classify_gated_off_reach(
-    name: &str,
-    advertise_team: bool,
-) -> Option<crate::PhantomResolution> {
-    if !advertise_team && (name == "crew" || name == "compose_roster") {
-        return Some(crate::PhantomResolution::GatedOff(
-            "crew/team surface off (NEWT_TEAM)".into(),
         ));
     }
     None
