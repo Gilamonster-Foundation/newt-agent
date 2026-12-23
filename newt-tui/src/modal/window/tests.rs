@@ -16,6 +16,7 @@ fn setup() -> Layout {
 
 #[test]
 fn title_drag_stays_inside_the_live_occurrence_and_reclamps_on_resize() {
+    let _guard = default_choice_fixture();
     let mut runtime = setup();
     let mut window = runtime.open();
     let area = Rect::new(2, 15, 100, 23);
@@ -45,8 +46,163 @@ fn title_drag_stays_inside_the_live_occurrence_and_reclamps_on_resize() {
     }
 }
 
+/// A grip resize used to cap the dialog even when Ctrl-Z enlarged the
+/// host viewport. Zoom must restore the grip size and the selected choice.
+#[test]
+fn zoom_after_a_grip_resize_uses_the_loan_and_restores_the_window() {
+    let _guard = default_choice_fixture();
+    use crate::modal_size::{ModalSize, SizeKey};
+    let mut runtime = setup();
+    let mut window = runtime.open();
+    let area = Rect::new(0, 38, 102, 19);
+    let full = Rect::new(0, 0, 102, 57);
+    let grip = window.project(area, Some(1), |_| 80).grip.unwrap();
+    window.pointer(event(Down(Left), grip.x, grip.y));
+    window.pointer(event(Drag(Left), grip.x - 22, grip.y - 5));
+    window.pointer(event(Up(Left), grip.x - 22, grip.y - 5));
+    let small = window.project(area, Some(1), |_| 80).area;
+    let mut size = ModalSize::new(area.height);
+    window.size_request(&mut size, SizeKey::Zoom, area.height);
+    let zoom = window.project(full, None, |_| 80);
+    assert_eq!(zoom.area, zoom.bounds);
+    assert_eq!(window.dialog.selected(), Some(1));
+    window.size_request(&mut size, SizeKey::Zoom, full.height);
+    assert_eq!(window.project(area, None, |_| 80).area, small);
+    window.size_request(&mut size, SizeKey::Grow, area.height);
+    let grown = window.project(Rect::new(0, 37, 102, 20), None, |_| 80);
+    assert_eq!(grown.area.height, small.height + 1);
+    assert_eq!(grown.area.width, small.width);
+}
+
+/// Underlining a whole response cell painted a horizontal rule across
+/// every inactive choice in a column, including the empty trailing cells.
+#[test]
+fn choices_have_no_underlined_rows_in_either_layout() {
+    let _guard = default_choice_fixture();
+    use newt_core::{
+        interaction_view::{RowKind, ViewRow},
+        markup::spans::{Emphasis, Span},
+    };
+    use ratatui::{backend::TestBackend, style::Modifier, Terminal};
+    let rows = [
+        ViewRow {
+            kind: RowKind::Option { index: 1 },
+            spans: vec![Span::styled("[d]", Emphasis::Strong), Span::plain("eny")],
+        },
+        ViewRow {
+            kind: RowKind::Option { index: 2 },
+            spans: vec![
+                Span::styled("[D]", Emphasis::Strong),
+                Span::plain("eny for this session"),
+            ],
+        },
+    ];
+    let mut layout = Layout::choices(
+        true,
+        &[
+            "[a]llow once (default)".into(),
+            "[d]eny".into(),
+            "[D]eny for this session".into(),
+            "[P]ermanently deny".into(),
+        ],
+    );
+    let mut window = layout.open();
+    for width in [102, 160] {
+        let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
+        let view = window
+            .project(Rect::new(0, 0, width, 20), Some(0), |_| 2)
+            .clone();
+        assert_eq!(view.buttons.len(), 4);
+        assert_eq!(view.response_rows(), if width == 102 { 4 } else { 1 });
+        terminal
+            .draw(|frame| window.paint_choices(frame, Some(0), &rows))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        for button in &view.buttons {
+            let area = rect(button.area);
+            let mut bold = String::new();
+            for x in area.x..area.right() {
+                let cell = &buffer[(x, area.y)];
+                if cell.modifier.contains(Modifier::BOLD) {
+                    bold.push_str(cell.symbol());
+                }
+                assert_eq!(
+                    cell.modifier.contains(Modifier::REVERSED),
+                    button.index == 0
+                );
+                assert!(
+                    !cell.modifier.contains(Modifier::UNDERLINED),
+                    "response {} underlined at {x} in a {width}-column pane",
+                    button.index
+                );
+            }
+            match button.index {
+                0 => assert_eq!(bold.trim(), "> [a]llow once (default)"),
+                1 => assert_eq!(bold, "[d]"),
+                2 => assert_eq!(bold, "[D]"),
+                _ => assert!(bold.is_empty(), "brackets alone do not make a shortcut"),
+            }
+        }
+    }
+}
+
+/// A compact button cannot submit a request when the pointer is in
+/// the empty space beside it. Reopening a dialog picks up the new layout.
+#[test]
+fn compact_choices_ignore_padding_and_follow_session_layout_changes() {
+    let _guard = newt_core::test_guard::GlobalSettingsGuard::acquire();
+    let area = Rect::new(0, 0, 96, 19);
+    let mut layout = setup();
+    for (mode, rows) in [("column", 2), ("row", 1), ("auto", 1)] {
+        newt_core::process_env::set_var("NEWT_DIALOG_LAYOUT", mode);
+        newt_core::process_env::set_var("NEWT_DIALOG_STYLE", "buttons");
+        let mut window = layout.open();
+        let view = window.project(area, Some(1), |_| 1).clone();
+        let target = rect(view.buttons[0].area);
+        let x = target.right() - 1;
+        window.pointer(event(Down(Left), x, target.y));
+        assert_eq!(
+            window.pointer(event(Up(Left), x, target.y)),
+            Pointer::Ignored
+        );
+        assert_eq!(view.response_rows(), rows);
+        assert_eq!(window.dialog.selected(), Some(1));
+        let inside = target.x + if rows == 1 { target.width / 2 } else { 3 };
+        window.pointer(event(Down(Left), inside, target.y));
+        assert_eq!(
+            window.pointer(event(Up(Left), inside, target.y)),
+            Pointer::Chosen(0)
+        );
+    }
+}
+
+/// The plain presentation keeps a visible pointer even in monochrome.
+#[test]
+fn plain_choices_keep_the_pointer_without_a_background() {
+    use ratatui::{backend::TestBackend, style::Modifier, Terminal};
+    let _guard = newt_core::test_guard::GlobalSettingsGuard::acquire();
+    newt_core::process_env::set_var("NEWT_DIALOG_LAYOUT", "column");
+    newt_core::process_env::set_var("NEWT_DIALOG_STYLE", "plain");
+    let mut layout = setup();
+    let mut window = layout.open();
+    let mut terminal = Terminal::new(TestBackend::new(80, 18)).unwrap();
+    let view = window
+        .project(Rect::new(0, 0, 80, 18), Some(1), |_| 2)
+        .clone();
+    terminal.draw(|frame| window.paint(frame, Some(1))).unwrap();
+    let buffer = terminal.backend().buffer();
+    for button in &view.buttons {
+        let cell = &buffer[(button.area.x, button.area.y)];
+        assert_eq!(cell.symbol(), if button.index == 1 { ">" } else { " " });
+        assert!(!cell
+            .modifier
+            .intersects(Modifier::REVERSED | Modifier::UNDERLINED));
+    }
+}
+
 #[test]
 fn only_a_matched_release_can_choose_a_live_button() {
+    let _guard = default_choice_fixture();
     let mut runtime = setup();
     let mut window = runtime.open();
     let area = Rect::new(0, 15, 90, 14);
@@ -78,9 +234,13 @@ fn only_a_matched_release_can_choose_a_live_button() {
 
 #[test]
 fn a_clipped_button_needs_another_click_and_resizing_cancels_the_preview() {
+    let _guard = default_choice_fixture();
     let mut runtime = Layout::choices(
         true,
-        &["Confirm for this entire session".into(), "Back".into()],
+        &[
+            "Confirm for this entire session and future sessions".into(),
+            "Back".into(),
+        ],
     );
     let mut window = runtime.open();
     for width in [42, 40] {
@@ -109,6 +269,7 @@ fn a_clipped_button_needs_another_click_and_resizing_cancels_the_preview() {
 
 #[test]
 fn the_scrollbar_and_close_control_cannot_answer() {
+    let _guard = default_choice_fixture();
     let mut runtime = setup();
     let mut window = runtime.open();
     let view = window.project(Rect::new(0, 0, 82, 20), Some(1), |_| 140);
