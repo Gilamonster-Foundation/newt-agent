@@ -5,7 +5,6 @@ description = "produce a plan or design before implementing — understand const
 # Top-level WorkflowConfig fields — MUST stay before [classifier] opens a
 # sub-table, or TOML parses them as unknown (silently ignored) keys of
 # [classifier] instead of top-level fields.
-delegate_hint = "A plan benefits from an independent, skeptical second opinion before it's treated as final — delegate a critique pass to crew (or run several critique angles in parallel) rather than only self-reviewing your own draft, since a single author is the worst judge of their own blind spots."
 progress_horizon_rounds = 6
 
 [classifier]
@@ -54,8 +53,8 @@ steer = "Name concrete files/functions/seams the plan touches, not vague intenti
 [[steps]]
 id = "adversarial_check"
 title = "Get a skeptical second opinion before finalizing"
-steer = "Argue the strongest case against your own draft, or delegate an independent critique to crew — a plan that has never been argued against hasn't really been tested"
-tools = ["crew"]
+steer = "Test the strongest objection to the draft against the code and record the trade-offs."
+tools = ["read_file", "grep"]
 
 [[steps]]
 id = "finalize"
