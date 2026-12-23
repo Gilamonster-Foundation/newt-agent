@@ -37,7 +37,7 @@ use newt_core::confined_exec::{build_tool_request, ConstrainedExecutor, ExecRefu
 use newt_core::Scope;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader};
 
-use crate::crew::{crew_normalize_commands, worktree_id, WorktreeWorkspace};
+use crate::flock_workspace::{flock_normalize_commands, worktree_id, WorktreeWorkspace};
 mod checkout;
 mod flock;
 use checkout::plan_checkout;
@@ -400,7 +400,7 @@ pub async fn run_plan_shepherded(
         std::sync::Arc::new(host),
         roles,
         std::sync::Arc::clone(&roster),
-        // `--execute` is the operator's gesture, as it is for a crew.
+        // `--execute` is the operator's approval.
         newt_core::agentic::Presence::Prompt,
         routes,
     );
@@ -653,20 +653,16 @@ fn landing_message(
     let Some((first, rest)) = models.split_first() else {
         return subject.to_string();
     };
-    let others: Vec<Attribution> = rest
+    let mut landing = CommitAttribution::from_identity(first.clone(), identity);
+    landing.harness_name.push_str(" flock");
+    let others: Vec<_> = rest
         .iter()
-        .map(|model| {
-            Attribution::new(
-                model.clone(),
-                newt_core::build_info::harness_name(),
-                newt_core::build_info::PACKAGE_VERSION,
-                identity.email.clone(),
-            )
-            .with_build(newt_core::build_info::SOURCE_ID)
+        .map(|model| Attribution {
+            model: model.clone(),
+            ..landing.active_attribution()
         })
         .collect();
-    CommitAttribution::from_identity(first.clone(), identity)
-        .finalize_message_with(subject, &others)
+    landing.finalize_message_with(subject, &others)
 }
 
 #[async_trait]
@@ -739,7 +735,7 @@ impl MemberHost for WorktreeHost {
     }
 
     fn formatters(&self, workspace: &str) -> Vec<String> {
-        crew_normalize_commands(Path::new(workspace))
+        flock_normalize_commands(Path::new(workspace))
     }
 
     async fn check(&self, workspace: &str, command: &str, run: &Roster) -> CheckRun {
@@ -790,8 +786,11 @@ impl MemberHost for WorktreeHost {
     }
 
     fn checkout_tip_containing(&self, commit: &str) -> Option<String> {
-        let head = crate::crew::git(&self.dir, &["rev-parse", "--verify", "HEAD^{commit}"]).ok()?;
-        crate::crew::git(&self.dir, &["merge-base", "--is-ancestor", commit, &head]).ok()?;
+        let head =
+            crate::flock_workspace::git(&self.dir, &["rev-parse", "--verify", "HEAD^{commit}"])
+                .ok()?;
+        crate::flock_workspace::git(&self.dir, &["merge-base", "--is-ancestor", commit, &head])
+            .ok()?;
         Some(head)
     }
 
@@ -884,9 +883,9 @@ impl MemberHost for WorktreeHost {
         // session works after a run, so it is removed only if git agrees
         // (no `--force`) and is otherwise left where it is.
         let kept = task.take().and_then(|earlier| {
-            let _ = crate::crew::git(&self.dir, &["worktree", "prune"]);
+            let _ = crate::flock_workspace::git(&self.dir, &["worktree", "prune"]);
             let removed = !earlier.exists()
-                || crate::crew::git(
+                || crate::flock_workspace::git(
                     &self.dir,
                     &["worktree", "remove", &earlier.to_string_lossy()],
                 )
@@ -913,7 +912,7 @@ impl MemberHost for WorktreeHost {
     fn branch_at(&self, commit: &str) -> Option<String> {
         // A step lands on its own `shepherd/…` branch, and steps are a
         // chain, so the last one to land is the branch that holds them all.
-        let branches = crate::crew::git(
+        let branches = crate::flock_workspace::git(
             &self.dir,
             &[
                 "for-each-ref",
@@ -1529,7 +1528,7 @@ mod tests {
     #[test]
     fn a_changes_paths_come_from_git_whatever_the_diff_settings() {
         let repo = tempfile::tempdir().unwrap();
-        let git = |dir: &Path, args: &[&str]| crate::crew::git(dir, args).unwrap();
+        let git = |dir: &Path, args: &[&str]| crate::flock_workspace::git(dir, args).unwrap();
         for args in [
             vec!["init", "-q"],
             vec!["config", "user.email", "t@t"],
@@ -1583,7 +1582,7 @@ mod tests {
     #[test]
     fn what_a_command_builds_into_the_lanes_target_is_not_part_of_the_change() {
         let repo = tempfile::tempdir().unwrap();
-        let git = |dir: &Path, args: &[&str]| crate::crew::git(dir, args).unwrap();
+        let git = |dir: &Path, args: &[&str]| crate::flock_workspace::git(dir, args).unwrap();
         for args in [
             vec!["init", "-q"],
             vec!["config", "user.email", "t@t"],
@@ -1693,6 +1692,32 @@ mod tests {
         assert!(!end.never_started());
     }
 
+    /// #3833: every model that contributed to an accepted step needs the
+    /// member qualifier. A custom address must keep the full harness name.
+    #[test]
+    fn flock_landings_identify_the_member_context_for_each_contributor() {
+        let mut identity = newt_core::AgentIdentity::default();
+        let models = [
+            "first".to_string(),
+            "second".to_string(),
+            "first".to_string(),
+        ];
+        let message = landing_message("Apply step", &models, &identity);
+        for model in ["first", "second"] {
+            assert_eq!(
+                message
+                    .matches(&format!("Co-authored-by: {model} (flock v"))
+                    .count(),
+                1,
+                "{message}"
+            );
+        }
+        identity.email = "member@example.org".into();
+        let custom = landing_message("Apply step", &models, &identity);
+        assert_eq!(custom.matches("(newt-agent flock v").count(), 2, "{custom}");
+        assert_eq!(custom.matches("<member@example.org>").count(), 2);
+    }
+
     #[test]
     fn a_landed_step_credits_each_model_once_through_the_shared_finalizer() {
         let identity = newt_core::AgentIdentity::default();
@@ -1709,7 +1734,7 @@ mod tests {
 
     /// #3370, review: the earlier task worktree is where the session works
     /// after a run, so a later run removes it only when git agrees. Real
-    /// repository, as the other `crew` git behaviour is tested.
+    /// repository, like the Git worktree tests.
     #[test]
     fn a_later_run_replaces_a_clean_worktree_but_keeps_one_with_changes() {
         let repo = tempfile::tempdir().unwrap();
@@ -1723,11 +1748,11 @@ mod tests {
             vec!["config", "user.name", "t"],
             vec!["config", "core.autocrlf", "false"],
         ] {
-            crate::crew::git(&dir, &args).unwrap();
+            crate::flock_workspace::git(&dir, &args).unwrap();
         }
         std::fs::write(dir.join("a.txt"), "a\n").unwrap();
-        crate::crew::git(&dir, &["add", "-A"]).unwrap();
-        crate::crew::git(&dir, &["commit", "-qm", "init"]).unwrap();
+        crate::flock_workspace::git(&dir, &["add", "-A"]).unwrap();
+        crate::flock_workspace::git(&dir, &["commit", "-qm", "init"]).unwrap();
         let host = WorktreeHost {
             dir: dir.clone(),
             newt: PathBuf::new(),
@@ -1883,3 +1908,5 @@ mod tests {
         );
     }
 }
+
+// Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:54 EST | Date: 2026-12-23
