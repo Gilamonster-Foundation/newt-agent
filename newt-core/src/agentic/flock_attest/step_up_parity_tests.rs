@@ -1,15 +1,15 @@
-//! #3160: `step_up` is a copy of the part of agent-bridle-core's step-up module that the crew
+//! #3160: `step_up` is a copy of the part of agent-bridle-core's step-up module that the flock
 //! `attest` decision reads, so that decision needs no confinement backend. While bridle is a dependency
 //! the two must agree on what the decision and a policy file rest on: the presence ladder (its
 //! order, Debug text and wire form), how a requirement is built and judged, which rule a policy
-//! picks for a request, and the JSON a policy crosses in. The crew policy and `crew_authz` are
+//! picks for a request, and the JSON a policy crosses in. The flock policy and `flock_authz` are
 //! also held to what they were when they were written on bridle's types.
 //!
 //! This file names bridle, so it is gated with the dependency (the `confine` feature) at the end
 //! of the series.
 
-use crate::agentic::crew_attest::step_up as ours;
-use crate::agentic::crew_attest::{crew_authz, crew_step_up_policy, CrewAuthz};
+use crate::agentic::flock_attest::step_up as ours;
+use crate::agentic::flock_attest::{flock_authz, flock_step_up_policy, FlockAuthz};
 use agent_bridle as theirs;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -51,7 +51,7 @@ fn the_presence_ladder_orders_prints_and_serializes_as_bridles_does() {
     // `a` and `b` are two rungs of the copy's ladder; `ta` and `tb` are those rungs of bridle's.
     for ((a, ta), wire) in PRESENCES.into_iter().zip(["none", "prompt", "passkey"]) {
         for (b, tb) in PRESENCES {
-            // `crew_authz` asks `established < required`.
+            // `flock_authz` asks `established < required`.
             assert_eq!(
                 (a < b, a == b, a.cmp(&b)),
                 (ta < tb, ta == tb, ta.cmp(&tb)),
@@ -60,7 +60,7 @@ fn the_presence_ladder_orders_prints_and_serializes_as_bridles_does() {
             orderings.insert(a.cmp(&b));
         }
         assert_eq!((to_theirs(a), to_ours(ta)), (ta, a));
-        // The crew runner prints a presence with `{:?}` in its denial.
+        // The flock runner prints a presence with `{:?}` in its denial.
         assert_eq!(format!("{a:?}"), format!("{ta:?}"));
         // One wire form, which each side reads from the other.
         assert_eq!((json(&a), json(&ta)), (json(&wire), json(&wire)));
@@ -111,22 +111,22 @@ fn a_requirement_is_built_and_judged_as_bridles_is() {
     assert_eq!(judged, [false, true, true]);
 }
 
-/// The grid policy: rule `i` is tagged `100 + i`. It mixes selectors from the crew policy, the
+/// The grid policy: rule `i` is tagged `100 + i`. It mixes selectors from the flock policy, the
 /// existing and inherited tests and bridle's push policy with the boundaries around them: a
 /// longer selector over a shorter one, `**`, an exact resource, a second `:`, two selectors of
 /// one length that match the same request, a bare `*`, and an empty resource, selector and tool.
 const SELECTORS: [&str; 15] = [
     "compose_roster",
-    "crew",
-    "crew:secrets/*",
-    "crew:secrets/prod/*",
+    "flock",
+    "flock:secrets/*",
+    "flock:secrets/prod/*",
     "git.push:github.com/org/*",
     "git.push:github.com/org/r**",
     "fs.delete:/tmp/important/a",
     "fs.delete:/tmp/*",
     "a:b:c",
-    "crew:ab*",
-    "crew:a**",
+    "flock:ab*",
+    "flock:a**",
     "empty:",
     "star:*",
     "",
@@ -136,11 +136,11 @@ const SELECTORS: [&str; 15] = [
 /// The tag of the grid policy's default.
 const DEFAULT_TAG: u64 = 999;
 
-/// Every tool a selector names, one the crew policy names and the grid does not (`team`), and
+/// Every tool a selector names, one the flock policy names and the grid does not (`team`), and
 /// one nothing names.
 const TOOLS: [&str; 10] = [
     "compose_roster",
-    "crew",
+    "flock",
     "team",
     "git.push",
     "fs.delete",
@@ -271,10 +271,13 @@ fn the_policy_picks_bridles_rule_for_every_selector_and_request() {
     let every_tag: BTreeSet<u64> = (100..=114).chain([DEFAULT_TAG]).collect();
     assert_eq!(winners, every_tag);
 
-    // `crew:ab*` (109) and `crew:a**` (110) are one length and both match `abc`: the one listed
+    // `flock:ab*` (109) and `flock:a**` (110) are one length and both match `abc`: the one listed
     // first wins, on both sides.
-    assert_eq!(picked(&ours_listed, &theirs_listed, "crew", "abc"), 109);
-    assert_eq!(picked(&ours_reversed, &theirs_reversed, "crew", "abc"), 110);
+    assert_eq!(picked(&ours_listed, &theirs_listed, "flock", "abc"), 109);
+    assert_eq!(
+        picked(&ours_reversed, &theirs_reversed, "flock", "abc"),
+        110
+    );
 
     // Each selector alone, over a default of none: it wins some requests and loses the rest.
     for rule in &rules {
@@ -288,8 +291,8 @@ fn the_policy_picks_bridles_rule_for_every_selector_and_request() {
     }
 }
 
-/// `crew_step_up_policy` as it was written on bridle's types before the copy.
-fn bridles_crew_policy() -> theirs::StepUpPolicy {
+/// `flock_step_up_policy` as it was written on bridle's types before the copy.
+fn bridles_flock_policy() -> theirs::StepUpPolicy {
     theirs::StepUpPolicy::new(
         vec![
             theirs::Rule {
@@ -297,7 +300,7 @@ fn bridles_crew_policy() -> theirs::StepUpPolicy {
                 requirement: theirs::AttestRequirement::NONE,
             },
             theirs::Rule {
-                selector: "crew".to_string(),
+                selector: "flock".to_string(),
                 requirement: theirs::AttestRequirement::presence(theirs::Presence::Prompt),
             },
             theirs::Rule {
@@ -309,9 +312,9 @@ fn bridles_crew_policy() -> theirs::StepUpPolicy {
     )
 }
 
-/// `crew_authz` as it was written on bridle's types before the copy. `None` is allow; `Some` is
+/// `flock_authz` as it was written on bridle's types before the copy. `None` is allow; `Some` is
 /// the presence it holds for.
-fn bridles_crew_authz(
+fn bridles_flock_authz(
     policy: &theirs::StepUpPolicy,
     op: &str,
     resource: &str,
@@ -331,14 +334,14 @@ fn secrets_policies() -> (ours::StepUpPolicy, theirs::StepUpPolicy) {
     (
         ours::StepUpPolicy::new(
             vec![ours::Rule {
-                selector: "crew:secrets/*".to_string(),
+                selector: "flock:secrets/*".to_string(),
                 requirement: ours::AttestRequirement::presence(ours::Presence::Passkey),
             }],
             ours::AttestRequirement::NONE,
         ),
         theirs::StepUpPolicy::new(
             vec![theirs::Rule {
-                selector: "crew:secrets/*".to_string(),
+                selector: "flock:secrets/*".to_string(),
                 requirement: theirs::AttestRequirement::presence(theirs::Presence::Passkey),
             }],
             theirs::AttestRequirement::NONE,
@@ -347,26 +350,26 @@ fn secrets_policies() -> (ours::StepUpPolicy, theirs::StepUpPolicy) {
 }
 
 #[test]
-fn the_crew_policy_and_decision_are_what_they_were_on_bridles_types() {
-    let wire = serde_json::to_string(&crew_step_up_policy()).unwrap();
+fn the_flock_policy_and_decision_are_what_they_were_on_bridles_types() {
+    let wire = serde_json::to_string(&flock_step_up_policy()).unwrap();
     let read_by_bridle: theirs::StepUpPolicy = serde_json::from_str(&wire).unwrap();
-    assert_eq!(read_by_bridle, bridles_crew_policy());
+    assert_eq!(read_by_bridle, bridles_flock_policy());
 
     let mut decisions = BTreeSet::new();
     for (ours_policy, theirs_policy) in [
-        (crew_step_up_policy(), bridles_crew_policy()),
+        (flock_step_up_policy(), bridles_flock_policy()),
         secrets_policies(),
     ] {
-        for op in ["compose_roster", "crew", "team", "mystery_op", ""] {
+        for op in ["compose_roster", "flock", "team", "mystery_op", ""] {
             for resource in ["", "add a flag", "build X", "secrets/rotate"] {
                 for (established, theirs_established) in PRESENCES {
-                    let decided = match crew_authz(&ours_policy, op, resource, established) {
-                        CrewAuthz::Allow => None,
-                        CrewAuthz::NeedsAttest(needed) => Some(to_theirs(needed)),
+                    let decided = match flock_authz(&ours_policy, op, resource, established) {
+                        FlockAuthz::Allow => None,
+                        FlockAuthz::NeedsAttest(needed) => Some(to_theirs(needed)),
                     };
                     assert_eq!(
                         decided,
-                        bridles_crew_authz(&theirs_policy, op, resource, theirs_established),
+                        bridles_flock_authz(&theirs_policy, op, resource, theirs_established),
                         "{op:?} over {resource:?}, established {established:?}"
                     );
                     decisions.insert(decided);
