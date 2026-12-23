@@ -206,11 +206,37 @@ request only reopens it.
 
 For a decision, **Page Up**, **Page Down** and the wheel scroll the details
 without changing the answer. Use the arrow keys or the displayed shortcut
-to select an answer, then press **Enter**. The buttons stay below the
-details. Narrow windows show the group containing the selection. Clicking
-a complete caption submits that choice. If the caption ends in **…**, the
+to select an answer, then press **Enter**. The choices stay below the
+details. By default, long labels move into a column. If only some
+choices fit, click **◀** or **▶** on the bottom border to change pages.
+Changing pages keeps the request open. **Ctrl+Z** zooms and restores it.
+
+Clicking a complete caption submits that choice. If the caption ends in **…**, the
 first click previews the action. Read its scope before clicking again or
 pressing Enter. **Esc** dismisses the request.
+
+In **Settings → Session**, change **dialog choice style** and **dialog
+choice layout** independently. The next decision uses the new settings.
+The shortcuts are case sensitive. For example, **d** denies one request
+and **D** denies it for the session when the dialog offers those choices.
+
+| Setting | Default | Other options |
+| --- | --- | --- |
+| `dialog-style` | `menu` accents the shortcuts and highlights the selection | `buttons` puts a background behind each caption. `plain` marks the selection with `>`. |
+| `dialog-layout` | `auto` fits the choices to the available width | `row` places them side by side. `column` puts each on its own line. |
+
+To try compact buttons in a column for the current session, enter
+
+```text
+/settings dialog-style buttons
+/settings dialog-layout column
+```
+
+Append `--save` to either command outside an ephemeral session to keep
+that preference. In `config.toml`, use `dialog_style` and `dialog_layout`
+under `[tui]`. The session overrides are `NEWT_DIALOG_STYLE` and
+`NEWT_DIALOG_LAYOUT`. These settings change how the choices appear.
+The harness still decides which actions it offers.
 
 For a clarification, click a row to select it or its checkbox to mark it.
 The answer stays above the key hint while you scroll. In a session with
@@ -430,7 +456,7 @@ while the model list loads. Esc returns to the chooser. Left/Right on the model
 field cycles through models discovered from that endpoint. Enter saves the backend
 configuration. Use `/model` to change the model for the active conversation.
 
-The [Rich session](#edit-the-rich-session-layout) uses NewtUI 0.2.0 for
+The [Rich session](#edit-the-rich-session-layout) uses NewtUI 0.2.1 for
 layout, dialogs and settings dials. Newt decodes terminal events, validates
 settings and performs the writes. See the [first adoption step](../docs/ROADMAP.md#step-131--shared-panel-key-and-close-vocabulary)
 for the original component boundary.
