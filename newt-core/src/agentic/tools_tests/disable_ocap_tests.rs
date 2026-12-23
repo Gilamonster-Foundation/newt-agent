@@ -220,7 +220,6 @@ async fn run_tool_with_floor(
         None,
         exec_floor,
         None, // git_tool
-        None, // crew_runner
         None, // scratchpad_store
         None, // code_search
         None, // where_is
@@ -945,7 +944,6 @@ async fn unrestricted_write_and_delete_confirm_through_permission_gate() {
         Some(&mut gate),
         None,
         None, // git_tool
-        None, // crew_runner
         None, // scratchpad_store
         None, // code_search
         None, // where_is
@@ -974,7 +972,6 @@ async fn unrestricted_write_and_delete_confirm_through_permission_gate() {
         Some(&mut gate),
         None,
         None, // git_tool
-        None, // crew_runner
         None, // scratchpad_store
         None, // code_search
         None, // where_is
@@ -1348,7 +1345,6 @@ async fn yolo_never_consults_the_permission_gate_for_exec() {
         Some(&mut gate),
         None,
         None, // git_tool
-        None, // crew_runner
         None, // scratchpad_store
         None, // code_search
         None, // where_is
@@ -1417,7 +1413,6 @@ async fn run_command_with_legacy_git(
         None, // permission_gate
         None, // exec_floor
         Some(&UnexpectedEmbeddedGit as &dyn crate::agentic::GitTool),
-        None, // crew_runner
         None, // scratchpad_store
         None, // code_search
         None, // where_is
@@ -1450,7 +1445,6 @@ async fn run_command_with_legacy_git_and_gate(
         Some(permission_gate),
         None, // exec_floor
         Some(&UnexpectedEmbeddedGit as &dyn crate::agentic::GitTool),
-        None, // crew_runner
         None, // scratchpad_store
         None, // code_search
         None, // where_is
@@ -1545,7 +1539,6 @@ async fn routed_cargo_test_reaches_the_confined_build_lane() {
         Some(&mut gate),
         None,
         None, // git_tool
-        None, // crew_runner
         None, // scratchpad_store
         None, // code_search
         None, // where_is
@@ -2013,7 +2006,6 @@ async fn issue_3778_build_exec_runs_only_a_build_tool() {
             None,
             None,
             None,
-            None,
         )
         .await;
         assert!(
@@ -2056,7 +2048,6 @@ async fn failed_routed_build_ledgers_not_ok() {
         None, // permission_gate
         None,
         None, // git_tool
-        None, // crew_runner
         None, // scratchpad_store
         None, // code_search
         None, // where_is
@@ -2086,7 +2077,6 @@ async fn failed_routed_build_ledgers_not_ok() {
         20,
         &caveats,
         &mut NoMcp,
-        None,
         None,
         None,
         None,
@@ -2188,7 +2178,6 @@ async fn just_with_justfile_one_level_up_falls_back_to_exec_not_error() {
         None,
         None,
         None,
-        None,
     )
     .await;
 
@@ -2231,7 +2220,6 @@ async fn a_routed_short_timeout_wrapper_honours_its_own_wall_not_the_lane_wall()
         None, // permission_gate
         None, // exec_floor
         None, // git_tool
-        None, // crew_runner
         None, // scratchpad_store
         None, // code_search
         None, // where_is
@@ -2331,7 +2319,6 @@ async fn a_failing_build_piped_to_tail_still_reports_the_real_failure() {
         20,
         &caveats,
         &mut NoMcp,
-        None,
         None,
         None,
         None,
@@ -2479,7 +2466,6 @@ async fn a_failing_build_with_a_trailing_exit_echo_still_reports_the_real_failur
         None,
         None,
         None,
-        None,
     )
     .await;
 
@@ -2528,7 +2514,6 @@ async fn a_passing_build_piped_to_head_keeps_the_pass_and_trims_to_the_first_lin
         20,
         &caveats,
         &mut NoMcp,
-        None,
         None,
         None,
         None,
@@ -2607,7 +2592,6 @@ async fn routed_cargo_plus_stable_resolves_the_toolchain_in_the_confined_lane() 
         None,
         None,
         None,
-        None,
     )
     .await;
 
@@ -2668,7 +2652,6 @@ async fn a_noop_cd_to_the_workspace_root_still_routes_and_says_so() {
         None,
         None,
         None,
-        None,
     )
     .await;
 
@@ -2713,7 +2696,6 @@ async fn a_cd_prefixed_subdirectory_routes_and_says_so() {
         20,
         &caveats,
         &mut NoMcp,
-        None,
         None,
         None,
         None,
@@ -2806,7 +2788,6 @@ async fn lifecycle_run_of_build_tool_requests_build_authority() {
         None,
         None,
         None,
-        None,
     )
     .await;
 
@@ -2880,7 +2861,6 @@ async fn lifecycle_run_of_non_build_tool_does_not_request_build_authority() {
         None,
         None,
         Some(&mut gate),
-        None,
         None,
         None,
         None,
