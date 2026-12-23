@@ -2,7 +2,7 @@
 # Grade a completed autonomous eval RUN end-to-end (not just the live binary).
 #
 # Given the throwaway checkout an eval ran in + the base SHA it forked from, this:
-#   1. finds the final consolidated crew branch (leaf chaining lands them in order),
+#   1. checks the recorded final result against its Git tip,
 #   2. builds `newt` from that branch (warm CARGO_TARGET_DIR),
 #   3. runs the behavioral grader (grade-548.sh) on that binary  ← the real grade,
 #   4. summarizes what the run actually changed (diff stat + did it touch the real
@@ -24,20 +24,20 @@ git -C "$THROW" rev-parse --verify "$BASE" >/dev/null 2>&1 || {
   exit 2
 }
 
-FINAL="$(git -C "$THROW" branch --format='%(refname:short)' | grep '^crew/' | tail -1)"
-if [ -z "$FINAL" ]; then
-  echo "grade-run: no crew/* branch in $THROW (run produced no leaves)" >&2
-  echo '{"graded":false,"reason":"no crew branch"}'
+source "$HERE/flock-result.sh"
+if ! FINAL="$(flock_result "$THROW" "$BASE")"; then
+  echo "grade-run: no verified final result in $THROW/.plan.log" >&2
+  echo '{"graded":false,"reason":"no completed flock result"}'
   exit 0
 fi
 
 # Run-shape facts (independent of building).
-n_leaves="$(git -C "$THROW" branch --list 'crew/*' | wc -l | tr -d ' ')"
+n_leaves="$(flock_landings "$THROW")"
 files_changed="$(git -C "$THROW" diff --name-only "$BASE".."$FINAL" | tr '\n' ',' | sed 's/,$//')"
 help_lines_delta="$(git -C "$THROW" diff "$BASE".."$FINAL" -- newt-tui/src/help.rs | grep -cE '^[-+]' || true)"
 
 # Build newt from the consolidated result, then behaviorally grade it.
-git -C "$THROW" checkout -q "$FINAL" 2>/dev/null
+git -C "$THROW" checkout -q --detach "$FINAL" || exit 1
 if CARGO_TARGET_DIR="$TARGET" cargo build -q --manifest-path "$THROW/Cargo.toml" -p newt-agent >/dev/null 2>&1; then
   BIN="$TARGET/debug/newt"
   grade_json="$("$HERE/grade-548.sh" "$BIN" 2>/dev/null)"
@@ -59,3 +59,5 @@ printf '%s,"built":%s,"leaves":%s,"help_lines_delta":%s,"files":"%s"}\n' \
   echo "  help_lines Δ : ${help_lines_delta} line(s) in newt-tui/src/help.rs"
   echo "  built ok     : ${built}"
 } >&2
+
+# Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:55 EST | Date: 2026-12-23
