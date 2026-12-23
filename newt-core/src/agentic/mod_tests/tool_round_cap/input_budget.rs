@@ -61,7 +61,6 @@ fn mid_sized_pair_budget(task: &str, responses_wire: bool) -> usize {
         false,
         false,
         false,
-        false,
         Default::default(),
         crate::agentic::shell_dialect_sentence(false, false),
     );
