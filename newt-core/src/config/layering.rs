@@ -118,13 +118,7 @@ pub(crate) const CONTROL_PLANE_KEYS: &[&str] = &[
     // owned. Same class as `discovery`: a repo has no business telling the
     // operator which hosts they own.
     "network",
-    // `[crews.*].test` / `loop_program` are shell verification commands run on
-    // `newt crew` (config/crew.rs Crew.test → WorktreeWorkspace test_cmd → sh -c),
-    // and a `[loadouts.*]` with only a model passes validation — so a project
-    // overlay could mint a command by declaring the sole crew (auto-selected).
-    // Confined by `run_confined_build`, but still config-minted exec authority:
-    // strip both so an untrusted overlay cannot introduce a crew/loadout at all.
-    "crews",
+    // Project overlays cannot supply operator loadouts.
     "loadouts",
     // `[tui.permissions]` is the SESSION AUTHORITY preset — `to_caveats()` turns
     // it into the caveats the turn runs under (config/permissions.rs mcp_probe_caveats /
