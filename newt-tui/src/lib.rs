@@ -14,7 +14,6 @@ mod chat;
 mod codex_env;
 mod color;
 mod context_window;
-mod crew_form;
 mod devops;
 mod flock_intake;
 #[cfg(feature = "flock")]
@@ -405,30 +404,6 @@ pub async fn run_setup_target_with_model(
     setup::run_target(target, token_env, token_file, model, yes, config_path).await
 }
 
-/// Run the interactive crew-settings form — used by `newt crew --edit [name]`
-/// and the in-session `/crew edit`. Prompts field-by-field (planner/navigator/
-/// triage loadouts, control loop, test command, budgets), previews, and writes
-/// `~/.newt/crews/<name>.toml`. A cooked-terminal prompt/response form (NOT a
-/// ratatui surface — `docs/decisions/plain_scroller_tui.md`).
-pub fn run_crew_edit(name: Option<&str>, color: bool) -> anyhow::Result<()> {
-    crew_form::run_edit(name, color)
-}
-
-/// [`run_crew_edit`], asking through the session's surface seam (#1862 C1)
-/// rather than this thread's terminal. `/crew edit` uses this; the `newt crew
-/// edit` CLI, which owns the terminal, uses [`run_crew_edit`].
-///
-/// # Errors
-///
-/// Propagates a crew write failure.
-pub(crate) fn run_crew_edit_with_ask(
-    name: Option<&str>,
-    color: bool,
-    ask: SlashAsk<'_>,
-) -> anyhow::Result<()> {
-    crew_form::run_edit_with_ask(name, color, ask)
-}
-
 /// Open the harness config panel (#14) for the psyche operator dials and return
 /// its [`config_panel::PanelOutcome`], or — when stdout is not a TTY (piped /
 /// headless) — print a short note pointing at the text `/psyche` view and return
@@ -709,12 +684,6 @@ pub fn run_code(
     // — synthesizes a minimal altitude-only persona. It rides on `active_persona`
     // so no session-management helper needs new plumbing.
     altitude: Option<newt_core::Altitude>,
-    // #479 part 2: the crew/team runner, BUILT BY THE BINARY (newt-cli owns
-    // newt-scheduler + the worktree) and injected down — newt-tui stays
-    // scheduler-free. `None` ⇒ the `/team` tools are never advertised.
-    crew_runner: Option<&dyn newt_core::agentic::FlockRunner>,
-    // #3370: what runs a shepherd member, built by the binary for the same
-    // reason. `None` ⇒ an approved plan is never handed to members.
     shepherd_host: Option<ShepherdHost>,
     // First-run provisioning (#985): when the binary needs to fetch the on-host
     // summarizer model, the splash covers that work with a spinner. `None` ⇒ no
@@ -798,15 +767,7 @@ pub fn run_code(
         }
         wizard::maybe_run(color)?;
         print_inline_header(&workspace, color);
-        return run_chat(
-            &workspace,
-            color,
-            persona,
-            altitude,
-            crew_runner,
-            shepherd_host,
-            prewarm,
-        );
+        return run_chat(&workspace, color, persona, altitude, shepherd_host, prewarm);
     }
 
     // No splash owns the terminal on this branch. Deliver before the wizard
@@ -820,27 +781,11 @@ pub fn run_code(
         // covers the provisioning before chat starts.
         print_inline_header(&workspace, color);
         run_setup_inline(&setup);
-        return run_chat(
-            &workspace,
-            color,
-            persona,
-            altitude,
-            crew_runner,
-            shepherd_host,
-            None,
-        );
+        return run_chat(&workspace, color, persona, altitude, shepherd_host, None);
     }
 
     print_inline_header(&workspace, color);
-    run_chat(
-        &workspace,
-        color,
-        persona,
-        altitude,
-        crew_runner,
-        shepherd_host,
-        None,
-    )
+    run_chat(&workspace, color, persona, altitude, shepherd_host, None)
 }
 
 /// A backend probe started at splash entry so a configured box's session
@@ -1385,7 +1330,7 @@ fn policy_for_launch(
     // the entire point of the lock (an unconfigured agent must not read outside
     // the CWD). `read_only` still reads broadly *within* the workspace and any
     // `--read`/`--write` grants. Every other preset is locked to the workspace +
-    // the grants by the shared newt-core helper (the headless crew/worker paths
+    // the grants by the shared newt-core helper (the headless worker paths
     // call the same helper).
     let reads_deliberately_unbounded =
         matches!(caveats.fs_read, Scope::All) && matches!(caveats.fs_write, Scope::All);
@@ -6752,7 +6697,7 @@ fn persona_status(active: Option<&Persona>) -> String {
         (None, Some(t)) => out.push_str(&format!("\n  router: tier={t:?}")),
         (None, None) => {}
     }
-    // The psyche dials (backend + cognition/initiative/crew), shown only when set.
+    // The psyche dials (backend + cognition/initiative), shown only when set.
     if let Some(b) = &profile.backend {
         out.push_str(&format!("\n  backend: {b}"));
     }
@@ -6763,17 +6708,6 @@ fn persona_status(active: Option<&Persona>) -> String {
         // An APPLIED resolution layer (set_persona_initiative), not just
         // rendered — it agrees with /psyche's effective_initiative.
         out.push_str(&format!("\n  initiative: {}", i.label()));
-    }
-    if profile.crew == Some(true) {
-        // P1#3: crew is a startup gate (NEWT_TEAM builds the crew runner once at
-        // launch), so a declaration can't engage it live. Label it honestly so
-        // this status can't claim a control is active while the engine ignores it.
-        let runtime = if std::env::var("NEWT_TEAM").is_ok() {
-            "on"
-        } else {
-            "off — a launch gate; start with `newt --obsessive` / NEWT_TEAM to engage"
-        };
-        out.push_str(&format!("\n  crew: declared on · runtime {runtime}"));
     }
     if !profile.is_role_bound() {
         out.push_str("\n  (prompt-only persona — no role bindings)");
@@ -10281,8 +10215,6 @@ fn help_request(task: &str) -> Option<String> {
 
 /// How a slash command that needs an ANSWER reaches the operator.
 ///
-/// The same shape as `permissions.rs`'s `ask_surface` and `crew_form`'s
-/// `Ask`, deliberately: a form needs exactly what a permission question needs.
 /// Widening the existing seam is the reuse discipline; a second console path
 /// is what produced two live prompts on one screen.
 pub(crate) type SlashAsk<'a> = &'a dyn Fn(
@@ -10378,10 +10310,6 @@ fn dispatch_slash_with_ask(
                 print_newt(&line, color, verbose);
             }
             Ok(true)
-        }
-        "crew" => {
-            let fallback = ask_on_this_terminal;
-            commands::crew::dispatch(arg1, arg2, color, verbose, ask.unwrap_or(&fallback))
         }
         "setup" => commands::setup::dispatch(arg1, color, verbose),
         // #2515: `/discuss` (and its `/chat` alias) is normally intercepted
