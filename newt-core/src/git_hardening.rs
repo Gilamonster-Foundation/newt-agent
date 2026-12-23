@@ -5,7 +5,7 @@
 //! The harness runs `git` as a *subprocess* in several internal, non-model
 //! paths — collecting turn-end evidence ([`crate::agentic`] `claim_check`),
 //! building the workspace context banner, computing a diff for the ACP worker,
-//! crew bookkeeping. Each of those runs `git` **in the user's workspace**, which
+//! flock bookkeeping. Each of those runs `git` **in the user's workspace**, which
 //! on the hostile-repository / hostile-model threat model is attacker-controlled.
 //!
 //! `git` is a confused-deputy engine: a repository's `.git/config` (or
@@ -1780,7 +1780,7 @@ pub fn hardened_git(cwd: &Path, args: &[&str]) -> io::Result<Command> {
         .env("GIT_PAGER", "cat");
     // F26 v1 tried `GIT_CEILING_DIRECTORIES=cwd's parent` here, but this
     // builder is shared by `metadata_git`, which also backs the TUI's
-    // HEAD/dirty line, the ACP worker's diff, and crew — a ceiling here
+    // HEAD/dirty line, the ACP worker's diff, and flock — a ceiling here
     // would blind every one of them to `cd newt-core && newt` (a workspace
     // that IS a repo subdirectory, the common case, not the leak case).
     // The enclosing-repo leak this was guarding against is fixed instead
@@ -2113,7 +2113,7 @@ mod tests {
 /// `hardened_git`/`metadata_git` must still discover a repo when run from a
 /// SUBDIRECTORY of it. A v1 fix set `GIT_CEILING_DIRECTORIES` to stop upward
 /// discovery, which also blinded `metadata_git` — shared by the TUI's
-/// HEAD/dirty line, the ACP worker's diff, and crew — to the ordinary case of
+/// HEAD/dirty line, the ACP worker's diff, and flock — to the ordinary case of
 /// `cd newt-core && newt`. That approach was reverted; this test pins that a
 /// subdirectory launch still finds its repo.
 #[cfg(test)]
