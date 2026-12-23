@@ -1,7 +1,7 @@
 //! Named loadout composition, reference validation, and disk loading.
 //!
 //! Loadouts select backend, kit, profile, and persona axes with non-authority
-//! overrides. Crew role and dispatch-policy configuration live in `crew`.
+//! overrides.
 
 use std::path::{Path, PathBuf};
 
