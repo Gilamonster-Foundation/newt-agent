@@ -269,7 +269,6 @@ async fn run_git(op: &str, caveats: &Caveats, git: Option<&dyn crate::agentic::G
         None,
         None,
         git,
-        None, // crew_runner
         None, // scratchpad_store
         None, // code_search
         None, // where_is
@@ -329,7 +328,6 @@ async fn run_git_gated(
         Some(gate), // permission_gate
         None,       // exec_floor
         Some(git),  // git_tool
-        None,       // crew_runner
         None,       // scratchpad_store
         None,       // code_search
         None,       // where_is
