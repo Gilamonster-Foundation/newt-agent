@@ -1275,12 +1275,8 @@ pub(crate) fn advertise(mut tools: Value, harness: Option<&SmartHarness>) -> Val
                         .expect("bundled composition tool"),
                 );
             }
-            tools.retain(|tool| {
-                !matches!(
-                    tool["function"]["name"].as_str(),
-                    Some("crew" | "find" | "grep")
-                )
-            });
+            tools
+                .retain(|tool| !matches!(tool["function"]["name"].as_str(), Some("find" | "grep")));
             tools.push(
                 serde_json::from_str(include_str!("re_read.json"))
                     .expect("bundled re_read tool is valid JSON"),
@@ -1799,7 +1795,6 @@ mod tests {
             false,
             false,
             Some(&scope),
-            true,
             false,
             false,
             false,
@@ -1820,9 +1815,7 @@ mod tests {
                 .find(|tool| tool["function"]["name"] == name)
                 .cloned()
         };
-        assert!(definition(&smart, "crew").is_none());
         assert!(definition(&smart, "find").is_none());
-        assert!(definition(&smart, "compose_roster").is_some());
         assert!(definition(&smart, "re_read").is_some());
         assert_eq!(definition(&smart, "git"), definition(&legacy, "git"));
         assert_eq!(
