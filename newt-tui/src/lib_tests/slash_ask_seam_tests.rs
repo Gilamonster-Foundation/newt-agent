@@ -119,33 +119,10 @@ fn the_session_slash_call_site_passes_its_surface_seam() {
         .split("\"settings\" => {")
         .nth(1)
         .expect("the /settings dispatch arm exists");
-    let arm = &arm[..arm.find("\"crew\" =>").expect("the arm ends at /crew")];
+    let arm = &arm[..arm.find("\"setup\" =>").expect("the arm ends at /setup")];
     assert!(
         !arm.contains("suspend_for_prompt"),
         "the /settings arm must ask through the seam, not its own terminal: {arm}"
-    );
-}
-
-/// **`/crew edit` shares the fix, not just the diagnosis.** It ran the same
-/// private console path `/settings` did, so the same three defects were one
-/// keystroke away. The form now takes the seam; the terminal-owning `newt crew
-/// edit` CLI supplies the fallback.
-#[test]
-fn the_crew_form_asks_through_a_seam_rather_than_its_own_terminal() {
-    let form = include_str!("../crew_form/mod.rs");
-    assert!(
-        !form.contains("suspend_for_prompt"),
-        "crew_form must not acquire a prompt window of its own"
-    );
-    assert!(
-        form.contains("pub fn run_edit_with_ask("),
-        "the seam-taking entry point is what an in-session /crew edit calls"
-    );
-
-    let lib = include_str!("../lib.rs").replace([' ', '\n'], "");
-    assert!(
-        lib.contains("commands::crew::dispatch(arg1,arg2,color,verbose,ask.unwrap_or(&fallback))"),
-        "the /crew arm must forward the session's seam"
     );
 }
 
