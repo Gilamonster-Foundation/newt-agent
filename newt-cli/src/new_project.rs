@@ -112,7 +112,7 @@ fn dir_is_nonempty(dir: &Path) -> bool {
 }
 
 /// Print the resolved `setup` / `check` lifecycle commands for the fresh project
-/// (via the same [`resolved_phase_commands`] the crew + `lifecycle` tool use), so
+/// (via the same [`resolved_phase_commands`] flock and `lifecycle` use), so
 /// the scaffold's round-trip with its tooling pack is visible.
 fn print_next_steps(target: &Path) {
     let setup = resolved_phase_commands(target, Phase::Setup);
