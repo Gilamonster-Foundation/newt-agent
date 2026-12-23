@@ -31,6 +31,18 @@ Compare the actual changes when a squash merge or history rewrite makes the
 commit IDs differ. If there is no merge base, investigate before treating the
 commit list as new work. A closed PR alone does not establish a merge.
 
+For a short result, Newt also understands this form.
+
+```sh
+git push --dry-run origin 2>&1 | tail -20; echo "EXIT:${PIPESTATUS[0]}"
+```
+
+Newt interprets `head`, `tail` and the status display locally. In a pipeline,
+`${PIPESTATUS[0]}` reports the Git result and `$?` reports the line filter's
+result. Newt records the Git result even when the filter succeeds. Put other
+commands in separate calls. Set the working directory with `cwd` or a leading
+`cd directory &&`.
+
 ## Review each publication
 
 The publication prompts start on **Deny**. Press **y** and **Enter** to

@@ -122,8 +122,16 @@ pub(super) async fn run() {
         );
     }
     let mut decline = Operator::new(false);
-    let out = dispatch_with_operator(&session, &main, &build, "git push", &mut decline).await;
+    let out = dispatch_with_operator(
+        &session,
+        &main,
+        &build,
+        r#"git push origin task 2>&1 | tail -20; echo "EXIT:${PIPESTATUS[0]}""#,
+        &mut decline,
+    )
+    .await;
     assert!(out.contains("operator did not approve the push"), "{out}");
+    assert!(out.contains("EXIT:1"), "{out}");
     assert!(!out.contains("Retry with"), "{out}");
     assert_eq!(decline.asked.len(), 1);
     for expected in ["o/r", "task", &oid] {

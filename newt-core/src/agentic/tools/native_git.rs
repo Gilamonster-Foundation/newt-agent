@@ -4270,7 +4270,12 @@ mod governed_push_tests {
                 worktree.to_str().unwrap(),
             ],
         );
-        for suffix in ["", " 2>&1", " 2>&1 | head -5; echo \"exit=$?\""] {
+        for suffix in [
+            "",
+            " 2>&1",
+            " 2>&1 | head -5; echo \"exit=$?\"",
+            r#" 2>&1 | tail -20; echo "EXIT:${PIPESTATUS[0]}""#,
+        ] {
             let mut gate = Gate {
                 allow: true,
                 requests: vec![],
@@ -5917,15 +5922,21 @@ mod governed_push_tests {
             &["worktree", "add", "-b", "linked", wt.to_str().unwrap()],
         );
         let before = refs(repo.path());
-        for flag in ["", "--dry-run "] {
+        for (push, expected) in [
+            (
+                r#"origin linked 2>&1 | tail -20; echo "EXIT:${PIPESTATUS[0]}""#,
+                "EXIT:1",
+            ),
+            (
+                r#"--dry-run origin HEAD:linked 2>&1 | head -5; echo "exit=$?""#,
+                "exit=0",
+            ),
+        ] {
             let mut gate = Gate {
                 allow: false,
                 requests: vec![],
             };
-            let command = format!(
-                "cd {} && git push {flag}origin HEAD:linked 2>&1 | head -5; echo \"exit=$?\"",
-                wt.display()
-            );
+            let command = format!("cd {} && git push {push}", wt.display());
             let (output, _) = dispatch_run_command_with_gate(
                 repo.path(),
                 &command,
@@ -5938,6 +5949,7 @@ mod governed_push_tests {
                 "{output}"
             );
             assert!(output.contains("git push origin"), "{output}");
+            assert!(output.contains(expected), "{output}");
             assert_eq!(refs(repo.path()), before);
         }
     }

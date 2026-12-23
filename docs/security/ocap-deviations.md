@@ -1362,10 +1362,11 @@ resolved in a later release:
   Push refusals add only harness-authored reasons and a standalone retry
   instruction (#2719); raw diagnostics remain private. The push broker also
   accepts `HEAD:<current-branch>`, `--dry-run`, and the familiar output suffix
-  `[2>&1] [| head [-N|-n N]] [; echo <literal text or $? >]`. These wrappers
-  format the broker's fixed outcome in-process; no shell or helper runs.
-  Echo reports the broker's success/failure status (0/1), or head's successful
-  pipeline status (0). Dry-run approval explicitly says no publication, the
+  `[2>&1] [| head or tail [-N|-n N]] [; echo ...]`. Newt formats these
+  results in-process. No shell or helper runs. Echo may contain literal text,
+  `$?` (the last stage) or `${PIPESTATUS[0]}` (the governed command).
+  The typed result always records the underlying operation. A successful
+  line filter cannot turn a denial into success. Dry-run approval explicitly says no publication, the
   staged Git receives `--dry-run`, and success is `dry_run_checked (no publication)`.
   Other compositions, file redirection, and dynamic arguments are refused
   before approval, with a reason and a working standalone command.

@@ -1,12 +1,12 @@
 //! #2719: source-bound output wrappers around a governed Git/gh command. No shell runs.
 //! Inspection deliberately flattens topology, so we also consume every byte of
-//! the source, accepting only `command [2>&1] [| head ...] [; echo ...]`.
+//! the source, accepting only `command [2>&1] [| head/tail ...] [; echo ...]`.
 use super::git_words::literal;
 use crate::shell_inspect::inspect_shell;
 
 pub(in crate::agentic::tools) struct GovernedCommand {
     pub argv: Vec<String>,
-    head: Option<usize>,
+    window: Option<Window>,
     echo: Vec<String>,
 }
 
@@ -28,7 +28,7 @@ impl GovernedCommand {
         let mut remaining = source.trim();
         let mut result = Self {
             argv: vec![],
-            head: None,
+            window: None,
             echo: vec![],
         };
         for (index, command) in inspection.commands.iter().enumerate() {
@@ -39,14 +39,18 @@ impl GovernedCommand {
                 if !allow_wrappers {
                     return Err("expected a standalone command");
                 }
-                let separator =
-                    if is_head(command) && result.head.is_none() && result.echo.is_empty() {
-                        "|"
-                    } else if command.program.as_deref() == Some("echo") && result.echo.is_empty() {
-                        ";"
-                    } else {
-                        return Err("only a head pipeline and a trailing echo may wrap a command");
-                    };
+                let separator = if window_command(command).is_some()
+                    && result.window.is_none()
+                    && result.echo.is_empty()
+                {
+                    "|"
+                } else if command.program.as_deref() == Some("echo") && result.echo.is_empty() {
+                    ";"
+                } else {
+                    return Err(
+                        "only one head or tail pipeline and a trailing echo may wrap a command",
+                    );
+                };
                 remaining = remaining
                     .trim_start()
                     .strip_prefix(separator)
@@ -63,34 +67,32 @@ impl GovernedCommand {
                     .iter()
                     .map(|word| literal(word).ok_or("command arguments must be literal"))
                     .collect::<Result<_, _>>()?;
-            } else if is_head(command) {
+            } else if let Some(window) = window_command(command) {
                 let args = command
                     .argv
                     .iter()
                     .skip(1)
-                    .map(|word| literal(word).ok_or("head arguments must be literal"))
+                    .map(|word| literal(word).ok_or("line counts must be literal"))
                     .collect::<Result<Vec<_>, _>>()?;
-                let count = match args.as_slice() {
-                    [] => 10,
-                    [n] => n
-                        .strip_prefix("-n")
-                        .or_else(|| n.strip_prefix('-'))
-                        .and_then(|n| n.parse::<usize>().ok())
-                        .unwrap_or(0),
-                    [flag, n] if flag == "-n" => n.parse().unwrap_or(0),
-                    _ => 0,
+                let digits = match args.as_slice() {
+                    [] => Some("10"),
+                    [n] => n.strip_prefix("-n").or_else(|| n.strip_prefix('-')),
+                    [flag, n] if flag == "-n" => Some(n.as_str()),
+                    _ => None,
                 };
-                if !(1..=10_000).contains(&count) {
-                    return Err("head must select 1..10000 output lines without file operands");
-                }
-                result.head = Some(count);
+                let count = digits
+                    .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .filter(|n| (1..=10_000).contains(n))
+                    .ok_or("head or tail must select 1..10000 lines without file operands")?;
+                result.window = Some(window(count));
             } else {
                 if command.argv.len() < 2 {
                     return Err("trailing echo must contain literal text or the exit status");
                 }
                 for word in command.argv.iter().skip(1) {
-                    let value =
-                        echo_word(word, 0).ok_or("echo may expand only the exit status ($?)")?;
+                    let value = echo_word(word, 0, 0)
+                        .ok_or("echo may expand only $? or ${PIPESTATUS[0]}")?;
                     if value.starts_with('-') || value.contains('\\') {
                         return Err("echo options and escape sequences are unsupported");
                     }
@@ -105,24 +107,28 @@ impl GovernedCommand {
     }
 
     /// The broker exposes a success/failure status, not raw Git diagnostics.
-    /// A head pipeline succeeds like the shell utility even if push failed.
+    /// The typed execution outcome always belongs to the governed command.
     pub fn render(&self, output: String, success: bool) -> String {
         self.render_status(output, i32::from(!success))
     }
 
     /// Read commands such as `gh pr checks` have meaningful nonzero statuses.
-    /// Preserve those for `$?`; a head pipeline still reports head's success.
+    /// In a pipeline, `$?` belongs to the line filter and `${PIPESTATUS[0]}` to the broker.
     pub fn render_status(&self, output: String, status: i32) -> String {
-        let mut output = match self.head {
-            Some(count) => output.lines().take(count).collect::<Vec<_>>().join("\n"),
+        let mut output = match self.window {
+            Some(Window::First(n)) => output.lines().take(n).collect::<Vec<_>>().join("\n"),
+            Some(Window::Last(n)) => {
+                let skip = output.lines().count().saturating_sub(n);
+                output.lines().skip(skip).collect::<Vec<_>>().join("\n")
+            }
             None => output,
         };
         if !self.echo.is_empty() {
-            let status = if self.head.is_some() { 0 } else { status };
+            let last = if self.window.is_some() { 0 } else { status };
             let echo = self
                 .echo
                 .iter()
-                .map(|word| echo_word(word, status).expect("validated echo"))
+                .map(|word| echo_word(word, last, status).expect("validated echo"))
                 .collect::<Vec<_>>()
                 .join(" ");
             output.push('\n');
@@ -132,23 +138,74 @@ impl GovernedCommand {
     }
 }
 
-/// `head`, bare or by path. It is interpreted here and never run, so a path
-/// selects nothing; a pinned worktree creation names it by path (#3722).
-fn is_head(command: &crate::shell_inspect::InspectedCommand) -> bool {
-    command
-        .program
-        .as_deref()
-        .is_some_and(|program| std::path::Path::new(program).file_name() == Some("head".as_ref()))
+enum Window {
+    First(usize),
+    Last(usize),
 }
 
-fn echo_word(word: &str, status: i32) -> Option<String> {
-    // Literal quoting wins: '$?' and escaped dollars remain literal.
-    literal(word).or_else(|| literal(&word.replace("$?", &status.to_string())))
+/// Presentation only. Never invoke a filter or run the echo in a shell.
+fn window_command(command: &crate::shell_inspect::InspectedCommand) -> Option<fn(usize) -> Window> {
+    let name = std::path::Path::new(command.program.as_deref()?)
+        .file_name()?
+        .to_str()?;
+    match name {
+        "head" => Some(Window::First),
+        "tail" => Some(Window::Last),
+        _ => None,
+    }
+}
+
+fn echo_word(word: &str, last: i32, first: i32) -> Option<String> {
+    // Single-quoted and escaped dollars stay literal. Resolve only the
+    // two fixed status references before requiring a fully literal word.
+    literal(word).or_else(|| {
+        literal(
+            &word
+                .replace("$?", &last.to_string())
+                .replace("${PIPESTATUS[0]}", &first.to_string()),
+        )
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trailing_window_and_pipeline_status_report_the_broker_result() {
+        let command = GovernedCommand::parse(
+            r#"git push origin feat/example 2>&1 | tail -20; echo "EXIT:${PIPESTATUS[0]}""#,
+        )
+        .unwrap();
+        assert_eq!(command.argv, ["git", "push", "origin", "feat/example"]);
+        assert_eq!(
+            command.render("failed(git_error)".into(), false),
+            "failed(git_error)\nEXIT:1"
+        );
+        assert_eq!(command.render("pushed".into(), true), "pushed\nEXIT:0");
+        let two = GovernedCommand::parse(
+            r#"git push | tail -n 2; echo "$? ${PIPESTATUS[0]}" '${PIPESTATUS[0]}'"#,
+        )
+        .unwrap();
+        assert_eq!(
+            two.render_status("a\nb\nc\n".into(), 7),
+            "b\nc\n0 7 ${PIPESTATUS[0]}"
+        );
+        for invalid in [
+            "git push | tail -f",
+            "git push | tail file",
+            "git push | tail -n +2",
+            "git push | tail -0",
+            "git push | tail -1 | head -1",
+            "git push | tail -3 > log",
+            "git push | tail; echo ${PIPESTATUS[1]}",
+            "git push | tail; echo ${PIPESTATUS[$(touch marker)]}",
+            "git push | tail; echo ${PIPESTATUS[0]}$SECRET",
+            "git push | tail; echo ${PIPESTATUS[0]}; git push",
+        ] {
+            assert!(GovernedCommand::parse(invalid).is_err(), "{invalid}");
+        }
+    }
 
     /// #2719: accept the witnessed presentation, without executing shell code.
     #[test]
