@@ -32,7 +32,7 @@ fn classify_phantom_correct_alias() {
 #[test]
 fn classify_phantom_unknown_name() {
     // A foreign name with no alias is a true phantom tool. (Note: #716 turned
-    // the plan/crew/workflow notions into recognized aliases, so this uses a
+    // the plan/workflow notions into recognized aliases, so this uses a
     // name no family claims.)
     let got = classify_phantom_reach(
         "summon_kraken",
