@@ -520,7 +520,6 @@ async fn failed_worktree_creation_does_not_poison_git_refresh() {
             None,
             None,
             None,
-            None,
         )
         .await;
         assert!(out.contains("## refresh-fixture"), "{program}: {out}");
