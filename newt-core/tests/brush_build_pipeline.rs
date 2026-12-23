@@ -1364,7 +1364,6 @@ mod native {
             None,
             None,
             None,
-            None,
         )
         .await
     }
@@ -1488,7 +1487,6 @@ mod native {
                 100,
                 &build_tool_caveats(&workspace),
                 &mut NoMcp,
-                None,
                 None,
                 None,
                 None,
@@ -2003,7 +2001,6 @@ mod native {
                     100,
                     &build_tool_caveats(&workspace),
                     &mut NoMcp,
-                    None,
                     None,
                     None,
                     None,
@@ -2986,7 +2983,6 @@ mod native {
             None,
             None,
             None,
-            None,
         )
         .await;
         match previous_scratch {
@@ -3107,7 +3103,6 @@ mod native {
             None,
             None,
             Some(&mut gate),
-            None,
             None,
             None,
             None,
