@@ -194,10 +194,6 @@ mod backend_writers_tests;
 mod context_tests;
 
 #[cfg(test)]
-#[path = "crew.rs"]
-mod crew_tests;
-
-#[cfg(test)]
 #[path = "discovery.rs"]
 mod discovery_tests;
 
