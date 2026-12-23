@@ -277,6 +277,32 @@ pub(super) fn default_tool_output_lines() -> usize {
     20
 }
 
+/// How the Rich terminal distinguishes an offered response from its neighbors.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DialogStyle {
+    /// Emphasize shortcuts and highlight the selected row.
+    #[default]
+    Menu,
+    /// Limit the button background to the caption.
+    Buttons,
+    /// Mark the selection with a pointer, without a background.
+    Plain,
+}
+
+/// How to arrange a single set of responses in a Rich dialog.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DialogLayout {
+    /// Stack responses when the widest caption does not fit its slot.
+    #[default]
+    Auto,
+    /// One horizontal row, paged in narrow dialogs.
+    Row,
+    /// One response per line, paged in short dialogs.
+    Column,
+}
+
 /// Key binding style for the chat REPL input line.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
