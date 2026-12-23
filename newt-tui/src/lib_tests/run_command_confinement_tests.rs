@@ -76,7 +76,6 @@ async fn run_command_allowed_external_succeeds() {
         None,
         None,
         None, // git_tool
-        None, // crew_runner
         None, // scratchpad_store
         None, // code_search
         None, // where_is
@@ -121,7 +120,6 @@ async fn run_command_out_of_scope_is_denied() {
         None,
         None,
         None, // git_tool
-        None, // crew_runner
         None, // scratchpad_store
         None, // code_search
         None, // where_is
@@ -173,7 +171,6 @@ async fn compound_command_denies_ungranted_rm_and_victim_survives() {
         None,
         None,
         None, // git_tool
-        None, // crew_runner
         None, // scratchpad_store
         None, // code_search
         None, // where_is
@@ -222,7 +219,6 @@ async fn read_file_still_works() {
         None,
         None,
         None, // git_tool
-        None, // crew_runner
         None, // scratchpad_store
         None, // code_search
         None, // where_is
@@ -264,7 +260,6 @@ async fn write_file_still_works() {
         None,
         None,
         None, // git_tool
-        None, // crew_runner
         None, // scratchpad_store
         None, // code_search
         None, // where_is
@@ -313,7 +308,6 @@ async fn list_dir_still_works() {
         None,
         None,
         None, // git_tool
-        None, // crew_runner
         None, // scratchpad_store
         None, // code_search
         None, // where_is
