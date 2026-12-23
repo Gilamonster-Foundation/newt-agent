@@ -927,7 +927,6 @@ async fn execute_gated(
         None,
         None,
         None,
-        None,
     )
     .await
 }
@@ -954,7 +953,6 @@ async fn execute(
         None,
         None,
         Some(tool),
-        None,
         None,
         None,
         None,
