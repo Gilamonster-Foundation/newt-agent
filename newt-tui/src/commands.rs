@@ -4,7 +4,6 @@
 //! family's command names to that module's `dispatch()`. Pure code-motion —
 //! behavior is identical to the inline arms these modules replace.
 
-pub(crate) mod crew;
 pub(crate) mod flock;
 pub(crate) mod meta;
 pub(crate) mod model;
