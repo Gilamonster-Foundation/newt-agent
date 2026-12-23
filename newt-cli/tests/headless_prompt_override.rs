@@ -55,7 +55,6 @@ async fn system_messages(
     )
     .unwrap();
     let out = common::newt()
-        .env_remove("NEWT_TEAM")
         .env_remove("NEWT_SYSTEM_PROMPT_FILE")
         .arg("--config")
         .arg(&config)
