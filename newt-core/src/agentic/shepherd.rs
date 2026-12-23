@@ -1,7 +1,7 @@
 //! Shepherd mode (#3370): `main` stays the planner, and each step of an
 //! approved plan goes to a fresh coder and a fresh reviewer.
 //!
-//! [`ShepherdRunner`] is a [`CrewRunner`], so the existing
+//! [`ShepherdRunner`] is a [`FlockRunner`], so the existing
 //! [`run_plan`](super::run_plan) drives it leaf by leaf. It adds no second
 //! orchestrator: the plan executor owns order and placement, and this module
 //! owns one **round**:
@@ -26,10 +26,10 @@ use content_addressable::{ContentError, RawContentId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::crew_attest::{crew_authz, crew_step_up_policy, CrewAuthz, Presence};
-use super::crew_tool::CrewRunner;
+use super::flock_attest::{flock_authz, flock_step_up_policy, FlockAuthz, Presence};
 use super::roster::{Member, MemberState, Roster, StepState, MEMBER_GUTTER};
 use super::scheduled::{PlanSnapshot, StepStatus};
+use super::FlockRunner;
 use crate::event_journal::{Journal, JournalLine};
 use crate::plan::{CaveatPolicy, Plan, Subtask, SubtaskStatus};
 use crate::role_profile::{PostGate, PreGate, RoleProfile};
@@ -1434,7 +1434,7 @@ impl Roles {
     }
 }
 
-/// Runs one shepherd round per `crew` dispatch.
+/// Runs one shepherd round per `flock` dispatch.
 pub struct ShepherdRunner {
     host: Arc<dyn MemberHost>,
     roles: Roles,
@@ -2854,7 +2854,7 @@ pub const HELD_FOR_PLANNER: &str =
 pub async fn run_members(
     plan: &mut Plan,
     caveats: &Caveats,
-    runner: &dyn CrewRunner,
+    runner: &dyn FlockRunner,
     roster: &Arc<Roster>,
     cancel: &std::sync::atomic::AtomicBool,
     say: &mut dyn FnMut(Said),
@@ -2937,7 +2937,7 @@ fn findings_of(coder: &MemberEnd) -> String {
     )
 }
 
-/// One `crew` dispatch, parsed.
+/// One `flock` dispatch, parsed.
 struct Step<'a> {
     id: &'a str,
     task: &'a str,
@@ -2947,7 +2947,7 @@ struct Step<'a> {
 }
 
 #[async_trait]
-impl CrewRunner for ShepherdRunner {
+impl FlockRunner for ShepherdRunner {
     async fn dispatch(&self, op: &str, args: &Value, caveats: &Caveats) -> Result<String, String> {
         if !newt_policy::caveats::permits_path(&caveats.fs_write, &self.host.root()) {
             return Err(format!(
@@ -2962,12 +2962,12 @@ impl CrewRunner for ShepherdRunner {
                 .unwrap_or_default()
         };
         match op {
-            "crew" => {
-                let task = text("task").ok_or("crew requires 'task'")?;
+            "flock" => {
+                let task = text("task").ok_or("flock requires 'task'")?;
                 // Starting a member hands it authority, so it rides a human
                 // gesture: the plan approval this runner was built from.
-                if let CrewAuthz::NeedsAttest(required) =
-                    crew_authz(&crew_step_up_policy(), op, task, self.established)
+                if let FlockAuthz::NeedsAttest(required) =
+                    flock_authz(&flock_step_up_policy(), op, task, self.established)
                 {
                     return Err(format!(
                         "denied: starting a member needs a human gesture (presence: {required:?})"
