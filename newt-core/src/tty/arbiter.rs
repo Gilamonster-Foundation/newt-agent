@@ -533,7 +533,7 @@ pub enum TerminalTaker {
     /// `LeanSurface::present_interaction`, the plain-scroller twin.
     LeanSurfaceModal,
     /// `ask_on_this_terminal` — a slash form's ask for a caller that owns the
-    /// terminal outright (the plain CLI, `newt crew edit`). **This is #2019's
+    /// terminal outright (the plain CLI). **This is #2019's
     /// site.** A session passes its surface seam instead; if this is somehow
     /// reached under a mounted surface, refusing is the correct answer.
     SlashForm,
