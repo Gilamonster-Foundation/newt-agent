@@ -236,10 +236,13 @@ use super::*;
 ///
 /// Restore the familiar editor shortcut on the existing settings row.
 /// Only this alias returns. Changing a default still requires /settings.
+///
+/// #3584 removes one session command. The registry now has 34 commands
+/// and 43 tokens. Durable members remain available through `/flock`.
 #[test]
 fn the_registered_surface_only_shrinks() {
     assert!(
-        slash_commands().count() <= 35,
+        slash_commands().count() <= 34,
         "the slash surface GREW to {} commands. #1981 is a reduction: a \
          new command needs an argument for why it is not a field of \
          /settings or a subcommand of an existing verb",
@@ -248,7 +251,7 @@ fn the_registered_surface_only_shrinks() {
     assert_eq!(lookup("doctor").unwrap().name, "status");
     assert_eq!(lookup("vi").unwrap().name, "settings");
     assert!(
-        slash_tokens().len() <= 44,
+        slash_tokens().len() <= 43,
         "the slash surface GREW to {} tokens",
         slash_tokens().len()
     );
@@ -387,4 +390,4 @@ fn the_help_corpus_guard_can_tell_listed_from_unlisted() {
     );
 }
 
-// Model: GPT-6 | Harness: Codex | Operator: S Hartsock | Time: 15:02 EST | Date: 2026-12-17
+// Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:24 EST | Date: 2026-12-23
