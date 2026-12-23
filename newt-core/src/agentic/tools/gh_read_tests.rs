@@ -381,6 +381,7 @@ async fn gh_read_refuses_unsafe_flags_and_shell_topology_without_a_spawn() {
 fn gh_read_unlisted_verbs_are_not_brokered() {
     for command in [
         "gh api user",
+        "gh api -X DELETE repos/o/r/git/refs/heads/topic",
         "gh alias list",
         "gh extension list",
         "gh auth status",
@@ -420,6 +421,7 @@ async fn unbrokered_gh_refuses_before_dispatch() {
             assert!(out.contains(hint), "{command}: {out}");
         }
         assert_eq!(out.lines().count(), 1, "{command}: {out}");
+        assert!(!out.contains("git push origin --delete"), "{out}");
         assert_eq!(probe.host.load(Ordering::SeqCst), 0, "{command}");
         assert_eq!(probe.confined.load(Ordering::SeqCst), 0, "{command}");
         assert!(gate.0.is_empty(), "{command}");

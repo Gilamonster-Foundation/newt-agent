@@ -51,7 +51,11 @@ allow once. Press **Enter** without changing the selection to decline.
 1. For `git push origin`, approve the destination and the local **Build**
    request if needed. Build lets the repository run its pre-push checks
    offline. After those checks pass, review the repository, branch and exact
-   commit. **Allow once** publishes only that commit to the same branch.
+   commit. When Newt already has permission to run `gh` and contact both
+   `github.com` and `api.github.com`, the prompt also shows recent PRs for
+   that branch in the same repository. Check whether a merged PR had the
+   same head commit. If the history is unavailable or unexpected, decline
+   and investigate first. **Allow once** publishes the selected commit.
 2. For `gh pr create --draft --title 'Describe the change' --body 'What changed and how it was tested'`,
    review the repository, head, base, draft status, title and body. **Allow
    once** sends this request. Newt derives the base from `origin/HEAD`.
@@ -63,6 +67,33 @@ network grant. Denying or cancelling either stops that action. Declining the
 PR leaves an already pushed branch on the remote. A dry run still runs the
 hook and checks remote access, but creates no remote branch. Headless
 sessions keep their existing capability policy.
+
+## Remove a remote branch after a merge
+
+First review the PR and confirm nobody still needs the branch. In an
+interactive session, ask Newt to remove only the remote copy of the
+checked-out feature branch and verify the result. For example, from the
+checkout of `feature/example`, the agent can use either spelling.
+
+```sh
+git push origin --delete feature/example
+git push --delete origin feature/example
+```
+
+Run just one of these commands. Newt runs the repository's pre-push hook
+offline and checks the live branch on GitHub. The **Delete this remote
+branch** prompt names the repository, full ref and commit. It starts on
+**Deny**, even with a saved network grant. **Allow once** removes this one
+remote branch for everyone. Newt checks that it disappeared. The local
+branch, worktree and remote-tracking refs are left alone.
+
+Deletion requires an interactive operator, a non-default branch on
+`origin`, a matching remote tip and Git with `hook run --to-stdin` support.
+If someone updates the remote during approval, Newt refuses to remove the
+new tip. If the result is uncertain, check the remote before retrying.
+Avoid chaining a second command for verification. Newt performs the check
+itself. Raw GitHub API calls, arbitrary refspecs, force flags and multi-ref
+deletions remain unavailable.
 
 ## Resolve a refusal
 

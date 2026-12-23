@@ -5126,7 +5126,9 @@ async fn execute_authorized_tool(
                 if crate::shell_inspect::inspect_shell(cmd).is_ok_and(|inspection| {
                     native_git::gh_read::has_unsupported_gh(&inspection)
                 }) {
-                    return host_return(native_git::gh_read::UNAVAILABLE.into());
+                    return host_return(executed((
+                        native_git::gh_read::refusal(cmd), crate::ExecOutcome::Denied,
+                    )));
                 }
                 if git_words::needs_push_broker(cmd) {
                     let local = std::sync::OnceLock::new();
@@ -5156,7 +5158,7 @@ async fn execute_authorized_tool(
             }
             #[cfg(feature = "confine")]
             if governed_git && native_git::gh_read::recognizes(cmd) {
-                return host_return(native_git::gh_read::execute(
+                return host_return(executed(native_git::gh_read::execute(
                     cmd,
                     std::path::Path::new(&run_cwd),
                     caveats,
@@ -5165,7 +5167,7 @@ async fn execute_authorized_tool(
                     _interrupted_output.as_deref(),
                     #[cfg(test)]
                     command_probe,
-                ).await);
+                ).await));
             }
             #[cfg(feature = "confine")]
             if governed_git {

@@ -1561,6 +1561,13 @@ pub enum Outcome {
         name: String,
         branch: String,
     },
+    /// A one-ref deletion followed by an authenticated absence check.
+    RemoteDeleted {
+        oid: String,
+        owner: String,
+        name: String,
+        branch: String,
+    },
     PrCreated {
         url: String,
     },
@@ -1622,6 +1629,14 @@ impl std::fmt::Display for Outcome {
                 branch,
             } => {
                 write!(f, "pushed {oid} → github.com/{owner}/{name}:{branch}")
+            }
+            Self::RemoteDeleted {
+                oid,
+                owner,
+                name,
+                branch,
+            } => {
+                write!(f, "deleted remote branch github.com/{owner}/{name}:{branch} at {oid}. Verified absent. Local branch unchanged.")
             }
             Self::PrCreated { url } => write!(f, "pr_created {url}"),
             Self::PrMerged(receipt) => {

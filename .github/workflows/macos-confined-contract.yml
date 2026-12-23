@@ -76,6 +76,7 @@ jobs:
           cargo test --locked -p newt-core --lib -- --ignored --test-threads=1 \
             push_copy_denies_descendant_network_on_macos \
             gh_read_keyring_uses_only_the_selected_host_after_approval \
+            push_preview_checks_history_only_with_existing_grants \
             compound_fetch_explains_how_to_use_host_authentication 2>&1 | tee -a macos-push-pr.log
       # The real-Git commit proof (#3156). agent-bridle refuses brokered commands
       # on macOS until it can attribute each broker message to its sender, so on

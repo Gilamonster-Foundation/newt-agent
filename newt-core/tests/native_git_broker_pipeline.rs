@@ -175,6 +175,39 @@ fn main() {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn fixture_git() -> i32 {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    // Mirror the one fixture branch entirely in the private HOME. Never
+    // let a test credential or ref reach a real Git server.
+    const URL: &str = "https://github.com/fixture/repo.git";
+    let args_ref: Vec<_> = args.iter().map(String::as_str).collect();
+    match args_ref.as_slice() {
+        ["-c", "http.followRedirects=false", "ls-remote", "--symref", URL, "HEAD", "refs/heads/task"] =>
+        {
+            let home = std::env::var_os("HOME").unwrap();
+            println!("ref: refs/heads/main\tHEAD\n{}\tHEAD", "1".repeat(40));
+            if let Ok(pushed) =
+                std::fs::read_to_string(std::path::Path::new(&home).join("fixture-push"))
+            {
+                let oid = pushed.strip_suffix(":refs/heads/task").unwrap();
+                println!("{oid}\trefs/heads/task");
+            }
+            return 0;
+        }
+        ["-c", "http.followRedirects=false", "push", "--porcelain", lease, URL, ":refs/heads/task"] =>
+        {
+            let home = std::env::var_os("HOME").unwrap();
+            let witness = std::path::Path::new(&home).join("fixture-push");
+            let Ok(pushed) = std::fs::read_to_string(&witness) else {
+                return 1;
+            };
+            let oid = pushed.strip_suffix(":refs/heads/task").unwrap();
+            if **lease != format!("--force-with-lease=refs/heads/task:{oid}") {
+                return 1;
+            }
+            std::fs::remove_file(witness).unwrap();
+            return 0;
+        }
+        _ => {}
+    }
     if let [config, redirects, push, porcelain, url, refspec] = args.as_slice() {
         if [config, redirects, push, porcelain, url].map(String::as_str)
             == [
@@ -193,8 +226,8 @@ fn fixture_git() -> i32 {
         }
     }
     assert!(
-        !args.iter().any(|arg| arg == "push"),
-        "unexpected fixture push argv"
+        !args.iter().any(|arg| arg == "push" || arg == "ls-remote"),
+        "unexpected fixture network argv"
     );
     std::process::Command::new("/usr/bin/git")
         .args(args)

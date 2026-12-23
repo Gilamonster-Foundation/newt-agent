@@ -85,6 +85,21 @@ impl WorktreeSession {
     }
     #[cfg(feature = "confine")]
     pub(crate) fn record_broker_push(&self, task: &Path, outcome: &crate::git_staging::Outcome) {
+        if let crate::git_staging::Outcome::RemoteDeleted {
+            owner,
+            name,
+            branch,
+            ..
+        } = outcome
+        {
+            if let Ok(mut publications) = self.publications.lock() {
+                let repo = format!("{owner}/{name}").to_ascii_lowercase();
+                publications
+                    .pushes
+                    .retain(|(_, source, head), _| source != &repo || head != branch);
+            }
+            return;
+        }
         if let crate::git_staging::Outcome::Pushed {
             oid,
             owner,

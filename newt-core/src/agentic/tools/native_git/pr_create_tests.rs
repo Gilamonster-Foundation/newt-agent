@@ -94,7 +94,7 @@ fn shepherd_fill_sends_the_prepared_body_only_for_the_pushed_head() {
     session.record_broker_push(
         path,
         &crate::git_staging::Outcome::Pushed {
-            oid: head,
+            oid: head.clone(),
             owner: "o".into(),
             name: "r".into(),
             branch: "task".into(),
@@ -115,10 +115,30 @@ fn shepherd_fill_sends_the_prepared_body_only_for_the_pushed_head() {
             &mut Some(&mut gate),
             None,
             Some((&session, path.into())),
-        ).0
+        )
+        .0
     };
     assert!(publish().contains("pr_created"));
     assert_eq!(std::fs::read_to_string(&saved).unwrap(), draft);
+    session.record_broker_push(
+        path,
+        &crate::git_staging::Outcome::RemoteDeleted {
+            oid: head.clone(),
+            owner: "O".into(),
+            name: "R".into(),
+            branch: "task".into(),
+        },
+    );
+    assert!(publish().contains("no matching shepherd draft"));
+    session.record_broker_push(
+        path,
+        &crate::git_staging::Outcome::Pushed {
+            oid: head,
+            owner: "o".into(),
+            name: "r".into(),
+            branch: "task".into(),
+        },
+    );
     commit(path, "later", "a different tree\n");
     assert!(publish().contains("no matching shepherd draft"));
     assert_eq!(gate.requests.len(), 1);
@@ -210,8 +230,16 @@ fn issue_2740_approved_pr_create_uses_verified_branches() {
     )
     .unwrap();
     for (command, asked, flag) in [
-        ("gh pr create --base=main --head=task --title='A title' --body='A body' 2>&1 | head -1", "open a PR on o/r", ""),
-        ("gh pr create --draft --title 'A title' --body 'A body'", "open a draft PR on o/r", "--draft\n"),
+        (
+            "gh pr create --base=main --head=task --title='A title' --body='A body' 2>&1 | head -1",
+            "open a PR on o/r",
+            "",
+        ),
+        (
+            "gh pr create --draft --title 'A title' --body 'A body'",
+            "open a draft PR on o/r",
+            "--draft\n",
+        ),
     ] {
         let mut gate = Gate {
             allow: true,

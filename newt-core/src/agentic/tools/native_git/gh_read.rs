@@ -18,6 +18,9 @@ pub(crate) const PENDING_HINT: &str =
     "Some checks are still pending. Add --watch to this command to wait for them in one call; do not poll.";
 const WATCH_LIMIT: Duration = Duration::from_secs(40 * 60);
 
+mod history;
+pub(super) use history::push_context;
+
 pub(in crate::agentic::tools) const UNAVAILABLE: &str = concat!(
     "refused: this gh verb is not available to this session. With the task worktree as cwd, ",
     "use standalone `gh pr list --head <branch> --state all` to check for existing PRs, ",
@@ -26,6 +29,27 @@ pub(in crate::agentic::tools) const UNAVAILABLE: &str = concat!(
     "To request issue publication, use standalone `gh issue create --title '<title>' --body '<body>'` ",
     "from the workspace root or its active task worktree."
 );
+
+pub(in crate::agentic::tools) fn refusal(source: &str) -> String {
+    // Only offer deletion guidance for an actual branch-deletion request.
+    // No API arguments are executed, forwarded, or reflected in the answer.
+    if GovernedCommand::parse(source).is_ok_and(|command| {
+        let args = &command.argv;
+        args.get(1).is_some_and(|arg| arg == "api")
+            && args
+                .iter()
+                .any(|arg| matches!(arg.as_str(), "DELETE" | "--method=DELETE" | "-XDELETE"))
+            && args
+                .iter()
+                .any(|arg| arg.contains("/git/refs/heads/") || arg.contains("/git/ref/heads/"))
+    }) {
+        return format!(
+            "refused: this gh verb is not available to this session. {}",
+            super::remote_delete::USAGE
+        );
+    }
+    UNAVAILABLE.into()
+}
 
 /// Known gh calls with no governed route, including calls delegated to a
 /// shell child. This is routing guidance, not a new confinement boundary.
@@ -243,10 +267,11 @@ pub(in crate::agentic::tools) async fn execute(
     read_progress: Option<&OnceLock<Option<content_addressable::RawContentId>>>,
     interrupted_output: Option<&Mutex<Option<String>>>,
     #[cfg(test)] probe: Option<&super::super::command_probe::Probe>,
-) -> String {
+) -> (String, crate::ExecOutcome) {
+    use crate::ExecOutcome::{Denied, Failed, Passed};
     let command = match GovernedCommand::parse(source) {
         Ok(command) => command,
-        Err(reason) => return format!("refused: {reason}"),
+        Err(reason) => return (format!("refused: {reason}"), Denied),
     };
     let mut note = None;
     let run = async {
@@ -355,17 +380,27 @@ pub(in crate::agentic::tools) async fn execute(
                 rendered.push('\n');
                 rendered.push_str(&note);
             }
-            rendered
+            (
+                rendered,
+                if outcome.code == Some(0) {
+                    Passed
+                } else {
+                    Failed
+                },
+            )
         }
-        Err(reason) => super::super::output_budget::cap_model_output(
-            &command.render(
-                format!(
-                    "refused: {}",
-                    reason.strip_prefix("refused: ").unwrap_or(&reason)
+        Err(reason) => (
+            super::super::output_budget::cap_model_output(
+                &command.render(
+                    format!(
+                        "refused: {}",
+                        reason.strip_prefix("refused: ").unwrap_or(&reason)
+                    ),
+                    false,
                 ),
-                false,
+                4096,
             ),
-            4096,
+            Denied,
         ),
     }
 }

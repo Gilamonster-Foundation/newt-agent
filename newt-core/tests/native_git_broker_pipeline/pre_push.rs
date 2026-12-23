@@ -182,6 +182,27 @@ pub(super) async fn run() {
         );
     }
 
+    // A deletion feeds the same data as native Git, even with a stale
+    // tracking ref. A rejected hook stops before any remote staging.
+    let mut operator = Operator::new(true);
+    let out = dispatch_with_operator(
+        &session,
+        &main,
+        &caveats,
+        "git push origin --delete task",
+        &mut operator,
+    )
+    .await;
+    assert!(out.contains("PRE_PUSH_REJECTED"), "{out}");
+    assert_eq!(
+        std::fs::read_to_string(main.join("hook-stdin")).unwrap(),
+        format!("(delete) {} refs/heads/task {oid}\n", "0".repeat(oid.len()))
+    );
+    assert!(!operator
+        .asked
+        .iter()
+        .any(|q| q.contains("Delete this remote")));
+
     // A Git branch can contain shell punctuation. It travels only as
     // pre-push data, even when read from HEAD instead of the command.
     let literal = "dev/it's-$(echo>expanded)";

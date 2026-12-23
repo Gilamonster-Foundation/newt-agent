@@ -372,6 +372,7 @@ async fn dispatch(
 /// (#3145).
 struct Operator {
     allow: bool,
+    publication: Option<bool>,
     asked: Vec<String>,
 }
 
@@ -379,6 +380,7 @@ impl Operator {
     fn new(allow: bool) -> Self {
         Self {
             allow,
+            publication: None,
             asked: Vec::new(),
         }
     }
@@ -423,7 +425,12 @@ impl PermissionGate for Operator {
         );
         self.asked.push(question.into());
         newt_policy::HumanQuestionOutcome::Answer(
-            if self.allow { "allow_once" } else { "deny" }.into(),
+            if self.publication.unwrap_or(self.allow) {
+                "allow_once"
+            } else {
+                "deny"
+            }
+            .into(),
         )
     }
 }

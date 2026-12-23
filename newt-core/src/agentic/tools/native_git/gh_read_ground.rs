@@ -1,5 +1,47 @@
 // Included inside the existing PR-create broker's isolated resource fixture.
 
+#[test]
+#[ignore = "isolated trusted gh and real subprocesses"]
+fn push_preview_checks_history_only_with_existing_grants() {
+    let env = BrokerEnv::new();
+    let repo = repo_on_feature_branch();
+    let record = env.home.path().join("pr-history");
+    let oid = git(repo.path(), &["rev-parse", "HEAD"]);
+    std::fs::write(env.gh(), format!(r#"#!/bin/sh
+printf '%s\n' "$*" >> '{}'
+if [ "$1 $2" = 'pr list' ]; then
+    echo '[{{"number":42,"state":"MERGED","headRefName":"task","isCrossRepository":false,"headRefOid":"{oid}"}}]'
+    exit 0
+fi
+exit 1
+"#,record.display())).unwrap();
+    let mut caveats = read_only(&[repo.path()]);
+    let plan = plan_push_test("git push origin task", repo.path(), &caveats, &mut None).unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let lookup = |caps: &Caveats| rt.block_on(gh_read::push_context(&plan, caps));
+    assert!(lookup(&caveats).contains("not checked"));
+    assert!(!record.exists());
+    caveats.net = Scope::only(["github.com".into(), "api.github.com".into()]);
+    let mut no_gh = caveats.clone();
+    no_gh.exec = Scope::none();
+    assert!(lookup(&no_gh).contains("not checked"));
+    assert!(!record.exists());
+    let note = lookup(&caveats);
+    assert!(
+        note.contains("#42") && note.contains("merged") && note.contains("same commit"),
+        "{note}"
+    );
+    let logged = std::fs::read_to_string(record).unwrap();
+    assert!(
+        logged.contains("pr list --head task --state all")
+            && logged.contains("--repo github.com/o/r"),
+        "{logged}"
+    );
+}
+
 /// A Keychain-backed login has an active account in hosts.yml and no inline
 /// token. Only the fixed credential lookup gets the operator's config. The
 /// read keeps its isolated HOME, config and approved socket.
