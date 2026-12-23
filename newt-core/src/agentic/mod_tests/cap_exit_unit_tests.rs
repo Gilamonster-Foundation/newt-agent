@@ -639,7 +639,7 @@ fn read_only_call_classifies_simple_shell_probes() {
 
 #[test]
 fn read_only_action_nudge_names_edit_permission_and_blocker_paths() {
-    let nudge = read_only_action_nudge(3, Some(4), None, None, &Default::default());
+    let nudge = read_only_action_nudge(3, Some(4), None, &Default::default());
     assert!(nudge.contains("read-only rounds so far"), "{nudge}");
     assert!(nudge.contains("edit_file"), "{nudge}");
     assert!(nudge.contains("write_file"), "{nudge}");
@@ -651,13 +651,13 @@ fn read_only_action_nudge_names_edit_permission_and_blocker_paths() {
 #[test]
 fn read_only_action_nudge_counts_only_fixed_rounds_after_the_current_round() {
     for remaining in [0, 4] {
-        let nudge = read_only_action_nudge(3, Some(remaining), None, None, &Default::default());
+        let nudge = read_only_action_nudge(3, Some(remaining), None, &Default::default());
         assert!(nudge.contains(&format!(
             "After this round, at most {remaining} further tool rounds remain under the configured hard limit."
         )), "{nudge}");
         assert!(!nudge.contains("round(s) left"), "{nudge}");
     }
-    let renewable = read_only_action_nudge(3, None, None, None, &Default::default());
+    let renewable = read_only_action_nudge(3, None, None, &Default::default());
     assert!(renewable.contains("read-only rounds so far"), "{renewable}");
     assert!(renewable.contains("edit_file or write_file"), "{renewable}");
     assert!(!renewable.contains("configured hard limit"), "{renewable}");
@@ -671,7 +671,7 @@ fn workflow_action_nudges_honor_operator_stop_and_report_only_requests() {
     for nudge in [
         narration_action_nudge(&Default::default()),
         escalated_narration_action_nudge(2, 2, Some(&ledger), &Default::default()),
-        read_only_action_nudge(3, Some(2), None, None, &Default::default()),
+        read_only_action_nudge(3, Some(2), None, &Default::default()),
         pending_plan_completion_nudge(Some(&ledger), false, None, &Default::default()).unwrap(),
         pending_plan_completion_nudge(Some(&ledger), true, None, &Default::default()).unwrap(),
     ] {
@@ -711,7 +711,6 @@ fn read_only_action_nudge_mentions_active_plan_when_present() {
         3,
         Some(2),
         Some(&ledger as &dyn StepLedger),
-        None,
         &Default::default(),
     );
     assert!(nudge.contains("active multi-step plan"), "{nudge}");
@@ -722,33 +721,6 @@ fn read_only_action_nudge_mentions_active_plan_when_present() {
         !nudge.contains("instead of restarting or re-planning"),
         "{nudge}"
     );
-}
-
-/// #<issue>: when a `WorkflowSteerer` match offers a delegate hint (e.g.
-/// the built-in `diagnose_failure` workflow, and `crew`/`team` dispatch is
-/// available this session), the read-only nudge surfaces it — sustained
-/// read-only exploration on that task shape is exactly what delegation is
-/// for, not just "stop reading, edit it yourself".
-#[test]
-fn read_only_action_nudge_includes_a_delegate_hint_when_offered() {
-    let nudge = read_only_action_nudge(
-        3,
-        Some(4),
-        None,
-        Some("consider calling crew or team"),
-        &Default::default(),
-    );
-    assert!(nudge.contains("consider calling crew or team"), "{nudge}");
-    // Still carries the original inline-action guidance too — delegation
-    // is offered ALONGSIDE continuing directly, never in place of it.
-    assert!(nudge.contains("edit_file"), "{nudge}");
-}
-
-#[test]
-fn read_only_action_nudge_omits_delegate_clause_when_none_offered() {
-    let nudge = read_only_action_nudge(3, Some(4), None, None, &Default::default());
-    assert!(!nudge.contains("crew"), "{nudge}");
-    assert!(!nudge.contains("team"), "{nudge}");
 }
 
 #[test]
@@ -1260,7 +1232,7 @@ fn action_nudges_name_only_operator_visible_tools() {
         read_only: true,
         ..Default::default()
     };
-    let nudge = read_only_action_nudge(3, Some(4), None, None, &read_only);
+    let nudge = read_only_action_nudge(3, Some(4), None, &read_only);
     assert!(nudge.contains("read-only rounds so far"), "{nudge}");
     assert!(nudge.contains("request_permissions"), "{nudge}");
     let narration = narration_action_nudge(&read_only);
