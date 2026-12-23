@@ -15,7 +15,7 @@
 #     RATCHET<TAB>task<TAB>mode<TAB>model<TAB>behavioral<TAB>details
 #
 # A "rung" is keyed by task/mode (model is a CONTROL, per RATCHET.md — the
-# single-vs-crew staircase is what we watch). A trial "passes" only when its
+# single-vs-flock staircase is what we watch). A trial "passes" only when its
 # behavioral column is exactly PASS. An UNGRADABLE(..), ERROR(..) or legacy
 # PASS?gameable row graded nothing canonically and is not a trial at all. A rung
 # REGRESSED when its current pass-rate (pass/total across the run's trials) is
@@ -210,43 +210,43 @@ self_test() {
   chmod +x "$tmp/bin/gh"
   local PATH="$tmp/bin:$PATH"
 
-  # baseline: T0/single 3/3, T1/crew 3/3, T2/single 0/3 (already failing)
+  # baseline: T0/single 3/3, T1/flock 3/3, T2/single 0/3 (already failing)
   {
     printf 'RATCHET\tT0-fix-add\tsingle\tqwen2.5-coder:7b\tPASS\ttests_pass=ok\n'
     printf 'RATCHET\tT0-fix-add\tsingle\tqwen2.5-coder:7b\tPASS\ttests_pass=ok\n'
     printf 'RATCHET\tT0-fix-add\tsingle\tqwen2.5-coder:7b\tPASS\ttests_pass=ok\n'
-    printf 'RATCHET\tT1-parse-port\tcrew\tqwen2.5-coder:7b\tPASS\tleaves=1\n'
-    printf 'RATCHET\tT1-parse-port\tcrew\tqwen2.5-coder:7b\tPASS\tleaves=1\n'
-    printf 'RATCHET\tT1-parse-port\tcrew\tqwen2.5-coder:7b\tPASS\tleaves=2\n'
+    printf 'RATCHET\tT1-parse-port\tflock\tqwen2.5-coder:7b\tPASS\tleaves=1\n'
+    printf 'RATCHET\tT1-parse-port\tflock\tqwen2.5-coder:7b\tPASS\tleaves=1\n'
+    printf 'RATCHET\tT1-parse-port\tflock\tqwen2.5-coder:7b\tPASS\tleaves=2\n'
     printf 'RATCHET\tT2-humanize-duration\tsingle\tqwen2.5-coder:7b\tFAIL\ttests_pass=fail\n'
     printf 'RATCHET\tT2-humanize-duration\tsingle\tqwen2.5-coder:7b\tFAIL\ttests_pass=fail\n'
     printf 'RATCHET\tT2-humanize-duration\tsingle\tqwen2.5-coder:7b\tFAIL\ttests_pass=fail\n'
-    # T4/crew: legacy PASS?gameable rows are ungraded. Counted as passes, the
+    # T4/flock: legacy PASS?gameable rows are ungraded. Counted as passes, the
     # baseline would read 3/4 and the unchanged 1/2 below a false regression.
-    printf 'RATCHET\tT4-legacy\tcrew\tqwen2.5-coder:7b\tPASS?gameable\tleaves=1\n'
-    printf 'RATCHET\tT4-legacy\tcrew\tqwen2.5-coder:7b\tPASS?gameable\tleaves=1\n'
-    printf 'RATCHET\tT4-legacy\tcrew\tqwen2.5-coder:7b\tPASS\tleaves=1\n'
-    printf 'RATCHET\tT4-legacy\tcrew\tqwen2.5-coder:7b\tFAIL\tleaves=1\n'
+    printf 'RATCHET\tT4-legacy\tflock\tqwen2.5-coder:7b\tPASS?gameable\tleaves=1\n'
+    printf 'RATCHET\tT4-legacy\tflock\tqwen2.5-coder:7b\tPASS?gameable\tleaves=1\n'
+    printf 'RATCHET\tT4-legacy\tflock\tqwen2.5-coder:7b\tPASS\tleaves=1\n'
+    printf 'RATCHET\tT4-legacy\tflock\tqwen2.5-coder:7b\tFAIL\tleaves=1\n'
   } > "$base"
 
-  # current: T0/single regresses to 1/3; T1/crew holds 3/3; T2/single stays 0/3;
+  # current: T0/single regresses to 1/3; T1/flock holds 3/3; T2/single stays 0/3;
   #          T3/single is brand new (no baseline rung).
   {
     printf 'RATCHET\tT0-fix-add\tsingle\tqwen2.5-coder:7b\tPASS\ttests_pass=ok\n'
     printf 'RATCHET\tT0-fix-add\tsingle\tqwen2.5-coder:7b\tFAIL\ttests_pass=fail\n'
     printf 'RATCHET\tT0-fix-add\tsingle\tqwen2.5-coder:7b\tFAIL\ttests_pass=fail\n'
-    printf 'RATCHET\tT1-parse-port\tcrew\tqwen2.5-coder:7b\tPASS\tleaves=1\n'
-    printf 'RATCHET\tT1-parse-port\tcrew\tqwen2.5-coder:7b\tPASS\tleaves=1\n'
-    printf 'RATCHET\tT1-parse-port\tcrew\tqwen2.5-coder:7b\tPASS?gameable\tleaves=2\n'
-    # ungraded rows: if they counted as trials, T1/crew would "regress" to 3/5
-    printf 'RATCHET\tT1-parse-port\tcrew\tqwen2.5-coder:7b\tUNGRADABLE(no_tests)\ttests_run=0\n'
-    printf 'RATCHET\tT1-parse-port\tcrew\tqwen2.5-coder:7b\tERROR(runner)\ttests_pass=\n'
+    printf 'RATCHET\tT1-parse-port\tflock\tqwen2.5-coder:7b\tPASS\tleaves=1\n'
+    printf 'RATCHET\tT1-parse-port\tflock\tqwen2.5-coder:7b\tPASS\tleaves=1\n'
+    printf 'RATCHET\tT1-parse-port\tflock\tqwen2.5-coder:7b\tPASS?gameable\tleaves=2\n'
+    # ungraded rows: if they counted as trials, T1/flock would "regress" to 3/5
+    printf 'RATCHET\tT1-parse-port\tflock\tqwen2.5-coder:7b\tUNGRADABLE(no_tests)\ttests_run=0\n'
+    printf 'RATCHET\tT1-parse-port\tflock\tqwen2.5-coder:7b\tERROR(runner)\ttests_pass=\n'
     printf 'RATCHET\tT2-humanize-duration\tsingle\tqwen2.5-coder:7b\tFAIL\ttests_pass=fail\n'
     printf 'RATCHET\tT2-humanize-duration\tsingle\tqwen2.5-coder:7b\tFAIL\ttests_pass=fail\n'
     printf 'RATCHET\tT2-humanize-duration\tsingle\tqwen2.5-coder:7b\tFAIL\ttests_pass=fail\n'
     printf 'RATCHET\tT3-format-temperature\tsingle\tqwen2.5-coder:7b\tPASS\ttests_pass=ok\n'
-    printf 'RATCHET\tT4-legacy\tcrew\tqwen2.5-coder:7b\tPASS\tleaves=1\n'
-    printf 'RATCHET\tT4-legacy\tcrew\tqwen2.5-coder:7b\tFAIL\tleaves=1\n'
+    printf 'RATCHET\tT4-legacy\tflock\tqwen2.5-coder:7b\tPASS\tleaves=1\n'
+    printf 'RATCHET\tT4-legacy\tflock\tqwen2.5-coder:7b\tFAIL\tleaves=1\n'
   } > "$cur"
 
   local fails=0
@@ -256,10 +256,10 @@ self_test() {
   outA="$(FR_STUB_OPEN_TITLES="" report "$cur" "$base")"
   echo "$outA"
   grep -q "WOULD FILE: nightly-eval regression: T0-fix-add/single" <<<"$outA" || { echo "  !! expected WOULD FILE for T0-fix-add/single"; fails=$((fails+1)); }
-  grep -q "OK (no regression): T1-parse-port/crew" <<<"$outA" || { echo "  !! expected OK for T1-parse-port/crew"; fails=$((fails+1)); }
+  grep -q "OK (no regression): T1-parse-port/flock" <<<"$outA" || { echo "  !! expected OK for T1-parse-port/flock"; fails=$((fails+1)); }
   grep -q "OK (no regression): T2-humanize-duration/single" <<<"$outA" || { echo "  !! expected OK (still-failing) for T2-humanize-duration/single"; fails=$((fails+1)); }
   grep -q "NEW RUNG (no baseline): T3-format-temperature/single" <<<"$outA" || { echo "  !! expected NEW RUNG for T3-format-temperature/single"; fails=$((fails+1)); }
-  grep -q "OK (no regression): T4-legacy/crew" <<<"$outA" || { echo "  !! expected legacy PASS?gameable rows left out of T4-legacy/crew"; fails=$((fails+1)); }
+  grep -q "OK (no regression): T4-legacy/flock" <<<"$outA" || { echo "  !! expected legacy PASS?gameable rows left out of T4-legacy/flock"; fails=$((fails+1)); }
   grep -q "filed 1 new issue" <<<"$outA" || { echo "  !! expected 1 filed"; fails=$((fails+1)); }
 
   echo
