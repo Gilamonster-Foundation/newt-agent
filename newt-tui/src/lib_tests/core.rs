@@ -1379,7 +1379,6 @@ fn command_help_covers_every_listed_command_and_folds_aliases() {
         "conversation",
         "recall",
         "persona",
-        "crew",
         "dgx",
         "permissions",
         "mode",
