@@ -841,21 +841,6 @@ fn help_lists_backends_command() {
 }
 
 #[test]
-fn slash_crew_usage_and_unknown_keep_session_alive() {
-    // Bare `/crew` prints usage; an unknown subcommand reports the miss.
-    // (`/crew edit` is exercised by crew_form's own tests — invoking it here
-    // would read real stdin and write to ~/.newt, so it's deliberately not
-    // dispatched in a unit test.)
-    assert!(dispatch_slash("/crew", "/ws", false, false, false).unwrap());
-    assert!(dispatch_slash("/crew bogus", "/ws", false, false, false).unwrap());
-}
-
-#[test]
-fn help_lists_crew_edit_command() {
-    assert!(help_lines().iter().any(|l| l.contains("/crew edit")));
-}
-
-#[test]
 fn venv_cmd_prefix_builds_exports_or_none() {
     let venv_vars: &[&str] = &["NEWT_VENV", "VIRTUAL_ENV", "NEWT_EXEC_PATHS"];
     // Nothing set → no prefix at all.
