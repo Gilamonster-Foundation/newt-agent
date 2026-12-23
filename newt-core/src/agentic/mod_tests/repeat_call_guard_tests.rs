@@ -964,27 +964,27 @@ fn initiative_action_forcing_nudge_fires_at_the_budget_and_resets_on_a_write() {
     };
     // Nothing spent yet → no nudge.
     assert!(state
-        .action_forcing_nudge(Some(5), None, None, &Default::default())
+        .action_forcing_nudge(Some(5), None, &Default::default())
         .is_none());
     // One read-only round → at the Eager budget → fires.
     state.record_round_outcome(false, false);
     let nudge = state
-        .action_forcing_nudge(Some(5), None, None, &Default::default())
+        .action_forcing_nudge(Some(5), None, &Default::default())
         .expect("eager initiative must force action after one read-only round");
     assert!(nudge.contains("edit_file or write_file"), "{nudge}");
     // Firing resets the counter; a follow-up read-only round re-accumulates.
     assert!(state
-        .action_forcing_nudge(Some(5), None, None, &Default::default())
+        .action_forcing_nudge(Some(5), None, &Default::default())
         .is_none());
     state.record_round_outcome(false, false);
     assert!(state
-        .action_forcing_nudge(Some(5), None, None, &Default::default())
+        .action_forcing_nudge(Some(5), None, &Default::default())
         .is_some());
     // A workspace-write round clears the counter entirely.
     state.record_round_outcome(true, true);
     assert!(
         state
-            .action_forcing_nudge(Some(5), None, None, &Default::default())
+            .action_forcing_nudge(Some(5), None, &Default::default())
             .is_none(),
         "a write must reset the read-only streak"
     );
@@ -996,13 +996,13 @@ fn initiative_action_forcing_nudge_fires_at_the_budget_and_resets_on_a_write() {
     }
     assert!(
         standard
-            .action_forcing_nudge(Some(5), None, None, &Default::default())
+            .action_forcing_nudge(Some(5), None, &Default::default())
             .is_none(),
         "measured must not fire before 3 read-only rounds"
     );
     standard.record_round_outcome(false, false);
     assert!(standard
-        .action_forcing_nudge(Some(5), None, None, &Default::default())
+        .action_forcing_nudge(Some(5), None, &Default::default())
         .is_some());
 }
 
@@ -1684,7 +1684,7 @@ fn evidence_only_progress_ceiling_ignores_duplicate_checks_and_action_nudges() {
         // Force the existing nudge to fire without depending on global config.
         state.consecutive_read_only_rounds = usize::MAX;
         assert!(state
-            .action_forcing_nudge(None, None, None, &tools::ExposureSettings::default())
+            .action_forcing_nudge(None, None, &tools::ExposureSettings::default())
             .is_some());
         assert_eq!(
             gate(&mut state, false),
