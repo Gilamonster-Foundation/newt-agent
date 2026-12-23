@@ -47,7 +47,6 @@ pub async fn run(root: &Path) {
         None,
         None,
         None,
-        None,
     )
     .await;
     assert!(
