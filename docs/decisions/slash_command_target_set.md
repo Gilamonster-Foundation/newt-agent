@@ -213,7 +213,6 @@ UPDATE_DOCS=1 cargo test -p newt-tui the_target_set_doc_is_generated_from_this_r
 | `/compress` | `/compact` | `/` command | Session | keep — it performs | `~/.newt/events.jsonl` (chained) |
 | `/context` | — | `/` command | Session | keep — it performs | **none — #1965** |
 | `/conversation` | — | retired → `/resume` | Session | keep — it performs | **none — #1965** |
-| `/crew` | — | `/` command | Session | keep — it performs | **none — #1965** |
 | `/devops` | — | `/` command | Session | keep — it performs | `~/.newt/events.jsonl` (chained) |
 | `/discuss` | `/chat` | `/` command | Session | keep — it performs | — read-only |
 | `/dock` | — | `/` command | Session | keep — it performs | `~/.newt/events.jsonl` (chained) |
@@ -267,7 +266,7 @@ UPDATE_DOCS=1 cargo test -p newt-tui the_target_set_doc_is_generated_from_this_r
 | `/thinking` | — | retired → `/settings thinking` | Tuning | absorb → `/settings thinking` | `~/.newt/receipts.jsonl` |
 | `/settings tools` | — | field of `/settings` | Tuning | absorb → `/settings tools` | `~/.newt/receipts.jsonl` |
 
-**97 registered, 35 of them typed as `/` commands (44 tokens).** Absorb 28 · keep 65 · panel 4. Receipts: settings 29 · events 9 · workspace policies 1 · read-only 39 · **missing 19**.
+**96 registered, 34 of them typed as `/` commands (43 tokens).** Absorb 28 · keep 64 · panel 4. Receipts: settings 29 · events 9 · workspace policies 1 · read-only 39 · **missing 18**.
 
 <!-- END GENERATED -->
 
