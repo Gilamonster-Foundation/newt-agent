@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
-# Offline stand-in for `newt plan --one-shot` in the ratchet.sh crew-mode tests
-# (newt-eval/tests/mock_e2e.rs, #2317). No inference: it lands the diff in
-# $STUB_CREW_DIFF on a `crew/leaf-1` branch in --dir, where a crew leaf would.
-# An empty diff file lands an empty leaf. With STUB_CREW_DIFF unset it lands
-# nothing and prints nothing, which ratchet.sh reads as ERROR(infra).
+# Offline plan fixture for the ratchet. A completed plan with an empty diff
+# has no Git artifact. A missing input simulates a launcher that never started.
 set -euo pipefail
 dir=""
 while [ $# -gt 0 ]; do
@@ -12,10 +9,18 @@ while [ $# -gt 0 ]; do
     *) shift;;
   esac
 done
-[ -n "${STUB_CREW_DIFF:-}" ] || exit 1
+[ -n "${STUB_FLOCK_DIFF:-}" ] || exit 1
 cd "$dir"
-git checkout -q -b crew/leaf-1
-[ -s "$STUB_CREW_DIFF" ] && git apply "$STUB_CREW_DIFF"
-git add -A && git reset -q -- .plan.log
-git -c user.email=stub@stub -c user.name=stub commit -q --allow-empty -m "stub crew leaf"
-echo "stub crew: landed crew/leaf-1"
+if [ -s "$STUB_FLOCK_DIFF" ]; then
+  git checkout -q -b shepherd/step-1
+  git apply "$STUB_FLOCK_DIFF"
+  git add -A -- . ':(exclude).plan.log'
+  git -c user.email=stub@example.com -c user.name=stub commit -qm "stub shepherd step"
+  git branch flock/plan
+  git checkout -q main
+  printf '✓ LANDED on branch `flock/plan` @ %s — consolidated 1 step branch(es)\n' "$(git rev-parse --short flock/plan)"
+fi
+echo '✓ plan complete'
+echo 'run-log → plan.run.toml'
+
+# Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:02 EST | Date: 2026-12-23
