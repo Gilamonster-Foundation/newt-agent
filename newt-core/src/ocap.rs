@@ -1058,7 +1058,7 @@ pub fn verify_network_confinement() -> Verification {
         {
             Verification::Verified {
                 evidence: "every live attacker-exec path denies direct egress by default, \
-                           fail-closed: the ConstrainedExecutor callers (build_check / crew) run \
+                           fail-closed: the ConstrainedExecutor callers (build_check / flock) run \
                            under NetGrant::DenyAll -> newt-net-guard seccomp socket() deny for \
                            AF_INET/AF_INET6/AF_PACKET (net_guard_executor.rs), and run_command's \
                            agent-bridle shell installs the same seccomp deny at the spawn owner via \
