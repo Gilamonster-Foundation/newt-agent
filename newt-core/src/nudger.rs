@@ -23,7 +23,7 @@
 //!   nudger ladder (the "effort axis" a future `/effort` projects labels onto).
 //!   `None` means the profile is *off the axis*: usable by name, invisible to
 //!   up/down/enumeration. This — not a separate "kind" field — is how the
-//!   qualitatively-different postures (e.g. a future multi-agent `crew`/`ultra`)
+//!   qualitatively-different postures (e.g. a future multi-agent `parallel`/`ultra`)
 //!   and unranked user drop-ins live off the slider.
 
 use std::collections::BTreeMap;
@@ -254,9 +254,9 @@ mod tests {
     #[test]
     fn rank_is_optional_off_the_axis() {
         // A profile with no rank is valid and lives off the ladder — this is how
-        // crew/ultra and unranked drop-ins work, with no special "kind" field.
+        // parallel/ultra and unranked drop-ins work, with no special "kind" field.
         let p = parse_profile(
-            "name = \"effort-crew\"\n[knobs]\nmax_tool_rounds = 60\n",
+            "name = \"effort-parallel\"\n[knobs]\nmax_tool_rounds = 60\n",
             "toml",
         )
         .expect("valid");
