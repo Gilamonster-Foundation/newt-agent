@@ -56,7 +56,6 @@ fn merged_tool_definitions_with_empty_mcp_is_builtin_set() {
         false,
         false,
         false,
-        false,
         Default::default(),
         crate::agentic::shell_dialect_sentence(false, false),
     );
@@ -191,7 +190,6 @@ fn advertised_set_matches_all_tool_names_both_directions() {
         true,
         true,
         true,
-        true,
         crate::agentic::operating_mode::ModeTools {
             auto: true,
             devops: true,
@@ -239,7 +237,6 @@ fn submit_verdict_is_listed_only_in_a_reviewers_turn() {
             true,
             true,
             None,
-            true,
             true,
             true,
             true,
@@ -308,7 +305,6 @@ fn save_note_advertised_only_with_a_sink() {
         false,
         false,
         false,
-        false,
         Default::default(),
         crate::agentic::shell_dialect_sentence(false, false),
     );
@@ -320,7 +316,6 @@ fn save_note_advertised_only_with_a_sink() {
         false,
         false,
         None,
-        false,
         false,
         false,
         false,
@@ -361,7 +356,6 @@ fn recall_advertised_only_with_a_source() {
         false,
         false,
         false,
-        false,
         Default::default(),
         crate::agentic::shell_dialect_sentence(false, false),
     );
@@ -372,7 +366,6 @@ fn recall_advertised_only_with_a_source() {
         true,
         false,
         None,
-        false,
         false,
         false,
         false,
@@ -391,7 +384,6 @@ fn recall_advertised_only_with_a_source() {
         true,
         false,
         None,
-        false,
         false,
         false,
         false,
@@ -434,7 +426,6 @@ fn memory_fetch_advertised_only_with_a_source() {
         false,
         false,
         false,
-        false,
         Default::default(),
         crate::agentic::shell_dialect_sentence(false, false),
     );
@@ -453,7 +444,6 @@ fn memory_fetch_advertised_only_with_a_source() {
         false,
         false,
         false,
-        false,
         Default::default(),
         crate::agentic::shell_dialect_sentence(false, false),
     );
@@ -465,7 +455,6 @@ fn memory_fetch_advertised_only_with_a_source() {
         true,
         true,
         None,
-        false,
         false,
         false,
         false,
@@ -506,7 +495,6 @@ fn git_tool_advertised_only_with_the_presence_gate() {
         false,
         false,
         false,
-        false,
         Default::default(),
         crate::agentic::shell_dialect_sentence(false, false),
     );
@@ -524,37 +512,10 @@ fn git_tool_advertised_only_with_the_presence_gate() {
         false,
         false,
         false,
-        false,
         Default::default(),
         crate::agentic::shell_dialect_sentence(false, false),
     );
     assert!(!names(&without).contains(&"git"), "no git without the gate");
-    // #479: the /team toggle advertises both crew tools, and only then.
-    let team = merged_tool_definitions(
-        &NoMcp,
-        false,
-        false,
-        false,
-        None,
-        true,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-        false,
-        Default::default(),
-        crate::agentic::shell_dialect_sentence(false, false),
-    );
-    assert!(
-        names(&team).contains(&"crew") && names(&team).contains(&"compose_roster"),
-        "with_team advertises crew + compose_roster"
-    );
-    assert!(
-        !names(&without).contains(&"crew"),
-        "no crew without the gate"
-    );
     // Step 26.4 (#583): the scratchpad state tools, only with the gate on.
     let scratch = merged_tool_definitions(
         &NoMcp,
@@ -562,7 +523,6 @@ fn git_tool_advertised_only_with_the_presence_gate() {
         false,
         false,
         None,
-        false,
         true,
         false,
         false,
@@ -592,7 +552,6 @@ fn git_tool_advertised_only_with_the_presence_gate() {
         false,
         None,
         false,
-        false,
         true,
         false,
         false,
@@ -620,7 +579,6 @@ fn git_tool_advertised_only_with_the_presence_gate() {
         None,
         false,
         false,
-        false,
         true,
         false,
         false,
@@ -645,7 +603,6 @@ fn git_tool_advertised_only_with_the_presence_gate() {
         false,
         false,
         None,
-        false,
         false,
         false,
         false,
@@ -681,7 +638,6 @@ fn git_tool_advertised_only_with_the_presence_gate() {
         false,
         false,
         false,
-        false,
         true,
         false,
         Default::default(),
@@ -701,7 +657,6 @@ fn git_tool_advertised_only_with_the_presence_gate() {
         false,
         false,
         None,
-        false,
         false,
         false,
         false,
@@ -729,7 +684,6 @@ fn git_tool_advertised_only_with_the_presence_gate() {
         false,
         false,
         false,
-        false,
         true,
         false,
         true,
@@ -754,7 +708,6 @@ fn git_tool_advertised_only_with_the_presence_gate() {
         false,
         false,
         false,
-        false,
         true,
         false,
         true,
@@ -776,7 +729,6 @@ fn git_tool_advertised_only_with_the_presence_gate() {
         false,
         false,
         None,
-        false,
         false,
         false,
         false,
