@@ -37,6 +37,7 @@ const START: &str = "startup";
 const SOURCE: &str = "preamble";
 const PLAN: &str = "plan";
 const HISTORY: &str = "history";
+const TRANSCRIPT: &str = "transcript";
 const PROMPT: &str = "prompt";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,6 +149,7 @@ impl Session {
         let mut focus_keys = Keymap::new();
         focus_keys.bind(KeyCode::F(6), HISTORY);
         focus_keys.bind(KeyCode::F(7), PLAN);
+        focus_keys.bind(KeyCode::F(8), TRANSCRIPT);
         Self {
             brand: banner::Brand::load(),
             ui: Runtime::new(layout::BUILTIN.clone(), PROMPT),
@@ -192,6 +194,17 @@ impl Session {
 
     pub(super) fn starting(&self) -> bool {
         self.phase == Phase::Starting
+    }
+
+    pub(super) fn transcript_hint(&self) -> Option<String> {
+        self.focus_keys
+            .keys_for(&TRANSCRIPT)
+            .next()
+            .map(|key| key.to_string())
+    }
+
+    pub(super) fn transcript_key(&self, code: KeyCode) -> bool {
+        self.focus_keys.get(&code) == Some(&TRANSCRIPT)
     }
 
     pub(super) fn transition(&mut self, phase: Phase) -> bool {
@@ -284,6 +297,10 @@ impl Session {
             return self.inspecting() || self.phase != Phase::Ready;
         }
         if let Some(&id) = self.focus_keys.get(&event.code) {
+            if id == TRANSCRIPT {
+                // The transcript is a pager request, not a focusable pane.
+                return self.inspecting() || self.phase != Phase::Ready;
+            }
             if self.ui.focused() == Some(id) {
                 self.ui.back();
             } else if self.ui.enter(id)

@@ -344,8 +344,11 @@ fn a_small_plan_uses_the_available_body() {
 fn remapping_the_inspectors_updates_keys_and_their_hints() {
     use crossterm::event::KeyEvent;
     let mut s = Session::new(false);
+    assert_eq!(s.transcript_hint().as_deref(), Some("F8"));
     s.focus_keys
         .replace(HISTORY, [KeyCode::F(8), KeyCode::F(9)]);
+    assert!(s.transcript_hint().is_none());
+    assert!(!s.transcript_key(KeyCode::F(8)));
     s.focus_keys.replace(PLAN, []);
     s.transition(Phase::Ready);
     s.finished_lines();

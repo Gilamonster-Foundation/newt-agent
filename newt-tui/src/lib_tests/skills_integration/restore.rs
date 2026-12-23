@@ -81,7 +81,16 @@ async fn conversation_restore_replaces_memory_and_restores_persona() {
         !conversation_ctx.compress_state.is_disabled(),
         "/conversation restore must reset compression anti-thrash (F4)"
     );
-    assert!(message.contains("Restored conversation"));
+    let crate::ConversationReply::Restored(notice) = message else {
+        panic!("a restore must carry the last saved exchange");
+    };
+    assert!(notice.banner.contains("Restored conversation"));
+    let visible = notice.lines(80, 24, None).join("\n");
+    assert!(
+        visible.contains("saved task") && visible.contains("saved reply"),
+        "{visible}"
+    );
+    assert!(!visible.contains("old task"));
     assert_eq!(*conversation_ctx.active_conversation_id, id);
     assert_eq!(
         mode_states.auto.pending_for(&original_conversation_id),
