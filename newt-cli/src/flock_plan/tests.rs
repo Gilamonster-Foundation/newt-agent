@@ -3,10 +3,8 @@ use crate::flock_workspace::tests::git_repo;
 
 #[test]
 fn plan_author_prompt_steers_to_minimal_action_only_subtasks() {
-    // Regression: the planner must author the FEWEST, code-changing subtasks and
-    // NOT separate inspect/verify/test steps. Those steps land nothing and (after
-    // the crew-honesty fix) are correctly marked Failed — leaving a plan whose fix
-    // DID land falsely reported "incomplete". Steering the prompt is the root fix.
+    // Keep the work plan short. Inspection and verification are already
+    // part of the checks that shepherd runs for each implementation step.
     assert!(PLAN_AUTHOR_SYSTEM.contains("FEWEST"));
     assert!(PLAN_AUTHOR_SYSTEM.contains("MUST change code"));
     assert!(PLAN_AUTHOR_SYSTEM.contains("Do NOT create separate"));
