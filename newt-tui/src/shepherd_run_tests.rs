@@ -1659,7 +1659,7 @@ fn approval_validation_reports_both_seats_and_agrees_with_the_aggregate_route() 
         .as_ref()
         .unwrap_err()
         .contains("is not configured"));
-    let error = invalid.crew.unwrap_err();
+    let error = invalid.flock.unwrap_err();
     assert!(error.contains("shepherd coder") && error.contains("shepherd reviewer"));
 
     for seat in ShepherdSeat::ALL {
@@ -1668,13 +1668,13 @@ fn approval_validation_reports_both_seats_and_agrees_with_the_aggregate_route() 
     let shared_failure = validate_seats(&cfg, &choice);
     assert!(shared_failure.seats.iter().all(Result::is_err));
     assert!(shared_failure
-        .crew
+        .flock
         .unwrap_err()
         .contains("session has no model"));
 
     choice.active_model = Some("live-model".into());
     let ready = validate_seats(&cfg, &choice);
-    let (_, _, routes) = ready.crew.unwrap();
+    let (_, _, routes) = ready.flock.unwrap();
     let [coder, reviewer] = ready.seats;
     assert_eq!(
         seat_route(&coder.unwrap(), &cfg, &choice).unwrap(),
