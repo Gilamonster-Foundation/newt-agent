@@ -1,6 +1,6 @@
 export const meta = {
-  name: 'crew-autopsy',
-  description: 'Classify failed and ungradable (UNGRADABLE(..), legacy PASS?gameable) crew runs against the 7-mechanism taxonomy of docs/design/improving-crew-results.md §3, with evidence quotes required and skeptical re-checks under a confidence floor. Deterministic aggregation names the biggest mover.',
+  name: 'flock-autopsy',
+  description: 'Classify failed and ungradable (UNGRADABLE(..), legacy PASS?gameable) flock runs against the seven failure categories below, with evidence quotes required and skeptical re-checks under a confidence floor. Deterministic aggregation names the biggest mover.',
   phases: [
     { title: 'Inventory', detail: 'resolve TSV rows / run dirs into autopsy items' },
     { title: 'Classify', detail: 'one evidence-bound classifier per run' },
@@ -32,8 +32,8 @@ const TAXONOMY = [
   { key: 'worker-ignores-scope', what: 'worker implemented the whole goal (or invented orphan/vacuum files) instead of its one leaf', signature: 'diff shows work far beyond the leaf instruction, or new files never wired in (orphans)' },
   { key: 'worker-spurious-edits', what: 'off-target edits (e.g. Cargo.toml on a pure-logic fix), retries exhausted, NEEDS-HUMAN-REVIEW', signature: 'diff touches unrelated files; NEEDS-HUMAN-REVIEW after retry attempts' },
   { key: 'planner-over-decomposition', what: 'non-actionable inspect/examine leaves or trailing validate/run-tests leaves padding the plan', signature: 'plan leaves named inspect/examine/validate/run-tests that produce no diff' },
-  { key: 'grading-integrity', what: 'seed test green without the goal genuinely met (gameable rung), or the crew edited its own test', signature: 'a legacy PASS?gameable grade, a PASS row without grader=grade_spec, or edited_own_test=yes, or diff weakens/edits assertions' },
-  { key: 'ops-noise', what: 'infrastructure, not the crew: endpoint down, model not pulled, timeout before inference', signature: 'connection errors / model-not-found / timeout with no inference in the log' },
+  { key: 'grading-integrity', what: 'seed test green without the goal genuinely met (gameable rung), or the flock edited its own test', signature: 'a legacy PASS?gameable grade, a PASS row without grader=grade_spec, or edited_own_test=yes, or diff weakens/edits assertions' },
+  { key: 'ops-noise', what: 'infrastructure, not the flock: endpoint down, model not pulled, timeout before inference', signature: 'connection errors / model-not-found / timeout with no inference in the log' },
   { key: 'other', what: 'a real mechanism not in the taxonomy', signature: 'quote the evidence; a verifier will re-read' },
 ]
 const KEYS = TAXONOMY.map((t) => t.key)
@@ -75,12 +75,12 @@ if (inv.items.length > LIMIT) log(`capped at ${LIMIT} of ${inv.items.length} ite
 
 phase('Classify')
 const taxText = TAXONOMY.map((t) => `- ${t.key}: ${t.what}\n  evidence signature: ${t.signature}`).join('\n')
-const classifyPrompt = (it) => `Autopsy ONE crew-eval run. Item: ${JSON.stringify(it)}
-Investigate the run dir: read ${it.run_dir}/.plan.log; run (read-only) git -C ${it.run_dir} branch --list 'crew/*', git -C ${it.run_dir} log --oneline --all, and git diffs between the baseline commit and the crew/* tips. Do NOT modify anything in the dir.
+const classifyPrompt = (it) => `Autopsy ONE flock-eval run. Item: ${JSON.stringify(it)}
+Investigate the run dir: read ${it.run_dir}/.plan.log; run (read-only) git -C ${it.run_dir} branch --list 'flock/*' 'shepherd/*', git -C ${it.run_dir} log --oneline --all, and git diffs between the baseline commit and the flock/* tips. Do NOT modify anything in the dir.
 Classify the PRIMARY mechanism from this taxonomy (secondary mechanisms allowed):
 ${taxText}
 RULES: every classification needs at least one VERBATIM quote from the run artifacts (schema requires it). If the evidence genuinely fits none, use 'other'. If the log shows the model was never exercised (connection/pull errors), use 'ops-noise'. Report confidence honestly — a verifier re-reads anything below ${FLOOR}.
-GROUND TRUTH CHECK (this item's own \`behavioral\` field above is authoritative — it is what the sweep actually recorded, not something to re-derive): 'grading-integrity' means the sweep recorded a PASS (or legacy PASS?gameable) that should NOT have been one. If \`item.behavioral\` is FAIL, this item was NOT graded PASS — do not classify it as 'grading-integrity' on the theory that "the sweep should have recorded PASS but I think it's really broken" or similar; a FAIL item with genuinely bad code is a worker-quality mechanism (worker-ignores-scope, worker-spurious-edits, fail-stop, etc.), never grading-integrity. If you believe the recorded behavioral is itself wrong for some OTHER reason, that claim requires literally reproducing the grade yourself (checkout the final crew/* branch, run the canonical grader \`newt-eval grade --case <task> --workspace <dir> --json\`, and quote its behavioral record) — a diff read alone is not sufficient evidence for a grading-integrity claim, because a plausible-looking diff can still be one that correctly fails the real spec.`
+GROUND TRUTH CHECK (this item's own \`behavioral\` field above is authoritative — it is what the sweep actually recorded, not something to re-derive): 'grading-integrity' means the sweep recorded a PASS (or legacy PASS?gameable) that should NOT have been one. If \`item.behavioral\` is FAIL, this item was NOT graded PASS — do not classify it as 'grading-integrity' on the theory that "the sweep should have recorded PASS but I think it's really broken" or similar; a FAIL item with genuinely bad code is a worker-quality mechanism (worker-ignores-scope, worker-spurious-edits, fail-stop, etc.), never grading-integrity. If you believe the recorded behavioral is itself wrong for some OTHER reason, that claim requires literally reproducing the grade yourself (checkout the final flock/* branch, run the canonical grader \`newt-eval grade --case <task> --workspace <dir> --json\`, and quote its behavioral record) — a diff read alone is not sufficient evidence for a grading-integrity claim, because a plausible-looking diff can still be one that correctly fails the real spec.`
 const chunk = (arr, n) => arr.reduce((a, x, i) => ((i % n ? a[a.length - 1].push(x) : a.push([x])), a), [])
 let classified = []
 for (const batch of chunk(items, 8)) {
@@ -143,3 +143,5 @@ return {
   md_path: `${OUTD || '<repo>/scripts/eval/results/autopsy'}/${argv.id}.md`,
   summary: synth,
 }
+
+// Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:55 EST | Date: 2026-12-23
