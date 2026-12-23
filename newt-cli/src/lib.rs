@@ -22,6 +22,7 @@ pub mod dgx_status;
 pub mod dgx_vllm;
 mod dock_cmd;
 mod doctor;
+pub mod flock_plan;
 pub mod flock_workspace;
 mod frame_cmd;
 mod headless;
@@ -64,8 +65,6 @@ fn parse_shell_engine(
     engine.validate_available()?;
     Ok(engine)
 }
-
-// Model: GPT-6 | Harness: Codex | Operator: S Hartsock | Time: 15:02 EST | Date: 2026-12-17
 
 /// Build a parser command graph with the shared `help` formatting applied to
 /// this command and all subcommands.
@@ -901,18 +900,14 @@ pub enum Command {
         #[arg(long, default_value_t = false)]
         dry_run: bool,
     },
-    /// AUTHOR a plan from a goal (`--goal`), or PREVIEW / `--execute` an existing
-    /// plan TOML file leaf-by-leaf via a crew. Authoring asks a strong model to
-    /// decompose the goal into a `plan::Plan` (default-deny caveats) for you to
-    /// review/edit — it never executes. Execution is preview-by-default; `--execute`
-    /// runs an autonomous DAG of crews with no per-leaf review (bounded by
-    /// `--max-leaves`), writing a sibling `<file>.run.toml` (source untouched).
+    /// Author a plan with --goal or preview a plan file. Use --execute for a
+    /// reviewed file or --one-shot for an autonomous run. Shepherd runs a coder
+    /// and a reviewer in an isolated worktree for each step.
     Plan {
         /// The plan TOML file to preview/execute: a `[[subtask]]` list, optionally
         /// a tree (`parent`) + a DAG (`deps`). Omit when authoring with `--goal`.
         file: Option<PathBuf>,
-        /// Author a plan FROM this goal (a strong model decomposes it) instead of
-        /// reading a file; writes to `--output` (or stdout). Never executes.
+        /// Author a plan for this goal. Without --one-shot, write it for review.
         #[arg(long, conflicts_with = "file")]
         goal: Option<String>,
         /// Where to write the authored plan (with `--goal`). Default: stdout.
@@ -921,39 +916,24 @@ pub enum Command {
         /// Target repo dir (default: current dir). Must be a git repo.
         #[arg(long)]
         dir: Option<PathBuf>,
-        /// Actually dispatch the crews. Without this, `newt plan` only PREVIEWS —
-        /// autonomous multi-crew execution needs this explicit second affirmation.
-        #[arg(long, default_value_t = false)]
+        /// Run the reviewed file, including its acceptance commands. Record the
+        /// result in a sibling <file>.run.toml.
+        #[arg(long, default_value_t = false, conflicts_with = "goal")]
         execute: bool,
-        /// One-shot: AUTHOR (with `--goal`) **and** execute the plan autonomously
-        /// in a single gesture, or one-shot an existing plan FILE end-to-end. Like
-        /// `--execute`, the flag IS the approval — the plan runs with no per-leaf
-        /// review (bounded by `--max-leaves`). The headless autonomous drive (e.g.
-        /// the #548 evaluator): `newt plan --goal "…" --one-shot`.
+        /// Author and execute a goal or run an unreviewed file. Use an
+        /// independent check and grant each step worktree access.
         #[arg(long = "one-shot", default_value_t = false)]
         one_shot: bool,
-        /// Cap on leaves to execute (and subtasks to author) without an explicit
-        /// raise — each leaf is an autonomous crew with no per-leaf review.
+        /// Maximum autonomous leaves to author or run without raising the cap.
         #[arg(long, default_value_t = 8)]
         max_leaves: usize,
-        /// LOCKED behavioral gate (structurally-enforced TDD): an
-        /// operator-supplied verify command that OVERRIDES every leaf's gate.
-        /// Unlike a model-authored `verify`, it is trusted like the repo-inferred
-        /// command (it comes from this human flag, not the model), so a crew
-        /// cannot pass by deleting or weakening its own test. Typically a
-        /// "restore the immutable spec, then run it" command. Only meaningful
-        /// with `--one-shot`.
-        #[arg(long = "locked-verify")]
+        /// Require this operator-supplied check for every one-shot step.
+        /// Otherwise use [tui].shepherd_check or the inferred project check.
+        #[arg(long = "locked-verify", requires = "one_shot")]
         locked_verify: Option<String>,
-        /// Give each leaf of a plan FILE to a coder and a reviewer member
-        /// (shepherd mode, #3370) in place of a crew. Each member is a fresh
-        /// `newt headless` process in the leaf's own worktree; one line is
-        /// printed when a member starts and one when it ends. A seat that
-        /// names no backend runs the backend this command selects, on an
-        /// exported NEWT_DGX_MODEL or that backend's own model. A selection
-        /// `newt headless` refuses, or one with no model, stops the command
-        /// before any member starts; a member resolves its card itself.
-        #[arg(long, default_value_t = false, conflicts_with_all = ["goal", "locked_verify"])]
+        // #3584: accept the previous opt-in for one release. This is not
+        // permission to execute a plan.
+        #[arg(long, hide = true)]
         shepherd: bool,
     },
     /// Check backends and providers. A forbidden token counter triggers a
@@ -2096,27 +2076,25 @@ pub async fn dispatch(mut cli: Cli) -> anyhow::Result<()> {
             one_shot,
             max_leaves,
             locked_verify,
-            shepherd,
+            shepherd: _,
         } => {
             let code = if let Some(goal) = goal {
                 if one_shot {
                     // One gesture: author the plan AND execute it autonomously.
-                    crew::one_shot_goal_cli(&goal, dir, max_leaves, locked_verify).await?
+                    flock_plan::one_shot_goal_cli(&goal, dir, max_leaves, locked_verify).await?
                 } else {
                     // Author a plan from the goal (a strong model decomposes it),
                     // grounded in the target repo (`--dir`, else cwd).
-                    crew::author_plan_cli(goal, output, max_leaves, dir).await?
+                    flock_plan::author_plan_cli(goal, output, max_leaves, dir).await?
                 }
             } else if let Some(file) = file {
-                // `--one-shot` on a FILE is the approval to run it end-to-end
-                // (equivalent to `--execute`).
-                crew::run_plan_cli(crew::PlanArgs {
+                flock_plan::run_plan_cli(flock_plan::PlanArgs {
                     file,
                     dir,
                     execute: execute || one_shot,
                     one_shot,
                     max_leaves,
-                    shepherd,
+                    locked_verify,
                 })
                 .await?
             } else {
@@ -2612,29 +2590,52 @@ mod tests {
             .any(|name| name.contains("sign_toolchains") || name.contains("sign-toolchains")));
     }
 
-    /// #3370: `--shepherd` selects members for a plan FILE. It has nothing to
-    /// author and no crew gate to lock, so it refuses both.
+    /// #3584: the old flag is a one-release no-op. It cannot change
+    /// whether an invocation executes, or conflict with one-shot approval.
     #[test]
-    fn plan_shepherd_applies_to_a_plan_file_only() {
-        let cli = Cli::try_parse_from(["newt", "plan", "p.toml", "--execute", "--shepherd"])
-            .expect("a plan file may be shepherded");
-        assert!(matches!(
-            cli.command,
-            Some(Command::Plan { shepherd: true, .. })
-        ));
-        for refused in [
-            &["newt", "plan", "--goal", "g", "--shepherd"][..],
+    fn plan_shepherd_is_an_optional_spelling_for_the_only_executor() {
+        for argv in [
+            &["newt", "plan", "task.toml", "--execute"][..],
+            &["newt", "plan", "task.toml", "--execute", "--shepherd"],
             &[
                 "newt",
                 "plan",
-                "p.toml",
+                "--goal",
+                "g",
+                "--one-shot",
                 "--shepherd",
                 "--locked-verify",
-                "true",
-            ][..],
+                "cargo test",
+            ],
+            &[
+                "newt",
+                "plan",
+                "task.toml",
+                "--one-shot",
+                "--locked-verify",
+                "cargo test",
+            ],
         ] {
-            assert!(Cli::try_parse_from(refused).is_err(), "{refused:?}");
+            Cli::try_parse_from(argv).expect("shepherd accepts both approval paths");
         }
+        let preview = Cli::try_parse_from(["newt", "plan", "p.toml", "--shepherd"]).unwrap();
+        assert!(matches!(
+            preview.command,
+            Some(Command::Plan {
+                execute: false,
+                one_shot: false,
+                ..
+            })
+        ));
+        assert!(Cli::try_parse_from([
+            "newt",
+            "plan",
+            "task.toml",
+            "--execute",
+            "--locked-verify",
+            "true"
+        ])
+        .is_err());
     }
 
     /// #3371: admission is an operator command with no unattended form, and
@@ -3626,3 +3627,5 @@ mod windows_cmd_flag_tests {
         assert!(!Cli::try_parse_from(["newt"]).unwrap().windows_cmd);
     }
 }
+
+// Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:55 EST | Date: 2026-12-23
