@@ -231,7 +231,6 @@ fn request_user_input_is_a_real_tool_not_a_phantom() {
         false,
         false,
         false,
-        false,
         Default::default(),
         crate::agentic::shell_dialect_sentence(false, false),
     );
@@ -287,7 +286,6 @@ async fn request_user_input_dispatches_through_execute_tool() {
         Some(&mut gate),
         None,
         None, // git_tool
-        None, // crew_runner
         None, // scratchpad_store
         None, // code_search
         None, // where_is
