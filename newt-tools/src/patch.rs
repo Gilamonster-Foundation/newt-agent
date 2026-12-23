@@ -138,8 +138,8 @@ pub fn apply_patch(root: &Path, diff: &str) -> anyhow::Result<()> {
 /// git-hook drop-in (step-4.1, deviation `acp-worker-fs-scope`, issue #522).
 /// Checked by COMPONENTS, not `is_absolute()`: on Windows `/etc/passwd` is
 /// root-relative and `is_absolute()` is `false`, so a component check is the
-/// only guard correct on every platform. Ports the proven crew boundary
-/// (`newt-cli/src/crew.rs::is_safe_worktree_path`) to the shared write
+/// only guard correct on every platform. Applies the worktree boundary
+/// to the shared write
 /// primitives so both the whole-files and unified-diff paths are contained at
 /// their one shared owner.
 fn is_workspace_contained(rel: &Path) -> bool {
