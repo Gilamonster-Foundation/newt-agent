@@ -348,8 +348,6 @@ fn psyche_command(rest: &str) -> String {
     // `/psyche obsessive` — engage the max-effort posture's two dials.
     // Initiative is left alone, by design: the deepest thinking and acting
     // after one round pull against each other.
-    // Crew is a startup gate (crew_runner is built once at launch), so it can't
-    // be turned on mid-session; say so honestly and point at the launch flag.
     if sub.eq_ignore_ascii_case("obsessive") || sub.eq_ignore_ascii_case("obsessive-relentless") {
         // #1981: the posture still means what `psyche` says it means — the
         // constants are that module's to own — but engaging it is two ordinary
@@ -364,9 +362,7 @@ fn psyche_command(rest: &str) -> String {
         return format!(
             "obsessive engaged (live): cognition → {}, tenacity → {}, \
              initial tool-round allowance → effectively unlimited (an explicit \
-             `/rounds` overrides the initial value; progress renewal still applies); initiative stays {}.\n\
-             crew is a launch gate — relaunch with `newt --obsessive` (or set \
-             NEWT_TEAM) to add the crew this session.",
+             `/rounds` overrides the initial value; progress renewal still applies); initiative stays {}.",
             cog.label(),
             ten.label(),
             effective_initiative().label()
@@ -427,12 +423,6 @@ fn psyche_command(rest: &str) -> String {
     } else {
         "config default"
     };
-    // Mirror newt-cli's startup gate: the crew runner is built iff NEWT_TEAM is set.
-    let crew = if std::env::var("NEWT_TEAM").is_ok() {
-        "on"
-    } else {
-        "off"
-    };
     let mut out = String::from("psyche — how hard the agent works (orthogonal dials):");
     out.push_str(&format!("\n  cognition   {cog}"));
     out.push_str(
@@ -453,16 +443,12 @@ fn psyche_command(rest: &str) -> String {
         init.describe()
     ));
     out.push_str("\n              how much it looks before acting         (/psyche initiative)");
-    out.push_str(&format!("\n  crew        {crew}"));
-    out.push_str(
-        "\n              how many minds work the task                   (NEWT_TEAM / newt crew)",
-    );
     out.push_str(&format!("\n  shepherding {}", settings_form::shepherding()));
     out.push_str(
         "\n              a flock of sub-agents carries out the plan    (/flock shepherd on|off)",
     );
     out.push_str(&format!(
-        "\nobsessive = cognition {} + tenacity {} + crew on; initiative is left alone.",
+        "\nobsessive = cognition {} + tenacity {}. Initiative stays as set.",
         newt_core::psyche::OBSESSIVE_COGNITION.label(),
         newt_core::psyche::OBSESSIVE_TENACITY.label()
     ));
@@ -638,7 +624,7 @@ mod tests {
     #[test]
     fn psyche_panel_shows_all_the_dials_and_how_to_change_them() {
         let out = super::psyche_command("");
-        for k in ["cognition", "tenacity", "initiative", "crew", "obsessive"] {
+        for k in ["cognition", "tenacity", "initiative", "obsessive"] {
             assert!(out.contains(k), "psyche panel missing '{k}': {out}");
         }
         assert!(
@@ -655,7 +641,7 @@ mod tests {
     }
 
     #[test]
-    fn psyche_obsessive_engages_the_max_live_dials_and_notes_crew() {
+    fn psyche_obsessive_preserves_initiative() {
         use newt_core::cognition::{cli_cognition, set_cli_cognition, CognitionOverride};
         use newt_core::initiative::{cli_initiative, set_cli_initiative, Initiative};
         use newt_core::role_profile::Cognition;
@@ -677,9 +663,6 @@ mod tests {
         // says so rather than implying the posture still forces edits.
         assert_eq!(cli_initiative(), Some(Initiative::Patient));
         assert!(out.contains("initiative stays patient"), "{out}");
-        // The message is honest about crew being a launch gate.
-        assert!(out.to_lowercase().contains("crew"), "{out}");
-        assert!(out.contains("--obsessive"), "{out}");
         assert!(out.contains("round"), "{out}");
         assert!(out.contains("/rounds"), "{out}");
     }
@@ -884,7 +867,7 @@ mod tests {
         let a = drain_preference_actions();
         assert!(a.cognition.is_some() && a.tenacity.is_some(), "{a:?}");
         assert_eq!(a.initiative, None, "obsessive does not pin initiative");
-        assert_eq!((a.backend, a.model), (None, None), "crew/backend untouched");
+        assert_eq!((a.backend, a.model), (None, None), "backend untouched");
     }
 
     #[test]
