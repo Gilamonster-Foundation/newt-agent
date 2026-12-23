@@ -170,13 +170,13 @@ pub(crate) fn seated_on(
     cfg: &newt_core::ResolvedConfig,
     choice: &crate::BackendChoice,
 ) -> Result<SeatedRoles, String> {
-    validate_seats(cfg, choice).crew
+    validate_seats(cfg, choice).flock
 }
 
 pub(crate) struct SeatValidation<T = SeatedRoles> {
     #[cfg(any(feature = "rich-tui", test))]
     pub seats: [Result<SeatModel, String>; 2],
-    pub crew: Result<T, String>,
+    pub flock: Result<T, String>,
 }
 
 pub(crate) fn validate_seats(
@@ -197,7 +197,7 @@ pub(crate) fn validate_seats(
         profile.model.clone_from(&settled.model);
         Ok(settled)
     });
-    let crew = match &models {
+    let flock = match &models {
         [Ok(_), Ok(_)] => {
             seat_routes(&roles, cfg, choice).map(|routes| (roles, role_problems, routes))
         }
@@ -214,7 +214,7 @@ pub(crate) fn validate_seats(
     SeatValidation {
         #[cfg(any(feature = "rich-tui", test))]
         seats,
-        crew,
+        flock,
     }
 }
 
@@ -270,10 +270,10 @@ pub(crate) fn destination_id(
                 .backends
                 .iter()
                 .find(|backend| backend.name == name)
-                .ok_or_else(|| "a crew route has no configured destination".to_string())?;
+                .ok_or_else(|| "a flock route has no configured destination".to_string())?;
             if !backend.is_http() {
                 return Err(format!(
-                    "backend `{name}` is an embedded (model_path) backend; a crew member runs `newt headless`, which drives HTTP backends only"
+                    "backend `{name}` is an embedded (model_path) backend; a flock member runs `newt headless`, which drives HTTP backends only"
                 ));
             }
             backend.endpoint.as_str()
