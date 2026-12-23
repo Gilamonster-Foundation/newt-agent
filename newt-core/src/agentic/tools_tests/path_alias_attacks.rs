@@ -23,7 +23,6 @@ async fn write(path: &std::path::Path, workspace: &str, grants: &Caveats) -> Str
         None,
         None,
         None,
-        None,
     )
     .await
 }
