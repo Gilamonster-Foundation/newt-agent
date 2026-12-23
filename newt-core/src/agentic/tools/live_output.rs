@@ -357,7 +357,7 @@ pub(super) fn run_live_output_dispatch(
 /// # Scope
 ///
 /// Held by the funnel for exactly one call and dropped before the result is
-/// printed. Nothing inside a tool call leases the row today (crew dispatch,
+/// printed. Nothing inside a tool call leases the row today (member dispatch,
 /// offload, MCP: verified, no spinner), so this cannot starve a nested writer;
 /// if one appears it gets `None` after `LEASE_WAIT` and the tool spinner stays
 /// the liveness cue — a label lost, not liveness. Under `LineCaps::None`
