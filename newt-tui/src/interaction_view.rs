@@ -200,14 +200,40 @@ mod terminal {
     ) -> u16 {
         // Measuring does not need to load the operator's editing preference.
         let input = ModalInput::with_edit(interaction, Edit::default);
+        if input.timeline() {
+            // Measure at the dialog's actual width. Budget the handle, both
+            // borders, the hint and a single set of responses. NewtUI leaves
+            // half of the interior of a column for the request.
+            let mut layout = Layout::choices(true, &input.labels());
+            let mut window = layout.open();
+            let plan = window.project(Rect::new(0, 0, cols, rows), input.selection(), |_| 0);
+            let content = input.body_height(plan.area.width.saturating_sub(2));
+            let buttons = plan.response_rows();
+            let content = u16::try_from(content).unwrap_or(u16::MAX);
+            let required = content
+                .saturating_add(1)
+                .max(buttons)
+                .saturating_add(buttons)
+                .saturating_add(2);
+            // Account for the layout's height inside the accordion. Leave
+            // enough room to read the warning even on a short request.
+            let loan = (u32::from(required) * u32::from(rows.saturating_sub(1)))
+                .div_ceil(u32::from(plan.area.height.max(1)));
+            return u16::try_from(loan)
+                .unwrap_or(u16::MAX)
+                .saturating_add(1)
+                .max(rows.div_ceil(3).clamp(12, 24))
+                .min(rows);
+        }
         let body: usize = input
             .rows
             .iter()
             .map(|row| physical_rows(row, cols.saturating_sub(2)))
             .sum();
-        // Two borders, a control legend, and an editable answer for a form.
-        let needed =
-            u16::try_from(body + 3 + usize::from(input.options.is_none())).unwrap_or(u16::MAX);
+        // A focused review can switch between a row and a column.
+        // Reserve space for either, plus the border and key hint.
+        let controls = input.options.as_ref().map_or(1, Vec::len);
+        let needed = u16::try_from(body + 3 + controls).unwrap_or(u16::MAX);
         // Keep some conversation in view for long reviews. On short terminals
         // leave enough room to read the command, paths and choices together.
         let limit = if interaction.command_review.is_some() {
@@ -215,12 +241,7 @@ mod terminal {
         } else {
             rows
         };
-        if input.timeline() {
-            // Give an open accordion its handle and a little space to move.
-            needed.saturating_add(2).max(10).min(limit)
-        } else {
-            needed.min(limit)
-        }
+        needed.min(limit)
     }
 
     /// Reacquiring a shared terminal creates a new reader, but keeps the same
@@ -311,12 +332,13 @@ mod terminal {
             return;
         }
         let selected = input.selection();
-        window.project(frame.area(), selected, |width| input.body_height(width));
+        let plan = window.project(frame.area(), selected, |width| input.body_height(width));
+        input.button_rows = plan.response_rows();
         if !window.area().is_empty() {
             draw_contents(frame, input, waiting, window);
             window.scroll_to(input.scroll.into());
         }
-        window.paint(frame, selected);
+        window.paint_choices(frame, selected, input.view.rows());
     }
 
     fn draw_contents(
@@ -327,17 +349,15 @@ mod terminal {
     ) {
         let area = window.area();
         let free_text = input.options.is_none();
-        let (split, regions) = input.regions(area);
-        let lines: Vec<Line<'static>> = input.rows[..split]
+        let regions = input.regions(area);
+        let lines: Vec<Line<'static>> = input
+            .rows
             .iter()
             .map(|row| line_of(row, input.selection()))
             .collect();
         let body = regions.body;
         let visible = usize::from(body.height);
-        let total: usize = input.rows[..split]
-            .iter()
-            .map(|row| physical_rows(row, body.width))
-            .sum();
+        let total = input.body_height(body.width);
         let overflows = total > visible;
         input.scroll = input.scroll.min(total.saturating_sub(visible) as u16);
         let top = usize::from(input.scroll);
@@ -345,8 +365,10 @@ mod terminal {
             "Enter send · Esc normal"
         } else if free_text {
             "Enter send · Esc cancel"
-        } else {
+        } else if input.button_rows > 1 {
             "↑↓ select · Enter confirm · Esc cancel"
+        } else {
+            "←→ select · Enter confirm · Esc cancel"
         };
         // The legend is cut on the right, so the keys that answer and leave
         // are kept longest, then scrolling.
@@ -400,6 +422,27 @@ mod terminal {
             )
         } else {
             format!("{keys}{scroll} · Ctrl-C exit · F4 inspect")
+        };
+        let hint = if input.timeline() && input.resizable && input.review.is_none() {
+            let full = format!("{hint} · Ctrl-Z zoom");
+            let width = usize::from(regions.legend.width);
+            if free_text || !hint.starts_with(keys) || newt_core::tty::str_width(&full) <= width {
+                full
+            } else {
+                let arrows = if input.button_rows > 1 {
+                    "↑↓"
+                } else {
+                    "←→"
+                };
+                let compact = format!("{arrows} · Enter confirm · Esc cancel · Ctrl-Z zoom");
+                if newt_core::tty::str_width(&compact) <= width {
+                    compact
+                } else {
+                    format!("{arrows} · Enter · Esc · Ctrl-Z")
+                }
+            }
+        } else {
+            hint
         };
         // The shared edge, for the reason it exists: a prompt that has TAKEN
         // THE KEYBOARD should not be shaped like ordinary output.
@@ -556,7 +599,7 @@ mod terminal {
         let mut layouts = Layouts::new(interaction);
         let windows = layouts.open();
         let mut reader = ModalReader::new(terminal, interaction, Cleanup::Presenter, &windows)?;
-        if interaction.command_review.is_some() {
+        if interaction.command_review.is_some() || reader.input.timeline() {
             reader.size = Some(crate::modal_size::ModalSize::new(height));
             reader.input.resizable = true;
         }
@@ -585,6 +628,7 @@ mod terminal {
         review: Option<CommandReview>,
         show_command: bool,
         resizable: bool,
+        button_rows: u16,
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         files: Option<crate::approval_files::Files>,
     }
@@ -642,6 +686,11 @@ mod terminal {
                 },
                 _ => None,
             };
+            // The button group is the only interactive rendering of a
+            // single choice, even if the longest caption doesn't fit.
+            if options.is_some() {
+                rows.retain(|row| !matches!(row.kind, RowKind::Option { .. }));
+            }
             // A cursor initially at index zero is not a host-supplied default.
             // An affirmative choice needs an offered default or a deliberate pick.
             let armed = interaction.default_choice().is_some()
@@ -663,6 +712,7 @@ mod terminal {
                 review: interaction.command_review.clone(),
                 show_command: false,
                 resizable: false,
+                button_rows: 1,
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 files: None,
                 inspection_text: format!(
@@ -698,48 +748,27 @@ mod terminal {
             if self.options.is_none() {
                 return Vec::new();
             }
-            self.rows
+            self.view
+                .rows()
                 .iter()
                 .filter(|row| matches!(row.kind, RowKind::Option { .. }))
                 .map(|row| row.spans.iter().map(|span| span.text.as_str()).collect())
                 .collect()
         }
 
-        fn split(&self, width: u16) -> usize {
-            let Some(options) = &self.options else {
-                return self.rows.len();
-            };
-            let count = options.len();
-            let split = self.rows.len().saturating_sub(count);
-            // Keep unabridged labels available in the scrollable request when
-            // the button row would clip or page any of them.
-            let columns = usize::from(width) / count.max(1);
-            if columns < 12
-                || self.rows[split..]
-                    .iter()
-                    .any(|row| line_of(row, None).width() + 1 > columns)
-            {
-                self.rows.len()
-            } else {
-                split
-            }
-        }
-
         fn body_height(&self, width: u16) -> usize {
-            self.rows[..self.split(width)]
-                .iter()
-                .map(|row| physical_rows(row, width))
-                .sum()
+            self.rows.iter().map(|row| physical_rows(row, width)).sum()
         }
 
-        fn regions(&self, area: Rect) -> (usize, Regions) {
+        fn regions(&self, area: Rect) -> Regions {
             if self.options.is_none() {
-                return (self.rows.len(), Regions::new(area, Detail::Answer));
+                return Regions::new(area, Detail::Answer);
             }
-            let mut regions = Regions::new(area, Detail::Preview(1));
-            // NewtUI places the response buttons immediately above the grip.
-            std::mem::swap(&mut regions.legend, &mut regions.detail);
-            (self.split(regions.body.width), regions)
+            let mut regions = Regions::new(area, Detail::Preview(self.button_rows));
+            // Position the legend above the entire pinned response group.
+            regions.legend.y = regions.body.bottom();
+            regions.detail.y = regions.legend.bottom();
+            regions
         }
 
         fn open_inspection(&mut self, area: Rect) {
@@ -769,7 +798,14 @@ mod terminal {
                     }
                     lines.join("\n")
                 }
-                None => self.inspection_text.clone(),
+                None => {
+                    let mut text = self.inspection_text.clone();
+                    for label in self.labels() {
+                        text.push('\n');
+                        text.push_str(&label);
+                    }
+                    text
+                }
             };
             self.inspection = Some(crate::transcript_pager::OutputView::new(
                 newt_core::notes_scan::neutralize_for_display(&text).lines(),
@@ -980,35 +1016,13 @@ mod terminal {
                     }
                     self.answer.clear();
                     self.armed = true;
-                    let (split, regions) = self.regions(area);
-                    let (view, scroll) = (&mut self.view, &mut self.scroll);
-                    view.move_selection(if key.code == KeyCode::Up { -1 } else { 1 });
-                    if split < self.rows.len() {
-                        return None;
-                    }
-                    let visible = usize::from(regions.body.height);
-                    let mut before = 0;
-                    for row in &self.rows {
-                        let count = physical_rows(row, regions.body.width);
-                        if matches!(row.kind, RowKind::Option { index } if Some(index) == view.selected())
-                        {
-                            if before < usize::from(*scroll) {
-                                *scroll = before as u16;
-                            } else if before + count > usize::from(*scroll) + visible {
-                                *scroll = (before + count).saturating_sub(visible) as u16;
-                            }
-                            break;
-                        }
-                        before += count;
-                    }
+                    self.view
+                        .move_selection(if key.code == KeyCode::Up { -1 } else { 1 });
                 }
                 KeyCode::PageUp => self.scroll = self.scroll.saturating_sub(5),
                 KeyCode::PageDown => {
-                    let (split, regions) = self.regions(area);
-                    let total: usize = self.rows[..split]
-                        .iter()
-                        .map(|row| physical_rows(row, regions.body.width))
-                        .sum();
+                    let regions = self.regions(area);
+                    let total = self.body_height(regions.body.width);
                     let last = total.saturating_sub(usize::from(regions.body.height));
                     self.scroll = self.scroll.saturating_add(5).min(last as u16);
                 }
@@ -1165,8 +1179,7 @@ mod terminal {
                     _ => None,
                 };
                 if let Some(intent) = sizing {
-                    window.cancel_press();
-                    self.resize_request = size.apply(intent, area.height);
+                    self.resize_request = window.size_request(size, intent, area.height);
                     return Ok(None);
                 }
             }
@@ -1344,6 +1357,7 @@ mod terminal {
         /// Check the same frame before and after scrolling, including the grip.
         #[test]
         fn decision_window_keeps_the_buttons_while_the_request_scrolls() {
+            let _defaults = crate::modal::window::default_choice_fixture();
             let mut request = interaction();
             request.definition.markdown = (0..80).map(|i| format!("Detail {i}\n\n")).collect();
             let mut input = ModalInput::new(&request);
@@ -1370,11 +1384,13 @@ mod terminal {
             let after = paint(&mut input);
             assert!(!after.iter().any(|line| line.contains("Detail 0")));
             for rows in [before, after] {
-                assert!(
-                    rows.iter()
-                        .any(|row| row.contains("[a]llow once") && row.contains("[d]eny")),
-                    "{rows:?}"
-                );
+                for label in input.labels() {
+                    assert_eq!(
+                        rows.iter().filter(|row| row.contains(&label)).count(),
+                        1,
+                        "{rows:?}"
+                    );
+                }
                 assert!(rows
                     .iter()
                     .any(|row| row.contains('×') && row.contains("decision required")));
@@ -1530,8 +1546,9 @@ mod terminal {
                     .buffer()
                     .content
                     .iter()
-                    .skip(14 * 80)
-                    .take(80)
+                    // A forced column spans both response rows.
+                    .skip((15 - usize::from(input.button_rows)) * 80)
+                    .take(usize::from(input.button_rows) * 80)
                     .map(|cell| cell.symbol())
                     .collect();
                 assert!(
@@ -1884,7 +1901,7 @@ mod terminal {
 
         #[test]
         fn workspace_review_wraps_and_scrolls_without_losing_save_or_cancel() {
-            let _env = crate::test_env_guard::env_read_guard();
+            let _defaults = crate::modal::window::default_choice_fixture();
             let (_directory, interaction) = crate::workspace_settings::tests::review_for_renderer();
             for (width, height) in [(80, 20), (40, 12)] {
                 let area = Rect::new(0, 0, width, height);
@@ -1910,7 +1927,7 @@ mod terminal {
                                 .collect()
                         })
                         .collect();
-                    let body = input.regions(window.area()).1.body;
+                    let body = input.regions(window.area()).body;
                     for y in body.y..body.bottom() {
                         for x in body.x..body.right() {
                             all_visible.extend(
@@ -1923,13 +1940,15 @@ mod terminal {
                             );
                         }
                     }
-                    // The fixed button row is also part of the visible review.
-                    let buttons = window.area().bottom() - 2;
-                    all_visible.extend(
-                        rows[usize::from(buttons)]
-                            .chars()
-                            .filter(|ch| !ch.is_whitespace()),
-                    );
+                    // The pinned choices may occupy a single row or a column.
+                    let end = window.area().bottom() - 1;
+                    for button in end - input.button_rows..end {
+                        all_visible.extend(
+                            rows[usize::from(button)]
+                                .chars()
+                                .filter(|ch| !ch.is_whitespace()),
+                        );
+                    }
                     snapshots.push(rows.join("\n"));
                     let before = input.scroll;
                     assert_eq!(
