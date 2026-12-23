@@ -2104,7 +2104,7 @@ async fn a_read_only_session_and_an_unpermitted_command_are_refused() {
         ..Caveats::top()
     };
     let args = serde_json::json!({ "task": "do it" });
-    let denied = runner.dispatch("crew", &args, &read_only).await;
+    let denied = runner.dispatch("flock", &args, &read_only).await;
     assert!(denied.unwrap_err().contains("workspace-write authority"));
 
     let no_exec = Caveats {
@@ -2112,7 +2112,7 @@ async fn a_read_only_session_and_an_unpermitted_command_are_refused() {
         ..Caveats::top()
     };
     let args = serde_json::json!({ "task": "do it", "verify": "cargo test" });
-    let denied = runner.dispatch("crew", &args, &no_exec).await;
+    let denied = runner.dispatch("flock", &args, &no_exec).await;
     assert!(denied.unwrap_err().contains("needs exec authority"));
     assert!(host.roles_seen().is_empty(), "nothing ran");
 }
@@ -2194,7 +2194,7 @@ async fn a_run_without_a_human_gesture_starts_no_member() {
     )
     .with_script(script_mode());
     let args = serde_json::json!({ "task": "do it" });
-    let denied = runner.dispatch("crew", &args, &Caveats::top()).await;
+    let denied = runner.dispatch("flock", &args, &Caveats::top()).await;
     assert!(denied.unwrap_err().contains("needs a human gesture"));
     assert!(host.roles_seen().is_empty());
 }
