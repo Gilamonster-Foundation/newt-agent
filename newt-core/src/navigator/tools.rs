@@ -51,7 +51,7 @@ pub fn goto_definition_tool_definition() -> serde_json::Value {
         "goto_definition",
         "Locate exactly where a symbol is DEFINED ([SYMBOL]). Typed verdict via where_is — not a ranked guess. Prefer over grep when you know the name.",
         "symbol",
-        "Exact symbol name, e.g. run_crew",
+        "Exact symbol name, e.g. run_plan",
     )
 }
 
