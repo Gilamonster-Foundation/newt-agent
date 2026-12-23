@@ -39,7 +39,6 @@ fn plan_advertises_registered_navigation_reads_only() {
         false,
         false,
         false,
-        false,
         Default::default(),
         crate::agentic::shell_dialect_sentence(false, false),
     );
