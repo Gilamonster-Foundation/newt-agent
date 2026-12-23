@@ -26,7 +26,7 @@
 //! after which one flow reads without the adapter and nothing notices.
 //!
 //! So neither constructor takes one. [`Operator::terminal`] is the same
-//! closure `LeanSurface`, `RichSurface` and `crew_form` use, and
+//! closure `LeanSurface` and `RichSurface` use, and
 //! [`Operator::scripted`] takes ANSWERS, not a way of obtaining them. There is
 //! no third constructor and the fields are private, so a private echo path is
 //! not something a caller can supply.
@@ -57,7 +57,7 @@ impl Operator<'static> {
     /// The real terminal.
     ///
     /// Byte-identical to `LeanSurface::present_interaction`,
-    /// `RichSurface::present_interaction` and `crew_form::run_edit`: acquire
+    /// `RichSurface::present_interaction`: acquire
     /// the sealed window, present through the one adapter. Nothing here knows
     /// how to read a key.
     ///
