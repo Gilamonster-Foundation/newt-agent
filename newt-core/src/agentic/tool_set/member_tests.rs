@@ -17,7 +17,6 @@ fn derive_with(exposure: &ExposureSettings) -> (Value, HiddenTools) {
             recall: true,
             memory_fetch: true,
             git_read_scope: Some(&git),
-            team: true,
             scratchpad: true,
             code_search: true,
             experiential: true,
