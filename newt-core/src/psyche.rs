@@ -1,19 +1,5 @@
-//! Psyche **posture macros** — named acts that set several psyche dials at once.
-//!
-//! Today there is one: **obsessive**, newt's answer to codex's "ultra" — the
-//! max-effort posture (deepest [`Cognition`], [`Tenacity::Relentless`], crew
-//! on). A posture is a *named act*, not a dial value: the operator asks for it by
-//! name and it moves several orthogonal dials together. It leaves
-//! [initiative](crate::initiative) alone: the deepest thinking and acting after
-//! one round pull against each other (`docs/design/psyche-effort-dials.md`).
-//!
-//! This module is the single owner of *what obsessive means* for the two dials
-//! it moves (cognition + tenacity), so the CLI `--obsessive` flag and the in-session
-//! `/psyche obsessive` don't each hardcode the same three values. Crew is the odd
-//! one out: it is a **startup gate** (`NEWT_TEAM`, read once when newt-cli builds
-//! the crew runner), not a live dial, so it can't be engaged from here — the
-//! caller applies it (the launch path sets `NEWT_TEAM` for full effect; the
-//! in-session path defers it to the next launch).
+//! The obsessive posture sets cognition and tenacity together, leaving
+//! initiative unchanged. The CLI and session command share these values.
 
 use crate::cognition::{set_cli_cognition, CognitionOverride};
 use crate::role_profile::Cognition;
@@ -26,10 +12,7 @@ pub const OBSESSIVE_TENACITY: Tenacity = Tenacity::Relentless;
 
 /// Engage the obsessive posture's two **live** dials — install a cognition
 /// session override at [`OBSESSIVE_COGNITION`] and a tenacity override at
-/// [`OBSESSIVE_TENACITY`]. Initiative is deliberately NOT touched. Crew is NOT
-/// touched here either (it is a `NEWT_TEAM` startup gate); the caller engages
-/// it — at launch for full effect, or deferred with a note in-session. Returns
-/// the pair it set, for the caller's confirmation line.
+/// [`OBSESSIVE_TENACITY`]. Return both values for the confirmation line.
 pub fn engage_obsessive_dials() -> (Cognition, Tenacity) {
     set_cli_cognition(CognitionOverride::Set(OBSESSIVE_COGNITION));
     set_cli_tenacity(OBSESSIVE_TENACITY);
@@ -254,3 +237,5 @@ mod tests {
         );
     }
 }
+
+// Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:24 EST | Date: 2026-12-23
