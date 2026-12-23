@@ -26,7 +26,6 @@ async fn state_tools_dispatch_only_with_a_store() {
         None,
         None,
         None,
-        None,
     )
     .await;
     assert!(none.starts_with("unknown tool: state_set"), "{none}");
@@ -40,7 +39,6 @@ async fn state_tools_dispatch_only_with_a_store() {
         20,
         &caveats,
         &mut NoMcp,
-        None,
         None,
         None,
         None,
@@ -92,7 +90,6 @@ async fn code_search_dispatch_only_with_a_searcher() {
         None,
         None,
         None,
-        None,
     )
     .await;
     assert!(none.starts_with("unknown tool: code_search"), "{none}");
@@ -121,7 +118,6 @@ async fn code_search_dispatch_only_with_a_searcher() {
         None,
         None,
         None,
-        None,
         Some(search),
         None,
         None,
@@ -142,7 +138,7 @@ async fn experiential_dispatch_only_with_a_store() {
     for name in ["experience_record", "experience_recall"] {
         let out = execute_tool(
             name, &args, ".", false, 20, &caveats, &mut NoMcp, None, None, None, None, None, None,
-            None, None, None, None, None, None, None,
+            None, None, None, None, None, None,
         )
         .await;
         assert!(out.starts_with(&format!("unknown tool: {name}")), "{out}");
@@ -157,7 +153,6 @@ async fn experiential_dispatch_only_with_a_store() {
         20,
         &caveats,
         &mut NoMcp,
-        None,
         None,
         None,
         None,
@@ -189,7 +184,7 @@ async fn scheduled_dispatch_only_with_a_ledger() {
     for name in ["update_plan", "plan_get"] {
         let out = execute_tool(
             name, &args, ".", false, 20, &caveats, &mut NoMcp, None, None, None, None, None, None,
-            None, None, None, None, None, None, None,
+            None, None, None, None, None, None,
         )
         .await;
         assert!(out.starts_with(&format!("unknown tool: {name}")), "{out}");
@@ -215,7 +210,6 @@ async fn scheduled_dispatch_only_with_a_ledger() {
         None,
         None,
         None,
-        None,
         Some(&ledger as &dyn StepLedger),
     )
     .await;
@@ -230,7 +224,6 @@ async fn scheduled_dispatch_only_with_a_ledger() {
         20,
         &caveats,
         &mut NoMcp,
-        None,
         None,
         None,
         None,
@@ -269,7 +262,6 @@ async fn resume_context_dispatch_degrades_without_a_recall_source() {
         None, // permission_gate
         None, // exec_floor
         None, // git_tool
-        None, // crew_runner
         None, // scratchpad_store
         None, // code_search
         None, // where_is
