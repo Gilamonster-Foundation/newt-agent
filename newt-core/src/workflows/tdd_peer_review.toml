@@ -5,7 +5,6 @@ description = "test-driven, multi-agent implementation: red, green, refactor, th
 # Top-level WorkflowConfig fields — MUST stay before [classifier] opens a
 # sub-table, or TOML parses them as unknown (silently ignored) keys of
 # [classifier] instead of top-level fields.
-delegate_hint = "Peer review is only a real check if it comes from a genuinely independent perspective — the same context that wrote the change is the worst judge of it. Delegate the review step to crew (a fresh sub-agent with no stake in the implementation, working from the diff alone) rather than only self-reviewing; for a design with several independent pieces, crew can also implement in parallel with each member owning one piece plus its own test."
 progress_horizon_rounds = 6
 
 [classifier]
@@ -57,8 +56,8 @@ tools = ["edit_file", "run_command"]
 [[steps]]
 id = "peer_review"
 title = "Get an independent peer review before calling it done"
-steer = "Delegate to crew for a genuinely independent read of the diff, or if working solo, adversarially critique the change as if it were someone else's PR — the goal is a perspective that didn't write the code and has no reason to be charitable to it"
-tools = ["crew", "git"]
+steer = "Review the diff for missing tests, unintended behavior and assumptions. State which findings need an independent reviewer."
+tools = ["git", "read_file"]
 
 [[steps]]
 id = "address_findings"
