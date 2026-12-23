@@ -1131,9 +1131,7 @@ impl RichSurface {
 
     /// Run the inline event loop for a single turn. The terminal is taken for
     /// the duration and handed back before returning, so model output between
-    /// turns prints normally into scrollback — and so `newt crew --edit` and
-    /// the slash commands run against a cooked terminal (see
-    /// `commands/crew.rs` and `commands/setup.rs`, which say so).
+    /// turns prints into scrollback and slash commands see a cooked terminal.
     fn read_turn(&self) -> io::Result<ReadOutcome> {
         let _guard = RawPasteGuard::enter()?;
         self.event_loop()
