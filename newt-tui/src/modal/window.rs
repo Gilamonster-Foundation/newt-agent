@@ -3,10 +3,13 @@
 //! authority, editor buffer or saved session lives in the layout.
 use crate::scrollbar::{SCROLL_ABOVE, SCROLL_BELOW, SCROLL_THUMB, SCROLL_TRACK};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, MouseButton, MouseEvent, MouseEventKind};
+use newt_core::config::{DialogLayout, DialogStyle};
 use newtui::{
     components::accordion::Item,
     interface::{
-        dialog::{Command, Dialog, Dimension, Hit, Projection, Response, Step},
+        dialog::{
+            Button, Command, Dialog, Dimension, Hit, Projection, Response, ResponseLayout, Step,
+        },
         documents::{self, Format},
         runtime::{Entry, Inputs, Runtime},
         scrollbar::{Axis, Scrollbars, Symbols},
@@ -155,6 +158,28 @@ impl Layout {
             }
         })
         .expect("only host-bound responses");
+        let mut choice_style = DialogStyle::default();
+        if !dialog.spec().responses.is_empty() {
+            let (style, layout) = crate::settings_form::dialog_preferences();
+            choice_style = style;
+            dialog.set_response_layout(match layout {
+                DialogLayout::Row => ResponseLayout::Horizontal,
+                DialogLayout::Column => ResponseLayout::Vertical,
+                DialogLayout::Auto => {
+                    let width = dialog
+                        .spec()
+                        .responses
+                        .iter()
+                        .map(|response| newt_core::tty::str_width(&response.label))
+                        .max()
+                        .unwrap_or_default()
+                        .saturating_add(3);
+                    ResponseLayout::Auto {
+                        min_width: u16::try_from(width).unwrap_or(u16::MAX),
+                    }
+                }
+            });
+        }
         dialog.set_scrollbars(Scrollbars {
             vertical: Some(symbols()),
             horizontal: (!dialog.spec().blocks[0].wrap).then_some(Symbols {
@@ -166,7 +191,10 @@ impl Layout {
         Window {
             dialog,
             nested: self.nested,
+            choice_style,
             folded: false,
+            hand_sized: false,
+            before_zoom: None,
             press: None,
             preview: None,
         }
@@ -189,7 +217,10 @@ fn items(open: bool, rows: u16) -> Inputs {
 pub(crate) struct Window<'a> {
     dialog: Dialog<'a, Option<usize>>,
     nested: bool,
+    choice_style: DialogStyle,
     folded: bool,
+    hand_sized: bool,
+    before_zoom: Option<Rect>,
     press: Option<Hit>,
     /// A cropped caption needs a separate, deliberate confirmation.
     preview: Option<usize>,
@@ -231,6 +262,22 @@ impl Window<'_> {
             .is_some_and(|view| !view.buttons.is_empty())
     }
 
+    /// A compact button occupies only its padded caption within the
+    /// projected slot. Use the same rectangle for painting and input.
+    fn button_area(&self, view: &Projection, button: &Button) -> Rect {
+        let mut area = rect(button.area);
+        if self.choice_style == DialogStyle::Buttons {
+            let label = &self.dialog.spec().responses[button.index].label;
+            let width = newt_core::tty::str_width(label).saturating_add(3);
+            let width = area.width.min(u16::try_from(width).unwrap_or(u16::MAX));
+            if view.response_axis() == Axis::Horizontal {
+                area.x += (area.width - width) / 2;
+            }
+            area.width = width;
+        }
+        area
+    }
+
     pub(crate) fn cropped(&self, i: usize) -> bool {
         let width = self
             .dialog
@@ -264,6 +311,43 @@ impl Window<'_> {
         } else {
             self.dialog.resize(viewport);
         }
+    }
+
+    /// Keyboard sizing changes the host's loan and the window it contains.
+    /// A grip override otherwise keeps clamping the window inside a larger loan.
+    pub(crate) fn size_request(
+        &mut self,
+        size: &mut crate::modal_size::ModalSize,
+        intent: crate::modal_size::SizeKey,
+        granted: u16,
+    ) -> Option<u16> {
+        use crate::modal_size::SizeKey;
+        self.cancel_press();
+        let area = self.area();
+        let requested = size.apply(intent, granted);
+        match intent {
+            SizeKey::Zoom if size.zoomed() => {
+                self.before_zoom = self.hand_sized.then_some(area);
+                self.dialog.resize_to(u16::MAX, u16::MAX);
+            }
+            SizeKey::Zoom => {
+                if let Some(old) = self.before_zoom.take() {
+                    self.dialog.resize_to(old.width, old.height);
+                } else {
+                    self.hand_sized = false;
+                    self.dialog.reset_size();
+                }
+            }
+            _ if self.hand_sized => {
+                self.before_zoom = None;
+                let mut inner = crate::modal_size::ModalSize::new(area.height);
+                if let Some(height) = inner.apply(intent, area.height) {
+                    self.dialog.resize_to(area.width, height);
+                }
+            }
+            _ => self.dialog.reset_size(),
+        }
+        requested
     }
 
     /// Use the document width and the host's granted height on a temporary
@@ -380,7 +464,14 @@ impl Window<'_> {
         use MouseButton::Left;
         use MouseEventKind::*;
         let (x, y) = (event.column, event.row);
-        let hit = self.dialog.view().and_then(|p| p.hit(x, y));
+        let hit = self.dialog.view().and_then(|view| {
+            view.hit(x, y).filter(|hit| match hit {
+                Hit::Response(index) => view.buttons.iter().any(|b| {
+                    b.index == *index && self.button_area(view, b).contains((x, y).into())
+                }),
+                _ => true,
+            })
+        });
         match event.kind {
             Down(Left) => {
                 let previous = self.preview;
@@ -390,6 +481,17 @@ impl Window<'_> {
                 if self.nested && viewport.y == y && viewport.contains((x, y).into()) {
                     self.toggle();
                     return Pointer::Ignored;
+                }
+                if let Some(i) = self
+                    .dialog
+                    .view()
+                    .and_then(Projection::response_page)
+                    .and_then(|page| page.target(x, y))
+                {
+                    // A page control only reveals another choice. In particular
+                    // the release cannot click the newly displayed button.
+                    self.dialog.click(x, y);
+                    return Pointer::Preview(i);
                 }
                 self.press = hit;
                 match hit {
@@ -408,6 +510,7 @@ impl Window<'_> {
                 if matches!(self.press, Some(Hit::Response(_) | Hit::Close)) {
                     self.press = None;
                 }
+                self.hand_sized |= self.resizing();
                 self.dialog.drag(x, y);
             }
             Up(Left) => {
@@ -462,6 +565,16 @@ impl Window<'_> {
                 left: b.column,
             })
     }
+}
+
+/// Give tests that assert exact coordinates a stable menu even when
+/// the developer has saved compact buttons or a forced direction.
+#[cfg(test)]
+pub(crate) fn default_choice_fixture() -> newt_core::test_guard::GlobalSettingsGuard {
+    let guard = newt_core::test_guard::GlobalSettingsGuard::acquire();
+    newt_core::process_env::set_var("NEWT_DIALOG_LAYOUT", "auto");
+    newt_core::process_env::set_var("NEWT_DIALOG_STYLE", "menu");
+    guard
 }
 
 #[cfg(test)]
