@@ -702,13 +702,6 @@ pub(crate) const COMMANDS: &[SlashCommand] = &[
         Surface::Retired("/resume"),
     ),
     cmd(
-        "crew",
-        &[],
-        Family::Session,
-        Disposition::Keep,
-        Receipt::Missing,
-    ),
-    cmd(
         // #2085 PR-E2 — **the security kill-switch**, and §7 Q7's reason for
         // landing the journal before the window closes. `disable` records a
         // `Kill`, `enable` a `Grant`: a switch journalled in one direction
