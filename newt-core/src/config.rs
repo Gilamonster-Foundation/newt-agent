@@ -47,7 +47,8 @@ pub use newt_tuner::{ModelTuning, OverflowRetry};
 pub use permissions::{PermissionPreset, ToolPermissions};
 pub use presentation::{
     markdown_is_session_pinned, session_markdown_mode, session_spill_lines,
-    set_session_spill_lines, ColorMode, EditMode, FooterMode, MarkdownMode, ThinkingMode,
+    set_session_spill_lines, ColorMode, DialogLayout, DialogStyle, EditMode, FooterMode,
+    MarkdownMode, ThinkingMode,
 };
 pub use profile::{
     BundleConfig, PickVia, ProfileConfig, ProfilePick, RetryKnobs, VerifyGateKnobs,
@@ -589,6 +590,12 @@ pub struct TuiConfig {
     #[serde(default = "default_mouse_viewport")]
     pub mouse_viewport: bool,
 
+    /// Appearance of the response controls in Rich dialogs.
+    pub dialog_style: DialogStyle,
+
+    /// Whether dialog choices share a row, stack or adapt to available space.
+    pub dialog_layout: DialogLayout,
+
     /// Key binding mode for the chat input line.
     /// `"emacs"` (default), `"vi"`, or `"nano"`. Also overridable via
     /// `NEWT_EDIT_MODE`. (`nano` is emacs-style/modeless — it differs from
@@ -1001,6 +1008,8 @@ impl Default for TuiConfig {
             spill_window_percent: default_spill_window_percent(),
             prompt_preview_rows: default_prompt_preview_rows(),
             mouse_viewport: default_mouse_viewport(),
+            dialog_style: DialogStyle::default(),
+            dialog_layout: DialogLayout::default(),
             edit_mode: EditMode::Nano,
             prefix_key: None,
             gutter: None,
