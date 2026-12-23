@@ -358,7 +358,7 @@ def _seconds(span):
 # "none" is the baseline. pi and codex take no treatment.
 TREATMENT_KEYS = {"description", "profile", "env", "expect", "requires"}
 # newt's receipt.features keys: the only names --require-feature accepts.
-REQUIRABLE = {"scratchpad", "code_search", "crew"}
+REQUIRABLE = {"scratchpad", "code_search", "flock"}
 REFUSAL = re.compile(r"required feature `[a-z_]+` is [a-z_]+: [^\n]*")
 TREATMENT_ENV = {
     "NEWT_BENCH_SMART", "NEWT_BENCH_SELF_VERIFY", "NEWT_BENCH_MAX_ROUNDS",
