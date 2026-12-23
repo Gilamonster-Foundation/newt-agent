@@ -251,7 +251,6 @@ async fn recalled_directory_grants_do_not_bypass_permanent_child_denials() {
             None,
             None,
             None,
-            None,
         )
         .await;
         assert!(
