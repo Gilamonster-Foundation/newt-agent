@@ -1,6 +1,6 @@
 //! Harness technique profiles, bundle selection, and bundle drop-in loading.
 //!
-//! This family selects technique composition and its knobs. Loadout/crew assembly
+//! This family selects technique composition and its knobs. Loadout assembly
 //! and permission authority remain with their existing owners.
 
 use std::path::{Path, PathBuf};
