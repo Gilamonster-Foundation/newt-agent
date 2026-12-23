@@ -3918,7 +3918,6 @@ async fn execute_tool_with_tui_gate_allow_once_then_reprompt() {
         Some(&mut gate),
         None,
         None, // git_tool
-        None, // crew_runner
         None, // scratchpad_store
         None,
         None, // code_search
@@ -3943,7 +3942,6 @@ async fn execute_tool_with_tui_gate_allow_once_then_reprompt() {
         Some(&mut gate),
         None,
         None, // git_tool
-        None, // crew_runner
         None, // scratchpad_store
         None,
         None, // code_search
@@ -3993,7 +3991,6 @@ async fn native_once_filesystem_pending_grants_survive_until_the_declared_retry(
             None,
             None,
             Some(gate),
-            None,
             None,
             None,
             None,
@@ -4309,7 +4306,6 @@ async fn execute_tool_with_tui_gate_session_allow_holds_across_turns() {
             Some(&mut gate),
             None,
             None, // git_tool
-            None, // crew_runner
             None, // scratchpad_store
             None,
             None, // code_search
