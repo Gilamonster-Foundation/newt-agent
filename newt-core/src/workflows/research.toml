@@ -5,7 +5,6 @@ description = "investigate an open-ended question — how something works, why i
 # Top-level WorkflowConfig fields — MUST stay before [classifier] opens a
 # sub-table, or TOML parses them as unknown (silently ignored) keys of
 # [classifier] instead of top-level fields.
-delegate_hint = "Research parallelizes well when there are several independent angles to check (different files, different search strategies, different hypotheses) — crew can fan work out across isolated worktrees and report back a synthesis, rather than one session serially reading everything. Prefer this when the question spans a large or unfamiliar area; for a narrow, already-scoped question, reading it yourself directly is faster."
 progress_horizon_rounds = 6
 
 [classifier]
@@ -45,12 +44,6 @@ id = "gather_evidence"
 title = "Gather evidence from the real source"
 steer = "Read the actual code/docs/history rather than pattern-matching from memory or training-data assumptions; cite file:line for every concrete claim"
 tools = ["code_search", "read_file", "list_dir", "find", "git", "web_fetch"]
-
-[[steps]]
-id = "consider_parallel_delegation"
-title = "Consider delegating breadth to crew"
-steer = "If the question spans many files or several independent search angles, delegate to crew rather than reading everything serially yourself — each crew member gets its own isolated worktree and reports back, closer to a promise of specific commits/findings than a shared scratch read"
-tools = ["crew"]
 
 [[steps]]
 id = "synthesize"
