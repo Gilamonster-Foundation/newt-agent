@@ -213,7 +213,7 @@ fn the_receiptless_state_mutators_are_counted_and_only_shrink() {
         .filter(|c| matches!(c.receipt, Receipt::Missing))
         .count();
     assert!(
-        missing <= 19,
+        missing <= 18,
         "{missing} state-mutating commands record nothing durable — that \
          is more than when #1981 armed this. A new state mutator needs a \
          receipt destination, not another silent write"
