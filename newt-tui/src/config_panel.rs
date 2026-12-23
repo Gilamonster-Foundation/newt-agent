@@ -35,8 +35,8 @@
 //!   from the abandoned working copy. After an apply the caller builds the summary
 //!   from freshly-resolved runtime state, not from panel-local values.
 //! - **Persona preview is projected, not stale** (review-3 §3). Selecting a
-//!   persona recomputes the projected effective cognition / initiative / backend /
-//!   crew from *that* persona's declarations (over the config/family base), with a
+//!   persona recomputes the projected effective cognition, initiative and backend
+//!   from *that* persona's declarations (over the config/family base), with a
 //!   provenance label distinguishing an explicit override from an inherited value
 //!   (initiative's family base reads `model default`). Save serializes the
 //!   projected posture, except that initiative is written only when it was
@@ -314,9 +314,6 @@ pub(crate) struct PanelState {
     /// default / `Measured`) — the value a persona that declares none inherits.
     base_initiative: Initiative,
     initiative_from_family: bool,
-    /// The crew launch gate at open (`NEWT_TEAM`) — the base a persona's `crew:`
-    /// declaration projects over.
-    base_crew: bool,
     /// The operator BASELINE backend (what a no-backend persona reverts to on
     /// apply) — the projection fallback + save default.
     backend: Option<String>,
@@ -400,7 +397,6 @@ impl PanelState {
             current_model: current_model.to_string(),
             base_initiative,
             initiative_from_family,
-            base_crew: std::env::var("NEWT_TEAM").is_ok(),
             backend,
             mode: Mode::Normal,
             status: None,
@@ -670,13 +666,6 @@ impl PanelState {
             .or_else(|| self.backend.clone())
     }
 
-    /// The crew launch gate that the selected persona declares, else the base.
-    fn projected_crew(&self) -> bool {
-        self.selected_profile()
-            .and_then(|p| p.crew)
-            .unwrap_or(self.base_crew)
-    }
-
     // ── Command line ─────────────────────────────────────────────────────
     fn begin_command(&mut self, prefill: &str) {
         self.status = None;
@@ -806,7 +795,6 @@ impl PanelState {
         // Only a chosen initiative: the base is a family/config default, and
         // baking it in would pin it for every model this persona runs on.
         profile.initiative = self.chosen_initiative();
-        profile.crew = profile.crew.or_else(|| self.base_crew.then_some(true));
         let personality = self.projected_personality();
         if personality != PersonalityTraits::default() || profile.personality.is_some() {
             profile.personality = Some(personality);
@@ -926,16 +914,6 @@ impl PanelState {
                 selected: false,
                 editable: false,
             },
-            RowView {
-                label: "crew",
-                value: format!(
-                    "{} (launch gate)",
-                    if self.projected_crew() { "on" } else { "off" }
-                ),
-                provenance: self.crew_provenance(),
-                selected: false,
-                editable: false,
-            },
         ];
         let overrides = self.personality_overrides();
         let projected = self.projected_personality();
@@ -987,14 +965,6 @@ impl PanelState {
             _ => "base".to_string(),
         }
     }
-    fn crew_provenance(&self) -> String {
-        match self.selected_persona() {
-            Some(p) if p.profile.as_ref().is_some_and(|p| p.crew.is_some()) => {
-                format!("declaration: {}; applies next launch", p.name)
-            }
-            _ => "current launch gate".to_string(),
-        }
-    }
 }
 
 /// A rendered row: label, value, provenance, and display flags. Shared with the
@@ -1037,8 +1007,8 @@ pub(crate) fn clamp_step(i: usize, dir: i32, len: usize) -> usize {
     (i32::try_from(i).unwrap_or(i32::MAX) + dir).clamp(0, n) as usize
 }
 
-/// Editable rows + provider/crew, a footer, and the two border rows.
-pub(crate) const PANEL_HEIGHT: u16 = ROWS.len() as u16 + 5;
+/// Editable rows + provider, a footer, and the two border rows.
+pub(crate) const PANEL_HEIGHT: u16 = ROWS.len() as u16 + 4;
 
 fn draw(f: crate::panel::Canvas<'_, '_>, state: &PanelState) {
     let bottom = if let Mode::Command(buf) = &state.mode {
@@ -1955,7 +1925,7 @@ mod tests {
     }
 
     #[test]
-    fn saved_persona_preserves_explicit_false_and_escapes_backend_names() {
+    fn saved_persona_escapes_backend_names() {
         let _g = GlobalSettingsGuard::acquire();
         set_cli_cognition(CognitionOverride::Unset);
         clear_cli_tenacity();
@@ -1965,7 +1935,6 @@ mod tests {
             profile: Some(newt_core::RoleProfile {
                 prompt: "# Quiet".into(),
                 backend: Some(backend.into()),
-                crew: Some(false),
                 ..Default::default()
             }),
         }];
@@ -1973,11 +1942,6 @@ mod tests {
         let saved = newt_core::RoleProfile::parse(&s.persona_content("quiet-copy").unwrap())
             .expect("the panel must serialize valid TOML, including quoted values");
         assert_eq!(saved.backend.as_deref(), Some(backend));
-        assert_eq!(
-            saved.crew,
-            Some(false),
-            "explicit false must not become inherit"
-        );
     }
 
     /// Grounds serialization refusal in the same real store used by panel
@@ -2064,7 +2028,6 @@ altitude = "coach"
 backend = "review-backend"
 cognition = "rational"
 tenacity = "relaxed"
-crew = false
 
 [caveats]
 fs_read = ["src/"]
@@ -2114,7 +2077,6 @@ Read the code and explain findings. Do not edit files or run commands.
         set_cli_cognition(CognitionOverride::Set(Cognition::Meticulous));
         set_cli_tenacity(Tenacity::Relentless);
         newt_core::initiative::set_cli_initiative(Initiative::Decisive);
-        newt_core::process_env::set_var("NEWT_TEAM", "1");
         let _ = newt_core::runtime::drain_preference_actions();
         let tmp = tempfile::tempdir().unwrap();
         let store = crate::PersonaStore::new(tmp.path());
@@ -2125,7 +2087,7 @@ Read the code and explain findings. Do not edit files or run commands.
             +++\n\n# Sparse reviewer\n\nRead the code and explain findings without editing.\n";
         let original_path = store.save("sparse", document, false).unwrap();
         let original = store.load("sparse").unwrap();
-        assert!(original.profile.backend.is_none() && original.profile.crew.is_none());
+        assert!(original.profile.backend.is_none());
         assert!(original.profile.cognition.is_none() && original.profile.initiative.is_none());
         let mut s = panel(
             Some("sparse"),
@@ -2156,7 +2118,6 @@ Read the code and explain findings. Do not edit files or run commands.
         expected.cognition = Some(Cognition::Meticulous);
         // Tenacity is not a persona dial; a set initiative is snapshotted.
         expected.initiative = Some(Initiative::Decisive);
-        expected.crew = Some(true);
         expected.personality = Some(PersonalityTraits {
             warmth: Some(PersonalityLevel::try_from(0).unwrap()),
             ..Default::default()
@@ -2728,7 +2689,6 @@ Read the code and explain findings. Do not edit files or run commands.
     fn panel_choices_use_the_loaded_active_profile_instead_of_changed_disk_content() {
         let mut active = crate::test_persona("reviewer", "The loaded prompt.", "loaded.md".into());
         active.profile.tools = Some(vec!["read_file".into()]);
-        active.profile.crew = Some(false);
         let disk = crate::test_persona("reviewer", "A later disk edit.", "edited.md".into());
         let other = crate::test_persona("writer", "Another persona.", "writer.md".into());
 
@@ -2765,7 +2725,6 @@ role = "reviewer"
 tools = ["read_file"]
 backend = "sol"
 tenacity = "standard"
-crew = false
 [caveats]
 fs_write = "none"
 exec = "none"
@@ -2802,8 +2761,7 @@ Keep this loaded prompt and its restrictions.
 
     #[test]
     fn panel_choices_without_an_active_persona_preserve_all_loaded_candidates() {
-        let mut first = crate::test_persona("first", "First prompt.", "first.md".into());
-        first.profile.crew = Some(false);
+        let first = crate::test_persona("first", "First prompt.", "first.md".into());
         let mut second = crate::test_persona("second", "Second prompt.", "second.md".into());
         second.profile.tools = Some(vec!["read_file".into()]);
         let expected = vec![
