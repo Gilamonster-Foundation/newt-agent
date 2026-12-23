@@ -73,6 +73,11 @@ printf '%s\n' 'fixture-diagnostic-must-not-leak' >&2
     let out =
         dispatch_with_operator(session, main, caveats, "git push origin", &mut operator).await;
     assert!(out.contains(&format!("pushed {oid}")), "{out}");
+    assert!(operator
+        .asked
+        .last()
+        .is_some_and(|question| question.contains(&oid)));
+    operator.asked.clear();
     assert_eq!(
         std::fs::read_to_string(push_witness).unwrap(),
         format!("{oid}:refs/heads/task")
@@ -89,6 +94,8 @@ printf '%s\n' 'fixture-diagnostic-must-not-leak' >&2
         out.contains("pr_created https://github.com/fixture/repo/pull/7"),
         "{out}"
     );
+    assert_eq!(operator.asked.len(), 1);
+    assert!(operator.asked[0].contains("Fixture"));
     let mut operator = Operator::new(false);
     let wrong =
         dispatch_with_operator(session, main, caveats, "gh pr merge 8", &mut operator).await;

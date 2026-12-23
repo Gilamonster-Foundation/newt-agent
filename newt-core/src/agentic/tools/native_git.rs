@@ -461,9 +461,22 @@ pub(super) async fn execute_governed_push(
     let hook_wall = pre_push_wall(wall);
     let result = match after_pre_push(
         run_pre_push(&plan, cwd, caveats, gate, &held, hook_wall).await,
-        || run_staged_push(&plan, caveats, &held),
+        || {
+            if !plan.dry_run
+                && !publication_approved(gate, || {
+                    format!(
+                        "Push this commit to github.com/{}/{}?\n\n    Branch  {:?}\n    Commit  {}",
+                        plan.owner, plan.name, plan.branch, plan.oid
+                    )
+                })
+            {
+                return None;
+            }
+            Some(run_staged_push(&plan, caveats, &held))
+        },
     ) {
-        Ok(result) => result,
+        Ok(Some(result)) => result,
+        Ok(None) => return publication_declined(&command, "the push"),
         Err((mut message, outcome)) => {
             if let Some(advice) = own_guard_advice(outcome, hook_wall) {
                 message.push('\n');
@@ -624,7 +637,7 @@ async fn run_pre_push(
     // Git metadata bound at bootstrap/adoption. A parent session can otherwise
     // plan a sibling checkout's push and then fail Git's first repository probe.
     let reads = request.spawn_caveats(&[]).fs_read;
-    if [common, admin]
+    if [&common, &admin]
         .iter()
         .any(|dir| !newt_policy::caveats::covers_path(&reads, &dir.to_string_lossy()))
     {
@@ -643,6 +656,39 @@ async fn run_pre_push(
         return Err(agent_bridle::ToolError::denied(
             "pre-push requires explicit confined build authority; no hook ran",
         ));
+    }
+    // Pre-push needs only one-way input, never a signing or publication
+    // callback. On macOS keep the ordinary offline Build worker and give
+    // native Git the approved ref line without delegating a broker socket.
+    if cfg!(target_os = "macos") {
+        use crate::mcp::shell_quote_arg;
+        use agent_bridle::ToolError;
+        let tracking = crate::git_staging::read_ref_oid(
+            &common,
+            &format!("refs/remotes/{}/{}", plan.remote, plan.branch),
+            held,
+        )
+        .map_err(|_| ToolError::denied("cannot verify the pre-push tracking ref"))?;
+        let input =
+            crate::native_git_broker::pre_push_input(&plan.branch, &plan.oid, tracking.as_deref())
+                .map_err(ToolError::denied)?;
+        let git = plan
+            .tools
+            .git_path()
+            .to_str()
+            .ok_or_else(|| ToolError::denied("non-UTF8 trusted Git path"))?;
+        let source = format!(
+            "printf '%s' {} | {} hook run --to-stdin=/dev/stdin \
+             --ignore-missing pre-push -- {} {}",
+            shell_quote_arg(&input),
+            shell_quote_arg(git),
+            shell_quote_arg(&plan.remote),
+            shell_quote_arg(&plan.url),
+        );
+        return super::shell::dispatch_bridled_build_shell(
+            &source, &cwd, &request, None, None, wall,
+        )
+        .await;
     }
     let broker =
         crate::native_git_broker::NativeGitBroker::pre_push(plan.branch.clone(), plan.oid.clone())
@@ -1099,7 +1145,7 @@ fn execute_governed_pr_create(
     gate: &mut Option<&mut dyn PermissionGate>,
     observed: Option<&std::sync::OnceLock<crate::git_staging::Outcome>>,
 ) -> String {
-    execute_session_pr_create(source, cwd, caveats, gate, observed, None)
+    execute_session_pr_create(source, cwd, caveats, gate, observed, None).0
 }
 
 pub(super) fn execute_session_pr_create(
@@ -1112,20 +1158,22 @@ pub(super) fn execute_session_pr_create(
         &crate::worktree_adoption::WorktreeSession,
         std::path::PathBuf,
     )>,
-) -> String {
+) -> (String, crate::ExecOutcome) {
+    use crate::ExecOutcome::{Denied, Failed, Passed, Unavailable};
+
     if let Err(unavailable) = broker_available(caveats) {
-        return format!("{unavailable}. {PR_CREATE_RETRY}");
+        return (format!("{unavailable}. {PR_CREATE_RETRY}"), Unavailable);
     }
     let command = match GovernedCommand::parse(source) {
         Ok(command) => command,
-        Err(reason) => return format!("refused: {reason}. {PR_CREATE_RETRY}"),
+        Err(reason) => return (format!("refused: {reason}. {PR_CREATE_RETRY}"), Denied),
     };
     if let Err(reason) = parse_governed_pr_create(&command.argv) {
-        return format!("refused: {reason}. {PR_CREATE_RETRY}");
+        return (format!("refused: {reason}. {PR_CREATE_RETRY}"), Denied);
     }
-    let result = (|| {
+    let planned = (|| {
         let held = crate::git_staging::HeldRoots::bind(&caveats.fs_read)?;
-        let plan = plan_governed_pr_create(
+        plan_governed_pr_create(
             source,
             cwd,
             caveats,
@@ -1133,17 +1181,36 @@ pub(super) fn execute_session_pr_create(
             &held,
             task.as_ref()
                 .map(|(session, path)| (*session, path.as_path())),
-        )?;
-        let outcome = run_staged_pr_create(&plan)?;
-        if let Some((session, task)) = task {
-            session.record_broker_create(&task, &plan.repo, &plan.head, &outcome);
-        }
-        Ok(outcome)
+        )
     })();
+    let plan = match planned {
+        Ok(plan) => plan,
+        Err(error) => {
+            return (
+                render_governed_result(&command, Err(error), PR_CREATE_RETRY),
+                Denied,
+            )
+        }
+    };
+    if !publication_approved(gate, || plan.preview()) {
+        return publication_declined(&command, "PR creation");
+    }
+    let result = run_staged_pr_create(&plan);
+    if let (Some((session, task)), Ok(outcome)) = (task, &result) {
+        session.record_broker_create(&task, &plan.repo, &plan.head, outcome);
+    }
     if let (Some(slot), Ok(outcome)) = (observed, &result) {
         let _ = slot.set(outcome.clone());
     }
-    render_governed_result(&command, result, PR_CREATE_RETRY)
+    let outcome = match &result {
+        Ok(crate::git_staging::Outcome::PrCreated { .. }) => Passed,
+        Ok(_) => Failed,
+        Err(_) => Denied,
+    };
+    (
+        render_governed_result(&command, result, PR_CREATE_RETRY),
+        outcome,
+    )
 }
 
 /// Phase 2/4/5 for `gh pr create`: a bare staging dir (no objects needed —
@@ -1343,6 +1410,45 @@ fn plan_governed_pr_create(
         draft: request.draft,
         tools,
     })
+}
+
+impl GovernedPrCreatePlan {
+    fn preview(&self) -> String {
+        // Render model and repository text as literal data on rich and plain surfaces.
+        let body = self
+            .body
+            .split('\n')
+            .map(|line| format!("    | {line:?}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!(
+            "Open a {}PR on github.com/{}?\n\n    Head   {:?}\n    Base   {:?}\n    Title  {:?}\n\nBody\n\n{body}",
+            if self.draft { "draft " } else { "" },
+            self.repo, self.head, self.base, self.title
+        )
+    }
+}
+
+fn publication_declined(
+    command: &GovernedCommand,
+    action: &'static str,
+) -> (String, crate::ExecOutcome) {
+    let reason = format!(
+        "refused: operator did not approve {action}. Do not retry without a new instruction."
+    );
+    (command.render(reason, false), crate::ExecOutcome::Denied)
+}
+
+/// A human decision binds just this already-planned operation. No capability
+/// is issued, saved, or reused. Headless hosts retain the existing net gate.
+fn publication_approved(
+    gate: &mut Option<&mut dyn PermissionGate>,
+    preview: impl FnOnce() -> String,
+) -> bool {
+    match gate.as_deref_mut() {
+        Some(gate) if gate.requires_publication_review() => gh_merge::confirm(gate, &preview()),
+        _ => true,
+    }
 }
 
 /// The exec authority a confined `name` would have run under (finding 6): the
@@ -5200,6 +5306,7 @@ mod governed_push_tests {
             .unwrap();
         let governed_pr = std::sync::OnceLock::new();
         let command_directory = std::sync::OnceLock::new();
+        let execution = std::sync::OnceLock::new();
         let result = runtime
             .block_on(super::super::execute_tool_with_display_cancellable(
                 &mut display,
@@ -5214,6 +5321,7 @@ mod governed_push_tests {
                     permission_gate: gate,
                     governed_pr: Some(&governed_pr),
                     command_directory: Some(&command_directory),
+                    execution: Some(&execution),
                     ..Default::default()
                 },
                 false,
@@ -5225,11 +5333,18 @@ mod governed_push_tests {
         // #2741: existing hermetic PR-create tests ground the typed receipt
         // in real dispatch, not in parsing its model-facing rendering.
         if needs_pr_create_broker(command) && result.starts_with("pr_created ") {
+            assert_eq!(execution.get(), Some(&crate::ExecOutcome::Passed));
             assert!(
                 matches!(governed_pr.get(), Some(crate::git_staging::Outcome::PrCreated { url })
                 if result == format!("pr_created {url}"))
             );
             assert_eq!(command_directory.get().map(|p| p.as_path()), Some(ws));
+        } else if needs_pr_create_broker(command) && result.contains("failed(refused_by_harness)") {
+            assert_eq!(
+                execution.get(),
+                Some(&crate::ExecOutcome::Denied),
+                "{result}"
+            );
         } else if needs_push_broker(command) && result.starts_with("pushed ") {
             assert!(matches!(
                 governed_pr.get(),
@@ -5332,6 +5447,33 @@ mod governed_push_tests {
                 );
             }
         }
+    }
+
+    /// A compound command can mask a failed fetch with its last exit status.
+    /// The fallback must still tell the agent how to reach the SSH-capable path.
+    #[test]
+    #[ignore = "real Git and confined shell; weekly/release real-resource tier"]
+    fn compound_fetch_explains_how_to_use_host_authentication() {
+        let _env = BrokerEnv::new();
+        let repo = repo_on_feature_branch();
+        let caveats = Caveats {
+            fs_write: Scope::only([repo.path().to_string_lossy().into_owned()]),
+            net: Scope::none(),
+            ..Caveats::top()
+        };
+        let mut gate = super::tests::EgressGate {
+            allow: true,
+            ..Default::default()
+        };
+        let (out, _) = dispatch_run_command_with_gate(
+            repo.path(),
+            "git status --short && git fetch missing-remote --prune 2>&1; echo done",
+            &caveats,
+            Some(&mut gate),
+        );
+        assert_eq!(gate.seen.len(), 1);
+        assert!(out.contains("done"), "{out}");
+        assert!(out.contains("standalone `git fetch <remote>`"), "{out}");
     }
 
     /// Grounds `broker_trust_failure_then_declined_approval_never_spawns` at

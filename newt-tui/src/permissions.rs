@@ -2238,6 +2238,10 @@ impl<F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> newt_policy::
         self.record_decision(result)
     }
 
+    fn requires_publication_review(&self) -> bool {
+        true
+    }
+
     fn confirm_git_read_loop(&mut self, command: &str, cwd: &str) -> bool {
         if !self.authorization_prompts_enabled {
             return false;
@@ -2344,7 +2348,14 @@ fn ask_from_choices(
     let interaction = choice_form(question, options);
     match present(ask_surface, &interaction) {
         HumanQuestionOutcome::Answer(answer) => {
-            HumanQuestionOutcome::Answer(interaction.answer_or_default(&answer).to_string())
+            // Rich menus submit an option id. Plain terminals submit the
+            // typed key. Preserve unrecognized text for callers that take
+            // feedback, but return the same id for a choice on either surface.
+            let answer = interaction.answer_or_default(&answer);
+            let choice = newt_core::interaction_form::resolve(&interaction.definition, answer);
+            HumanQuestionOutcome::Answer(
+                choice.as_ref().map_or(answer, |id| id.as_str()).to_owned(),
+            )
         }
         other => other,
     }

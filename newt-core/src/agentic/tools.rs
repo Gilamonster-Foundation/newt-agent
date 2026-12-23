@@ -5148,10 +5148,10 @@ async fn execute_authorized_tool(
                     return host_return(executed(result));
                 }
                 if git_words::needs_pr_create_broker(cmd) {
-                    return host_return(native_git::execute_session_pr_create(
+                    return host_return(executed(native_git::execute_session_pr_create(
                         cmd, cwd, caveats, &mut permission_gate, governed_pr,
                         native_git::gh_merge::task_at(worktree_session, workspace, cwd),
-                    ));
+                    )));
                 }
             }
             #[cfg(feature = "confine")]
@@ -5437,6 +5437,17 @@ async fn execute_authorized_tool(
                 command_budget,
             )
             .await;
+            // A later pipeline stage or command can hide the fetch's exit code.
+            // Only the one-command network fallback gets this hint. Brokered
+            // fetches already returned at dispatch_network_read above.
+            #[cfg(feature = "confine")]
+            if network_read.is_some() && git_words::git_verb_in(cmd, &["fetch"]).is_some() {
+                exec_text.push_str(
+                    "\nThis shell path disables SSH. For an SSH remote, set run_command's cwd to \
+                     the checkout and use standalone `git fetch <remote>` with the same branch \
+                     and --prune only if requested. Do not replay the surrounding commands.",
+                );
+            }
             if let Some(move_info) = &ref_move {
                 let branch = &move_info.branch;
                 // Only once the confined child actually exited 0 — a denial

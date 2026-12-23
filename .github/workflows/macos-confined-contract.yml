@@ -65,8 +65,18 @@ jobs:
       - name: Native commit with regular and absent file read grants refuses (no macOS broker)
         # HOOK PARITY: explicit Seatbelt regression is CI-only in .githooks/pre-push.
         run: cargo test --locked -p newt-core --test native_git_broker_pipeline -- --file-read-root
-      - name: Governed pre-push hook refuses (no macOS broker)
-        run: cargo test --locked -p newt-core --test native_git_broker_pipeline -- --confined-contract --pre-push
+      - name: Review existing commits and PRs, run hooks offline and isolate object copies
+        shell: bash
+        run: |
+          set -eo pipefail
+          cargo test --locked -p newt-core --test native_git_broker_pipeline \
+            -- --confined-contract --pre-push 2>&1 | tee macos-push-pr.log
+          cargo test --locked -p newt-core --test native_git_broker_pipeline \
+            -- --confined-contract --gh-config-3374 2>&1 | tee -a macos-push-pr.log
+          cargo test --locked -p newt-core --lib -- --ignored --test-threads=1 \
+            push_copy_denies_descendant_network_on_macos \
+            gh_read_keyring_uses_only_the_selected_host_after_approval \
+            compound_fetch_explains_how_to_use_host_authentication 2>&1 | tee -a macos-push-pr.log
       # The real-Git commit proof (#3156). agent-bridle refuses brokered commands
       # on macOS until it can attribute each broker message to its sender, so on
       # macOS each of these steps asserts that refusal. CI-only in .githooks/pre-push:
@@ -99,6 +109,7 @@ jobs:
           path: |
             macos-confined-contract.log
             macos-native-contract.log
+            macos-push-pr.log
             macos-publication-contract.log
             macos-linked-build-reads.log
             macos-linked-build-brush.log

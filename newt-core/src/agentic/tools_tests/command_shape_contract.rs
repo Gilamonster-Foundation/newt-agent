@@ -690,7 +690,7 @@ broker_push, Confined, Restricted, "git push origin", Some(Denied), Task, true, 
 plain_push, Plain, Publish, "git push origin", Some(Passed), Task, true, false, "task", None, "";
 #[cfg(unix)]
 #[cfg(feature = "confine")]
-broker_pr, Confined, Restricted, "gh pr create --base main --head task --title contract --body contract", None, Task, true, true, "failed(refused_by_harness)", None, "";
+broker_pr, Confined, Restricted, "gh pr create --base main --head task --title contract --body contract", Some(Denied), Task, true, true, "failed(refused_by_harness)", None, "";
 #[cfg(all(unix, feature = "confine"))]
 broker_merge_requires_exec, Confined, Restricted, "gh pr merge 7", Some(Denied), Task, true, true, "gh execution authority is required", None, "";
 plain_pr, Plain, Bound, "gh pr create --base main --head task --title contract --body contract", Some(Failed), Task, true, false, "Unrecognized option", None, "";
@@ -760,6 +760,6 @@ nested_plain, Plain, Fresh, "git worktree add -b task .worktrees/task", Some(Pas
 broker_push, Confined, Restricted, "git push origin", Some(Unavailable), Task, true, true, "not available under Windows", None, "";
 #[cfg(windows)]
 #[cfg(feature = "confine")]
-broker_pr, Confined, Restricted, "gh pr create --base main --head task --title contract --body contract", None, Task, true, true, "not available under Windows", None, "";
+broker_pr, Confined, Restricted, "gh pr create --base main --head task --title contract --body contract", Some(Unavailable), Task, true, true, "not available under Windows", None, "";
 
 }

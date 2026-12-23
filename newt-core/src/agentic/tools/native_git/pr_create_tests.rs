@@ -115,7 +115,7 @@ fn shepherd_fill_sends_the_prepared_body_only_for_the_pushed_head() {
             &mut Some(&mut gate),
             None,
             Some((&session, path.into())),
-        )
+        ).0
     };
     assert!(publish().contains("pr_created"));
     assert_eq!(std::fs::read_to_string(&saved).unwrap(), draft);

@@ -301,7 +301,11 @@ fn helper_dir_builder() -> std::io::Result<tempfile::TempDir> {
     builder.tempdir()
 }
 
-fn pre_push_input(branch: &str, oid: &str, remote_oid: Option<&str>) -> Result<String, String> {
+pub(crate) fn pre_push_input(
+    branch: &str,
+    oid: &str,
+    remote_oid: Option<&str>,
+) -> Result<String, String> {
     crate::git_staging::validate_branch_name(branch)?;
     let zero = "0".repeat(oid.len());
     let remote_oid = remote_oid.unwrap_or(&zero);

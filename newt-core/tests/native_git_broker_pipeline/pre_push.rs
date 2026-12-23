@@ -82,20 +82,6 @@ pub(super) async fn run() {
     .clone();
     build.net = caveats.net.clone();
     let out = dispatch(&session, &main, &build, "git push origin task").await;
-    if cfg!(target_os = "macos") {
-        // The hook runs through the broker, so it fails closed before it builds.
-        assert!(
-            out.contains(crate::MACOS_BROKER_REFUSAL),
-            "build hook: {out}"
-        );
-        assert!(out.contains("no push was staged"), "build hook: {out}");
-        assert!(
-            !main.join("target/hook-built").exists(),
-            "build hook: {out}"
-        );
-        println!("GOVERNED_PRE_PUSH_REFUSED_ON_MACOS");
-        return;
-    }
     assert!(
         out.contains("trusted staging checks failed"),
         "build hook: {out}"
@@ -123,7 +109,8 @@ pub(super) async fn run() {
         let mut operator = Operator::new(allow);
         let out =
             dispatch_with_operator(&session, &main, &caveats, "git push", &mut operator).await;
-        assert_eq!(operator.asked, [main.to_string_lossy().into_owned()]);
+        assert_eq!(operator.asked[0], main.to_string_lossy());
+        assert_eq!(operator.asked.len(), if allow { 2 } else { 1 });
         assert_eq!(main.join("target/hook-built").exists(), allow, "{out}");
         assert!(
             out.contains(if allow {
@@ -134,6 +121,19 @@ pub(super) async fn run() {
             "{out}"
         );
     }
+    let mut decline = Operator::new(false);
+    let out = dispatch_with_operator(&session, &main, &build, "git push", &mut decline).await;
+    assert!(out.contains("operator did not approve the push"), "{out}");
+    assert!(!out.contains("Retry with"), "{out}");
+    assert_eq!(decline.asked.len(), 1);
+    for expected in ["o/r", "task", &oid] {
+        assert!(decline.asked[0].contains(expected), "{:?}", decline.asked);
+    }
+    decline.asked.clear();
+    let out =
+        dispatch_with_operator(&session, &main, &build, "git push --dry-run", &mut decline).await;
+    assert!(out.contains("trusted staging checks failed"), "{out}");
+    assert!(decline.asked.is_empty());
     if let Scope::Only(writes) = &mut caveats.fs_write {
         writes.insert(main.to_string_lossy().into_owned());
         writes.insert(
@@ -173,6 +173,22 @@ pub(super) async fn run() {
             format!("refs/heads/task {oid} refs/heads/task {remote}\n")
         );
     }
+
+    // A Git branch can contain shell punctuation. It travels only as
+    // pre-push data, even when read from HEAD instead of the command.
+    let literal = "dev/it's-$(echo>expanded)";
+    real_git(&main, &["checkout", "-qb", literal]);
+    let out = dispatch(&session, &main, &caveats, "git push origin").await;
+    assert!(out.contains("PRE_PUSH_REJECTED"), "{out}");
+    assert!(!main.join("expanded").exists());
+    assert_eq!(
+        std::fs::read_to_string(main.join("hook-stdin")).unwrap(),
+        format!(
+            "refs/heads/{literal} {oid} refs/heads/{literal} {}\n",
+            "0".repeat(oid.len())
+        )
+    );
+    real_git(&main, &["checkout", "-q", "task"]);
 
     std::fs::write(&hook, "#!/bin/sh\nprintf accepted > hook-accepted\n").unwrap();
     let out = dispatch(&session, &main, &caveats, "git push --dry-run").await;
@@ -227,8 +243,30 @@ pub(super) async fn run() {
     let out = dispatch(&session, &main, &caveats, "git push").await;
     assert!(out.contains("trusted staging checks failed"), "{out}");
 
-    // No host fallback when the hook attempts a write outside its grant.
+    // A configured hook hidden by the Build fence is not an absent hook.
+    // Silently ignoring it would publish a commit without its required checks.
     let forbidden = tempfile::tempdir().unwrap();
+    let hidden = forbidden.path().join("pre-push");
+    // An executable hook that exits successfully makes both accidentally
+    // running it and silently skipping it observable as a staging attempt.
+    std::fs::write(&hidden, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(0o755)).unwrap();
+    real_git(
+        &main,
+        &[
+            "config",
+            "core.hooksPath",
+            forbidden.path().to_str().unwrap(),
+        ],
+    );
+    let out = dispatch(&session, &main, &caveats, "git push").await;
+    assert!(
+        out.contains("no push was staged"),
+        "inaccessible hook: {out}"
+    );
+    real_git(&main, &["config", "core.hooksPath", ".githooks"]);
+
+    // No host fallback when the hook attempts a write outside its grant.
     let marker = forbidden.path().join("escaped");
     std::fs::write(
         &hook,

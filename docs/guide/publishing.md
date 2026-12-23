@@ -1,0 +1,71 @@
+# Publishing to GitHub
+
+Start an interactive Newt session with `newt --prompt-for-permissions code .`
+in the checkout or its parent workspace. Newt publishes commits. Check for
+staged, unstaged and untracked work before deciding what belongs in the PR.
+
+## Give Newt the assignment
+
+> Check the current branch against the live origin and look for open, closed
+> and merged PRs. Show me the uncommitted work and the new commits. If the
+> work is already merged, stop. Otherwise check the push with a dry run,
+> request approval to push the exact commit, then request a draft PR.
+
+Use a separate `run_command` for each step. From a parent workspace, set
+`cwd` to the checkout for every call, as in
+`{"cwd":"my-repo","command":"git fetch origin --prune"}`. For a branch
+named `feature/example` with a default branch of `main`, Newt can run these
+checks.
+
+```sh
+git status --short --branch
+git fetch origin --prune
+gh pr list --head feature/example --state all --json number,state,title,url
+git merge-base origin/main HEAD
+git log --oneline origin/main..HEAD
+git push --dry-run origin
+```
+
+A missing remote branch can mean that GitHub deleted it after a merge.
+Compare the actual changes when a squash merge or history rewrite makes the
+commit IDs differ. If there is no merge base, investigate before treating the
+commit list as new work. A closed PR alone does not establish a merge.
+
+## Review each publication
+
+The publication prompts start on **Deny**. Press **y** and **Enter** to
+allow once. Press **Enter** without changing the selection to decline.
+
+1. For `git push origin`, approve the destination and the local **Build**
+   request if needed. Build lets the repository run its pre-push checks
+   offline. After those checks pass, review the repository, branch and exact
+   commit. **Allow once** publishes only that commit to the same branch.
+2. For `gh pr create --draft --title 'Describe the change' --body 'What changed and how it was tested'`,
+   review the repository, head, base, draft status, title and body. **Allow
+   once** sends this request. Newt derives the base from `origin/HEAD`.
+3. Check the returned PR URL. If a response is lost, repeat the PR lookup
+   before trying again.
+
+The interactive terminal asks for each push and PR even with a saved GitHub
+network grant. Denying or cancelling either stops that action. Declining the
+PR leaves an already pushed branch on the remote. A dry run still runs the
+hook and checks remote access, but creates no remote branch. Headless
+sessions keep their existing capability policy.
+
+## Resolve a refusal
+
+- **Fetch over SSH** — Use a standalone `git fetch origin --prune`. A
+  compound shell command can fall back to a worker where SSH is disabled.
+  The standalone fetch needs write access to the repository's Git metadata.
+- **Private PR lookup** — Approve only the requested GitHub destinations.
+  Newt can use the active github.com login from the host's `gh` credential
+  store. Keep credentials out of chat and the checkout.
+- **Linked worktree** — If the Build worker cannot read the common Git
+  directory, restart Newt in the linked worktree or use the task worktree
+  created in this session.
+- **macOS** — Publishing an existing commit uses Git's `hook run` with
+  `--to-stdin` inside the Build worker. Use a Git version that supports this
+  option. Creating a new native commit still requires the
+  [authenticated commit broker](../design/agent-toolchain.md#native-commit-adapter-scoped-implementation).
+  Review and commit any remaining work in your own terminal before asking
+  Newt to publish it.

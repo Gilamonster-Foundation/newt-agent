@@ -1437,6 +1437,31 @@ resolved in a later release:
   still take core defaults, so this is not a backend-free binary. See
   [confine-off-build](#confine-off-build).
 
+### Interactive push and PR review
+
+The [interactive publication workflow](../guide/publishing.md) requires a
+one-time choice for each non-dry-run push and each PR creation, including
+when the network destination is already allowed. The push choice follows a
+successful confined hook and names the pinned commit. PR creation reviews
+the exact branch names and PR text sent to GitHub. The remote head of that
+branch can change between approval and creation. Neither choice writes a
+grant. Headless callers retain the existing capability checks.
+
+On macOS the pre-push hook needs only a line of ref data. Newt reads the
+tracking ref under the held read roots and pipes the line to the trusted
+Git executable inside the offline Build worker. Git selects the repository
+hook. This path opens no callback socket and grants no signing authority.
+Native commits still require authenticated sender attribution. Both local
+object copies, including the copy into push staging, require deny-all
+network enforcement and file-only Git transport. Only the separate trusted
+client can contact the remote.
+
+For approved github.com reads with an active login and no inline token,
+the host runs a fixed `gh auth token --hostname=github.com` with the trusted
+configuration. Only the selected credential reaches the isolated read client.
+The restricted HTTP transport, private configuration and host checks still
+apply. A failed credential lookup stops the read without returning diagnostics.
+
 ### Governed squash merge (#3377)
 
 The host broker accepts only standalone `gh pr merge <number>` from the task

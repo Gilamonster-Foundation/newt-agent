@@ -200,6 +200,22 @@ impl PermissionGate for Guard<'_, '_> {
             });
         self.checked(decision)
     }
+    fn requires_publication_review(&self) -> bool {
+        self.inner
+            .as_deref()
+            .is_some_and(|g| g.requires_publication_review())
+    }
+    fn ask_choice(
+        &mut self,
+        question: &str,
+        options: &[newt_policy::permissions::ChoiceSpec],
+    ) -> HumanQuestionOutcome {
+        self.inner
+            .as_deref_mut()
+            .map_or(HumanQuestionOutcome::Unavailable, |g| {
+                g.ask_choice(question, options)
+            })
+    }
     fn confirm_git_read_loop(&mut self, source: &str, cwd: &str) -> bool {
         self.inner
             .as_deref_mut()
