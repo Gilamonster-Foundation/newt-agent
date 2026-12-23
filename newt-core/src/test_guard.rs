@@ -85,6 +85,8 @@ const ENV_KEYS: &[&str] = &[
     // a test that flips a form field left the variable set for whatever ran
     // next on this thread. Three of them (#2009 PR4 found this while adding
     // the fourth) had been absent since the fields landed.
+    "NEWT_DIALOG_LAYOUT",
+    "NEWT_DIALOG_STYLE",
     "NEWT_EDIT_MODE",
     "NEWT_THINKING",
     "NEWT_NUDGE",
