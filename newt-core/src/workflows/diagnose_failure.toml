@@ -5,7 +5,6 @@ description = "investigate a failing test, pipeline, build, or PR conflict, then
 # Top-level WorkflowConfig fields — MUST stay before [classifier] opens a
 # sub-table, or TOML parses them as unknown (silently ignored) keys of
 # [classifier] instead of top-level fields.
-delegate_hint = "This looks like a multi-step diagnostic/fix task. If the investigation spans several files or is likely to take many iterations, consider calling crew or team to delegate the remaining work to a sub-agent with its own round budget and an isolated worktree, instead of continuing to spend this session's rounds on it. Continue directly only if you are already close to a concrete fix."
 progress_horizon_rounds = 6
 
 [classifier]
@@ -49,7 +48,7 @@ steer = "Narrow to the specific file/line/assertion responsible; avoid broad re-
 [[steps]]
 id = "decide_delegate"
 title = "Decide whether to delegate or fix directly"
-steer = "If the fix is small and clear, make it directly; if it spans multiple files or needs iteration, delegate via crew/team"
+steer = "Make the smallest supported fix. For a larger change, record the steps and verify each one."
 
 [[steps]]
 id = "fix"
