@@ -1,7 +1,6 @@
 //! `/setup` — configure an inference backend from inside a session.
 //!
-//! Delegates to the CLI `newt setup` via [`crate::run_newt_subcmd`] (the
-//! crew.rs pattern): the subprocess gets its own tokio runtime and terminal
+//! Delegates to the CLI `newt setup` via [`crate::run_newt_subcmd`]. The subprocess gets its own tokio runtime and terminal
 //! lifecycle, and `newt setup` stays the single canonical implementation.
 //! read_turn() already dropped the rich surface to cooked mode before slash
 //! dispatch, so the wizard's line input works in-session on both surfaces.
