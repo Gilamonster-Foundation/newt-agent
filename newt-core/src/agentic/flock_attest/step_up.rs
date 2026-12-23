@@ -1,13 +1,13 @@
-//! The step-up policy the crew `attest` decision reads: the presence ladder, a requirement, and
+//! The step-up policy the flock `attest` decision reads: the presence ladder, a requirement, and
 //! selector rules where the longest match wins.
 //!
 //! Copied from agent-bridle-core 0.8.0-rc.7 (`agent-bridle-core/src/step_up.rs`) so the
-//! crew decision needs no confinement backend (#3160, the `confine` feature). The items and both tests
+//! flock decision needs no confinement backend (#3160, the `confine` feature). The items and both tests
 //! in `tests` are bridle's lines; the only edits are three doc links to items left behind, now
 //! plain code spans. Left in bridle because nothing here calls them: the discharge, challenge,
 //! attestation and verifier types; `CallRequest::unspecified` and `content_id` (with `ContentId`
 //! and its hand-rolled canonical JSON); `AttestRequirement::passkey_recorded`;
-//! `StepUpPolicy::EMPTY` and its `Default`. The crew decision reads only `presence`; `record`
+//! `StepUpPolicy::EMPTY` and its `Default`. The flock decision reads only `presence`; `record`
 //! and `freshness_generations` ride along so the shape stays bridle's. `step_up_parity_tests`
 //! holds this copy equal to bridle's while bridle is a dependency.
 
