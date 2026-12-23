@@ -149,13 +149,7 @@ pub enum PhantomResolution {
     Unknown,
     /// A real tool that misfired / returned empty-by-design (the reason).
     RealToolMiss(String),
-    /// #479 (G4): a real tool reached while its surface is presence-gated OFF —
-    /// `crew`/`compose_roster` with the crew/team surface absent (the default,
-    /// since the runner is only built when the operator sets `NEWT_TEAM`). The
-    /// name stays real (in `ALL_TOOL_NAMES`, so `is_hallucination` is unchanged
-    /// and the ON path dispatches normally), so `classify_phantom_reach` never
-    /// flags it — yet a gated-off reach is exactly the delegation signal we want
-    /// to mine for the common OFF default. The string names the gated surface.
+    /// Historical reports can name a disabled tool surface (#479).
     GatedOff(String),
     /// A reach narrated in prose that never became a tool call (reserved; NOT
     /// emitted in v1 — the narration scanner is a deferred follow-up).
@@ -299,7 +293,7 @@ pub fn new_conversation_id() -> String {
 /// the ephemeral scratch root (#844) so it stays out of `.newt/` tracked config;
 /// kept workspace-RELATIVE (via [`crate::scratch::scratch_workspace_subdir`]) so
 /// the file tools' workspace fence permits writing it — an absolute scratch
-/// relocation applies to crew scratch, not fenced session plans. See #220, #844.
+/// relocation applies to worktree scratch, not fenced session plans. See #220, #844.
 pub fn session_plan_dir(conversation_id: &str) -> PathBuf {
     Path::new(&crate::scratch::scratch_workspace_subdir())
         .join("sessions")
