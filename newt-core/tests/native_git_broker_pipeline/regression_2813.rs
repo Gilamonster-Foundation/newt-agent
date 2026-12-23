@@ -51,7 +51,6 @@ async fn dispatch(cwd: &Path, command: &str, caveats: &Caveats, signing: bool) -
         None,
         None,
         None,
-        None,
     )
     .await
 }
