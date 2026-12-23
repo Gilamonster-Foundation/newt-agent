@@ -22,31 +22,22 @@ PREFLIGHT_PROMPT = (
 DIGEST = "b" * 64
 BINARY_DIGEST = "a" * 64
 SOURCE_DIGEST = "e" * 64
-POSTURES = ["baseline", "tenacity", "crew", "obsessive"]
+POSTURES = ["baseline", "tenacity", "obsessive"]
 OCAPS = ["off", "on"]
 TENACITY = {
     "baseline": "normal",
     "tenacity": "relentless",
-    "crew": "normal",
     "obsessive": "relentless",
 }
 INITIATIVE = {
     "baseline": "measured",
     "tenacity": "eager",
-    "crew": "measured",
     "obsessive": "measured",
 }
 COGNITION = {
     "baseline": "default",
     "tenacity": "default",
-    "crew": "default",
     "obsessive": "meticulous",
-}
-CREW = {
-    "baseline": "off",
-    "tenacity": "off",
-    "crew": "on",
-    "obsessive": "on",
 }
 HARNESS_SOURCE_FILES = (
     ".gitignore",
@@ -299,7 +290,7 @@ def make_valid_fixture(root: Path) -> None:
             "status": "completed",
         },
         {
-            "contract_version": "2",
+            "contract_version": "3",
             "requested_model": MODEL,
             "effective_model": MODEL,
             "model_digest": DIGEST,
@@ -312,7 +303,7 @@ def make_valid_fixture(root: Path) -> None:
                 "tenacity": "normal",
                 "initiative": "measured",
                 "cognition": "meticulous",
-                "crew": "off",
+                "flock": "off",
                 "ocap": "off",
                 "max_rounds": 2,
             },
@@ -351,7 +342,7 @@ def make_valid_fixture(root: Path) -> None:
                     "status": "completed",
                 },
                 {
-                    "contract_version": "2",
+                    "contract_version": "3",
                     "requested_model": MODEL,
                     "effective_model": MODEL,
                     "model_digest": DIGEST,
@@ -364,7 +355,7 @@ def make_valid_fixture(root: Path) -> None:
                         "tenacity": TENACITY[posture],
                         "initiative": INITIATIVE[posture],
                         "cognition": COGNITION[posture],
-                        "crew": CREW[posture],
+                        "flock": "off",
                         "ocap": ocap,
                         "max_rounds": 15,
                     },
@@ -521,7 +512,7 @@ class ValidatorFixtureTests(unittest.TestCase):
         self.assert_rejected("regular file")
 
     def test_workspace_baseline_proof_is_required_and_cross_bound(self) -> None:
-        path = self.root / "workspace-baselines" / "crew-off-write-greeting.json"
+        path = self.root / "workspace-baselines" / "obsessive-off-write-greeting.json"
         path.unlink()
         self.assert_rejected("workspace baseline")
 
@@ -539,7 +530,7 @@ class ValidatorFixtureTests(unittest.TestCase):
                 path = (
                     self.root
                     / "workspace-baselines"
-                    / "crew-off-write-greeting.json"
+                    / "obsessive-off-write-greeting.json"
                 )
                 proof = json.loads(path.read_text(encoding="utf-8"))
                 target = proof
@@ -599,7 +590,12 @@ class ValidatorFixtureTests(unittest.TestCase):
         self._edit_contract(("contract_version",), "1", "baseline", "off")
         self.assert_rejected("contract_version")
 
-    def test_contract_cognition_and_crew_must_match_posture(self) -> None:
+    def test_a_v2_contract_cannot_qualify_a_v3_run(self) -> None:
+        """The new headless matrix needs evidence about flock (#3833)."""
+        self._edit_contract(("contract_version",), "2", "baseline", "off")
+        self.assert_rejected("contract_version")
+
+    def test_contract_cognition_and_flock_must_match_posture(self) -> None:
         self._edit_contract(
             ("effective_config", "cognition"), "off", "obsessive", "off"
         )
@@ -608,8 +604,8 @@ class ValidatorFixtureTests(unittest.TestCase):
         shutil.rmtree(self.root)
         self.root.mkdir()
         make_valid_fixture(self.root)
-        self._edit_contract(("effective_config", "crew"), "off", "crew", "off")
-        self.assert_rejected("crew")
+        self._edit_contract(("effective_config", "flock"), "on", "obsessive", "off")
+        self.assert_rejected("flock")
 
     def test_event_evidence_must_use_each_cells_exact_runner_owned_path(self) -> None:
         self._edit_csv_cell(
@@ -680,7 +676,7 @@ class ValidatorFixtureTests(unittest.TestCase):
         path = self._event_path()
         path.write_text(
             path.read_text(encoding="utf-8")
-            + json.dumps({"contract_version": "2", "agent": "foreign-agent"})
+            + json.dumps({"contract_version": "3", "agent": "foreign-agent"})
             + "\n",
             encoding="utf-8",
         )
@@ -1026,3 +1022,5 @@ class ValidatorFixtureTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+# Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:24 EST | Date: 2026-12-23
