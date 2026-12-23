@@ -15,6 +15,7 @@ version.workspace = true
 exclude = [
     "tests/markup_sprawl_ratchet.rs",
     "tests/first_principle.rs",
+    "tests/flock_boundary.rs",
     "tests/inert_code_ratchet.rs",
     "tests/closure_ledger.rs",
     "tests/confine_gate_parity_ratchet.rs",
