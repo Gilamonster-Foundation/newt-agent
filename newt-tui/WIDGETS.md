@@ -1,7 +1,7 @@
 # Terminal widget catalog
 
 Use this map to find the renderer and the code that handles an action.
-It covers the terminal client. NewtUI 0.2.0 supplies the components named in
+It covers the terminal client. NewtUI 0.2.1 supplies the components named in
 backticks. Newt paints them with its theme and keeps the session, permission
 checks, persistence and terminal lifetime.
 
@@ -12,6 +12,7 @@ checks, persistence and terminal lifetime.
 | Docked and Framed sessions | [Session frame](assets/session.yaml), `Runtime`, `Pin` | [Session](src/cockpit/session/mod.rs) binds the banner, history, plan and prompt. [Presentation](src/presentation.rs) chooses Stream on limited terminals. |
 | Settings and command windows | [Dialog](assets/window.yaml), `Dialog`, `Projection`, `ModalSize` | [Panel driver](src/panel.rs) owns input until close. A saved alternate screen gives an operator window room to move. An inline window stays inside the granted rows. |
 | Pending choices and clarifications | Parent placement on an `Accordion` item, modal focus, draggable title, resize grip | [Window](src/modal/window.rs) binds one live occurrence for the duration of a request. Folding preserves the pending question. Esc dismisses it. Enter on a folded item reopens it. |
+| Decision buttons | `Dialog` with `ResponseLayout` and `ResponsePage` | [Preferences](src/settings_form.rs) choose the style and arrangement. [Button layout](src/modal/window.rs) measures captions and shares the hit targets with [rendering](src/modal/window/paint.rs). Page controls keep the request open. |
 | Content, editor, preview and key hint | [Interior frame](assets/modal.yaml), `input`, `host`, `status` | [Regions](src/modal/layout.rs) keeps the controls visible as space runs out. [Paint](src/modal/window/paint.rs) uses the same rectangles as pointer input. |
 | Answered or dismissed items | History accordion and read-only detail | [Decision history](src/session_history/decisions.rs) retains a bounded question excerpt for single choices and clarifications in the live-spill cockpit. No answer, option ID, note, file evidence or edit field is stored by this view. Expired entries lose their disclosure control. |
 
