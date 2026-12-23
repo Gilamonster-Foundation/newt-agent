@@ -11,6 +11,7 @@ pub(crate) const SCROLL_THUMB: char = '▓';
 /// is `offset` rows into a scroll range of `max_offset`. `None` when nothing
 /// scrolls. Shared by the spill viewport and panel chrome, so every scrollbar
 /// in newt places its thumb the same way.
+#[cfg(feature = "live-spill")]
 pub(crate) fn thumb_row(offset: usize, max_offset: usize, shown: usize) -> Option<usize> {
     if shown == 0 || max_offset == 0 {
         return None;

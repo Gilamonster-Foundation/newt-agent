@@ -287,23 +287,35 @@ impl<'a> Shell<'a> {
 }
 
 impl Screen for Shell<'_> {
-    fn draw(&self, frame: &mut ratatui::Frame) {
+    fn preferred_height(&self, available: u16) -> u16 {
+        if let View::Section(index) = self.view {
+            if let Body::Screen(screen) = &self.sections[index].body {
+                return screen.preferred_height(available);
+            }
+        }
+        // Keep the index steady while typing a filter.
+        let count = u16::try_from(self.sections.len()).unwrap_or(u16::MAX);
+        available.min(count.saturating_add(3))
+    }
+
+    fn open_on_click(&self) -> bool {
+        !matches!(self.view, View::Section(_))
+    }
+
+    fn draw_in(&self, frame: crate::panel::Canvas<'_, '_>) {
         if let View::Section(index) = self.view {
             // The section draws the WHOLE region: it is a panel that has
             // always drawn its own chrome, and re-framing it here would put a
             // border inside a border.
             if let Body::Screen(screen) = &self.sections[index].body {
-                screen.draw(frame);
+                screen.draw_in(frame);
             }
             return;
         }
 
         let matches = self.matches();
-        let top = self.cursor.top();
         let rows: Vec<crate::config_panel::RowView> = matches
             .iter()
-            .skip(top)
-            .take(VISIBLE)
             .enumerate()
             .map(|(offset, index)| {
                 let section = &self.sections[*index];
@@ -311,8 +323,8 @@ impl Screen for Shell<'_> {
                     label: section.name,
                     value: section.summary.clone(),
                     provenance: format!("[{}]", section.accel),
-                    selected: top + offset == self.cursor.at(),
-                    editable: true,
+                    selected: offset == self.cursor.at(),
+                    editable: false,
                 }
             })
             .collect();
@@ -392,7 +404,7 @@ mod tests {
     }
 
     impl Screen for FakeSection {
-        fn draw(&self, _f: &mut ratatui::Frame) {
+        fn draw_in(&self, _f: crate::panel::Canvas<'_, '_>) {
             *self.drawn.borrow_mut() += 1;
         }
         fn key(&mut self, key: Key) -> Flow {
@@ -417,6 +429,21 @@ mod tests {
             summary: String::new(),
             body: Body::Link,
         }
+    }
+
+    #[test]
+    fn the_index_does_not_reserve_empty_rows_for_its_tallest_section() {
+        let mut session = FakeSection::new(Flow::Close(false));
+        let mut shell = Shell::new(vec![
+            section("Session", 's', &mut session),
+            link("Backends", 'b'),
+        ]);
+        assert_eq!(shell.preferred_height(29), 5);
+        assert_eq!(shell.preferred_height(4), 4);
+        shell.key(Key::Enter);
+        assert_eq!(shell.preferred_height(29), 29);
+        shell.key(Key::Esc);
+        assert_eq!(shell.preferred_height(29), 5);
     }
 
     #[test]

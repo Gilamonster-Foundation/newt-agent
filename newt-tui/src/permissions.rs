@@ -1643,6 +1643,19 @@ impl<F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> PromptPermiss
         let w = &window;
         #[cfg(feature = "rich-tui")]
         if panel.is_some() || (io::stdin().is_terminal() && io::stdout().is_terminal()) {
+            let mut layouts = crate::interaction_view::Layouts::new(&interaction);
+            let windows = layouts.open();
+            #[cfg(unix)]
+            let _mouse = match &panel {
+                Some(p) => p.output().ok().map(crate::mouse::MouseSink::Tty),
+                None => Some(crate::mouse::MouseSink::Stdout),
+            }
+            .and_then(|sink| {
+                crate::mouse::MouseCaptureGuard::enable_drag(
+                    sink,
+                    panel.as_ref().is_none_or(|p| p.mouse_enabled()),
+                )
+            });
             let mut notices = Vec::new();
             let result = self.run_web_wait(
                 store,
@@ -1651,20 +1664,13 @@ impl<F: FnMut(&PromptWindow, &SurfaceInteraction) -> PromptChoice> PromptPermiss
                 w,
                 &mut WebWaitIo {
                     reacquire: &mut || {
-                        match panel.as_ref() {
-                            Some(panel) => panel.terminal().and_then(|terminal| {
-                                crate::interaction_view::reader_for_shared_decision(
-                                    terminal,
-                                    &interaction,
-                                )
-                            }),
-                            None => {
-                                crate::interaction_view::reader_for_shared_decision_on_terminal(
-                                    &interaction,
-                                )
-                            }
-                        }
-                        .map(|reader| Box::new(reader) as Box<dyn ControlReader>)
+                        let terminal = panel.as_ref().map(|p| p.terminal()).transpose()?;
+                        crate::interaction_view::reader_for_shared_decision(
+                            terminal,
+                            &interaction,
+                            &windows,
+                        )
+                        .map(|reader| Box::new(reader) as Box<dyn ControlReader + '_>)
                     },
                     now: &Instant::now,
                     sleep: &mut std::thread::sleep,

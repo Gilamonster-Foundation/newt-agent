@@ -36,6 +36,7 @@
 //! The session shortcut `/vi` uses [`apply_and_record`] with the typed
 //! spelling. Only an explicit `/settings edit-mode … --save` writes a default.
 
+use newt_core::config::{DialogLayout, DialogStyle};
 use newt_core::interaction_surface::SurfaceInteraction;
 use newt_core::settings_receipt::SettingChange;
 use newt_interaction::InteractionDefinition;
@@ -91,6 +92,8 @@ pub(crate) enum ValueSpace {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Field {
     EditMode,
+    DialogStyle,
+    DialogLayout,
     Tenacity,
     Initiative,
     Cognition,
@@ -128,6 +131,8 @@ impl Field {
     /// Every field the form offers, menu order.
     pub(crate) const ALL: &'static [Self] = &[
         Self::EditMode,
+        Self::DialogStyle,
+        Self::DialogLayout,
         Self::Tenacity,
         Self::Initiative,
         Self::Cognition,
@@ -159,6 +164,8 @@ impl Field {
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::EditMode => "edit-mode",
+            Self::DialogStyle => "dialog-style",
+            Self::DialogLayout => "dialog-layout",
             Self::Tenacity => "tenacity",
             Self::Initiative => "initiative",
             Self::Cognition => "cognition",
@@ -188,6 +195,8 @@ impl Field {
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::EditMode => "line-editor key bindings",
+            Self::DialogStyle => "dialog choice style",
+            Self::DialogLayout => "dialog choice layout",
             Self::Tenacity => "tenacity",
             Self::Initiative => "initiative",
             Self::Cognition => "cognition",
@@ -232,6 +241,16 @@ impl Field {
                 ("vi", "modal editing (default)"),
                 ("emacs", "emacs-style editing"),
                 ("nano", "nano-style editing"),
+            ]),
+            Self::DialogStyle => owned(&[
+                ("menu", "accent shortcuts and highlight the selected choice (default)"),
+                ("buttons", "give each caption its own background"),
+                ("plain", "mark only the selected choice with >"),
+            ]),
+            Self::DialogLayout => owned(&[
+                ("auto", "stack long choices when a row is too narrow (default)"),
+                ("row", "place choices side by side"),
+                ("column", "place each choice on its own line"),
             ]),
             Self::Tenacity => ValueSpace::Choice(
                 std::iter::once(("auto", "normal, unless set explicitly".to_string()))
@@ -454,6 +473,18 @@ impl Field {
             Self::GitAuthor => git_profile().author.as_str().to_string(),
             Self::GitConfig => git_profile().config_source.as_str().to_string(),
             Self::GitSigning => git_profile().signing.as_str().to_string(),
+            Self::DialogStyle => match dialog_preferences().0 {
+                DialogStyle::Menu => "menu",
+                DialogStyle::Buttons => "buttons",
+                DialogStyle::Plain => "plain",
+            }
+            .into(),
+            Self::DialogLayout => match dialog_preferences().1 {
+                DialogLayout::Auto => "auto",
+                DialogLayout::Row => "row",
+                DialogLayout::Column => "column",
+            }
+            .into(),
             Self::EditMode => match crate::prompt::resolve_edit_mode() {
                 newt_core::EditMode::Vi => "vi",
                 newt_core::EditMode::Emacs => "emacs",
@@ -700,6 +731,31 @@ impl Field {
             } => format!("{release}, or a template like {placeholder}"),
         }
     }
+}
+
+/// Snapshot the session overrides and saved choices when a dialog opens.
+/// Resizing, paging and repainting use that same snapshot.
+pub(crate) fn dialog_preferences() -> (DialogStyle, DialogLayout) {
+    #[cfg(test)]
+    let _guard = crate::test_env_guard::env_read_guard();
+    let tui =
+        crate::migration_notices::read(|report| newt_core::Config::resolve_unpublished(report))
+            .ok()
+            .and_then(|config| config.tui)
+            .unwrap_or_default();
+    let style = match std::env::var("NEWT_DIALOG_STYLE").as_deref() {
+        Ok("menu") => DialogStyle::Menu,
+        Ok("buttons") => DialogStyle::Buttons,
+        Ok("plain") => DialogStyle::Plain,
+        _ => tui.dialog_style,
+    };
+    let layout = match std::env::var("NEWT_DIALOG_LAYOUT").as_deref() {
+        Ok("auto") => DialogLayout::Auto,
+        Ok("row") => DialogLayout::Row,
+        Ok("column") => DialogLayout::Column,
+        _ => tui.dialog_layout,
+    };
+    (style, layout)
 }
 
 /// The one reading of the nudge dial — `NEWT_NUDGE=off` disables it, anything
@@ -1045,6 +1101,8 @@ fn apply(field: Field, value: &str) -> Result<String, String> {
         // Under the process-env lock (#1850); the editor is rebuilt right
         // after a slash command returns, before further input is read.
         Field::EditMode => newt_core::process_env::set_var("NEWT_EDIT_MODE", value),
+        Field::DialogStyle => newt_core::process_env::set_var("NEWT_DIALOG_STYLE", value),
+        Field::DialogLayout => newt_core::process_env::set_var("NEWT_DIALOG_LAYOUT", value),
         // `auto` is the only value that does not parse as a level, because
         // `accepts` already refused everything else. Both dials parse their
         // token and hand it to the SAME writer the typed door uses, so the two
@@ -1618,23 +1676,29 @@ pub(crate) fn run(ask: Ask<'_>, rest: &str) -> Vec<String> {
                 known.join(", ")
             )];
         };
-        if field == Field::EditMode {
-            if let Some(mode) = second.strip_suffix(" --save") {
-                let Some(mode) = field.accepts(mode.trim()) else {
-                    return vec!["usage: /settings edit-mode <vi|emacs|nano> --save".into()];
-                };
-                if crate::is_ephemeral_session() {
-                    return vec![
-                        "ephemeral session: omit --save to change this session only".into()
-                    ];
-                }
-                return vec![match persist_tui_key("edit_mode", &mode)
-                    .and_then(|()| apply_and_record(field, &mode, "/settings"))
-                {
-                    Ok(message) => format!("{message} (saved as personal default)"),
-                    Err(error) => error,
-                }];
+        let saved_key = match field {
+            Field::EditMode => Some("edit_mode"),
+            Field::DialogStyle => Some("dialog_style"),
+            Field::DialogLayout => Some("dialog_layout"),
+            _ => None,
+        };
+        if let Some((key, raw)) = saved_key.zip(second.strip_suffix(" --save")) {
+            let Some(value) = field.accepts(raw.trim()) else {
+                return vec![format!(
+                    "usage: /settings {} <{}> --save",
+                    field.name(),
+                    field.accepts_hint().replace(", ", "|")
+                )];
+            };
+            if crate::is_ephemeral_session() {
+                return vec!["ephemeral session: omit --save to change this session only".into()];
             }
+            return vec![match persist_tui_key(key, &value)
+                .and_then(|()| apply_and_record(field, &value, "/settings"))
+            {
+                Ok(message) => format!("{message} (saved as personal default)"),
+                Err(error) => error,
+            }];
         }
         // **The deep link carries the quoted template verbatim** (#2009 PR5).
         //
@@ -1828,6 +1892,38 @@ mod tests {
         run(&declining(), "edit-mode bad --save");
         assert_eq!(Field::EditMode.current(), "nano");
         assert_eq!(config_fs::read(&path), saved);
+    }
+
+    /// Dialog appearance and arrangement can change separately. Only
+    /// --save may change the next session, even for an invalid choice.
+    #[test]
+    fn dialog_preferences_support_session_overrides_and_saved_defaults() {
+        let _guard = settings_guard();
+        let path = newt_core::Config::user_config_path().unwrap();
+        for (name, key, saved, temporary) in [
+            ("dialog-style", "dialog_style", "plain", "buttons"),
+            ("dialog-layout", "dialog_layout", "column", "row"),
+        ] {
+            let result = run(&declining(), &format!("{name} {saved} --save"));
+            let document = config_fs::read(&path);
+            assert!(
+                document.contains(&format!("{key} = \"{saved}\"")),
+                "{result:?}"
+            );
+            let field = Field::from_token(name).unwrap();
+            assert_eq!(field.current(), saved);
+            run(&declining(), &format!("{name} {temporary}"));
+            run(&declining(), &format!("{name} invalid --save"));
+            assert_eq!(field.current(), temporary);
+            assert_eq!(config_fs::read(&path), document);
+        }
+        let saved = config_fs::read(&path);
+        let config = toml::from_str::<newt_core::Config>(&saved)
+            .unwrap()
+            .tui
+            .unwrap();
+        assert_eq!(config.dialog_style, DialogStyle::Plain);
+        assert_eq!(config.dialog_layout, DialogLayout::Column);
     }
 
     /// **Deep link: `/settings edit-mode vi` asks nothing and applies.**

@@ -48,7 +48,9 @@ use crate::session_worker::PanelWindow;
 /// The component vocabulary is shared directly with NewtUI. Newt retains
 /// event decoding and the terminal driver, and each panel interprets its own
 /// close outcome.
+mod pointer;
 pub(crate) use newtui::{Flow, Key};
+pub(crate) use pointer::Canvas;
 
 /// Fold control into printable keys so a plain-character binding cannot fire
 /// with control held. Preserve Newt's existing bindings: keys it did not bind
@@ -78,8 +80,24 @@ pub(crate) trait Screen {
     /// Incorporate background results before drawing, including idle repaints.
     fn tick(&mut self) {}
 
+    /// The natural height on a temporary screen, before the operator sizes it.
+    fn preferred_height(&self, available: u16) -> u16 {
+        available
+    }
+
     /// Render the current state into the panel's rows.
-    fn draw(&self, frame: &mut ratatui::Frame);
+    fn draw_in(&self, frame: Canvas<'_, '_>);
+
+    /// Only an index may open a row on a click. A setting or permission
+    /// needs a separate, explicit action after it has been selected.
+    fn open_on_click(&self) -> bool {
+        false
+    }
+
+    #[cfg(test)]
+    fn draw(&self, frame: &mut ratatui::Frame) {
+        self.draw_in(Canvas::full(frame, &mut Default::default()));
+    }
 
     /// Handle one key press.
     fn key(&mut self, key: Key) -> Flow;
@@ -176,8 +194,7 @@ fn relet<T>(
 
 /// The driver's one line over the panel's hint row (inside the bottom
 /// border, past the scrollbar gutter) while a mode is live.
-fn draw_overlay(frame: &mut ratatui::Frame, text: &str) {
-    let area = frame.area();
+fn draw_overlay(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, text: &str) {
     if area.height < 3 || area.width < 4 {
         return;
     }
@@ -286,26 +303,57 @@ pub(crate) fn drive(
         (|| -> io::Result<()> {
             let mut size = ModalSize::new(height);
             let mut terminal = match window {
-                Some(window) => window.terminal()?,
+                Some(window) => window.canvas()?,
                 None => make_terminal(size.requested())?,
             };
             let mut controls = Controls::new(crate::prefix::current());
             // Drag-capable mouse capture for as long as the panel is open, on
             // the REAL terminal (under the cockpit, stdout is its capture pty).
             #[cfg(unix)]
-            let _mouse = crate::mouse::MouseCaptureGuard::enable_drag(match window {
-                Some(window) => crate::mouse::MouseSink::Tty(window.output()?),
-                None => crate::mouse::MouseSink::Stdout,
-            });
+            let _mouse = crate::mouse::MouseCaptureGuard::enable_drag(
+                match window {
+                    Some(window) => crate::mouse::MouseSink::Tty(window.output()?),
+                    None => crate::mouse::MouseSink::Stdout,
+                },
+                window.is_none_or(PanelWindow::mouse_enabled),
+            );
+            let mut layout = crate::modal::window::Layout::panel();
+            let mut dialog = layout.open();
+            let mut automatic = window.is_some_and(PanelWindow::alternate);
+            let mut fit = automatic;
+            let mut mouse = pointer::Mouse::default();
             clear_own_rows(&mut terminal)?;
             loop {
                 screen.tick();
-                let overlay = controls.overlay();
-                terminal.draw(|f| {
-                    screen.draw(f);
-                    if let Some(text) = &overlay {
-                        draw_overlay(f, text);
+                if automatic {
+                    let natural = ModalSize::new(screen.preferred_height(height));
+                    if natural.requested() != size.requested() {
+                        size = natural;
+                        fit = true;
                     }
+                }
+                let overlay = controls.overlay();
+                let mut targets = pointer::Targets::default();
+                terminal.draw(|f| {
+                    if fit {
+                        dialog.fit_panel(
+                            f.area(),
+                            size.requested().min(f.area().height),
+                            size.zoomed(),
+                        );
+                        fit = false;
+                    }
+                    dialog.project(f.area(), None, |_| 0);
+                    let area = dialog.area();
+                    screen.draw_in(Canvas {
+                        frame: f,
+                        area,
+                        targets: &mut targets,
+                    });
+                    if let Some(text) = &overlay {
+                        draw_overlay(f, area, text);
+                    }
+                    dialog.paint(f, None);
                 })?;
                 // A poll rather than a blocking read: the panel repaints on a
                 // cadence so a status line or a spinner can change without a
@@ -315,10 +363,31 @@ pub(crate) fn drive(
                 }
                 // `Some(rows)`: lay out again at a new requested height;
                 // `Some(None)`: again at the same request (a terminal resize).
-                let area = window.map_or_else(|| terminal.get_frame().area(), PanelWindow::area);
-                let effect = match classify(event::read()?) {
+                let area = dialog.area();
+                let input = classify(event::read()?);
+                if !matches!(input, Input::Mouse(_)) {
+                    dialog.cancel_press();
+                    mouse = pointer::Mouse::default();
+                }
+                let effect = match input {
                     Input::Key(key) => controls.key(key),
-                    Input::Mouse(mouse) => controls.mouse(mouse, area),
+                    Input::Mouse(event) => {
+                        if overlay.is_none() {
+                            let pointer = dialog.pointer(event);
+                            if dialog.resizing()
+                                && matches!(event.kind, event::MouseEventKind::Drag(_))
+                            {
+                                automatic = false;
+                            }
+                            if let Flow::Close(apply) =
+                                mouse.handle(screen, &targets, event, pointer)
+                            {
+                                applied = apply;
+                                break;
+                            }
+                        }
+                        Effect::Nothing
+                    }
                     Input::Size(key) => Effect::Size(key),
                     Input::Remeasure => Effect::Redraw,
                     Input::Ignore => Effect::Nothing,
@@ -338,14 +407,18 @@ pub(crate) fn drive(
                     // A terminal resize and a redraw lay out again at the same
                     // request; a size change at a new one.
                     Effect::Redraw => Some(None),
-                    Effect::Size(key) => size.apply(key, area.height).map(Some),
+                    Effect::Size(key) => {
+                        automatic = false;
+                        size.apply(key, area.height).map(Some)
+                    }
                     Effect::Nothing => None,
                 };
                 if let Some(rows) = relayout {
+                    fit = rows.is_some() || automatic || size.zoomed();
                     terminal = match window {
                         Some(window) => {
                             window.remeasure(rows);
-                            window.terminal()?
+                            window.canvas()?
                         }
                         None => {
                             let granted = terminal.get_frame().area().height;
@@ -620,7 +693,7 @@ mod tests {
     }
 
     impl Screen for Recorder {
-        fn draw(&self, _frame: &mut ratatui::Frame) {}
+        fn draw_in(&self, _frame: super::Canvas<'_, '_>) {}
 
         fn key(&mut self, key: Key) -> Flow {
             self.seen.push(key);

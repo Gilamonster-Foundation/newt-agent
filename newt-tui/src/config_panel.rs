@@ -1040,7 +1040,7 @@ pub(crate) fn clamp_step(i: usize, dir: i32, len: usize) -> usize {
 /// Editable rows + provider/crew, a footer, and the two border rows.
 pub(crate) const PANEL_HEIGHT: u16 = ROWS.len() as u16 + 5;
 
-fn draw(f: &mut ratatui::Frame, state: &PanelState) {
+fn draw(f: crate::panel::Canvas<'_, '_>, state: &PanelState) {
     let bottom = if let Mode::Command(buf) = &state.mode {
         command_line(buf)
     } else if let Some(status) = &state.status {
@@ -1050,14 +1050,9 @@ fn draw(f: &mut ratatui::Frame, state: &PanelState) {
             "↑↓ select · ←→ change (auto=inherit) · Enter apply · Esc cancel · Ctrl-S/:w <name> save",
         )
     };
-    render_panel(
-        f,
-        " psyche — operator dials ",
-        &state.view_rows(),
-        bottom,
-        19,
-        26,
-    );
+    let rows = state.view_rows();
+    f.targets.notes(ROWS.len()..rows.len());
+    render_panel(f, " psyche — operator dials ", &rows, bottom, 19, 26);
 }
 
 /// The shared panel chrome (#1667): bordered block + title, one line per
@@ -1065,29 +1060,45 @@ fn draw(f: &mut ratatui::Frame, state: &PanelState) {
 /// provenance column), and the caller's bottom line. `label_w`/`val_w` are the
 /// per-panel column widths.
 pub(crate) fn render_panel(
-    f: &mut ratatui::Frame,
+    f: crate::panel::Canvas<'_, '_>,
     title: &str,
     rows: &[RowView],
     bottom: Line,
     label_w: usize,
     val_w: usize,
 ) {
-    render_panel_with_styles(f, title, rows, bottom, label_w, val_w, |_| {
+    render_panel_with_styles(f, title, rows, bottom, (label_w, val_w), None, |_| {
         (Style::default(), Style::default())
     });
 }
 
+/// Fit a cell without making a wide glyph straddle the next column.
+fn fit_cell(text: &str, width: usize) -> String {
+    let fitted = newt_core::tty::fit_line(text, width);
+    let visible = format!("{}{}{}", fitted.head, fitted.fade, fitted.ellipsis);
+    if newt_core::tty::str_width(&visible) <= width {
+        visible
+    } else if width == 0 {
+        String::new()
+    } else {
+        "…".into()
+    }
+}
+
 /// Shared chrome with optional per-row value and annotation styling.
 pub(crate) fn render_panel_with_styles(
-    f: &mut ratatui::Frame,
+    f: crate::panel::Canvas<'_, '_>,
     title: &str,
     rows: &[RowView],
     bottom: Line,
-    label_w: usize,
-    val_w: usize,
+    (label_w, val_w): (usize, usize),
+    preview: Option<Line>,
     styles: impl Fn(&RowView) -> (Style, Style),
 ) {
-    let regions = crate::modal::Regions::new(f.area(), crate::modal::Detail::None);
+    let detail = crate::modal::Detail::Preview(u16::from(preview.is_some()));
+    let regions = crate::modal::Regions::new(f.area, detail);
+    let targets = f.targets;
+    let f = f.frame;
     regions.draw(
         f,
         &crate::modal::Chrome {
@@ -1097,14 +1108,38 @@ pub(crate) fn render_panel_with_styles(
     );
 
     let visible = usize::from(regions.body.height);
-    let selected = rows.iter().position(|row| row.selected).unwrap_or(0);
-    let top = crate::list_cursor::ListCursor::new(rows.len(), visible, selected).top();
+    let selected = rows.iter().position(|row| row.selected);
+    let top = crate::list_cursor::ListCursor::new(rows.len(), visible, selected.unwrap_or(0)).top();
+    targets.list(regions.body, rows.len(), top, selected);
+    // One gutter cell and two for the selection marker. Even a long label
+    // leaves room for a value and both clickable arrows in a short column.
+    let available = usize::from(regions.body.width.saturating_sub(3));
+    let label_w = if label_w == 0 {
+        0
+    } else {
+        let longest = rows
+            .iter()
+            .map(|r| newt_core::tty::str_width(r.label))
+            .max()
+            .unwrap_or(0);
+        label_w
+            .max(longest + 1)
+            .min(available.saturating_sub(available.div_ceil(3).max(9)))
+    };
     let mut lines: Vec<Line> = Vec::new();
     for row in rows.iter().skip(top).take(visible) {
         let marker = if row.selected { "❯ " } else { "  " };
-        let name = format!("{marker}{:<label_w$}", row.label);
+        let label = if label_w == 0 {
+            row.label.to_string()
+        } else {
+            fit_cell(row.label, label_w - 1)
+        };
+        let label_width = newt_core::tty::str_width(&label);
+        let pad = " ".repeat(label_w.saturating_sub(label_width));
+        let name = format!("{marker}{label}{pad}");
         let val = if row.selected && row.editable {
-            format!("‹ {} ›", row.value)
+            let budget = available.saturating_sub(label_w.max(label_width) + 4);
+            targets.dial(1, &name, &fit_cell(&row.value, budget))
         } else {
             row.value.clone()
         };
@@ -1112,14 +1147,10 @@ pub(crate) fn render_panel_with_styles(
         let (value_override, annotation_override) = styles(row);
         let val_style = val_style.patch(value_override);
         // A value that fills its column still keeps a gap before the annotation (#3056).
-        let gap = if val.chars().count() >= val_w {
-            " "
-        } else {
-            ""
-        };
+        let gap = " ".repeat(val_w.saturating_sub(newt_core::tty::str_width(&val)).max(1));
         let mut spans = vec![
             Span::styled(name, name_style),
-            Span::styled(format!("{val:<val_w$}{gap}"), val_style),
+            Span::styled(format!("{val}{gap}"), val_style),
         ];
         if !row.provenance.is_empty() {
             spans.push(Span::styled(
@@ -1129,7 +1160,7 @@ pub(crate) fn render_panel_with_styles(
         }
         lines.push(Line::from(spans));
     }
-    render_scroll_gutter(f, regions.body, rows.len(), top, visible);
+    targets.gutter(f);
     // The command line aligns with the rows, even when the list is short.
     let inset = |rect: Rect| Rect {
         x: rect.x.saturating_add(1),
@@ -1137,51 +1168,10 @@ pub(crate) fn render_panel_with_styles(
         ..rect
     };
     f.render_widget(Paragraph::new(lines), inset(regions.body));
-    f.render_widget(Paragraph::new(bottom), inset(regions.legend));
-}
-
-/// A left-edge scrollbar in the column `render_panel` leaves free, drawn only
-/// when the rows outrun the window. Left, because newt's layouts are
-/// left-heavy: the right edge is where a narrow terminal trims. The glyphs are
-/// `scrollbar`'s shared set (`▲` more above, `▼` more below, `▓` thumb,
-/// `▒` track), the same the spill viewport draws.
-fn render_scroll_gutter(
-    f: &mut ratatui::Frame,
-    inner: Rect,
-    len: usize,
-    top: usize,
-    visible: usize,
-) {
-    use crate::scrollbar::{SCROLL_ABOVE, SCROLL_BELOW, SCROLL_THUMB, SCROLL_TRACK};
-    if len <= visible || visible == 0 {
-        return;
+    if let Some(preview) = preview {
+        f.render_widget(Paragraph::new(preview), inset(regions.detail));
     }
-    let thumb = crate::scrollbar::thumb_row(top, len - visible, visible);
-    let glyphs: Vec<Line> = (0..visible)
-        .map(|row| {
-            let glyph = if row == 0 && top > 0 {
-                SCROLL_ABOVE
-            } else if row + 1 == visible && top + visible < len {
-                SCROLL_BELOW
-            } else if Some(row) == thumb {
-                SCROLL_THUMB
-            } else {
-                SCROLL_TRACK
-            };
-            Line::from(Span::styled(
-                glyph.to_string(),
-                crate::theme::style(crate::theme::Role::Dim),
-            ))
-        })
-        .collect();
-    f.render_widget(
-        Paragraph::new(glyphs),
-        Rect {
-            height: u16::try_from(visible).unwrap_or(inner.height),
-            width: 1,
-            ..inner
-        },
-    );
+    f.render_widget(Paragraph::new(bottom), inset(regions.legend));
 }
 
 /// The `:…▏` ex-command bottom line — shared panel chrome (#1667).
@@ -1277,7 +1267,7 @@ struct PsycheScreen<P: FnMut(&str, &str, bool) -> SaveResult> {
 }
 
 impl<P: FnMut(&str, &str, bool) -> SaveResult> crate::panel::Screen for PsycheScreen<P> {
-    fn draw(&self, frame: &mut ratatui::Frame) {
+    fn draw_in(&self, frame: crate::panel::Canvas<'_, '_>) {
         draw(frame, &self.state);
     }
 
@@ -1395,8 +1385,17 @@ mod tests {
         ];
 
         let mut term = Terminal::new(TestBackend::new(48, 6)).unwrap();
-        term.draw(|f| render_panel(f, " settings ", &rows, hint_line("q quit"), 10, 12))
-            .unwrap();
+        term.draw(|f| {
+            render_panel(
+                crate::panel::Canvas::full(f, &mut Default::default()),
+                " settings ",
+                &rows,
+                hint_line("q quit"),
+                10,
+                12,
+            );
+        })
+        .unwrap();
         let buf = term.backend().buffer().clone();
 
         // The frame. Top-left corner is border, and it is NOT the terminal
@@ -1464,7 +1463,16 @@ mod tests {
         use ratatui::{backend::TestBackend, Terminal};
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal
-            .draw(|frame| render_panel(frame, " panel ", rows, bottom.clone(), 10, 12))
+            .draw(|frame| {
+                render_panel(
+                    crate::panel::Canvas::full(frame, &mut Default::default()),
+                    " panel ",
+                    rows,
+                    bottom.clone(),
+                    10,
+                    12,
+                );
+            })
             .unwrap();
         let buffer = terminal.backend().buffer();
         (0..height)
@@ -1474,6 +1482,27 @@ mod tests {
                     .collect()
             })
             .collect()
+    }
+
+    /// A field wider than the nominal column used to run into its value.
+    /// Shrinking the window could also hide the dial's right arrow.
+    #[test]
+    fn long_setting_names_leave_a_gap_and_keep_the_dial_visible() {
+        let mut rows = [RowView {
+            label: "automatic-compaction trigger",
+            value: "headroom_aware".into(),
+            provenance: String::new(),
+            selected: false,
+            editable: true,
+        }];
+        let render = |rows: &[RowView], width| {
+            rendered_panel_lines(rows, hint_line("Esc cancel"), width, 6)[1].clone()
+        };
+        assert!(render(&rows, 80).contains("trigger headroom_aware"));
+        rows[0].selected = true;
+        assert!(render(&rows, 80).contains("trigger ‹ headroom_aware ›"));
+        let narrow = render(&rows, 28);
+        assert!(narrow.contains("… ‹ ") && narrow.contains(" ›"), "{narrow}");
     }
 
     fn render_test_rows(selected: Option<usize>) -> Vec<RowView> {
@@ -2175,7 +2204,8 @@ Read the code and explain findings. Do not edit files or run commands.
             s.down();
         }
         let mut term = Terminal::new(TestBackend::new(100, 7)).unwrap();
-        term.draw(|f| draw(f, &s)).unwrap();
+        term.draw(|f| draw(crate::panel::Canvas::full(f, &mut Default::default()), &s))
+            .unwrap();
         let buf = term.backend().buffer();
         let screen: String = buf.content.iter().map(|cell| cell.symbol()).collect();
         assert!(screen.contains("❯ prosocial behavior"), "{screen}");

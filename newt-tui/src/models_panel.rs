@@ -203,15 +203,13 @@ impl ModelsPanel {
         )
     }
 
-    /// The visible window, as rows the shared renderer understands.
+    /// Give the shared renderer the full range, including offscreen models.
     fn window(&self) -> Vec<RowView> {
         if let (Some(cursor), Some(report)) = (self.groups, self.report()) {
             return report
                 .groups
                 .iter()
                 .enumerate()
-                .skip(cursor.top())
-                .take(VISIBLE)
                 .map(|(i, group)| {
                     let slots = if group.allowed_now && group.models.len() <= report.models_max {
                         String::new()
@@ -231,8 +229,6 @@ impl ModelsPanel {
         self.models
             .iter()
             .enumerate()
-            .skip(self.cursor.top())
-            .take(VISIBLE)
             .map(|(i, model)| RowView {
                 label: "",
                 value: model.name.clone(),
@@ -309,7 +305,7 @@ impl ModelsPanel {
 }
 
 impl Screen for ModelsPanel {
-    fn draw(&self, frame: &mut ratatui::Frame) {
+    fn draw_in(&self, frame: crate::panel::Canvas<'_, '_>) {
         let mut rows = self.window();
         let pick = if self.scoped {
             "Enter project · t temporary · d backend default"
@@ -360,15 +356,8 @@ impl Screen for ModelsPanel {
         } else {
             format!("↑↓ choose · {pick} · r refresh · Esc close")
         };
-        if self.report().is_some() && self.groups.is_none() && self.confirm.is_none() {
-            rows.push(RowView {
-                label: "",
-                value: self.partners(),
-                provenance: String::new(),
-                selected: false,
-                editable: false,
-            });
-        }
+        let partners = (self.report().is_some() && self.groups.is_none() && self.confirm.is_none())
+            .then(|| self.partners().into());
         let width = if self.footprints.is_some() && self.groups.is_none() {
             self.models
                 .iter()
@@ -384,8 +373,8 @@ impl Screen for ModelsPanel {
             &self.title(),
             &rows,
             status_line(&hint),
-            0,
-            width,
+            (0, width),
+            partners,
             |row| self.row_style(row),
         );
     }

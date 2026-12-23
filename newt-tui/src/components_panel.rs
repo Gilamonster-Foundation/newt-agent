@@ -81,7 +81,7 @@ impl ComponentsPanel {
 }
 
 impl Screen for ComponentsPanel {
-    fn draw(&self, frame: &mut ratatui::Frame) {
+    fn draw_in(&self, frame: crate::panel::Canvas<'_, '_>) {
         render_panel(
             frame,
             "system prompt components · presentation only",

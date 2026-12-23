@@ -100,7 +100,7 @@ impl PermissionsPanel {
 }
 
 impl Screen for PermissionsPanel {
-    fn draw(&self, frame: &mut ratatui::Frame) {
+    fn draw_in(&self, frame: crate::panel::Canvas<'_, '_>) {
         render_panel(
             frame,
             "permissions",

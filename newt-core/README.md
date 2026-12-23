@@ -196,6 +196,11 @@ export. See [Step 13.2](../docs/ROADMAP.md#step-132--observed-file-changes-in-to
 Terminal displays visibly escape source controls and identify that projection;
 the canonical returned result keeps the source bytes.
 
+The [Rich decision dialog](../newt-tui/README.md#decisions-in-the-timeline)
+uses `[tui].dialog_style` and `[tui].dialog_layout` to present the choices
+the harness offers. The defaults are `menu` and `auto`. Both preferences
+leave the offered scopes, shortcuts and decision IDs unchanged.
+
 Rich displays receive a one-shot typed hint tied to the exact receipt in that
 raw result. NewtUI supplies safe numbered source cells; the optional existing
 Syntect parser supplies full-file syntax foregrounds without reinserting raw

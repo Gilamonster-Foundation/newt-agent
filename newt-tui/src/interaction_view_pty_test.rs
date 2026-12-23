@@ -101,7 +101,7 @@ fn interaction_view_child() {
         // accelerator — so resize and narrow-width are exercised against the
         // production loop rather than against a fixture that merely holds
         // raw mode.
-        "present" | "script-review" | "git-loop-review" => {
+        "present" | "present-no-mouse" | "script-review" | "git-loop-review" => {
             let mut interaction = fixture_interaction();
             if mode == "git-loop-review" {
                 interaction = crate::permissions::git_read_loop_form(
@@ -326,6 +326,16 @@ fn committed_frame_case(lines: u16, held: bool, window: bool, partial: bool) {
     hold();
 }
 
+#[test]
+fn the_live_permission_fixture_marks_the_non_grant_as_deny() {
+    let fixture = fixture_interaction();
+    let newt_interaction::ControlKind::Choice { options } = &fixture.definition.controls[0].kind
+    else {
+        unreachable!()
+    };
+    assert_eq!(options[1].role, newt_interaction::SemanticRole::Deny);
+}
+
 /// A permission-shaped interaction with labels long enough that a narrow
 /// terminal must wrap them.
 pub(crate) fn fixture_interaction() -> newt_core::interaction_surface::SurfaceInteraction {
@@ -335,13 +345,17 @@ pub(crate) fn fixture_interaction() -> newt_core::interaction_surface::SurfaceIn
     };
     let option = |id: &str, key: &str, label: &str| ChoiceOption {
         id: OptionId::new(id).expect("valid option id"),
-        role: SemanticRole::Allow,
+        role: if id == "deny" {
+            SemanticRole::Deny
+        } else {
+            SemanticRole::Allow
+        },
         label: label.to_string(),
         key: key.to_string(),
         aliases: Vec::new(),
     };
     let mut definition = InteractionDefinition::new(
-        InteractionKind::Choice,
+        InteractionKind::Confirm,
         "\u{2298} run_command wants to run `bash` \u{2014} outside the granted exec allowlist.",
         vec![Control {
             id: ControlId::new("decision").expect("valid control id"),
@@ -479,6 +493,9 @@ fn spawn_child(pty: &Pty, mode: &str) -> std::process::Child {
         .stdin(pty.slave_stdio())
         .stdout(pty.slave_stdio())
         .stderr(std::process::Stdio::null());
+    if mode == "present-no-mouse" {
+        child.env("NEWT_MOUSE", "0");
+    }
     if matches!(
         mode,
         "rich_startup"
@@ -658,11 +675,8 @@ fn drive_cockpit_pager_sizes(sizes: &[(u16, u16)]) {
                 "pager loan moved or cleared visible history before alternate entry".into(),
             );
         }
-        let rows = screen_grid(frame);
-        if !rows.get(1).is_some_and(|row| row.contains("spill-row-00"))
-            || !rows.get(2).is_some_and(|row| row.contains("spill-row-01"))
-            || frame.contains("^D exit")
-        {
+        let rows = erasing_grid(frame, 24);
+        if !pager_at_size(&rows, 80, 24) || frame.contains("^D exit") {
             return Err(format!(
                 "pager must show separate body rows and occlude the composer: {rows:?}"
             ));
@@ -675,14 +689,8 @@ fn drive_cockpit_pager_sizes(sizes: &[(u16, u16)]) {
             }
             let repaint = pty.screen();
             transcript.push_str(&repaint);
-            let rows = screen_grid(&repaint);
-            if rows.len() != usize::from(height)
-                || rows
-                    .last()
-                    .is_none_or(|row| row.chars().nth(usize::from(width - 1)) != Some('╯'))
-                || !rows.get(1).is_some_and(|row| row.contains("spill-row-00"))
-                || repaint.contains("^D exit")
-            {
+            let rows = erasing_grid(&repaint, usize::from(height));
+            if !pager_at_size(&rows, width, height) || repaint.contains("^D exit") {
                 return Err(format!(
                     "pager geometry or input ownership lost after resize: {rows:?}"
                 ));
@@ -844,6 +852,39 @@ fn panel_repaint_rows(stream: &str, terminal_rows: usize) -> Vec<String> {
     erasing_grid(stream, terminal_rows)
 }
 
+// Inspect the actual PTY cells against the bundled dimensions, including
+// both corners, the centered origin and the separately granted height.
+fn centered_panel(rows: &[String], cols: u16, height: usize, zoomed: bool) -> bool {
+    let columns = usize::from(cols);
+    let width = if zoomed || cols < 56 {
+        columns
+    } else {
+        columns * 94 / 100
+    };
+    let left = (columns - width) / 2;
+    let top = rows.len().saturating_sub(height) / 2;
+    let corner = |y: usize, x: usize| rows.get(y).and_then(|r| r.chars().nth(x));
+    panel_height(rows) == Some(height)
+        && corner(top, left) == Some('╭')
+        && corner(top, left + width - 1) == Some('╮')
+        && corner(top + height - 1, left) == Some('╰')
+        && corner(top + height - 1, left + width - 1) == Some('╯')
+}
+
+#[cfg(feature = "live-spill")]
+fn pager_at_size(rows: &[String], cols: u16, height: u16) -> bool {
+    let height = usize::from(height);
+    let granted = if cols < 56 { height } else { height * 88 / 100 };
+    let top = (height - granted) / 2;
+    centered_panel(rows, cols, granted, false)
+        && rows
+            .get(top + 1)
+            .is_some_and(|row| row.contains("spill-row-00"))
+        && rows
+            .get(top + 2)
+            .is_some_and(|row| row.contains("spill-row-01"))
+}
+
 fn panel_height(rows: &[String]) -> Option<usize> {
     let top = rows.iter().position(|row| row.contains('╭'));
     let bottom = rows.iter().rposition(|row| row.contains('╰'));
@@ -916,7 +957,8 @@ pub(crate) fn drive_cockpit_panel_loop() {
     let mut transcript = String::new();
     let result = (|| -> Result<(), String> {
         let (repaint, _) = wait_for_panel_repaint(&pty, 24, |rows| {
-            panel_height(rows) == Some(8) && rows.iter().any(|row| row.contains("❯ panel-row-00"))
+            centered_panel(rows, 80, 8, false)
+                && rows.iter().any(|row| row.contains("❯ panel-row-00"))
         })?;
         transcript.push_str(&repaint);
         pty.type_in("jjj");
@@ -928,8 +970,7 @@ pub(crate) fn drive_cockpit_panel_loop() {
             pty.resize(height, width);
             signal_winch(child.id());
             let (repaint, rows) = wait_for_panel_repaint(&pty, usize::from(height), |rows| {
-                rows.iter()
-                    .any(|row| row.chars().nth(usize::from(width - 1)) == Some('╯'))
+                centered_panel(rows, width, 8, false)
                     && rows.iter().any(|row| row.contains("❯ panel-row-03"))
             })?;
             transcript.push_str(&repaint);
@@ -940,10 +981,7 @@ pub(crate) fn drive_cockpit_panel_loop() {
                     "resize to {width}x{height} erased the primary screen from row 0"
                 ));
             }
-            if !rows
-                .iter()
-                .any(|row| row.chars().nth(usize::from(width - 1)) == Some('╯'))
-            {
+            if !centered_panel(&rows, width, 8, false) {
                 return Err(format!("border not at the new width {width}: {rows:?}"));
             }
             if !rows.iter().any(|row| row.contains("❯ panel-row-03")) {
@@ -984,12 +1022,11 @@ pub(crate) fn drive_cockpit_panel_loop() {
             } else {
                 pty.type_in(keys);
             }
+            let expected = want.unwrap();
             let (repaint, rows) = wait_for_panel_repaint(&pty, terminal_height, |rows| {
                 panel_height(rows) == want
                     && rows.iter().any(|row| row.contains("❯ panel-row-03"))
-                    && rows
-                        .iter()
-                        .any(|row| row.chars().nth(usize::from(width - 1)) == Some('╯'))
+                    && centered_panel(rows, width, expected, expected == terminal_height)
             })
             .map_err(|error| format!("{what}: {error}"))?;
             transcript.push_str(&repaint);
@@ -1000,9 +1037,7 @@ pub(crate) fn drive_cockpit_panel_loop() {
                 ));
             }
             if keys.starts_with("resize:")
-                && !rows
-                    .iter()
-                    .any(|row| row.chars().nth(usize::from(width - 1)) == Some('╯'))
+                && !centered_panel(&rows, width, expected, expected == terminal_height)
             {
                 return Err(format!("{what}: border not at width {width}: {rows:?}"));
             }
@@ -1741,9 +1776,31 @@ fn collect(pty: &Pty, ticks: usize) -> String {
 /// Drive the real `present` frame on a pty of the given size, optionally
 /// resizing once the frame is up, then answer with `key`.
 fn drive_present(rows: u16, cols: u16, resize_to: Option<(u16, u16)>, key: &str) -> Frames {
+    drive_present_mode("present", rows, cols, resize_to, key)
+}
+
+/// A modal must not take back a pointer the operator left with the terminal.
+#[test]
+#[ignore = "real-PTY acceptance tier"]
+fn a_keyboard_only_dialog_leaves_the_mouse_with_the_terminal() {
+    let frame = drive_present_mode("present-no-mouse", 20, 90, None, "d\r");
+    assert!(frame.first.contains("decision required"));
+    assert!(frame.tail.contains("Answer(\"deny\")"));
+    assert!(!frame.first.contains("\x1b[?1002h"));
+    assert!(!frame.first.contains("\x1b[?1006h"));
+    assert!(!frame.raw_after);
+}
+
+fn drive_present_mode(
+    mode: &str,
+    rows: u16,
+    cols: u16,
+    resize_to: Option<(u16, u16)>,
+    key: &str,
+) -> Frames {
     let pty = Pty::open();
     pty.resize(rows, cols);
-    let mut child = spawn_child(&pty, "present");
+    let mut child = spawn_child(&pty, mode);
 
     let mut first = String::new();
     let mut answered = 0usize;

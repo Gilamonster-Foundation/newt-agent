@@ -337,7 +337,7 @@ impl<W: Write> Screen<W> {
     fn toggle_history(&mut self, row: u16) -> Option<Disclosure> {
         let &(_, at) = self.scrollback.targets.iter().find(|(y, _)| *y == row)?;
         match self.entry(at)? {
-            Disclosure::Initialization => Some(Disclosure::Initialization),
+            entry @ (Disclosure::Initialization | Disclosure::Decision(_)) => Some(entry.clone()),
             Disclosure::Prompt(_) => {
                 let r = &mut self.scrollback;
                 r.expanded = (r.expanded != Some(at)).then_some(at);

@@ -135,11 +135,12 @@ impl MouseCaptureGuard {
         }
     }
 
-    /// Drag-capable capture for as long as a panel is open, so its top border
-    /// can be dragged. Released by the same `Drop`, with the matching bytes.
+    /// A lent window inherits the session's mouse preference. A standalone
+    /// window still respects the operator's environment setting.
     #[cfg(feature = "rich-tui")]
-    pub(crate) fn enable_drag(sink: MouseSink) -> Self {
-        Self::with_modes(sink, ENABLE_DRAG_CAPTURE, DISABLE_DRAG_CAPTURE)
+    pub(crate) fn enable_drag(sink: MouseSink, allowed: bool) -> Option<Self> {
+        (allowed && crate::mouse_setting(true))
+            .then(|| Self::with_modes(sink, ENABLE_DRAG_CAPTURE, DISABLE_DRAG_CAPTURE))
     }
 
     /// Any-motion capture for the cockpit's session: hover and drag-select.

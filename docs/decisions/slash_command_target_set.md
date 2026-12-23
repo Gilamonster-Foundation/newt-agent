@@ -242,6 +242,8 @@ UPDATE_DOCS=1 cargo test -p newt-tui the_target_set_doc_is_generated_from_this_r
 | `/undo-lock` | — | retired → `/settings permissions decisions reopen` | Session | keep — it performs | — read-only |
 | `/cognition` | — | retired → `/settings cognition` | Tuning | absorb → `/settings cognition` | `~/.newt/receipts.jsonl` |
 | `/detail` | — | retired → `/settings detail` | Tuning | absorb → `/settings detail` | `~/.newt/receipts.jsonl` |
+| `/settings dialog-layout` | — | field of `/settings` | Tuning | absorb → `/settings dialog-layout` | `~/.newt/receipts.jsonl` |
+| `/settings dialog-style` | — | field of `/settings` | Tuning | absorb → `/settings dialog-style` | `~/.newt/receipts.jsonl` |
 | `/settings git-author` | — | field of `/settings` | Tuning | absorb → `/settings git-author` | `~/.newt/receipts.jsonl` |
 | `/settings git-config` | — | field of `/settings` | Tuning | absorb → `/settings git-config` | `~/.newt/receipts.jsonl` |
 | `/settings git-signing` | — | field of `/settings` | Tuning | absorb → `/settings git-signing` | `~/.newt/receipts.jsonl` |
@@ -265,7 +267,7 @@ UPDATE_DOCS=1 cargo test -p newt-tui the_target_set_doc_is_generated_from_this_r
 | `/thinking` | — | retired → `/settings thinking` | Tuning | absorb → `/settings thinking` | `~/.newt/receipts.jsonl` |
 | `/settings tools` | — | field of `/settings` | Tuning | absorb → `/settings tools` | `~/.newt/receipts.jsonl` |
 
-**95 registered, 35 of them typed as `/` commands (44 tokens).** Absorb 26 · keep 65 · panel 4. Receipts: settings 27 · events 9 · workspace policies 1 · read-only 39 · **missing 19**.
+**97 registered, 35 of them typed as `/` commands (44 tokens).** Absorb 28 · keep 65 · panel 4. Receipts: settings 29 · events 9 · workspace policies 1 · read-only 39 · **missing 19**.
 
 <!-- END GENERATED -->
 

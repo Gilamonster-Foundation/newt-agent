@@ -109,7 +109,7 @@ impl LinesPanel {
 }
 
 impl Screen for LinesPanel {
-    fn draw(&self, frame: &mut ratatui::Frame) {
+    fn draw_in(&self, frame: crate::panel::Canvas<'_, '_>) {
         let rows: Vec<crate::config_panel::RowView> = self
             .rows
             .iter()

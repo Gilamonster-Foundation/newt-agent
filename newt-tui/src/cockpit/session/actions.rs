@@ -18,6 +18,7 @@ pub(super) struct Actions {
 #[derive(Clone)]
 pub(in crate::cockpit) enum Disclosure {
     Initialization,
+    Decision(String),
     Prompt(PromptTail),
 }
 
@@ -25,6 +26,7 @@ impl Disclosure {
     pub(super) fn occurrence(&self) -> &str {
         match self {
             Self::Initialization => super::START,
+            Self::Decision(id) => id,
             Self::Prompt(tail) => &tail.id,
         }
     }
@@ -227,6 +229,12 @@ impl Actions {
             .is_some_and(|b| b.row.committed)
     }
 
+    pub(super) fn decision(&self, id: &str) -> bool {
+        self.visible
+            .iter()
+            .any(|body| body.row.id == id && body.row.decision)
+    }
+
     pub(super) fn text(
         &self,
         index: usize,
@@ -245,6 +253,10 @@ impl Actions {
         for row in log.take_completed() {
             if row.voice == Some(Voice::Human) {
                 Body::measure(row, width, true).publish(preview, out, &mut self.disclosures);
+            } else if row.decision {
+                self.disclosures
+                    .push((out.len(), Disclosure::Decision(row.id)));
+                out.push(format!("▶ {}", row.summary));
             } else {
                 out.push(row.summary);
             }

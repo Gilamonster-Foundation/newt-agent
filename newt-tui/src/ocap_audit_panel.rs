@@ -72,7 +72,8 @@ impl OcapAuditPanel {
 }
 
 impl Screen for OcapAuditPanel {
-    fn draw(&self, frame: &mut ratatui::Frame) {
+    fn draw_in(&self, frame: crate::panel::Canvas<'_, '_>) {
+        frame.targets.notes(0..self.lines.len());
         render_panel(
             frame,
             "ocap audit",

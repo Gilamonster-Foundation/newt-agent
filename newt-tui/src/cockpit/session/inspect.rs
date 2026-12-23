@@ -6,8 +6,8 @@ use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use newtui::components::fold_list::FoldRow;
 
 impl Session {
-    /// A committed startup summary (or a prompt too close to the top
-    /// edge to unfold in place) opens its own accordion occurrence.
+    /// A committed startup summary, past decision or prompt too close to
+    /// the top to unfold in place opens its own accordion occurrence.
     #[cfg(feature = "live-spill")]
     pub(in crate::cockpit) fn expand_entry(&mut self, entry: &super::Disclosure) {
         let Some(index) = self.ui.list(HISTORY).and_then(|l| {
@@ -195,7 +195,15 @@ impl Session {
                         if id == expected {
                             let effect = self.ui.click(x - view.x, row).effect;
                             if self.ui.focused() == Some(HISTORY) {
-                                self.observe(effect);
+                                // Closing a past decision with the mouse ends
+                                // its read-only visit. F6 navigation and active
+                                // tool windows retain their normal focus.
+                                if matches!(&effect, Effect::List(Action::Expansion {open:false,id}) if self.actions.decision(id))
+                                {
+                                    self.focus_prompt();
+                                } else {
+                                    self.observe(effect);
+                                }
                             }
                         }
                     }

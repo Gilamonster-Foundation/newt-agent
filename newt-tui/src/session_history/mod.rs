@@ -2,6 +2,7 @@
 //! summaries in invocation order. Only the session spill archive owns
 //! completed detail, and the presenter holds a snapshot for one paint.
 mod call;
+mod decisions;
 mod landmarks;
 pub(crate) use landmarks::{Submission, Voice};
 mod summary;
@@ -45,6 +46,7 @@ struct Entry {
 enum Detail {
     Live(Arc<Stream>),
     Retained(SpillCid),
+    Decision(SpillCid),
     Missing,
     Empty,
 }
@@ -55,6 +57,7 @@ pub(crate) struct Row {
     pub(crate) summary: String,
     pub(crate) voice: Option<Voice>,
     pub(crate) active: bool,
+    pub(crate) decision: bool,
     pub(crate) committed: bool,
     pub(crate) command: Option<String>,
     pub(crate) lines: Arc<[String]>,
@@ -198,6 +201,7 @@ impl Entry {
             summary: self.summary.clone(),
             voice: self.voice,
             active: false,
+            decision: false,
             committed: self.committed,
             command: self.command.clone(),
             lines: Arc::default(),
@@ -208,8 +212,9 @@ impl Entry {
                 row.active = true;
                 (row.lines, row.omitted) = stream.snapshot();
             }
-            Detail::Retained(id) => {
+            Detail::Retained(id) | Detail::Decision(id) => {
                 if let Some(body) = archive.and_then(|a| a.retained(id)) {
+                    row.decision = matches!(self.detail, Detail::Decision(_));
                     row.lines = body.shared_lines();
                     row.omitted = body.dropped_lines();
                 } else {

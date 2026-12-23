@@ -187,8 +187,11 @@ fn a_panel_asks_the_surface_for_rows_before_it_draws() {
         "the panel must hand its lent window to the driver"
     );
     let driver = include_str!("../panel.rs").replace([' ', '\n'], "");
+    let window = include_str!("../session_worker.rs").replace([' ', '\n'], "");
     assert!(
-        driver.contains("Some(window)=>window.terminal()?,")
+        driver.contains("Some(window)=>window.canvas()?,")
+            // Only the alternate buffer can extend a dialog's drag bounds.
+            && window.contains("if!self.alternate{returnself.terminal();}")
             // The fallback leases the modal's requested height, which starts
             // at the panel's own `height` (`ModalSize::new(height)`).
             && driver.contains("None=>make_terminal(size.requested())?,")

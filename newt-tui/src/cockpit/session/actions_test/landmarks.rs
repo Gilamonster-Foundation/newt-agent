@@ -3,6 +3,119 @@
 use super::*;
 use crate::session_history::Submission;
 
+/// A historical decision can reopen only its own read-only request.
+/// The live buttons, response, notes and evidence must never be archived.
+#[test]
+fn past_decisions_reopen_their_own_detail_without_replaying_a_response() {
+    use newt_core::interaction_form::{confirm, secret_field, text_field};
+    use newt_policy::HumanQuestionOutcome::{Answer, Cancelled};
+    let (mut session, archive) = setup(8);
+    let history = archive.enable_history();
+    history.decision(
+        &secret_field("secret label"),
+        &Answer("secret input".into()),
+    );
+    history.decision(
+        &text_field("ordinary answer", ""),
+        &Answer("text input".into()),
+    );
+    for (label, outcome) in [
+        ("first request", Answer("y".into())),
+        ("second request", Cancelled),
+    ] {
+        let question = confirm(label, "sensitive hint", "private choice", "never copy this");
+        history.decision(&question, &outcome);
+    }
+    assert!(archive.latest().is_none());
+    assert_eq!(history.entries().len(), 2);
+    assert!(history
+        .entries()
+        .iter()
+        .all(|row| !row.active && row.command.is_none()));
+    let lines = session.finished_lines();
+    assert_eq!(lines.len(), 3);
+    assert!(
+        lines[1].contains("Decision") && lines[1].contains("submitted"),
+        "{lines:?}"
+    );
+    assert!(lines[2].contains("dismissed"), "{lines:?}");
+    frame(&mut session, 100, 32);
+    let handles = session.take_disclosures();
+    let mut checked = 0;
+    for (i, entry) in handles {
+        if i == 0 {
+            continue;
+        }
+        session.expand_entry(&entry);
+        let view = frame(&mut session, 100, 32);
+        assert!(
+            view.contains(if i == 1 {
+                "first request"
+            } else {
+                "second request"
+            }),
+            "{view}"
+        );
+        assert!(
+            !view.contains("sensitive")
+                && !view.contains("private choice")
+                && !view.contains("secret")
+                && !view.contains("Enter confirm")
+                && !view.contains('×'),
+            "{view}"
+        );
+        press(&mut session, KeyCode::Left);
+        press(&mut session, KeyCode::Esc);
+        assert!(!session.inspecting());
+        checked += 1;
+    }
+    assert_eq!(checked, 2);
+    assert!(session.finished_lines().is_empty());
+}
+
+/// After a mouse close the empty prompt still advertised Ctrl-D, but the
+/// invisible history focus swallowed it until an extra Esc.
+#[test]
+fn folding_a_past_decision_with_the_mouse_returns_the_keys_to_chat() {
+    let (mut s, archive) = setup(4);
+    archive.enable_history().decision(
+        &newt_core::interaction_form::confirm("Keep going?", "", "yes", "no"),
+        &newt_policy::HumanQuestionOutcome::Cancelled,
+    );
+    s.finished_lines();
+    frame(&mut s, 88, 30);
+    let (_, decision) = s
+        .take_disclosures()
+        .into_iter()
+        .find(|(_, entry)| matches!(entry, Disclosure::Decision(_)))
+        .unwrap();
+    s.expand_entry(&decision);
+    let text = frame(&mut s, 88, 30);
+    assert!(s.inspecting() && text.contains("Keep going?"), "{text}");
+    let view = ratatui::layout::Rect::new(0, 6, 88, s.height);
+    let row = text
+        .lines()
+        .position(|r| r.contains("Decision · dismissed"))
+        .unwrap() as u16;
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        let mouse = MouseEvent {
+            kind,
+            column: 0,
+            row: row + view.y,
+            modifiers: KeyModifiers::NONE,
+        };
+        assert!(s.pointer(mouse, view));
+    }
+    assert!(!s.inspecting());
+    assert!(!s.intercept(&Event::Key(KeyEvent::new(
+        KeyCode::Char('d'),
+        KeyModifiers::CONTROL
+    ))));
+}
+
 #[test]
 fn a_prompt_precedes_work_it_wakes_and_never_becomes_a_spill_choice() {
     let (mut s, archive) = setup(8);
@@ -101,6 +214,7 @@ fn committed_disclosures_reopen_the_right_occurrence_and_keep_startup_compact() 
                 assert_eq!(rest[0], if i == 3 { "first" } else { "second" });
                 assert!(view.contains(&rest[0]), "{view}");
             }
+            Disclosure::Decision(_) => panic!("the fixture contains only prompts"),
         }
         press(&mut s, KeyCode::Left);
         press(&mut s, KeyCode::Esc);

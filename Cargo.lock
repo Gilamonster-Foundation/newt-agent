@@ -5129,9 +5129,9 @@ dependencies = [
 
 [[package]]
 name = "newtui"
-version = "0.2.0"
+version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8bad62e9f3a82a74f942de99ddd58e612dac510b3270844f13d2db4658a25fc6"
+checksum = "ec45f97337acdfd4b97a87dba5ffcdbd64c94ccbf7a325fb59bccdf5d8a17da3"
 dependencies = [
  "content-addressable",
  "ratatui-core",

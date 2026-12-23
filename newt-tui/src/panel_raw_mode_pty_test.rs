@@ -71,18 +71,18 @@ const HOLDER_SENTINEL: &str = "HOLDER-ROW";
 struct HeldPanel;
 
 impl crate::panel::Screen for HeldPanel {
-    fn draw(&self, frame: &mut ratatui::Frame) {
+    fn draw_in(&self, frame: crate::panel::Canvas<'_, '_>) {
         use ratatui::widgets::{Block, BorderType, Paragraph};
         let body = (0..30)
             .map(|n| format!("panel-row-{n:02}"))
             .collect::<Vec<_>>();
-        frame.render_widget(
+        frame.frame.render_widget(
             Paragraph::new(body.join("\n")).block(
                 Block::bordered()
                     .border_type(BorderType::Rounded)
                     .title("held"),
             ),
-            frame.area(),
+            frame.area,
         );
     }
 
