@@ -67,7 +67,6 @@ async fn run_tool(
         None,
         None,
         None, // git_tool
-        None, // crew_runner
         None, // scratchpad_store
         None, // code_search
         None, // where_is
@@ -205,7 +204,6 @@ async fn run_tool_gated(
         Some(gate),
         None,
         None, // git_tool
-        None, // crew_runner
         None, // scratchpad_store
         None, // code_search
         None, // where_is
@@ -294,7 +292,6 @@ async fn run_remote_gated(
         None,
         None,
         None,
-        None,
         false,
         None,
         persona_tools,
@@ -334,7 +331,6 @@ async fn run_tool_with_disposition(
         gate,
         None, // exec_floor
         None, // git_tool
-        None, // crew_runner
         None, // scratchpad_store
         None, // code_search
         None, // where_is
@@ -362,10 +358,6 @@ mod plan_disposition;
 #[cfg(test)]
 #[path = "execute_navigation.rs"]
 mod navigation_authority;
-
-#[cfg(test)]
-#[path = "execute_crew.rs"]
-mod crew;
 
 #[cfg(test)]
 #[path = "execute_find.rs"]
