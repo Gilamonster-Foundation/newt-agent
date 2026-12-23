@@ -39,7 +39,6 @@ async fn save_note_with_sink_routes_through_execute_tool() {
         None,
         None,
         None, // git_tool
-        None, // crew_runner
         None, // scratchpad_store
         None, // code_search
         None, // where_is
@@ -101,7 +100,6 @@ async fn recall_with_source_routes_through_execute_tool() {
         None,
         None,
         None, // git_tool
-        None, // crew_runner
         None, // scratchpad_store
         None, // code_search
         None, // where_is
@@ -166,7 +164,6 @@ async fn memory_fetch_with_source_routes_through_execute_tool() {
         None,
         None,
         None, // git_tool
-        None, // crew_runner
         None, // scratchpad_store
         None, // code_search
         None, // where_is
@@ -211,7 +208,6 @@ async fn read_file_via(
         None,
         None,
         None, // git_tool
-        None, // crew_runner
         None, // scratchpad_store
         None, // code_search
         None, // where_is
