@@ -201,7 +201,7 @@ pub fn where_is_tool_definition() -> serde_json::Value {
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "symbol": { "type": "string", "description": "The exact symbol name to locate, e.g. `run_crew`." },
+                    "symbol": { "type": "string", "description": "The exact symbol name to locate, e.g. `run_plan`." },
                     "kind": { "type": "string", "description": "Optional kind filter — the language-pack label, e.g. `fn`, `struct`, `class`." }
                 },
                 "required": ["symbol"]
@@ -290,16 +290,16 @@ mod tests {
     fn found_returns_every_witness() {
         let idx = WhereIsIndex::from_facts(
             facts(&[
-                ("run_crew", "crew.rs", "fn"),
-                ("run_crew", "crew_tool.rs", "fn"),
+                ("run_plan", "plan_exec.rs", "fn"),
+                ("run_plan", "flock_plan.rs", "fn"),
             ]),
             vec![],
         );
-        match idx.where_is("run_crew", None) {
+        match idx.where_is("run_plan", None) {
             LookupVerdict::Found { witnesses } => {
                 assert_eq!(witnesses.len(), 2);
-                assert!(witnesses.iter().any(|w| w.path == "crew.rs"));
-                assert!(witnesses.iter().any(|w| w.path == "crew_tool.rs"));
+                assert!(witnesses.iter().any(|w| w.path == "plan_exec.rs"));
+                assert!(witnesses.iter().any(|w| w.path == "flock_plan.rs"));
             }
             other => panic!("expected Found, got {other:?}"),
         }
@@ -384,7 +384,7 @@ mod tests {
     #[test]
     fn resolver_is_total_exactly_one_verdict_per_input() {
         let idx = WhereIsIndex::from_facts(facts(&[("a", "a.rs", "fn")]), vec![]);
-        for sym in ["a", "b", "", "A", "run_crew"] {
+        for sym in ["a", "b", "", "A", "run_plan"] {
             // where_is never panics and always returns a verdict.
             let _ = idx.where_is(sym, None);
             let _ = idx.where_is(sym, Some("fn"));
