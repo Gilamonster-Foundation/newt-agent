@@ -115,9 +115,6 @@ pub struct RoleProfile {
     /// model-family / config default. (Persona tenacity no longer exists:
     /// tenacity is set only explicitly.)
     pub initiative: Option<Initiative>,
-    /// CREW — when `true`, this persona runs with the multi-agent crew (`/team`)
-    /// on by default. `None`/`false` = single-agent. Enforcement is a follow-up.
-    pub crew: Option<bool>,
     /// Operator-selected communication style. Unspecified traits inherit the
     /// persona/backend's style; these levels never confer tool authority.
     pub personality: Option<PersonalityTraits>,
@@ -307,7 +304,7 @@ pub enum Altitude {
 /// it onto a local generation policy.
 ///
 /// The ladder runs from the least reasoning the endpoint allows to the most
-/// (paired with tenacity and crew under the `obsessive` posture). The
+/// (paired with tenacity under the `obsessive` posture). The
 /// pre-rename labels (`glancing` … `contemplating`) are the one-time
 /// importer's job ([`crate::psyche_import`]), never accepted here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Default)]
@@ -421,8 +418,13 @@ struct FrontMatter {
     cognition: Option<Cognition>,
     #[serde(default)]
     initiative: Option<Initiative>,
-    #[serde(default)]
-    crew: Option<bool>,
+    #[serde(
+        default,
+        rename = "crew",
+        skip_serializing,
+        deserialize_with = "crate::config::retired::reject"
+    )]
+    _retired_member_flag: (),
     #[serde(default)]
     personality: Option<PersonalityTraits>,
 }
@@ -508,7 +510,6 @@ impl RoleProfile {
             backend: fm.backend,
             cognition: fm.cognition,
             initiative: fm.initiative,
-            crew: fm.crew,
             personality: fm.personality,
         })
     }
@@ -536,7 +537,7 @@ impl RoleProfile {
             backend: self.backend.clone(),
             cognition: self.cognition,
             initiative: self.initiative,
-            crew: self.crew,
+            _retired_member_flag: (),
             personality: self.personality,
         };
         crate::markup::assemble_newt_metadata(
@@ -563,7 +564,6 @@ impl RoleProfile {
             || self.backend.is_some()
             || self.cognition.is_some()
             || self.initiative.is_some()
-            || self.crew.is_some()
             || self.personality.is_some()
     }
 
@@ -734,7 +734,6 @@ role = \"researcher\"
 backend = \"sol\"
 cognition = \"meticulous\"
 initiative = \"eager\"
-crew = true
 +++
 
 # Bob
@@ -746,7 +745,6 @@ You are Bob, a researcher.
         assert_eq!(rp.backend.as_deref(), Some("sol"));
         assert_eq!(rp.cognition, Some(Cognition::Meticulous));
         assert_eq!(rp.initiative, Some(Initiative::Eager));
-        assert_eq!(rp.crew, Some(true));
         assert!(rp.is_role_bound());
         // The dial maps onto the OpenAI reasoning-effort wire value.
         assert_eq!(rp.cognition.unwrap().reasoning_effort(), "high");
@@ -849,7 +847,6 @@ backend = "local"
 tier = "REVIEW"
 cognition = "rational"
 initiative = "patient"
-crew = false
 
 [caveats]
 fs_read = ["workspace"]
@@ -875,7 +872,6 @@ max_calls = 7
         assert_eq!(styled.tier, baseline.tier);
         assert_eq!(styled.cognition, baseline.cognition);
         assert_eq!(styled.initiative, baseline.initiative);
-        assert_eq!(styled.crew, baseline.crew);
         assert_eq!(styled.caveats, baseline.caveats);
         let mut escaped = styled.clone();
         escaped.backend = Some("local \"quoted\" \\ route".to_string());
