@@ -4051,7 +4051,6 @@ async fn gate_allow_without_real_coverage_is_still_denied() {
         Some(&mut gate),
         None,
         None, // git_tool
-        None, // crew_runner
         None, // scratchpad_store
         None, // code_search
         None, // where_is
