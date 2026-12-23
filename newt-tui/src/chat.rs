@@ -900,7 +900,7 @@ fn unresolved_plan_checkout(
 /// Configuration only selects which approval may be asked. No variant is
 /// itself a plan verdict.
 enum PlanApprovalRoute {
-    Crew(Box<crate::shepherd_run::SeatedRoles>),
+    Flock(Box<crate::shepherd_run::SeatedRoles>),
     ThisSession,
     #[cfg(feature = "rich-tui")]
     KeepPlanning,
@@ -913,7 +913,7 @@ impl From<crate::seat_picker::ApprovalRepair<crate::shepherd_run::SeatedRoles>>
     fn from(repair: crate::seat_picker::ApprovalRepair<crate::shepherd_run::SeatedRoles>) -> Self {
         use crate::seat_picker::ApprovalRepair;
         match repair {
-            ApprovalRepair::Ready(roles) => Self::Crew(Box::new(roles)),
+            ApprovalRepair::Ready(roles) => Self::Flock(Box::new(roles)),
             ApprovalRepair::ThisSession => Self::ThisSession,
             ApprovalRepair::KeepPlanning => Self::KeepPlanning,
         }
@@ -931,7 +931,7 @@ struct PlanApprovalRequest<'a> {
 
 /// The turn-end approval boundary. The repair menu never reaches the gate
 /// on cancellation. Only an approval may consume a continuation or queue
-/// work, and an approved crew takes the snapshot shown before the question.
+/// work, and an approved flock takes the snapshot shown before the question.
 fn finish_plan_approval(
     gate: Option<&mut dyn newt_policy::permissions::PermissionGate>,
     request: PlanApprovalRequest<'_>,
@@ -950,8 +950,8 @@ fn finish_plan_approval(
         auto_approve,
         mut shepherd,
     } = request;
-    let crew = match route {
-        PlanApprovalRoute::Crew(seated) => match prepare_checkout() {
+    let flock = match route {
+        PlanApprovalRoute::Flock(seated) => match prepare_checkout() {
             Ok(checkout) => Some((seated, checkout)),
             Err(why) => return (unresolved_plan_checkout(states, parent, &why), None),
         },
@@ -972,7 +972,7 @@ fn finish_plan_approval(
         auto_approve,
         shepherd,
     );
-    let start = if let (Some(parent), Some((seated, checkout))) = (effects.shepherd.take(), crew) {
+    let start = if let (Some(parent), Some((seated, checkout))) = (effects.shepherd.take(), flock) {
         Some(crate::shepherd_run::ShepherdStart {
             parent,
             checkout,
@@ -2848,7 +2848,7 @@ pub(crate) fn run_chat(
     persona: Option<&str>,
     // FR-5 (#999): the session `--altitude` override, applied to `active_persona`.
     altitude: Option<newt_core::Altitude>,
-    crew_runner: Option<&dyn newt_core::agentic::CrewRunner>,
+    crew_runner: Option<&dyn newt_core::agentic::FlockRunner>,
     shepherd_host: Option<crate::ShepherdHost>,
     // Backend probe started at splash entry (splash-first startup): consumed
     // by adopt_backend_choice when the resolved choice still matches its URL.
@@ -3026,7 +3026,7 @@ fn session_body(
     color: bool,
     persona: Option<&str>,
     altitude: Option<newt_core::Altitude>,
-    crew_runner: Option<&dyn newt_core::agentic::CrewRunner>,
+    crew_runner: Option<&dyn newt_core::agentic::FlockRunner>,
     // #3370: what runs a shepherd member, built by the binary like the crew
     // runner. `None` ⇒ approval never hands a plan to members.
     shepherd_host: Option<crate::ShepherdHost>,
@@ -4625,7 +4625,7 @@ fn session_body(
             let member_roles = (shepherd_at.at != newt_core::config::AtApproval::Implement)
                 .then(|| crate::shepherd_run::seated_on(&cfg, &choice));
             let route = match member_roles {
-                Some(Ok(roles)) => PlanApprovalRoute::Crew(Box::new(roles)),
+                Some(Ok(roles)) => PlanApprovalRoute::Flock(Box::new(roles)),
                 #[cfg(feature = "rich-tui")]
                 Some(Err(_)) if interactive && active_operating_mode != OperatingMode::FullAuto => {
                     crate::seat_picker::repair_before_approval(
@@ -4650,14 +4650,14 @@ fn session_body(
             // The operator is about to approve these
             // commands as well as the steps, so they
             // are shown, quoted, whatever else was.
-            if let PlanApprovalRoute::Crew(seated) = &route {
+            if let PlanApprovalRoute::Flock(seated) = &route {
                 let (roles, _, routes) = seated.as_ref();
                 let default_check = shepherd_host.as_ref().and_then(|host| host.default_check());
                 for (seat, route) in [("coder", &routes.coder), ("reviewer", &routes.reviewer)] {
                     let backend = route.name.as_deref().unwrap_or("cli");
                     let model = route.model.as_deref().unwrap_or("backend default model");
                     let line = newt_core::agentic::shepherd::redact_seat_diagnostic(&format!(
-                        "Crew {seat} · {backend} · {model}"
+                        "Flock {seat} · {backend} · {model}"
                     ));
                     print_newt(&line, color, verbose);
                 }
@@ -4700,7 +4700,7 @@ fn session_body(
                         let (host, parent) = shepherd_host
                             .as_ref()
                             .zip(active_prompt_context.as_ref())
-                            .ok_or("The crew checkout requires an active plan.")?;
+                            .ok_or("The flock checkout requires an active plan.")?;
                         let cwd = worktree_session.task_root(std::path::Path::new(workspace))?;
                         crate::shepherd_run::checkout_for_approval(
                             host.clone(),
