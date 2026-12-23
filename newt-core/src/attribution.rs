@@ -2,8 +2,8 @@
 //! contract").
 //!
 //! A single interactive session can hand material work to more than one
-//! model, harness, or crew delegate between commits — a `/model` switch, a
-//! `/backend` repoint, a loadout swap, a crew leaf landing its own edits.
+//! model, harness, or flock delegate between commits — a `/model` switch, a
+//! `/backend` repoint, a loadout swap, a flock leaf landing its own edits.
 //! Each of those is a genuine contributor to the work the NEXT commit
 //! represents, and none of them may silently displace an earlier one.
 //!
@@ -33,7 +33,7 @@ pub struct Attribution {
     /// caller resolves this from the session's active backend/loadout.
     pub model: String,
     /// The execution harness the model ran under (e.g. `"newt-agent"`,
-    /// `"newt-agent crew"`). Never a model's self-report.
+    /// `"newt-agent flock"`). Never a model's self-report.
     pub harness: String,
     /// The harness **version** the model ran under, captured at contribution
     /// time (e.g. [`crate::build_info::PACKAGE_VERSION`]). Pairs with
@@ -82,8 +82,8 @@ fn noreply_login(email: &str) -> Option<&str> {
 ///
 /// The harness NAME is dropped when the email already carries it: against
 /// `<…+newt-agent@…>` the harness `newt-agent` is pure repetition, and
-/// `newt-agent crew` reduces to the part the address does not tell you,
-/// `crew`. A foreign harness keeps its full name, because its address does
+/// `newt-agent flock` reduces to the part the address does not tell you,
+/// `flock`. A foreign harness keeps its full name, because its address does
 /// not spell it out — which is what keeps `Model A (newt-agent)` and
 /// `Model A (Codex CLI)` two visibly distinct contributors on one commit.
 fn qualifier(harness: &str, version: &str, build: Option<&str>) -> String {
@@ -110,7 +110,7 @@ fn harness_beyond_email(harness: &str, email: &str) -> String {
     match harness.strip_prefix(login) {
         // Exactly the account name: the address says it all.
         Some("") => String::new(),
-        // `newt-agent crew` -> `crew`. The space guard keeps a harness that
+        // `newt-agent flock` -> `flock`. The space guard keeps a harness that
         // merely *starts with* the login (`newt-agentic`) fully spelled out.
         Some(rest) => rest.strip_prefix(' ').unwrap_or(harness).to_string(),
         None => harness.to_string(),
@@ -838,17 +838,17 @@ mod tests {
         );
     }
 
-    /// Only the part the address does NOT carry survives: `newt-agent crew`
-    /// reduces to `crew`, so a crew-landed commit stays distinguishable from
-    /// a session one — the crew marker is the whole reason that harness
-    /// string exists (newt-cli's `crew_coauthor_trailer`).
+    /// Only the part the address does NOT carry survives: `newt-agent flock`
+    /// reduces to `flock`, so a flock-landed commit stays distinguishable from
+    /// a session one — the flock marker is the whole reason that harness
+    /// string exists (the CLI's `landing_message`).
     #[test]
-    fn crew_keeps_the_half_of_the_harness_the_address_omits() {
+    fn flock_keeps_the_half_of_the_harness_the_address_omits() {
         let a =
-            Attribution::new("m", "newt-agent crew", "0.8.0", DEFAULT_EMAIL).with_build("abc123");
+            Attribution::new("m", "newt-agent flock", "0.8.0", DEFAULT_EMAIL).with_build("abc123");
         assert_eq!(
             a.trailer(),
-            format!("Co-authored-by: m (crew v0.8.0 abc123) <{DEFAULT_EMAIL}>")
+            format!("Co-authored-by: m (flock v0.8.0 abc123) <{DEFAULT_EMAIL}>")
         );
     }
 
