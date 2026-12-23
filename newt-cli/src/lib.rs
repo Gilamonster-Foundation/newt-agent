@@ -12,8 +12,6 @@ mod auth_cmd;
 mod caps_cmd;
 mod compaction_cmd;
 mod config_cmd;
-pub mod crew;
-pub mod crew_runner;
 mod dgx;
 mod dgx_card;
 mod dgx_pull;
@@ -42,7 +40,7 @@ pub mod shepherd_host;
 mod skills;
 mod toolchain_cmd;
 // W0 (#1511): the pure emitter-side declaration of the observability
-// contract (`contract_version: "1"`) `newt headless` appends to `--events`.
+// contract (`contract_version: "3"`) `newt headless` appends to `--events`.
 mod headless_contract;
 pub mod stack;
 pub mod stdio_guard;
@@ -203,15 +201,9 @@ pub struct Cli {
     #[arg(long, global = true, value_name = "LEVEL", value_parser = parse_cognition)]
     pub cognition: Option<newt_core::role_profile::Cognition>,
 
-    /// Obsessive (#psyche): the max-effort posture — newt's "ultra". A named
-    /// launch act that moves three orthogonal dials at once: cognition to
-    /// `meticulous` (deepest reasoning.effort), tenacity to `relentless`, and
-    /// the crew ON (as if `NEWT_TEAM` were set). For interactive code sessions
-    /// and `headless`, Relentless makes the default round budget effectively
-    /// unlimited. Initiative is left alone (`--initiative` is independent). An
-    /// explicit `--tenacity` alongside still wins. In-session, `/psyche
-    /// obsessive` engages the two live dials; crew needs a launch with this
-    /// flag. Alias `--obsessive-relentless` names the tenacity axis explicitly.
+    /// Use meticulous cognition and relentless tenacity for interactive code
+    /// and headless sessions. Leaves initiative unchanged. An explicit
+    /// --tenacity still takes precedence.
     #[arg(
         long,
         visible_alias = "obsessive-relentless",
@@ -559,7 +551,7 @@ pub struct BackendArgs {
     )]
     pub coexist: Option<bool>,
 
-    /// Host memory available for serving (GiB), for the crew fit-gate.
+    /// Host memory available for serving (GiB), for model placement.
     #[arg(
         id = "backend_ram_gib",
         long = "backend-ram-gib",
@@ -872,33 +864,6 @@ pub enum Command {
     Mcp {
         #[command(subcommand)]
         cmd: Option<mcp_cmd::McpCmd>,
-    },
-    /// Run a multi-LLM crew on a task (navigate → plan → verify → triage), in an
-    /// isolated git worktree. Exit 0 = passed, 2 = needs human review, 1 = error.
-    Crew {
-        /// The task for the crew (a coding-task description). In `--edit` mode
-        /// this slot is instead the crew NAME to edit (or use `--crew`).
-        task: Option<String>,
-        /// Edit a crew's settings interactively (planner/navigator/triage
-        /// loadouts, control loop, test command, budgets) and write
-        /// `~/.newt/crews/<name>.toml`. No task is run.
-        #[arg(long, default_value_t = false)]
-        edit: bool,
-        /// Crew name from `[crews.<name>]`. Omit when exactly one crew is defined.
-        #[arg(long)]
-        crew: Option<String>,
-        /// Target repo dir (default: current dir). Must be a git repo.
-        #[arg(long)]
-        dir: Option<PathBuf>,
-        /// Verification command override (default: the crew's `test`, else inferred).
-        #[arg(long)]
-        test: Option<String>,
-        /// Cap on planning rounds (default: the crew's budget, else 3).
-        #[arg(long)]
-        max_attempts: Option<u32>,
-        /// Resolve + show placements and exit, without editing or testing.
-        #[arg(long, default_value_t = false)]
-        dry_run: bool,
     },
     /// Author a plan with --goal or preview a plan file. Use --execute for a
     /// reviewed file or --one-shot for an autonomous run. Shepherd runs a coder
@@ -1472,7 +1437,7 @@ pub async fn dispatch(mut cli: Cli) -> anyhow::Result<()> {
     }
 
     // Denial repair journal: arm every agent surface, including headless
-    // workers/crews, before command dispatch. The journal is evidence only and
+    // workers, before command dispatch. The journal is evidence only and
     // is never read back into authority. An explicit `off`/`0` opts out.
     if std::env::var_os(newt_core::denial_journal::DENIAL_JOURNAL_PATH_ENV).is_none() {
         if let Some(cfg_path) = newt_core::Config::user_config_path() {
@@ -1532,9 +1497,7 @@ pub async fn dispatch(mut cli: Cli) -> anyhow::Result<()> {
     // #psyche `--obsessive`: the max-everything launch posture (newt's "ultra").
     // Applied BEFORE the explicit `--tenacity` below so a simultaneous
     // `--tenacity <level>` still wins. Engages the two LIVE dials via the single
-    // posture owner and leaves initiative alone (`--initiative` is independent);
-    // crew is a startup gate, so we also set `NEWT_TEAM` here — the same var the
-    // crew-runner build below reads — for full effect.
+    // posture owner and leaves initiative alone.
     if cli.obsessive {
         let (cog, ten) = newt_core::psyche::engage_obsessive_dials();
         // #1668: both dials were set explicitly this run — a stored pin must
@@ -1544,10 +1507,8 @@ pub async fn dispatch(mut cli: Cli) -> anyhow::Result<()> {
             tenacity: true,
             ..Default::default()
         });
-        // SAFETY: single-threaded before the TUI starts any async work.
-        unsafe { std::env::set_var("NEWT_TEAM", "1") };
         eprintln!(
-            "obsessive engaged — cognition={}, tenacity={}, crew=on",
+            "obsessive engaged — cognition={}, tenacity={}",
             cog.label(),
             ten.label()
         );
@@ -1862,7 +1823,7 @@ pub async fn dispatch(mut cli: Cli) -> anyhow::Result<()> {
                 }
             }
             // #1951: resolved ONCE for this arm's four startup checks below
-            // (shell engine, splash preference, team runner, DGX drift
+            // (shell engine, splash preference, DGX drift
             // notice) — each used to call `Config::resolve()` independently,
             // so a config that fails to resolve (e.g. an unattributable
             // legacy backend drop-in) logged the same warning repeatedly on
@@ -1936,36 +1897,7 @@ pub async fn dispatch(mut cli: Cli) -> anyhow::Result<()> {
             let no_splash = no_splash || !newt_tui::splash_supported();
             // The loadout's `role` is the persona when `--persona` was not given.
             let persona = cli.persona.as_deref().or(loadout_role.as_deref());
-            // #479 part 2 — the crew/team runner: BUILT HERE (newt-cli owns
-            // newt-scheduler + the worktree) and injected DOWN into the
-            // scheduler-free TUI loop. Enabled by NEWT_TEAM (the operator's /team
-            // toggle); off by default, so nothing changes unless asked. Crews run
-            // under attenuated caveats (the runner fails closed on a read-only
-            // session) in an isolated worktree.
-            let team_runner = if std::env::var("NEWT_TEAM").is_ok() {
-                let dir = path
-                    .as_deref()
-                    .map(|p| p.to_path_buf())
-                    .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-                // The NEWT_TEAM enable IS the human gesture today — a soft
-                // affirmation, modelled as `Presence::Prompt` (23.2). It's the
-                // dev-escape stand-in for the real attest ceremony, which arrives
-                // with BOOT (#472); a `Passkey`-required crew op holds until then.
-                session_cfg.clone().map(|cfg| {
-                    crate::crew_runner::LocalCrewRunner::new(
-                        cfg,
-                        dir,
-                        newt_core::agentic::Presence::Prompt,
-                    )
-                })
-            } else {
-                None
-            };
-            // #3370: what runs a shepherd member, built here for the same
-            // reason as the crew runner. It is always offered: the `shepherd`
-            // setting and the operator's plan approval decide whether a plan
-            // is ever handed to it. A host that cannot be built means only
-            // that plans are implemented the old way.
+            // The host runs a member only after the operator approves the plan.
             let shepherd_host: Option<newt_tui::ShepherdHost> = {
                 let dir = path
                     .as_deref()
@@ -2004,9 +1936,6 @@ pub async fn dispatch(mut cli: Cli) -> anyhow::Result<()> {
                 no_splash,
                 persona,
                 altitude,
-                team_runner
-                    .as_ref()
-                    .map(|r| r as &dyn newt_core::agentic::FlockRunner),
                 shepherd_host,
                 setup,
             )
@@ -2035,38 +1964,6 @@ pub async fn dispatch(mut cli: Cli) -> anyhow::Result<()> {
             cmd: Some(mcp_cmd::McpCmd::Serve),
         } => run_mcp(cli.persona.as_deref()).await,
         Command::Mcp { cmd: Some(cmd) } => mcp_cmd::run(cmd, cli.config.as_deref()).await,
-        Command::Crew {
-            task,
-            edit,
-            crew,
-            dir,
-            test,
-            max_attempts,
-            dry_run,
-        } => {
-            if edit {
-                // Edit-settings mode: the name comes from --crew, else the
-                // positional slot. No task is run.
-                let name = crew.or(task);
-                return newt_tui::run_crew_edit(name.as_deref(), newt_tui::color_supported());
-            }
-            let task = task.ok_or_else(|| {
-                anyhow::anyhow!("a task is required (or pass --edit to edit crew settings)")
-            })?;
-            let code = crew::run_cli(crew::CrewArgs {
-                task,
-                crew,
-                dir,
-                test,
-                max_attempts,
-                dry_run,
-            })
-            .await?;
-            if code != 0 {
-                std::process::exit(code);
-            }
-            Ok(())
-        }
         Command::Plan {
             file,
             goal,
