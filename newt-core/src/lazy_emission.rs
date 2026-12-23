@@ -1,6 +1,6 @@
 //! Detect lazy / elided whole-file emissions — a model returning a placeholder
 //! (`<the full file content remains unchanged>`, `… rest of the file …`) or an
-//! empty body **instead of** the complete file. The crew apply path must REFUSE
+//! empty body **instead of** the complete file. The apply path must REFUSE
 //! these: applying one silently overwrites real code with a placeholder, which
 //! only surfaces downstream as a compile error (the second failure in the #548
 //! real-issue experiment). Pure — no fs, no model. (#688)
