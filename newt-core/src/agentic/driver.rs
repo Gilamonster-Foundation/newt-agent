@@ -57,7 +57,7 @@ use std::sync::Arc;
 
 use super::observation::ShellObservation;
 use super::{
-    chat_complete, working_memory_head, ChatCtx, CodeSearch, CrewRunner, Embedder, NoMcp,
+    chat_complete, working_memory_head, ChatCtx, CodeSearch, Embedder, FlockRunner, NoMcp,
     PromptDisposition, ScratchpadStore, SemanticIndex,
 };
 use crate::{BackendKind, CompactionTriggerPolicy, MemMessage, TokenUsage};
@@ -436,7 +436,7 @@ struct HeadlessRuntimePosture {
     cognition: Option<crate::role_profile::Cognition>,
     tenacity: crate::tenacity::Tenacity,
     initiative: crate::initiative::Initiative,
-    crew_runner: Option<Arc<dyn CrewRunner>>,
+    crew_runner: Option<Arc<dyn FlockRunner>>,
     scratchpad: Option<Arc<dyn ScratchpadStore>>,
     compress_state: Arc<tokio::sync::Mutex<super::CompressState>>,
 }
@@ -539,7 +539,7 @@ impl TurnDriver {
     /// through an `Arc` because every submitted turn executes on a dedicated
     /// OS thread.
     #[must_use]
-    pub fn with_crew_runner(mut self, runner: Arc<dyn CrewRunner>) -> Self {
+    pub fn with_crew_runner(mut self, runner: Arc<dyn FlockRunner>) -> Self {
         self.runtime.crew_runner = Some(runner);
         self
     }
@@ -1323,7 +1323,7 @@ mod tests {
     struct StubCrewRunner;
 
     #[async_trait::async_trait]
-    impl CrewRunner for StubCrewRunner {
+    impl FlockRunner for StubCrewRunner {
         async fn dispatch(
             &self,
             _op: &str,
@@ -1748,7 +1748,7 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl CrewRunner for RecordingCrewRunner {
+    impl FlockRunner for RecordingCrewRunner {
         async fn dispatch(
             &self,
             op: &str,
