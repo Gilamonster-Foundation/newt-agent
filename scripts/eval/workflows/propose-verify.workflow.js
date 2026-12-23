@@ -35,22 +35,12 @@ const REPO = argv.repo
 // fixes in #802 §4a, embedded so every verifier starts calibrated.
 const GRADING_TRUTH = `
 HOW THE RATCHET ACTUALLY GRADES (load-bearing; misread this and your verdict is worthless):
-- scripts/eval/ratchet.sh selects the produced tree via git branch --list 'crew/*' | tail -1,
-  drops the case's HIDDEN grade_spec.rs into tests/, and runs ONLY that (cargo test --test grade_spec).
-- plan_rc / run.complete / exit codes are emitted DIAGNOSTICS, not the verdict. Landed work
-  persists to the crew/* branch BEFORE any fail-stop break (commit_to_branch runs first).
-- Therefore: a proposal that only changes REPORTING (exit codes, plan_rc, completeness flags)
-  moves ZERO cells. The sweep cells fail because the correct code is not on the tip branch.
-CALIBRATION — five fixes REJECTED as inert in #802 §4a (do not let their cousins through):
-1. fail-soft (exit 1 -> 3): grade ignores exit codes; landed work already persists. Inert.
-2. nothing-to-land -> flip plan_rc: decoupled grade again; the tip branch already carries the fix
-   when a trailing no-op fails. Inert.
-3. per-leaf compile-gate instead of behavioral gate: the observed death was a NO-DIFF leaf
-   ("no changes to land"), not a gate false-fail; a compile-gate cannot make a no-diff leaf land. Inert.
-4. single-vs-crew router: the router's own spec classifies the failing tasks as Decompose
-   (multi-def-file), so it diverts none of the failing cells. Plausible-but-inert.
-5. run.complete flip for gameable rungs: behavioral is set by the ratchet independently;
-   changing run.complete moves no PASS/FAIL cell. Inert.
+- scripts/eval/ratchet.sh grades the completed flock consolidation, or the baseline
+  when every step passed without changes. An intermediate member tip is not a result.
+- A successful plan is a prerequisite. Only the withheld grade_spec.rs determines
+  the behavioral verdict on a completed tree. Inspect the tree and the scorecard.
+- Check the model's actual work and the evidence for failures before attributing
+  any change in grade to routing, verification, or reporting.
 ALSO REMEMBER THE n=1 LESSON (#803): expected_lift claims about specific cells must be stated
 as hypotheses needing n>=5 A/B confirmation (/ab-gate), never as facts.`
 
@@ -75,7 +65,7 @@ const PROPOSAL_SCHEMA = {
     test_plan: { type: 'string', description: 'fully-mocked unit tier' },
     expected_lift_cells: { type: 'array', items: { type: 'object', additionalProperties: false,
       required: ['cell', 'claim'],
-      properties: { cell: { type: 'string', description: 'e.g. "qwen3-coder:30b x T2-humanize-duration crew"' },
+      properties: { cell: { type: 'string', description: 'e.g. "qwen3-coder:30b x T2-humanize-duration flock"' },
         claim: { type: 'string', enum: ['flip', 'harden', 'integrity', 'no-regression'] } } },
       description: 'what /ab-gate should later score this proposal against' },
     risk: { type: 'string', enum: ['low', 'medium', 'high'] },
@@ -88,7 +78,7 @@ const VERDICT_SCHEMA = {
   properties: {
     sound: { type: 'boolean', description: 'mechanism correct and grounded in the real code' },
     fixes_observed: { type: 'boolean', description: 'would it move the observed failures, not just sound plausible' },
-    inert_on_grade: { type: 'boolean', description: 'true if it changes reporting/diagnostics but cannot change what lands on the crew/* tip branch' },
+    inert_on_grade: { type: 'boolean', description: 'true if it changes reporting/diagnostics but cannot change what lands on the flock/* tip branch' },
     inertness_reason: { type: 'string' },
     violates: { type: 'string', description: 'the hard constraint it violates, or "none"' },
     keep: { type: 'boolean' },
@@ -121,13 +111,13 @@ phase('Propose+Verify')
 // unexpected `git status`. Both prompts below repeat the instruction because
 // the failure was observed at the propose stage, not (only) verify.
 const NO_EDIT = 'Do NOT edit, create, or delete any file in the repository — you are producing a PROPOSAL/VERDICT, not a patch. If you need to check feasibility empirically, do it in a scratch copy under /tmp, never in the repo itself.'
-const proposePrompt = (f) => `You are improving newt-agent's autonomous crew/plan-execution. Evidence base: read ${argv.findings} first.
+const proposePrompt = (f) => `You are improving newt-agent's autonomous shepherd plan execution. Evidence base: read ${argv.findings} first.
 ${GRADING_TRUTH}
 ${CONSTRAINTS}
 ${REPO} ${NO_EDIT}
 YOUR FACET: ${f.key} — ${f.focus}
 Read the real code: ${(f.read || []).join(', ')}. Ground every claim in actual functions/lines you saw. Produce ONE concrete, minimal, shippable proposal — the smallest change that moves the observed failures. State expected_lift_cells as testable /ab-gate hypotheses.`
-const verifyPrompt = (prop, f) => `Adversarially verify this proposal for newt-agent's crew executor. Default to SKEPTICAL — your job is to refute it.
+const verifyPrompt = (prop, f) => `Adversarially verify this proposal for newt-agent's shepherd executor. Default to SKEPTICAL — your job is to refute it.
 ${GRADING_TRUTH}
 ${CONSTRAINTS}
 ${REPO} ${NO_EDIT}
@@ -135,7 +125,7 @@ PROPOSAL (facet ${f.key}): ${JSON.stringify(prop, null, 2)}
 Read the cited code yourself. Check:
 1. SOUND? right files/functions, mechanism as described?
 2. FIXES OBSERVED? would the named cells actually move, or is it plausible-but-inert? Compare against the five calibration rejections above.
-3. INERT ON GRADE? does it change only reporting/diagnostics rather than what lands on the crew/* tip?
+3. INERT ON GRADE? does it change only reporting/diagnostics rather than what lands on the flock/* tip?
 4. VIOLATES a hard constraint? (gameable gates, widened authority, ratatui, hardcoded knowledge, real-fs unit tests)
 keep=false if unsound, inert, or constraint-violating.`
 
@@ -154,7 +144,7 @@ const rejected = judged.filter((r) => !r.verdict.keep)
 log(`${kept.length} kept, ${rejected.length} rejected of ${facets.length} facets`)
 
 phase('Synthesize')
-const synth = await agent(`Write the design doc to ${argv.out} (resolve relative to the repo root: ${REPO} create parent dirs). This is the ONE file this workflow writes — do not edit anything else. House style = docs/design/improving-crew-results.md (read it): separate what is SHOWN (the findings) from what is PROPOSED; keep the REJECTED analysis visible in its own section (never hide it — it is the doc's immune system); every per-cell expectation is a hypothesis requiring n>=5 /ab-gate confirmation, not a claim.
+const synth = await agent(`Write the design doc to ${argv.out} (resolve relative to the repo root: ${REPO} create parent dirs). This is the ONE file this workflow writes — do not edit anything else. Separate what is SHOWN (the findings) from what is PROPOSED; keep the REJECTED analysis visible in its own section (never hide it — it is the doc's immune system); every per-cell expectation is a hypothesis requiring n>=5 /ab-gate confirmation, not a claim.
 
 Evidence base: ${argv.findings}
 KEPT proposals (sharpen each with its verdict.improvement; order the roadmap by grade-lift ÷ risk):
@@ -171,3 +161,5 @@ return {
   doc_path: argv.out,
   summary: synth,
 }
+
+// Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:55 EST | Date: 2026-12-23
