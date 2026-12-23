@@ -57,14 +57,14 @@ use std::sync::Arc;
 
 use super::observation::ShellObservation;
 use super::{
-    chat_complete, working_memory_head, ChatCtx, CodeSearch, Embedder, FlockRunner, NoMcp,
-    PromptDisposition, ScratchpadStore, SemanticIndex,
+    chat_complete, working_memory_head, ChatCtx, CodeSearch, Embedder, NoMcp, PromptDisposition,
+    ScratchpadStore, SemanticIndex,
 };
 use crate::{BackendKind, CompactionTriggerPolicy, MemMessage, TokenUsage};
 
 /// Owned, cloneable retrieval handle for the headless driver — the `'static`
 /// counterpart of the borrow-heavy [`CodeSearch`] `ChatCtx` field (#1280). A
-/// crew-leaf / cowork consumer that has an embedder + a built session index
+/// plan member or cowork consumer that has an embedder + a built session index
 /// hands them in here (shared `Arc`s, so cloning the config per turn is cheap);
 /// [`run_one_turn`] borrows them into the turn's `CodeSearch`. Absent ⇒ the
 /// `code_search` tool is simply not advertised, exactly like today.
@@ -326,8 +326,6 @@ pub struct InstantiatedFeatures {
     pub scratchpad: bool,
     /// The `code_search` tool: a searcher.
     pub code_search: bool,
-    /// The `crew` / `compose_roster` tools: a crew runner.
-    pub crew: bool,
 }
 
 impl InstantiatedFeatures {
@@ -335,7 +333,6 @@ impl InstantiatedFeatures {
         Self {
             scratchpad: ctx.scratchpad && ctx.scratchpad_store.is_some(),
             code_search: ctx.code_search.is_some(),
-            crew: ctx.crew_runner.is_some(),
         }
     }
 }
@@ -436,7 +433,6 @@ struct HeadlessRuntimePosture {
     cognition: Option<crate::role_profile::Cognition>,
     tenacity: crate::tenacity::Tenacity,
     initiative: crate::initiative::Initiative,
-    crew_runner: Option<Arc<dyn FlockRunner>>,
     scratchpad: Option<Arc<dyn ScratchpadStore>>,
     compress_state: Arc<tokio::sync::Mutex<super::CompressState>>,
 }
@@ -448,7 +444,6 @@ impl HeadlessRuntimePosture {
             cognition: crate::cognition::effective_cognition(),
             tenacity: crate::tenacity::effective_tenacity(),
             initiative: crate::initiative::effective_initiative(),
-            crew_runner: None,
             scratchpad: None,
             compress_state: Arc::new(tokio::sync::Mutex::new(super::CompressState::new())),
         }
@@ -535,15 +530,6 @@ impl TurnDriver {
         self
     }
 
-    /// Enable the real crew/team surface for driven turns. The runner is owned
-    /// through an `Arc` because every submitted turn executes on a dedicated
-    /// OS thread.
-    #[must_use]
-    pub fn with_crew_runner(mut self, runner: Arc<dyn FlockRunner>) -> Self {
-        self.runtime.crew_runner = Some(runner);
-        self
-    }
-
     /// Opt driven turns into the scratchpad (#2314): the `state_*` tools are
     /// advertised and executed against `store`, and its `<state>` block leads
     /// each turn's message[0] exactly as the TUI's does. The store is the only
@@ -552,12 +538,6 @@ impl TurnDriver {
     pub fn with_scratchpad(mut self, store: Arc<dyn ScratchpadStore>) -> Self {
         self.runtime.scratchpad = Some(store);
         self
-    }
-
-    /// Whether driven turns will advertise and execute crew tools.
-    #[must_use]
-    pub fn has_crew_runner(&self) -> bool {
-        self.runtime.crew_runner.is_some()
     }
 
     /// Append a [`ShellObservation`] to the transcript so it becomes part of the
@@ -907,7 +887,6 @@ async fn run_one_turn(
             .as_ref()
             .map(|live| Arc::clone(&live.tool_output)),
         git_tool: None,
-        crew_runner: runtime.crew_runner.as_deref(),
         devops_pane: None,
         herdr_panes: None,
         operating_mode_control: None,
@@ -1071,7 +1050,7 @@ mod tests {
     use super::*;
     use crate::agentic::SessionSemanticIndex;
     use crate::Role;
-    use newt_policy::caveats::{Caveats, CountBound, Scope};
+    use newt_policy::caveats::Caveats;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
@@ -1320,20 +1299,6 @@ mod tests {
         })
     }
 
-    struct StubCrewRunner;
-
-    #[async_trait::async_trait]
-    impl FlockRunner for StubCrewRunner {
-        async fn dispatch(
-            &self,
-            _op: &str,
-            _args: &serde_json::Value,
-            _caveats: &Caveats,
-        ) -> Result<String, String> {
-            Ok("unused fixture crew".to_string())
-        }
-    }
-
     /// #3370: a turn's watcher is installed on the turn's own thread, where
     /// the read of its reply runs, so a shepherd member hears its request go
     /// out and its reply arrive. The backend's declared reading goes with it:
@@ -1476,7 +1441,7 @@ mod tests {
 
     /// #1280: the headless driver advertises `code_search` **iff** the config
     /// carries a retrieval handle — the fix for the hardcoded `code_search: None`
-    /// that left crew leaves with no semantic retrieval.
+    /// that left plan steps with no semantic retrieval.
     #[tokio::test]
     async fn code_search_advertised_only_when_the_config_carries_retrieval() {
         // Without retrieval: the tool is absent (unchanged headless behavior).
@@ -1506,7 +1471,7 @@ mod tests {
             advertised_code_search(&with),
             "code_search advertised once the driver carries retrieval"
         );
-        assert!(outcome.features.code_search && !outcome.features.crew);
+        assert!(outcome.features.code_search);
     }
 
     /// #2312: the driver threads its configured allowance into the turn, and the
@@ -1555,25 +1520,6 @@ mod tests {
         for body in bare.iter().chain(&capped) {
             assert!(body.get("max_tokens").is_none(), "{body}");
         }
-    }
-
-    /// Grounds the owned thread-crossing seam itself: a configured runner is
-    /// what advertises both crew tools, and absence keeps both off the wire.
-    #[tokio::test]
-    async fn crew_advertised_only_when_driver_carries_a_runner() {
-        let (bare, outcome) =
-            drive_once_capturing(TurnDriver::new(cfg("http://placeholder"))).await;
-        assert!(!advertised_tool(&bare, "crew"));
-        assert!(!advertised_tool(&bare, "compose_roster"));
-        assert!(!outcome.features.crew);
-
-        let (with, outcome) = drive_once_capturing(
-            TurnDriver::new(cfg("http://placeholder")).with_crew_runner(Arc::new(StubCrewRunner)),
-        )
-        .await;
-        assert!(advertised_tool(&with, "crew"));
-        assert!(advertised_tool(&with, "compose_roster"));
-        assert!(outcome.features.crew && !outcome.features.code_search);
     }
 
     /// Ollama responder that calls one tool, then answers once its result is
@@ -1725,132 +1671,6 @@ mod tests {
         // so "one system message" is measured against the same run without the
         // head: the head must add none.
         assert_eq!(system_count(&with), system_count(&without));
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq)]
-    struct CrewDispatch {
-        op: String,
-        args: serde_json::Value,
-        caveats: Caveats,
-        tenacity: crate::tenacity::Tenacity,
-        initiative: crate::initiative::Initiative,
-    }
-
-    struct RecordingCrewRunner {
-        dispatches: Arc<std::sync::Mutex<Vec<CrewDispatch>>>,
-        drops: Arc<AtomicUsize>,
-    }
-
-    impl Drop for RecordingCrewRunner {
-        fn drop(&mut self) {
-            self.drops.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl FlockRunner for RecordingCrewRunner {
-        async fn dispatch(
-            &self,
-            op: &str,
-            args: &serde_json::Value,
-            caveats: &Caveats,
-        ) -> Result<String, String> {
-            self.dispatches.lock().unwrap().push(CrewDispatch {
-                op: op.to_string(),
-                args: args.clone(),
-                caveats: caveats.clone(),
-                tenacity: crate::tenacity::effective_tenacity(),
-                initiative: crate::initiative::effective_initiative(),
-            });
-            Ok("crew ran: diff +3/-1; just check PASS".to_string())
-        }
-    }
-
-    /// Grounds the full model → agent loop → crew seam with a real HTTP turn.
-    /// The owned `Arc` must cross the dedicated driver thread without losing
-    /// the model's arguments or attenuated session authority.
-    #[tokio::test]
-    async fn model_crew_call_dispatches_exact_args_caveats_and_captured_posture() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/api/chat"))
-            .respond_with(ToolCallingOllama {
-                name: "crew",
-                arguments: serde_json::json!({
-                    "task": "repair qualification harness",
-                    "mode": "crew",
-                    "crew": "nemotron-pair",
-                    "verify": "just check"
-                }),
-                bodies: Arc::default(),
-            })
-            .mount(&server)
-            .await;
-
-        let expected_caveats = Caveats {
-            fs_read: Scope::only(["/qualification/read".to_string()]),
-            fs_write: Scope::only(["/qualification/write".to_string()]),
-            exec: Scope::only(["just".to_string()]),
-            net: Scope::only(["127.0.0.1".to_string()]),
-            max_calls: CountBound::AtMost(9),
-            valid_for_generation: Scope::only([42]),
-        };
-        let expected_args = serde_json::json!({
-            "task": "repair qualification harness",
-            "mode": "crew",
-            "crew": "nemotron-pair",
-            "verify": "just check"
-        });
-        let dispatches = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let drops = Arc::new(AtomicUsize::new(0));
-        let runner = Arc::new(RecordingCrewRunner {
-            dispatches: dispatches.clone(),
-            drops: drops.clone(),
-        });
-        let weak_runner = Arc::downgrade(&runner);
-
-        let _settings = crate::test_guard::GlobalSettingsGuard::acquire();
-        crate::tenacity::set_cli_tenacity(crate::tenacity::Tenacity::Normal);
-        crate::initiative::set_cli_initiative(crate::initiative::Initiative::Measured);
-
-        let mut config = cfg(&server.uri());
-        config.caveats = expected_caveats.clone();
-        let mut driver = TurnDriver::new(config)
-            .with_cognition(Some(crate::role_profile::Cognition::Rational))
-            .with_tenacity(crate::tenacity::Tenacity::Relentless)
-            .with_initiative(crate::initiative::Initiative::Eager)
-            .with_crew_runner(runner.clone());
-        crate::tenacity::set_cli_tenacity(crate::tenacity::Tenacity::Normal);
-        crate::initiative::set_cli_initiative(crate::initiative::Initiative::Patient);
-        drop(runner);
-        assert!(
-            weak_runner.upgrade().is_some(),
-            "the driver owns the only remaining crew runner Arc"
-        );
-
-        driver.submit("field the approved crew").expect("submit");
-        let TurnStatus::Completed(outcome) = pump_to_done(&mut driver).await else {
-            panic!("crew turn did not complete")
-        };
-        assert_eq!(outcome.error, None);
-        assert_eq!(
-            crate::agentic::model_explanation(&outcome.reply),
-            "tool result reviewed"
-        );
-        assert_eq!(
-            dispatches.lock().unwrap().as_slice(),
-            &[CrewDispatch {
-                op: "crew".to_string(),
-                args: expected_args,
-                caveats: expected_caveats,
-                tenacity: crate::tenacity::Tenacity::Relentless,
-                initiative: crate::initiative::Initiative::Eager,
-            }]
-        );
-
-        drop(driver);
-        assert!(weak_runner.upgrade().is_none());
-        assert_eq!(drops.load(Ordering::SeqCst), 1);
     }
 
     /// Integrated regression for headless numbered recovery: the declared 65K
