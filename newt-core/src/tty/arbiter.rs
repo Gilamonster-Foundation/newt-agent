@@ -123,8 +123,9 @@ struct Inner {
     prompt_owner: Option<std::thread::ThreadId>,
     prompt_depth: usize,
     watcher_reading: bool,
-    /// Quiet cursor queries waiting for the current stdin read to finish.
-    quiet_waiters: usize,
+    /// Prompts and quiet cursor queries waiting for the current read to finish.
+    /// A fresh watcher poll must not take stdin ahead of either.
+    priority_waiters: usize,
 }
 
 impl Inner {
@@ -138,7 +139,7 @@ impl Inner {
     }
 
     fn watcher_can_read(&self) -> bool {
-        self.prompt_owner.is_none() && !self.watcher_reading && self.quiet_waiters == 0
+        self.prompt_owner.is_none() && !self.watcher_reading && self.priority_waiters == 0
     }
 }
 
@@ -381,7 +382,7 @@ impl StdinQuiet {
         let mut state = m.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let me = std::thread::current().id();
         let deadline = std::time::Instant::now() + wait;
-        state.quiet_waiters += 1;
+        state.priority_waiters += 1;
         let acquired = loop {
             if state.prompt_owner == Some(me) {
                 break Some(Self { _watcher: None });
@@ -400,7 +401,7 @@ impl StdinQuiet {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .0;
         };
-        state.quiet_waiters -= 1;
+        state.priority_waiters -= 1;
         acquired
     }
 }
@@ -1222,6 +1223,9 @@ impl StdinToken {
         let thread = std::thread::current().id();
         let (m, cv) = arbiter();
         let mut state = m.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // A notified prompt may lose the mutex race to the watcher's next
+        // poll. Reserve priority across wakeups, as for a quiet cursor query.
+        state.priority_waiters += 1;
         while state.watcher_reading
             || state
                 .prompt_owner
@@ -1236,6 +1240,7 @@ impl StdinToken {
             #[cfg(test)]
             STDIN_TOKEN_WAITERS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         }
+        state.priority_waiters -= 1;
         state.prompt_owner = Some(thread);
         state.prompt_depth += 1;
         drop(state);
@@ -1289,9 +1294,8 @@ fn enter_prompt_line_mode() -> io::Result<libc::termios> {
 pub struct WatcherStdinGuard;
 
 /// Try to take the watcher's read token. `None` means a prompt owns stdin (or
-/// another watcher read or waiting quiet query owns the next turn) and the
-/// caller must not read. Yielding to a queued query prevents a polling watcher
-/// from repeatedly reacquiring stdin throughout the query's bounded wait.
+/// a read is active or a prompt or quiet query is queued). The polling watcher
+/// must allow waiting readers to take their turn before polling again.
 pub fn try_watch_stdin() -> Option<WatcherStdinGuard> {
     let mut state = lock();
     if !state.watcher_can_read() {
