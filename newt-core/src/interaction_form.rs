@@ -1,14 +1,6 @@
 //! **The wizard-field vocabulary** — the three prompt shapes every form in
 //! this tree actually asks, built once (D1b-2, #1903).
 //!
-//! `crew_form` grew private `text_field` / `confirm_field` builders in D1a,
-//! and the setup wizard needs the same two. Writing them a second time in
-//! `newt-tui/src/setup/` is precisely the sprawl the reuse discipline names:
-//! two spellings of "a free-text field with a default", drifting apart the
-//! way `is_yes` drifted into three implementations. So they move DOWN into
-//! the layer that already owns definition machinery, and both callers use
-//! these.
-//!
 //! ## What is here, and what deliberately is not
 //!
 //! Building a definition, and nothing else. No I/O, no `PromptWindow`, no
@@ -26,11 +18,9 @@
 //!
 //! A **decision** default is different. `markup::plain` renders a toggle as
 //! `[y/n]`, never `[Y/n]`, because the epic's acceptance criterion is that a
-//! surface never chooses a decision for the operator — and D1a found that was
-//! not a style question: `is_yes(&ans, true)` plus a `StdinConsole` that
-//! returned `""` at EOF meant a short pipe WROTE THE CREW FILE on running out
-//! of input. So [`confirm`] offers `yes`/`no` as real options and advertises
-//! no default; blank resolves to nothing and the caller re-asks.
+//! surface never chooses a decision for the operator. A short pipe used to
+//! approve a write on EOF. [`confirm`] offers explicit `yes` and `no`
+//! options. A blank answer asks the question again.
 
 use newt_interaction::{
     ChoiceOption, Control, ControlId, ControlKind, InteractionDefinition, InteractionKind,
@@ -382,3 +372,5 @@ mod d1b2 {
         assert!(d.features.is_empty());
     }
 }
+
+// Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:24 EST | Date: 2026-12-23
