@@ -1,21 +1,22 @@
-//! `LocalCrewRunner` — the in-process [`CrewRunner`] the binary injects into the
+//! `LocalCrewRunner` — the in-process [`FlockRunner`] the binary injects into the
 //! agent loop (#479 part 2). It backs the `compose_roster` + `crew` tools with
 //! `newt-scheduler`'s `compose_from_pool` / `run_crew` / `run_team` over an
 //! isolated [`WorktreeWorkspace`], under caveat attenuation.
 //!
-//! This is the **local** impl of the universal `CrewRunner` primitive; a
+//! This is the **local** impl of the universal `FlockRunner` primitive; a
 //! `MeshCrewRunner` (wyvern-agent#42) is the remote sibling, and a wyvern resident
 //! is the server side — same `(op, args, caveats) → rendered result` contract.
 //! INERT-CODE-RATCHET: S05 DOCUMENT: crew runner names a remote MeshCrewRunner type that does not exist.
 //!
 //! The inversion (newt-cli owns newt-scheduler + the worktree; newt-tui stays
-//! scheduler-free): the binary builds this and passes `&dyn CrewRunner` down into
+//! scheduler-free): the binary builds this and passes `&dyn FlockRunner` down into
 //! newt-tui's session entry, exactly as it cannot do for `git` (which newt-tui
 //! owns directly).
 
-use crate::crew::{infer_test_command, model_for_role, worktree_id, WorktreeWorkspace};
+use crate::crew::model_for_role;
+use crate::flock_workspace::{infer_test_command, worktree_id, WorktreeWorkspace};
 use async_trait::async_trait;
-use newt_core::agentic::{crew_authz, crew_step_up_policy, CrewAuthz, CrewRunner, Presence};
+use newt_core::agentic::{flock_authz, flock_step_up_policy, FlockAuthz, FlockRunner, Presence};
 use newt_core::Config;
 use newt_policy::caveats::{Caveats, CaveatsExt};
 use newt_router::Tier;
@@ -368,7 +369,7 @@ impl WorkspaceFactory for LocalWorkspaceFactory {
 }
 
 #[async_trait]
-impl CrewRunner for LocalCrewRunner {
+impl FlockRunner for LocalCrewRunner {
     async fn dispatch(&self, op: &str, args: &Value, caveats: &Caveats) -> Result<String, String> {
         match op {
             // Propose only — no effects, so no write authority required.
@@ -416,7 +417,7 @@ impl CrewRunner for LocalCrewRunner {
             // session permits workspace writes. The worktree isolates the effects;
             // per-crew-member caveat enforcement is a follow-up (run_crew does not
             // yet thread caveats to members).
-            "crew" => {
+            "crew" | "flock" => {
                 let task = args
                     .get("task")
                     .and_then(|v| v.as_str())
@@ -427,9 +428,9 @@ impl CrewRunner for LocalCrewRunner {
                 // env toggle. Consult the step-up policy against the presence this
                 // session established. Structure now (the /team enable = `Prompt`);
                 // real passkey teeth land with BOOT (#472).
-                match crew_authz(&crew_step_up_policy(), op, task, self.established) {
-                    CrewAuthz::Allow => {}
-                    CrewAuthz::NeedsAttest(required) => {
+                match flock_authz(&flock_step_up_policy(), op, task, self.established) {
+                    FlockAuthz::Allow => {}
+                    FlockAuthz::NeedsAttest(required) => {
                         return Err(format!(
                             "denied: dispatching a crew enlarges authority and needs a human \
                              attestation (presence: {required:?}); this session established \
@@ -525,7 +526,7 @@ impl CrewRunner for LocalCrewRunner {
                     // the lead's self-report — the same `def_sites_grep` crew
                     // mode's `author_plan_to_plan` uses, so both dispatch paths
                     // ground identically.
-                    let def_sites = crate::crew::def_sites_grep(&self.dir);
+                    let def_sites = crate::flock_workspace::def_sites_grep(&self.dir);
                     let out = run_team(
                         &pool,
                         &LocalDispatcher,
