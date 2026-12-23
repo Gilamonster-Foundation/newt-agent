@@ -2,7 +2,7 @@
 //!
 //! Like [`ResponsesBackend`](crate::responses::ResponsesBackend), this seam
 //! carries the SIMPLE completion shape — [`ChatRequest`] is system/user/
-//! assistant text turns → assistant text — for the worker, crew-dispatch,
+//! assistant text turns → assistant text — for the worker, plan authoring,
 //! and summarizer paths. `tool_use`/`tool_result` and streaming live with
 //! the interactive agentic loop in `newt_core::agentic` (which owns the
 //! shared wire mapping this transport reuses:
