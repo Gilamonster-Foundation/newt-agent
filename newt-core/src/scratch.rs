@@ -4,7 +4,7 @@
 //! Three Cs:
 //! - **Convention:** `.newt/` holds *tracked* per-repo newt config
 //!   (`config.toml`, `agent-identity.toml`, `plan.md`, `language-packs/`);
-//!   generated/ephemeral state (crew worktrees, the crew cargo target,
+//!   generated/ephemeral state (flock worktrees,
 //!   per-session plans) defaults to a sibling **`.scratch/`**.
 //! - **Configuration:** that location is NOT hard-coded. The scratch dir is
 //!   resolved `NEWT_SCRATCH_DIR` (env) → `[scratch] dir` (config file) → the
