@@ -24,7 +24,6 @@ fn initial_request_budget(messages: &[MemMessage], task: &str) -> usize {
         false,
         false,
         false,
-        false,
         Default::default(),
         crate::agentic::shell_dialect_sentence(false, false),
     );
