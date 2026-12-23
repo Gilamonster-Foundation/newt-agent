@@ -58,7 +58,7 @@ pub(super) fn selected_macos_sdk() -> Option<String> {
 }
 
 /// A `Caveats` fence for a repo-configured **build / test / format tool** run on
-/// the model's edits (`build_check_cmd`, crew formatters, roadmap `verify`).
+/// the model's edits (`build_check_cmd`, flock formatters, roadmap `verify`).
 ///
 /// It widens [`workspace_confined_caveats`]'s reads to the **toolchain + package
 /// cache** a real build tool needs (so `cargo`/`rustc` resolve and cached deps
@@ -90,7 +90,7 @@ pub fn configured_build_caveats(workspace: &Path) -> Caveats {
 
 /// [`build_tool_caveats`] plus additional writable roots — for a build tool that
 /// legitimately writes OUTSIDE the workspace to an operator-configured location,
-/// e.g. crew's shared `CARGO_TARGET_DIR` (one incremental target across the
+/// e.g. a shared `CARGO_TARGET_DIR` (one incremental target across the
 /// sequential worktrees). Each extra root is an explicit, reviewed grant; `net`
 /// stays denied and the read set stays the calibrated toolchain/cache set. Only
 /// add roots the OPERATOR configured, not anything the repository controls.
