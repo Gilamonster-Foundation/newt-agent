@@ -46,7 +46,7 @@ Starting a new conversation resets the tab's unsaved overrides. Named persona
 files survive restarts; unsaved session edits do not.
 
 Saving with `:w` or `:wq` snapshots the panel's full projected posture, not only
-the edited style axes: personality, cognition, initiative, backend, and crew.
+the edited style axes: personality, cognition, initiative and backend.
 Initiative is written only when it was chosen (moved in the panel, or declared
 by the persona); a model-family default is never baked into the file. Tenacity
 is not a persona setting and is not saved.
@@ -92,3 +92,5 @@ Explain your reasoning clearly and ground conclusions in evidence.
 
 See the [settings walkthrough](../../demos/README.md#psyche-and-personas) for
 the recording's apply/cancel, save/reload, and unchanged-authority checks.
+
+Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:48 EST | Date: 2026-12-23
