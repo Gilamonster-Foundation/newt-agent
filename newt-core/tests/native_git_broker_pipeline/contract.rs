@@ -421,7 +421,7 @@ impl PermissionGate for Operator {
     ) -> newt_policy::HumanQuestionOutcome {
         assert_eq!(
             options.iter().map(|option| option.id).collect::<Vec<_>>(),
-            ["deny", "allow_once"]
+            ["allow_once", "deny"]
         );
         self.asked.push(question.into());
         newt_policy::HumanQuestionOutcome::Answer(

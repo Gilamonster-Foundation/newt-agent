@@ -923,28 +923,13 @@ pub(super) fn scripted_gate<'a>(
 }
 
 #[test]
-fn publication_choices_resolve_typed_keys_and_keep_blank_deny() {
-    use newt_interaction::SemanticRole;
-    use newt_policy::permissions::ChoiceSpec;
-    let options = [
-        ChoiceSpec {
-            id: "deny",
-            label: "Deny",
-            key: "n",
-            role: SemanticRole::Deny,
-        },
-        ChoiceSpec {
-            id: "allow_once",
-            label: "Allow once",
-            key: "y",
-            role: SemanticRole::Allow,
-        },
-    ];
+fn publication_choices_resolve_typed_keys_and_enter_allows_once() {
+    use newt_policy::permissions::PUBLICATION_CHOICES;
     for (typed, expected) in [
         ("y", "allow_once"),
         ("allow_once", "allow_once"),
         ("n", "deny"),
-        ("", "deny"),
+        ("", "allow_once"),
         ("allow_session", "allow_session"),
         ("feedback", "feedback"),
     ] {
@@ -961,9 +946,43 @@ fn publication_choices_resolve_typed_keys_and_keep_blank_deny() {
         gate.ask_surface = Some(&ask);
         assert!(gate.requires_publication_review());
         assert_eq!(
-            gate.ask_choice("Publish?", &options),
+            gate.ask_choice("Publish?", &PUBLICATION_CHOICES),
             HumanQuestionOutcome::Answer(expected.into())
         );
+    }
+}
+
+#[test]
+fn publication_choices_honor_deny_without_reordering_and_require_an_answer() {
+    use newt_policy::permissions::PUBLICATION_CHOICES;
+    use HumanQuestionOutcome::{Answer, Cancelled, ExitRequested, Unavailable};
+    for (reply, expected) in [
+        (Answer(String::new()), Answer("deny".into())),
+        (Answer("y".into()), Answer("allow_once".into())),
+        (Cancelled, Cancelled),
+        (ExitRequested, ExitRequested),
+        (Unavailable, Unavailable),
+    ] {
+        let mut state = PermissionPromptState {
+            prompt_default: Some(PromptChoice::Deny),
+            ..Default::default()
+        };
+        let ask = |form: &SurfaceInteraction| {
+            let default = form.default_choice().unwrap();
+            assert_eq!(default.id.as_str(), "deny");
+            assert_eq!(default.label, "no — Deny (default)");
+            reply.clone()
+        };
+        let mut gate = scripted_gate(
+            &mut state,
+            base_caveats("/ws"),
+            None,
+            None,
+            vec![],
+            Rc::default(),
+        );
+        gate.ask_surface = Some(&ask);
+        assert_eq!(gate.ask_choice("Publish?", &PUBLICATION_CHOICES), expected);
     }
 }
 

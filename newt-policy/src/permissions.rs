@@ -390,6 +390,23 @@ pub struct ChoiceSpec {
     pub role: newt_interaction::SemanticRole,
 }
 
+/// A publication preview offers one approval and no standing grant. The
+/// terminal can select either button initially without changing their order.
+pub const PUBLICATION_CHOICES: [ChoiceSpec; 2] = [
+    ChoiceSpec {
+        id: "allow_once",
+        label: "yes — Allow once",
+        key: "y",
+        role: newt_interaction::SemanticRole::Allow,
+    },
+    ChoiceSpec {
+        id: "deny",
+        label: "no — Deny",
+        key: "n",
+        role: newt_interaction::SemanticRole::Deny,
+    },
+];
+
 pub trait PermissionGate {
     /// Consume the cause class of a refusal during the current tool call.
     /// Only static, model-safe labels belong here; operator paths and error
@@ -553,8 +570,9 @@ pub trait PermissionGate {
     /// Ask the operator to pick one of a few named answers — a plan
     /// approval's yes / no / discuss — through the same decision form a
     /// permission prompt uses, so a decision is a selection, not a text box.
-    /// The answer is the chosen option's id. The first option is the default
-    /// a blank submission resolves to. Gates that only gather text (tests,
+    /// The answer is the chosen option's id. Enter selects the first option
+    /// unless the surface offers a configured default for publication.
+    /// Gates that only gather text (tests,
     /// legacy embedders) fall back to [`Self::ask_question`], and the typed
     /// text stands in for an option id.
     fn ask_choice(&mut self, question: &str, _options: &[ChoiceSpec]) -> HumanQuestionOutcome {

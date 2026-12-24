@@ -30,9 +30,11 @@ impl PermissionGate for DeleteReview<'_> {
         choices: &[newt_policy::permissions::ChoiceSpec],
     ) -> newt_policy::HumanQuestionOutcome {
         assert_eq!(
-            choices.iter().map(|c| c.id).collect::<Vec<_>>(),
-            ["deny", "allow_once"]
+            choices.iter().map(|c| (c.id, c.key)).collect::<Vec<_>>(),
+            [("allow_once", "y"), ("deny", "n")]
         );
+        assert_eq!(choices[0].role, newt_interaction::SemanticRole::Allow);
+        assert_eq!(choices[1].role, newt_interaction::SemanticRole::Deny);
         self.questions.push(question.into());
         if let Some(remote) = self.move_remote.take() {
             git(
