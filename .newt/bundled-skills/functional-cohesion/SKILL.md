@@ -139,7 +139,7 @@ cohesion, non-breaking, one PR per unit:
 - `splash.rs`, `vi.rs`, `setup_tui.rs` — one screen / one editor mode each.
 - `permissions.rs` — the whole interactive-permission subsystem, ~2k lines,
   behind a `pub(crate)` seam of a handful of items.
-- `commands/{model,meta,settings,crew}.rs` — one command *family* each; the
+- `commands/{model,meta,settings,flock}.rs` — one command *family* each; the
   `dispatch_slash` mega-match went from **627 lines to a 33-line pure router**
   that just routes each family to its module.
 
@@ -168,3 +168,5 @@ Afterward, "which code runs `/probe`?" answers itself.
 - [ ] Does "which code does X?" point at **one** unit?
 - [ ] If I split: did I move **verbatim** first and refactor **later**?
 - [ ] Tests green, clippy clean, downstream builds — proving non-breaking?
+
+Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:48 EST | Date: 2026-12-23
