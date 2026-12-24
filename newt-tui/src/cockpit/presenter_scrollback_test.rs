@@ -71,6 +71,7 @@ fn the_pinned_header_protects_rows_written_by_the_shell() {
     let mut session = Session::new(false);
     session.signal(Signal::Configure {
         sticky: true,
+        header: Default::default(),
         percent: 40,
         preview: 3,
         color: newt_core::ColorMode::Mono,
@@ -107,6 +108,7 @@ pub(crate) fn rich_scrollback_case() {
     let mut session = Session::new(false);
     session.signal(Signal::Configure {
         sticky: true,
+        header: Default::default(),
         percent: 40,
         preview: 3,
         color: newt_core::ColorMode::Mono,
@@ -168,10 +170,12 @@ pub(crate) fn rich_scrollback_case() {
     for i in 52..62 {
         let line = format!("T{i:02}");
         screen.insert_rows(vec![line.as_bytes().to_vec()]).unwrap();
+        assert!(screen.inspection.is_some(), "output displaced the reader");
         expected.push(line);
         screen
             .draw(&editor, test_chrome(), false, Some((&session, false)))
             .unwrap();
+        assert_eq!(screen.scrollback.page[0].1, b"T00");
         screen.scrollback.active = true;
         screen.inspect_on(session.measure(80, 24, 3), 0).unwrap();
         screen
@@ -258,11 +262,38 @@ fn clipped_rows_keep_the_reader_position_within_one_bounded_tail() {
     for _ in 0..5 {
         step(&mut s);
     }
-    assert_eq!(s.scrollback.page[0].1, b"T006");
+    assert!(s.scrollback.page[0].1.starts_with(b"Earlier rows expired"));
+    assert_eq!(s.scrollback.page[1].1, b"T006");
     assert_eq!(s.scrollback.offset, Some(0));
     s.scrollback.close();
     s.read_page(3, 29);
     assert_eq!(s.scrollback.page.last().unwrap().1, b"next");
+}
+
+/// Width changes preserve the wrapped text at the top, even when a
+/// single received row occupies several physical lines.
+#[test]
+#[serial_test::serial(tty_arbiter)]
+fn framed_reader_anchors_to_text_on_rewrap() {
+    let (mut screen, _) = screen_with_block(9, 7, 4, 3, &[], (0, 4));
+    screen
+        .tail
+        .push_back(b"aaaabbbbccccddddeeeeffffgggghhhhiiiijjjjkkkkllll".to_vec());
+    screen.read_page(1, 8);
+    screen.scrollback.seek(2);
+    screen.read_page(1, 8);
+    assert_eq!(screen.scrollback.page[0].1, b"eeeeffff");
+    screen.read_page(1, 4);
+    assert_eq!(screen.scrollback.page[0].1, b"eeee");
+    // A brief grow can make the entire conversation fit. Shrinking
+    // again must not silently put the reader back into follow mode.
+    screen.read_page(1, 80);
+    assert_eq!(screen.scrollback.page.len(), 1);
+    screen.read_page(1, 8);
+    assert_eq!(screen.scrollback.page[0].1, b"eeeeffff");
+    screen.scrollback.close();
+    screen.read_page(1, 8);
+    assert_eq!(screen.scrollback.page.last().unwrap().1, b"kkkkllll");
 }
 
 /// Rows that merely look like controls can be selected and copied,

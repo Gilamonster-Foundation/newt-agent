@@ -34,7 +34,7 @@
 //! The session shortcut `/vi` uses [`apply_and_record`] with the typed
 //! spelling. Only an explicit `/settings edit-mode … --save` writes a default.
 
-use newt_core::config::{DialogLayout, DialogStyle};
+use newt_core::config::{DialogLayout, DialogStyle, HeaderSize};
 use newt_core::interaction_surface::SurfaceInteraction;
 use newt_core::settings_receipt::SettingChange;
 use newt_interaction::InteractionDefinition;
@@ -91,6 +91,8 @@ pub(crate) enum Field {
     EditMode,
     DialogStyle,
     DialogLayout,
+    Presentation,
+    Header,
     Tenacity,
     Initiative,
     Cognition,
@@ -130,6 +132,8 @@ impl Field {
         Self::EditMode,
         Self::DialogStyle,
         Self::DialogLayout,
+        Self::Presentation,
+        Self::Header,
         Self::Tenacity,
         Self::Initiative,
         Self::Cognition,
@@ -163,6 +167,8 @@ impl Field {
             Self::EditMode => "edit-mode",
             Self::DialogStyle => "dialog-style",
             Self::DialogLayout => "dialog-layout",
+            Self::Presentation => "presentation",
+            Self::Header => "header",
             Self::Tenacity => "tenacity",
             Self::Initiative => "initiative",
             Self::Cognition => "cognition",
@@ -194,6 +200,8 @@ impl Field {
             Self::EditMode => "line-editor key bindings",
             Self::DialogStyle => "dialog choice style",
             Self::DialogLayout => "dialog choice layout",
+            Self::Presentation => "terminal presentation",
+            Self::Header => "header size",
             Self::Tenacity => "tenacity",
             Self::Initiative => "initiative",
             Self::Cognition => "cognition",
@@ -248,6 +256,15 @@ impl Field {
                 ("auto", "stack long choices when a row is too narrow (default)"),
                 ("row", "place choices side by side"),
                 ("column", "place each choice on its own line"),
+            ]),
+            Self::Presentation => owned(&[
+                ("docked", "scroll the launch header with the conversation (default)"),
+                ("framed", "pin the header and scroll history above the prompt (experimental)"),
+            ]),
+            Self::Header => owned(&[
+                ("full", "8 lines with the logo, model and session status"),
+                ("compact", "3 lines with status, shortcuts and progress"),
+                ("one-line", "1 line with the model and session status"),
             ]),
             Self::Tenacity => ValueSpace::Choice(
                 std::iter::once(("auto", "normal, unless set explicitly".to_string()))
@@ -470,6 +487,18 @@ impl Field {
             Self::GitAuthor => git_profile().author.as_str().to_string(),
             Self::GitConfig => git_profile().config_source.as_str().to_string(),
             Self::GitSigning => git_profile().signing.as_str().to_string(),
+            Self::Presentation => if frame_preferences(&configured_tui()).0 {
+                "framed"
+            } else {
+                "docked"
+            }
+            .into(),
+            Self::Header => match frame_preferences(&configured_tui()).1 {
+                HeaderSize::Full => "full",
+                HeaderSize::Compact => "compact",
+                HeaderSize::OneLine => "one-line",
+            }
+            .into(),
             Self::DialogStyle => match dialog_preferences().0 {
                 DialogStyle::Menu => "menu",
                 DialogStyle::Buttons => "buttons",
@@ -730,16 +759,36 @@ impl Field {
     }
 }
 
+fn configured_tui() -> newt_core::TuiConfig {
+    crate::migration_notices::read(|report| newt_core::Config::resolve_unpublished(report))
+        .ok()
+        .and_then(|config| config.tui)
+        .unwrap_or_default()
+}
+
+/// Resolve the session overrides when opening settings or applying a change.
+/// The presenter receives the result without reading config on each draw.
+pub(crate) fn frame_preferences(tui: &newt_core::TuiConfig) -> (bool, HeaderSize) {
+    let pinned = match std::env::var("NEWT_TUI_PRESENTATION").as_deref() {
+        Ok("framed") => true,
+        Ok("docked") => false,
+        _ => !tui.scroll_banner,
+    };
+    let header = match std::env::var("NEWT_HEADER_SIZE").as_deref() {
+        Ok("full") => HeaderSize::Full,
+        Ok("compact") => HeaderSize::Compact,
+        Ok("one-line") => HeaderSize::OneLine,
+        _ => tui.header_size,
+    };
+    (pinned, header)
+}
+
 /// Snapshot the session overrides and saved choices when a dialog opens.
 /// Resizing, paging and repainting use that same snapshot.
 pub(crate) fn dialog_preferences() -> (DialogStyle, DialogLayout) {
     #[cfg(test)]
     let _guard = crate::test_env_guard::env_read_guard();
-    let tui =
-        crate::migration_notices::read(|report| newt_core::Config::resolve_unpublished(report))
-            .ok()
-            .and_then(|config| config.tui)
-            .unwrap_or_default();
+    let tui = configured_tui();
     let style = match std::env::var("NEWT_DIALOG_STYLE").as_deref() {
         Ok("menu") => DialogStyle::Menu,
         Ok("buttons") => DialogStyle::Buttons,
@@ -830,6 +879,11 @@ pub(crate) fn prefix_setting() -> String {
 
 /// Write one `[tui]` scalar to the operator's config, preserving the rest.
 fn persist_tui_key(key: &str, value: &str) -> Result<(), String> {
+    if key == "scroll_banner" {
+        return persist_config(|text| {
+            newt_core::Config::with_tui_key(text, key, value == "docked")
+        });
+    }
     persist_config(|text| newt_core::Config::with_tui_key(text, key, value))
 }
 
@@ -1100,6 +1154,8 @@ fn apply(field: Field, value: &str) -> Result<String, String> {
         Field::EditMode => newt_core::process_env::set_var("NEWT_EDIT_MODE", value),
         Field::DialogStyle => newt_core::process_env::set_var("NEWT_DIALOG_STYLE", value),
         Field::DialogLayout => newt_core::process_env::set_var("NEWT_DIALOG_LAYOUT", value),
+        Field::Presentation => newt_core::process_env::set_var("NEWT_TUI_PRESENTATION", value),
+        Field::Header => newt_core::process_env::set_var("NEWT_HEADER_SIZE", value),
         // `auto` is the only value that does not parse as a level, because
         // `accepts` already refused everything else. Both dials parse their
         // token and hand it to the SAME writer the typed door uses, so the two
@@ -1677,6 +1733,8 @@ pub(crate) fn run(ask: Ask<'_>, rest: &str) -> Vec<String> {
             Field::EditMode => Some("edit_mode"),
             Field::DialogStyle => Some("dialog_style"),
             Field::DialogLayout => Some("dialog_layout"),
+            Field::Presentation => Some("scroll_banner"),
+            Field::Header => Some("header_size"),
             _ => None,
         };
         if let Some((key, raw)) = saved_key.zip(second.strip_suffix(" --save")) {
@@ -1872,6 +1930,34 @@ mod tests {
 
     fn declining() -> impl Fn(&SurfaceInteraction) -> HumanQuestionOutcome {
         |_| HumanQuestionOutcome::Cancelled
+    }
+
+    #[test]
+    fn framed_preferences_apply_now_and_save_only_on_request() {
+        let _guard = settings_guard();
+        let path = newt_core::Config::user_config_path().unwrap();
+        let saved = run(&declining(), "presentation framed --save");
+        let body = config_fs::read(&path);
+        assert!(body.contains("scroll_banner = false"), "{saved:?}");
+        run(&declining(), "header full --save");
+        let body = config_fs::read(&path);
+        let parsed = toml::from_str::<newt_core::Config>(&body).unwrap();
+        assert!(!parsed.tui.unwrap().scroll_banner);
+        assert!(body.contains(r#"header_size = "full""#));
+        for size in ["compact", "one-line", "full"] {
+            run(&declining(), &format!("header {size}"));
+            assert_eq!(Field::from_token("header").unwrap().current(), size);
+        }
+        run(&declining(), "presentation docked");
+        run(&declining(), "presentation bad --save");
+        run(&declining(), "header bad --save");
+        assert_eq!(
+            Field::from_token("presentation").unwrap().current(),
+            "docked"
+        );
+        assert_eq!(config_fs::read(&path), body);
+        run(&declining(), "presentation docked --save");
+        assert!(config_fs::read(&path).contains("scroll_banner = true"));
     }
 
     #[test]

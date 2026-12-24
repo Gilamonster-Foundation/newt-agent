@@ -246,6 +246,7 @@ UPDATE_DOCS=1 cargo test -p newt-tui the_target_set_doc_is_generated_from_this_r
 | `/settings git-author` | — | field of `/settings` | Tuning | absorb → `/settings git-author` | `~/.newt/receipts.jsonl` |
 | `/settings git-config` | — | field of `/settings` | Tuning | absorb → `/settings git-config` | `~/.newt/receipts.jsonl` |
 | `/settings git-signing` | — | field of `/settings` | Tuning | absorb → `/settings git-signing` | `~/.newt/receipts.jsonl` |
+| `/settings header` | — | field of `/settings` | Tuning | absorb → `/settings header` | `~/.newt/receipts.jsonl` |
 | `/settings initiative` | — | field of `/settings` | Tuning | absorb → `/settings initiative` | `~/.newt/receipts.jsonl` |
 | `/loadout` | — | retired → `/status loadout` | Tuning | keep — it performs | — read-only |
 | `/markdown` | — | retired → `/settings markdown` | Tuning | absorb → `/settings markdown` | `~/.newt/receipts.jsonl` |
@@ -255,6 +256,7 @@ UPDATE_DOCS=1 cargo test -p newt-tui the_target_set_doc_is_generated_from_this_r
 | `/plan` | — | retired → `/roadmap` | Tuning | keep — it performs | — read-only |
 | `/posture` | — | retired → `/settings posture` | Tuning | absorb → `/settings posture` | `~/.newt/receipts.jsonl` |
 | `/settings prefix` | — | field of `/settings` | Tuning | absorb → `/settings prefix` | `~/.newt/receipts.jsonl` |
+| `/settings presentation` | — | field of `/settings` | Tuning | absorb → `/settings presentation` | `~/.newt/receipts.jsonl` |
 | `/prompt` | — | retired → `/settings prompt` | Tuning | absorb → `/settings prompt` | `~/.newt/receipts.jsonl` |
 | `/psyche` | — | `/` command | Tuning | keep — it performs | `~/.newt/receipts.jsonl` |
 | `/settings read-only` | — | field of `/settings` | Tuning | absorb → `/settings read-only` | `~/.newt/receipts.jsonl` |
@@ -266,7 +268,7 @@ UPDATE_DOCS=1 cargo test -p newt-tui the_target_set_doc_is_generated_from_this_r
 | `/thinking` | — | retired → `/settings thinking` | Tuning | absorb → `/settings thinking` | `~/.newt/receipts.jsonl` |
 | `/settings tools` | — | field of `/settings` | Tuning | absorb → `/settings tools` | `~/.newt/receipts.jsonl` |
 
-**96 registered, 34 of them typed as `/` commands (43 tokens).** Absorb 28 · keep 64 · panel 4. Receipts: settings 29 · events 9 · workspace policies 1 · read-only 39 · **missing 18**.
+**98 registered, 34 of them typed as `/` commands (43 tokens).** Absorb 30 · keep 64 · panel 4. Receipts: settings 31 · events 9 · workspace policies 1 · read-only 39 · **missing 18**.
 
 <!-- END GENERATED -->
 

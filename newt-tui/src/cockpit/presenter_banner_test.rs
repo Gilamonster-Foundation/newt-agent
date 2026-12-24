@@ -100,6 +100,7 @@ fn header_reclaims_padding_before_scrolling_the_next_row() {
     let mut session = Session::new(false);
     session.signal(Signal::Configure {
         sticky: true,
+        header: Default::default(),
         percent: 40,
         preview: 3,
         color: newt_core::ColorMode::Mono,
@@ -134,6 +135,7 @@ fn resizing_the_ready_prompt_preserves_empty_space_as_layout() {
         let mut session = Session::new(false);
         session.signal(Signal::Configure {
             sticky,
+            header: Default::default(),
             percent: 40,
             preview: 3,
             color: newt_core::ColorMode::Mono,
@@ -187,6 +189,7 @@ fn a_real_terminal_commits_initialization_without_layout_padding() {
         let mut session = Session::new(false);
         session.signal(Signal::Configure {
             sticky,
+            header: Default::default(),
             percent: 40,
             preview: 3,
             color: newt_core::ColorMode::Mono,
@@ -290,6 +293,7 @@ fn a_real_terminal_pins_or_releases_the_header_without_losing_replies() {
         let mut session = Session::new(false);
         session.signal(Signal::Configure {
             sticky,
+            header: Default::default(),
             percent: 40,
             preview: 3,
             color: newt_core::ColorMode::Mono,
@@ -430,6 +434,7 @@ fn scrolling_logo_marks_the_launch_once_in_native_history() {
     let mut session = Session::new(false);
     session.signal(Signal::Configure {
         sticky: false,
+        header: Default::default(),
         percent: 40,
         preview: 3,
         color: newt_core::ColorMode::Mono,

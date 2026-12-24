@@ -656,6 +656,20 @@ impl<W: Write> Screen<W> {
     /// re-seats the block viewport at its new top. All arithmetic, no queries —
     /// see the module docs.
     fn insert_rows(&mut self, rows: Vec<Row>) -> io::Result<()> {
+        // Keep a reader on its current page while output arrives. These
+        // rows already have their final occurrence IDs. Publish them once
+        // when returning to the primary screen, or before any can expire.
+        #[cfg(feature = "live-spill")]
+        if self.inspection.is_some()
+            && self.scrollback.active
+            && self.scrollback.pending + rows.len() <= TAIL_ROWS
+        {
+            self.scrollback.pending += rows.len();
+            self.tail.extend(rows);
+            self.trim_tail();
+            self.scrollback.invalidate();
+            return Ok(());
+        }
         self.primary()?;
         self.uncover()?;
         self.write_rows(rows)

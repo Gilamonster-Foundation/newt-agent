@@ -184,6 +184,7 @@ fn committed_disclosures_reopen_the_right_occurrence_and_keep_startup_compact() 
     let (mut s, archive) = setup(4);
     s.signal(Signal::Configure {
         sticky: false,
+        header: Default::default(),
         percent: 60,
         preview: 3,
         color: ColorMode::Mono,
@@ -339,6 +340,7 @@ fn zero_preview_shows_all_rows_and_a_click_only_operates_the_handle() {
     press(&mut s, KeyCode::Left);
     s.signal(Signal::Configure {
         sticky: true,
+        header: Default::default(),
         percent: 40,
         preview: 0,
         color: ColorMode::Light,

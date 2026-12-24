@@ -561,9 +561,17 @@ pub(super) fn artwork_row(row: &str, width: usize) -> ratatui::text::Line<'stati
 /// split by replaying the row's SGR state: the presenter resets styles before
 /// writing each physical row.
 pub(crate) fn wrap_row(row: &[u8], cols: usize) -> Vec<Row> {
+    let mut rows = Vec::new();
+    visit_wrapped_row(row, cols, |_, line| rows.push(line));
+    rows
+}
+
+/// Report each physical line and its starting display column in the source.
+/// The history reader can discard off-screen lines as soon as it counts them.
+pub(super) fn visit_wrapped_row(row: &[u8], cols: usize, mut emit: impl FnMut(usize, Row)) {
     let cols = cols.max(1);
     let (tokens, _) = scan(row);
-    let mut rows: Vec<Row> = Vec::new();
+    let mut column = 0;
     let mut cur: Row = Vec::new();
     let mut used = 0usize;
     let mut styling = SgrState::default();
@@ -573,7 +581,8 @@ pub(crate) fn wrap_row(row: &[u8], cols: usize) -> Vec<Row> {
                 for ch in String::from_utf8_lossy(&t).chars() {
                     let w = newt_core::tty::ch_width(ch);
                     if used + w > cols && used > 0 {
-                        rows.push(std::mem::take(&mut cur));
+                        emit(column, std::mem::take(&mut cur));
+                        column += used;
                         cur.extend_from_slice(&styling.prefix());
                         used = 0;
                     }
@@ -589,8 +598,7 @@ pub(crate) fn wrap_row(row: &[u8], cols: usize) -> Vec<Row> {
             _ => {}
         }
     }
-    rows.push(cur);
-    rows
+    emit(column, cur);
 }
 
 #[cfg(test)]
@@ -895,6 +903,17 @@ mod tests {
             vec![('a', 1), ('你', 2), ('b', 1)]
         );
         assert_eq!(plain_cells(b"\x1b[0m"), Vec::new());
+    }
+
+    #[test]
+    fn wrapped_offsets_measure_display_columns_across_colours_and_wide_characters() {
+        let mut starts = Vec::new();
+        visit_wrapped_row(
+            "\x1b[36ma界界b\u{301}cdef\x1b[0m".as_bytes(),
+            4,
+            |start, _| starts.push(start),
+        );
+        assert_eq!(starts, [0, 3, 7]);
     }
 
     #[test]

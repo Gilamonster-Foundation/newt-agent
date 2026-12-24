@@ -238,6 +238,22 @@ const fn cmd_on(
 /// Every top-level slash command, walked from the dispatch (#1981).
 pub(crate) const COMMANDS: &[SlashCommand] = &[
     cmd_on(
+        "presentation",
+        &[],
+        Family::Tuning,
+        Disposition::Absorb,
+        Receipt::Journal,
+        Surface::Native,
+    ),
+    cmd_on(
+        "header",
+        &[],
+        Family::Tuning,
+        Disposition::Absorb,
+        Receipt::Journal,
+        Surface::Native,
+    ),
+    cmd_on(
         "dialog-style",
         &[],
         Family::Tuning,

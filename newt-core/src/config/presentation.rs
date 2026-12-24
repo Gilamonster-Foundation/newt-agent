@@ -277,6 +277,16 @@ pub(super) fn default_tool_output_lines() -> usize {
     20
 }
 
+/// The largest header to show when the terminal has room.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HeaderSize {
+    #[default]
+    Full,
+    Compact,
+    OneLine,
+}
+
 /// How the Rich terminal distinguishes an offered response from its neighbors.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

@@ -47,7 +47,7 @@ pub use permissions::{PermissionPreset, ToolPermissions};
 pub use presentation::{
     markdown_is_session_pinned, session_markdown_mode, session_spill_lines,
     set_session_spill_lines, ColorMode, DialogLayout, DialogStyle, EditMode, FooterMode,
-    MarkdownMode, ThinkingMode,
+    HeaderSize, MarkdownMode, ThinkingMode,
 };
 pub use profile::{
     BundleConfig, PickVia, ProfileConfig, ProfilePick, RetryKnobs, VerifyGateKnobs,
@@ -565,6 +565,9 @@ pub struct TuiConfig {
     /// transcript. Set false for a pinned header when there is room.
     pub scroll_banner: bool,
 
+    /// Maximum header size. Narrow or short panes can temporarily use less.
+    pub header_size: HeaderSize,
+
     /// Live activity height as a share of the available body including its handle.
     #[serde(default = "default_spill_window_percent")]
     pub spill_window_percent: u8,
@@ -999,6 +1002,7 @@ impl Default for TuiConfig {
             prompt: None,
             no_splash: false,
             scroll_banner: true,
+            header_size: HeaderSize::default(),
             spill_window_percent: default_spill_window_percent(),
             prompt_preview_rows: default_prompt_preview_rows(),
             mouse_viewport: default_mouse_viewport(),
@@ -2386,7 +2390,11 @@ impl Config {
     /// absent and preserving the rest of the document — comments, formatting,
     /// and any `[tui.*]` subtables (#2569 is what happens when a subtable is
     /// treated as the table). PURE: the caller owns the filesystem write.
-    pub fn with_tui_key(text: &str, key: &str, value: &str) -> Result<String> {
+    pub fn with_tui_key(
+        text: &str,
+        key: &str,
+        value: impl Into<toml_edit::Value>,
+    ) -> Result<String> {
         let mut doc = text
             .parse::<toml_edit::DocumentMut>()
             .map_err(|e| NewtError::Config(format!("config is not valid TOML: {e}")))?;

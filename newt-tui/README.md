@@ -72,18 +72,33 @@ sessions ignore the file.
 
 On a capable Unix terminal, Newt starts in **Docked** mode. The logo
 scrolls up with the first reply and the editor stays at the bottom.
-Use **Framed** mode to keep the header visible with the model, plan
-progress, version and current state. The header steps aside below 20
-columns or 8 available rows and returns when the pane grows. Resizing
-keeps the same session, editor and draft.
+In `/settings` → **Session**, choose **terminal presentation** → **framed** to keep
+the header visible. Framed is experimental. Choose **header size** to
+change how much room the header takes. Both settings apply immediately.
+Append `--save` to keep a choice for future sessions.
+
+```text
+/settings presentation framed --save
+/settings header full --save
+```
+
+| Header | Rows | Contents |
+| --- | ---: | --- |
+| `/settings header full` | 8 | Logo, model, progress, version and state |
+| `/settings header compact` | 3 | Model and state, shortcuts, progress or version |
+| `/settings header one-line` | 1 | Model and state |
+
+The size is a maximum. A smaller pane steps down through these sizes.
+Below 20 columns or 8 available rows the pinned header steps aside.
+Growing the pane restores your choice and keeps your draft. To let the
+header scroll again, run `/settings presentation docked`.
 
 Use `--plain` or `NEWT_FOOTER=off` for **Stream**. Newt also uses Stream
 for redirected input or output, `TERM=dumb`, unknown terminal size, or
 when starting with fewer than 12 columns or 5 rows. If you start in
 Stream, enlarge the pane and start another session to use the Rich UI.
 
-Small panes use a shorter header. Open
-**▶ Initialization** to read the startup messages and see the logo again.
+Open **▶ Initialization** to read the startup messages and see the logo again.
 You can also press **F6**, **Home**, then **Right**. **Esc** returns to the draft.
 
 | Behavior | Built-in layout in `~/.newt/config.toml` under `[tui]` | Custom layout on `banner` |
@@ -95,7 +110,10 @@ In a scrolling session, the logo and version mark the start of the run in
 terminal history. The startup messages fold into **▶ Initialization** just
 below the logo. Scroll back to find the start even after Newt exits.
 
-When using `NEWT_TUI_LAYOUT`, change `pin` and reload with **Ctrl+Space**
+The `[tui]` key `header_size` accepts `"full"` (default), `"compact"` and
+`"one-line"`. Set `NEWT_TUI_PRESENTATION` or `NEWT_HEADER_SIZE` to override
+the saved choices at launch. An explicit `NEWT_TUI_LAYOUT` file owns
+the banner's presence and pinning. Change `pin` and reload with **Ctrl+Space**
 then **l** to switch during a chat. Re-enable `on_reach` to bring the
 header back. Remove the `banner` node to start without a header.
 
@@ -107,9 +125,12 @@ The scrollbar appears while you read. With a pinned header it also appears
 as soon as the transcript overflows. Click either arrow or the track, or
 drag the thumb. The plan, draft and footer stay in place.
 
-Once you scroll up, use **Page Up**, **Page Down** or **Home** to read
-the most recent 512 transcript rows. **End** or **Esc** returns to the
-latest reply. Typing resumes your draft.
+In Framed mode, **Page Up** also works without a mouse once the transcript
+overflows. Use **Page Up**, **Page Down** or **Home** to read the most recent
+512 transcript rows. New output follows the live end until you scroll up.
+While you read, Newt keeps your place as output arrives or the pane resizes.
+If older rows leave the window, a marker points to **F8** for the transcript.
+**End** or **Esc** returns to the latest reply. Typing resumes your draft.
 
 For older lines or the original output of a shell command, use **Alt+wheel
 up**, then scroll in your terminal. Terminal history is plain text. Press

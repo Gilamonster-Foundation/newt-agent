@@ -484,19 +484,22 @@ startup output in memory, strips terminal controls, and identifies an
 evicted prefix. Reopening the preamble reads that memory. It never repeats
 setup, appends to a saved conversation or rewrites native scrollback.
 
-Only an explicitly focused inspector uses the Rich pager's temporary
-screen. Some terminals save live rows to native scrollback before reporting
+The Rich pager uses a temporary screen for focused inspection.
+Some terminals save live rows to native scrollback before reporting
 a resize. The temporary screen keeps those rows, including the unsubmitted
 draft, out of that history. As with F4 inspection during a turn (#2444),
 the presenter keeps the keyboard and the live session. It restores the
-primary screen for transcript writes, questions and exit. Startup and
-ordinary editing stay inline.
+primary screen for committed output, questions and exit.
+
+The [Framed terminal decision](framed_terminal.md) supersedes the history
+ownership rules here for the opt-in Framed viewport.
 
 The default Docked session lets the logo scroll. Opting into Framed mode
 keeps the header at the top when space permits. It shows the logo and build
-version beside live session status, model and plan progress. Small panes
-get a compact view, and the history reader normally gets one status line. The
-presenter moves the pinned rows aside while writing to native scrollback.
+version beside live session status, model and plan progress. The operator
+can select a header with eight lines, three lines or a single line. Small
+panes shrink the header temporarily. The presenter moves the pinned rows
+aside while writing to native scrollback.
 With a scrolling header the presenter writes the ready artwork and version
 once, directly above **▶ Initialization · Session ready**. Both scroll with
 the conversation. The logo marks the launch in native history. Click the
@@ -511,6 +514,7 @@ let it scroll away. When using the built-in layout, configure it here.
 ```toml
 [tui]
 scroll_banner = true       # default Docked mode, false requests Framed
+header_size = "full"       # full, compact or one-line
 spill_window_percent = 40  # includes the handle, clamped to 1 through 100
 ```
 
