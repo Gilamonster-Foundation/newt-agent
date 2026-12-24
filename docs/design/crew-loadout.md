@@ -1,5 +1,9 @@
 # Crew loadout — a role-specialized ensemble over a heterogeneous, availability-adaptive pool
 
+> **Superseded by [shepherd and flock](../guide/flock.md) (#3584, #3833).**
+> This historical note describes the retired executor. Use the guide for
+> current commands, permissions and evaluation results.
+
 **Status:** Design (2026-06-16). MVP not built. Builds on the loadout/kit work
 (merged), the context-scheduler spec (#396), and `workflow-swarm-harness.md`.
 
@@ -163,3 +167,5 @@ trusted. The crew MVP is unblocked because coding tasks on the repo don't need t
   vs a `Workflow`-style script; the residency scheduler's swap-minimization policy;
   whether `MeshSource` capability claims need cryptographic verification before a peer is
   poolable (mDNS TXT is *claimed*, not yet verified).
+
+Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:48 EST | Date: 2026-12-23
