@@ -878,12 +878,11 @@ A deviation is only real if the system *enforces* the bound. Two enforcement poi
   (`newt-core/tests/config_project_trust.rs`, real-resource `#[serial]` — plants a walked-up
   `.newt/config.toml` with an RCE provider + lifecycle command + host shell + exfil endpoint, runs
   real `Config::resolve()`, asserts every control-plane key is absent from the resolved config while
-  a benign `[context]` preference survives; step-7.2 extended it to `[crews.*]` + `[loadouts.*]`).
-  Neutering `strip_control_plane` re-admits them. step-7.2 (convergence audit) added `crews` +
-  `loadouts` to `CONTROL_PLANE_KEYS`: a `crews[].test` is a `sh -c` verification command run on
-  `newt crew`, and a bare `[loadouts.*]` passes validation, so an overlay could otherwise mint a
-  (confined) command by declaring the sole auto-selected crew.
-- **Status:** CLOSED (fail-closed) — step-7.1 + step-7.2 (crews/loadouts) · owner: — · review-by: when a `newt config adopt`
+  a benign `[context]` preference survives). This includes the `[loadouts.*]` case.
+  After #3584 and #3833, the retired member tables and drop-ins fail to load
+  even if a project layer would have hidden them. The CLI regression lives in
+  `newt-cli/tests/it/retired.rs`.
+- **Status:** CLOSED (fail-closed) — step-7.1 + step-7.2 (loadouts and retired member config) · owner: — · review-by: when a `newt config adopt`
   path or the ambient-base control-plane strip is designed.
 
 ### noninteractive-launch-policy
@@ -1554,3 +1553,5 @@ When you must cut a corner to get function:
 4. Write the **closure criterion** as a runtime check.
 5. `ocap-check` then holds the line; closing the deviation later is a single ratchet click
    that unlocks the capability — convergence back to the proper OCAP vision, by construction.
+
+Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 17:48 EST | Date: 2026-12-23
