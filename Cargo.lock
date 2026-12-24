@@ -4577,7 +4577,6 @@ dependencies = [
  "newt-mcp-server",
  "newt-policy",
  "newt-router",
- "newt-scheduler",
  "newt-skills",
  "newt-tui",
  "predicates",
@@ -5024,23 +5023,6 @@ name = "newt-router"
 version = "0.9.0"
 dependencies = [
  "serde",
-]
-
-[[package]]
-name = "newt-scheduler"
-version = "0.9.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "newt-core",
- "newt-inference",
- "newt-policy",
- "newt-router",
- "reqwest",
- "serde",
- "serde_json",
- "tokio",
- "wiremock",
 ]
 
 [[package]]
