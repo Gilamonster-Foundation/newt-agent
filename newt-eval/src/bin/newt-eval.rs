@@ -67,7 +67,7 @@ enum Command {
     /// Grade an arbitrary post-run workspace against a case's structural
     /// evaluators — decoupled from running. Reconstructs the diff (fixture →
     /// workspace) and applies the case's `diff_*`/`pattern_match`/`rust_compiles`/
-    /// `tests_pass` evaluators. The ratchet matrix uses this to score plan/crew
+    /// `tests_pass` evaluators. The ratchet matrix uses this to score plan/flock
     /// worktrees. Exit 0 if all evaluators pass, 2 if any fails.
     Grade(GradeArgs),
 }
@@ -114,7 +114,7 @@ struct GradeArgs {
     /// Name of the case to grade against (e.g. `007-add-struct-method`).
     #[arg(long)]
     case: String,
-    /// The post-run workspace tree to grade (a `crew/*` worktree, a
+    /// The post-run workspace tree to grade (a `flock/*` worktree, a
     /// hand-edited dir — any produced output).
     #[arg(long)]
     workspace: PathBuf,

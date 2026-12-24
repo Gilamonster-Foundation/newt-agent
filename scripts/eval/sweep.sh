@@ -13,24 +13,24 @@
 #
 # HONEST TRIALS: a row counts toward n only if the model was actually
 # exercised. Rows that are really infrastructure failures wearing a FAIL
-# label — crew "no_crew_branch_infra" (dead endpoint / model not pulled;
+# label — flock "no_flock_branch_infra" (dead endpoint / model not pulled;
 # ratchet.sh discriminates from the plan log, #820) or single-mode output
 # with an EMPTY tests_pass (the evaluator never ran) — are logged to
-# errors.log and retried on resume, never appended. A crew run where real
-# inference happened but nothing landed ("no_crew_branch_exercised") is a
+# errors.log and retried on resume, never appended. A flock run where real
+# inference happened but nothing landed ("no_flock_branch_exercised") is a
 # LEGITIMATE behavioral FAIL and counts. If a model group's FIRST contact
 # is an infra failure the whole group is skipped this invocation
 # (dead-endpoint canary): a 20-hour sweep must not fill with well-formed
 # connection noise and report DONE.
 #
-# MODEL/ENDPOINT PAIRING: in crew mode ratchet.sh's --model is label-only —
+# MODEL/ENDPOINT PAIRING: in flock mode ratchet.sh's --model is label-only —
 # what actually runs comes from $NEWT_CONFIG (newt plan honors it). In single
 # mode the ACP worker IGNORES config [[backends]] of kind="ollama" and
 # discovers its endpoint, honoring $OLLAMA_HOST verbatim. So per swept model
 # this driver (a) generates an ephemeral $NEWT_CONFIG from a {{MODEL}}
 # template and asserts the substituted, uncommented `model = "..."` line, and
 # (b) exports $OLLAMA_HOST from that config's endpoint — one variable feeds
-# label, crew config, and single-mode endpoint alike.
+# label, flock config, and single-mode endpoint alike.
 #
 # SECURITY (RATCHET.md invariant): no home-network specifics land in anything
 # this script writes under results/. Models are NAMES; endpoints live only in
@@ -42,7 +42,7 @@
 # Usage:
 #   scripts/eval/sweep.sh --out scripts/eval/results/sweeps/<name> \
 #       --tasks T2-humanize-duration,010-decompose-god-function \
-#       --modes single,crew \
+#       --modes single,flock \
 #       --models qwen2.5-coder:14b,qwen3-coder:30b --trials 5 [--coder]
 #   scripts/eval/sweep.sh --out <dir> --status     # completion grid; no runs
 #   scripts/eval/sweep.sh --out <dir> --reap       # rm the throwaway tree
@@ -135,10 +135,10 @@ validate_row() { # row model
 
 # Infra classification: a row that graded nothing because the run or the
 # grader could not execute. ERROR(..) in either mode (#2317: a dead worker, a
-# crew that never reached a model, a grader that could not run the spec).
-# Legacy rows: crew's no_crew_branch_infra marker (or the bare no_crew_branch,
+# flock that never reached a model, a grader that could not run the spec).
+# Legacy rows: flock's no_flock_branch_infra marker (or the bare no_flock_branch,
 # kept conservative), and a single row with no tests_pass value at all.
-# no_crew_branch_exercised means real inference happened and the crew landed
+# no_flock_branch_exercised means real inference happened and the flock landed
 # nothing — a LEGITIMATE behavioral FAIL that counts toward n (#820).
 row_is_infra() { # row
   local mode behavioral details tp
@@ -147,10 +147,10 @@ row_is_infra() { # row
   details="$(printf '%s' "$1" | awk -F'\t' '{print $6}')"
   case "$behavioral" in ERROR\(*) return 0;; esac
   case "$mode" in
-    crew)
+    flock)
       case "$details" in
-        *no_crew_branch_exercised*) return 1;;
-        *no_crew_branch*) return 0;;
+        *no_flock_branch_exercised*) return 1;;
+        *no_flock_branch*) return 0;;
       esac;;
     single)
       tp="$(printf '%s' "$details" | sed -n 's/.*tests_pass=\([^ ]*\).*/\1/p')"
@@ -240,65 +240,65 @@ self_test() {
   local grid="$sb/sweep.grid" tsv="$sb/sweep.tsv" fails=0
   t() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails+1)); fi; }
 
-  grid_merge "$grid" T2 crew m1 2
-  grid_merge "$grid" T2 crew m2 2
-  grid_merge "$grid" T2 crew m1 5   # raise, never lower
-  grid_merge "$grid" T2 crew m1 3
+  grid_merge "$grid" T2 flock m1 2
+  grid_merge "$grid" T2 flock m2 2
+  grid_merge "$grid" T2 flock m1 5   # raise, never lower
+  grid_merge "$grid" T2 flock m1 3
   t "grid_merge dedups + keeps max trials" \
-    '[ "$(wc -l < "$grid")" -eq 2 ] && grep -qFx "$(printf "T2\tcrew\tm1\t5")" "$grid"'
-  t "grid_target reads the recorded authority" '[ "$(grid_target "$grid" T2 crew m1)" = 5 ]'
+    '[ "$(wc -l < "$grid")" -eq 2 ] && grep -qFx "$(printf "T2\tflock\tm1\t5")" "$grid"'
+  t "grid_target reads the recorded authority" '[ "$(grid_target "$grid" T2 flock m1)" = 5 ]'
 
-  printf 'RATCHET\tT2\tcrew\tm1\tPASS\tleaves=1\t2026-01-01T00:00:00Z\t100\n' >> "$tsv"
-  printf 'RATCHET\tT2\tcrew\tm1\tFAIL\tleaves=3\t2026-01-01T00:10:00Z\t200\n' >> "$tsv"
-  t "count_done counts PASS and FAIL rows"   '[ "$(count_done "$tsv" T2 crew m1)" = 2 ]'
-  t "count_done is cell-scoped"              '[ "$(count_done "$tsv" T2 crew m2)" = 0 ]'
-  t "count_done tolerates a missing tsv"     '[ "$(count_done "$sb/none.tsv" T2 crew m1)" = 0 ]'
+  printf 'RATCHET\tT2\tflock\tm1\tPASS\tleaves=1\t2026-01-01T00:00:00Z\t100\n' >> "$tsv"
+  printf 'RATCHET\tT2\tflock\tm1\tFAIL\tleaves=3\t2026-01-01T00:10:00Z\t200\n' >> "$tsv"
+  t "count_done counts PASS and FAIL rows"   '[ "$(count_done "$tsv" T2 flock m1)" = 2 ]'
+  t "count_done is cell-scoped"              '[ "$(count_done "$tsv" T2 flock m2)" = 0 ]'
+  t "count_done tolerates a missing tsv"     '[ "$(count_done "$sb/none.tsv" T2 flock m1)" = 0 ]'
   {
-    printf 'RATCHET\tT3\tcrew\tm1\tUNGRADABLE(no_spec)\tgrader=none\tts\t1\n'
-    printf 'RATCHET\tT3\tcrew\tm1\tPASS?gameable\tleaves=1\tts\t1\n'
-    printf 'RATCHET\tT3\tcrew\tm1\tERROR(timeout)\tgrader=none\tts\t1\n'
+    printf 'RATCHET\tT3\tflock\tm1\tUNGRADABLE(no_spec)\tgrader=none\tts\t1\n'
+    printf 'RATCHET\tT3\tflock\tm1\tPASS?gameable\tleaves=1\tts\t1\n'
+    printf 'RATCHET\tT3\tflock\tm1\tERROR(timeout)\tgrader=none\tts\t1\n'
   } >> "$tsv"
-  t "count_done counts UNGRADABLE and legacy rows, not ERROR" '[ "$(count_done "$tsv" T3 crew m1)" = 2 ]'
+  t "count_done counts UNGRADABLE and legacy rows, not ERROR" '[ "$(count_done "$tsv" T3 flock m1)" = 2 ]'
 
-  printf 'RATCHET\tT2\tcrew\tm1' >> "$tsv"        # torn row, no newline
-  t "torn row does not count"                '[ "$(count_done "$tsv" T2 crew m1)" = 2 ]'
+  printf 'RATCHET\tT2\tflock\tm1' >> "$tsv"        # torn row, no newline
+  t "torn row does not count"                '[ "$(count_done "$tsv" T2 flock m1)" = 2 ]'
   repair_tsv_tail "$tsv"
-  printf 'RATCHET\tT2\tcrew\tm1\tPASS\tx\tts\t1\n' >> "$tsv"
-  t "repair_tsv_tail isolates the fragment"  '[ "$(count_done "$tsv" T2 crew m1)" = 3 ]'
+  printf 'RATCHET\tT2\tflock\tm1\tPASS\tx\tts\t1\n' >> "$tsv"
+  t "repair_tsv_tail isolates the fragment"  '[ "$(count_done "$tsv" T2 flock m1)" = 3 ]'
   repair_tsv_tail "$tsv"
-  t "repair_tsv_tail is idempotent on clean tails" '[ "$(count_done "$tsv" T2 crew m1)" = 3 ]'
+  t "repair_tsv_tail is idempotent on clean tails" '[ "$(count_done "$tsv" T2 flock m1)" = 3 ]'
 
   local good bad
-  good="$(printf 'RATCHET\tT2\tcrew\tm1\tPASS\tx')"
-  bad="$(printf 'RATCHET\tT2\tcrew\tOTHER\tPASS\tx')"
+  good="$(printf 'RATCHET\tT2\tflock\tm1\tPASS\tx')"
+  bad="$(printf 'RATCHET\tT2\tflock\tOTHER\tPASS\tx')"
   t "validate_row accepts a matching row"    'validate_row "$good" m1'
   t "validate_row rejects a mislabeled row"  '! validate_row "$bad" m1'
   t "validate_row rejects a non-row"         '! validate_row "timed out" m1'
 
-  local infra_crew infra_single beh_single beh_crew infra_marked exercised
-  infra_crew="$(printf 'RATCHET\tT2\tcrew\tm1\tFAIL\tplan_rc=1 no_crew_branch (see x)')"
-  infra_marked="$(printf 'RATCHET\tT2\tcrew\tm1\tFAIL\tplan_rc=1 no_crew_branch_infra (see x)')"
-  exercised="$(printf 'RATCHET\tT2\tcrew\tm1\tFAIL\tplan_rc=1 no_crew_branch_exercised dir=/x')"
+  local infra_flock infra_single beh_single beh_flock infra_marked exercised
+  infra_flock="$(printf 'RATCHET\tT2\tflock\tm1\tFAIL\tplan_rc=1 no_flock_branch (see x)')"
+  infra_marked="$(printf 'RATCHET\tT2\tflock\tm1\tFAIL\tplan_rc=1 no_flock_branch_infra (see x)')"
+  exercised="$(printf 'RATCHET\tT2\tflock\tm1\tFAIL\tplan_rc=1 no_flock_branch_exercised dir=/x')"
   infra_single="$(printf 'RATCHET\tT2\tsingle\tm1\tFAIL\ttests_pass= all_evaluators_ok=no')"
   beh_single="$(printf 'RATCHET\tT2\tsingle\tm1\tFAIL\ttests_pass=fail all_evaluators_ok=no')"
-  beh_crew="$(printf 'RATCHET\tT2\tcrew\tm1\tFAIL\tleaves=3 plan_rc=1 dir=/x')"
-  t "row_is_infra: legacy bare no_crew_branch"        'row_is_infra "$infra_crew"'
-  t "row_is_infra: marked no_crew_branch_infra"       'row_is_infra "$infra_marked"'
+  beh_flock="$(printf 'RATCHET\tT2\tflock\tm1\tFAIL\tleaves=3 plan_rc=1 dir=/x')"
+  t "row_is_infra: legacy bare no_flock_branch"        'row_is_infra "$infra_flock"'
+  t "row_is_infra: marked no_flock_branch_infra"       'row_is_infra "$infra_marked"'
   t "row_is_infra: EXERCISED no-land counts as trial" '! row_is_infra "$exercised"'
   t "row_is_infra: single empty tests_pass"  'row_is_infra "$infra_single"'
   t "row_is_infra: real single FAIL counts"  '! row_is_infra "$beh_single"'
-  t "row_is_infra: real crew FAIL counts"    '! row_is_infra "$beh_crew"'
-  local err_single err_crew ungradable
+  t "row_is_infra: real flock FAIL counts"    '! row_is_infra "$beh_flock"'
+  local err_single err_flock ungradable
   err_single="$(printf 'RATCHET\tT2\tsingle\tm1\tERROR(timeout)\tgrader=none tests_pass=ok')"
-  err_crew="$(printf 'RATCHET\tT2\tcrew\tm1\tERROR(infra)\tplan_rc=1 dir=/x')"
-  ungradable="$(printf 'RATCHET\tT2\tcrew\tm1\tUNGRADABLE(no_tests_ran)\tgrader=grade_spec dir=/x')"
+  err_flock="$(printf 'RATCHET\tT2\tflock\tm1\tERROR(infra)\tplan_rc=1 dir=/x')"
+  ungradable="$(printf 'RATCHET\tT2\tflock\tm1\tUNGRADABLE(no_tests_ran)\tgrader=grade_spec dir=/x')"
   t "row_is_infra: single ERROR is infra even with a tests_pass value" 'row_is_infra "$err_single"'
-  t "row_is_infra: crew ERROR is infra"      'row_is_infra "$err_crew"'
+  t "row_is_infra: flock ERROR is infra"      'row_is_infra "$err_flock"'
   t "row_is_infra: UNGRADABLE is a completed trial, not infra" '! row_is_infra "$ungradable"'
 
   t "grid_complete false while trials missing" '! grid_complete "$grid" "$tsv"'
-  for _ in 1 2; do printf 'RATCHET\tT2\tcrew\tm1\tFAIL\tx\tts\t1\n' >> "$tsv"; done
-  for _ in 1 2; do printf 'RATCHET\tT2\tcrew\tm2\tPASS\tx\tts\t1\n' >> "$tsv"; done
+  for _ in 1 2; do printf 'RATCHET\tT2\tflock\tm1\tFAIL\tx\tts\t1\n' >> "$tsv"; done
+  for _ in 1 2; do printf 'RATCHET\tT2\tflock\tm2\tPASS\tx\tts\t1\n' >> "$tsv"; done
   t "grid_complete true when every cell reaches target" 'grid_complete "$grid" "$tsv"'
 
   mkdir -p "$TMP_ROOT/self-test/x" 2>/dev/null
@@ -335,7 +335,7 @@ preflight() {
     [ -f "$REPO/newt-eval/cases/$task/case.toml" ] || die "no case at newt-eval/cases/$task"
   done
   for mode in ${MODES//,/ }; do
-    case "$mode" in single|crew) :;; *) die "--modes entries must be single|crew (got '$mode')";; esac
+    case "$mode" in single|flock) :;; *) die "--modes entries must be single|flock (got '$mode')";; esac
   done
   case "$KEEP" in fail|all|none) :;; *) die "--keep must be fail|all|none";; esac
 }
@@ -407,7 +407,7 @@ run_sweep() {
     endpoint="$(sed -n 's/^[[:space:]]*endpoint[[:space:]]*=[[:space:]]*"\(.*\)".*/\1/p' "$cfg" | head -1)"
     [ -n "$endpoint" ] || die "no endpoint in generated config for $model"
     # One variable feeds all three consumers of "which model/backend":
-    export NEWT_CONFIG="$cfg"       # crew: newt plan resolves this
+    export NEWT_CONFIG="$cfg"       # flock: newt plan resolves this
     export OLLAMA_HOST="$endpoint"  # single: the ACP worker honors this verbatim
     for task in ${TASKS//,/ }; do
       [ "$group_skip" = 1 ] && break

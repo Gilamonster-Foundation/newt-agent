@@ -137,7 +137,7 @@ ${deltaTable.length ? `\n## Baseline delta (embed verbatim)\n${deltaTable.join('
 
 You MAY additionally read up to 5 of these FAIL run dirs' .plan.log files for qualitative color (quote what you cite): ${failDirs.slice(0, 5).join(', ') || '(none)'}
 
-Structure: ## Summary (3-5 sentences, honest, lead with what is and is not statistically supported), ## Per-cell results, ## Per-rung pooled, ${deltaTable.length ? '## Baseline comparison, ' : ''}## Failure pointers (list the FAIL and ungradable run dirs for /crew-autopsy), ## Caveats (n<5 cells, ungradable rows, partial status). Write the file, then return a 5-sentence summary of what the data shows.`,
+Structure: ## Summary (3-5 sentences, honest, lead with what is and is not statistically supported), ## Per-cell results, ## Per-rung pooled, ${deltaTable.length ? '## Baseline comparison, ' : ''}## Failure pointers (list the FAIL and ungradable run dirs for /flock-autopsy), ## Caveats (n<5 cells, ungradable rows, partial status). Write the file, then return a 5-sentence summary of what the data shows.`,
   { label: 'report', phase: 'Report', effort: 'high' })
 
 return {

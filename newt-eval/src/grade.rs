@@ -8,7 +8,7 @@
 //!   from the case fixture to the tree. Diagnostics, never the grade.
 //! * **Behavioral** — [`grade_behavioral`], the ONE canonical grader (#2317):
 //!   the case's withheld `grade_spec.rs`, run against a copy of the tree. Single
-//!   mode (`newt-eval run`) and crew mode (`newt-eval grade`, from
+//!   mode (`newt-eval run`) and flock mode (`newt-eval grade`, from
 //!   `scripts/eval/ratchet.sh`) both call it, so the same tree gets the same
 //!   verdict, limits and record whichever mode produced it.
 

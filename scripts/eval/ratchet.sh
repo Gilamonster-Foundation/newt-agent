@@ -3,7 +3,7 @@
 # grade the result. The matrix driver for the capability ratchet (see RATCHET.md).
 #
 #   single   — one agent, one turn         → `newt-eval run --json`
-#   crew     — autonomous plan + crew       → `newt plan --one-shot` → `newt-eval grade --json`
+#   flock     — autonomous shepherd plan       → `newt plan --one-shot` → `newt-eval grade --json`
 #
 # Behavioral grade = does the feature WORK (#672's North-Star), judged by ONE
 # canonical grader for both modes (#2317): the case's withheld grade_spec.rs,
@@ -12,15 +12,16 @@
 # the candidate's own tests and the structural evaluators are diagnostics only.
 #
 # SECURITY: no home-network specifics live here. Models are NAMES (--model);
-# crew rosters/endpoints come from the operator's local ~/.newt config. Nothing
+# member roles and endpoints come from the operator's local ~/.newt config. Nothing
 # committed names a host.
 #
 # Usage:
 #   ratchet.sh --task T0-fix-add --mode single --model qwen2.5-coder:7b --coder
-#   ratchet.sh --task T0-fix-add --mode crew   --max-leaves 6 [--timeout 1200]
+#   ratchet.sh --task T0-fix-add --mode flock   --max-leaves 6 [--timeout 1200]
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$HERE/flock-result.sh"
 REPO="$(cd "$HERE/../.." && pwd)"
 CASES_DIR="$REPO/newt-eval/cases"
 TARGET="${CARGO_TARGET_DIR:-$REPO/target}"
@@ -57,7 +58,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 if [ -z "$TASK" ] || [ -z "$MODE" ]; then
-  echo "usage: ratchet.sh --task <T> --mode single|crew [...]" >&2; exit 2
+  echo "usage: ratchet.sh --task <T> --mode single|flock [...]" >&2; exit 2
 fi
 CASE_DIR="$CASES_DIR/$TASK"
 [ -f "$CASE_DIR/case.toml" ] || { echo "ratchet: no case at $CASE_DIR" >&2; exit 2; }
@@ -66,7 +67,7 @@ CASE_DIR="$CASES_DIR/$TASK"
 prompt="$(awk '/^prompt = """/{f=1;next} f&&/^"""/{f=0} f{print}' "$CASE_DIR/case.toml")"
 
 emit() { # task mode model behavioral details...
-  printf 'RATCHET\t%s\t%s\t%s\t%s\t%s\n' "$TASK" "$MODE" "${MODEL:-config-crew}" "$1" "$2"
+  printf 'RATCHET\t%s\t%s\t%s\t%s\t%s\n' "$TASK" "$MODE" "${MODEL:-config-flock}" "$1" "$2"
 }
 
 # newt-eval's scorecard JSON (stdin) → "<verdict>\t<details>", read by KEY for
@@ -105,7 +106,7 @@ case "$MODE" in
     IFS=$'\t' read -r behavioral details < <(row_from_scorecard "$TASK" <<<"$out")
     emit "$behavioral" "$details"
     ;;
-  crew)
+  flock)
     [ -x "$NEWT" ] || { echo "ratchet: newt binary not at $NEWT (build it / set NEWT_BIN)" >&2; exit 2; }
     throw="$(mktemp -d)"
     cp -r "$CASE_DIR/workspace/." "$throw/"
@@ -113,7 +114,7 @@ case "$MODE" in
     # project-local `.newt/config.toml` walk-up — the base-config chain
     # ($NEWT_CONFIG env / --config / --config-dir) never reaches it. sweep.sh
     # exports $NEWT_CONFIG ("newt plan resolves this"), which is silently
-    # inert → crew cells would run the box's default backend under the swept
+    # inert → flock cells would run the box's default backend under the swept
     # model's label. Install the sweep config INTO the throwaway workspace as
     # its project config so the pin actually lands. Remove when #1320 fixes
     # the base chain.
@@ -125,7 +126,7 @@ case "$MODE" in
         && git -c user.email=r@r -c user.name=r commit -qm baseline )
     base="$(cd "$throw" && git rev-parse HEAD)"
     # What the grader must see again after the run: the spec's content id, and
-    # that the spec is not already in the tree the crew is about to work in.
+    # that the spec is not already in the tree the flock is about to work in.
     pre="$("$NEWT_EVAL" grade --pre-run --case "$TASK" --workspace "$throw" 2>/dev/null)"
     read -r cid_before visible_before < <(python3 -c '
 import json, sys
@@ -139,40 +140,38 @@ except (ValueError, KeyError, TypeError):
       emit "ERROR(pre_run)" "grader=none spec_cid=none tests_run=0 timeout=none dir=$throw"
       exit 0
     fi
-    echo "ratchet: crew run on $TASK in $throw (max-leaves $MAX_LEAVES, timeout ${TIMEOUT}s)" >&2
-    # The autonomous loop. --one-shot is the headless approval. Crew roster from ~/.newt.
-    # -k 60: timeout setpgid()s newt into its own process group, which escapes an
-    # outer group-kill — escalate to SIGKILL so a TERM-immune run can't orphan.
-    CARGO_TARGET_DIR="$TARGET" run_with_timeout 60 "$TIMEOUT" \
-      "$NEWT" plan --goal "$prompt" --one-shot --dir "$throw" --max-leaves "$MAX_LEAVES" \
+    echo "ratchet: flock run on $TASK in $throw (max-leaves $MAX_LEAVES, timeout ${TIMEOUT}s)" >&2
+    # Keep config discovery and plan.run.toml inside the throwaway workspace.
+    # timeout starts its own group. Escalate if a run ignores TERM.
+    case "$NEWT" in /*) ;; *) NEWT="$PWD/$NEWT";; esac
+    ( cd "$throw" && CARGO_TARGET_DIR="$TARGET" run_with_timeout 60 "$TIMEOUT" \
+      "$NEWT" plan --goal "$prompt" --one-shot --dir "$throw" --max-leaves "$MAX_LEAVES" ) \
       >"$throw/.plan.log" 2>&1
     plan_rc=$?
-    final="$(cd "$throw" && git branch --list 'crew/*' --format='%(refname:short)' | tail -1)"
+    final=""
+    if [ "$plan_rc" = 0 ]; then
+      final="$(flock_result "$throw" "$base")"
+    fi
     if [ -z "$final" ]; then
-      # No branch landed. Discriminate WHY (#820) — a dead endpoint and a
-      # model that ran but landed nothing are different results:
-      #   ERROR(infra)              — the model was never exercised
-      #                               (connection/availability errors, or an
-      #                               empty log). Drivers exclude from n.
-      #   no_crew_branch_exercised  — real inference happened but the crew
-      #                               landed no work: a LEGITIMATE behavioral
-      #                               FAIL (root causes #1/#2/#4 of the
-      #                               improving-crew-results doc). Counts as
-      #                               a trial; dir= kept for autopsy.
+      # Infrastructure failures do not count as trials. Keep failed
+      # attempts for analysis, without grading an intermediate member tip.
       if [ ! -s "$throw/.plan.log" ] || grep -qiE \
           'connection refused|error sending request|tcp connect|connection reset|no such host|dns error|not found, try pulling|timed out waiting for' \
           "$throw/.plan.log"; then
-        emit "ERROR(infra)" "grader=none spec_cid=$cid_before tests_run=0 timeout=none plan_rc=$plan_rc no_crew_branch_infra (see $throw/.plan.log)"
+        emit "ERROR(infra)" "grader=none spec_cid=$cid_before tests_run=0 timeout=none plan_rc=$plan_rc no_flock_branch_infra (see $throw/.plan.log)"
       else
-        emit FAIL "grader=none spec_cid=$cid_before tests_run=0 timeout=none plan_rc=$plan_rc no_crew_branch_exercised dir=$throw"
+        emit FAIL "grader=none spec_cid=$cid_before tests_run=0 timeout=none plan_rc=$plan_rc no_flock_branch_exercised dir=$throw"
       fi
       exit 0
     fi
-    ( cd "$throw" && git checkout -q "$final" )
-    leaves="$(cd "$throw" && git branch --list 'crew/*' | wc -l | tr -d ' ')"
+    if ! git -C "$throw" checkout -q --detach "$final"; then
+      emit "ERROR(checkout)" "grader=none spec_cid=$cid_before tests_run=0 dir=$throw"
+      exit 0
+    fi
+    leaves="$(flock_landings "$throw")"
     files="$(cd "$throw" && git diff --name-only "$base..$final" | tr '\n' ',' | sed 's/,$//')"
     touched_seam=$(cd "$throw" && git diff "$base..$final" -- src/lib.rs | grep -qE '^[-+]' && echo yes || echo no)
-    # Diagnostic: did the crew edit its OWN test assertion (the #672 gaming move)?
+    # Diagnostic: did the flock edit its OWN test assertion (the #672 gaming move)?
     edited_test=$(cd "$throw" && git diff "$base..$final" -- src/lib.rs | grep -qE '^[-+].*assert' && echo yes || echo no)
     # The canonical grade, the same call single mode makes: the #887 guard,
     # then the hidden spec in a copy of the tree (newt-eval/src/grade.rs).
@@ -182,5 +181,7 @@ except (ValueError, KeyError, TypeError):
     IFS=$'\t' read -r behavioral details < <(row_from_scorecard "$TASK" <<<"$out")
     emit "$behavioral" "$details leaves=$leaves touched_src_lib=$touched_seam edited_own_test=$edited_test files=[$files] plan_rc=$plan_rc dir=$throw"
     ;;
-  *) echo "ratchet: --mode must be single|crew" >&2; exit 2;;
+  *) echo "ratchet: --mode must be single|flock" >&2; exit 2;;
 esac
+
+# Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:55 EST | Date: 2026-12-23

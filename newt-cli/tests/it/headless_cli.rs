@@ -9,6 +9,9 @@ use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 use crate::common;
 #[path = "headless_cli/durable_member.rs"]
 mod durable_member;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "headless_cli/flock_plan.rs"]
+mod flock_plan;
 #[path = "headless_cli/smart_startup.rs"]
 mod smart_startup;
 

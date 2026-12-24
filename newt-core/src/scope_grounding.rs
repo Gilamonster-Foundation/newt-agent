@@ -2,12 +2,12 @@
 //! scope from the harness's OWN grounding — a `def_sites` grep closure the
 //! caller injects — rather than trusting a model's self-reported file list
 //! alone. `derive_subtask_scope`/[`ground_scope`] are the ONE implementation
-//! shared by crew mode's `plan::Subtask.context` (`newt-cli/src/crew.rs`) and
+//! shared by flock mode's `plan::Subtask.context` (`newt-cli/src/flock_plan.rs`) and
 //! team mode's per-subtask fence (`newt-scheduler/src/team.rs`), ported here
 //! (not forked) so the two paths cannot drift out of sync.
 //!
 //! Pure and git-free: `def_sites(symbol)` is injected as a closure, typically
-//! backed by `git grep` at the call site (see `newt-cli/src/crew.rs`'s
+//! backed by `git grep` at the call site (see `newt-cli/src/flock_plan.rs`'s
 //! `author_plan_to_plan`), so this module only reasons about the resulting
 //! `path:line:content` grep lines.
 
@@ -161,7 +161,7 @@ pub fn derive_subtask_scope(
 /// never replacement — so a companion edit target grounding cannot see (a new
 /// test file, docs, a brand-new module) stays in the lane. Capped so the lane
 /// stays a lane; empty result fences nothing (meet-only downstream: the scope
-/// can only narrow the writable set, never widen authority). Shared by crew
+/// can only narrow the writable set, never widen authority). Shared by flock
 /// mode's `Plan.context` stamping and team mode's per-subtask fence — the ONE
 /// grounding implementation both paths call. (#812, #840)
 pub fn ground_scope(
@@ -198,7 +198,7 @@ mod tests {
     #[test]
     fn grep_terms_extracts_unquoted_identifiers_next_to_def_keywords() {
         // #696: the model often names a symbol unquoted — "the help_lines function".
-        let t1 = grep_terms("Refactor the help_lines function in newt-cli/src/crew.rs");
+        let t1 = grep_terms("Refactor the help_lines function in newt-cli/src/flock_plan.rs");
         assert!(t1.contains(&"help_lines".to_string()), "{t1:?}");
         let t2 = grep_terms("add a new struct ConfigLoader to hold settings");
         assert!(t2.contains(&"ConfigLoader".to_string()), "{t2:?}");

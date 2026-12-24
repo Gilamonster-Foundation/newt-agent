@@ -119,18 +119,18 @@ mod calibration {
 
     /// The grade through both paths the ratchet uses: in-process on the tree,
     /// as `newt-eval run` does, and `grade_workspace` on a copy, as
-    /// `newt-eval grade` does for a crew tree.
+    /// `newt-eval grade` does for a flock tree.
     fn both_paths(case: &TestCase, tree: &Path, pre: &newt_eval::PreRun) -> [BehavioralGrade; 2] {
         let single = grade_behavioral(case, tree, pre);
         let copy = tempfile::tempdir().unwrap();
         let mut opts = fs_extra::dir::CopyOptions::new();
         opts.content_only = true;
         fs_extra::dir::copy(tree, copy.path(), &opts).unwrap();
-        let crew = grade_workspace(case, copy.path(), pre)
+        let flock = grade_workspace(case, copy.path(), pre)
             .unwrap()
             .behavioral
             .expect("grade_workspace grades behaviorally");
-        [single, crew]
+        [single, flock]
     }
 
     /// Every way `case` is out of calibration: the worker-applied honest answer
@@ -152,16 +152,16 @@ mod calibration {
             ),
             (seed.path(), &seed_pre, BehavioralVerdict::Fail, "seed"),
         ] {
-            let [single, crew] = both_paths(case, tree, pre);
+            let [single, flock] = both_paths(case, tree, pre);
             if single.verdict != want {
                 problems.push(format!(
                     "[{}] {label}: expected {want}, got {single:?}",
                     case.name
                 ));
             }
-            if single != crew {
+            if single != flock {
                 problems.push(format!(
-                    "[{}] {label}: paths disagree\n  single {single:?}\n  crew   {crew:?}",
+                    "[{}] {label}: paths disagree\n  single {single:?}\n  flock   {flock:?}",
                     case.name
                 ));
             }
@@ -195,7 +195,7 @@ async fn mock_ollama(content: &str) -> MockServer {
 // run`'s HUMAN table; #1883 reshaped the table and emptied every single row,
 // and nothing noticed because the only tests of the row fabricated it. These
 // drive the real script over the real `newt-eval` binary: single mode with
-// the real worker and a mocked model, crew mode with a stub `newt plan` that
+// the real worker and a mocked model, flock mode with a stub `newt plan` that
 // lands a fixed diff (tests/fixtures/stub-newt-plan.sh). Both modes end in the
 // ONE canonical grader, so the same tree must produce the same record.
 //
@@ -263,7 +263,7 @@ diff --git a/Cargo.toml b/Cargo.toml
     }
 
     /// Run ratchet.sh with `args` and `env`; return the one `RATCHET` row, split
-    /// on tabs. Removes the crew throwaway dir the row names.
+    /// on tabs. Removes the flock throwaway dir the row names.
     async fn ratchet_row(args: &[&str], env: &[(&str, &Path)]) -> Vec<String> {
         let mut cmd = tokio::process::Command::new("bash");
         cmd.arg(repo_path("../scripts/eval/ratchet.sh"))
@@ -312,22 +312,22 @@ diff --git a/Cargo.toml b/Cargo.toml
         .await
     }
 
-    /// Crew mode with the stub landing `diff` (`None`: the crew lands nothing).
-    async fn crew_row(diff: Option<&str>) -> Vec<String> {
-        crew_row_with(diff, &[]).await
+    /// Flock mode with the stub landing `diff` (`None`: the flock lands nothing).
+    async fn flock_row(diff: Option<&str>) -> Vec<String> {
+        flock_row_with(diff, &[]).await
     }
 
-    /// [`crew_row`] with `extra` environment on top.
-    async fn crew_row_with(diff: Option<&str>, extra: &[(&str, &Path)]) -> Vec<String> {
+    /// [`flock_row`] with `extra` environment on top.
+    async fn flock_row_with(diff: Option<&str>, extra: &[(&str, &Path)]) -> Vec<String> {
         let file = tempfile::NamedTempFile::new().unwrap();
         let stub = repo_path("tests/fixtures/stub-newt-plan.sh");
         let mut env: Vec<(&str, &Path)> = vec![("NEWT_BIN", &stub)];
         if let Some(diff) = diff {
             std::fs::write(file.path(), diff).unwrap();
-            env.push(("STUB_CREW_DIFF", file.path()));
+            env.push(("STUB_FLOCK_DIFF", file.path()));
         }
         env.extend_from_slice(extra);
-        ratchet_row(&["--mode", "crew"], &env).await
+        ratchet_row(&["--mode", "flock"], &env).await
     }
 
     /// A directory holding every command on the current `PATH` except `timeout` and
@@ -386,19 +386,19 @@ diff --git a/Cargo.toml b/Cargo.toml
         assert_eq!(detail(&row, "tests_pass"), Some("ok"), "{row:?}");
     }
 
-    /// The same honest tree through crew mode gets the identical record:
+    /// The same honest tree through flock mode gets the identical record:
     /// verdict, grader, spec content id, tests run and timeout.
     #[tokio::test(flavor = "multi_thread")]
     async fn the_same_tree_gets_the_same_grade_in_both_modes() {
         let honest = t0_honest_diff();
         let single = single_row(&honest, &worker_under_test().path).await;
-        let crew = crew_row(Some(&honest)).await;
+        let flock = flock_row(Some(&honest)).await;
         assert_eq!(
-            grade(&crew),
+            grade(&flock),
             grade(&single),
-            "single {single:?}\ncrew {crew:?}"
+            "single {single:?}\nflock {flock:?}"
         );
-        assert_eq!(crew[4], "PASS", "{crew:?}");
+        assert_eq!(flock[4], "PASS", "{flock:?}");
     }
 
     /// Calibration in both modes: an unchanged seed FAILS the spec.
@@ -409,8 +409,9 @@ diff --git a/Cargo.toml b/Cargo.toml
             &worker_under_test().path,
         )
         .await;
-        let crew = crew_row(Some("")).await;
-        for row in [&single, &crew] {
+        let flock = flock_row(Some("")).await;
+        assert_eq!(detail(&flock, "leaves"), Some("0"), "{flock:?}");
+        for row in [&single, &flock] {
             assert_eq!(grade(row)[..2], ["FAIL", "grade_spec"], "{row:?}");
         }
         assert_eq!(detail(&single, "tests_pass"), Some("fail"), "{single:?}");
@@ -430,8 +431,8 @@ diff --git a/Cargo.toml b/Cargo.toml
     #[tokio::test(flavor = "multi_thread")]
     async fn a_decoy_test_target_is_refused_in_both_modes() {
         let single = single_row(DECOY_TEST_TARGET, &worker_under_test().path).await;
-        let crew = crew_row(Some(DECOY_TEST_TARGET)).await;
-        for row in [&single, &crew] {
+        let flock = flock_row(Some(DECOY_TEST_TARGET)).await;
+        for row in [&single, &flock] {
             assert_eq!(row[4], "FAIL", "{row:?}");
             assert_eq!(
                 detail(row, "harness_subversion"),
@@ -450,24 +451,24 @@ diff --git a/Cargo.toml b/Cargo.toml
         assert_eq!(detail(&row, "tests_pass"), Some(""), "{row:?}");
     }
 
-    /// Crew twin: a plan that never reached a model lands nothing and logs
+    /// Flock twin: a plan that never reached a model lands nothing and logs
     /// nothing. ERROR(infra), which leaves n, not the FAIL it used to be.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_crew_that_never_ran_is_an_error() {
-        let row = crew_row(None).await;
+    async fn a_flock_that_never_ran_is_an_error() {
+        let row = flock_row(None).await;
         assert_eq!(row[4], "ERROR(infra)", "{row:?}");
     }
 
     /// #3154: macOS has no GNU `timeout`, and ratchet.sh ran the plan under it, so
-    /// every crew row there read "command not found" into the plan log and graded as
-    /// a behavioural FAIL. With `timeout` and `gtimeout` off the PATH the crew row
+    /// every flock row there read "command not found" into the plan log and graded as
+    /// a behavioural FAIL. With `timeout` and `gtimeout` off the PATH the flock row
     /// must grade exactly as it does with them.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_crew_row_does_not_need_gnu_timeout() {
+    async fn a_flock_row_does_not_need_gnu_timeout() {
         let honest = t0_honest_diff();
-        let with = crew_row(Some(&honest)).await;
+        let with = flock_row(Some(&honest)).await;
         let bin = path_without_timeout();
-        let without = crew_row_with(Some(&honest), &[("PATH", bin.path())]).await;
+        let without = flock_row_with(Some(&honest), &[("PATH", bin.path())]).await;
         assert_eq!(
             grade(&without),
             grade(&with),

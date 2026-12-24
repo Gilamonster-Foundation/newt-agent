@@ -25,13 +25,13 @@ mod turn;
 pub(crate) use turn::TurnClaims;
 
 /// Path-like tokens in assistant prose — the same recognition rule as the
-/// crew planner's claim check (`newt-cli/src/crew.rs::path_tokens`): a token
+/// flock planner's claim check (`newt-cli/src/flock_plan.rs::path_tokens`): a token
 /// containing a `/` with a short alphanumeric extension. Chat-prose
 /// hardening on top of that rule: markdown emphasis/backtick wrapping and
 /// `path:line` suffixes fall away via the split set, trailing sentence
 /// punctuation is trimmed, URL-shaped tokens are skipped, and a token with
 /// no letters (`1.2/3.4`) is not a claim. Order-preserving, deduplicated —
-/// precision over recall, like the crew check.
+/// precision over recall, like the flock check.
 pub(crate) fn path_claims(text: &str) -> Vec<String> {
     let mut seen = std::collections::BTreeSet::new();
     let mut out = Vec::new();

@@ -1,0 +1,104 @@
+//! The plan command must run shepherd even without the old opt-in.
+use super::*;
+use std::path::Path;
+
+fn baseline(home: &Path, repo: &Path) {
+    std::fs::create_dir(repo).unwrap();
+    std::fs::write(repo.join("base.txt"), "complete\n").unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["add", "base.txt"],
+        &["commit", "-qm", "baseline"],
+    ] {
+        let mut git = std::process::Command::new("git");
+        common::isolate(&mut git, home);
+        assert!(git.current_dir(repo).args(args).status().unwrap().success());
+    }
+}
+
+/// Grounds #3584 and #800 through the CLI, real Git worktrees and a loopback
+/// model. Both checks already pass, so neither step should have to land an edit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn default_plan_execution_accepts_two_unchanged_steps() {
+    let peer = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(CaptureThenFinish {
+            requests: Arc::default(),
+        })
+        .mount(&peer)
+        .await;
+    let root = common::isolated_root();
+    let home = root.path();
+    let repo = home.join("repo");
+    baseline(home, &repo);
+    let config = home.join(".newt");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("config.toml"), format!(
+        "default_backend = 'fixture'\n[[backends]]\nname = 'fixture'\nendpoint = '{}'\nmodel = 'fixture'\nkind = 'openai'\napi = 'chat_completions'\n[tui]\nshepherd_attempts = 1\n",
+        peer.uri()
+    )).unwrap();
+
+    let file = repo.join("steps.toml");
+    let log = repo.join("steps.run.toml");
+    let source = r#"[[subtask]]
+id = "first"
+instruction = "Check the existing baseline"
+verify = "test -f base.txt"
+[subtask.caveat_policy]
+fs_read = "all"
+fs_write = "all"
+
+[[subtask]]
+id = "second"
+instruction = "Confirm the same baseline"
+deps = ["first"]
+verify = "test -f base.txt"
+[subtask.caveat_policy]
+fs_read = "all"
+fs_write = "all"
+"#;
+    std::fs::write(&file, source).unwrap();
+    let command = || {
+        let mut cmd = common::newt_at(home);
+        cmd.current_dir(&repo)
+            .env("NEWT_FLOCK_NORMALIZE", "none")
+            .args(["plan", "steps.toml"])
+            .timeout(std::time::Duration::from_secs(60));
+        cmd
+    };
+    command().arg("--shepherd").assert().success();
+    assert!(!log.exists());
+    assert!(peer.received_requests().await.unwrap().is_empty());
+
+    for args in [
+        &["--execute"][..],
+        &["--one-shot", "--locked-verify", "test -f base.txt"],
+    ] {
+        // A one-shot file cannot approve its own checks.
+        let input = if args[0] == "--one-shot" {
+            source.replace("test -f base.txt", "false")
+        } else {
+            source.to_string()
+        };
+        std::fs::write(&file, &input).unwrap();
+        command()
+            .args(args)
+            .assert()
+            .success()
+            .stdout(predicates::str::contains("✓ plan complete"));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), input);
+        let logged =
+            newt_core::plan::Plan::from_toml_str(&std::fs::read_to_string(&log).unwrap()).unwrap();
+        assert!(logged.is_complete());
+        assert_eq!(logged.leaves().len(), 2);
+        assert!(logged
+            .leaves()
+            .iter()
+            .all(|s| s.artifact_ref.is_none() && s.verify.as_deref() == Some("test -f base.txt")));
+        std::fs::remove_file(&log).unwrap();
+    }
+    assert!(peer.received_requests().await.unwrap().len() >= 4);
+}
+
+// Model: GPT-6 | Harness: Codex CLI | Operator: Shawn Hartsock | Time: 16:55 EST | Date: 2026-12-23

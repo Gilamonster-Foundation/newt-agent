@@ -6,8 +6,8 @@
 # ── sweep.sh model template ─────────────────────────────────────────────
 # sweep.sh generates one ephemeral $NEWT_CONFIG per swept model by replacing
 # {{MODEL}} in a template. Install as ~/.newt/eval-sweeps/template.toml
-# (or point --config-template at it). This closes the crew-mode label
-# hazard: ratchet.sh's --model is label-only in crew mode — the model that
+# (or point --config-template at it). This closes the flock-mode label
+# hazard: ratchet.sh's --model is label-only in flock mode — the model that
 # actually runs comes from $NEWT_CONFIG — so sweep.sh derives BOTH from the
 # same variable.
 #
