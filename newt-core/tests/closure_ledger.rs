@@ -82,7 +82,6 @@ const LEDGER: &[(&str, usize)] = &[
     ("newt-mcp-client", 520),
     ("newt-tools", 520),
     ("newt-inference", 520),
-    ("newt-scheduler", 520),
     ("newt-coder", 520),
     ("newt-acp-worker", 520),
     ("tests-common", 530),
@@ -90,6 +89,7 @@ const LEDGER: &[(&str, usize)] = &[
     ("newt-eval", 530),
     ("newt-tui", 540),
     ("newt-agent-py", 550),
+    // #3584 drops one package from the CLI (639 to 638). The ceiling stays at 640.
     ("newt-agent", 640),
 ];
 
